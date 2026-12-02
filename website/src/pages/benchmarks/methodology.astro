@@ -2,11 +2,19 @@
 import Button from "../../marketing/components/Button.astro";
 import Section from "../../marketing/components/Section.astro";
 import SectionHeading from "../../marketing/components/SectionHeading.astro";
-import { loadBenchmarks } from "../../marketing/data/benchmarks.mjs";
+import {
+  formatCompactCount,
+  formatRateLabel,
+  formatSweepDuration,
+  loadBenchmarks,
+} from "../../marketing/data/benchmarks.mjs";
 import { formatDate } from "../../marketing/data/compare.mjs";
 import MarketingLayout from "../../marketing/layouts/MarketingLayout.astro";
 
 const b = loadBenchmarks();
+const sweep = b.visibilitySweep;
+const fmtInt = (n: number) =>
+  new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }).format(Math.round(n));
 
 interface Cell {
   main: string;
@@ -1023,7 +1031,63 @@ const PRODUCT_KEYS = ["cetra", "langfuse", "laminar", "phoenix"] as const;
     </div>
   </Section>
 
-  <Section tone="ink" divider labelledby="meth-reproduce-title">
+  <Section tone="ink" divider labelledby="meth-sweep-title">
+    <SectionHeading
+      title="Equal-rate 120-second burst visibility sweep"
+      id="meth-sweep-title"
+      lede="One run per rate across all four products (100 to 40,000 spans/s), clean reset between points, no visibility timeout."
+    />
+    <p class="muted note-para">
+      When a burst completes with zero errors, the driver polls until the final trace in the burst appears.
+      When HTTP or transport errors occur during the burst, it sends a fresh single marker trace immediately at the tail of the burst so only verified-accepted traces are polled (or marks the point rejected when the endpoint refuses the marker).
+    </p>
+    <div class="table-wrap" tabindex="0" role="region" aria-label="120-second burst visibility sweep">
+      <table class="fact-table">
+        <thead>
+          <tr>
+            <th scope="col">Offered rate</th>
+            {
+              b.products.map((p) => (
+                <th scope="col" class:list={[p.id === "cetra" && "ours"]}>{p.name}</th>
+              ))
+            }
+          </tr>
+        </thead>
+        <tbody>
+          {
+            sweep.rates.map((rate, idx) => (
+              <tr>
+                <th scope="row" class="mono">{formatRateLabel(rate)}</th>
+                {PRODUCT_KEYS.map((id) => {
+                  const pt = sweep.series[id]?.[idx];
+                  const main = pt?.rejected
+                    ? "Rejected"
+                    : pt?.ms !== undefined
+                      ? formatSweepDuration(pt.ms)
+                      : "—";
+                  const sub: string[] = [];
+                  if (pt) {
+                    sub.push(`${fmtInt(pt.achieved)}/s achieved`);
+                    sub.push(pt.errors > 0 ? `${formatCompactCount(pt.errors)} errors` : "0 errors");
+                  }
+                  return (
+                    <td class:list={["mono", id === "cetra" && "ours"]}>
+                      {main}
+                      {sub.map((line) => (
+                        <span class="sub muted">{line}</span>
+                      ))}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))
+          }
+        </tbody>
+      </table>
+    </div>
+  </Section>
+
+  <Section tone="raised" divider labelledby="meth-reproduce-title">
     <SectionHeading
       title="Pinned versions and how to reproduce"
       id="meth-reproduce-title"
@@ -1075,7 +1139,14 @@ uv --project tools/bench/driver run python tools/bench/driver/run_equal_1m_suite
   --snapshots-dir target/bench-snapshots \\
   --wow-out target/bench-results/equal-wow-1m \\
   --ext-out target/bench-results/equal-extended-1m \\
-  --limit 500`}</code></pre>
+  --limit 500
+
+# 5. Equal-rate 120 s burst visibility sweep (100 to 40,000 spans/s, no visibility timeout)
+uv --project tools/bench/driver run python tools/bench/driver/run_visibility_sweep.py \\
+  --tools cetra phoenix laminar langfuse \\
+  --hold-secs 120 \\
+  --timeout-secs 0 \\
+  --out-dir target/bench-results/visibility-sweep-120s`}</code></pre>
 
     <div class="actions">
       <Button href={b.reproduce} variant="secondary" external>Browse tools/bench on GitHub</Button>

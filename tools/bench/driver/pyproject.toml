@@ -30,4 +30,5 @@ files = [
   "extended_suite.py",
   "run_equal_truemax_600s.py",
   "run_equal_1m_suites.py",
+  "run_visibility_sweep.py",
 ]

@@ -7,7 +7,9 @@ import {
   barPercent,
   competitorNames,
   findResult,
-  formatEntry,
+  formatCompactCount,
+  formatRateLabel,
+  formatSweepDuration,
   loadBenchmarks,
 } from "../data/benchmarks.mjs";
 import { formatDate } from "../data/compare.mjs";
@@ -15,27 +17,56 @@ import { formatDate } from "../data/compare.mjs";
 const b = loadBenchmarks();
 const names = competitorNames(b);
 const shown = b.home.map((id) => findResult(b, id));
-const lag = findResult(b, "visibility-lag");
-const raceValues = Object.values(lag.values).flatMap((v) =>
-  v.value !== undefined ? [v.value] : [],
+const sweep = b.visibilitySweep;
+const defaultRate = sweep.defaultRate;
+
+const fmtAchieved = (n: number) =>
+  `${new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }).format(Math.round(n))}/s`;
+
+const defaultPoints = b.products.map((product) => {
+  const pt = (sweep.series[product.id] ?? []).find((p) => p.rate === defaultRate);
+  return { product, pt };
+});
+
+const defaultFiniteMax = Math.max(
+  1,
+  ...defaultPoints.flatMap(({ pt }) => (!pt?.rejected && pt?.ms !== undefined ? [pt.ms] : [])),
 );
-const raceMax = raceValues.length > 0 ? Math.max(...raceValues) : 1;
-const raceLanes = b.products
-  .map((product) => {
-    const v = lag.values[product.id];
-    if (!v || v.value === undefined) return null;
+
+const raceLanes = defaultPoints
+  .map(({ product, pt }) => {
+    const rejected = Boolean(pt?.rejected);
+    const ms = !rejected && pt?.ms !== undefined ? pt.ms : null;
+    const ours = product.id === "cetra";
+    const achievedText = pt ? fmtAchieved(pt.achieved) : "";
+    const subParts: string[] = [];
+    if (achievedText) subParts.push(achievedText);
+    if (pt && pt.errors > 0) subParts.push(`${formatCompactCount(pt.errors)} errs`);
+    const capped = pt !== undefined && !ours && !rejected && pt.achieved < defaultRate * 0.85;
     return {
       id: product.id,
       name: product.name,
-      ms: v.value,
-      formatted: formatEntry(v, lag.unit),
-      context: v.context ?? "",
-      width: barPercent(v.value, raceMax),
-      ours: product.id === "cetra",
+      ours,
+      rejected,
+      ms,
+      formatted: rejected ? "rejected" : ms !== null ? formatSweepDuration(ms) : "—",
+      context: subParts.join(" · "),
+      width: rejected ? 100 : ms !== null ? barPercent(ms, defaultFiniteMax) : 0,
+      badge: rejected ? "rejected" : ours ? "instant" : capped ? "capped" : "lagging",
     };
   })
-  .filter((lane): lane is NonNullable<typeof lane> => lane !== null)
-  .sort((a, z) => a.ms - z.ms);
+  .sort((a, z) => {
+    if (a.rejected !== z.rejected) return a.rejected ? 1 : -1;
+    return (a.ms ?? Number.MAX_VALUE) - (z.ms ?? Number.MAX_VALUE);
+  });
+
+const sweepPayload = JSON.stringify({
+  holdSecs: sweep.holdSecs,
+  defaultRate: sweep.defaultRate,
+  rates: sweep.rates,
+  products: b.products.map((p) => ({ id: p.id, name: p.name, ours: p.id === "cetra" })),
+  series: sweep.series,
+});
 ---
 
 <Section tone="teal" pad="md" labelledby="speed-title">
@@ -52,47 +83,70 @@ const raceLanes = b.products
     </div>
   </div>
 
-  <div class="race" data-lag-race data-max-ms={raceMax}>
+  <div class="race" data-lag-race>
     <div class="race-head">
       <div>
         <p class="eyebrow">Live visibility race</p>
-        <h3 class="race-title">How long until a new span appears under load</h3>
+        <h3 class="race-title" data-race-title>
+          How long until a new span appears after a {sweep.holdSecs} s burst at {formatRateLabel(defaultRate)}
+        </h3>
       </div>
       <div class="race-controls">
         <div class="speed-toggle" role="group" aria-label="Simulation speed">
-          <button type="button" class="speed-btn" data-speed="1" aria-pressed="true">1× real time</button>
-          <button type="button" class="speed-btn" data-speed="0.25" aria-pressed="false">0.25× slow motion</button>
+          <button type="button" class="speed-btn" data-speed="1" aria-pressed="false">1× real time</button>
+          <button type="button" class="speed-btn" data-speed="10" aria-pressed="true">10× speed</button>
+          <button type="button" class="speed-btn" data-speed="50" aria-pressed="false">50× speed</button>
         </div>
         <button type="button" class="run-btn" data-race-run>Replay race</button>
       </div>
     </div>
 
-    <ul class="lanes" role="list">
+    <div class="rate-pills" role="group" aria-label="Ingest rate">
+      {
+        sweep.rates.map((r) => (
+          <button
+            type="button"
+            class="rate-pill"
+            data-race-rate={r}
+            aria-pressed={r === defaultRate ? "true" : "false"}
+          >
+            {formatRateLabel(r)}
+          </button>
+        ))
+      }
+    </div>
+
+    <ul class="lanes" role="list" data-race-lanes>
       {
         raceLanes.map((lane) => (
           <li
-            class:list={["lane", lane.ours && "lane--ours"]}
-            data-lane-ms={lane.ms}
+            class:list={["lane", lane.ours && "lane--ours", lane.rejected && "lane--rejected"]}
+            data-lane-id={lane.id}
+            data-lane-ms={lane.ms ?? -1}
             data-lane-final={lane.formatted}
+            data-lane-badge-final={lane.badge}
           >
             <span class="lane-name">
               {lane.name}
               {lane.context && <span class="lane-rate muted">{lane.context}</span>}
             </span>
             <span class="lane-track" aria-hidden="true">
-              <span class="lane-fill" style={`--final-w: ${lane.width}%; width: ${lane.width}%`} />
+              <span
+                class:list={["lane-fill", lane.rejected && "lane-fill--rejected"]}
+                style={`width: ${lane.width}%`}
+              />
             </span>
             <span class="lane-time" data-lane-time>{lane.formatted}</span>
-            <span class="lane-badge" data-lane-badge>
-              {lane.ours ? "instant" : "lagging"}
-            </span>
+            <span class="lane-badge" data-lane-badge>{lane.badge}</span>
           </li>
         ))
       }
     </ul>
     <p class="race-note muted" data-race-status aria-live="polite">
-      Measured while ingesting at half each tool's top sustained rate (21,000/s for cetra, 500/s for Langfuse, 250/s for Laminar, 75/s for Phoenix). Lower is better.
+      Identical {sweep.holdSecs} s burst sent to each tool with no visibility timeout. Pick a rate above, or see the full curve on the{" "}
+      <a href="/benchmarks/#visibility-sweep">benchmarks page</a>.
     </p>
+    <script type="application/json" data-sweep-payload set:html={sweepPayload} />
   </div>
 
   <div class="cards" data-bench-animate>
@@ -159,7 +213,7 @@ const raceLanes = b.products
     background: transparent;
     border: 0;
     border-radius: 999px;
-    padding: 0.3rem 0.7rem;
+    padding: 0.3rem 0.65rem;
     cursor: pointer;
   }
   .speed-btn[aria-pressed="true"] {
@@ -181,12 +235,40 @@ const raceLanes = b.products
   .run-btn:hover {
     background: color-mix(in srgb, var(--accent) 88%, var(--fg));
   }
+  .rate-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    margin-top: var(--space-4);
+  }
+  .rate-pill {
+    font: inherit;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    padding: 0.3rem 0.7rem;
+    border-radius: 999px;
+    border: 1px solid var(--line-strong);
+    background: var(--band-bg);
+    color: var(--fg-muted);
+    cursor: pointer;
+    transition: border-color 0.15s ease, color 0.15s ease;
+  }
+  .rate-pill:hover {
+    border-color: var(--accent);
+    color: var(--fg);
+  }
+  .rate-pill[aria-pressed="true"] {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-fg);
+    font-weight: 700;
+  }
   .lanes {
     list-style: none;
     margin: var(--space-5) 0 0;
     padding: 0;
     display: grid;
-    grid-template-columns: 6.5rem minmax(0, 1fr) 5.5rem 5.5rem;
+    grid-template-columns: 9.5rem minmax(0, 1fr) 5.5rem 5.5rem;
     column-gap: var(--space-3);
     row-gap: var(--space-3);
   }
@@ -203,7 +285,7 @@ const raceLanes = b.products
   .lane-rate {
     display: block;
     font-family: var(--font-mono);
-    font-size: 0.7rem;
+    font-size: 0.75rem;
     font-weight: 400;
     line-height: 1.25;
   }
@@ -220,6 +302,16 @@ const raceLanes = b.products
     border-radius: 999px;
     background: var(--fg-muted);
   }
+  .lane-fill--rejected {
+    width: 100%;
+    background: repeating-linear-gradient(
+      -45deg,
+      rgb(251 113 133 / 0.45),
+      rgb(251 113 133 / 0.45) 6px,
+      rgb(251 113 133 / 0.15) 6px,
+      rgb(251 113 133 / 0.15) 12px
+    );
+  }
   .lane--ours .lane-name,
   .lane--ours .lane-time {
     color: var(--accent);
@@ -229,6 +321,9 @@ const raceLanes = b.products
     background: var(--accent);
     box-shadow: 0 0 12px rgb(45 212 191 / 0.6);
   }
+  .lane--rejected .lane-time {
+    color: #fca5a5;
+  }
   .lane-time {
     font-family: var(--font-mono);
     font-size: var(--text-xs);
@@ -237,7 +332,7 @@ const raceLanes = b.products
   }
   .lane-badge {
     font-family: var(--font-mono);
-    font-size: 0.72rem;
+    font-size: 0.75rem;
     text-align: center;
     padding: 0.15rem 0.5rem;
     border-radius: 999px;
@@ -249,6 +344,10 @@ const raceLanes = b.products
     border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
     background: color-mix(in srgb, var(--accent) 14%, transparent);
     color: var(--accent);
+  }
+  .lane--rejected .lane-badge {
+    border-color: rgb(251 113 133 / 0.45);
+    color: #fca5a5;
   }
   .lane.is-running .lane-badge {
     color: var(--fg);
@@ -306,7 +405,7 @@ const raceLanes = b.products
       padding: var(--space-4);
     }
     .lanes {
-      grid-template-columns: 5.5rem minmax(0, 1fr) 4.75rem;
+      grid-template-columns: 7.5rem minmax(0, 1fr) 4.75rem;
     }
     .lane-badge {
       display: none;
@@ -315,6 +414,26 @@ const raceLanes = b.products
 </style>
 
 <script>
+  interface SweepPoint {
+    rate: number;
+    achieved: number;
+    ms?: number;
+    rejected?: boolean;
+    errors: number;
+  }
+  interface SweepProduct {
+    id: string;
+    name: string;
+    ours: boolean;
+  }
+  interface SweepPayload {
+    holdSecs: number;
+    defaultRate: number;
+    rates: number[];
+    products: SweepProduct[];
+    series: Record<string, SweepPoint[]>;
+  }
+
   const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   // Scroll-triggered staggered bar grow for the benchmark cards.
@@ -330,7 +449,6 @@ const raceLanes = b.products
 
     cards.classList.add("is-armed");
     const revealCards = () => {
-      // Wait two frames so the browser commits the scaleX(0) paint before transitioning.
       window.requestAnimationFrame(() => {
         window.requestAnimationFrame(() => {
           cards.classList.add("is-visible");
@@ -350,32 +468,60 @@ const raceLanes = b.products
     observer.observe(cards);
   }
 
-  // Interactive visibility-lag race (auto-plays once when scrolled into view).
+  // Interactive rate-selectable visibility-lag race.
   const race = document.querySelector<HTMLElement>("[data-lag-race]");
-  if (race) {
-    const maxMs = Number(race.dataset.maxMs ?? "1111");
+  const payloadEl = race?.querySelector<HTMLScriptElement>("[data-sweep-payload]");
+  if (race && payloadEl?.textContent) {
+    const sweep = JSON.parse(payloadEl.textContent) as SweepPayload;
+    const titleEl = race.querySelector<HTMLElement>("[data-race-title]");
+    const lanesHost = race.querySelector<HTMLElement>("[data-race-lanes]");
     const runBtn = race.querySelector<HTMLButtonElement>("[data-race-run]");
     const status = race.querySelector<HTMLElement>("[data-race-status]");
     const speedBtns = Array.from(race.querySelectorAll<HTMLButtonElement>("[data-speed]"));
-    const lanes = Array.from(race.querySelectorAll<HTMLElement>("[data-lane-ms]")).map((el) => ({
-      el,
-      ms: Number(el.dataset.laneMs ?? "0"),
-      finalText: el.dataset.laneFinal ?? "",
-      fill: el.querySelector<HTMLElement>(".lane-fill"),
-      time: el.querySelector<HTMLElement>("[data-lane-time]"),
-      badge: el.querySelector<HTMLElement>("[data-lane-badge]"),
-      ours: el.classList.contains("lane--ours"),
-    }));
+    const rateBtns = Array.from(race.querySelectorAll<HTMLButtonElement>("[data-race-rate]"));
 
-    let speed = 1;
+    const fmtInt = (n: number) =>
+      new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }).format(Math.round(n));
+    const fmtRate = (r: number) =>
+      r >= 10_000 && r % 1000 === 0 ? `${r / 1000}k/s` : `${fmtInt(r)}/s`;
+    const fmtErr = (n: number) => {
+      if (n >= 100_000) return `${Math.round(n / 1000)}k`;
+      if (n >= 1000) return `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k`;
+      return fmtInt(n);
+    };
+    const fmtDuration = (ms: number) => {
+      if (Math.round(ms * 10) / 10 < 1000) {
+        return ms >= 100 ? `${Math.round(ms)} ms` : `${(Math.round(ms * 10) / 10).toFixed(1)} ms`;
+      }
+      const secs = ms / 1000;
+      if (secs < 60) {
+        return `${secs >= 100 ? Math.round(secs) : (Math.round(secs * 10) / 10).toFixed(1)} s`;
+      }
+      const total = Math.round(secs);
+      const mins = Math.floor(total / 60);
+      const rem = total % 60;
+      return `${mins}m ${String(rem).padStart(2, "0")}s`;
+    };
+
+    interface LaneState {
+      el: HTMLElement;
+      ms: number;
+      rejected: boolean;
+      finalText: string;
+      finalBadge: string;
+      fill: HTMLElement | null;
+      time: HTMLElement | null;
+      badge: HTMLElement | null;
+      ours: boolean;
+    }
+
+    let selectedRate = sweep.defaultRate;
+    let speed = 10;
     let raf = 0;
     let running = false;
     let autoPlayed = false;
-
-    const formatClock = (ms: number) => {
-      if (ms >= 1000) return `${(ms / 1000).toFixed(1)} s`;
-      return `${Math.round(ms)} ms`;
-    };
+    let maxMs = 1;
+    let lanes: LaneState[] = [];
 
     const stop = () => {
       window.cancelAnimationFrame(raf);
@@ -383,8 +529,87 @@ const raceLanes = b.products
       if (runBtn) runBtn.textContent = "Replay race";
     };
 
+    const setDefaultCaption = () => {
+      if (!status) return;
+      status.innerHTML = `Identical ${sweep.holdSecs} s burst sent to each tool with no visibility timeout. Pick a rate above, or see the full curve on the <a href="/benchmarks/#visibility-sweep">benchmarks page</a>.`;
+    };
+
+    const buildLanesForRate = (rate: number) => {
+      selectedRate = rate;
+      for (const btn of rateBtns) {
+        btn.setAttribute("aria-pressed", String(Number(btn.dataset.raceRate) === rate));
+      }
+      if (titleEl) {
+        titleEl.textContent = `How long until a new span appears after a ${sweep.holdSecs} s burst at ${fmtRate(rate)}`;
+      }
+
+      const items = sweep.products.map((prod) => {
+        const pt = (sweep.series[prod.id] ?? []).find((p) => p.rate === rate);
+        const rejected = Boolean(pt?.rejected);
+        const ms = !rejected && pt?.ms !== undefined ? pt.ms : -1;
+        const parts: string[] = [];
+        if (pt) {
+          parts.push(`${fmtInt(pt.achieved)}/s`);
+          if (pt.errors > 0) parts.push(`${fmtErr(pt.errors)} errs`);
+        }
+        const capped = pt !== undefined && !prod.ours && !rejected && pt.achieved < rate * 0.85;
+        return {
+          prod,
+          rejected,
+          ms,
+          formatted: rejected ? "rejected" : ms >= 0 ? fmtDuration(ms) : "—",
+          context: parts.join(" · "),
+          badge: rejected ? "rejected" : prod.ours ? "instant" : capped ? "capped" : "lagging",
+        };
+      });
+
+      items.sort((a, z) => {
+        if (a.rejected !== z.rejected) return a.rejected ? 1 : -1;
+        return (a.ms >= 0 ? a.ms : Number.MAX_VALUE) - (z.ms >= 0 ? z.ms : Number.MAX_VALUE);
+      });
+
+      const finite = items.filter((i) => !i.rejected && i.ms >= 0).map((i) => i.ms);
+      maxMs = Math.max(1, ...finite);
+
+      if (lanesHost) {
+        lanesHost.innerHTML = items
+          .map((item) => {
+            const pct = item.rejected
+              ? 100
+              : Math.max(1, Math.round((item.ms / maxMs) * 1000) / 10);
+            const classes = [
+              "lane",
+              item.prod.ours ? "lane--ours" : "",
+              item.rejected ? "lane--rejected" : "",
+            ]
+              .filter(Boolean)
+              .join(" ");
+            return `<li class="${classes}" data-lane-id="${item.prod.id}" data-lane-ms="${item.ms}" data-lane-final="${item.formatted}" data-lane-badge-final="${item.badge}">
+              <span class="lane-name">${item.prod.name}<span class="lane-rate muted">${item.context}</span></span>
+              <span class="lane-track" aria-hidden="true"><span class="lane-fill${item.rejected ? " lane-fill--rejected" : ""}" style="width: ${pct}%"></span></span>
+              <span class="lane-time" data-lane-time>${item.formatted}</span>
+              <span class="lane-badge" data-lane-badge>${item.badge}</span>
+            </li>`;
+          })
+          .join("");
+      }
+
+      lanes = Array.from(race.querySelectorAll<HTMLElement>("[data-lane-ms]")).map((el) => ({
+        el,
+        ms: Number(el.dataset.laneMs ?? "-1"),
+        rejected: el.classList.contains("lane--rejected"),
+        finalText: el.dataset.laneFinal ?? "",
+        finalBadge: el.dataset.laneBadgeFinal ?? "",
+        fill: el.querySelector<HTMLElement>(".lane-fill"),
+        time: el.querySelector<HTMLElement>("[data-lane-time]"),
+        badge: el.querySelector<HTMLElement>("[data-lane-badge]"),
+        ours: el.classList.contains("lane--ours"),
+      }));
+    };
+
     const primeZero = () => {
       for (const lane of lanes) {
+        if (lane.rejected) continue;
         lane.el.classList.remove("is-running", "is-done");
         if (lane.fill) lane.fill.style.width = "0%";
         if (lane.time) lane.time.textContent = "0 ms";
@@ -396,31 +621,29 @@ const raceLanes = b.products
       stop();
       for (const lane of lanes) {
         lane.el.classList.remove("is-running", "is-done");
-        const pct = Math.max(1, (lane.ms / maxMs) * 100);
-        if (lane.fill) lane.fill.style.width = `${pct.toFixed(1)}%`;
+        if (lane.rejected) {
+          if (lane.fill) lane.fill.style.width = "100%";
+        } else {
+          const pct = Math.max(1, (lane.ms / maxMs) * 100);
+          if (lane.fill) lane.fill.style.width = `${pct.toFixed(1)}%`;
+        }
         if (lane.time) lane.time.textContent = lane.finalText;
-        if (lane.badge) lane.badge.textContent = lane.ours ? "instant" : "lagging";
+        if (lane.badge) lane.badge.textContent = lane.finalBadge;
       }
     };
 
-    for (const btn of speedBtns) {
-      btn.addEventListener("click", () => {
-        speed = Number(btn.dataset.speed ?? "1");
-        for (const other of speedBtns) {
-          other.setAttribute("aria-pressed", String(other === btn));
-        }
-        if (running) startRace();
-      });
-    }
-
     const startRace = () => {
       stop();
+      if (reduced) {
+        settle();
+        return;
+      }
       running = true;
       autoPlayed = true;
       if (runBtn) runBtn.textContent = "Stop";
       const startedAt = performance.now();
       if (status) {
-        status.textContent = `Simulating span arrival at ${speed}× speed...`;
+        status.textContent = `Simulating ${fmtRate(selectedRate)} burst visibility at ${speed}× speed...`;
       }
 
       const tick = (now: number) => {
@@ -428,6 +651,7 @@ const raceLanes = b.products
         let allDone = true;
 
         for (const lane of lanes) {
+          if (lane.rejected || lane.ms < 0) continue;
           const done = simMs >= lane.ms;
           const shownMs = Math.min(simMs, lane.ms);
           const pct = Math.max(done ? 1 : 0.4, (shownMs / maxMs) * 100);
@@ -437,12 +661,12 @@ const raceLanes = b.products
             lane.el.classList.remove("is-running");
             lane.el.classList.add("is-done");
             if (lane.time) lane.time.textContent = lane.finalText;
-            if (lane.badge) lane.badge.textContent = lane.ours ? "visible" : "done";
+            if (lane.badge) lane.badge.textContent = lane.ours ? "visible" : lane.finalBadge;
           } else {
             allDone = false;
             lane.el.classList.add("is-running");
             lane.el.classList.remove("is-done");
-            if (lane.time) lane.time.textContent = formatClock(shownMs);
+            if (lane.time) lane.time.textContent = fmtDuration(shownMs);
             if (lane.badge) lane.badge.textContent = "waiting";
           }
         }
@@ -450,10 +674,22 @@ const raceLanes = b.products
         if (allDone) {
           stop();
           if (status) {
-            const first = lanes[0]?.finalText ?? "";
-            const second = lanes[1]?.finalText ?? "";
-            const slowest = lanes.at(-1)?.finalText ?? "";
-            status.textContent = `Done: cetra surfaced the span in ${first} while the others took ${second} to ${slowest}.`;
+            const oursLane = lanes.find((l) => l.ours);
+            const others = lanes.filter((l) => !l.ours && !l.rejected);
+            const rejectedNames = lanes
+              .filter((l) => l.rejected)
+              .map((l) => l.el.querySelector(".lane-name")?.childNodes[0]?.textContent?.trim() ?? "");
+            const parts: string[] = [];
+            if (oursLane) parts.push(`cetra surfaced the span in ${oursLane.finalText}`);
+            if (others.length > 0) {
+              const lo = others[0].finalText;
+              const hi = others[others.length - 1].finalText;
+              parts.push(lo === hi ? `others took ${lo}` : `others took ${lo} to ${hi}`);
+            }
+            if (rejectedNames.length > 0) {
+              parts.push(`${rejectedNames.join(", ")} rejected spans`);
+            }
+            status.textContent = `At ${fmtRate(selectedRate)}: ${parts.join("; ")}.`;
           }
           return;
         }
@@ -463,17 +699,34 @@ const raceLanes = b.products
       raf = window.requestAnimationFrame(tick);
     };
 
+    for (const btn of speedBtns) {
+      btn.addEventListener("click", () => {
+        speed = Number(btn.dataset.speed ?? "10");
+        for (const other of speedBtns) {
+          other.setAttribute("aria-pressed", String(other === btn));
+        }
+        if (running) startRace();
+      });
+    }
+
+    for (const btn of rateBtns) {
+      btn.addEventListener("click", () => {
+        const rate = Number(btn.dataset.raceRate ?? sweep.defaultRate);
+        buildLanesForRate(rate);
+        startRace();
+      });
+    }
+
     runBtn?.addEventListener("click", () => {
       if (running) {
         settle();
-        if (status) {
-          status.textContent =
-            "Measured while ingesting at half each tool's top sustained rate (21,000/s for cetra, 500/s for Langfuse, 250/s for Laminar, 75/s for Phoenix). Lower is better.";
-        }
+        setDefaultCaption();
       } else {
         startRace();
       }
     });
+
+    buildLanesForRate(selectedRate);
 
     if (!reduced && "IntersectionObserver" in window) {
       primeZero();

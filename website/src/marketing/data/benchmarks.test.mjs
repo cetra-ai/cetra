@@ -4,9 +4,12 @@ import {
   barPercent,
   competitorNames,
   findResult,
+  formatCompactCount,
   formatEntry,
   formatRange,
+  formatRateLabel,
   formatRatio,
+  formatSweepDuration,
   formatValue,
   lead,
   leadWords,
@@ -420,4 +423,41 @@ test("runs and whereOthersLead validation", () => {
   const d5 = data();
   d5.whereOthersLead[0].detail = "Cetra uses less disk";
   assert.ok(validate(d5, today()).includes("whereOthersLead[0].detail: write cetra in lower case"));
+});
+
+test("visibility sweep formatters and validation", () => {
+  assert.equal(formatSweepDuration(13.6), "13.6 ms");
+  assert.equal(formatSweepDuration(713.3), "713 ms");
+  assert.equal(formatSweepDuration(41869.2), "41.9 s");
+  assert.equal(formatSweepDuration(114383.9), "1m 54s");
+  assert.equal(formatSweepDuration(303317.9), "5m 03s");
+  assert.equal(formatSweepDuration(777860.3), "12m 58s");
+  assert.equal(formatRateLabel(100), "100/s");
+  assert.equal(formatRateLabel(1500), "1,500/s");
+  assert.equal(formatRateLabel(20000), "20k/s");
+  assert.equal(formatRateLabel(40000), "40k/s");
+  assert.equal(formatCompactCount(22549), "22.5k");
+  assert.equal(formatCompactCount(145838), "146k");
+
+  const d1 = data();
+  d1.visibilitySweep.defaultRate = 999;
+  assert.ok(
+    validate(d1, today()).includes(
+      "visibilitySweep.defaultRate must be one of visibilitySweep.rates",
+    ),
+  );
+
+  const d2 = data();
+  d2.visibilitySweep.series.cetra[0] = { rate: 100, achieved: 100, rejected: true, errors: 1 };
+  assert.ok(
+    validate(d2, today()).includes("visibilitySweep.series.cetra[0]: cetra cannot be rejected"),
+  );
+
+  const d3 = data();
+  d3.visibilitySweep.series.phoenix[4].ms = 100;
+  assert.ok(
+    validate(d3, today()).includes(
+      "visibilitySweep.series.phoenix[4]: rejected cannot also set ms",
+    ),
+  );
 });
