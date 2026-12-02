@@ -62,8 +62,12 @@ const PANELS = [
   },
 ] as const;
 
-const initialShowcase = panelsOf("trace").find((panel) => panel.story === "support");
-if (!initialShowcase) throw new Error('Chapters: missing "support" trace panel');
+const TRACE_STORIES = STORIES.filter((story) => story.id !== "extraction").sort((a, b) =>
+  a.id === "coding" ? -1 : b.id === "coding" ? 1 : 0,
+);
+
+const initialShowcase = panelsOf("trace").find((panel) => panel.story === "coding");
+if (!initialShowcase) throw new Error('Chapters: missing "coding" trace panel');
 ---
 
 <Section tone="raised" pad="md" id="product" labelledby="product-title">
@@ -129,14 +133,13 @@ if (!initialShowcase) throw new Error('Chapters: missing "support" trace panel')
           class="tablist story-tablist"
           role="tablist"
           aria-label="Story: Trace"
-          data-story-picker
           data-trace-stories
         >
-          {STORIES.map((story, j) => (
+          {TRACE_STORIES.map((story, j) => (
             <button
               type="button"
               role="tab"
-              data-story={story.id}
+              data-trace-story={story.id}
               aria-controls="showcase-embed"
               aria-selected={j === 0 ? "true" : "false"}
               tabindex={j === 0 ? 0 : -1}
@@ -150,7 +153,7 @@ if (!initialShowcase) throw new Error('Chapters: missing "support" trace panel')
           iframeTitle="Interactive cetra product showcase"
           label={initialShowcase.label}
           caption={initialShowcase.caption}
-          demoPath={SHOWCASE_EMBED_ROUTES.trace.support.demoPath}
+          demoPath={SHOWCASE_EMBED_ROUTES.trace.coding.demoPath}
           lazy={true}
           height={540}
           mobileHeight={480}
@@ -293,12 +296,12 @@ if (!initialShowcase) throw new Error('Chapters: missing "support" trace panel')
   import { SHOWCASE_EMBED_ROUTES } from "../data/embeds.mjs";
   import { panelsOf } from "../data/stories.mjs";
   import { type EmbedTarget, mountEmbedHost } from "../lib/embed-host";
-  import { initStorySync, STORY_CHANGE_EVENT, type StoryId } from "../lib/story-sync";
   import { wireTabs } from "../lib/tabs";
 
+  type TraceStoryId = "coding" | "support" | "voice";
   type ChapterId = "trace" | "explore" | "issues" | "evaluate" | "prompts" | "alert";
 
-  function resolveTarget(tab: ChapterId, story: StoryId): EmbedTarget {
+  function resolveTarget(tab: ChapterId, story: TraceStoryId): EmbedTarget {
     if (tab === "trace") {
       const panel = panelsOf("trace").find((p) => p.story === story);
       const route = SHOWCASE_EMBED_ROUTES.trace[story];
@@ -329,6 +332,9 @@ if (!initialShowcase) throw new Error('Chapters: missing "support" trace panel')
     const tablist = showcase.querySelector<HTMLElement>(".showcase-tablist");
     const card = showcase.querySelector<HTMLElement>("[data-showcase-card]");
     const traceStories = showcase.querySelector<HTMLElement>("[data-trace-stories]");
+    const storyTabs = Array.from(
+      showcase.querySelectorAll<HTMLElement>("[data-trace-stories] > [role=tab]"),
+    );
     const tabs = Array.from(
       showcase.querySelectorAll<HTMLElement>(".showcase-tablist > [role=tab]"),
     );
@@ -363,7 +369,7 @@ if (!initialShowcase) throw new Error('Chapters: missing "support" trace panel')
         }
       }
 
-      let currentStory = initStorySync();
+      let currentStory: TraceStoryId = "coding";
       let activeTab = (tabs[initialIndex]?.dataset.chapter ?? "trace") as ChapterId;
       syncLayout(tabs[initialIndex], activeTab);
 
@@ -382,8 +388,10 @@ if (!initialShowcase) throw new Error('Chapters: missing "support" trace panel')
         host.select(resolveTarget(activeTab, currentStory));
       });
 
-      document.addEventListener(STORY_CHANGE_EVENT, (event) => {
-        currentStory = (event as CustomEvent<{ story: StoryId }>).detail.story;
+      wireTabs(storyTabs, [], (index) => {
+        const story = storyTabs[index]?.dataset.traceStory as TraceStoryId | undefined;
+        if (!story) return;
+        currentStory = story;
         if (activeTab === "trace") {
           host.select(resolveTarget("trace", currentStory));
         }
