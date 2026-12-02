@@ -248,7 +248,7 @@ export function strengthProblems(them, cetra) {
 }
 
 /** Banned words and the capitalised product name in one text, as problem messages. */
-function textProblems(field, text) {
+export function textProblems(field, text) {
   const problems = [];
   const banned = /\b(seamless(ly)?|blazing(ly)?|effortless(ly)?|powerful|simply)\b/i.exec(text);
   if (banned) problems.push(`${field}: banned word ${banned[0].toLowerCase()}`);

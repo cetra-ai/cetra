@@ -61,13 +61,9 @@ async function failureOf(promise: Promise<unknown>): Promise<CliError> {
   throw new Error("expected the command to fail");
 }
 
-/** A URL on a port nothing listens on: the canned server is started and closed again. */
-async function closedUrl(): Promise<URL> {
-  const server = await startCanned([]);
-  const url = new URL(server.url);
-  await server.close();
-  return url;
-}
+/** A loopback URL nothing listens on. `listen(0)` never picks a port below 1024, so no test
+ *  server of a file running in parallel can take it (a port freed by closing a server can). */
+const UNREACHABLE = new URL("http://127.0.0.1:9");
 
 /** `execFile` fakes: `answers` is keyed by the program and its first argument, for example
  *  `"docker ps"`. A key that is not listed fails, as a missing program does. */
@@ -222,8 +218,7 @@ describe("isReady", () => {
     expect(await isReady(server.url)).toBe(true);
     expect(server.requests[0]?.path).toBe("/readyz");
 
-    const closed = await closedUrl();
-    expect(await isReady(closed.origin)).toBe(false);
+    expect(await isReady(UNREACHABLE.origin)).toBe(false);
   });
 });
 
@@ -453,7 +448,7 @@ describe.skipIf(process.platform !== "linux")("startLocal", () => {
     const { execFile: exec } = fakeExecFile({ "cetra version": { ok: true } });
     const child = fakeSpawn();
     let clock = 0;
-    const url = await closedUrl();
+    const url = UNREACHABLE;
     // The fake child has pid 4242: the kill is a spy, so no real process is signalled.
     const kill = vi.spyOn(process, "kill").mockImplementation(() => true);
 

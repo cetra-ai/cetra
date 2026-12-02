@@ -1,4 +1,5 @@
 import { createContext, type ReactNode, useContext, useEffect, useMemo, useState } from "react";
+import { isEmbedMode } from "@/lib/embed";
 import { STORAGE_PREFIX } from "@/product";
 
 export type Theme = "light" | "dark" | "system";
@@ -12,6 +13,9 @@ export const PALETTES = ["github", "colorblind", "contrast", "tokyo", "nord"] as
 export type Palette = (typeof PALETTES)[number];
 
 export function readStoredPalette(): Palette {
+  if (isEmbedMode()) {
+    return "github";
+  }
   try {
     const value = localStorage.getItem(PALETTE_STORAGE_KEY);
     return (PALETTES as readonly string[]).includes(value ?? "") ? (value as Palette) : "github";
@@ -30,6 +34,9 @@ export function applyPalette(palette: Palette): void {
 }
 
 function writeStoredPalette(palette: Palette): void {
+  if (isEmbedMode()) {
+    return;
+  }
   try {
     localStorage.setItem(PALETTE_STORAGE_KEY, palette);
   } catch {
@@ -47,6 +54,9 @@ export type Density = (typeof DENSITIES)[number];
 export const ROW_HEIGHTS: Record<Density, number> = { compact: 28, comfortable: 32 };
 
 export function readStoredDensity(): Density {
+  if (isEmbedMode()) {
+    return "compact";
+  }
   try {
     const value = localStorage.getItem(DENSITY_STORAGE_KEY);
     return (DENSITIES as readonly string[]).includes(value ?? "") ? (value as Density) : "compact";
@@ -65,6 +75,9 @@ export function applyDensity(density: Density): void {
 }
 
 function writeStoredDensity(density: Density): void {
+  if (isEmbedMode()) {
+    return;
+  }
   try {
     localStorage.setItem(DENSITY_STORAGE_KEY, density);
   } catch {
@@ -75,6 +88,9 @@ function writeStoredDensity(density: Density): void {
 const COLOR_SCHEME_QUERY = "(prefers-color-scheme: dark)";
 
 export function readStoredTheme(): Theme {
+  if (isEmbedMode()) {
+    return "dark";
+  }
   try {
     const value = localStorage.getItem(THEME_STORAGE_KEY);
     if (value === "light" || value === "dark" || value === "system") {
@@ -105,6 +121,9 @@ export function applyResolvedTheme(resolved: ResolvedTheme): void {
 }
 
 function writeStoredTheme(theme: Theme): void {
+  if (isEmbedMode()) {
+    return;
+  }
   try {
     localStorage.setItem(THEME_STORAGE_KEY, theme);
   } catch {

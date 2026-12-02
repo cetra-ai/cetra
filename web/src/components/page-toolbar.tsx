@@ -31,25 +31,30 @@ export function PageToolbarSummary({ children }: { children: ReactNode }) {
 export const ITEM_TITLE_CLASS = "min-w-0 truncate text-ui font-medium";
 
 /**
- * An item page's title in its toolbar (D-C-26): the back link, a slash, then the item's name,
- * given as an `h2` with `ITEM_TITLE_CLASS`.
+ * An item page's title in its toolbar (D-C-26): the back link (when provided), a slash, then
+ * the item's name, given as an `h2` with `ITEM_TITLE_CLASS`.
  */
 export function PageToolbarTitle({
   back,
   label,
   children,
 }: {
-  back: ReactNode;
+  /** Back link shown before a slash. Omit to render only the title (e.g. in embed mode). */
+  back?: ReactNode;
   /** The nav's accessible name, such as "Evaluator". Not "Breadcrumb": the top bar's nav has that name. */
   label: string;
   children: ReactNode;
 }) {
   return (
     <nav aria-label={label} className="flex min-w-0 shrink items-center gap-1.5">
-      {back}
-      <span aria-hidden="true" className="text-muted-foreground/60">
-        /
-      </span>
+      {back ? (
+        <>
+          {back}
+          <span aria-hidden="true" className="text-muted-foreground/60">
+            /
+          </span>
+        </>
+      ) : null}
       {children}
     </nav>
   );

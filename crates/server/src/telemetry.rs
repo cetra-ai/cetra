@@ -78,6 +78,8 @@ struct StorageSeen {
     compactions: [AtomicU64; 4],
     compaction_bytes_written: AtomicU64,
     gc_objects_deleted: AtomicU64,
+    /// Indexed like `cetra_storage::STORAGE_TASKS`.
+    task_restarts: [AtomicU64; 3],
 }
 
 /// The Prometheus registry and every metric of the `/metrics` table (N M3).
@@ -93,6 +95,9 @@ pub(crate) struct Telemetry {
     memtable_hard_limit_bytes: Gauge,
     /// `cetra_storage_failed{check}`: 1 while the flag is set.
     storage_failed: Family<CheckLabel, Gauge>,
+    /// `cetra_task_restarts_total{task}`: restarts of a background loop after a panic (D198).
+    /// The storage tasks come from `StorageStats`, the server's from [`Self::task_restarted`].
+    task_restarts: Family<TaskLabel, Counter>,
     /// `cetra_storage_read_cache_hits_total`. Stays at 0 in local mode.
     read_cache_hits: Counter,
     /// `cetra_storage_read_cache_misses_total`. Stays at 0 in local mode.
@@ -185,6 +190,13 @@ impl Telemetry {
         );
 
         let sub = registry.sub_registry_with_prefix(PREFIX);
+
+        let task_restarts = Family::<TaskLabel, Counter>::default();
+        sub.register(
+            "task_restarts",
+            "Background tasks restarted after a panic",
+            task_restarts.clone(),
+        );
 
         // Set once: registered, but not stored, since nothing reads them after this.
         let build_info = Family::<VersionLabel, Gauge>::default();
@@ -369,6 +381,7 @@ impl Telemetry {
             memtable_bytes,
             memtable_hard_limit_bytes,
             storage_failed,
+            task_restarts,
             read_cache_hits,
             read_cache_misses,
             read_cache_bytes,
@@ -428,6 +441,8 @@ impl Telemetry {
         let checks = [
             (StorageCheck::spans_wal, health.spans_wal_failed),
             (StorageCheck::scores_wal, health.scores_wal_failed),
+            (StorageCheck::spans_flush, health.spans_flush_failed),
+            (StorageCheck::scores_flush, health.scores_flush_failed),
             (StorageCheck::objects_sync, health.objects_sync_failed),
             (StorageCheck::catalog, health.catalog_failed),
         ];
@@ -513,6 +528,18 @@ impl Telemetry {
             &self.storage_seen.gc_objects_deleted,
             stats.gc_objects_deleted,
         );
+        for (index, task) in cetra_storage::STORAGE_TASKS.into_iter().enumerate() {
+            advance(
+                &self.task_restarts.get_or_create(&TaskLabel { task }),
+                &self.storage_seen.task_restarts[index],
+                stats.task_restarts[index],
+            );
+        }
+    }
+
+    /// Counts one restart of `task` after a panic (D198). `task` is a fixed name (D-N-29).
+    pub(crate) fn task_restarted(&self, task: &'static str) {
+        self.task_restarts.get_or_create(&TaskLabel { task }).inc();
     }
 
     async fn refresh_eval_jobs(&self, state: &AppState) {
@@ -747,6 +774,13 @@ pub(crate) struct CheckLabel {
     pub(crate) check: StorageCheck,
 }
 
+/// The `task` label of `cetra_task_restarts_total`. The names are fixed in the code (D-N-29):
+/// `cetra_storage::STORAGE_TASKS` and the names the server's loops are spawned with.
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+pub(crate) struct TaskLabel {
+    pub(crate) task: &'static str,
+}
+
 /// The `table` label of the storage WAL, flush and flush-time metrics.
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 pub(crate) struct TableLabel {
@@ -929,6 +963,8 @@ pub(crate) enum IngestOutcome {
 pub(crate) enum StorageCheck {
     spans_wal,
     scores_wal,
+    spans_flush,
+    scores_flush,
     objects_sync,
     catalog,
 }
@@ -1105,6 +1141,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn task_restarts_are_counted_and_rendered() {
+        let app = TestApp::new().await;
+        app.state.telemetry.task_restarted("retention");
+        app.state.telemetry.task_restarted("retention");
+        let text = render(&app).await;
+        assert_eq!(
+            sample(&text, "cetra_task_restarts_total{task=\"retention\"}"),
+            Some(2),
+            "{text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn storage_task_restarts_are_advanced_once() {
+        let app = TestApp::new().await;
+        let stats = StorageStats {
+            task_restarts: [2, 0, 0],
+            ..StorageStats::default()
+        };
+        app.state.telemetry.refresh_storage_counters(&stats);
+        app.state.telemetry.refresh_storage_counters(&stats);
+        let text = render(&app).await;
+        assert_eq!(
+            sample(&text, "cetra_task_restarts_total{task=\"compaction\"}"),
+            Some(2),
+            "{text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn count_restart_counts_on_the_state() {
+        let app = TestApp::new().await;
+        crate::serve::count_restart(&app.state, "retention")();
+        let text = render(&app).await;
+        assert_eq!(
+            sample(&text, "cetra_task_restarts_total{task=\"retention\"}"),
+            Some(1),
+            "{text}"
+        );
+    }
+
+    #[tokio::test]
     async fn render_lists_the_base_metrics() {
         let app = TestApp::new().await;
         let text = render(&app).await;
@@ -1130,6 +1208,22 @@ mod tests {
         );
         assert_eq!(text.matches("# EOF").count(), 1, "{text}");
         assert!(text.trim_end().ends_with("# EOF"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn storage_failed_lists_the_flush_checks() {
+        let app = TestApp::new().await;
+        let text = render(&app).await;
+        assert_eq!(
+            sample(&text, "cetra_storage_failed{check=\"spans_flush\"}"),
+            Some(0),
+            "{text}"
+        );
+        assert_eq!(
+            sample(&text, "cetra_storage_failed{check=\"scores_flush\"}"),
+            Some(0),
+            "{text}"
+        );
     }
 
     #[tokio::test]

@@ -4,44 +4,191 @@ import Section from "../components/Section.astro";
 import SectionHeading from "../components/SectionHeading.astro";
 import { loadIntegrations, MIGRATING_GROUP } from "../data/integrations.mjs";
 
-const items = loadIntegrations().filter((item) => item.group !== MIGRATING_GROUP);
+const all = loadIntegrations().filter((item) => item.group !== MIGRATING_GROUP);
+
+const CATEGORIES = [
+  {
+    title: "LLM providers",
+    groups: ["Providers"],
+    priority: [
+      "OpenAI",
+      "Anthropic",
+      "Google Gen AI",
+      "Amazon Bedrock",
+      "Azure OpenAI",
+      "Mistral AI",
+      "Ollama",
+      "LiteLLM",
+    ],
+  },
+  {
+    title: "Frameworks & agents",
+    groups: ["Frameworks"],
+    priority: [
+      "Vercel AI SDK",
+      "OpenAI Agents SDK",
+      "LangChain",
+      "LangGraph",
+      "LlamaIndex",
+      "Pydantic AI",
+      "CrewAI",
+      "Claude Agent SDK",
+    ],
+  },
+  {
+    title: "Coding agents",
+    groups: ["Coding agents"],
+    priority: [
+      "Claude Code",
+      "Codex CLI",
+      "Gemini CLI",
+      "GitHub Copilot",
+      "OpenCode",
+      "Goose",
+      "Qwen Code",
+      "Pi",
+    ],
+  },
+  {
+    title: "Gateways, tools & OTel",
+    groups: ["Gateways", "Apps and tools", "Instrumentation libraries"],
+    priority: [
+      "OpenTelemetry GenAI",
+      "OpenInference",
+      "OpenLLMetry",
+      "MCP",
+      "LiteLLM Proxy",
+      "Envoy AI Gateway",
+      "Langflow",
+      "n8n",
+    ],
+  },
+] as const;
+
+const cards = CATEGORIES.map((cat) => {
+  const pool = all.filter((item) => (cat.groups as readonly string[]).includes(item.group));
+  const rank = (title: string) => {
+    const idx = (cat.priority as readonly string[]).indexOf(title);
+    return idx === -1 ? 999 : idx;
+  };
+  const sorted = [...pool].sort(
+    (a, b) => rank(a.title) - rank(b.title) || a.title.localeCompare(b.title),
+  );
+  const featured = sorted.slice(0, 8);
+  return {
+    title: cat.title,
+    total: pool.length,
+    featured,
+    remaining: Math.max(0, pool.length - featured.length),
+  };
+});
 ---
 
-<Section tone="ink" divider labelledby="integrations-title">
-  <SectionHeading
-    eyebrow="Integrations"
-    title="Works with your stack."
-    id="integrations-title"
-    lede="OpenTelemetry in, from any framework or coding agent. Each of these is covered by recorded or hand-written traces, or SDK tests, in the repository:"
-  />
-  <div class="pills">
-    {items.map((item) => <a class="pill" href={item.href}>{item.title}</a>)}
+<Section tone="ink" pad="md" labelledby="integrations-title">
+  <div class="head-row">
+    <SectionHeading
+      eyebrow="Integrations"
+      title={`Works with ${all.length} SDKs, frameworks and agents.`}
+      id="integrations-title"
+      lede="OpenTelemetry over HTTP and gRPC. Every integration is backed by captured traces or SDK tests in the repository."
+    />
+    <Button href="/integrations/" variant="secondary">Browse all {all.length}</Button>
   </div>
-  <div class="all">
-    <Button href="/integrations/" variant="ghost">All integrations →</Button>
+
+  <div class="grid">
+    {
+      cards.map((card) => (
+        <article class="cat-card">
+          <div class="cat-head">
+            <h3>{card.title}</h3>
+            <span class="count">{card.total}</span>
+          </div>
+          <div class="pills">
+            {card.featured.map((item) => (
+              <a class="pill" href={item.href}>
+                {item.title}
+              </a>
+            ))}
+            {card.remaining > 0 && (
+              <a class="pill pill--more" href="/integrations/">
+                +{card.remaining} more →
+              </a>
+            )}
+          </div>
+        </article>
+      ))
+    }
   </div>
 </Section>
 
 <style>
+  .head-row {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: flex-end;
+    gap: var(--space-5);
+  }
+  .grid {
+    margin-top: var(--space-6);
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-4);
+  }
+  .cat-card {
+    padding: var(--space-5);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--line);
+    background: var(--surface);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+  }
+  .cat-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+  }
+  .cat-head h3 {
+    font-size: var(--text-base);
+    color: var(--fg);
+  }
+  .count {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--fg-muted);
+    padding: 0.1rem 0.5rem;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+  }
   .pills {
     display: flex;
     flex-wrap: wrap;
-    gap: var(--space-3);
-    margin-top: var(--space-7);
+    gap: 0.5rem;
   }
   .pill {
-    font-size: var(--text-sm);
-    padding: var(--space-2) var(--space-4);
-    border: 1px solid var(--line);
+    font-size: var(--text-xs);
+    padding: 0.35rem 0.78rem;
+    border: 1px solid var(--line-strong);
     border-radius: 999px;
+    background: var(--c-ink);
     color: var(--fg);
     text-decoration: none;
+    transition: border-color 0.15s ease, color 0.15s ease;
   }
   .pill:hover {
     border-color: var(--accent);
+    color: var(--accent);
   }
-  .all {
-    margin-top: var(--space-6);
-    margin-left: -0.4rem;
+  .pill--more {
+    border-style: dashed;
+    color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  }
+  @media (max-width: 860px) {
+    .grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
 </style>

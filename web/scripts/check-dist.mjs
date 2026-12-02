@@ -12,6 +12,8 @@ const needles = [
   "EXAMPLE0EXAMPLE0",
   // The banner of the `demo` build (D-C-22).
   "exploring a demo with sample data",
+  "cetra:embed-ready",
+  "installEmbedFetch",
 ];
 
 let files = [];

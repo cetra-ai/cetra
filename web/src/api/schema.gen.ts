@@ -619,7 +619,7 @@ export interface paths {
         put?: never;
         /**
          * Delete a user
-         * @description Needs a `control_plane` bearer token with the `users` scope. The user is named by its OIDC subject at the control plane's provider (`entitlements.control_plane_provider`), or, when no identity has that subject, by its email if that user has no identity at that provider (D-S-9). The email is checked only then (400 for an invalid one). Deletes the user in one transaction. Its invites and API keys stay, without their creator. Orgs where the user was the only owner stay, without an owner, and are listed in `sole_owner_of` for the control plane to resolve. An unknown user answers 200 with an empty list, so a retry is safe. An instance admin cannot be managed (403 `forbidden`).
+         * @description Needs a `control_plane` bearer token with the `users` scope. The user is named by its OIDC subject at the control plane's provider (`entitlements.control_plane_provider`), or, when no identity has that subject, by its email if that user has no identity at that provider (D-S-9). The email is checked only then (400 for an invalid one). Deletes the user in one transaction and answers its id in this cell as `user_id`, for the control plane to delete what it keeps under that id. Its invites and API keys stay, without their creator. Orgs where the user was the only owner stay, without an owner, and are listed in `sole_owner_of` for the control plane to resolve. An unknown user answers 200 without `user_id` and with an empty list, so a retry is safe; the control plane keeps the id from the first answer. An instance admin cannot be managed (403 `forbidden`).
          */
         post: operations["post_internal_user_delete"];
         delete?: never;
@@ -7847,6 +7847,13 @@ export interface components {
              *     plane resolves them.
              */
             sole_owner_of: string[];
+            /**
+             * Format: uuid
+             * @description The deleted user's id in this cell, for the control plane to delete what it keeps under
+             *     that id (product analytics). Absent when no user matched, as on a retry: the control
+             *     plane keeps the id from the first answer.
+             */
+            user_id?: string;
         };
         /**
          * @description Body of the `users` routes (D-P-39, D-S-9): the user's subject at the control plane's
@@ -14193,7 +14200,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The user is deleted, with the orgs it solely owned. */
+            /** @description The user is deleted, with its id and the orgs it solely owned. */
             200: {
                 headers: {
                     [name: string]: unknown;

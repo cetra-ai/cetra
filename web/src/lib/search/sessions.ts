@@ -1,4 +1,5 @@
 import type { Schema } from "@/api/types";
+import { type EmbedFocus, isEmbedMode } from "@/lib/embed";
 import {
   FILTER_MAX,
   parseEnum,
@@ -51,6 +52,8 @@ export type SessionPageSearch = {
   trace?: string;
   eval?: 1;
   exp?: 1;
+  /** Embed-only single-pane focus mode: renders only the conversation turns list. */
+  focus?: EmbedFocus;
 };
 
 /** Fixed column ids, plus `score:<name>` for a non-empty name. */
@@ -87,10 +90,12 @@ export function parseSessionPageSearch(search: Record<string, unknown>): Session
   const trace = parseHex(search.trace, 32);
   const evalOn = parseFlag(search.eval);
   const expOn = parseFlag(search.exp);
+  const focus = isEmbedMode() && search.focus === "conversation" ? "conversation" : undefined;
   return {
     ...(trace ? { trace } : {}),
     ...(evalOn ? { eval: 1 } : {}),
     ...(expOn ? { exp: 1 } : {}),
+    ...(focus ? { focus } : {}),
   };
 }
 

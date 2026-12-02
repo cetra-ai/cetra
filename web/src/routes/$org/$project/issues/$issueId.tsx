@@ -25,6 +25,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
+import { isEmbedMode } from "@/lib/embed";
 import { canAnnotate, canManageAlerts, canManageDatasets, canManageQueues } from "@/lib/roles";
 
 /** Most examples the page lists: the API returns at most this many (D-IC-16). */
@@ -85,19 +86,21 @@ function IssuePage() {
       <PageToolbar>
         <PageToolbarTitle
           back={
-            <BackLink
-              fallback={
-                <Link
-                  to="/$org/$project/issues"
-                  params={{ org, project }}
-                  aria-label="Back to issues"
-                  className={BACK_LINK_CLASS}
-                >
-                  <ChevronLeft aria-hidden="true" className="size-3.5" />
-                  Issues
-                </Link>
-              }
-            />
+            isEmbedMode() ? undefined : (
+              <BackLink
+                fallback={
+                  <Link
+                    to="/$org/$project/issues"
+                    params={{ org, project }}
+                    aria-label="Back to issues"
+                    className={BACK_LINK_CLASS}
+                  >
+                    <ChevronLeft aria-hidden="true" className="size-3.5" />
+                    Issues
+                  </Link>
+                }
+              />
+            )
           }
           label="Issue"
         >

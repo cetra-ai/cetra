@@ -137,18 +137,25 @@ pub(crate) async fn sweep_once(state: &AppState, now_ns: i64) -> Result<u64, Met
 
 /// The hourly sweep. A failed run is logged; the next tick tries again.
 pub(crate) fn spawn_agent_context_sweep(state: AppState) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(SWEEP_EVERY);
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    cetra_storage::supervise::spawn_restarting(
+        "agent_context_sweep",
+        None,
+        crate::serve::count_restart(&state, "agent_context_sweep"),
+        move || sweep_loop(state.clone()),
+    )
+}
+
+async fn sweep_loop(state: AppState) {
+    let mut interval = tokio::time::interval(SWEEP_EVERY);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    interval.tick().await;
+    loop {
         interval.tick().await;
-        loop {
-            interval.tick().await;
-            let now = state.clock.now_ns();
-            if let Err(error) = sweep_once(&state, now).await {
-                tracing::warn!(error = %error, "agent contexts could not be swept");
-            }
+        let now = state.clock.now_ns();
+        if let Err(error) = sweep_once(&state, now).await {
+            tracing::warn!(error = %error, "agent contexts could not be swept");
         }
-    })
+    }
 }
 
 #[cfg(test)]
