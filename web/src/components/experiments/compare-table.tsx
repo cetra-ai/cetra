@@ -14,9 +14,15 @@ import {
 } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { previewJson } from "@/lib/datasets";
-import { DIRECTION_CLASS, deltaDirection, deltaText, itemShortId } from "@/lib/experiments";
+import { deltaDirection, deltaText, itemShortId } from "@/lib/experiments";
 
 type DataType = Schema<"ScoreSummary">["data_type"];
+
+const DELTA_PILL_CLASS = {
+  better: "border-status-ok/25 bg-status-ok/12 text-status-ok",
+  worse: "border-status-error/25 bg-status-error/12 text-status-error",
+  same: "border-border/75 bg-foreground/[0.04] text-muted-foreground",
+} as const;
 
 /** The output preview of a cell: at most this many characters, shown in three lines. */
 const OUTPUT_PREVIEW_CHARS = 300;
@@ -36,7 +42,7 @@ export function ExperimentColumnHeader({
         to="/$org/$project/experiments"
         params={{ org, project }}
         search={{ experiment: experiment.id }}
-        className="rounded-sm underline-offset-4 outline-none hover:underline focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 focus-visible:outline-solid"
+        className="rounded-sm font-medium text-foreground underline-offset-4 outline-none hover:underline focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 focus-visible:outline-solid"
       >
         {experiment.name}
       </Link>
@@ -95,7 +101,7 @@ export function CompareTable({
   const baselineId = experiments[0]?.experiment.id;
   const dataTypes = scoreDataTypes(experiments);
   return (
-    <div className="overflow-hidden rounded-lg border bg-card card-elevated">
+    <div className="overflow-hidden rounded-lg border border-border/75 bg-card card-elevated">
       <Table aria-label="Items">
         <TableHeader>
           <TableRow>
@@ -122,16 +128,18 @@ export function CompareTable({
                   }
                 }}
               >
-                <TableCell>
-                  <span className="font-mono text-body">{itemShortId(row.dataset_item_id)}</span>
+                <TableCell className="align-top">
+                  <span className="font-mono text-body text-muted-foreground">
+                    {itemShortId(row.dataset_item_id)}
+                  </span>
                 </TableCell>
-                <TableCell>
+                <TableCell className="align-top">
                   <span className="block max-w-[200px] truncate font-mono text-body">
                     {previewJson(row.input)}
                   </span>
                 </TableCell>
-                <TableCell>
-                  <span className="block max-w-[200px] truncate font-mono text-body">
+                <TableCell className="align-top">
+                  <span className="block max-w-[200px] truncate font-mono text-body text-muted-foreground">
                     {previewJson(row.expected_output)}
                   </span>
                 </TableCell>
@@ -195,28 +203,38 @@ const CellView = memo(function CellView({
 }) {
   const scores = Object.entries(cell.scores);
   return (
-    <div className="relative flex max-w-sm flex-col gap-2">
-      {cell.improved || cell.regressed ? (
-        <div className="absolute top-0 right-0 flex gap-1">
-          {cell.improved ? (
-            <span title="Improved" className="text-body leading-none text-status-ok">
-              ▲<span className="sr-only">Improved</span>
-            </span>
-          ) : null}
-          {cell.regressed ? (
-            <span title="Regressed" className="text-body leading-none text-status-error">
-              ▼<span className="sr-only">Regressed</span>
-            </span>
-          ) : null}
+    <div className="flex max-w-sm flex-col gap-2">
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          {cell.output === undefined ? (
+            <p className="text-body text-muted-foreground">No output</p>
+          ) : (
+            <p className="line-clamp-3 font-mono text-body whitespace-pre-wrap">
+              {previewJson(cell.output, OUTPUT_PREVIEW_CHARS)}
+            </p>
+          )}
         </div>
-      ) : null}
-      {cell.output === undefined ? (
-        <p className="text-body text-muted-foreground">No output</p>
-      ) : (
-        <p className="line-clamp-3 font-mono text-body whitespace-pre-wrap">
-          {previewJson(cell.output, OUTPUT_PREVIEW_CHARS)}
-        </p>
-      )}
+        {cell.improved || cell.regressed ? (
+          <div className="flex shrink-0 items-center gap-1 pt-0.5">
+            {cell.improved ? (
+              <span
+                title="Improved"
+                className="inline-flex items-center rounded-full bg-status-ok/12 px-1.5 py-0.5 leading-none font-mono text-caption font-semibold text-status-ok"
+              >
+                ▲<span className="sr-only">Improved</span>
+              </span>
+            ) : null}
+            {cell.regressed ? (
+              <span
+                title="Regressed"
+                className="inline-flex items-center rounded-full bg-status-error/12 px-1.5 py-0.5 leading-none font-mono text-caption font-semibold text-status-error"
+              >
+                ▼<span className="sr-only">Regressed</span>
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
       {cell.error === undefined ? null : (
         <Tooltip>
           <TooltipTrigger asChild>
@@ -231,7 +249,10 @@ const CellView = memo(function CellView({
             const dataType = dataTypes.get(name);
             if (baseline) {
               return (
-                <span key={name} className="rounded border px-1.5 text-caption tabular-nums">
+                <span
+                  key={name}
+                  className="rounded-full border border-border/75 bg-foreground/[0.04] px-2 py-0.5 leading-none font-mono text-caption text-muted-foreground tabular-nums"
+                >
                   {`${name} ${value.toFixed(3)}`}
                 </span>
               );
@@ -245,7 +266,7 @@ const CellView = memo(function CellView({
               <Badge
                 key={name}
                 variant="outline"
-                className={`text-caption tabular-nums ${DIRECTION_CLASS[deltaDirection(difference, dataType)]}`}
+                className={`leading-none font-mono tabular-nums ${DELTA_PILL_CLASS[deltaDirection(difference, dataType)]}`}
               >
                 {`${name} ${deltaText(difference, dataType)}`}
               </Badge>

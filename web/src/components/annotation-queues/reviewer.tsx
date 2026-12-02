@@ -332,13 +332,19 @@ export function Reviewer({ queueId, itemId }: { queueId: string; itemId: string 
   }
 
   const panel = (
-    <section aria-label="Review" className="flex h-full min-h-0 flex-col overflow-hidden">
-      <div className="flex shrink-0 flex-col gap-2 border-b bg-surface/40 px-3.5 py-2.5">
+    <section
+      aria-label="Review"
+      className="flex h-full min-h-0 flex-col overflow-hidden bg-surface/30"
+    >
+      <div className="flex shrink-0 flex-col gap-2 border-b border-border/75 bg-surface/65 px-3.5 py-2.5">
         <QueueProgress counts={q.counts} />
         {q.instructions ? (
-          <details open className="rounded-md border bg-card px-2.5 py-2">
-            <summary className="cursor-pointer text-ui">Instructions</summary>
-            <div className="mt-1.5 max-h-40 overflow-y-auto">
+          <details
+            open
+            className="rounded-lg border border-border/75 bg-card card-elevated px-3 py-2"
+          >
+            <summary className="cursor-pointer text-body font-medium">Instructions</summary>
+            <div className="mt-1.5 max-h-40 overflow-y-auto text-muted-foreground">
               <Markdown text={q.instructions} />
             </div>
           </details>
@@ -352,7 +358,7 @@ export function Reviewer({ queueId, itemId }: { queueId: string; itemId: string 
         {form}
         <FormError message={actionError} />
       </div>
-      <div className="flex shrink-0 flex-wrap items-center gap-2 border-t bg-surface/60 px-3.5 py-2.5">
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border/75 bg-surface/75 px-3.5 py-2.5">
         {member && pending ? (
           <Button
             disabled={busy || blocked || !formReady}
@@ -364,12 +370,18 @@ export function Reviewer({ queueId, itemId }: { queueId: string; itemId: string 
             Complete and next
           </Button>
         ) : null}
-        <Button variant="outline" disabled={busy} onClick={next}>
+        <Button
+          variant="outline"
+          className="font-normal text-foreground/80 hover:text-foreground"
+          disabled={busy}
+          onClick={next}
+        >
           Next
         </Button>
         {member && pending ? (
           <Button
             variant="outline"
+            className="font-normal text-foreground/80 hover:text-foreground"
             disabled={busy || blocked}
             onClick={() => {
               setSkipOpen(true);
@@ -381,6 +393,7 @@ export function Reviewer({ queueId, itemId }: { queueId: string; itemId: string 
         ) : null}
         <Button
           variant="outline"
+          className="font-normal text-foreground/80 hover:text-foreground"
           disabled={busy}
           onClick={() => {
             router.history.back();
@@ -391,6 +404,7 @@ export function Reviewer({ queueId, itemId }: { queueId: string; itemId: string 
         {member && !pending ? (
           <Button
             variant="outline"
+            className="font-normal text-foreground/80 hover:text-foreground"
             disabled={busy || !formReady}
             onClick={() => {
               void saveEdits();
@@ -402,6 +416,7 @@ export function Reviewer({ queueId, itemId }: { queueId: string; itemId: string 
         {member && !pending ? (
           <Button
             variant="outline"
+            className="font-normal text-foreground/80 hover:text-foreground"
             disabled={busy}
             onClick={() => {
               void reopenItem();

@@ -182,41 +182,65 @@ export function EvaluatorOverview({
             ) : null}
           </div>
         ) : (
-          <Table aria-label="Rules using this evaluator">
-            <TableHeader>
-              <TableRow>
-                <TableHead>Name</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead>Target</TableHead>
-                <TableHead>Sample</TableHead>
-                <TableHead>Jobs, last 24 h</TableHead>
-                <TableHead>Spend</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {rules.map((rule) => (
-                <TableRow key={rule.id}>
-                  <TableCell>
-                    <Link
-                      to="/$org/$project/online-rules"
-                      params={{ org, project }}
-                      search={{ rule: rule.id }}
-                      className="rounded-sm underline-offset-4 outline-none hover:underline focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 focus-visible:outline-solid"
-                    >
-                      {rule.name}
-                    </Link>
-                  </TableCell>
-                  <TableCell>
-                    <Badge variant="outline">{ruleStatusLabel(rule)}</Badge>
-                  </TableCell>
-                  <TableCell>{rule.target === "trace" ? "Traces" : "Spans"}</TableCell>
-                  <TableCell>{sampleText(rule.sample_rate)}</TableCell>
-                  <TableCell>{jobsText(rule.jobs_last_24h)}</TableCell>
-                  <TableCell>{formatCost(rule.spend?.spent_usd ?? 0)}</TableCell>
+          <div className="overflow-hidden rounded-lg border border-border/75 bg-card card-elevated">
+            <Table aria-label="Rules using this evaluator">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Name</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead>Target</TableHead>
+                  <TableHead>Sample</TableHead>
+                  <TableHead>Jobs, last 24 h</TableHead>
+                  <TableHead>Spend</TableHead>
                 </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+              </TableHeader>
+              <TableBody>
+                {rules.map((rule) => {
+                  const statusLabel = ruleStatusLabel(rule);
+                  return (
+                    <TableRow key={rule.id}>
+                      <TableCell>
+                        <Link
+                          to="/$org/$project/online-rules"
+                          params={{ org, project }}
+                          search={{ rule: rule.id }}
+                          className="rounded-sm font-medium text-foreground underline-offset-4 outline-none hover:underline focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 focus-visible:outline-solid"
+                        >
+                          {rule.name}
+                        </Link>
+                      </TableCell>
+                      <TableCell>
+                        <Badge
+                          variant="outline"
+                          className={
+                            statusLabel === "Active"
+                              ? "border-status-ok/30 bg-status-ok/10 text-status-ok"
+                              : rule.enabled
+                                ? "border-status-warn/30 bg-status-warn/10 text-status-warn"
+                                : "border-border/75 bg-foreground/[0.04] text-muted-foreground"
+                          }
+                        >
+                          {statusLabel}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="text-muted-foreground">
+                        {rule.target === "trace" ? "Traces" : "Spans"}
+                      </TableCell>
+                      <TableCell className="font-mono text-muted-foreground tabular-nums">
+                        {sampleText(rule.sample_rate)}
+                      </TableCell>
+                      <TableCell className="font-mono text-muted-foreground tabular-nums">
+                        {jobsText(rule.jobs_last_24h)}
+                      </TableCell>
+                      <TableCell className="font-mono text-muted-foreground tabular-nums">
+                        {formatCost(rule.spend?.spent_usd ?? 0)}
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          </div>
         )}
       </section>
 
@@ -307,9 +331,9 @@ function ExperimentsWithScore({
 
 function Tile({ label, value, sub }: { label: string; value: string; sub?: string }) {
   return (
-    <div className="flex flex-col gap-0.5 rounded-md border px-3 py-2">
+    <div className="flex flex-col gap-1 rounded-lg border border-border/75 bg-card card-elevated px-3.5 py-2.5">
       <dt className="text-caption text-muted-foreground">{label}</dt>
-      <dd className="text-ui font-medium tabular-nums">{value}</dd>
+      <dd className="font-mono text-heading font-semibold tabular-nums">{value}</dd>
       {sub !== undefined ? <dd className="text-caption text-muted-foreground">{sub}</dd> : null}
     </div>
   );

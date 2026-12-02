@@ -30,7 +30,7 @@ export function statsById(data: EvaluatorStats[] | undefined): Map<string, Evalu
 }
 
 function Dash() {
-  return <span className="text-ui text-muted-foreground">—</span>;
+  return <span className="font-mono text-ui text-muted-foreground">—</span>;
 }
 
 function Loading() {
@@ -53,7 +53,7 @@ export function RunsCell({ stats, pending }: StatsState) {
         label="Runs per day, last 7 days"
       />
       <span
-        className={cn("text-ui tabular-nums", total === 0 ? "text-muted-foreground" : undefined)}
+        className={`text-ui ${cn("font-mono tabular-nums", total === 0 ? "text-muted-foreground" : undefined)}`}
       >
         {total}
       </span>
@@ -72,7 +72,7 @@ export function ErrorsCell({ stats, pending }: StatsState) {
   const { done, failed } = stats.jobs;
   return (
     <span
-      className={cn("text-ui tabular-nums", errorRateTone(rate))}
+      className={`text-ui ${cn("font-mono tabular-nums", errorRateTone(rate))}`}
       title={`${failed} failed of ${done + failed} runs`}
     >
       {`${(rate * 100).toFixed(1)}%`}
@@ -91,7 +91,7 @@ export function AvgCostCell({ stats, pending }: StatsState) {
   return cost === undefined ? (
     <Dash />
   ) : (
-    <span className="text-ui tabular-nums">{formatCost(cost)}</span>
+    <span className="font-mono text-ui tabular-nums">{formatCost(cost)}</span>
   );
 }
 
@@ -106,7 +106,7 @@ export function LatencyP50Cell({ stats, pending }: StatsState) {
   const p95 = stats?.jobs.latency_p95_ms;
   return (
     <span
-      className="text-ui tabular-nums"
+      className="font-mono text-ui tabular-nums"
       title={p95 === undefined ? undefined : `p95 ${formatDuration(p95 * 1_000_000)}`}
     >
       {formatDuration(p50 * 1_000_000)}
@@ -144,7 +144,7 @@ export function ResultCell({ stats, pending }: StatsState) {
   const trend = stats.scores.data_type === "numeric" || stats.scores.data_type === "boolean";
   return (
     <div className="flex items-center gap-2 whitespace-nowrap">
-      <span className="text-ui tabular-nums">{text}</span>
+      <span className="font-mono text-ui tabular-nums">{text}</span>
       {trend ? (
         <Sparkline
           values={stats.scores.daily.map((point) => point.value ?? 0)}

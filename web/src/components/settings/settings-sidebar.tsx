@@ -60,7 +60,8 @@ function ProjectNavList({
             isActive={Boolean(matchRoute({ to: item.to, params: { org, project: slug } }))}
           >
             <Link to={item.to} params={{ org, project: slug }}>
-              {item.label}
+              <item.icon aria-hidden="true" />
+              <span>{item.label}</span>
             </Link>
           </SidebarMenuButton>
         </SidebarMenuItem>
@@ -80,7 +81,8 @@ function OrgNavList({ org, items }: { org: string; items: OrgNavItems }) {
             isActive={Boolean(matchRoute({ to: item.to, params: { org } }))}
           >
             <Link to={item.to} params={{ org }}>
-              {item.label}
+              <item.icon aria-hidden="true" />
+              <span>{item.label}</span>
             </Link>
           </SidebarMenuButton>
         </SidebarMenuItem>
@@ -178,11 +180,17 @@ export function SettingsSidebar({
                 }
               }}
             >
-              <TabsList aria-label="Settings scope" className="grid w-full grid-cols-2">
-                <TabsTrigger value="project" className="min-w-0 truncate">
+              <TabsList
+                aria-label="Settings scope"
+                className="grid w-full grid-cols-2 rounded-md border border-border/70 bg-foreground/[0.04] p-0.5"
+              >
+                <TabsTrigger
+                  value="project"
+                  className="min-w-0 truncate rounded-[4px] text-caption"
+                >
                   {projectName.length > 0 ? projectName : "Project"}
                 </TabsTrigger>
-                <TabsTrigger value="org" className="min-w-0 truncate">
+                <TabsTrigger value="org" className="min-w-0 truncate rounded-[4px] text-caption">
                   Organization
                 </TabsTrigger>
               </TabsList>
@@ -191,7 +199,7 @@ export function SettingsSidebar({
           <Input
             aria-label="Filter settings"
             placeholder="Filter settings"
-            className="h-7 text-body"
+            className="h-7 border-border/50 bg-foreground/[0.04] text-body"
             value={filter}
             onChange={(event) => setFilter(event.target.value)}
           />
@@ -216,7 +224,7 @@ export function SettingsSidebar({
             <Link
               to="/$org/settings/plan"
               params={{ org }}
-              className="flex flex-col gap-1.5 rounded-md p-2 hover:bg-sidebar-accent"
+              className="flex flex-col gap-1.5 rounded-lg border border-sidebar-border/70 bg-foreground/[0.025] p-2.5 transition-colors hover:bg-sidebar-accent"
             >
               <span className="text-caption font-medium text-muted-foreground">Usage</span>
               <UsageMeter

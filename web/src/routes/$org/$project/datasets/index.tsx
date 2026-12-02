@@ -189,7 +189,7 @@ function DatasetsPage() {
                   onChange={(event) => {
                     setText(event.target.value);
                   }}
-                  className="h-7 w-56 text-body"
+                  className="h-7 w-56 border-border/50 bg-foreground/[0.04] text-caption"
                 />
               </PageToolbar>
               {query.isPending ? (

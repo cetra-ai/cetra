@@ -42,10 +42,10 @@ function FieldValue({ value }: { value: unknown }) {
 
 function FieldEntry({ name, type, value }: { name: string; type: string; value: unknown }) {
   return (
-    <div className="border-b py-2">
+    <div className="border-b border-row-line py-2.5 last:border-b-0">
       <div className="flex items-center gap-2">
         <span className="min-w-0 truncate font-mono text-body">{name}</span>
-        <span className="text-caption text-muted-foreground">{type}</span>
+        <span className="font-mono text-caption text-muted-foreground">{type}</span>
         <span className="ml-auto">
           <CopyButton value={rawText(value)} label={name} />
         </span>

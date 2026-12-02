@@ -42,7 +42,7 @@ export function TurnToolbar({
   stepsReady: boolean;
 }) {
   return (
-    <div className="flex flex-wrap items-center gap-2 border-b bg-surface/30 px-4 py-2">
+    <div className="flex flex-wrap items-center gap-2 border-b bg-background px-4 py-2">
       <Input
         aria-label="Search turns"
         placeholder="Search turns"
@@ -60,13 +60,14 @@ export function TurnToolbar({
           <Toggle
             key={id}
             size="sm"
-            className="h-6 px-2"
+            className="h-6 rounded-full border border-border/75 px-2.5 text-caption font-normal aria-pressed:border-primary/35 aria-pressed:bg-primary/10"
             pressed={filters.has(id)}
             onPressedChange={() => {
               onToggleFilter(id);
             }}
           >
-            {label} <span className="num">{counts[id]}</span>
+            <span className={filters.has(id) ? "text-primary" : "text-foreground/80"}>{label}</span>{" "}
+            <span className="num text-muted-foreground">{counts[id]}</span>
           </Toggle>
         );
       })}

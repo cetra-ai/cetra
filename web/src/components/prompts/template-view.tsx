@@ -120,7 +120,7 @@ export function TemplateTab({
             to="/$org/$project/traces"
             params={{ org, project }}
             search={tracesSearchFor(prompt.name, version.version, "7d")}
-            className="self-center text-body underline-offset-4 hover:underline"
+            className="self-center text-body text-foreground/80 underline-offset-4 hover:text-foreground hover:underline"
           >
             Traces
           </Link>
@@ -129,6 +129,7 @@ export function TemplateTab({
               type="button"
               variant="outline"
               size="sm"
+              className="font-normal text-foreground/80 hover:text-foreground"
               disabled={!canManage}
               onClick={() => {
                 const next = draftOf(version);
@@ -305,6 +306,19 @@ export function TemplateTab({
   );
 }
 
+function roleTone(role: string): string {
+  if (role === "system") {
+    return "text-cat-4";
+  }
+  if (role === "user") {
+    return "text-primary";
+  }
+  if (role === "assistant") {
+    return "text-status-ok";
+  }
+  return "text-muted-foreground";
+}
+
 /** The shown version's template, variables, placeholders, config and author. */
 function TemplateView({ version }: { version: PromptVersion }) {
   const entries = asChat(version.template);
@@ -312,19 +326,19 @@ function TemplateView({ version }: { version: PromptVersion }) {
     <div className="flex flex-col gap-4">
       {version.type === "text" ? (
         <section aria-label="Template">
-          <pre className="rounded-md border bg-muted/30 p-3 font-mono text-body whitespace-pre-wrap break-words">
+          <pre className="rounded-lg border border-border/75 bg-foreground/[0.025] p-3.5 font-mono text-body whitespace-pre-wrap break-words">
             {templateText(version.template, "text")}
           </pre>
         </section>
       ) : (
-        <ol aria-label="Messages" className="flex flex-col gap-2">
+        <ol aria-label="Messages" className="flex flex-col gap-2.5">
           {entries.map((entry, index) =>
             "type" in entry ? (
               <li
                 // The messages are rendered once, in order, so the position is a stable key.
                 // biome-ignore lint/suspicious/noArrayIndexKey: the messages are rendered once, in order
                 key={index}
-                className="text-body text-muted-foreground"
+                className="rounded-lg border border-dashed border-border/75 bg-foreground/[0.025] px-3 py-2 font-mono text-caption text-muted-foreground"
               >
                 {`Placeholder: ${entry.name}`}
               </li>
@@ -332,10 +346,14 @@ function TemplateView({ version }: { version: PromptVersion }) {
               <li
                 // biome-ignore lint/suspicious/noArrayIndexKey: the messages are rendered once, in order
                 key={index}
-                className="flex flex-col gap-1 rounded-md border p-3"
+                className="overflow-hidden rounded-lg border border-border/75 bg-card card-elevated"
               >
-                <span className="text-caption text-muted-foreground">{entry.role}</span>
-                <pre className="font-mono text-body whitespace-pre-wrap break-words">
+                <div className="border-b border-row-line bg-surface/50 px-3 py-1.5">
+                  <span className={`text-caption font-semibold capitalize ${roleTone(entry.role)}`}>
+                    {entry.role}
+                  </span>
+                </div>
+                <pre className="p-3 font-mono text-body whitespace-pre-wrap break-words">
                   {entry.content}
                 </pre>
               </li>
@@ -343,21 +361,25 @@ function TemplateView({ version }: { version: PromptVersion }) {
           )}
         </ol>
       )}
-      <dl className="grid gap-x-4 gap-y-2 text-body sm:grid-cols-[auto_1fr]">
+      <dl className="grid gap-x-4 gap-y-2 rounded-lg border border-border/75 bg-foreground/[0.025] p-3.5 text-body sm:grid-cols-[auto_1fr]">
         <dt className="text-muted-foreground">Variables</dt>
         <dd className="flex flex-wrap gap-1.5">
-          {version.variables.length === 0 ? <span>None</span> : null}
+          {version.variables.length === 0 ? (
+            <span className="text-muted-foreground">None</span>
+          ) : null}
           {version.variables.map((name) => (
-            <Badge key={name} variant="outline">
+            <Badge key={name} variant="outline" className="font-mono">
               {name}
             </Badge>
           ))}
         </dd>
         <dt className="text-muted-foreground">Placeholders</dt>
         <dd className="flex flex-wrap gap-1.5">
-          {version.placeholders.length === 0 ? <span>None</span> : null}
+          {version.placeholders.length === 0 ? (
+            <span className="text-muted-foreground">None</span>
+          ) : null}
           {version.placeholders.map((name) => (
-            <Badge key={name} variant="outline">
+            <Badge key={name} variant="outline" className="font-mono">
               {name}
             </Badge>
           ))}
@@ -365,7 +387,7 @@ function TemplateView({ version }: { version: PromptVersion }) {
         <dt className="text-muted-foreground">Config</dt>
         <dd>
           <section aria-label="Config">
-            <pre className="font-mono text-caption whitespace-pre-wrap">
+            <pre className="font-mono text-caption whitespace-pre-wrap text-foreground/90">
               {prettyJson(version.config)}
             </pre>
           </section>

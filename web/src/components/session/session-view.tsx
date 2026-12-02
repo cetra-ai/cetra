@@ -18,7 +18,6 @@ import { useSessionSteps } from "@/components/session/use-session-steps";
 import { useProject } from "@/components/shell/project-context";
 import { TimeText } from "@/components/time-text";
 import { MetricChip } from "@/components/trace/metric-chip";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Sheet,
@@ -123,12 +122,12 @@ function SessionLoaded({
         onShowErrors={failedIndex >= 0 ? showNextError : undefined}
       />
       {truncated ? (
-        <div className="shrink-0 border-b bg-muted px-3 py-1 text-caption">
+        <div className="shrink-0 border-b bg-surface/50 px-4 py-1.5 text-caption text-muted-foreground">
           Showing the first 1 000 turns
         </div>
       ) : null}
       {steps.truncated ? (
-        <div className="shrink-0 border-b bg-muted px-3 py-1 text-caption">
+        <div className="shrink-0 border-b bg-surface/50 px-4 py-1.5 text-caption text-muted-foreground">
           Some steps are not shown: this session has more than 5 000 steps per 100 turns.
         </div>
       ) : null}
@@ -171,7 +170,7 @@ function SessionHeader({
   const canAnnotateSession = canAnnotate(data.role);
   const ret = useListReturn("sessions");
   return (
-    <header className="flex shrink-0 flex-col gap-2 border-b bg-surface/40 px-4 py-3">
+    <header className="flex shrink-0 flex-col gap-1.5 border-b bg-background px-4 py-2.5">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <BackLink
           fallback={
@@ -200,7 +199,7 @@ function SessionHeader({
         <span aria-hidden="true" className="text-muted-foreground/60">
           /
         </span>
-        <span className="min-w-0 truncate text-title font-semibold select-text">
+        <span className="min-w-0 truncate font-mono text-title font-semibold select-text">
           {session.session_id}
         </span>
         <CopyButton value={session.session_id} label="session ID" />
@@ -208,7 +207,7 @@ function SessionHeader({
           <Link
             to="/$org/$project/users/$userId"
             params={{ org, project, userId: session.user_id }}
-            className="focus-ring rounded-sm font-mono text-body underline-offset-2 hover:underline"
+            className="focus-ring rounded-full border border-border/75 bg-muted/40 px-2 py-0.5 font-mono text-caption leading-none text-muted-foreground transition-colors hover:text-foreground"
           >
             {session.user_id}
           </Link>
@@ -219,6 +218,7 @@ function SessionHeader({
               type="button"
               variant="outline"
               size="xs"
+              className="font-normal text-foreground/80 hover:text-foreground"
               disabled={!canAnnotateSession}
               onClick={() => {
                 setAnnotating(true);
@@ -230,7 +230,7 @@ function SessionHeader({
           <AddToQueueButton target="session" items={[{ session_id: session.session_id }]} />
         </div>
       </div>
-      <div className="flex flex-wrap items-center gap-2 text-body text-muted-foreground">
+      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-caption text-muted-foreground">
         <MetricChip icon={Clock} label="Time span">
           <TimeText value={session.start_time} style="datetime" />
           <span aria-hidden="true"> → </span>
@@ -252,21 +252,21 @@ function SessionHeader({
         {session.error_count > 0 ? (
           <button
             type="button"
-            className="focus-ring inline-flex items-center gap-1 rounded-full border border-status-error/40 bg-status-error/10 px-1.5 py-0.5 text-body text-status-error disabled:opacity-50"
+            className="focus-ring inline-flex items-center gap-1 rounded-full border border-status-error/40 bg-status-error/10 px-2 py-0.5 text-caption font-medium leading-none text-status-error disabled:opacity-50"
             disabled={!onShowErrors}
             onClick={onShowErrors}
           >
-            <TriangleAlert aria-hidden="true" className="size-3.5" />
+            <TriangleAlert aria-hidden="true" className="size-3" />
             <span className="num">{session.error_count} errors</span>
           </button>
         ) : null}
         {session.tags.map((tag) => (
           <span
             key={tag}
-            className={cn(
-              "inline-flex rounded-sm border px-1.5 text-caption",
+            className={`text-caption ${cn(
+              "inline-flex rounded-full border px-2 py-0.5 leading-none",
               categoryClasses(tag).pill,
-            )}
+            )}`}
           >
             {tag}
           </span>
@@ -274,10 +274,13 @@ function SessionHeader({
         {[...session.scores]
           .sort((left, right) => left.name.localeCompare(right.name))
           .map((score) => (
-            <Badge key={score.score_id} variant="secondary" className="h-4 px-1.5 text-caption">
-              {score.name}{" "}
+            <span
+              key={score.score_id}
+              className="inline-flex items-center gap-1 rounded-full bg-muted/50 px-2 py-0.5 text-caption text-muted-foreground"
+            >
+              <span>{score.name}</span>{" "}
               <ScoreBadge name={score.name} value={score.value} text={badgeValue(score.value)} />
-            </Badge>
+            </span>
           ))}
         <QueuesChip sessionId={session.session_id} />
       </div>

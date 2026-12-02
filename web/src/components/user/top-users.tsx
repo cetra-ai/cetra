@@ -19,7 +19,7 @@ export function TopUsers({
   return (
     <section
       aria-label="Top users by cost"
-      className="flex h-8 shrink-0 items-center gap-2 overflow-x-auto border-b px-3 text-body"
+      className="flex h-9 shrink-0 items-center gap-2 overflow-x-auto border-b bg-surface/25 px-3.5 text-caption"
     >
       <span className="shrink-0 text-muted-foreground">Top by cost</span>
       {costly.map((user) => {
@@ -31,17 +31,22 @@ export function TopUsers({
             type="button"
             aria-label={`${name ?? user.user_id}: ${formatCost(cost)}`}
             onClick={() => onSelect(user.user_id)}
-            className="focus-ring relative inline-flex shrink-0 items-center gap-1.5 overflow-hidden rounded-md border px-2 py-0.5"
+            className="focus-ring relative inline-flex shrink-0 items-center gap-2 overflow-hidden rounded-md border border-border/75 bg-card px-2.5 py-0.5 transition-colors hover:border-border"
           >
             <span
               aria-hidden
-              className="absolute inset-y-0 left-0 bg-chart-1/15"
+              className="absolute inset-y-0 left-0 bg-primary/10"
               style={{ width: `${(cost / maxCost) * 100}%` }}
             />
-            <span className={cn("relative max-w-40 truncate", !name && "font-mono")}>
+            <span
+              className={cn(
+                "relative max-w-40 truncate font-medium text-foreground",
+                !name && "font-mono",
+              )}
+            >
               {name ?? user.user_id}
             </span>
-            <span className="num relative text-muted-foreground">{formatCost(cost)}</span>
+            <span className="num relative font-mono text-muted-foreground">{formatCost(cost)}</span>
           </button>
         );
       })}

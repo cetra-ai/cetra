@@ -437,6 +437,7 @@ function SessionsPage() {
                   columns={tableColumns}
                   rows={rows}
                   getRowId={(row) => row.session_id}
+                  rowTone={(row) => (row.error_count > 0 ? "error" : undefined)}
                   checkedIds={checkedIds}
                   onCheckedChange={(ids) => {
                     setSelection({ key: selectionKey, ids });

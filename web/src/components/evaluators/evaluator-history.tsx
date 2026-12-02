@@ -102,10 +102,14 @@ export function EvaluatorHistory({
                   type="button"
                   aria-current={isCurrent ? "true" : undefined}
                   onClick={() => setSelected(row.version)}
-                  className={`flex flex-col items-start rounded-md px-2 py-1.5 text-left text-ui hover:bg-muted ${isCurrent ? "bg-muted" : ""}`}
+                  className={`flex flex-col items-start rounded-md border px-2.5 py-1.5 text-left text-ui transition-colors hover:bg-row-hover ${
+                    isCurrent ? "border-primary/35 bg-primary/[0.08]" : "border-transparent"
+                  }`}
                 >
-                  <span className="font-mono text-body">v{row.version}</span>
-                  <TimeText value={row.created_at} style="datetime" />
+                  <span className="font-mono text-body font-medium">v{row.version}</span>
+                  <span className="font-mono text-caption text-muted-foreground tabular-nums">
+                    <TimeText value={row.created_at} style="datetime" />
+                  </span>
                 </button>
                 <div className="px-2 text-body text-muted-foreground">
                   <CreatedBy createdBy={row.created_by} />
@@ -159,24 +163,28 @@ function DiffBody({ current, diff }: { current: Version; diff: VersionDiff }) {
       {diff.name ? <p className="text-ui">{nameText(diff.name)}</p> : null}
       {diff.prompt ? <Prompt lines={diff.prompt} /> : null}
       {fields.length > 0 ? (
-        <Table aria-label="Changed fields">
-          <TableHeader>
-            <TableRow>
-              <TableHead>Field</TableHead>
-              <TableHead>Before</TableHead>
-              <TableHead>After</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {fields.map(({ field, change }) => (
-              <TableRow key={field}>
-                <TableCell className="font-mono text-body">{field}</TableCell>
-                <TableCell className="font-mono text-body">{formatValue(change.before)}</TableCell>
-                <TableCell className="font-mono text-body">{formatValue(change.after)}</TableCell>
+        <div className="overflow-hidden rounded-lg border border-border/75 bg-card card-elevated">
+          <Table aria-label="Changed fields">
+            <TableHeader>
+              <TableRow>
+                <TableHead>Field</TableHead>
+                <TableHead>Before</TableHead>
+                <TableHead>After</TableHead>
               </TableRow>
-            ))}
-          </TableBody>
-        </Table>
+            </TableHeader>
+            <TableBody>
+              {fields.map(({ field, change }) => (
+                <TableRow key={field}>
+                  <TableCell className="font-mono text-body font-medium">{field}</TableCell>
+                  <TableCell className="font-mono text-body text-muted-foreground">
+                    {formatValue(change.before)}
+                  </TableCell>
+                  <TableCell className="font-mono text-body">{formatValue(change.after)}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
       ) : null}
     </div>
   );
@@ -184,7 +192,7 @@ function DiffBody({ current, diff }: { current: Version; diff: VersionDiff }) {
 
 function Prompt({ lines }: { lines: DiffLine[] }) {
   return (
-    <pre className="font-mono text-body whitespace-pre-wrap">
+    <pre className="overflow-hidden rounded-lg border border-border/75 bg-card card-elevated py-1 font-mono text-caption whitespace-pre-wrap">
       {lines.map((line, index) => (
         <div
           // The lines of one diff never reorder, so their position is a stable key.
@@ -193,10 +201,10 @@ function Prompt({ lines }: { lines: DiffLine[] }) {
           data-op={line.op}
           className={
             line.op === "added"
-              ? "bg-status-ok/12"
+              ? "bg-status-ok/12 px-3 py-0.5 text-status-ok"
               : line.op === "removed"
-                ? "bg-status-error/12"
-                : "text-muted-foreground"
+                ? "bg-status-error/12 px-3 py-0.5 text-status-error"
+                : "px-3 py-0.5 text-muted-foreground"
           }
         >
           {line.op === "added" ? "+ " : line.op === "removed" ? "- " : "  "}

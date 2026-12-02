@@ -17,7 +17,10 @@ export function ReadOnlyCodeField({
     <div className="flex flex-col gap-1.5">
       <Label htmlFor={id}>{label}</Label>
       <div className="flex items-center gap-1">
-        <code id={id} className="rounded-md border bg-muted px-2 py-1 font-mono text-body">
+        <code
+          id={id}
+          className="rounded-md border border-border/50 bg-foreground/[0.04] px-2.5 py-1 font-mono text-body"
+        >
           {value}
         </code>
         <CopyButton value={value} label={label.toLowerCase()} />

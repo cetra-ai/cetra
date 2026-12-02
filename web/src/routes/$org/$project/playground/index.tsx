@@ -1134,6 +1134,7 @@ function PlaygroundWorkspace({
               type="button"
               variant="ghost"
               size="sm"
+              className="font-normal text-foreground/80 hover:text-foreground"
               onClick={() => {
                 setRecentOpen(true);
               }}
@@ -1145,6 +1146,7 @@ function PlaygroundWorkspace({
               type="button"
               variant="ghost"
               size="sm"
+              className="font-normal text-foreground/80 hover:text-foreground"
               disabled={draft.columns.length >= COLUMN_LIMIT}
               onClick={addColumn}
             >
@@ -1156,6 +1158,7 @@ function PlaygroundWorkspace({
                 type="button"
                 variant="outline"
                 size="sm"
+                className="font-normal text-foreground/80 hover:text-foreground"
                 disabled={!canManage}
                 onClick={() => {
                   setSaveOpen(true);
@@ -1187,13 +1190,15 @@ function PlaygroundWorkspace({
         }
       >
         {sourceText(draft.source) === undefined ? null : (
-          <p className="text-caption text-muted-foreground">{sourceText(draft.source)}</p>
+          <p className="inline-flex items-center rounded-full border border-border/75 bg-foreground/[0.04] px-2.5 py-0.5 leading-none font-mono text-caption text-muted-foreground">
+            {sourceText(draft.source)}
+          </p>
         )}
       </PageToolbar>
       <div className="flex min-h-0 flex-1 flex-col gap-3 p-3">
         <FormError message={formError} />
         {cut ? (
-          <p className="border-b bg-muted px-3 py-1 text-caption">
+          <p className="rounded-lg border border-status-warn/30 bg-status-warn/10 px-3 py-1.5 text-caption text-status-warn">
             This span was cut at ingest; the playground shows what was stored.
           </p>
         ) : null}

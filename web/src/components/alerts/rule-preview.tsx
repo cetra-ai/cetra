@@ -64,7 +64,7 @@ export function RulePreview(props: { org: string; project: string; values: RuleF
   const preview = previewQuery(values);
   if (preview === undefined) {
     return (
-      <div className="rounded-md border border-dashed p-4 text-body text-muted-foreground">
+      <div className="rounded-lg border border-dashed border-border/75 bg-foreground/[0.015] p-4 text-body text-muted-foreground">
         No preview for LLM span latency. The dashboard shows it per model.
       </div>
     );
@@ -169,8 +169,8 @@ function IssuePreviewBody({
 
 function PreviewFrame({ body, caption }: { body: ReactNode; caption: string }) {
   return (
-    <div className="flex flex-col gap-2">
-      <h2 className="text-body font-medium">Preview</h2>
+    <div className="flex flex-col gap-2.5 rounded-lg border bg-card p-3.5 card-elevated">
+      <h2 className="text-body font-semibold text-foreground">Preview</h2>
       {body}
       <p className="text-caption text-muted-foreground">{caption}</p>
     </div>

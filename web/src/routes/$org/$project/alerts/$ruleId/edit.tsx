@@ -71,7 +71,7 @@ function EditRulePage() {
         </PageToolbarTitle>
       </PageToolbar>
       <div className="min-h-0 flex-1 overflow-auto">
-        <div className={cn("flex flex-col gap-6 px-3 py-3", "max-w-5xl")}>
+        <div className={cn("flex flex-col gap-6 px-4 py-4", "max-w-5xl")}>
           <RuleForm org={org} project={project} rule={rule} onSaved={toRule} onCancel={toRule} />
         </div>
       </div>

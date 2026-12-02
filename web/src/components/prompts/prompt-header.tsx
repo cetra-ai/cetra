@@ -136,7 +136,7 @@ export function PromptHeader({
   }
 
   return (
-    <header className="flex min-h-9 flex-wrap items-center gap-2 border-b bg-surface/40 px-3 py-1.5">
+    <header className="flex min-h-9 flex-wrap items-center gap-2 border-b border-border/75 bg-surface/45 px-3 py-1.5">
       <nav aria-label="Prompt" className="flex min-w-0 items-center gap-1.5">
         <BackLink
           fallback={
@@ -162,7 +162,11 @@ export function PromptHeader({
       <Badge variant="outline">{prompt.type === "chat" ? "Chat" : "Text"}</Badge>
       <div className="ml-auto flex flex-wrap items-center gap-1.5">
         <Select value={pickerValue} onValueChange={onChooseVersion}>
-          <SelectTrigger aria-label="Version" size="sm" className="w-fit text-body">
+          <SelectTrigger
+            aria-label="Version"
+            size="sm"
+            className="w-fit border-border/50 bg-foreground/[0.04] font-mono text-body"
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -180,7 +184,12 @@ export function PromptHeader({
             {hasNextPage ? <SelectItem value={LOAD_MORE}>Load more versions…</SelectItem> : null}
           </SelectContent>
         </Select>
-        <Button asChild variant="outline" size="sm">
+        <Button
+          asChild
+          variant="outline"
+          size="sm"
+          className="font-normal text-foreground/80 hover:text-foreground"
+        >
           <Link
             to="/$org/$project/playground"
             params={{ org, project }}
@@ -194,6 +203,7 @@ export function PromptHeader({
             type="button"
             variant="outline"
             size="sm"
+            className="font-normal text-foreground/80 hover:text-foreground"
             disabled={!canManage}
             onClick={() => {
               setDeleting(true);

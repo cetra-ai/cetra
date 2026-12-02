@@ -17,11 +17,11 @@ export function MetricChip({
   return (
     <span
       {...props}
-      className={`text-body ${cn("inline-flex items-center gap-1 text-muted-foreground", className)}`}
+      className={`text-caption ${cn("inline-flex items-center gap-1 text-muted-foreground", className)}`}
     >
-      <Icon aria-hidden="true" className="size-3.5 text-muted-foreground" />
+      <Icon aria-hidden="true" className="size-3 text-muted-foreground/75" />
       <span className="sr-only">{label}</span>
-      <span className="num text-foreground">{children}</span>
+      <span className="num text-foreground/85">{children}</span>
     </span>
   );
 }

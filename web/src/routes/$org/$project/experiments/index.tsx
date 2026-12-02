@@ -239,7 +239,11 @@ function ExperimentsPage() {
             });
           }}
         >
-          <SelectTrigger aria-label="Dataset" size="sm" className="w-fit min-w-44 text-body">
+          <SelectTrigger
+            aria-label="Dataset"
+            size="sm"
+            className="w-fit min-w-44 border-border/50 bg-foreground/[0.04] text-body"
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -275,7 +279,11 @@ function ExperimentsPage() {
             </p>
             <EvaluateSnippet datasetName={datasetName} />
             <div className="flex justify-center">
-              <Button variant="outline" asChild>
+              <Button
+                variant="outline"
+                className="font-normal text-foreground/80 hover:text-foreground"
+                asChild
+              >
                 <Link
                   to="/$org/$project/datasets"
                   params={{ org, project }}

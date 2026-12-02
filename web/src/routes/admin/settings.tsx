@@ -56,26 +56,36 @@ function AdminSettingsPage() {
 
   return (
     <div className="flex flex-col gap-6">
-      <p className="text-body text-muted-foreground">
+      <p className="text-caption text-muted-foreground">
         Read-only. Change them in cetra.toml or CETRA_* variables, then restart the server.
       </p>
       <SettingsCard title="Instance settings">
         <dl
           aria-label="Instance settings"
-          className="grid grid-cols-[minmax(10rem,max-content)_1fr] gap-x-6 gap-y-2 text-body"
+          className="grid grid-cols-[minmax(11rem,max-content)_1fr] gap-x-6 text-body"
         >
-          <dt className="text-muted-foreground">Public URL</dt>
-          <dd className="font-mono">{data.public_url}</dd>
-          <dt className="text-muted-foreground">Sign-up</dt>
-          <dd>{signupLabel(data.signup)}</dd>
-          <dt className="text-muted-foreground">Sign-up domains</dt>
-          <dd>{data.signup_domains.length > 0 ? data.signup_domains.join(", ") : "Any domain"}</dd>
-          <dt className="text-muted-foreground">Password sign-in</dt>
-          <dd>{data.password_enabled ? "Enabled" : "Instance admins only"}</dd>
-          <dt className="text-muted-foreground">Email verification</dt>
-          <dd>{data.email_verification_required ? "Required" : "Not required"}</dd>
-          <dt className="text-muted-foreground">Single sign-on required for</dt>
-          <dd>
+          <dt className="border-b border-row-line py-2 text-muted-foreground">Public URL</dt>
+          <dd className="border-b border-row-line py-2 font-mono">{data.public_url}</dd>
+          <dt className="border-b border-row-line py-2 text-muted-foreground">Sign-up</dt>
+          <dd className="border-b border-row-line py-2">{signupLabel(data.signup)}</dd>
+          <dt className="border-b border-row-line py-2 text-muted-foreground">Sign-up domains</dt>
+          <dd className="border-b border-row-line py-2">
+            {data.signup_domains.length > 0 ? data.signup_domains.join(", ") : "Any domain"}
+          </dd>
+          <dt className="border-b border-row-line py-2 text-muted-foreground">Password sign-in</dt>
+          <dd className="border-b border-row-line py-2">
+            {data.password_enabled ? "Enabled" : "Instance admins only"}
+          </dd>
+          <dt className="border-b border-row-line py-2 text-muted-foreground">
+            Email verification
+          </dt>
+          <dd className="border-b border-row-line py-2">
+            {data.email_verification_required ? "Required" : "Not required"}
+          </dd>
+          <dt className="border-b border-row-line py-2 text-muted-foreground">
+            Single sign-on required for
+          </dt>
+          <dd className="border-b border-row-line py-2">
             {data.enforce_sso_domains.length > 0
               ? data.enforce_sso_domains.join(", ")
               : "No domains"}
@@ -83,24 +93,26 @@ function AdminSettingsPage() {
               ? " — not enforced: needs an enterprise licence"
               : null}
           </dd>
-          <dt className="text-muted-foreground">Email (SMTP)</dt>
-          <dd>{data.smtp_enabled ? "Configured" : "Not configured"}</dd>
+          <dt className="border-b border-row-line py-2 text-muted-foreground">Email (SMTP)</dt>
+          <dd className="border-b border-row-line py-2">
+            {data.smtp_enabled ? "Configured" : "Not configured"}
+          </dd>
           {data.email_from ? (
             <>
-              <dt className="text-muted-foreground">From address</dt>
-              <dd>{data.email_from}</dd>
+              <dt className="border-b border-row-line py-2 text-muted-foreground">From address</dt>
+              <dd className="border-b border-row-line py-2">{data.email_from}</dd>
             </>
           ) : null}
-          <dt className="text-muted-foreground">Sign-in providers</dt>
-          <dd>
+          <dt className="border-b border-row-line py-2 text-muted-foreground">Sign-in providers</dt>
+          <dd className="border-b border-row-line py-2">
             {data.providers.length > 0
               ? data.providers
                   .map((provider) => `${provider.display_name} (${provider.id})`)
                   .join(", ")
               : "None"}
           </dd>
-          <dt className="text-muted-foreground">Trusted proxies</dt>
-          <dd className="font-mono">
+          <dt className="py-2 text-muted-foreground">Trusted proxies</dt>
+          <dd className="py-2 font-mono">
             {data.trusted_proxies.length > 0 ? data.trusted_proxies.join(", ") : "None"}
           </dd>
         </dl>

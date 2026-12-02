@@ -9,7 +9,9 @@ export function IdText({ value, kind, shown }: { value: string; kind: string; sh
       <span className="group/id inline-flex items-center gap-0.5">
         <Tooltip>
           <TooltipTrigger asChild>
-            <span className="font-mono">{shown ?? shortId(value)}</span>
+            <span className="font-mono text-caption text-muted-foreground">
+              {shown ?? shortId(value)}
+            </span>
           </TooltipTrigger>
           <TooltipContent>{value}</TooltipContent>
         </Tooltip>

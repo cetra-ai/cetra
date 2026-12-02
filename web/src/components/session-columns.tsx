@@ -98,7 +98,9 @@ function sessionColumnDefs(
       header: "Session",
       enableSorting: false,
       meta: { mono: true },
-      cell: ({ row }) => row.original.session_id,
+      cell: ({ row }) => (
+        <span className="font-medium text-foreground">{row.original.session_id}</span>
+      ),
     },
     {
       id: "first_message",
@@ -114,15 +116,23 @@ function sessionColumnDefs(
       size: 132,
       header: "Start",
       enableSorting: true,
-      cell: ({ row }) => <TimeText value={row.original.start_time} style="smart" />,
+      cell: ({ row }) => (
+        <span className="text-muted-foreground">
+          <TimeText value={row.original.start_time} style="smart" />
+        </span>
+      ),
     },
     {
       id: "last",
       accessorFn: (row) => row.end_time,
-      size: 168,
+      size: 144,
       header: "Last activity",
       enableSorting: true,
-      cell: ({ row }) => <RelativeTime value={row.original.end_time} />,
+      cell: ({ row }) => (
+        <span className="text-muted-foreground">
+          <RelativeTime value={row.original.end_time} />
+        </span>
+      ),
     },
     {
       id: "traces",
@@ -133,17 +143,21 @@ function sessionColumnDefs(
       meta: { align: "right" },
       cell: ({ row }) => (
         <BarCell value={row.original.trace_count} max={maxTraces}>
-          <span className="num">{row.original.trace_count}</span>
+          <span className="num text-foreground/90">{row.original.trace_count}</span>
         </BarCell>
       ),
     },
     {
       id: "user",
-      size: 140,
+      size: 132,
       header: "User",
       enableSorting: false,
       meta: { mono: true },
-      cell: ({ row }) => filterIdCell(row.original.user_id, "user", "user_id", "user", onFilter),
+      cell: ({ row }) => (
+        <span className="text-muted-foreground">
+          {filterIdCell(row.original.user_id, "user", "user_id", "user", onFilter)}
+        </span>
+      ),
     },
     {
       id: "duration",
@@ -152,31 +166,35 @@ function sessionColumnDefs(
       header: "Duration",
       enableSorting: false,
       meta: { align: "right" },
-      cell: ({ row }) => <span className="num">{formatDuration(row.original.duration_ns)}</span>,
+      cell: ({ row }) => (
+        <span className="num text-foreground/85">{formatDuration(row.original.duration_ns)}</span>
+      ),
     },
     {
       id: "tokens",
       accessorFn: (row) => row.total_tokens,
-      size: 80,
+      size: 84,
       header: "Tokens",
       enableSorting: false,
       meta: { align: "right" },
       cell: ({ row }) => (
         <BarCell value={row.original.total_tokens} max={maxTokens}>
-          <span className="num">{formatTokens(row.original.total_tokens)}</span>
+          <span className="num text-muted-foreground">
+            {formatTokens(row.original.total_tokens)}
+          </span>
         </BarCell>
       ),
     },
     {
       id: "cost",
       accessorFn: (row) => row.cost_total,
-      size: 88,
+      size: 92,
       header: "Cost",
       enableSorting: true,
       meta: { align: "right" },
       cell: ({ row }) => (
         <BarCell value={row.original.cost_total} max={maxCost}>
-          <span className="num">{formatCost(row.original.cost_total)}</span>
+          <span className="num text-muted-foreground">{formatCost(row.original.cost_total)}</span>
         </BarCell>
       ),
     },
@@ -188,7 +206,14 @@ function sessionColumnDefs(
       enableSorting: false,
       meta: { align: "right" },
       cell: ({ row }) => (
-        <span className={cn("num", row.original.error_count > 0 && "text-destructive")}>
+        <span
+          className={cn(
+            "num",
+            row.original.error_count > 0
+              ? "font-medium text-status-error"
+              : "text-muted-foreground",
+          )}
+        >
           {row.original.error_count}
         </span>
       ),
@@ -203,7 +228,12 @@ function sessionColumnDefs(
       cell: ({ row }) => {
         const { trace_count: traces, error_trace_count: errors } = row.original;
         return (
-          <span className={cn("num", errors > 0 && "text-destructive")}>
+          <span
+            className={cn(
+              "num",
+              errors > 0 ? "font-medium text-status-error" : "text-muted-foreground",
+            )}
+          >
             {traces > 0 ? `${Math.round((errors / traces) * 100)}%` : "—"}
           </span>
         );
@@ -265,7 +295,11 @@ function Tags({ tags }: { tags: string[] }) {
   return (
     <span className="flex min-w-0 items-center gap-1">
       {shown.map((tag) => (
-        <Badge key={tag} variant="secondary" className="h-4 max-w-24 truncate px-1.5 text-caption">
+        <Badge
+          key={tag}
+          variant="secondary"
+          className="h-4 max-w-24 truncate rounded-full px-2 text-caption"
+        >
           {tag}
         </Badge>
       ))}

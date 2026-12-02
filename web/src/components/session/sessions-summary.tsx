@@ -59,7 +59,7 @@ export function SessionsSummary({
   return (
     <section
       aria-label="Summary"
-      className="flex h-8 shrink-0 items-center gap-4 overflow-x-auto border-b px-3 text-caption"
+      className="flex h-9 shrink-0 items-center gap-5 overflow-x-auto border-b bg-surface/25 px-3.5 text-caption"
     >
       <Item label="Sessions" value={`${formatCount(stats.sessions)}${more ? "+" : ""}`} />
       {more ? (
@@ -76,6 +76,7 @@ export function SessionsSummary({
       <Item
         label="Error rate"
         value={stats.errorRate === undefined ? "—" : formatPercent(stats.errorRate)}
+        tone={stats.errorRate !== undefined && stats.errorRate > 0 ? "error" : undefined}
       />
       <Item label="Cost" value={formatCost(stats.cost)} />
       <Item label="Tokens" value={formatTokens(stats.tokens)} />
@@ -87,10 +88,15 @@ function formatAverage(value: number): string {
   return new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 }).format(value);
 }
 
-function Item({ label, value }: { label: string; value: string }) {
+function Item({ label, value, tone }: { label: string; value: string; tone?: "error" }) {
   return (
     <span className="shrink-0">
-      <span className="text-muted-foreground">{label}</span> <span className="num">{value}</span>
+      <span className="text-muted-foreground">{label}</span>{" "}
+      <span
+        className={`num font-mono font-medium ${tone === "error" ? "text-status-error" : "text-foreground/90"}`}
+      >
+        {value}
+      </span>
     </span>
   );
 }

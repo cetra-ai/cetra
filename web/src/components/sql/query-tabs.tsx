@@ -65,12 +65,12 @@ export function QueryTabs({
             aria-label={title}
             title={title}
             tabIndex={isActive ? 0 : -1}
-            className={cn(
-              "group flex h-7 max-w-48 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-body",
+            className={`text-body ${cn(
+              "group flex h-7 max-w-48 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 transition-colors",
               isActive
-                ? "bg-muted font-medium text-foreground"
-                : "text-muted-foreground hover:bg-muted/60",
-            )}
+                ? "border-border/75 bg-card font-medium text-foreground shadow-2xs"
+                : "border-transparent font-normal text-muted-foreground hover:bg-foreground/[0.04] hover:text-foreground",
+            )}`}
             onClick={() => onSelect(tab.id)}
             onAuxClick={(event) => {
               if (event.button === 1) {
@@ -88,7 +88,7 @@ export function QueryTabs({
               type="button"
               aria-label={`Close ${title}`}
               className={cn(
-                "shrink-0 rounded p-0.5 hover:bg-background",
+                "shrink-0 rounded p-0.5 text-muted-foreground hover:bg-foreground/10 hover:text-foreground",
                 isActive ? "" : "opacity-0 focus-visible:opacity-100 group-hover:opacity-100",
               )}
               onClick={(event) => {

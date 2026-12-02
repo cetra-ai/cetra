@@ -167,6 +167,7 @@ function PromptsPage() {
                 type="button"
                 variant="outline"
                 size="sm"
+                className="font-normal text-foreground/80 hover:text-foreground"
                 disabled={!canProtect}
                 onClick={() => {
                   setProtecting(true);
@@ -192,10 +193,14 @@ function PromptsPage() {
             typing.current = true;
             setText(event.target.value);
           }}
-          className="h-7 w-56 text-body"
+          className="h-7 w-56 border-border/50 bg-foreground/[0.04] text-caption"
         />
         <Select value={label ?? ALL} onValueChange={setLabel}>
-          <SelectTrigger aria-label="Label" size="sm" className="w-44 text-body">
+          <SelectTrigger
+            aria-label="Label"
+            size="sm"
+            className="w-44 border-border/50 bg-foreground/[0.04] text-body"
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -208,7 +213,11 @@ function PromptsPage() {
           </SelectContent>
         </Select>
         <Select value={tag ?? ALL} onValueChange={setTag}>
-          <SelectTrigger aria-label="Tag" size="sm" className="w-44 text-body">
+          <SelectTrigger
+            aria-label="Tag"
+            size="sm"
+            className="w-44 border-border/50 bg-foreground/[0.04] text-body"
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>

@@ -93,7 +93,7 @@ export function SettingsPanel({
 }) {
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
-      <div className="flex items-start gap-2 border-b px-4 py-3">
+      <div className="flex items-start gap-2 border-b border-row-line px-4 py-3">
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <h2 className="text-title font-medium">{title}</h2>
           {subtitle ? <div className="text-body text-muted-foreground">{subtitle}</div> : null}
@@ -104,7 +104,9 @@ export function SettingsPanel({
       </div>
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto px-4 py-4">{children}</div>
       {footer ? (
-        <div className="flex items-center justify-end gap-2 border-t px-4 py-3">{footer}</div>
+        <div className="flex items-center justify-end gap-2 border-t border-row-line bg-surface/25 px-4 py-3">
+          {footer}
+        </div>
       ) : null}
     </div>
   );
@@ -129,7 +131,7 @@ export function SettingsListToolbar({
 }) {
   return (
     <div className="flex items-center gap-3">
-      <InputGroup className="h-7 max-w-xs">
+      <InputGroup className="h-7 max-w-xs border-border/50 bg-foreground/[0.04]">
         <InputGroupAddon align="inline-start">
           <Search aria-hidden="true" />
         </InputGroupAddon>
@@ -144,7 +146,7 @@ export function SettingsListToolbar({
           }}
         />
       </InputGroup>
-      {count ? <span className="text-body text-muted-foreground">{count}</span> : null}
+      {count ? <span className="text-caption text-muted-foreground">{count}</span> : null}
       {children ? <div className="ml-auto flex items-center gap-2">{children}</div> : null}
     </div>
   );
@@ -170,7 +172,7 @@ export function SettingsTableFrame({
   const visible = Math.min(MAX_VISIBLE_ROWS, Math.max(MIN_VISIBLE_ROWS, rowCount));
   return (
     <div
-      className="flex flex-col overflow-hidden rounded-lg border bg-card card-elevated"
+      className="flex flex-col overflow-hidden rounded-lg border border-border/75 bg-card card-elevated"
       style={{ height: `${(visible + 1) * rowHeight + 2 + SCROLLBAR_ALLOWANCE_PX}px` }}
     >
       {children}

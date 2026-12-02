@@ -30,10 +30,16 @@ export const markdownComponents: Components = {
   h4: ({ children }) => <h4 className="mt-2 mb-1 text-ui font-semibold">{children}</h4>,
   h5: ({ children }) => <h5 className="mt-2 mb-1 text-ui font-semibold">{children}</h5>,
   h6: ({ children }) => <h6 className="mt-2 mb-1 text-ui font-semibold">{children}</h6>,
-  p: ({ children }) => <p className="my-1.5 text-ui leading-relaxed">{children}</p>,
-  ul: ({ children }) => <ul className="my-1.5 list-disc pl-5">{children}</ul>,
-  ol: ({ children }) => <ol className="my-1.5 list-decimal pl-5">{children}</ol>,
-  li: ({ children }) => <li className="my-0.5 text-ui leading-relaxed">{children}</li>,
+  p: ({ children }) => (
+    <p className="my-1.5 text-body leading-relaxed text-foreground/90">{children}</p>
+  ),
+  ul: ({ children }) => <ul className="my-1.5 list-disc pl-5 marker:text-primary">{children}</ul>,
+  ol: ({ children }) => (
+    <ol className="my-1.5 list-decimal pl-5 marker:text-muted-foreground">{children}</ol>
+  ),
+  li: ({ children }) => (
+    <li className="my-0.5 text-body leading-relaxed text-foreground/90">{children}</li>
+  ),
   a: ({ href, children }) => (
     <a
       href={href}

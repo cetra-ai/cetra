@@ -276,9 +276,13 @@ export function TestPanel({
             setMode(value === "variables" ? "variables" : "trace");
           }}
         >
-          <TabsList>
-            <TabsTrigger value="trace">Trace</TabsTrigger>
-            <TabsTrigger value="variables">Variables</TabsTrigger>
+          <TabsList className="h-auto rounded-md border border-border/70 bg-foreground/[0.04] p-0.5">
+            <TabsTrigger value="trace">
+              <span className="text-body">Trace</span>
+            </TabsTrigger>
+            <TabsTrigger value="variables">
+              <span className="text-body">Variables</span>
+            </TabsTrigger>
           </TabsList>
           <TabsContent value="trace" className="flex flex-col gap-4">
             <TextField
@@ -400,10 +404,12 @@ function TestResult({
   return (
     <section
       aria-label="Test result"
-      className="flex flex-col gap-3 rounded-lg border p-4 text-body"
+      className="flex flex-col gap-3 rounded-lg border border-border/75 bg-card card-elevated p-4 text-body"
     >
       {result.ok && result.value ? (
-        <p className="text-title font-medium">{formatValue(result.value)}</p>
+        <p className="font-mono text-title font-semibold tabular-nums">
+          {formatValue(result.value)}
+        </p>
       ) : null}
       {result.ok && result.reason ? <p>{result.reason}</p> : null}
       {!result.ok ? (

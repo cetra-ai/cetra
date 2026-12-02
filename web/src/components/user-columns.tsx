@@ -109,7 +109,7 @@ function userColumnDefs(
       meta: { align: "right" },
       cell: ({ row }) => (
         <BarCell value={row.original.trace_count} max={maxTraces}>
-          <span className="num">{row.original.trace_count}</span>
+          <span className="num text-foreground/90">{row.original.trace_count}</span>
         </BarCell>
       ),
     },
@@ -120,7 +120,9 @@ function userColumnDefs(
       header: "Sessions",
       enableSorting: true,
       meta: { align: "right" },
-      cell: ({ row }) => <span className="num">{row.original.session_count}</span>,
+      cell: ({ row }) => (
+        <span className="num text-foreground/85">{row.original.session_count}</span>
+      ),
     },
     {
       id: "traces_per_session",
@@ -130,7 +132,7 @@ function userColumnDefs(
       enableSorting: true,
       meta: { align: "right" },
       cell: ({ row }) => (
-        <span className="num">
+        <span className="num text-muted-foreground">
           {row.original.session_count > 0
             ? (row.original.trace_count / row.original.session_count).toFixed(1)
             : "—"}
@@ -146,7 +148,9 @@ function userColumnDefs(
       meta: { align: "right" },
       cell: ({ row }) => (
         <BarCell value={row.original.total_tokens} max={maxTokens}>
-          <span className="num">{formatTokens(row.original.total_tokens)}</span>
+          <span className="num text-muted-foreground">
+            {formatTokens(row.original.total_tokens)}
+          </span>
         </BarCell>
       ),
     },
@@ -159,7 +163,7 @@ function userColumnDefs(
       meta: { align: "right" },
       cell: ({ row }) => (
         <BarCell value={row.original.cost_total} max={maxCost}>
-          <span className="num">{formatCost(row.original.cost_total)}</span>
+          <span className="num text-muted-foreground">{formatCost(row.original.cost_total)}</span>
         </BarCell>
       ),
     },
@@ -171,7 +175,12 @@ function userColumnDefs(
       enableSorting: true,
       meta: { align: "right" },
       cell: ({ row }) => (
-        <span className={cn("num", row.original.error_count > 0 && "text-destructive")}>
+        <span
+          className={cn(
+            "num",
+            row.original.error_count > 0 ? "font-medium text-destructive" : "text-muted-foreground",
+          )}
+        >
           {row.original.error_count}
         </span>
       ),
@@ -186,7 +195,12 @@ function userColumnDefs(
       cell: ({ row }) => {
         const { trace_count: traces, error_trace_count: errors } = row.original;
         return (
-          <span className={cn("num", errors > 0 && "text-destructive")}>
+          <span
+            className={cn(
+              "num",
+              errors > 0 ? "font-medium text-destructive" : "text-muted-foreground",
+            )}
+          >
             {traces > 0 ? `${Math.round((errors / traces) * 100)}%` : "—"}
           </span>
         );
@@ -205,7 +219,11 @@ function userColumnDefs(
       size: 104,
       header: "First seen",
       enableSorting: true,
-      cell: ({ row }) => <RelativeTime value={row.original.first_seen} />,
+      cell: ({ row }) => (
+        <span className="text-muted-foreground">
+          <RelativeTime value={row.original.first_seen} />
+        </span>
+      ),
     },
     {
       id: "last_seen",
@@ -213,7 +231,11 @@ function userColumnDefs(
       size: 104,
       header: "Last seen",
       enableSorting: true,
-      cell: ({ row }) => <RelativeTime value={row.original.last_seen} />,
+      cell: ({ row }) => (
+        <span className="text-muted-foreground">
+          <RelativeTime value={row.original.last_seen} />
+        </span>
+      ),
     },
   ];
   const names = userScoreNames(rows);
@@ -252,7 +274,9 @@ function UserCell({
     >
       <span
         className={
-          name ? "truncate font-mono text-caption text-muted-foreground" : "truncate font-mono"
+          name
+            ? "text-caption truncate font-mono text-muted-foreground"
+            : "truncate font-mono font-medium text-foreground"
         }
       >
         {user.user_id}
@@ -266,7 +290,7 @@ function UserCell({
     >
       {name ? (
         <>
-          <span className="truncate font-medium">{name}</span>
+          <span className="truncate font-medium text-foreground">{name}</span>
           {id}
         </>
       ) : (
@@ -303,7 +327,7 @@ function MetadataCell({ metadata }: { metadata?: Record<string, string> }) {
   }
   const text = entries.map(([key, value]) => `${key}: ${decodeValue(value)}`).join(" · ");
   return (
-    <span className="block truncate" title={text}>
+    <span className="block truncate text-muted-foreground" title={text}>
       {text}
     </span>
   );

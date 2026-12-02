@@ -195,7 +195,7 @@ export function ItemPanel({
 
   return (
     <section aria-label="Item" className="flex h-full min-h-0 flex-col">
-      <header className="flex shrink-0 items-center gap-2 border-b px-3 py-1.5 text-body">
+      <header className="flex shrink-0 items-center gap-2 border-b border-border/75 bg-surface/45 px-3 py-1.5 text-body">
         <IdText value={item.id} kind="item" shown={itemShortId(item.id)} />
         <div className="ml-auto flex shrink-0 items-center gap-1">
           {layout}
@@ -232,6 +232,7 @@ export function ItemPanel({
               type="button"
               variant="outline"
               size="xs"
+              className="font-normal text-foreground/80 hover:text-foreground"
               onClick={() => {
                 setEditing(true);
               }}

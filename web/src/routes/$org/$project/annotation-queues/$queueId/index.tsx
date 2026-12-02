@@ -121,7 +121,9 @@ function QueuePage() {
             <span className="max-w-64 truncate text-body font-medium">{current.name}</span>
           </TopBarCrumb>
         </PageToolbarTitle>
-        <span className="text-body text-muted-foreground">{targetLabel(current.target)}</span>
+        <span className="inline-flex items-center rounded-full border border-border/75 bg-foreground/[0.04] px-2 py-0.5 leading-none text-caption text-muted-foreground">
+          {targetLabel(current.target)}
+        </span>
       </PageToolbar>
 
       {current.description ? (
@@ -129,12 +131,15 @@ function QueuePage() {
       ) : null}
 
       <Tabs value={tab} onValueChange={chooseTab} className="flex min-h-0 flex-1 flex-col">
-        <TabsList variant="line" className="h-8 shrink-0 px-3">
-          <TabsTrigger value="items" className="text-body">
-            Items
+        <TabsList
+          variant="line"
+          className="h-8 w-full shrink-0 justify-start border-b border-border/75 px-3"
+        >
+          <TabsTrigger value="items">
+            <span className="text-body">Items</span>
           </TabsTrigger>
-          <TabsTrigger value="settings" className="text-body">
-            Settings
+          <TabsTrigger value="settings">
+            <span className="text-body">Settings</span>
           </TabsTrigger>
         </TabsList>
         <TabsContent value="items" className="min-h-0 flex-1 overflow-auto p-3">

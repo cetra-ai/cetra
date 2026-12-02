@@ -7,7 +7,7 @@ import type { Schema } from "@/api/types";
 import { EmptyState } from "@/components/empty-state";
 import { KIND_LABELS } from "@/components/issue-sources/source-list";
 import { IssueList } from "@/components/issues/issue-list";
-import { PageToolbar } from "@/components/page-toolbar";
+import { PageToolbar, PageToolbarSummary } from "@/components/page-toolbar";
 import { useProject } from "@/components/shell/project-context";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -118,7 +118,7 @@ function IssuesPage() {
           aria-label="Search issues"
           placeholder="Search issues"
           value={text}
-          className="h-7 w-56 text-body"
+          className="h-7 w-56 border-border/50 bg-foreground/[0.04] text-body focus-visible:border-ring focus-visible:bg-background"
           onChange={(event) => {
             const value = event.target.value;
             setText(value);
@@ -137,10 +137,14 @@ function IssuesPage() {
             }
           }}
         >
-          <TabsList className="group-data-horizontal/tabs:h-8">
+          <TabsList className="h-7 rounded-md border border-border/70 bg-foreground/[0.04] p-0.5 group-data-horizontal/tabs:h-7">
             {ISSUE_STATE_TABS.map((tab) => (
-              <TabsTrigger key={tab} value={tab}>
-                {STATE_LABEL[tab]}
+              <TabsTrigger
+                key={tab}
+                value={tab}
+                className="h-full rounded-sm border-0 px-2.5 py-0.5 font-normal text-muted-foreground after:hidden hover:text-foreground data-active:bg-muted data-active:font-medium data-active:text-foreground data-active:shadow-none dark:data-active:border-transparent dark:data-active:bg-muted"
+              >
+                <span className="text-caption">{STATE_LABEL[tab]}</span>
               </TabsTrigger>
             ))}
           </TabsList>
@@ -151,7 +155,11 @@ function IssuesPage() {
             setSearch((prev) => ({ ...prev, source: value === "all" ? undefined : value }));
           }}
         >
-          <SelectTrigger aria-label="Source" size="sm" className="w-44 text-body">
+          <SelectTrigger
+            aria-label="Source"
+            size="sm"
+            className="h-7 w-44 border-border/60 bg-foreground/[0.03] text-body"
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -172,7 +180,11 @@ function IssuesPage() {
             }
           }}
         >
-          <SelectTrigger aria-label="Kind" size="sm" className="w-36 text-body">
+          <SelectTrigger
+            aria-label="Kind"
+            size="sm"
+            className="h-7 w-36 border-border/60 bg-foreground/[0.03] text-body"
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -192,7 +204,11 @@ function IssuesPage() {
             }
           }}
         >
-          <SelectTrigger aria-label="Sort" size="sm" className="w-36 text-body">
+          <SelectTrigger
+            aria-label="Sort"
+            size="sm"
+            className="h-7 w-36 border-border/60 bg-foreground/[0.03] text-body"
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -203,8 +219,15 @@ function IssuesPage() {
             ))}
           </SelectContent>
         </Select>
+        {!list.isPending && rows.length > 0 ? (
+          <PageToolbarSummary>
+            <span className="font-mono">
+              {rows.length === 1 ? "1 issue" : `${rows.length} issues`}
+            </span>
+          </PageToolbarSummary>
+        ) : null}
       </PageToolbar>
-      <div className="flex min-h-0 flex-1 flex-col gap-3 px-3 py-3">
+      <div className="flex min-h-0 flex-1 flex-col gap-3 px-4 py-4">
         {list.isPending ? (
           <>
             <Skeleton className="h-8 w-full" />
@@ -212,7 +235,7 @@ function IssuesPage() {
             <Skeleton className="h-8 w-full" />
           </>
         ) : nothing && !filtered ? (
-          <div className="flex flex-col items-center gap-2">
+          <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed border-border/75 bg-foreground/[0.015] px-6 py-10">
             <EmptyState
               icon={Bug}
               title="No issues yet"
@@ -227,18 +250,22 @@ function IssuesPage() {
             ) : null}
           </div>
         ) : nothing ? (
-          <p className="p-3 text-body text-muted-foreground">No issues match.</p>
+          <div className="rounded-lg border border-dashed border-border/75 bg-foreground/[0.015] px-4 py-8 text-center">
+            <p className="text-body text-muted-foreground">No issues match.</p>
+          </div>
         ) : (
-          <IssueList
-            rows={rows}
-            hasNextPage={list.hasNextPage}
-            isFetchingNextPage={list.isFetchingNextPage}
-            fetchNextPage={() => {
-              void list.fetchNextPage();
-            }}
-            onOpen={openIssue}
-            emptyState={null}
-          />
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border bg-card card-elevated">
+            <IssueList
+              rows={rows}
+              hasNextPage={list.hasNextPage}
+              isFetchingNextPage={list.isFetchingNextPage}
+              fetchNextPage={() => {
+                void list.fetchNextPage();
+              }}
+              onOpen={openIssue}
+              emptyState={null}
+            />
+          </div>
         )}
       </div>
     </div>

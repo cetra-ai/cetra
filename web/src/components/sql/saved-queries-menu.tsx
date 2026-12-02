@@ -120,7 +120,12 @@ export function SavedQueriesMenu({
     <>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button type="button" variant="outline" size="xs" className="gap-1.5">
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            className="gap-1.5 font-normal text-foreground/80 hover:text-foreground"
+          >
             <Bookmark />
             {loaded?.name ?? "Saved queries"}
             {modified ? (

@@ -38,7 +38,7 @@ export function visibleProjectNav(role: OrgRole | undefined) {
 }
 
 const CARD =
-  "flex flex-col gap-2 rounded-lg border bg-card card-elevated p-4 text-card-foreground transition-colors hover:border-primary/35 hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+  "flex flex-col gap-2 rounded-lg border border-border/75 bg-card card-elevated p-4 text-card-foreground transition-colors hover:border-border hover:bg-row-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 const INFINITE = {
   pageParamName: "cursor",
@@ -75,7 +75,7 @@ function latest(times: (string | undefined)[]): string | undefined {
 }
 
 function StatusLine({ children }: { children: ReactNode }) {
-  return <p className="text-body text-muted-foreground">{children}</p>;
+  return <p className="text-caption text-muted-foreground">{children}</p>;
 }
 
 function ProjectRetentionStatus() {
@@ -394,9 +394,9 @@ function HomeCard({
     <>
       <div className="flex items-center gap-2">
         <Icon aria-hidden="true" className="size-4 text-muted-foreground" />
-        <span className="text-ui font-medium">{label}</span>
+        <span className="text-body font-medium">{label}</span>
       </div>
-      <p className="text-body text-muted-foreground">{description}</p>
+      <p className="text-caption text-muted-foreground">{description}</p>
       <div className="mt-auto pt-1">{status}</div>
     </>
   );

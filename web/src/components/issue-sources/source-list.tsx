@@ -86,14 +86,20 @@ function columnsOf(org: string, project: string, canManage: boolean): DataTableC
       size: 240,
       header: "Name",
       enableSorting: false,
-      cell: ({ row }) => <span className="truncate font-medium">{row.original.name}</span>,
+      cell: ({ row }) => (
+        <span className="truncate font-medium text-foreground">{row.original.name}</span>
+      ),
     },
     {
       id: "kind",
-      size: 112,
+      size: 120,
       header: "Kind",
       enableSorting: false,
-      cell: ({ row }) => KIND_LABELS[row.original.kind],
+      cell: ({ row }) => (
+        <span className="inline-flex items-center rounded-full border border-border/70 bg-muted/60 px-2 py-0.5 text-caption text-muted-foreground">
+          {KIND_LABELS[row.original.kind]}
+        </span>
+      ),
     },
     {
       id: "filter",
@@ -102,11 +108,14 @@ function columnsOf(org: string, project: string, canManage: boolean): DataTableC
       enableSorting: false,
       cell: ({ row }) =>
         row.original.filter ? (
-          <code className="block truncate font-mono text-caption" title={row.original.filter}>
+          <code
+            className="block truncate font-mono text-caption text-muted-foreground"
+            title={row.original.filter}
+          >
             {row.original.filter}
           </code>
         ) : (
-          <span className="text-muted-foreground">No filter</span>
+          <span className="text-caption text-muted-foreground">No filter</span>
         ),
     },
     {
@@ -133,7 +142,9 @@ function columnsOf(org: string, project: string, canManage: boolean): DataTableC
           to="/$org/$project/issues"
           params={{ org, project }}
           search={{ source: row.original.id }}
-          className="underline tabular-nums"
+          className={`font-mono text-caption tabular-nums underline-offset-4 hover:underline ${
+            row.original.open_issues > 0 ? "font-medium text-foreground" : "text-muted-foreground"
+          }`}
           onClick={stopRowClick}
         >
           {openIssuesText(row.original.open_issues)}
@@ -145,7 +156,11 @@ function columnsOf(org: string, project: string, canManage: boolean): DataTableC
       size: 176,
       header: "Updated",
       enableSorting: false,
-      cell: ({ row }) => <RelativeTime value={row.original.updated_at} />,
+      cell: ({ row }) => (
+        <span className="font-mono text-caption text-muted-foreground tabular-nums">
+          <RelativeTime value={row.original.updated_at} />
+        </span>
+      ),
     },
   ];
 }
@@ -173,6 +188,7 @@ export function SourceList({
       columns={columns}
       rows={rows}
       getRowId={(row) => row.id}
+      rowTone={(row) => (row.paused_reason ? "error" : undefined)}
       onActivate={(row) => {
         void navigate({
           to: "/$org/$project/issue-sources/$sourceId",

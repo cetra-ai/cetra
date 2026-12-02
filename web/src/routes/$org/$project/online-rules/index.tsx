@@ -306,7 +306,7 @@ function OnlineRulesPage() {
                       aria-label="Search rules"
                       placeholder="Search rules"
                       value={text}
-                      className="h-7 w-56 text-body"
+                      className="h-7 w-56 border-border/50 bg-foreground/[0.04] text-caption"
                       onChange={(event) => {
                         const value = event.target.value;
                         setText(value);
@@ -409,130 +409,132 @@ function OnlineRulesPage() {
                       </>
                     ) : (
                       <>
-                        <Table aria-label="Online rules">
-                          <TableHeader>
-                            <TableRow>
-                              {sortHeader("Name", "name")}
-                              <TableHead>Evaluator</TableHead>
-                              {sortHeader("Score", "score")}
-                              {sortHeader("Status", "status")}
-                              {sortHeader("Spend", "spend")}
-                              {sortHeader("Last 24 h", "jobs")}
-                              <TableHead>Enabled</TableHead>
-                              <TableHead>
-                                <span className="sr-only">Actions</span>
-                              </TableHead>
-                            </TableRow>
-                          </TableHeader>
-                          <TableBody>
-                            {shown.length === 0 ? (
+                        <div className="overflow-hidden rounded-lg border border-border/75 bg-card card-elevated">
+                          <Table aria-label="Online rules">
+                            <TableHeader>
                               <TableRow>
-                                <TableCell
-                                  colSpan={8}
-                                  className="text-center text-muted-foreground"
-                                >
-                                  No rules match.
-                                </TableCell>
+                                {sortHeader("Name", "name")}
+                                <TableHead>Evaluator</TableHead>
+                                {sortHeader("Score", "score")}
+                                {sortHeader("Status", "status")}
+                                {sortHeader("Spend", "spend")}
+                                {sortHeader("Last 24 h", "jobs")}
+                                <TableHead>Enabled</TableHead>
+                                <TableHead>
+                                  <span className="sr-only">Actions</span>
+                                </TableHead>
                               </TableRow>
-                            ) : (
-                              shown.map((rule) => (
-                                <TableRow
-                                  key={rule.id}
-                                  data-rule-id={rule.id}
-                                  tabIndex={0}
-                                  aria-selected={search.rule === rule.id}
-                                  className={cn(
-                                    "cursor-pointer",
-                                    search.rule === rule.id && "bg-selection",
-                                  )}
-                                  onClick={() => {
-                                    openRule(rule.id);
-                                  }}
-                                  onKeyDown={(event) => {
-                                    onRowKeyDown(event, rule.id);
-                                  }}
-                                >
-                                  <TableCell className={cn("border-l-2", borderTone(rule))}>
-                                    <Link
-                                      from={Route.fullPath}
-                                      to="/$org/$project/online-rules"
-                                      params={{ org, project }}
-                                      search={(prev) => withRule(prev, rule.id)}
-                                      className="font-medium underline-offset-4 hover:underline"
-                                      onClick={stopRowClick}
-                                    >
-                                      {rule.name}
-                                    </Link>
-                                    <div
-                                      title={ruleSummary(rule)}
-                                      className="max-w-[28rem] truncate font-mono text-caption text-muted-foreground"
-                                    >
-                                      {ruleSummary(rule)}
-                                    </div>
-                                  </TableCell>
-                                  <TableCell>
-                                    <EvaluatorCell
-                                      evaluator={evaluatorById.get(rule.evaluator_id)}
-                                      pending={evaluators.isPending}
-                                      evaluatorId={rule.evaluator_id}
-                                    />
-                                  </TableCell>
-                                  <TableCell>
-                                    <ScoreSummary
-                                      scores={statsOf(rule.id)?.scores}
-                                      pending={stats.isPending}
-                                    />
-                                  </TableCell>
-                                  <TableCell onClick={stopRowClick}>
-                                    <div className="flex flex-col items-start gap-1">
-                                      <RuleStatusPill rule={rule} />
-                                      {canManage && rule.paused_reason !== undefined ? (
-                                        <ResumeButton rule={rule} size="xs" />
-                                      ) : null}
-                                    </div>
-                                  </TableCell>
-                                  <TableCell>
-                                    <SpendBar rule={rule} />
-                                  </TableCell>
-                                  <TableCell>
-                                    <div className="flex flex-col items-start gap-1">
-                                      <HourlyCell
-                                        jobs={statsOf(rule.id)?.jobs_hourly}
-                                        pending={stats.isPending}
-                                      />
-                                      <JobsBar counts={rule.jobs_last_24h} />
-                                      {rule.dropped_last_hour > 0 ? (
-                                        <span className="text-caption text-status-warn">
-                                          {`${rule.dropped_last_hour} dropped this hour`}
-                                        </span>
-                                      ) : null}
-                                    </div>
-                                  </TableCell>
-                                  <TableCell onClick={stopRowClick}>
-                                    <EnabledSwitch rule={rule} canManage={canManage} />
-                                  </TableCell>
-                                  <TableCell onClick={stopRowClick}>
-                                    <RuleActions
-                                      rule={rule}
-                                      canManage={canManage}
-                                      onDeleted={() => {
-                                        void queryClient.invalidateQueries({
-                                          queryKey: onlineRulesKey(org, project),
-                                        });
-                                        void queryClient.invalidateQueries({
-                                          queryKey: onlineRuleStatsKey(org, project),
-                                        });
-                                        if (search.rule === rule.id) {
-                                          closeRule();
-                                        }
-                                      }}
-                                    />
+                            </TableHeader>
+                            <TableBody>
+                              {shown.length === 0 ? (
+                                <TableRow>
+                                  <TableCell
+                                    colSpan={8}
+                                    className="text-center text-muted-foreground"
+                                  >
+                                    No rules match.
                                   </TableCell>
                                 </TableRow>
-                              ))
-                            )}
-                          </TableBody>
-                        </Table>
+                              ) : (
+                                shown.map((rule) => (
+                                  <TableRow
+                                    key={rule.id}
+                                    data-rule-id={rule.id}
+                                    tabIndex={0}
+                                    aria-selected={search.rule === rule.id}
+                                    className={cn(
+                                      "cursor-pointer",
+                                      search.rule === rule.id && "bg-selection",
+                                    )}
+                                    onClick={() => {
+                                      openRule(rule.id);
+                                    }}
+                                    onKeyDown={(event) => {
+                                      onRowKeyDown(event, rule.id);
+                                    }}
+                                  >
+                                    <TableCell className={cn("border-l-2", borderTone(rule))}>
+                                      <Link
+                                        from={Route.fullPath}
+                                        to="/$org/$project/online-rules"
+                                        params={{ org, project }}
+                                        search={(prev) => withRule(prev, rule.id)}
+                                        className="font-medium underline-offset-4 hover:underline"
+                                        onClick={stopRowClick}
+                                      >
+                                        {rule.name}
+                                      </Link>
+                                      <div
+                                        title={ruleSummary(rule)}
+                                        className="max-w-[28rem] truncate font-mono text-caption text-muted-foreground"
+                                      >
+                                        {ruleSummary(rule)}
+                                      </div>
+                                    </TableCell>
+                                    <TableCell>
+                                      <EvaluatorCell
+                                        evaluator={evaluatorById.get(rule.evaluator_id)}
+                                        pending={evaluators.isPending}
+                                        evaluatorId={rule.evaluator_id}
+                                      />
+                                    </TableCell>
+                                    <TableCell>
+                                      <ScoreSummary
+                                        scores={statsOf(rule.id)?.scores}
+                                        pending={stats.isPending}
+                                      />
+                                    </TableCell>
+                                    <TableCell onClick={stopRowClick}>
+                                      <div className="flex flex-col items-start gap-1">
+                                        <RuleStatusPill rule={rule} />
+                                        {canManage && rule.paused_reason !== undefined ? (
+                                          <ResumeButton rule={rule} size="xs" />
+                                        ) : null}
+                                      </div>
+                                    </TableCell>
+                                    <TableCell>
+                                      <SpendBar rule={rule} />
+                                    </TableCell>
+                                    <TableCell>
+                                      <div className="flex flex-col items-start gap-1">
+                                        <HourlyCell
+                                          jobs={statsOf(rule.id)?.jobs_hourly}
+                                          pending={stats.isPending}
+                                        />
+                                        <JobsBar counts={rule.jobs_last_24h} />
+                                        {rule.dropped_last_hour > 0 ? (
+                                          <span className="text-caption text-status-warn">
+                                            {`${rule.dropped_last_hour} dropped this hour`}
+                                          </span>
+                                        ) : null}
+                                      </div>
+                                    </TableCell>
+                                    <TableCell onClick={stopRowClick}>
+                                      <EnabledSwitch rule={rule} canManage={canManage} />
+                                    </TableCell>
+                                    <TableCell onClick={stopRowClick}>
+                                      <RuleActions
+                                        rule={rule}
+                                        canManage={canManage}
+                                        onDeleted={() => {
+                                          void queryClient.invalidateQueries({
+                                            queryKey: onlineRulesKey(org, project),
+                                          });
+                                          void queryClient.invalidateQueries({
+                                            queryKey: onlineRuleStatsKey(org, project),
+                                          });
+                                          if (search.rule === rule.id) {
+                                            closeRule();
+                                          }
+                                        }}
+                                      />
+                                    </TableCell>
+                                  </TableRow>
+                                ))
+                              )}
+                            </TableBody>
+                          </Table>
+                        </div>
                         {query.hasNextPage ? (
                           <Button
                             type="button"

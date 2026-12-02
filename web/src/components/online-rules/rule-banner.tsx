@@ -41,7 +41,7 @@ export function RuleBanner({
   return (
     <div
       role="alert"
-      className="rounded-md border border-destructive/40 bg-destructive/5 px-4 py-3 text-body"
+      className="rounded-lg border border-status-error/30 bg-status-error/10 px-4 py-3 text-body text-foreground"
     >
       {message}
     </div>

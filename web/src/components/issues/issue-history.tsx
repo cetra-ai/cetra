@@ -54,17 +54,24 @@ export function IssueHistory({
   );
   const people = members.data?.pages.flatMap((page) => page.data) ?? [];
   if (events.length === 0) {
-    return <p className="text-body text-muted-foreground">No history yet.</p>;
+    return (
+      <div className="rounded-lg border border-dashed border-border/75 bg-foreground/[0.015] px-4 py-6 text-center">
+        <p className="text-body text-muted-foreground">No history yet.</p>
+      </div>
+    );
   }
   return (
-    <ol className="flex flex-col divide-y divide-row-line rounded-lg border bg-card card-elevated">
+    <ol className="flex flex-col divide-y divide-row-line overflow-hidden rounded-lg border bg-card card-elevated">
       {events.map((event) => {
         const user = !event.actor_user_id
           ? undefined
           : people.find((member) => member.user.id === event.actor_user_id)?.user;
         return (
-          <li key={event.id} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-3 py-2">
-            <span className="text-body">{eventText(event)}</span>
+          <li
+            key={event.id}
+            className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-3.5 py-2.5 transition-colors hover:bg-row-hover"
+          >
+            <span className="text-body font-medium text-foreground">{eventText(event)}</span>
             <span className="text-caption text-muted-foreground">
               {!event.actor_user_id ? (
                 "System"
@@ -74,7 +81,7 @@ export function IssueHistory({
                 <IdText value={event.actor_user_id} kind="user" />
               )}
             </span>
-            <span className="ml-auto text-caption text-muted-foreground">
+            <span className="ml-auto font-mono text-caption text-muted-foreground tabular-nums">
               <RelativeTime value={event.at} />
             </span>
           </li>

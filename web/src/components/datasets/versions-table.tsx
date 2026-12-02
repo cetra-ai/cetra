@@ -115,7 +115,10 @@ export function VersionsTable({ datasetId, editable }: { datasetId: string; edit
 
   return (
     <div className="flex flex-col gap-4">
-      <ol aria-label="Versions" className="flex flex-col">
+      <ol
+        aria-label="Versions"
+        className="flex flex-col divide-y divide-row-line overflow-hidden rounded-lg border border-border/75 bg-card card-elevated"
+      >
         {rows.map((version) => {
           const Icon = versionIcon(version.description);
           const isLatest = version.version === latest;
@@ -124,18 +127,20 @@ export function VersionsTable({ datasetId, editable }: { datasetId: string; edit
           const expandable = version.version >= 1 && total > 0;
           const expanded = expandable && openChanges.has(version.version);
           return (
-            <li key={version.version} className="border-b text-body last:border-b-0">
-              <div className="flex items-center gap-2" style={{ height: rowHeight }}>
+            <li key={version.version} className="text-body transition-colors hover:bg-row-hover">
+              <div className="flex items-center gap-2 px-3" style={{ height: rowHeight }}>
                 <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-                <span className="w-10 shrink-0 font-mono">{`v${version.version}`}</span>
-                <span className="min-w-0 flex-1 truncate" title={version.description}>
+                <span className="w-10 shrink-0 font-mono text-muted-foreground tabular-nums">
+                  {`v${version.version}`}
+                </span>
+                <span className="min-w-0 flex-1 truncate font-medium" title={version.description}>
                   {version.description}
                 </span>
                 <ChangeCounts version={version} />
-                <span className="shrink-0">
+                <span className="shrink-0 text-muted-foreground">
                   <CreatedBy createdBy={version.created_by} />
                 </span>
-                <span className="shrink-0 text-muted-foreground">
+                <span className="shrink-0 font-mono text-caption text-muted-foreground tabular-nums">
                   <RelativeTime value={version.created_at} />
                 </span>
                 {expandable ? (
@@ -143,7 +148,7 @@ export function VersionsTable({ datasetId, editable }: { datasetId: string; edit
                     type="button"
                     variant="ghost"
                     size="sm"
-                    className="shrink-0 text-body"
+                    className="shrink-0 font-normal text-foreground/80 hover:text-foreground text-body"
                     aria-expanded={expanded}
                     aria-controls={`version-changes-${version.version}`}
                     onClick={() => {
@@ -164,7 +169,7 @@ export function VersionsTable({ datasetId, editable }: { datasetId: string; edit
                         type="button"
                         variant="ghost"
                         size="sm"
-                        className="shrink-0 text-body"
+                        className="shrink-0 font-normal text-foreground/80 hover:text-foreground text-body"
                         onClick={() => {
                           restore.reset();
                           setRestoring(version.version);
@@ -173,7 +178,12 @@ export function VersionsTable({ datasetId, editable }: { datasetId: string; edit
                         Restore this version
                       </Button>
                     ) : null}
-                    <Button asChild variant="ghost" size="sm" className="shrink-0 text-body">
+                    <Button
+                      asChild
+                      variant="ghost"
+                      size="sm"
+                      className="shrink-0 font-normal text-foreground/80 hover:text-foreground text-body"
+                    >
                       <Link
                         to="/$org/$project/datasets/$datasetId"
                         params={{ org, project, datasetId }}
@@ -187,7 +197,10 @@ export function VersionsTable({ datasetId, editable }: { datasetId: string; edit
                 )}
               </div>
               {expanded ? (
-                <div id={`version-changes-${version.version}`} className="pb-2 pl-6 pt-1">
+                <div
+                  id={`version-changes-${version.version}`}
+                  className="border-t border-row-line bg-foreground/[0.02] px-3 py-2 pl-9"
+                >
                   <VersionChanges datasetId={datasetId} version={version.version} />
                 </div>
               ) : null}

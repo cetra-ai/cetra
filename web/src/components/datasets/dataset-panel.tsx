@@ -65,11 +65,16 @@ export function DatasetPanel({
 
   return (
     <section aria-label="Dataset" className="flex h-full min-h-0 flex-col">
-      <header className="flex shrink-0 items-center gap-2 border-b px-3 py-1.5 text-body">
+      <header className="flex shrink-0 items-center gap-2 border-b border-border/75 bg-surface/45 px-3 py-1.5 text-body">
         {dataset ? <span className="truncate text-ui font-semibold">{dataset.name}</span> : null}
         <div className="ml-auto flex shrink-0 items-center gap-1">
           {layout}
-          <Button variant="ghost" size="xs" asChild>
+          <Button
+            variant="ghost"
+            size="xs"
+            className="font-normal text-foreground/80 hover:text-foreground"
+            asChild
+          >
             <Link
               to="/$org/$project/datasets/$datasetId"
               params={{ org, project, datasetId }}
@@ -253,7 +258,7 @@ function Fact({ label, value }: { label: string; value: ReactNode }) {
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <section className="flex flex-col gap-2 rounded-md border bg-surface p-3">
+    <section className="flex flex-col gap-2 rounded-lg border border-border/75 bg-foreground/[0.025] p-3">
       <h3 className="text-caption font-medium tracking-wide text-muted-foreground uppercase">
         {title}
       </h3>

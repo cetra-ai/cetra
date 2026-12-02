@@ -32,7 +32,7 @@ export function TreeToolbar({
 } & Partial<TreeControls>) {
   const controls = treeControls(tree);
   return (
-    <div className="flex h-8 shrink-0 items-center gap-1 border-b px-2">
+    <div className="flex h-9 shrink-0 items-center gap-1.5 border-b px-2.5">
       <ModeToggle mode={mode} onMode={onMode} />
       {controls ? <TreeControls controls={controls} /> : null}
       {end ? (
@@ -46,37 +46,50 @@ export function TreeToolbar({
 }
 
 function ModeToggle({ mode, onMode }: { mode: TraceMode; onMode: (mode: TraceMode) => void }) {
+  const item = (active: boolean) =>
+    `h-6 rounded-[4px] px-2 ${
+      active
+        ? "bg-muted font-medium text-foreground hover:bg-muted"
+        : "font-normal text-muted-foreground hover:bg-transparent hover:text-foreground"
+    }`;
   return (
-    <div role="radiogroup" aria-label="Trace view" className="flex shrink-0">
+    <div
+      role="radiogroup"
+      aria-label="Trace view"
+      className="inline-flex shrink-0 items-center rounded-md border border-border/70 bg-foreground/[0.04] p-0.5"
+    >
       <Button
         type="button"
         role="radio"
         size="xs"
-        variant={mode === "tree" ? "secondary" : "ghost"}
+        variant="ghost"
         aria-checked={mode === "tree"}
+        className={item(mode === "tree")}
         onClick={() => onMode("tree")}
       >
-        Tree
+        <span className="text-caption">Tree</span>
       </Button>
       <Button
         type="button"
         role="radio"
         size="xs"
-        variant={mode === "timeline" ? "secondary" : "ghost"}
+        variant="ghost"
         aria-checked={mode === "timeline"}
+        className={item(mode === "timeline")}
         onClick={() => onMode("timeline")}
       >
-        Timeline
+        <span className="text-caption">Timeline</span>
       </Button>
       <Button
         type="button"
         role="radio"
         size="xs"
-        variant={mode === "transcript" ? "secondary" : "ghost"}
+        variant="ghost"
         aria-checked={mode === "transcript"}
+        className={item(mode === "transcript")}
         onClick={() => onMode("transcript")}
       >
-        Transcript
+        <span className="text-caption">Transcript</span>
       </Button>
     </div>
   );
@@ -90,64 +103,91 @@ function TreeControls({ controls }: { controls: TreeControls }) {
     else controls.onNext();
   }
 
+  const hasQuery = controls.query.trim().length > 0;
+
   return (
     <>
       <Input
         value={controls.query}
         type="search"
         aria-label="Search spans"
-        placeholder="Search"
-        className="h-6 min-w-0 flex-1 text-caption"
+        placeholder="Search spans…"
+        className="h-6 w-36 min-w-0 shrink border-border/50 bg-foreground/[0.04] text-caption focus-visible:border-ring focus-visible:bg-background sm:w-44 md:text-caption dark:bg-foreground/[0.04] dark:focus-visible:bg-background"
         onChange={(event) => controls.onQuery(event.target.value)}
         onKeyDown={onSearchKey}
       />
-      <span className="num shrink-0 text-caption text-muted-foreground">{controls.matchLabel}</span>
+      {hasQuery ? (
+        <>
+          <span className="num shrink-0 font-mono text-caption text-muted-foreground">
+            {controls.matchLabel}
+          </span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label="Previous match"
+            onClick={controls.onPrevious}
+          >
+            <ChevronUp />
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label="Next match"
+            onClick={controls.onNext}
+          >
+            <ChevronDown />
+          </Button>
+        </>
+      ) : null}
       <Button
         type="button"
-        variant="ghost"
-        size="icon-xs"
-        aria-label="Previous match"
-        onClick={controls.onPrevious}
-      >
-        <ChevronUp />
-      </Button>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-xs"
-        aria-label="Next match"
-        onClick={controls.onNext}
-      >
-        <ChevronDown />
-      </Button>
-      <Button
-        type="button"
-        variant={controls.errorsOnly ? "secondary" : "outline"}
+        variant={controls.errorsOnly ? "secondary" : "ghost"}
         size="xs"
         aria-pressed={controls.errorsOnly}
+        className={
+          controls.errorsOnly
+            ? "font-medium"
+            : "font-normal text-foreground/75 hover:text-foreground"
+        }
         onClick={() => controls.onErrorsOnly(!controls.errorsOnly)}
       >
-        Errors only
+        <span className="text-caption">Errors only</span>
       </Button>
-      <Button type="button" variant="ghost" size="xs" onClick={controls.onExpandAll}>
-        Expand all
+      <Button
+        type="button"
+        variant="ghost"
+        size="xs"
+        className="font-normal text-foreground/75 hover:text-foreground"
+        onClick={controls.onExpandAll}
+      >
+        <span className="text-caption">Expand all</span>
       </Button>
       <Button
         type="button"
         variant="ghost"
         size="xs"
         aria-label="Collapse to depth 1"
+        className="font-normal text-foreground/75 hover:text-foreground"
         onClick={controls.onCollapseDepth}
       >
-        Collapse
+        <span className="text-caption">Collapse</span>
       </Button>
       {controls.zoomLabel !== undefined && controls.onFit ? (
         <>
-          <span className="num shrink-0 text-caption text-muted-foreground">
+          <span className="min-w-2 flex-1" />
+          <span className="num shrink-0 font-mono text-caption text-muted-foreground">
             {controls.zoomLabel}
           </span>
-          <Button type="button" variant="outline" size="xs" onClick={controls.onFit}>
-            Fit
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            className="font-normal text-foreground/85 hover:text-foreground"
+            onClick={controls.onFit}
+          >
+            <span className="text-caption">Fit</span>
           </Button>
         </>
       ) : null}

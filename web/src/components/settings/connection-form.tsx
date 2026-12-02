@@ -677,7 +677,9 @@ export function ConnectionForm({
             setAdvancedOpen(event.currentTarget.open);
           }}
         >
-          <summary className="cursor-pointer text-body font-medium">Advanced</summary>
+          <summary className="cursor-pointer text-body font-medium text-foreground/85 hover:text-foreground">
+            Advanced
+          </summary>
           <div className="mt-4 flex flex-col gap-4">
             {provider !== "openai_compatible" ? (
               <TextField
@@ -785,6 +787,7 @@ export function ConnectionForm({
                   <Input
                     aria-label={`Header name ${index + 1}`}
                     aria-invalid={headersError ? true : undefined}
+                    className="border-border/50 bg-foreground/[0.04]"
                     value={row.name}
                     disabled={busy}
                     onChange={(event) => updateHeaderRow(row.id, { name: event.target.value })}
@@ -792,6 +795,7 @@ export function ConnectionForm({
                   <Input
                     aria-label={`Header value ${index + 1}`}
                     aria-invalid={headersError ? true : undefined}
+                    className="border-border/50 bg-foreground/[0.04]"
                     type="password"
                     autoComplete="off"
                     value={row.value}

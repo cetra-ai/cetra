@@ -12,6 +12,7 @@ import { DisabledReason } from "@/components/disabled-reason";
 import { FormError } from "@/components/form/form-error";
 import { KIND_LABELS } from "@/components/issue-sources/source-list";
 import { ITEM_TITLE_CLASS, PageToolbar, PageToolbarTitle } from "@/components/page-toolbar";
+import { type PillTone, StatusPill } from "@/components/settings/status-pill";
 import { useProject } from "@/components/shell/project-context";
 import { TimeText } from "@/components/time-text";
 import { Button } from "@/components/ui/button";
@@ -64,6 +65,13 @@ function sourceStateLabel(source: Pick<Source, "enabled" | "paused_reason">): st
     default:
       return `Paused: ${source.paused_reason}`;
   }
+}
+
+function sourceStateTone(source: Pick<Source, "enabled" | "paused_reason">): PillTone {
+  if (!source.enabled) {
+    return "unset";
+  }
+  return source.paused_reason === undefined ? "ok" : "error";
 }
 
 /** The banner text of a paused source, or undefined when it is not paused. */
@@ -148,11 +156,11 @@ function IssueSourcePage() {
         </PageToolbarTitle>
       </PageToolbar>
       <div className="min-h-0 flex-1 overflow-auto">
-        <div className="flex flex-col gap-6 px-3 py-3">
+        <div className="flex flex-col gap-5 px-4 py-4">
           {sourcePausedMessage(source) ? (
             <div
               role="alert"
-              className="rounded-md border border-destructive/40 bg-destructive/5 px-4 py-3 text-body"
+              className="rounded-lg border border-status-error/35 bg-status-error/10 px-4 py-3 text-body text-status-error"
             >
               {sourcePausedMessage(source)}
             </div>
@@ -162,15 +170,20 @@ function IssueSourcePage() {
 
           {llm ? (
             <>
-              <section aria-label="Spend" className="flex flex-col gap-2">
-                <h2 className="text-body font-medium">Spend</h2>
+              <section
+                aria-label="Spend"
+                className="flex flex-col gap-2 rounded-lg border bg-card p-4 card-elevated"
+              >
+                <h2 className="text-body font-semibold text-foreground">Spend</h2>
                 <SpendText source={source} />
               </section>
 
-              <section aria-label="Candidates, last 24 hours" className="flex flex-col gap-2">
-                <h2 className="text-body font-medium">Candidates, last 24 hours</h2>
+              <section aria-label="Candidates, last 24 hours" className="flex flex-col gap-2.5">
+                <h2 className="text-body font-semibold text-foreground">
+                  Candidates, last 24 hours
+                </h2>
                 {source.candidates_24h ? (
-                  <dl className="flex flex-wrap gap-6 text-body">
+                  <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
                     {(
                       [
                         ["queued", "Queued"],
@@ -180,12 +193,25 @@ function IssueSourcePage() {
                         ["failed", "Failed"],
                         ["skipped", "Skipped"],
                       ] as const
-                    ).map(([key, label]) => (
-                      <div key={key} className="flex flex-col">
-                        <dt className="text-caption text-muted-foreground">{label}</dt>
-                        <dd className="text-title tabular-nums">{source.candidates_24h?.[key]}</dd>
-                      </div>
-                    ))}
+                    ).map(([key, label]) => {
+                      const count = source.candidates_24h?.[key];
+                      const isFailed = key === "failed" && typeof count === "number" && count > 0;
+                      return (
+                        <div
+                          key={key}
+                          className="flex flex-col gap-1 rounded-lg border bg-card px-3.5 py-2.5 card-elevated"
+                        >
+                          <dt className="text-caption text-muted-foreground">{label}</dt>
+                          <dd
+                            className={`font-mono text-title font-semibold tabular-nums ${
+                              isFailed ? "text-status-error" : "text-foreground"
+                            }`}
+                          >
+                            {count}
+                          </dd>
+                        </div>
+                      );
+                    })}
                   </dl>
                 ) : null}
               </section>
@@ -211,57 +237,64 @@ function SourceDetails({ source, org }: { source: Source; org: string }) {
     connectionList.find((connection) => connection.id === id)?.name ?? "—";
   const llm = source.kind !== "error";
   return (
-    <section aria-label="Details" className="flex flex-col gap-3">
-      <h2 className="text-body font-medium">Details</h2>
+    <section
+      aria-label="Details"
+      className="flex flex-col gap-3 rounded-lg border bg-card p-4 card-elevated"
+    >
+      <h2 className="text-body font-semibold text-foreground">Details</h2>
       <dl className="grid grid-cols-[10rem_1fr] gap-x-4 gap-y-2 text-body">
-        <dt className="text-muted-foreground">Kind</dt>
+        <dt className="text-caption text-muted-foreground">Kind</dt>
         <dd>{KIND_LABELS[source.kind]}</dd>
-        <dt className="text-muted-foreground">State</dt>
-        <dd>{sourceStateLabel(source)}</dd>
-        <dt className="text-muted-foreground">Filter</dt>
-        <dd className="font-mono break-all">{source.filter ?? "—"}</dd>
+        <dt className="text-caption text-muted-foreground">State</dt>
+        <dd>
+          <StatusPill tone={sourceStateTone(source)}>{sourceStateLabel(source)}</StatusPill>
+        </dd>
+        <dt className="text-caption text-muted-foreground">Filter</dt>
+        <dd className="font-mono text-caption break-all text-foreground">
+          {source.filter ?? <span className="text-muted-foreground">—</span>}
+        </dd>
         {llm ? (
           <>
             {source.score_names ? (
               <>
-                <dt className="text-muted-foreground">Score names</dt>
+                <dt className="text-caption text-muted-foreground">Score names</dt>
                 <dd>{source.score_names.length > 0 ? source.score_names.join(", ") : "—"}</dd>
               </>
             ) : null}
             {source.feedback_sources ? (
               <>
-                <dt className="text-muted-foreground">Feedback sources</dt>
+                <dt className="text-caption text-muted-foreground">Feedback sources</dt>
                 <dd>{source.feedback_sources.join(", ")}</dd>
               </>
             ) : null}
-            <dt className="text-muted-foreground">Chat model</dt>
+            <dt className="text-caption text-muted-foreground">Chat model</dt>
             <dd>
-              {source.chat_model ?? "—"}{" "}
+              <span className="font-mono text-caption">{source.chat_model ?? "—"}</span>{" "}
               <span className="text-caption text-muted-foreground">
                 on {nameOf(source.chat_connection_id)}
               </span>
             </dd>
-            <dt className="text-muted-foreground">Embedding model</dt>
+            <dt className="text-caption text-muted-foreground">Embedding model</dt>
             <dd>
-              {source.embed_model ?? "—"}{" "}
+              <span className="font-mono text-caption">{source.embed_model ?? "—"}</span>{" "}
               <span className="text-caption text-muted-foreground">
                 on {nameOf(source.embed_connection_id)}
               </span>
             </dd>
-            <dt className="text-muted-foreground">Sample rate</dt>
-            <dd className="tabular-nums">
+            <dt className="text-caption text-muted-foreground">Sample rate</dt>
+            <dd className="font-mono tabular-nums">
               {source.sample_rate === undefined
                 ? "—"
                 : `${Number((source.sample_rate * 100).toFixed(2))}%`}
             </dd>
-            <dt className="text-muted-foreground">Daily cap</dt>
-            <dd className="tabular-nums">{source.daily_cap ?? "—"}</dd>
-            <dt className="text-muted-foreground">Join floor</dt>
-            <dd className="tabular-nums">{source.floor ?? "—"}</dd>
-            <dt className="text-muted-foreground">Minimum issue size</dt>
-            <dd className="tabular-nums">{source.min_issue_size ?? "—"}</dd>
-            <dt className="text-muted-foreground">Next refit</dt>
-            <dd>
+            <dt className="text-caption text-muted-foreground">Daily cap</dt>
+            <dd className="font-mono tabular-nums">{source.daily_cap ?? "—"}</dd>
+            <dt className="text-caption text-muted-foreground">Join floor</dt>
+            <dd className="font-mono tabular-nums">{source.floor ?? "—"}</dd>
+            <dt className="text-caption text-muted-foreground">Minimum issue size</dt>
+            <dd className="font-mono tabular-nums">{source.min_issue_size ?? "—"}</dd>
+            <dt className="text-caption text-muted-foreground">Next refit</dt>
+            <dd className="font-mono text-caption text-muted-foreground tabular-nums">
               {source.next_refit_at ? (
                 <TimeText value={source.next_refit_at} style="datetime" />
               ) : (
@@ -279,14 +312,14 @@ function SourceDetails({ source, org }: { source: Source; org: string }) {
 function SpendText({ source }: { source: Source }) {
   if (source.budget_usd === undefined || source.budget_period === undefined) {
     return (
-      <span className="text-body text-muted-foreground">
+      <span className="font-mono text-body text-muted-foreground tabular-nums">
         No budget. Spent today: {formatCost(source.spent_today_usd)}
       </span>
     );
   }
   const period = source.budget_period === "day" ? "per day" : "per month";
   return (
-    <span className="text-body tabular-nums">
+    <span className="font-mono text-body text-foreground tabular-nums">
       {`${formatCost(source.spent_today_usd)} spent today of ${formatCost(source.budget_usd)} ${period}`}
     </span>
   );
@@ -320,11 +353,12 @@ function RefitsSection({
   return (
     <section aria-label="Refits" className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-body font-medium">Refits</h2>
+        <h2 className="text-body font-semibold text-foreground">Refits</h2>
         <DisabledReason reason={canManage ? undefined : NO_PERMISSION}>
           <Button
             type="button"
             variant="outline"
+            size="sm"
             disabled={!canManage || refit.isPending}
             onClick={() => {
               refit.mutate({ params: { path: { project: ref, id: source.id } } });
@@ -342,40 +376,56 @@ function RefitsSection({
       ) : refits.isPending ? (
         <p className="text-caption text-muted-foreground">Loading refits…</p>
       ) : refits.data.data.length === 0 ? (
-        <p className="text-caption text-muted-foreground">No refits yet.</p>
+        <div className="rounded-lg border border-dashed border-border/75 bg-foreground/[0.015] px-4 py-6 text-center">
+          <p className="text-caption text-muted-foreground">No refits yet.</p>
+        </div>
       ) : (
-        <Table aria-label="Refit history">
-          <TableHeader>
-            <TableRow>
-              <TableHead>Started</TableHead>
-              <TableHead>Duration</TableHead>
-              <TableHead>Pending</TableHead>
-              <TableHead>Clusters</TableHead>
-              <TableHead>Created</TableHead>
-              <TableHead>Joined</TableHead>
-              <TableHead>Outliers</TableHead>
-              <TableHead>Cost</TableHead>
-              <TableHead>Error</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {refits.data.data.map((item) => (
-              <TableRow key={item.id}>
-                <TableCell>
-                  <TimeText value={item.started_at} style="datetime" />
-                </TableCell>
-                <TableCell className="tabular-nums">{refitDuration(item)}</TableCell>
-                <TableCell className="tabular-nums">{item.pending}</TableCell>
-                <TableCell className="tabular-nums">{item.clusters}</TableCell>
-                <TableCell className="tabular-nums">{item.created}</TableCell>
-                <TableCell className="tabular-nums">{item.joined}</TableCell>
-                <TableCell className="tabular-nums">{item.outliers}</TableCell>
-                <TableCell className="tabular-nums">{formatCost(item.cost_usd)}</TableCell>
-                <TableCell>{item.error_class ?? "—"}</TableCell>
+        <div className="overflow-hidden rounded-lg border bg-card card-elevated">
+          <Table aria-label="Refit history">
+            <TableHeader>
+              <TableRow>
+                <TableHead>Started</TableHead>
+                <TableHead>Duration</TableHead>
+                <TableHead>Pending</TableHead>
+                <TableHead>Clusters</TableHead>
+                <TableHead>Created</TableHead>
+                <TableHead>Joined</TableHead>
+                <TableHead>Outliers</TableHead>
+                <TableHead>Cost</TableHead>
+                <TableHead>Error</TableHead>
               </TableRow>
-            ))}
-          </TableBody>
-        </Table>
+            </TableHeader>
+            <TableBody>
+              {refits.data.data.map((item) => (
+                <TableRow key={item.id}>
+                  <TableCell className="font-mono tabular-nums text-muted-foreground">
+                    <span className="text-caption">
+                      <TimeText value={item.started_at} style="datetime" />
+                    </span>
+                  </TableCell>
+                  <TableCell className="font-mono tabular-nums">{refitDuration(item)}</TableCell>
+                  <TableCell className="font-mono tabular-nums">{item.pending}</TableCell>
+                  <TableCell className="font-mono tabular-nums">{item.clusters}</TableCell>
+                  <TableCell className="font-mono tabular-nums">{item.created}</TableCell>
+                  <TableCell className="font-mono tabular-nums">{item.joined}</TableCell>
+                  <TableCell className="font-mono tabular-nums">{item.outliers}</TableCell>
+                  <TableCell className="font-mono tabular-nums">
+                    {formatCost(item.cost_usd)}
+                  </TableCell>
+                  <TableCell>
+                    {item.error_class ? (
+                      <span className="font-mono text-caption text-status-error">
+                        {item.error_class}
+                      </span>
+                    ) : (
+                      <span className="text-muted-foreground">—</span>
+                    )}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
       )}
     </section>
   );

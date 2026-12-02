@@ -32,7 +32,6 @@ import {
   type CompareOnly,
   compareIdList,
   DEFAULT_THRESHOLD,
-  DIRECTION_CLASS,
   deltaDirection,
   deltaText,
   headlineText,
@@ -48,6 +47,12 @@ const THRESHOLD_DEBOUNCE_MS = 300;
 /** The largest threshold the server accepts (D-J-13). */
 const MAX_THRESHOLD = 1000;
 const MINUS = "−";
+
+const DELTA_PILL_CLASS = {
+  better: "border-status-ok/25 bg-status-ok/12 text-status-ok",
+  worse: "border-status-error/25 bg-status-error/12 text-status-error",
+  same: "border-border/75 bg-foreground/[0.04] text-muted-foreground",
+} as const;
 
 /** The segmented control of `only`: undefined is every item. */
 const ONLY_OPTIONS: { value: CompareOnly | undefined; label: string }[] = [
@@ -167,29 +172,40 @@ function CompareView() {
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col">
-      <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-2 border-b bg-surface/40 px-3 py-1">
+      <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-2 border-b border-border/75 bg-surface/45 px-3 py-1.5">
         {backLink}
+        <span aria-hidden="true" className="text-muted-foreground/60">
+          /
+        </span>
         <h2 className="text-ui font-medium">Compare experiments</h2>
         {failed ? null : (
           <>
             <fieldset
               aria-label="Show"
-              className="m-0 flex min-w-0 flex-wrap items-center gap-1 border-0 p-0"
+              className="m-0 inline-flex min-w-0 flex-wrap items-center gap-0.5 rounded-md border border-border/70 bg-foreground/[0.04] p-0.5"
             >
-              {ONLY_OPTIONS.map((option) => (
-                <Button
-                  key={option.label}
-                  type="button"
-                  size="xs"
-                  variant={search.only === option.value ? "secondary" : "ghost"}
-                  aria-pressed={search.only === option.value}
-                  onClick={() => {
-                    setOnly(option.value);
-                  }}
-                >
-                  {option.label}
-                </Button>
-              ))}
+              {ONLY_OPTIONS.map((option) => {
+                const active = search.only === option.value;
+                return (
+                  <Button
+                    key={option.label}
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    aria-pressed={active}
+                    className={
+                      active
+                        ? "bg-card text-foreground shadow-xs font-medium hover:bg-card"
+                        : "font-normal text-muted-foreground hover:bg-transparent hover:text-foreground"
+                    }
+                    onClick={() => {
+                      setOnly(option.value);
+                    }}
+                  >
+                    {option.label}
+                  </Button>
+                );
+              })}
             </fieldset>
             <div className="ml-auto">
               <ThresholdInput threshold={threshold} />
@@ -200,7 +216,10 @@ function CompareView() {
 
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto px-3 py-3">
         {failed ? (
-          <div role="alert" className="rounded-md border border-status-error px-3 py-2 text-ui">
+          <div
+            role="alert"
+            className="rounded-lg border border-status-error/30 bg-status-error/10 px-3 py-2 text-body"
+          >
             {failureStatus === 404
               ? "One of these experiments was not found. It may have been deleted or be outside your plan's data window."
               : problemMessage(failure, "These experiments cannot be compared")}
@@ -211,7 +230,7 @@ function CompareView() {
           <p
             key={warning}
             role="status"
-            className="rounded-lg border border-status-warn/40 bg-status-warn/10 px-3 py-2 text-ui text-status-warn"
+            className="rounded-lg border border-status-warn/30 bg-status-warn/10 px-3 py-2 text-body text-status-warn"
           >
             {warning}
           </p>
@@ -325,7 +344,7 @@ function ThresholdInput({ threshold }: { threshold: number }) {
         aria-label="Regression threshold"
         aria-invalid={invalid || undefined}
         aria-describedby={invalid ? "regression-threshold-range" : undefined}
-        className="h-7 w-20 text-body tabular-nums"
+        className="h-7 w-20 border-border/50 bg-foreground/[0.04] font-mono text-caption tabular-nums"
         step={0.05}
         min={0}
         max={MAX_THRESHOLD}
@@ -374,9 +393,9 @@ function LowerIsBetter({
   const sign = difference > 0 ? "+" : MINUS;
   const direction = difference > 0 ? "worse" : "better";
   return (
-    <span className="flex flex-wrap items-center gap-2 tabular-nums">
+    <span className="flex flex-wrap items-center gap-2 font-mono tabular-nums">
       <span>{format(value)}</span>
-      <Badge variant="outline" className={DIRECTION_CLASS[direction]}>
+      <Badge variant="outline" className={`font-mono ${DELTA_PILL_CLASS[direction]}`}>
         {`${sign}${format(Math.abs(difference))}`}
       </Badge>
     </span>
@@ -472,7 +491,7 @@ function CompareSummary({
           );
         })}
       </div>
-      <div className="overflow-hidden rounded-lg border bg-card card-elevated">
+      <div className="overflow-hidden rounded-lg border border-border/75 bg-card card-elevated">
         <Table aria-label="Scores">
           <TableHeader>
             <TableRow>
@@ -491,11 +510,15 @@ function CompareSummary({
                 .find((score) => score.name === name)?.data_type;
               return (
                 <TableRow key={name}>
-                  <TableCell>{name}</TableCell>
+                  <TableCell className="font-medium">{name}</TableCell>
                   {experiments.map((summary, index) => {
                     const score = summary.scores.find((candidate) => candidate.name === name);
                     if (score === undefined) {
-                      return <TableCell key={summary.experiment.id}>—</TableCell>;
+                      return (
+                        <TableCell key={summary.experiment.id} className="text-muted-foreground">
+                          —
+                        </TableCell>
+                      );
                     }
                     const entry =
                       index === 0
@@ -510,7 +533,7 @@ function CompareSummary({
                         <span className="flex flex-col items-start gap-1">
                           <span className="flex flex-wrap items-center gap-2">
                             {avg === undefined ? (
-                              <span className="tabular-nums">{headlineText(score)}</span>
+                              <span className="font-mono tabular-nums">{headlineText(score)}</span>
                             ) : (
                               <ScoreAverageBadge
                                 name={name}
@@ -523,24 +546,24 @@ function CompareSummary({
                               <>
                                 <Badge
                                   variant="outline"
-                                  className={DIRECTION_CLASS[deltaDirection(delta.delta, dataType)]}
+                                  className={`font-mono ${DELTA_PILL_CLASS[deltaDirection(delta.delta, dataType)]}`}
                                 >
                                   {deltaText(delta.delta, dataType)}
                                   <span className="sr-only"> versus baseline</span>
                                 </Badge>
-                                <span className="text-caption text-status-ok">
+                                <span className="font-mono text-caption text-status-ok tabular-nums">
                                   {`▲ ${delta.improved} improved`}
                                 </span>
-                                <span className="text-caption text-status-error">
+                                <span className="font-mono text-caption text-status-error tabular-nums">
                                   {`▼ ${delta.regressed} regressed`}
                                 </span>
-                                <span className="text-caption text-muted-foreground">
+                                <span className="font-mono text-caption text-muted-foreground tabular-nums">
                                   {`n = ${delta.n_compared}`}
                                 </span>
                               </>
                             )}
                           </span>
-                          <span className="text-caption text-muted-foreground">
+                          <span className="font-mono text-caption text-muted-foreground tabular-nums">
                             {scoreSummaryText(score)}
                           </span>
                         </span>

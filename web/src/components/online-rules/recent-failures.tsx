@@ -96,7 +96,7 @@ export function RecentFailures({
         Recent failures{" "}
         <span className="font-normal text-muted-foreground">(latest 50 failed jobs)</span>
       </h2>
-      <ul className="flex flex-col divide-y rounded-md border">
+      <ul className="flex flex-col divide-y divide-row-line overflow-hidden rounded-lg border border-border/75 bg-card card-elevated">
         {groups.map((group) => (
           <FailureRow
             key={`${group.errorClass ?? ""}\n${group.error ?? ""}`}

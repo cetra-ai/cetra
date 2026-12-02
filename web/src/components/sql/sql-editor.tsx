@@ -321,7 +321,7 @@ export function SqlEditor({
   return (
     <div
       ref={parent}
-      className="h-full min-h-0 overflow-hidden rounded-lg border border-border bg-card card-elevated"
+      className="h-full min-h-0 overflow-hidden rounded-lg border border-border/75 bg-card card-elevated"
     />
   );
 }

@@ -38,7 +38,9 @@ export const PROMPT_COLUMNS: DataTableColumn<Prompt>[] = [
     header: "Name",
     enableSorting: false,
     meta: { grow: true },
-    cell: ({ row }) => <span className="block truncate font-medium">{row.original.name}</span>,
+    cell: ({ row }) => (
+      <span className="block truncate font-medium text-foreground">{row.original.name}</span>
+    ),
   },
   {
     id: "type",
@@ -46,7 +48,7 @@ export const PROMPT_COLUMNS: DataTableColumn<Prompt>[] = [
     header: "Type",
     enableSorting: false,
     cell: ({ row }) => (
-      <span className="text-muted-foreground">
+      <span className="inline-flex items-center rounded-full border border-border/75 bg-foreground/[0.04] px-2 py-0.5 leading-none text-caption text-muted-foreground">
         {row.original.type === "chat" ? "Chat" : "Text"}
       </span>
     ),
@@ -64,7 +66,9 @@ export const PROMPT_COLUMNS: DataTableColumn<Prompt>[] = [
     header: "Latest",
     enableSorting: false,
     meta: { align: "right" },
-    cell: ({ row }) => <span className="num">v{row.original.latest_version}</span>,
+    cell: ({ row }) => (
+      <span className="num text-muted-foreground">v{row.original.latest_version}</span>
+    ),
   },
   {
     id: "tags",

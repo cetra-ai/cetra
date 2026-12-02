@@ -88,53 +88,64 @@ export function BackfillsTable({
     return <p className="text-caption text-muted-foreground">No backfills yet.</p>;
   }
   return (
-    <Table aria-label="Backfills">
-      <TableHeader>
-        <TableRow>
-          <TableHead>Started</TableHead>
-          <TableHead>Window</TableHead>
-          <TableHead>Status</TableHead>
-          <TableHead>Matched</TableHead>
-          <TableHead>Queued</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {backfills.map((backfill) => (
-          <TableRow key={backfill.id}>
-            <TableCell>
-              <TimeText value={backfill.created_at} style="datetime" />
-            </TableCell>
-            <TableCell>
-              <span className="inline-flex flex-wrap items-center gap-1">
-                <TimeText value={backfill.from} style="datetime" />
-                <span aria-hidden="true">–</span>
-                <TimeText value={backfill.to} style="datetime" />
-              </span>
-            </TableCell>
-            <TableCell>
-              <div className="flex max-w-64 flex-col gap-0.5">
-                <Badge variant="outline" className="w-fit">
-                  {backfill.status === "running" ? (
-                    <Loader2 className="animate-spin" aria-hidden="true" />
-                  ) : null}
-                  {STATUS_LABELS[backfill.status]}
-                </Badge>
-                {backfill.status === "failed" && backfill.error ? (
-                  <span className="text-caption text-muted-foreground">
-                    {ERROR_TEXT[backfill.error] ?? backfill.error}
-                  </span>
-                ) : null}
-              </div>
-            </TableCell>
-            <TableCell className="tabular-nums">
-              {backfill.matched.toLocaleString("en-US")}
-            </TableCell>
-            <TableCell className="tabular-nums">
-              {backfill.enqueued.toLocaleString("en-US")}
-            </TableCell>
+    <div className="overflow-hidden rounded-lg border border-border/75 bg-card card-elevated">
+      <Table aria-label="Backfills">
+        <TableHeader>
+          <TableRow>
+            <TableHead>Started</TableHead>
+            <TableHead>Window</TableHead>
+            <TableHead>Status</TableHead>
+            <TableHead>Matched</TableHead>
+            <TableHead>Queued</TableHead>
           </TableRow>
-        ))}
-      </TableBody>
-    </Table>
+        </TableHeader>
+        <TableBody>
+          {backfills.map((backfill) => (
+            <TableRow key={backfill.id}>
+              <TableCell className="font-mono text-caption text-muted-foreground tabular-nums">
+                <TimeText value={backfill.created_at} style="datetime" />
+              </TableCell>
+              <TableCell className="font-mono text-caption text-muted-foreground tabular-nums">
+                <span className="inline-flex flex-wrap items-center gap-1">
+                  <TimeText value={backfill.from} style="datetime" />
+                  <span aria-hidden="true">–</span>
+                  <TimeText value={backfill.to} style="datetime" />
+                </span>
+              </TableCell>
+              <TableCell>
+                <div className="flex max-w-64 flex-col gap-0.5">
+                  <Badge
+                    variant="outline"
+                    className={`w-fit ${
+                      backfill.status === "done"
+                        ? "border-status-ok/30 bg-status-ok/10 text-status-ok"
+                        : backfill.status === "failed"
+                          ? "border-status-error/30 bg-status-error/10 text-status-error"
+                          : "border-primary/30 bg-primary/10 text-primary"
+                    }`}
+                  >
+                    {backfill.status === "running" ? (
+                      <Loader2 className="animate-spin" aria-hidden="true" />
+                    ) : null}
+                    {STATUS_LABELS[backfill.status]}
+                  </Badge>
+                  {backfill.status === "failed" && backfill.error ? (
+                    <span className="text-caption text-muted-foreground">
+                      {ERROR_TEXT[backfill.error] ?? backfill.error}
+                    </span>
+                  ) : null}
+                </div>
+              </TableCell>
+              <TableCell className="font-mono tabular-nums">
+                {backfill.matched.toLocaleString("en-US")}
+              </TableCell>
+              <TableCell className="font-mono tabular-nums">
+                {backfill.enqueued.toLocaleString("en-US")}
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </div>
   );
 }

@@ -50,7 +50,10 @@ function SetupPage() {
       <AuthLayout title={`Set up ${PRODUCT_NAME}`}>
         <p className="text-body">
           Open the setup link printed in the server log when it started. It looks like{" "}
-          <code className="font-mono text-caption">{window.location.origin}/setup?token=…</code>.
+          <code className="rounded border border-border/60 bg-foreground/[0.04] px-1.5 py-0.5 font-mono text-caption">
+            {window.location.origin}/setup?token=…
+          </code>
+          .
         </p>
       </AuthLayout>
     );

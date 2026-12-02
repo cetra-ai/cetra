@@ -95,9 +95,13 @@ function OrgMembersPage() {
               switchTab(value === "invites" ? "invites" : "members");
             }}
           >
-            <TabsList>
-              <TabsTrigger value="members">Members</TabsTrigger>
-              <TabsTrigger value="invites">Invites</TabsTrigger>
+            <TabsList className="rounded-md border border-border/70 bg-foreground/[0.04] p-0.5">
+              <TabsTrigger value="members" className="rounded-[4px] text-caption">
+                Members
+              </TabsTrigger>
+              <TabsTrigger value="invites" className="rounded-[4px] text-caption">
+                Invites
+              </TabsTrigger>
             </TabsList>
           </Tabs>
         ) : null}

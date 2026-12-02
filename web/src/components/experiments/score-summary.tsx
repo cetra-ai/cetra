@@ -57,17 +57,19 @@ function Card({
   tone?: "error";
 }) {
   return (
-    <li className="flex flex-col gap-1 rounded-md border p-3">
-      <span className="text-body text-muted-foreground">{title}</span>
+    <li className="flex flex-col gap-1 rounded-lg border border-border/75 bg-card card-elevated p-3.5">
+      <span className="text-caption text-muted-foreground">{title}</span>
       <span
         className={
-          tone === "error" ? "text-title tabular-nums text-status-error" : "text-title tabular-nums"
+          tone === "error"
+            ? "font-mono text-heading font-semibold tabular-nums text-status-error"
+            : "font-mono text-heading font-semibold tabular-nums text-foreground"
         }
       >
         {text}
       </span>
       {detail === undefined ? null : (
-        <span className="text-caption text-muted-foreground tabular-nums">{detail}</span>
+        <span className="font-mono text-caption text-muted-foreground tabular-nums">{detail}</span>
       )}
       {chart === undefined ? null : <div className="pt-1">{chart}</div>}
     </li>

@@ -35,7 +35,7 @@ function SessionPage() {
   return (
     <div className="relative h-full min-h-0 flex-1">
       <TopBarCrumb>
-        <span className="max-w-48 truncate font-mono text-body">{sessionId}</span>
+        <span className="max-w-48 truncate font-mono text-body font-medium">{sessionId}</span>
       </TopBarCrumb>
       <div className="absolute inset-0 flex min-h-0 flex-col">
         <SessionView sessionId={sessionId} search={search} />

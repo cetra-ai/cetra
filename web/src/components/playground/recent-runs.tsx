@@ -131,12 +131,17 @@ function RunList({ userId, onOpen }: { userId: string; onOpen: (traceId: string)
   }
   return (
     <div className="flex flex-col gap-3">
-      <ul className="flex flex-col divide-y">
+      <ul className="flex flex-col divide-y divide-row-line overflow-hidden rounded-lg border border-border/75 bg-card card-elevated">
         {rows.map((row) => (
-          <li key={row.trace_id} className="flex items-center gap-3 py-2">
+          <li
+            key={row.trace_id}
+            className="flex items-center gap-3 px-3 py-2.5 transition-colors hover:bg-row-hover"
+          >
             <div className="flex min-w-0 flex-1 flex-col">
-              <span className="truncate text-body">{row.models[0] ?? "No model"}</span>
-              <span className="text-caption text-muted-foreground">
+              <span className="truncate font-mono text-body font-medium text-foreground">
+                {row.models[0] ?? "No model"}
+              </span>
+              <span className="font-mono text-caption text-muted-foreground tabular-nums">
                 <RelativeTime value={row.start_time} /> · {formatCost(row.cost_total)}
               </span>
             </div>
@@ -145,6 +150,7 @@ function RunList({ userId, onOpen }: { userId: string; onOpen: (traceId: string)
               type="button"
               variant="outline"
               size="sm"
+              className="font-normal text-foreground/80 hover:text-foreground"
               onClick={() => {
                 onOpen(row.trace_id);
               }}

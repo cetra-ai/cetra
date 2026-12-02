@@ -29,11 +29,11 @@ export function JobsBar({ counts }: { counts: JobCounts }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <div className="flex items-center gap-2 text-body tabular-nums">
+        <div className="flex items-center gap-2 font-mono text-caption text-muted-foreground tabular-nums">
           <div
             role="img"
             aria-label={lines.join(", ")}
-            className="flex h-1.5 w-24 shrink-0 overflow-hidden rounded-full"
+            className="flex h-1.5 w-24 shrink-0 overflow-hidden rounded-full bg-foreground/[0.06]"
           >
             {SEGMENTS.filter(([status]) => counts[status] > 0).map(([status, , color]) => (
               <div

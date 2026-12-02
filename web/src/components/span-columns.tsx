@@ -7,6 +7,7 @@ import { KindIcon } from "@/components/kind-icon";
 import { LazyTooltip } from "@/components/lazy-tooltip";
 import { StatusDot } from "@/components/status-dot";
 import { TimeText } from "@/components/time-text";
+import { Preview } from "@/components/trace-columns";
 import { Badge } from "@/components/ui/badge";
 import { categoryClasses, environmentClasses, providerClasses } from "@/lib/colors";
 import { formatCost, formatDuration, formatTokens } from "@/lib/format";
@@ -62,6 +63,19 @@ const KIND_LABEL: Record<Schema<"SpanKind">, string> = {
   guardrail: "Guardrail",
   evaluator: "Evaluator",
   span: "Span",
+};
+
+const KIND_PILL: Record<Schema<"SpanKind">, string> = {
+  llm: "pill [--pill:var(--kind-llm)]",
+  embedding: "pill [--pill:var(--kind-embedding)]",
+  tool: "pill [--pill:var(--kind-tool)]",
+  agent: "pill [--pill:var(--kind-agent)]",
+  chain: "pill [--pill:var(--kind-chain)]",
+  retriever: "pill [--pill:var(--kind-retriever)]",
+  reranker: "pill [--pill:var(--kind-reranker)]",
+  guardrail: "pill [--pill:var(--kind-guardrail)]",
+  evaluator: "pill [--pill:var(--kind-evaluator)]",
+  span: "pill [--pill:var(--kind-span)]",
 };
 
 export type SpanColumn = ColumnSpec & { label: string };
@@ -124,7 +138,7 @@ function spanColumnDefs(
     },
     {
       id: "kind",
-      size: 104,
+      size: 116,
       header: "Kind",
       cell: ({ row }) => (
         <FilterHit
@@ -133,7 +147,12 @@ function spanColumnDefs(
           value={row.original.span_kind}
           onFilter={onFilter}
         >
-          <span className="flex min-w-0 items-center gap-1">
+          <span
+            className={`text-caption ${cn(
+              "inline-flex min-w-0 items-center gap-1 rounded-full border px-2 py-0.5 leading-none",
+              KIND_PILL[row.original.span_kind],
+            )}`}
+          >
             <KindIcon kind={row.original.span_kind} />
             <span className="truncate">{KIND_LABEL[row.original.span_kind]}</span>
           </span>
@@ -162,7 +181,7 @@ function spanColumnDefs(
       cell: ({ row }) => {
         const model = row.original.model;
         if (!model) {
-          return "—";
+          return <span className="text-muted-foreground">—</span>;
         }
         return (
           <FilterHit
@@ -176,7 +195,7 @@ function spanColumnDefs(
                 aria-hidden
                 className={cn("size-2 shrink-0 rounded-full", providerClasses(model).dot)}
               />
-              <span className="truncate">{model}</span>
+              <span className="truncate text-foreground/85">{model}</span>
             </span>
           </FilterHit>
         );
@@ -189,18 +208,20 @@ function spanColumnDefs(
       cell: ({ row }) => {
         const name = row.original.prompt_name;
         if (!name) {
-          return "—";
+          return <span className="text-muted-foreground">—</span>;
         }
         const version = row.original.prompt_version;
         return (
-          <FilterHit
-            label={`Filter by prompt ${name}`}
-            field={{ column: "prompt_name" }}
-            value={name}
-            onFilter={onFilter}
-          >
-            {version ? `${name}@${version}` : name}
-          </FilterHit>
+          <span className="text-muted-foreground">
+            <FilterHit
+              label={`Filter by prompt ${name}`}
+              field={{ column: "prompt_name" }}
+              value={name}
+              onFilter={onFilter}
+            >
+              {version ? `${name}@${version}` : name}
+            </FilterHit>
+          </span>
         );
       },
     },
@@ -214,7 +235,9 @@ function spanColumnDefs(
       id: "output",
       size: 280,
       header: "Output",
-      cell: ({ row }) => <Preview text={row.original.output_preview} />,
+      cell: ({ row }) => (
+        <Preview text={row.original.output_preview} failed={row.original.status === "error"} />
+      ),
     },
     {
       id: "duration",
@@ -272,15 +295,22 @@ function spanColumnDefs(
       size: 120,
       header: "Session",
       meta: { mono: true },
-      cell: ({ row }) =>
-        filterIdCell(row.original.session_id, "session", "session_id", "session", onFilter),
+      cell: ({ row }) => (
+        <span className="text-muted-foreground">
+          {filterIdCell(row.original.session_id, "session", "session_id", "session", onFilter)}
+        </span>
+      ),
     },
     {
       id: "user",
       size: 100,
       header: "User",
       meta: { mono: true },
-      cell: ({ row }) => filterIdCell(row.original.user_id, "user", "user_id", "user", onFilter),
+      cell: ({ row }) => (
+        <span className="text-muted-foreground">
+          {filterIdCell(row.original.user_id, "user", "user_id", "user", onFilter)}
+        </span>
+      ),
     },
     {
       id: "env",
@@ -289,14 +319,14 @@ function spanColumnDefs(
       cell: ({ row }) => {
         const env = row.original.environment;
         if (!env) {
-          return "—";
+          return <span className="text-muted-foreground">—</span>;
         }
         return (
           <span
-            className={cn(
-              "inline-flex rounded-sm border px-1.5 text-caption",
+            className={`text-caption ${cn(
+              "inline-flex rounded-full border px-2 py-0.5 leading-none",
               environmentClasses(env).pill,
-            )}
+            )}`}
           >
             {env}
           </span>
@@ -309,29 +339,35 @@ function spanColumnDefs(
       header: "Provider",
       cell: ({ row }) =>
         row.original.provider ? (
-          <FilterHit
-            label={`Filter by provider ${row.original.provider}`}
-            field={{ column: "provider" }}
-            value={row.original.provider}
-            onFilter={onFilter}
-          >
-            {row.original.provider}
-          </FilterHit>
+          <span className="text-muted-foreground">
+            <FilterHit
+              label={`Filter by provider ${row.original.provider}`}
+              field={{ column: "provider" }}
+              value={row.original.provider}
+              onFilter={onFilter}
+            >
+              {row.original.provider}
+            </FilterHit>
+          </span>
         ) : (
-          "—"
+          <span className="text-muted-foreground">—</span>
         ),
     },
     {
       id: "service",
       size: 120,
       header: "Service",
-      cell: ({ row }) => row.original.service_name ?? "—",
+      cell: ({ row }) => (
+        <span className="text-muted-foreground">{row.original.service_name ?? "—"}</span>
+      ),
     },
     {
       id: "release",
       size: 88,
       header: "Release",
-      cell: ({ row }) => row.original.release ?? "—",
+      cell: ({ row }) => (
+        <span className="text-muted-foreground">{row.original.release ?? "—"}</span>
+      ),
     },
     {
       id: "tags",
@@ -344,21 +380,23 @@ function spanColumnDefs(
       size: 220,
       header: "Trace ID",
       meta: { mono: true },
-      cell: ({ row }) => row.original.trace_id,
+      cell: ({ row }) => <span className="text-muted-foreground">{row.original.trace_id}</span>,
     },
     {
       id: "span_id",
       size: 140,
       header: "Span ID",
       meta: { mono: true },
-      cell: ({ row }) => row.original.span_id,
+      cell: ({ row }) => <span className="text-muted-foreground">{row.original.span_id}</span>,
     },
     {
       id: "parent_span_id",
       size: 140,
       header: "Parent span ID",
       meta: { mono: true },
-      cell: ({ row }) => row.original.parent_span_id ?? "—",
+      cell: ({ row }) => (
+        <span className="text-muted-foreground">{row.original.parent_span_id ?? "—"}</span>
+      ),
     },
   ];
 }
@@ -368,17 +406,6 @@ function formatDurationOrDash(ns: number | undefined): string {
     return "—";
   }
   return formatDuration(ns);
-}
-
-function Preview({ text }: { text?: string }) {
-  if (!text) {
-    return <span className="text-muted-foreground">—</span>;
-  }
-  return (
-    <LazyTooltip content={text}>
-      <span className="block truncate text-muted-foreground">{text}</span>
-    </LazyTooltip>
-  );
 }
 
 function TokenCount({ span }: { span: Schema<"SpanSummary"> }) {
@@ -394,14 +421,14 @@ function TokenCount({ span }: { span: Schema<"SpanSummary"> }) {
         </span>
       }
     >
-      <span className="num">{formatTokens(span.total_tokens)}</span>
+      <span className="num text-muted-foreground">{formatTokens(span.total_tokens)}</span>
     </LazyTooltip>
   );
 }
 
 function Tags({ tags }: { tags: string[] }) {
   if (tags.length === 0) {
-    return "—";
+    return <span className="text-muted-foreground">—</span>;
   }
   const shown = tags.slice(0, TAGS_SHOWN);
   const rest = tags.length - shown.length;
@@ -411,12 +438,12 @@ function Tags({ tags }: { tags: string[] }) {
         <Badge
           key={tag}
           variant="secondary"
-          className={cn("h-4 px-1.5 text-caption", categoryClasses(tag).pill)}
+          className={`text-caption ${cn("h-4 rounded-full px-2", categoryClasses(tag).pill)}`}
         >
           {tag}
         </Badge>
       ))}
-      {rest > 0 ? <span className="text-muted-foreground">+{rest}</span> : null}
+      {rest > 0 ? <span className="text-caption text-muted-foreground">+{rest}</span> : null}
     </span>
   );
 }

@@ -37,20 +37,23 @@ export function LabelsTab({ prompt }: { prompt: string }) {
 
   return (
     <div className="flex flex-col gap-3">
-      <ol aria-label="Label history" className="flex flex-col divide-y">
+      <ol
+        aria-label="Label history"
+        className="flex flex-col divide-y divide-row-line overflow-hidden rounded-lg border border-border/75 bg-card card-elevated"
+      >
         {events.map((event, index) => (
           <li
             // The history is append-only and rendered in order, so the position is a stable key.
             // biome-ignore lint/suspicious/noArrayIndexKey: the rows are rendered once, in order
             key={index}
-            className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-body"
+            className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5 text-body transition-colors hover:bg-row-hover"
           >
             <LabelChip label={event.label} />
-            <span className="num">{movement(event)}</span>
+            <span className="num text-foreground/90">{movement(event)}</span>
             <span className="text-muted-foreground">
               <CreatedBy createdBy={event.actor} />
             </span>
-            <span className="text-muted-foreground">
+            <span className="ml-auto font-mono text-caption text-muted-foreground tabular-nums">
               <RelativeTime value={event.at} />
             </span>
           </li>

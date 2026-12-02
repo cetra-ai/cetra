@@ -27,7 +27,12 @@ export function HistoryMenu({
       }}
     >
       <DropdownMenuTrigger asChild>
-        <Button type="button" variant="outline" size="xs">
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          className="font-normal text-foreground/80 hover:text-foreground"
+        >
           <Clock />
           History
         </Button>

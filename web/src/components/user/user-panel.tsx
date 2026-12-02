@@ -73,10 +73,10 @@ export function UserPanel({
 
   return (
     <section aria-label="User" className="flex h-full min-h-0 flex-col">
-      <header className="flex shrink-0 items-center gap-2 border-b px-3 py-1.5 text-body">
+      <header className="flex shrink-0 items-center gap-2 border-b bg-background px-3.5 py-2 text-body">
         {user && identity.name ? (
           <span className="flex min-w-0 items-baseline gap-1.5">
-            <span className="truncate text-ui font-semibold">{identity.name}</span>
+            <span className="truncate text-ui font-semibold text-foreground">{identity.name}</span>
             <span className="truncate font-mono text-caption text-muted-foreground">{userId}</span>
           </span>
         ) : (
@@ -85,7 +85,12 @@ export function UserPanel({
         {identity.plan ? <PlanPill plan={identity.plan} /> : null}
         <div className="ml-auto flex shrink-0 items-center gap-1">
           {layout}
-          <Button variant="ghost" size="xs" asChild>
+          <Button
+            variant="ghost"
+            size="xs"
+            asChild
+            className="font-normal text-foreground/80 hover:text-foreground"
+          >
             <Link
               to="/$org/$project/users/$userId"
               params={{ org, project, userId }}
@@ -99,7 +104,7 @@ export function UserPanel({
           </Button>
         </div>
       </header>
-      <div className="@container min-h-0 flex-1 overflow-auto p-3 text-body">
+      <div className="@container min-h-0 flex-1 overflow-auto p-3.5 text-body">
         {user ? (
           <div className="flex flex-col gap-3">
             <div className="flex flex-col gap-2">
@@ -107,7 +112,7 @@ export function UserPanel({
                 <p className="text-body text-muted-foreground">{identity.email}</p>
               ) : null}
               <UserChips user={user} totalSessions={allTimeFetched?.user.session_count} />
-              <p className="text-muted-foreground">
+              <p className="font-mono text-caption text-muted-foreground">
                 <TimeText value={user.first_seen} style="datetime" />
                 <span aria-hidden="true"> → </span>
                 <TimeText value={user.last_seen} style="datetime" />
@@ -126,18 +131,22 @@ export function UserPanel({
             </div>
             <Section title="Recent sessions" icon={MessagesSquare}>
               {allTimeFetched === undefined && allTime.isError ? (
-                <p className="text-muted-foreground">
-                  {problemOf(allTime.error)?.status === 404
-                    ? "No traces from this user"
-                    : "Could not load the sessions."}
-                </p>
+                <div className="rounded-md border border-dashed border-border/75 bg-foreground/[0.015] px-3 py-4 text-center">
+                  <p className="text-caption text-muted-foreground">
+                    {problemOf(allTime.error)?.status === 404
+                      ? "No traces from this user"
+                      : "Could not load the sessions."}
+                  </p>
+                </div>
               ) : allTimeFetched === undefined ? (
                 <Skeleton className="h-10 w-full" />
               ) : sessions.length === 0 ? (
-                <p className="text-muted-foreground">No sessions</p>
+                <div className="rounded-md border border-dashed border-border/75 bg-foreground/[0.015] px-3 py-4 text-center">
+                  <p className="text-caption text-muted-foreground">No sessions</p>
+                </div>
               ) : (
                 <>
-                  <ul className="flex flex-col gap-1">
+                  <ul className="flex flex-col divide-y divide-row-line">
                     {shownSessions.map((session) => (
                       <li key={session.session_id}>
                         <Link
@@ -145,13 +154,13 @@ export function UserPanel({
                           params={{ org, project, sessionId: session.session_id }}
                           state={backState}
                           className={cn(
-                            "focus-ring flex min-w-0 flex-col gap-0.5 rounded-md border-l-2 px-2 py-1.5 hover:bg-row-hover",
+                            "focus-ring flex min-w-0 flex-col gap-0.5 border-l-2 px-2 py-2 transition-colors hover:bg-row-hover",
                             session.error_trace_count > 0
                               ? "border-status-error"
                               : "border-transparent",
                           )}
                         >
-                          <span className="flex min-w-0 items-center gap-1.5 text-body">
+                          <span className="flex min-w-0 items-center gap-1.5 text-body font-medium text-foreground">
                             <span
                               aria-hidden="true"
                               title={session.error_trace_count > 0 ? "Has errors" : undefined}
@@ -198,7 +207,7 @@ export function UserPanel({
                       to="/$org/$project/users/$userId"
                       params={{ org, project, userId }}
                       search={{ ...pageSearch, tab: "sessions" as const }}
-                      className="self-start text-body text-muted-foreground hover:text-foreground"
+                      className="self-start text-caption font-medium text-primary underline-offset-2 hover:underline"
                     >
                       All sessions →
                     </Link>
@@ -208,9 +217,11 @@ export function UserPanel({
             </Section>
           </div>
         ) : detail.isError ? (
-          <p className="text-destructive">
-            {problemOf(detail.error)?.title ?? "Could not load this user."}
-          </p>
+          <div className="rounded-lg border border-dashed border-border/75 bg-foreground/[0.015] px-4 py-6 text-center">
+            <p className="text-body text-destructive">
+              {problemOf(detail.error)?.title ?? "Could not load this user."}
+            </p>
+          </div>
         ) : (
           <div className="flex flex-col gap-2">
             <Skeleton className="h-6 w-full" />
@@ -233,12 +244,10 @@ function Section({
   children: ReactNode;
 }) {
   return (
-    <section className="flex flex-col gap-2 rounded-md border bg-surface p-3">
+    <section className="flex flex-col gap-2.5 rounded-lg border border-border/75 bg-card p-3.5 card-elevated">
       <div className="flex items-center gap-1.5">
         <Icon aria-hidden="true" className="size-3.5 text-muted-foreground" />
-        <h3 className="text-caption font-medium tracking-wide text-muted-foreground uppercase">
-          {title}
-        </h3>
+        <h3 className="text-caption font-medium text-muted-foreground">{title}</h3>
       </div>
       {children}
     </section>

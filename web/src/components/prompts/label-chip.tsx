@@ -26,7 +26,13 @@ export function LabelChip({
 }) {
   const removeReason = canTouch ? undefined : protectedLabel ? PROTECTED_REASON : VIEWER_REASON;
   return (
-    <span className={cn(categoryClasses(label).pill, "inline-flex items-center gap-1", className)}>
+    <span
+      className={`text-caption leading-none ${cn(
+        categoryClasses(label).pill,
+        "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-medium",
+        className,
+      )}`}
+    >
       <span>{label}</span>
       {version !== undefined ? (
         <span className="num text-muted-foreground">→ v{version}</span>
@@ -41,7 +47,7 @@ export function LabelChip({
             aria-label={`Remove label ${label}`}
             disabled={removeReason !== undefined}
             onClick={onRemove}
-            className="focus-ring inline-flex items-center rounded-sm hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
+            className="focus-ring inline-flex items-center rounded-full hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
           >
             <X aria-hidden="true" className="size-3" />
           </button>

@@ -20,9 +20,9 @@ function AdminLayout() {
   }
   return (
     <TopBarLayout>
-      <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-4 overflow-auto px-4 py-6">
-        <h1 className="text-heading font-medium">Instance admin</h1>
-        <nav aria-label="Instance admin" className="flex gap-1 border-b">
+      <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-5 overflow-auto px-6 py-6">
+        <h1 className="text-heading font-semibold tracking-tight">Instance admin</h1>
+        <nav aria-label="Instance admin" className="flex gap-5 border-b">
           <AdminTab to="/admin/users" label="Users" />
           <AdminTab to="/admin/settings" label="Settings" />
           <AdminTab to="/admin/audit-log" label="Audit log" />
@@ -43,8 +43,11 @@ function AdminTab({
   return (
     <Link
       to={to}
-      className="-mb-px border-b-2 border-transparent px-3 py-1.5 text-body text-muted-foreground hover:text-foreground focus-ring rounded-t-sm"
-      activeProps={{ "aria-current": "page", className: "border-primary text-foreground" }}
+      className="focus-ring -mb-px rounded-t-sm border-b-2 border-transparent px-1 py-2 text-body font-normal text-muted-foreground transition-colors hover:text-foreground"
+      activeProps={{
+        "aria-current": "page",
+        className: "border-primary font-medium text-foreground",
+      }}
     >
       {label}
     </Link>

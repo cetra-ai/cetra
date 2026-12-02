@@ -52,7 +52,7 @@ export function ItemSearch({
       // Capped so a typed search is always one the server accepts (1 to 200 characters).
       maxLength={200}
       value={draft}
-      className="h-7 w-64 shrink-0 text-body md:text-body"
+      className="h-7 w-64 shrink-0 border-border/50 bg-foreground/[0.04] text-caption md:text-caption"
       onChange={(event) => {
         const text = event.target.value;
         setDraft(text);

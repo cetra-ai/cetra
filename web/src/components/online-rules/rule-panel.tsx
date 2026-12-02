@@ -42,7 +42,7 @@ export function RulePanel({
 
   return (
     <section aria-label="Online rule" className="flex h-full min-h-0 flex-col">
-      <header className="flex shrink-0 items-center gap-2 border-b px-3 py-1.5 text-caption">
+      <header className="flex shrink-0 items-center gap-2 border-b border-border/75 bg-surface/45 px-3 py-1.5 text-caption">
         {rule ? (
           <span className="flex min-w-0 items-center gap-2">
             <span className="truncate text-ui font-semibold">{rule.name}</span>
@@ -55,7 +55,12 @@ export function RulePanel({
             <ResumeButton rule={rule} size="xs" />
           ) : null}
           {canManage ? (
-            <Button variant="ghost" size="xs" asChild>
+            <Button
+              variant="ghost"
+              size="xs"
+              className="font-normal text-foreground/80 hover:text-foreground"
+              asChild
+            >
               <Link
                 to="/$org/$project/online-rules/$ruleId/edit"
                 params={{ org, project, ruleId }}

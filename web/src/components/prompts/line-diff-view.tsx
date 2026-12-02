@@ -16,7 +16,7 @@ export function LineDiffView({
   }
   return (
     <section aria-label={label}>
-      <pre className="overflow-x-auto rounded-lg border bg-card card-elevated font-mono text-body whitespace-pre-wrap">
+      <pre className="overflow-x-auto overflow-hidden rounded-lg border border-border/75 bg-card card-elevated py-1 font-mono text-caption whitespace-pre-wrap">
         {lines.map((line, index) => (
           <div
             // The lines of one diff never reorder, so their position is a stable key.
@@ -25,14 +25,24 @@ export function LineDiffView({
             data-op={line.op}
             className={
               line.op === "added"
-                ? "bg-status-ok/12 text-foreground"
+                ? "flex gap-3 bg-status-ok/12 px-3 py-0.5 text-status-ok"
                 : line.op === "removed"
-                  ? "bg-status-error/12 text-foreground"
-                  : "text-muted-foreground"
+                  ? "flex gap-3 bg-status-error/12 px-3 py-0.5 text-status-error"
+                  : "flex gap-3 px-3 py-0.5 text-muted-foreground"
             }
           >
-            {line.op === "added" ? "+ " : line.op === "removed" ? "- " : "  "}
-            {line.text}
+            <span
+              aria-hidden="true"
+              className="w-5 shrink-0 select-none text-right opacity-45 tabular-nums"
+            >
+              {index + 1}
+            </span>
+            <span aria-hidden="true" className="shrink-0 select-none">
+              {line.op === "added" ? "+" : line.op === "removed" ? "-" : " "}
+            </span>
+            <span className={line.op === "same" ? "text-foreground/75" : undefined}>
+              {line.text}
+            </span>
           </div>
         ))}
       </pre>

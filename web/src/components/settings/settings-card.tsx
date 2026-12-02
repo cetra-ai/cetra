@@ -5,7 +5,8 @@ import { FormSuccess } from "@/components/form/form-success";
 import { SubmitButton } from "@/components/form/submit-button";
 import { UnsavedChangesGuard } from "@/components/settings/unsaved-changes";
 
-const CARD_CLASSES = "overflow-hidden rounded-lg border bg-card text-card-foreground card-elevated";
+const CARD_CLASSES =
+  "overflow-hidden rounded-lg border border-border/75 bg-card text-card-foreground card-elevated";
 
 /** A bordered group of settings with an optional title, actions and footer. */
 export function SettingsCard({
@@ -32,7 +33,7 @@ export function SettingsCard({
   return (
     <section
       aria-labelledby={title === undefined ? undefined : titleId}
-      className={`${CARD_CLASSES} ${danger ? "border-destructive/50" : ""} ${className ?? ""}`}
+      className={`${CARD_CLASSES} ${danger ? "border-status-error/30 bg-status-error/[0.03]" : ""} ${className ?? ""}`}
     >
       {hasHeader ? (
         <div className="flex items-start justify-between gap-4 px-5 pt-4">
@@ -40,13 +41,13 @@ export function SettingsCard({
             {title === undefined ? null : (
               <h2
                 id={titleId}
-                className={`text-ui font-medium ${danger ? "text-destructive" : ""}`}
+                className={`text-body font-medium ${danger ? "text-destructive" : ""}`}
               >
                 {title}
               </h2>
             )}
             {description === undefined ? null : (
-              <div className="text-body text-muted-foreground">{description}</div>
+              <div className="text-caption text-muted-foreground">{description}</div>
             )}
           </div>
           {actions === undefined ? null : <div className="shrink-0">{actions}</div>}
@@ -55,8 +56,10 @@ export function SettingsCard({
       <div className="flex flex-col gap-4 px-5 py-4">{children}</div>
       {footer === undefined ? null : (
         <div
-          className={`flex items-center justify-end gap-3 border-t bg-muted/30 px-5 py-3 ${
-            danger ? "border-destructive/30" : ""
+          className={`flex items-center justify-end gap-3 border-t px-5 py-3 ${
+            danger
+              ? "border-status-error/25 bg-status-error/[0.04]"
+              : "border-row-line bg-surface/35"
           }`}
         >
           {footer}
@@ -117,15 +120,15 @@ export function SettingsFormCard({
       className={CARD_CLASSES}
     >
       <div className="flex flex-col gap-1 px-5 pt-4">
-        <h2 id={titleId} className="text-ui font-medium">
+        <h2 id={titleId} className="text-body font-medium">
           {title}
         </h2>
         {description === undefined ? null : (
-          <div className="text-body text-muted-foreground">{description}</div>
+          <div className="text-caption text-muted-foreground">{description}</div>
         )}
       </div>
       <div className="flex flex-col gap-4 px-5 py-4">{children}</div>
-      <div className="flex items-center justify-end gap-3 border-t bg-muted/30 px-5 py-3">
+      <div className="flex items-center justify-end gap-3 border-t border-row-line bg-surface/35 px-5 py-3">
         <div className="mr-auto flex items-center gap-2">
           {footerExtra}
           {error ? (

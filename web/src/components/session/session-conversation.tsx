@@ -24,7 +24,6 @@ import { useProject } from "@/components/shell/project-context";
 import { TimeText } from "@/components/time-text";
 import { SplitPane } from "@/components/trace/split-pane";
 import { TraceView } from "@/components/trace/trace-view";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -246,7 +245,11 @@ export function SessionConversation({
                 className="focus-ring flex min-h-0 flex-1 flex-col"
               >
                 {entries.length === 0 && turns.length > 0 ? (
-                  <p className="px-4 py-3 text-body text-muted-foreground">No turns match.</p>
+                  <div className="p-4">
+                    <div className="mx-auto max-w-[760px] rounded-lg border border-dashed border-border/75 bg-foreground/[0.015] px-4 py-8 text-center">
+                      <p className="text-body text-muted-foreground">No turns match.</p>
+                    </div>
+                  </div>
                 ) : (
                   <TurnList
                     entries={entries}
@@ -277,7 +280,11 @@ export function SessionConversation({
                 onClose={onCloseTrace}
               />
             ) : (
-              <p className="p-3 text-caption text-muted-foreground">Select a turn</p>
+              <div className="flex h-full items-center justify-center p-6">
+                <div className="w-full max-w-xs rounded-lg border border-dashed border-border/75 bg-foreground/[0.015] px-4 py-8 text-center">
+                  <p className="text-body text-muted-foreground">Select a turn</p>
+                </div>
+              </div>
             )
           }
         />
@@ -346,7 +353,11 @@ function TurnList({
   }, [scrollTo, entries, virtualizer]);
 
   return (
-    <div ref={scrollRef} data-scroll-container className="min-h-0 flex-1 overflow-auto">
+    <div
+      ref={scrollRef}
+      data-scroll-container
+      className={cn("min-h-0 flex-1 overflow-auto", density !== "compact" && "py-1.5")}
+    >
       <div
         className="relative mx-auto w-full max-w-[760px]"
         style={{ height: virtualizer.getTotalSize() }}
@@ -363,7 +374,7 @@ function TurnList({
               key={traceId}
               data-index={item.index}
               ref={virtualizer.measureElement}
-              className="absolute top-0 left-0 w-full"
+              className={cn("absolute top-0 left-0 w-full", density !== "compact" && "px-4 py-1.5")}
               style={{ transform: `translateY(${item.start}px)` }}
             >
               {density === "compact" ? (
@@ -450,12 +461,12 @@ function CompactTurn({
     // biome-ignore lint/a11y/noStaticElementInteractions: the name button is the keyboard equivalent.
     // biome-ignore lint/a11y/useKeyWithClickEvents: the name button is the keyboard equivalent.
     <div
-      className={cn(
-        "grid h-7 grid-cols-[2.5rem_9rem_minmax(0,1fr)_3.5rem_4rem] items-center gap-2 border-b border-row-line px-4 text-body",
+      className={`text-body ${cn(
+        "grid h-7 grid-cols-[2.5rem_9rem_minmax(0,1fr)_3.5rem_4rem] items-center gap-2 border-b border-row-line px-4",
         selected
           ? "bg-selection shadow-[inset_2px_0_0_var(--primary)]"
           : cn("hover:bg-row-hover", failed && "shadow-[inset_2px_0_0_var(--status-error)]"),
-      )}
+      )}`}
       onClick={(event) => {
         onTurnClick(event, onSelect);
       }}
@@ -463,7 +474,7 @@ function CompactTurn({
       <span className="num text-muted-foreground">#{index}</span>
       <button
         type="button"
-        className="focus-ring truncate rounded-sm text-left font-medium"
+        className="focus-ring truncate rounded-sm text-left font-medium text-foreground"
         aria-current={selected ? "true" : undefined}
         onClick={onSelect}
       >
@@ -482,7 +493,12 @@ function CompactTurn({
           </>
         ) : null}
       </span>
-      <span className="num text-right text-muted-foreground">
+      <span
+        className={cn(
+          "num text-right",
+          trace.duration_ns >= 10_000_000_000 ? "text-status-warn" : "text-foreground/85",
+        )}
+      >
         {formatDuration(trace.duration_ns)}
       </span>
     </div>
@@ -528,10 +544,13 @@ function Turn({
     // biome-ignore lint/a11y/useKeyWithClickEvents: the meta-line button is the keyboard equivalent.
     <div
       className={cn(
-        "group flex cursor-pointer flex-col gap-3 border-b border-row-line px-4 py-3",
+        "group flex cursor-pointer flex-col gap-3 rounded-lg border bg-card px-4 py-3 card-elevated transition-colors",
         selected
-          ? "bg-selection shadow-[inset_2px_0_0_var(--primary)]"
-          : cn("hover:bg-row-hover", failed && "shadow-[inset_2px_0_0_var(--status-error)]"),
+          ? "border-primary/45 bg-selection/35 shadow-[inset_2.5px_0_0_var(--primary)]"
+          : cn(
+              "border-border/80 hover:border-border",
+              failed && "shadow-[inset_2.5px_0_0_var(--status-error)]",
+            ),
       )}
       onClick={(event) => {
         onTurnClick(event, onSelect);
@@ -560,30 +579,43 @@ function Turn({
           aria-current={selected ? "true" : undefined}
           onClick={onSelect}
         >
-          <span className="num shrink-0">#{index}</span>
+          <span className="num shrink-0 rounded-full bg-muted/70 px-2 py-0.5 text-caption leading-none font-medium text-foreground/85">
+            #{index}
+          </span>
           <span className="min-w-0 truncate font-medium text-foreground">{trace.name}</span>
-          <span className="shrink-0 whitespace-nowrap">
+          <span className="shrink-0 whitespace-nowrap font-mono text-caption text-muted-foreground">
             <TimeText value={trace.start_time} style="time" />
           </span>
           {gap !== undefined ? (
-            <span className="num shrink-0 whitespace-nowrap">+{formatDuration(gap)}</span>
+            <span className="num shrink-0 whitespace-nowrap text-caption text-muted-foreground/75">
+              +{formatDuration(gap)}
+            </span>
           ) : null}
           {[...trace.scores]
             .sort((left, right) => left.name.localeCompare(right.name))
             .map((score) => (
-              <Badge key={score.score_id} variant="secondary" className="h-4 px-1.5 text-caption">
-                {score.name}{" "}
+              <span
+                key={score.score_id}
+                className="inline-flex items-center gap-1 rounded-full bg-muted/50 px-2 py-0.5 text-caption text-muted-foreground"
+              >
+                <span>{score.name}</span>{" "}
                 <ScoreBadge name={score.name} value={score.value} text={badgeValue(score.value)} />
-              </Badge>
+              </span>
             ))}
           {failed ? (
-            <span className="shrink-0 rounded-sm bg-status-error/12 px-1.5 text-caption font-medium text-status-error">
+            <span className="shrink-0 rounded-full bg-status-error/12 px-2 py-0.5 text-caption font-medium leading-none text-status-error">
               Failed
             </span>
           ) : null}
         </button>
-        <span className="num shrink-0 text-muted-foreground">
-          {formatDuration(trace.duration_ns)}
+        <span className="num shrink-0 text-caption text-muted-foreground">
+          <span
+            className={
+              trace.duration_ns >= 10_000_000_000 ? "text-status-warn" : "text-foreground/85"
+            }
+          >
+            {formatDuration(trace.duration_ns)}
+          </span>
           {trace.cost_total !== undefined ? ` · ${formatCost(trace.cost_total)}` : null}
         </span>
         <DropdownMenu>
@@ -677,7 +709,7 @@ function StepChips({ steps }: { steps: readonly Schema<"SpanSummary">[] | undefi
   const shown = chips.slice(0, MAX_STEP_CHIPS);
   const rest = chips.length - shown.length;
   return (
-    <div className="flex flex-wrap gap-1.5 pl-6">
+    <div className="flex flex-wrap items-center gap-1.5 pl-6">
       {shown.map((step) => (
         <StepChip key={step.span_id} step={step} />
       ))}
@@ -690,13 +722,15 @@ function StepChip({ step }: { step: Schema<"SpanSummary"> }) {
   const failed = step.status === "error";
   return (
     <span
-      className={cn(
-        "inline-flex items-center gap-1 rounded-md border bg-muted/40 px-1.5 text-caption",
-        failed && "border-status-error/40 text-status-error",
-      )}
+      className={`text-caption ${cn(
+        "inline-flex items-center gap-1 rounded-full border border-border/75 bg-muted/45 px-2 py-0.5 leading-none text-muted-foreground",
+        failed && "border-status-error/40 bg-status-error/8 text-status-error",
+      )}`}
     >
       <KindIcon kind={step.span_kind} />
-      <span className="max-w-[20ch] truncate">{step.name}</span>
+      <span className={cn("max-w-[20ch] truncate", !failed && "text-foreground/85")}>
+        {step.name}
+      </span>
       <span className="num text-muted-foreground">{formatDuration(step.duration_ns)}</span>
       {failed && step.status_message !== undefined ? (
         <span className="max-w-[24ch] truncate" title={step.status_message}>
@@ -727,7 +761,7 @@ function ExpandedSteps({
     return <p className="text-caption text-muted-foreground">No model or tool calls</p>;
   }
   return (
-    <ul aria-label="Steps" className="ml-6 flex flex-col border-l pl-3">
+    <ul aria-label="Steps" className="ml-6 flex flex-col border-l border-row-line pl-3">
       {steps.map((step) => (
         <li key={step.span_id}>
           <StepRow step={step} onSelect={() => onSelectStep(step.span_id)} />
@@ -742,24 +776,29 @@ function StepRow({ step, onSelect }: { step: Schema<"SpanSummary">; onSelect: ()
   return (
     <button
       type="button"
-      className="focus-ring flex w-full flex-col items-stretch rounded-sm px-1 py-0.5 text-left text-body hover:bg-row-hover"
+      className="focus-ring flex w-full flex-col items-stretch rounded-sm px-2 py-1 text-left text-body hover:bg-row-hover"
       onClick={onSelect}
     >
       <div className="flex items-center gap-2">
         <KindIcon kind={step.span_kind} />
-        <span className="truncate">{step.name}</span>
+        <span className="truncate font-medium text-foreground">{step.name}</span>
         {step.model !== undefined ? (
-          <span className="text-muted-foreground">{step.model}</span>
+          <span className="font-mono text-caption text-muted-foreground">{step.model}</span>
         ) : null}
         {step.total_tokens !== undefined ? (
-          <span className="num text-muted-foreground">
+          <span className="num text-caption text-muted-foreground">
             {formatTokens(step.total_tokens)} tokens
           </span>
         ) : null}
         {step.status === "error" && step.status_message !== undefined ? (
           <span className="truncate text-status-error">{step.status_message}</span>
         ) : null}
-        <span className="num ml-auto shrink-0 text-muted-foreground">
+        <span
+          className={`text-caption ${cn(
+            "num ml-auto shrink-0",
+            step.duration_ns >= 10_000_000_000 ? "text-status-warn" : "text-foreground/85",
+          )}`}
+        >
           {formatDuration(step.duration_ns)}
         </span>
       </div>
@@ -777,12 +816,12 @@ function BubbleBox({ speaker, bubble }: { speaker: "user" | "assistant"; bubble:
   const shown = truncated ? bubble.text.slice(0, BUBBLE_LIMIT) : bubble.text;
   return (
     <div
-      className={cn(
-        "max-w-[85%] rounded-lg border px-3.5 py-2.5 text-ui",
+      className={`text-body ${cn(
+        "max-w-[85%] rounded-lg border px-3.5 py-2.5 text-foreground",
         speaker === "user"
-          ? "ml-auto border-primary/20 bg-primary/8"
-          : "mr-auto bg-card card-elevated",
-      )}
+          ? "ml-auto border-primary/25 bg-primary/8"
+          : "mr-auto border-border/75 bg-foreground/[0.025]",
+      )}`}
     >
       <ShowMore>
         {bubble.kind === "markdown" ? (

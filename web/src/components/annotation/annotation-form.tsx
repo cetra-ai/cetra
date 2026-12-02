@@ -298,7 +298,12 @@ function AnnotationRows({
       <FormError message={formError} />
       <FormSuccess message={success ? "Saved." : undefined} />
       {hideSave ? null : (
-        <div>
+        <div className="sticky bottom-0 flex items-center justify-between gap-2 border-t border-border/70 bg-background/95 pt-3 backdrop-blur-xs">
+          <span className="text-caption text-muted-foreground">
+            {changed.length === 0
+              ? "No unsaved changes"
+              : `${changed.length} unsaved ${changed.length === 1 ? "score" : "scores"}`}
+          </span>
           <Button type="submit" size="sm" disabled={changed.length === 0 || !allValid || busy}>
             Save
           </Button>
@@ -358,8 +363,37 @@ function DefinitionRow({
   ]);
 
   return (
-    <fieldset className="flex flex-col gap-1">
-      <legend className="text-caption font-medium">{name}</legend>
+    <fieldset className="flex flex-col gap-2 rounded-lg border border-border/75 bg-foreground/[0.025] p-3">
+      <div className="flex items-center justify-between gap-2">
+        <legend className="text-body font-medium text-foreground">{name}</legend>
+        <div className="flex items-center gap-1.5">
+          {range ? (
+            <span
+              id={rangeId}
+              className="rounded-full bg-muted/60 px-2 py-0.5 font-mono text-caption text-muted-foreground"
+            >
+              {range}
+            </span>
+          ) : (
+            <span className="rounded-full bg-muted/60 px-2 py-0.5 font-mono text-caption text-muted-foreground">
+              {definition.data_type}
+            </span>
+          )}
+          {own ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              aria-label={`Clear ${name}`}
+              disabled={busy}
+              className="font-normal text-muted-foreground hover:text-foreground"
+              onClick={onClear}
+            >
+              <span className="text-caption">Clear</span>
+            </Button>
+          ) : null}
+        </div>
+      </div>
       {definition.description ? (
         <p id={descriptionId} className="text-caption text-muted-foreground">
           {definition.description}
@@ -370,35 +404,19 @@ function DefinitionRow({
         busy,
         invalid,
         describedBy: controlDescribedBy,
-        range,
-        rangeId,
         onChange,
       })}
-      <div className="flex items-center gap-2">
-        <Input
-          aria-label={`${name} reason`}
-          placeholder="Reason (optional)"
-          value={draft.reason}
-          aria-disabled={busy}
-          aria-describedby={invalid ? errorId : undefined}
-          className="aria-[disabled=true]:opacity-50"
-          onChange={(event) => {
-            onChange({ ...draft, reason: event.target.value });
-          }}
-        />
-        {own ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            aria-label={`Clear ${name}`}
-            disabled={busy}
-            onClick={onClear}
-          >
-            Clear
-          </Button>
-        ) : null}
-      </div>
+      <Input
+        aria-label={`${name} reason`}
+        placeholder="Reason (optional)"
+        value={draft.reason}
+        aria-disabled={busy}
+        aria-describedby={invalid ? errorId : undefined}
+        className="h-7 border-border/50 bg-background/60 text-caption aria-[disabled=true]:opacity-50 md:text-caption dark:bg-background/40"
+        onChange={(event) => {
+          onChange({ ...draft, reason: event.target.value });
+        }}
+      />
       {hint ? <p className="text-caption text-muted-foreground">{hint}</p> : null}
       {invalid ? (
         <p id={errorId} className="text-caption text-destructive">
@@ -417,42 +435,37 @@ function renderControl(
     busy: boolean;
     invalid: boolean;
     describedBy: string | undefined;
-    range: string | undefined;
-    rangeId: string;
     onChange: (draft: Draft) => void;
   },
 ) {
-  const { id, busy, invalid, describedBy, range, rangeId, onChange } = control;
+  const { id, busy, invalid, describedBy, onChange } = control;
   const { name } = definition;
   // Fields stay focusable while busy (aria-disabled, not disabled), so a save never drops focus.
   // Their changes are ignored in AnnotationRows.change.
-  const fieldClass = "aria-[disabled=true]:opacity-50";
+  const fieldClass =
+    "h-7 border-border/50 bg-background/60 text-caption aria-[disabled=true]:opacity-50 md:text-caption dark:bg-background/40";
+  const radioPillClass =
+    "flex items-center gap-1.5 rounded-md border border-border/60 bg-background/40 px-2.5 py-1 text-muted-foreground transition-colors hover:border-border hover:text-foreground has-[[data-state=checked]]:border-primary/50 has-[[data-state=checked]]:bg-primary/10 has-[[data-state=checked]]:text-foreground";
   switch (definition.data_type) {
     case "numeric":
       return (
-        <div className="flex flex-col gap-0.5">
-          <Input
-            type="number"
-            step="any"
-            inputMode="decimal"
-            aria-label={name}
-            min={definition.min_value}
-            max={definition.max_value}
-            value={draft.value}
-            aria-invalid={invalid}
-            aria-describedby={describedBy}
-            aria-disabled={busy}
-            className={fieldClass}
-            onChange={(event) => {
-              onChange({ ...draft, value: event.target.value });
-            }}
-          />
-          {range ? (
-            <span id={rangeId} className="text-caption text-muted-foreground">
-              {range}
-            </span>
-          ) : null}
-        </div>
+        <Input
+          type="number"
+          step="any"
+          inputMode="decimal"
+          aria-label={name}
+          placeholder="0.0"
+          min={definition.min_value}
+          max={definition.max_value}
+          value={draft.value}
+          aria-invalid={invalid}
+          aria-describedby={describedBy}
+          aria-disabled={busy}
+          className={`${fieldClass} w-36 font-mono tabular-nums`}
+          onChange={(event) => {
+            onChange({ ...draft, value: event.target.value });
+          }}
+        />
       );
     case "boolean":
       return (
@@ -465,15 +478,19 @@ function renderControl(
           onValueChange={(value) => {
             onChange({ ...draft, value });
           }}
-          className="flex gap-3 aria-[disabled=true]:opacity-50"
+          className="flex flex-wrap gap-2 aria-[disabled=true]:opacity-50"
         >
-          <div className="flex items-center gap-2">
-            <RadioGroupItem value="true" id={`${id}-true`} />
-            <Label htmlFor={`${id}-true`}>Yes</Label>
+          <div className={radioPillClass}>
+            <RadioGroupItem value="true" id={`${id}-true`} className="size-3.5" />
+            <Label htmlFor={`${id}-true`} className="cursor-pointer text-caption font-medium">
+              Yes
+            </Label>
           </div>
-          <div className="flex items-center gap-2">
-            <RadioGroupItem value="false" id={`${id}-false`} />
-            <Label htmlFor={`${id}-false`}>No</Label>
+          <div className={radioPillClass}>
+            <RadioGroupItem value="false" id={`${id}-false`} className="size-3.5" />
+            <Label htmlFor={`${id}-false`} className="cursor-pointer text-caption font-medium">
+              No
+            </Label>
           </div>
         </RadioGroup>
       );
@@ -488,12 +505,14 @@ function renderControl(
           onValueChange={(value) => {
             onChange({ ...draft, value });
           }}
-          className="flex flex-wrap gap-3 aria-[disabled=true]:opacity-50"
+          className="flex flex-wrap gap-2 aria-[disabled=true]:opacity-50"
         >
           {definition.categories.map((category, index) => (
-            <div key={category.label} className="flex items-center gap-2">
-              <RadioGroupItem value={category.label} id={`${id}-${index}`} />
-              <Label htmlFor={`${id}-${index}`}>{category.label}</Label>
+            <div key={category.label} className={radioPillClass}>
+              <RadioGroupItem value={category.label} id={`${id}-${index}`} className="size-3.5" />
+              <Label htmlFor={`${id}-${index}`} className="cursor-pointer text-caption font-medium">
+                {category.label}
+              </Label>
             </div>
           ))}
         </RadioGroup>
@@ -507,7 +526,7 @@ function renderControl(
           aria-invalid={invalid}
           aria-describedby={describedBy}
           aria-disabled={busy}
-          className={fieldClass}
+          className="border-border/50 bg-background/60 text-body aria-[disabled=true]:opacity-50 dark:bg-background/40"
           onChange={(event) => {
             onChange({ ...draft, value: event.target.value });
           }}

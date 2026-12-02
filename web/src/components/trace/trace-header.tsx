@@ -121,7 +121,7 @@ export function TraceHeader({
     <TooltipProvider>
       <section
         aria-label="Trace"
-        className="flex shrink-0 flex-col gap-2 border-b bg-surface/40 px-4 py-3"
+        className="flex shrink-0 flex-col gap-1.5 border-b bg-background px-4 py-2.5"
       >
         {/* When the name and the actions don't fit on one line, the actions wrap below the name
             (and among themselves in a narrow column) instead of running past the edge; the name is
@@ -228,7 +228,7 @@ export function TraceHeader({
             ) : null}
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2 text-body text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-caption text-muted-foreground">
           <MetricChip icon={Clock} label="Start time">
             <TimeText value={trace.start_time} style="datetime" />
           </MetricChip>
@@ -252,7 +252,7 @@ export function TraceHeader({
                 to="/$org/$project/sessions/$sessionId"
                 params={{ org, project, sessionId: trace.session_id }}
                 state={onSessionPage ? true : backState}
-                className="focus-ring rounded-sm text-foreground underline-offset-2 hover:underline"
+                className="focus-ring rounded-sm text-foreground/90 underline-offset-2 hover:underline"
               >
                 {trace.session_id}
               </Link>
@@ -264,7 +264,7 @@ export function TraceHeader({
               <Link
                 to="/$org/$project/users/$userId"
                 params={{ org, project, userId: trace.user_id }}
-                className="focus-ring rounded-sm text-foreground underline-offset-2 hover:underline"
+                className="focus-ring rounded-sm text-foreground/90 underline-offset-2 hover:underline"
               >
                 {trace.user_id}
               </Link>
@@ -272,10 +272,10 @@ export function TraceHeader({
           ) : null}
           {trace.environment ? (
             <span
-              className={cn(
-                "inline-flex rounded-sm border px-1.5 text-caption",
+              className={`text-caption ${cn(
+                "inline-flex rounded-full border px-2 py-0.5 leading-none",
                 environmentClasses(trace.environment).pill,
-              )}
+              )}`}
             >
               {trace.environment}
             </span>
@@ -284,19 +284,22 @@ export function TraceHeader({
           {trace.tags.map((tag) => (
             <span
               key={tag}
-              className={cn(
-                "inline-flex rounded-sm border px-1.5 text-caption",
+              className={`text-caption ${cn(
+                "inline-flex rounded-full border px-2 py-0.5 leading-none",
                 categoryClasses(tag).pill,
-              )}
+              )}`}
             >
               {tag}
             </span>
           ))}
           {scoreBadges(trace.scores).map((score) => (
-            <Badge key={score.score_id} variant="secondary" className="h-4 px-1.5 text-caption">
-              {score.name}{" "}
+            <span
+              key={score.score_id}
+              className="inline-flex items-center gap-1 rounded-full bg-muted/50 px-2 py-0.5 text-caption text-muted-foreground"
+            >
+              <span>{score.name}</span>
               <ScoreBadge name={score.name} value={score.value} text={badgeValue(score.value)} />
-            </Badge>
+            </span>
           ))}
           <IssueChips traceId={trace.trace_id} />
           <QueuesChip traceId={trace.trace_id} />
@@ -321,7 +324,9 @@ export function TraceHeader({
 
 function StatusPill({ className, children }: { className: string; children: ReactNode }) {
   return (
-    <span className={cn("shrink-0 rounded px-1.5 text-caption font-medium", className)}>
+    <span
+      className={`text-caption ${cn("shrink-0 rounded-full px-2 py-0.5 font-medium leading-none", className)}`}
+    >
       {children}
     </span>
   );

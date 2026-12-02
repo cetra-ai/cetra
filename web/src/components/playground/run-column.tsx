@@ -183,9 +183,9 @@ export const RunColumn = memo(function RunColumn({
   return (
     <section
       aria-label={`Model ${number}`}
-      className="flex min-h-0 min-w-72 flex-1 flex-col overflow-hidden rounded-lg border bg-card card-elevated"
+      className="flex min-h-0 min-w-72 flex-1 flex-col overflow-hidden rounded-lg border border-border/75 bg-card card-elevated"
     >
-      <div className="flex flex-col gap-1.5 border-b bg-surface/40 p-2.5">
+      <div className="flex flex-col gap-1.5 border-b border-border/75 bg-surface/55 p-2.5">
         <div className="flex flex-wrap items-center gap-1.5">
           <Select
             value={column.connectionId ?? ""}
@@ -207,7 +207,7 @@ export const RunColumn = memo(function RunColumn({
           </Select>
           <Input
             aria-label="Model"
-            className="h-7 min-w-32 flex-1 font-mono text-body"
+            className="h-7 min-w-32 flex-1 border-border/50 bg-foreground/[0.04] font-mono text-body"
             placeholder={connection?.default_model ?? "Model"}
             value={column.model}
             onChange={(event) => {
@@ -297,7 +297,9 @@ export const RunColumn = memo(function RunColumn({
                 size="sm"
                 aria-label={`Parameters of model ${number}`}
                 className={
-                  parameterError ? "ml-auto text-destructive" : "ml-auto text-muted-foreground"
+                  parameterError
+                    ? "ml-auto font-mono text-destructive"
+                    : "ml-auto font-normal font-mono text-muted-foreground hover:text-foreground"
                 }
               >
                 <SlidersHorizontal aria-hidden="true" />
@@ -334,8 +336,8 @@ export const RunColumn = memo(function RunColumn({
       </div>
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
         {template !== undefined && column.version !== undefined ? (
-          <details open className="rounded-md border bg-muted/40">
-            <summary className="cursor-pointer px-2 py-1 text-caption text-muted-foreground">
+          <details open className="rounded-md border border-border/75 bg-foreground/[0.025]">
+            <summary className="cursor-pointer px-2.5 py-1.5 text-caption text-muted-foreground">
               Template of v{column.version}
             </summary>
             <ol
@@ -384,7 +386,7 @@ export const RunColumn = memo(function RunColumn({
         {empty && connections.length > 0 ? (
           <p className="m-auto flex items-center gap-2 text-body text-muted-foreground">
             Run to see the answer
-            <kbd className="rounded border bg-muted px-1.5 py-0.5 font-mono text-caption">
+            <kbd className="rounded-md border border-border/75 bg-foreground/[0.04] px-1.5 py-0.5 font-mono text-caption text-muted-foreground">
               {shortcut}
             </kbd>
           </p>
@@ -396,10 +398,10 @@ export const RunColumn = memo(function RunColumn({
           <div
             // biome-ignore lint/suspicious/noArrayIndexKey: the calls are append-only and a provider may repeat an id
             key={`${call.id}-${index}`}
-            className="flex flex-col gap-1"
+            className="flex flex-col gap-1 rounded-md border border-border/75 bg-foreground/[0.025] px-2.5 py-2"
           >
-            <p className="text-caption text-muted-foreground">Tool call: {call.name}</p>
-            <pre className="font-mono text-body break-all whitespace-pre-wrap">
+            <p className="font-mono text-caption text-primary">Tool call: {call.name}</p>
+            <pre className="font-mono text-caption text-muted-foreground break-all whitespace-pre-wrap">
               {prettyJson(call.arguments)}
             </pre>
           </div>
@@ -419,7 +421,7 @@ export const RunColumn = memo(function RunColumn({
         </div>
       </div>
       {run.done || run.traceId || output ? (
-        <div className="flex flex-col gap-2 border-t bg-surface/30 p-2">
+        <div className="flex flex-col gap-2 border-t border-border/75 bg-surface/45 px-2.5 py-2">
           {run.done ? (
             <div className="flex flex-wrap gap-1.5">
               <MetricChip icon={ArrowDownToLine} label="Input tokens">
@@ -448,6 +450,7 @@ export const RunColumn = memo(function RunColumn({
                 type="button"
                 variant="outline"
                 size="sm"
+                className="font-normal text-foreground/80 hover:text-foreground"
                 onClick={() => {
                   onAddAnswer({
                     role: output.role,

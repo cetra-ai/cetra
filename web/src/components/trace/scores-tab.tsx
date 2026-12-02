@@ -1,9 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import { Gauge } from "lucide-react";
 import { problemOf } from "@/api/problem";
 import { scoresQuery } from "@/api/queries";
 import type { Schema } from "@/api/types";
 import { IdText } from "@/components/id-text";
+import { ScoreBadge } from "@/components/score-badge";
 import { useProject } from "@/components/shell/project-context";
 import { TimeText } from "@/components/time-text";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -24,7 +26,12 @@ export function ScoresTab({ traceId, spanId }: { traceId: string; spanId: string
   );
 
   if (traceScores.isPending || spanScores.isPending) {
-    return <Skeleton className="h-4 w-1/2" />;
+    return (
+      <div className="flex flex-col gap-2">
+        <Skeleton className="h-8 w-full" />
+        <Skeleton className="h-8 w-3/4" />
+      </div>
+    );
   }
   if (traceScores.isError || spanScores.isError) {
     const error = traceScores.error ?? spanScores.error;
@@ -34,7 +41,15 @@ export function ScoresTab({ traceId, spanId }: { traceId: string; spanId: string
   const onTrace = byName(forTrace(traceScores.data.data, traceId));
   const onSpan = byName(forSpan(spanScores.data.data, spanId));
   if (onTrace.length === 0 && onSpan.length === 0) {
-    return <p className="text-caption text-muted-foreground">No scores</p>;
+    return (
+      <div className="flex flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-border/75 bg-foreground/[0.015] px-4 py-8 text-center">
+        <Gauge aria-hidden="true" className="size-5 text-muted-foreground/60" />
+        <p className="text-body font-medium text-foreground/80">No scores</p>
+        <p className="text-caption text-muted-foreground">
+          Run an evaluator or add human feedback from the Annotate tab.
+        </p>
+      </div>
+    );
   }
 
   return (
@@ -47,8 +62,17 @@ export function ScoresTab({ traceId, spanId }: { traceId: string; spanId: string
 
 function ScoreGroup({ title, scores }: { title: string; scores: Schema<"Score">[] }) {
   return (
-    <section className="flex flex-col gap-1">
-      <h3 className="text-caption font-medium">{title}</h3>
+    <section
+      className={`flex flex-col overflow-hidden rounded-lg border border-border/75 bg-foreground/[0.02] ${
+        scores.length === 0 ? "opacity-65" : ""
+      }`}
+    >
+      <div className="flex h-8 items-center gap-1.5 bg-foreground/[0.02] px-3">
+        <h3 className="text-body font-medium">{title}</h3>
+        <span className="rounded-full bg-muted/70 px-1.5 font-mono text-caption font-normal tabular-nums text-muted-foreground">
+          {scores.length}
+        </span>
+      </div>
       {scores.length > 0 ? <ScoreTable scores={scores} /> : null}
     </section>
   );
@@ -56,38 +80,45 @@ function ScoreGroup({ title, scores }: { title: string; scores: Schema<"Score">[
 
 function ScoreTable({ scores }: { scores: Schema<"Score">[] }) {
   return (
-    <table className="w-full text-caption">
-      <thead className="text-left text-muted-foreground">
-        <tr>
-          <th className="py-1 pr-2 font-medium">Name</th>
-          <th className="py-1 pr-2 font-medium">Value</th>
-          <th className="py-1 pr-2 font-medium">Source</th>
-          <th className="py-1 pr-2 font-medium">Reason</th>
-          <th className="py-1 pr-2 font-medium">Author</th>
-          <th className="py-1 font-medium">Updated</th>
-        </tr>
-      </thead>
-      <tbody>
-        {scores.map((score) => (
-          <tr key={score.score_id} className="border-t">
-            <td className="py-1 pr-2">{score.name}</td>
-            <td className="py-1 pr-2">{scoreValue(score.value)}</td>
-            <td className="py-1 pr-2">
-              <Source score={score} />
-            </td>
-            <td className="py-1 pr-2">
-              <Reason reason={score.reason} />
-            </td>
-            <td className="py-1 pr-2">
-              <Author score={score} />
-            </td>
-            <td className="py-1">
-              <TimeText value={score.updated_at} style="datetime" />
-            </td>
+    <div className="overflow-x-auto border-t border-row-line">
+      <table className="w-full text-caption">
+        <thead className="bg-surface/50 text-left text-muted-foreground">
+          <tr>
+            <th className="py-1.5 pr-2 pl-3 font-medium">Name</th>
+            <th className="py-1.5 pr-2 font-medium">Value</th>
+            <th className="py-1.5 pr-2 font-medium">Source</th>
+            <th className="py-1.5 pr-2 font-medium">Reason</th>
+            <th className="py-1.5 pr-2 font-medium">Author</th>
+            <th className="py-1.5 pr-3 font-medium">Updated</th>
           </tr>
-        ))}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {scores.map((score) => (
+            <tr
+              key={score.score_id}
+              className="border-t border-row-line transition-colors hover:bg-row-hover"
+            >
+              <td className="py-2 pr-2 pl-3 font-medium text-foreground">{score.name}</td>
+              <td className="py-2 pr-2">
+                <ScoreBadge name={score.name} value={score.value} text={scoreValue(score.value)} />
+              </td>
+              <td className="py-2 pr-2">
+                <Source score={score} />
+              </td>
+              <td className="py-2 pr-2 text-muted-foreground">
+                <Reason reason={score.reason} />
+              </td>
+              <td className="py-2 pr-2">
+                <Author score={score} />
+              </td>
+              <td className="py-2 pr-3 font-mono tabular-nums text-muted-foreground">
+                <TimeText value={score.updated_at} style="datetime" />
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -97,16 +128,21 @@ const EVALUATOR_SOURCES: ReadonlySet<string> = new Set(["llm_judge", "check", "w
 function Source({ score }: { score: Schema<"Score"> }) {
   const { org, project } = useProject();
   const judgeTraceId = score.metadata?.["judge.trace_id"];
+  const badge = (
+    <span className="inline-flex w-fit rounded-full bg-muted/60 px-2 py-0.5 font-mono text-caption text-muted-foreground">
+      {score.source}
+    </span>
+  );
   if (!EVALUATOR_SOURCES.has(score.source) || !judgeTraceId) {
-    return score.source;
+    return badge;
   }
   return (
     <span className="flex flex-col gap-0.5">
-      {score.source}
+      {badge}
       <Link
         to="/$org/$project/traces/$traceId"
         params={{ org, project, traceId: judgeTraceId }}
-        className="w-fit underline underline-offset-4"
+        className="w-fit text-primary underline-offset-4 hover:underline"
       >
         View judge trace
       </Link>

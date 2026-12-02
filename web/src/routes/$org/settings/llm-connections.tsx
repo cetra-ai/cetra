@@ -417,11 +417,11 @@ function ReadOnlyDetails({ connection }: { connection: Connection }) {
     ],
   ];
   return (
-    <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-6 gap-y-3 text-body">
+    <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-6 text-body">
       {details.map(([label, value]) => (
         <div key={label} className="contents">
-          <dt className="text-muted-foreground">{label}</dt>
-          <dd className="break-all">{value}</dd>
+          <dt className="border-b border-row-line py-2 text-muted-foreground">{label}</dt>
+          <dd className="border-b border-row-line py-2 break-all">{value}</dd>
         </div>
       ))}
     </dl>

@@ -726,13 +726,8 @@ export function TreeGrid({
                       // the row's even height and the tree lines land on whole pixels. Timeline
                       // rows have gridlines instead.
                       selected
-                        ? timeline
-                          ? "bg-selection shadow-[inset_2px_0_0_var(--primary)]"
-                          : "bg-selection shadow-[inset_2px_0_0_var(--primary),inset_0_-1px_0_var(--row-line)]"
-                        : cn(
-                            "hover:bg-row-hover",
-                            !timeline && "shadow-[inset_0_-1px_0_var(--row-line)]",
-                          ),
+                        ? "bg-selection shadow-[inset_2.5px_0_0_var(--primary),inset_0_-1px_0_var(--row-line)]"
+                        : "shadow-[inset_0_-1px_0_var(--row-line)] hover:bg-row-hover",
                       dim && "opacity-40",
                       isMatch && !selected && "bg-primary/10",
                       highlightedSpanIds?.has(span.span_id) && "live-row",
@@ -797,17 +792,23 @@ export function TreeGrid({
                         <div
                           role="gridcell"
                           data-slow={slow ? "true" : undefined}
-                          className={cn(
-                            "num truncate px-2 text-caption",
-                            slow && "font-medium text-status-warn",
-                          )}
+                          className={`text-caption ${cn(
+                            "num truncate px-2 font-mono",
+                            slow ? "font-medium text-status-warn" : "text-foreground/85",
+                          )}`}
                         >
                           {formatDuration(span.duration_ns)}
                         </div>
-                        <div role="gridcell" className="num truncate px-2 text-caption">
+                        <div
+                          role="gridcell"
+                          className="num truncate px-2 font-mono text-caption text-muted-foreground"
+                        >
                           {showTokens ? formatTokens(span.total_tokens) : ""}
                         </div>
-                        <div role="gridcell" className="num truncate px-2 text-caption">
+                        <div
+                          role="gridcell"
+                          className="num truncate px-2 font-mono text-caption text-muted-foreground"
+                        >
                           {span.cost_total === undefined ? "" : formatCost(span.cost_total)}
                         </div>
                       </>

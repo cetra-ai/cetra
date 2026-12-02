@@ -40,6 +40,11 @@ const STATUS_LABEL: Record<Status, string> = {
   completed: "Completed",
   skipped: "Skipped",
 };
+const STATUS_PILL: Record<Status, string> = {
+  pending: "border-primary/25 bg-primary/10 text-primary",
+  completed: "border-status-ok/25 bg-status-ok/12 text-status-ok",
+  skipped: "border-status-warn/25 bg-status-warn/12 text-status-warn",
+};
 const FALLBACK_REOPEN = "The item could not be reopened";
 const FALLBACK_REMOVE = "The item could not be removed";
 
@@ -135,7 +140,13 @@ export function ItemsTable({
       size: 112,
       header: "Status",
       enableSorting: false,
-      cell: ({ row }) => STATUS_LABEL[row.original.status],
+      cell: ({ row }) => (
+        <span
+          className={`inline-flex items-center rounded-full border px-2 py-0.5 leading-none text-caption font-medium ${STATUS_PILL[row.original.status]}`}
+        >
+          {STATUS_LABEL[row.original.status]}
+        </span>
+      ),
     },
     {
       id: "reviewing",
@@ -207,7 +218,11 @@ export function ItemsTable({
             onStatusChange(parseQueueSearch({ status: value }).status);
           }}
         >
-          <SelectTrigger aria-label="Status" size="sm" className="w-fit text-body">
+          <SelectTrigger
+            aria-label="Status"
+            size="sm"
+            className="w-fit border-border/50 bg-foreground/[0.04] text-body"
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>

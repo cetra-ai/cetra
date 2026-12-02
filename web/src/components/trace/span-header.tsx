@@ -34,7 +34,7 @@ export function SpanHeader({ span, detached }: { span: HeaderSpan; detached: boo
     detail.request_model !== detail.response_model;
 
   return (
-    <header className="flex shrink-0 flex-col gap-2 border-b bg-surface/40 px-4 py-3">
+    <header className="flex shrink-0 flex-col gap-1.5 bg-background px-4 pt-3 pb-2.5">
       <div className="flex min-w-0 items-center gap-2">
         <KindIcon kind={span.span_kind} />
         <div className="flex min-w-0 flex-col">
@@ -115,16 +115,16 @@ export function SpanHeader({ span, detached }: { span: HeaderSpan; detached: boo
           )
         ) : null}
       </div>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-body text-muted-foreground">
+      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-caption text-muted-foreground">
         {span.provider ? <Pair label="provider">{span.provider}</Pair> : null}
         {detail?.operation ? <Pair label="operation">{detail.operation}</Pair> : null}
         {span.service_name ? <Pair label="service">{span.service_name}</Pair> : null}
         {span.environment ? (
           <span
-            className={cn(
-              "inline-flex rounded-sm border px-1.5 text-caption",
+            className={`text-caption ${cn(
+              "inline-flex rounded-full border px-2 py-0.5 leading-none",
               environmentClasses(span.environment).pill,
-            )}
+            )}`}
           >
             {span.environment}
           </span>
@@ -184,8 +184,8 @@ export function SpanHeader({ span, detached }: { span: HeaderSpan; detached: boo
         {detail?.conventions.map((convention) => (
           <Badge
             key={convention}
-            variant="outline"
-            className="h-4 px-1.5 text-caption text-muted-foreground"
+            variant="secondary"
+            className="h-4 rounded-full bg-muted/60 px-2 text-caption font-normal text-muted-foreground"
           >
             {convention}
           </Badge>
@@ -197,7 +197,11 @@ export function SpanHeader({ span, detached }: { span: HeaderSpan; detached: boo
 
 function StatusPill({ className, children }: { className: string; children: ReactNode }) {
   return (
-    <span className={cn("rounded px-1.5 text-caption font-medium", className)}>{children}</span>
+    <span
+      className={`text-caption ${cn("rounded-full px-2 py-0.5 font-medium leading-none", className)}`}
+    >
+      {children}
+    </span>
   );
 }
 
@@ -205,7 +209,7 @@ function Pair({ label, children }: { label: string; children: ReactNode }) {
   return (
     <span className="inline-flex items-center gap-1">
       <span>{label}</span>
-      <span className="text-foreground">{children}</span>
+      <span className="text-foreground/85">{children}</span>
     </span>
   );
 }

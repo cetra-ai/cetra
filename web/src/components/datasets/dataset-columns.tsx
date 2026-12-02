@@ -114,8 +114,8 @@ function LastExperimentCell({ datasetId }: { datasetId: string }) {
         className={cn("size-1.5 shrink-0 rounded-full", STATUS_DOT[latest.status])}
       />
       <span className="sr-only">{latest.status}</span>
-      <span className="truncate">{latest.name}</span>
-      <span className="shrink-0 text-muted-foreground">
+      <span className="truncate font-medium text-foreground">{latest.name}</span>
+      <span className="shrink-0 font-mono text-caption text-muted-foreground tabular-nums">
         <RelativeTime value={latest.created_at} />
       </span>
     </span>
@@ -152,10 +152,10 @@ function NameCell({ dataset }: { dataset: Schema<"Dataset"> }) {
   const schema = dataset.input_schema !== undefined || dataset.expected_schema !== undefined;
   return (
     <span className="flex min-w-0 items-center gap-1.5">
-      <span className="truncate font-medium">{dataset.name}</span>
+      <span className="truncate font-medium text-foreground">{dataset.name}</span>
       {schema ? (
         <span
-          className="shrink-0 rounded border px-1 text-caption text-muted-foreground"
+          className="shrink-0 rounded-full border border-border/75 bg-foreground/[0.04] px-2 py-0.5 leading-none text-caption text-muted-foreground"
           title="Has a schema"
         >
           schema

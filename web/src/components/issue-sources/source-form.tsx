@@ -511,268 +511,279 @@ export function SourceForm({
   }
 
   return (
-    <form noValidate className="flex flex-col gap-6" onSubmit={onSubmit}>
-      <fieldset disabled={locked} className="flex min-w-0 flex-col gap-6">
-        <TextField
-          id="source-name"
-          label="Name"
-          value={values.name}
-          maxLength={128}
-          error={errors.name}
-          onChange={(name) => {
-            set({ name });
-          }}
-        />
-
-        <div className="flex flex-col gap-2">
-          {saved ? (
-            <>
-              <span className="text-body leading-none font-medium">Kind</span>
-              <p className="text-body">{KIND_LABELS[values.kind]}</p>
-            </>
-          ) : (
-            <>
-              <Label htmlFor="source-kind">Kind</Label>
-              <Select
-                value={values.kind}
-                onValueChange={(next) => {
-                  set({ kind: kindOf(next) });
-                }}
-              >
-                <SelectTrigger id="source-kind" className="w-fit">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {KINDS.map((kind) => (
-                    <SelectItem key={kind} value={kind}>
-                      {KIND_LABELS[kind]}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </>
-          )}
-        </div>
-
-        <div className="flex flex-col gap-2">
-          <Label htmlFor="source-filter">Filter</Label>
-          <Textarea
-            id="source-filter"
-            className="font-mono"
-            rows={3}
-            value={values.filter}
-            aria-invalid={errors.filter ? true : undefined}
-            aria-describedby="source-filter-help"
-            onChange={(event) => {
-              set({ filter: event.target.value });
+    <form noValidate className="flex flex-col gap-5" onSubmit={onSubmit}>
+      <fieldset disabled={locked} className="flex min-w-0 flex-col gap-5">
+        <div className="flex flex-col gap-4 rounded-lg border border-border/75 bg-foreground/[0.025] p-4">
+          <TextField
+            id="source-name"
+            label="Name"
+            value={values.name}
+            maxLength={128}
+            error={errors.name}
+            onChange={(name) => {
+              set({ name });
             }}
           />
-          <p id="source-filter-help" className="text-caption text-muted-foreground">
-            {llm ? TRACE_FILTER_HELP : ERROR_FILTER_HELP}
-          </p>
-          <SectionError message={errors.filter} />
+
+          <div className="flex flex-col gap-2">
+            {saved ? (
+              <>
+                <span className="text-body leading-none font-medium">Kind</span>
+                <p className="text-body text-muted-foreground">{KIND_LABELS[values.kind]}</p>
+              </>
+            ) : (
+              <>
+                <Label htmlFor="source-kind">Kind</Label>
+                <Select
+                  value={values.kind}
+                  onValueChange={(next) => {
+                    set({ kind: kindOf(next) });
+                  }}
+                >
+                  <SelectTrigger id="source-kind" className="w-fit">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {KINDS.map((kind) => (
+                      <SelectItem key={kind} value={kind}>
+                        {KIND_LABELS[kind]}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </>
+            )}
+          </div>
+
+          <div className="flex flex-col gap-2">
+            <Label htmlFor="source-filter">Filter</Label>
+            <Textarea
+              id="source-filter"
+              className="font-mono"
+              rows={3}
+              value={values.filter}
+              aria-invalid={errors.filter ? true : undefined}
+              aria-describedby="source-filter-help"
+              onChange={(event) => {
+                set({ filter: event.target.value });
+              }}
+            />
+            <p id="source-filter-help" className="text-caption text-muted-foreground">
+              {llm ? TRACE_FILTER_HELP : ERROR_FILTER_HELP}
+            </p>
+            <SectionError message={errors.filter} />
+          </div>
         </div>
 
         {values.kind === "score" || values.kind === "feedback" ? (
-          <fieldset aria-labelledby="source-score-names-label" className="flex flex-col gap-2">
-            <span id="source-score-names-label" className="text-body leading-none font-medium">
-              Score names
-            </span>
-            {scoreOptions.length === 0 ? (
-              <p className="text-caption text-muted-foreground">
-                No score definitions yet. Add a score name below.
-              </p>
-            ) : null}
-            {scoreOptions.map((name, index) => (
-              <div key={name} className="flex items-center gap-2">
-                <Checkbox
-                  id={`source-score-${index}`}
-                  checked={values.scoreNames.includes(name)}
-                  onCheckedChange={(checked) => {
-                    set({ scoreNames: toggled(values.scoreNames, name, checked === true) });
+          <div className="rounded-lg border border-border/75 bg-foreground/[0.025] p-4">
+            <fieldset aria-labelledby="source-score-names-label" className="flex flex-col gap-2.5">
+              <span id="source-score-names-label" className="text-body leading-none font-semibold">
+                Score names
+              </span>
+              {scoreOptions.length === 0 ? (
+                <p className="text-caption text-muted-foreground">
+                  No score definitions yet. Add a score name below.
+                </p>
+              ) : null}
+              {scoreOptions.map((name, index) => (
+                <div key={name} className="flex items-center gap-2">
+                  <Checkbox
+                    id={`source-score-${index}`}
+                    checked={values.scoreNames.includes(name)}
+                    onCheckedChange={(checked) => {
+                      set({ scoreNames: toggled(values.scoreNames, name, checked === true) });
+                    }}
+                  />
+                  <Label htmlFor={`source-score-${index}`}>{name}</Label>
+                </div>
+              ))}
+              <div className="flex flex-wrap items-center gap-2">
+                <Input
+                  id="source-score-draft"
+                  aria-label="Another score name"
+                  placeholder="Another score name"
+                  className="w-64"
+                  value={scoreDraft}
+                  onChange={(event) => {
+                    setScoreDraft(event.target.value);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      addScoreName();
+                    }
                   }}
                 />
-                <Label htmlFor={`source-score-${index}`}>{name}</Label>
+                <Button type="button" variant="outline" onClick={addScoreName}>
+                  Add score name
+                </Button>
               </div>
-            ))}
-            <div className="flex flex-wrap items-center gap-2">
-              <Input
-                id="source-score-draft"
-                aria-label="Another score name"
-                placeholder="Another score name"
-                className="w-64"
-                value={scoreDraft}
-                onChange={(event) => {
-                  setScoreDraft(event.target.value);
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    addScoreName();
-                  }
-                }}
-              />
-              <Button type="button" variant="outline" onClick={addScoreName}>
-                Add score name
-              </Button>
-            </div>
-            <SectionError message={errors.score_names} />
-          </fieldset>
+              <SectionError message={errors.score_names} />
+            </fieldset>
+          </div>
         ) : null}
 
         {values.kind === "feedback" ? (
-          <fieldset aria-labelledby="source-feedback-label" className="flex flex-col gap-2">
-            <span id="source-feedback-label" className="text-body leading-none font-medium">
-              Feedback sources
-            </span>
-            <div className="flex flex-row gap-4">
-              {FEEDBACK_OPTIONS.map((option) => (
-                <div key={option.value} className="flex items-center gap-2">
-                  <Checkbox
-                    id={`source-feedback-${option.value}`}
-                    checked={values.feedbackSources.includes(option.value)}
-                    onCheckedChange={(checked) => {
-                      set({
-                        feedbackSources: toggled(
-                          values.feedbackSources,
-                          option.value,
-                          checked === true,
-                        ),
-                      });
-                    }}
-                  />
-                  <Label htmlFor={`source-feedback-${option.value}`}>{option.label}</Label>
-                </div>
-              ))}
-            </div>
-            <SectionError message={errors.feedback_sources} />
-          </fieldset>
+          <div className="rounded-lg border border-border/75 bg-foreground/[0.025] p-4">
+            <fieldset aria-labelledby="source-feedback-label" className="flex flex-col gap-2.5">
+              <span id="source-feedback-label" className="text-body leading-none font-semibold">
+                Feedback sources
+              </span>
+              <div className="flex flex-row gap-4">
+                {FEEDBACK_OPTIONS.map((option) => (
+                  <div key={option.value} className="flex items-center gap-2">
+                    <Checkbox
+                      id={`source-feedback-${option.value}`}
+                      checked={values.feedbackSources.includes(option.value)}
+                      onCheckedChange={(checked) => {
+                        set({
+                          feedbackSources: toggled(
+                            values.feedbackSources,
+                            option.value,
+                            checked === true,
+                          ),
+                        });
+                      }}
+                    />
+                    <Label htmlFor={`source-feedback-${option.value}`}>{option.label}</Label>
+                  </div>
+                ))}
+              </div>
+              <SectionError message={errors.feedback_sources} />
+            </fieldset>
+          </div>
         ) : null}
 
         {llm ? (
-          <section aria-label="Models" className="flex flex-col gap-6">
-            <div className="flex flex-col gap-2">
-              <Label htmlFor="source-chat-connection">Chat connection</Label>
-              <Select value={values.chatConnectionId} onValueChange={pickChat}>
-                <SelectTrigger
-                  id="source-chat-connection"
-                  className="w-fit"
-                  aria-invalid={errors.chat_connection_id ? true : undefined}
-                >
-                  <SelectValue placeholder="Choose a connection" />
-                </SelectTrigger>
-                <SelectContent>
-                  {connectionList.map((connection) => (
-                    <SelectItem key={connection.id} value={connection.id}>
-                      {connection.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              {connections.isSuccess && connectionList.length === 0 ? (
-                <p className="text-caption text-muted-foreground">
-                  No connections. An org admin adds them in{" "}
-                  <Link
-                    to="/$org/settings/llm-connections"
-                    params={{ org }}
-                    className="underline underline-offset-4"
-                  >
-                    Settings › LLM connections
-                  </Link>
-                  .
-                </p>
-              ) : null}
-              <SectionError message={errors.chat_connection_id} />
-            </div>
-            <TextField
-              id="source-chat-model"
-              label="Chat model"
-              value={values.chatModel}
-              error={errors.chat_model}
-              onChange={(chatModel) => {
-                set({ chatModel });
-              }}
-            />
-
-            <div className="flex flex-col gap-2">
-              <Label htmlFor="source-embed-connection">Embedding connection</Label>
-              {saved ? (
-                <p id="source-embed-connection" className="text-body">
-                  {connectionName(values.embedConnectionId)}
-                </p>
-              ) : (
-                <Select
-                  value={values.embedConnectionId}
-                  onValueChange={(embedConnectionId) => {
-                    set({ embedConnectionId });
-                  }}
-                >
+          <section aria-label="Models" className="flex flex-col gap-5">
+            <div className="flex flex-col gap-4 rounded-lg border border-border/75 bg-foreground/[0.025] p-4">
+              <div className="flex flex-col gap-2">
+                <Label htmlFor="source-chat-connection">Chat connection</Label>
+                <Select value={values.chatConnectionId} onValueChange={pickChat}>
                   <SelectTrigger
-                    id="source-embed-connection"
+                    id="source-chat-connection"
                     className="w-fit"
-                    aria-invalid={errors.embed_connection_id ? true : undefined}
+                    aria-invalid={errors.chat_connection_id ? true : undefined}
                   >
                     <SelectValue placeholder="Choose a connection" />
                   </SelectTrigger>
                   <SelectContent>
                     {connectionList.map((connection) => (
-                      <SelectItem
-                        key={connection.id}
-                        value={connection.id}
-                        disabled={cannotEmbed(connection.adapter)}
-                      >
-                        {cannotEmbed(connection.adapter)
-                          ? `${connection.name} · ${NO_EMBEDDINGS}`
-                          : connection.name}
+                      <SelectItem key={connection.id} value={connection.id}>
+                        {connection.name}
                       </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
-              )}
-              <SectionError message={errors.embed_connection_id} />
+                {connections.isSuccess && connectionList.length === 0 ? (
+                  <p className="text-caption text-muted-foreground">
+                    No connections. An org admin adds them in{" "}
+                    <Link
+                      to="/$org/settings/llm-connections"
+                      params={{ org }}
+                      className="underline underline-offset-4"
+                    >
+                      Settings › LLM connections
+                    </Link>
+                    .
+                  </p>
+                ) : null}
+                <SectionError message={errors.chat_connection_id} />
+              </div>
+              <TextField
+                id="source-chat-model"
+                label="Chat model"
+                value={values.chatModel}
+                error={errors.chat_model}
+                onChange={(chatModel) => {
+                  set({ chatModel });
+                }}
+              />
+
+              <div className="flex flex-col gap-2">
+                <Label htmlFor="source-embed-connection">Embedding connection</Label>
+                {saved ? (
+                  <p id="source-embed-connection" className="text-body text-muted-foreground">
+                    {connectionName(values.embedConnectionId)}
+                  </p>
+                ) : (
+                  <Select
+                    value={values.embedConnectionId}
+                    onValueChange={(embedConnectionId) => {
+                      set({ embedConnectionId });
+                    }}
+                  >
+                    <SelectTrigger
+                      id="source-embed-connection"
+                      className="w-fit"
+                      aria-invalid={errors.embed_connection_id ? true : undefined}
+                    >
+                      <SelectValue placeholder="Choose a connection" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {connectionList.map((connection) => (
+                        <SelectItem
+                          key={connection.id}
+                          value={connection.id}
+                          disabled={cannotEmbed(connection.adapter)}
+                        >
+                          {cannotEmbed(connection.adapter)
+                            ? `${connection.name} · ${NO_EMBEDDINGS}`
+                            : connection.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+                <SectionError message={errors.embed_connection_id} />
+              </div>
+              <TextField
+                id="source-embed-model"
+                label="Embedding model"
+                value={values.embedModel}
+                readOnly={saved}
+                description={saved ? FIXED_HINT : undefined}
+                error={errors.embed_model}
+                onChange={(embedModel) => {
+                  set({ embedModel });
+                }}
+              />
+
+              <TextField
+                id="source-sample"
+                label="Sample rate (%)"
+                type="number"
+                min={0}
+                max={100}
+                step={0.1}
+                value={values.samplePercent}
+                description="Percent of the matching traces or scores to read, above 0 and at most 100."
+                error={errors.sample_rate}
+                onChange={(samplePercent) => {
+                  set({ samplePercent });
+                }}
+              />
+              <TextField
+                id="source-daily-cap"
+                label="Daily cap"
+                type="number"
+                min={1}
+                max={10000}
+                step={1}
+                value={values.dailyCap}
+                description="Most candidates admitted per UTC day, 1 to 10000."
+                error={errors.daily_cap}
+                onChange={(dailyCap) => {
+                  set({ dailyCap });
+                }}
+              />
             </div>
-            <TextField
-              id="source-embed-model"
-              label="Embedding model"
-              value={values.embedModel}
-              readOnly={saved}
-              description={saved ? FIXED_HINT : undefined}
-              error={errors.embed_model}
-              onChange={(embedModel) => {
-                set({ embedModel });
-              }}
-            />
 
-            <TextField
-              id="source-sample"
-              label="Sample rate (%)"
-              type="number"
-              min={0}
-              max={100}
-              step={0.1}
-              value={values.samplePercent}
-              description="Percent of the matching traces or scores to read, above 0 and at most 100."
-              error={errors.sample_rate}
-              onChange={(samplePercent) => {
-                set({ samplePercent });
-              }}
-            />
-            <TextField
-              id="source-daily-cap"
-              label="Daily cap"
-              type="number"
-              min={1}
-              max={10000}
-              step={1}
-              value={values.dailyCap}
-              description="Most candidates admitted per UTC day, 1 to 10000."
-              error={errors.daily_cap}
-              onChange={(dailyCap) => {
-                set({ dailyCap });
-              }}
-            />
-
-            <section aria-label="Budget" className="flex flex-col gap-4">
+            <section
+              aria-label="Budget"
+              className="flex flex-col gap-4 rounded-lg border border-border/75 bg-foreground/[0.025] p-4"
+            >
               <div className="flex items-center gap-2">
                 <Checkbox
                   id="source-limit-spend"
@@ -831,7 +842,7 @@ export function SourceForm({
               ) : null}
             </section>
 
-            <div className="flex flex-col gap-4">
+            <div className="flex flex-col gap-4 rounded-lg border border-border/75 bg-foreground/[0.025] p-4">
               <Button
                 type="button"
                 variant="ghost"
@@ -845,7 +856,7 @@ export function SourceForm({
                 Advanced
               </Button>
               {showAdvanced ? (
-                <div id="source-advanced" className="flex flex-col gap-6">
+                <div id="source-advanced" className="flex flex-col gap-4">
                   <TextField
                     id="source-floor"
                     label="Join floor"
@@ -880,41 +891,43 @@ export function SourceForm({
           </section>
         ) : null}
 
-        <fieldset
-          aria-labelledby="source-channels-label"
-          aria-describedby="source-channels-help"
-          className="flex flex-col gap-2"
-        >
-          <span id="source-channels-label" className="text-body leading-none font-medium">
-            Notifications
-          </span>
-          <p id="source-channels-help" className="text-caption text-muted-foreground">
-            New and regressed issues are sent to these channels, in one message per source at most
-            every 10 minutes.
-          </p>
-          <ChannelCheckboxes
-            org={org}
-            project={project}
-            idPrefix="source"
-            selected={values.channelIds}
-            onToggle={(id, checked) => {
-              set({ channelIds: toggled(values.channelIds, id, checked) });
-            }}
-            disabled={pending}
-            error={errors.channel_ids}
-          />
-        </fieldset>
+        <div className="flex flex-col gap-4 rounded-lg border border-border/75 bg-foreground/[0.025] p-4">
+          <fieldset
+            aria-labelledby="source-channels-label"
+            aria-describedby="source-channels-help"
+            className="flex flex-col gap-2.5"
+          >
+            <span id="source-channels-label" className="text-body leading-none font-semibold">
+              Notifications
+            </span>
+            <p id="source-channels-help" className="text-caption text-muted-foreground">
+              New and regressed issues are sent to these channels, in one message per source at most
+              every 10 minutes.
+            </p>
+            <ChannelCheckboxes
+              org={org}
+              project={project}
+              idPrefix="source"
+              selected={values.channelIds}
+              onToggle={(id, checked) => {
+                set({ channelIds: toggled(values.channelIds, id, checked) });
+              }}
+              disabled={pending}
+              error={errors.channel_ids}
+            />
+          </fieldset>
 
-        <div className="flex items-center gap-2">
-          <Switch
-            id="source-enabled"
-            size="sm"
-            checked={values.enabled}
-            onCheckedChange={(enabled) => {
-              set({ enabled });
-            }}
-          />
-          <Label htmlFor="source-enabled">Enabled</Label>
+          <div className="flex items-center gap-2">
+            <Switch
+              id="source-enabled"
+              size="sm"
+              checked={values.enabled}
+              onCheckedChange={(enabled) => {
+                set({ enabled });
+              }}
+            />
+            <Label htmlFor="source-enabled">Enabled</Label>
+          </div>
         </div>
 
         {formError?.upgrade ? (

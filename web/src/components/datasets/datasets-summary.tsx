@@ -25,14 +25,20 @@ export function DatasetsSummary({
   return (
     <section
       aria-label="Summary"
-      className="flex h-8 shrink-0 items-center gap-4 overflow-x-auto border-b px-3 text-body"
+      className="flex h-8 shrink-0 items-center gap-4 overflow-x-auto border-b border-border/75 bg-surface/45 px-3 text-caption"
     >
       <Item label="Datasets" value={`${datasets.length}${partial}`} />
       <Item label="Items" value={`${items}${partial}`} />
       <Item label="Experiments" value={`${experiments}${partial}`} />
       <span className="shrink-0">
         <span className="text-muted-foreground">Last updated</span>{" "}
-        {newest === undefined ? <span className="num">—</span> : <RelativeTime value={newest} />}
+        {newest === undefined ? (
+          <span className="num">—</span>
+        ) : (
+          <span className="num text-foreground">
+            <RelativeTime value={newest} />
+          </span>
+        )}
       </span>
     </section>
   );

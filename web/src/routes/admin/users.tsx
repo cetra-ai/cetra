@@ -115,7 +115,7 @@ function AdminUsersPage() {
       <div className="flex items-center gap-4">
         <h2 className="text-title font-medium">Users</h2>
         <div className="flex-1" />
-        <Button type="button" onClick={() => setAddOpen(true)}>
+        <Button type="button" size="sm" onClick={() => setAddOpen(true)}>
           <UserPlus aria-hidden="true" />
           Add user
         </Button>
@@ -124,67 +124,80 @@ function AdminUsersPage() {
       {rows.length === 0 ? (
         <EmptyState icon={Users} title="No users" />
       ) : (
-        <Table aria-label="Users">
-          <TableHeader>
-            <TableRow>
-              <TableHead>Email</TableHead>
-              <TableHead>Name</TableHead>
-              <TableHead>Status</TableHead>
-              <TableHead>Providers</TableHead>
-              <TableHead>Created</TableHead>
-              <TableHead>
-                <span className="sr-only">Actions</span>
-              </TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {rows.map((user) => (
-              <TableRow key={user.id}>
-                <TableCell>
-                  {user.email}
-                  {user.id === me.user.id ? <Badge variant="outline">You</Badge> : null}
-                </TableCell>
-                <TableCell>
-                  {user.name ? user.name : <span className="text-muted-foreground">—</span>}
-                </TableCell>
-                <TableCell>
-                  {user.is_instance_admin ||
-                  user.disabled ||
-                  !user.email_verified ||
-                  !user.has_password ? (
-                    <div className="flex flex-wrap gap-1">
-                      {user.is_instance_admin ? <Badge variant="secondary">Admin</Badge> : null}
-                      {user.disabled ? <Badge variant="destructive">Disabled</Badge> : null}
-                      {!user.email_verified ? <Badge variant="outline">Unverified</Badge> : null}
-                      {!user.has_password ? <Badge variant="outline">SSO only</Badge> : null}
-                    </div>
-                  ) : null}
-                </TableCell>
-                <TableCell>
-                  {user.providers.length > 0 ? (
-                    <span className="font-mono text-caption">{user.providers.join(", ")}</span>
-                  ) : (
-                    "—"
-                  )}
-                </TableCell>
-                <TableCell>
-                  <TimeText value={user.created_at} style="datetime" />
-                </TableCell>
-                <TableCell>
-                  <UserActions
-                    user={user}
-                    self={user.id === me.user.id}
-                    pending={busy}
-                    onToggleAdmin={onToggleAdmin}
-                    onDisable={onDisable}
-                    onEnable={onEnable}
-                    onResetLink={onResetLink}
-                  />
-                </TableCell>
+        <div className="overflow-hidden rounded-lg border border-border/75 bg-card card-elevated">
+          <Table aria-label="Users">
+            <TableHeader>
+              <TableRow>
+                <TableHead>Email</TableHead>
+                <TableHead>Name</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead>Providers</TableHead>
+                <TableHead>Created</TableHead>
+                <TableHead>
+                  <span className="sr-only">Actions</span>
+                </TableHead>
               </TableRow>
-            ))}
-          </TableBody>
-        </Table>
+            </TableHeader>
+            <TableBody>
+              {rows.map((user) => (
+                <TableRow key={user.id}>
+                  <TableCell>
+                    <div className="flex items-center gap-2">
+                      <span>{user.email}</span>
+                      {user.id === me.user.id ? <Badge variant="outline">You</Badge> : null}
+                    </div>
+                  </TableCell>
+                  <TableCell>
+                    {user.name ? user.name : <span className="text-muted-foreground">—</span>}
+                  </TableCell>
+                  <TableCell>
+                    {user.is_instance_admin ||
+                    user.disabled ||
+                    !user.email_verified ||
+                    !user.has_password ? (
+                      <div className="flex flex-wrap gap-1">
+                        {user.is_instance_admin ? <Badge variant="secondary">Admin</Badge> : null}
+                        {user.disabled ? <Badge variant="destructive">Disabled</Badge> : null}
+                        {!user.email_verified ? <Badge variant="outline">Unverified</Badge> : null}
+                        {!user.has_password ? <Badge variant="outline">SSO only</Badge> : null}
+                      </div>
+                    ) : null}
+                  </TableCell>
+                  <TableCell>
+                    {user.providers.length > 0 ? (
+                      <div className="flex flex-wrap gap-1">
+                        {user.providers.map((provider) => (
+                          <span
+                            key={provider}
+                            className="inline-flex items-center rounded-full border border-border/70 bg-foreground/[0.04] px-2 py-0.5 font-mono text-caption text-muted-foreground"
+                          >
+                            {provider}
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <span className="text-muted-foreground">—</span>
+                    )}
+                  </TableCell>
+                  <TableCell>
+                    <TimeText value={user.created_at} style="datetime" />
+                  </TableCell>
+                  <TableCell>
+                    <UserActions
+                      user={user}
+                      self={user.id === me.user.id}
+                      pending={busy}
+                      onToggleAdmin={onToggleAdmin}
+                      onDisable={onDisable}
+                      onEnable={onEnable}
+                      onResetLink={onResetLink}
+                    />
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
       )}
       {users.hasNextPage ? (
         <Button

@@ -99,7 +99,11 @@ function QueuesPage() {
       size: 96,
       header: "Kind",
       enableSorting: false,
-      cell: ({ row }) => targetLabel(row.original.target),
+      cell: ({ row }) => (
+        <span className="inline-flex items-center rounded-full border border-border/75 bg-foreground/[0.04] px-2 py-0.5 leading-none text-caption text-muted-foreground">
+          {targetLabel(row.original.target)}
+        </span>
+      ),
     },
     {
       id: "progress",
@@ -114,7 +118,9 @@ function QueuesPage() {
       header: "Pending",
       enableSorting: false,
       meta: { align: "right" },
-      cell: ({ row }) => <span className="num">{row.original.counts.pending}</span>,
+      cell: ({ row }) => (
+        <span className="num text-muted-foreground">{row.original.counts.pending}</span>
+      ),
     },
     {
       id: "updated",
@@ -159,7 +165,7 @@ function QueuesPage() {
           onChange={(event) => {
             setText(event.target.value);
           }}
-          className="h-7 w-56 text-body"
+          className="h-7 w-56 border-border/50 bg-foreground/[0.04] text-caption"
         />
       </PageToolbar>
       {query.isPending ? (
@@ -245,7 +251,12 @@ function StartReviewingCell({ queue }: { queue: Queue }) {
   return (
     <DisabledReason reason={reason}>
       {reason === undefined ? (
-        <Button asChild variant="outline" size="xs">
+        <Button
+          asChild
+          variant="outline"
+          size="xs"
+          className="font-normal text-foreground/80 hover:text-foreground"
+        >
           <Link
             to="/$org/$project/annotation-queues/$queueId/review/$itemId"
             params={{ org, project, queueId: queue.id, itemId: "next" }}
@@ -257,7 +268,13 @@ function StartReviewingCell({ queue }: { queue: Queue }) {
           </Link>
         </Button>
       ) : (
-        <Button type="button" variant="outline" size="xs" disabled>
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          className="font-normal text-foreground/80"
+          disabled
+        >
           Start reviewing
         </Button>
       )}

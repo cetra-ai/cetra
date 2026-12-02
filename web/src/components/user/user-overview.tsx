@@ -94,9 +94,9 @@ function OverviewCard({
   return (
     <section
       aria-label={label}
-      className="rounded-lg border bg-card text-card-foreground card-elevated p-4 text-body"
+      className="rounded-lg border border-border/75 bg-card text-card-foreground card-elevated p-4 text-body"
     >
-      <h2 className="mb-2 text-caption font-medium text-muted-foreground">{title}</h2>
+      <h2 className="mb-2.5 text-caption font-medium text-muted-foreground">{title}</h2>
       {children}
     </section>
   );

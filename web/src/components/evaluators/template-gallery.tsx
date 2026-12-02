@@ -54,6 +54,7 @@ export function TemplateGallery({
           type="button"
           variant="ghost"
           size="xs"
+          className="font-normal text-foreground/80 hover:text-foreground"
           aria-expanded={open}
           onClick={() => {
             setOverride(!open);
@@ -81,11 +82,13 @@ export function TemplateGallery({
               params={{ org, project }}
               search={{ template: template.id }}
               state={backState}
-              className="flex flex-col gap-1 rounded-lg border bg-card p-3 text-card-foreground card-elevated outline-none transition-colors hover:border-primary/35 focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 focus-visible:outline-solid"
+              className="flex flex-col gap-1.5 rounded-lg border border-border/75 bg-card p-3.5 text-card-foreground card-elevated outline-none transition-colors hover:border-primary/35 hover:bg-row-hover focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 focus-visible:outline-solid"
             >
               <span className="flex items-center justify-between gap-2">
-                <span className="text-ui font-medium">{template.name}</span>
-                <span className="text-caption text-muted-foreground">{outputTypeOf(template)}</span>
+                <span className="text-ui font-medium text-foreground">{template.name}</span>
+                <span className="rounded-full border border-border/75 bg-foreground/[0.04] px-2 py-0.5 leading-none font-mono text-caption text-muted-foreground">
+                  {outputTypeOf(template)}
+                </span>
               </span>
               <span className="line-clamp-1 text-body text-muted-foreground">
                 {template.description}
