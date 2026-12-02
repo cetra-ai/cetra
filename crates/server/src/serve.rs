@@ -1379,6 +1379,7 @@ mod tests {
     use crate::crypto::{decode_key, encode_key, random_key, write_key_file};
     use crate::meta::instance_settings::put_setting;
     use crate::test_support::{OTLP_KEY, config, with_init};
+    use cetra_core::ids::OrgId;
 
     #[test]
     fn restore_mode_uses_no_dns() {
