@@ -1,21 +1,10 @@
 ---
 import Button from "../components/Button.astro";
 import CopyCommand from "../components/CopyCommand.astro";
-import LiveEmbed, { type EmbedPoster } from "../components/LiveEmbed.astro";
+import LiveEmbed from "../components/LiveEmbed.astro";
 import Section from "../components/Section.astro";
 import SectionHeading from "../components/SectionHeading.astro";
 import { CODING_COST_EMBED_ROUTE } from "../data/embeds.mjs";
-
-const CODING_COST_POSTERS: EmbedPoster[] = [
-  {
-    key: "coding-cost",
-    shot: "marketing-coding-cost",
-    alt: "A cetra dashboard card, Cost per repository, ranking coding agent spend across repositories with proportional share bars and trace counts.",
-    label: "Coding agents",
-    caption: "",
-    demoPath: CODING_COST_EMBED_ROUTE.demoPath,
-  },
-];
 
 const CODING_AGENTS = [
   "Claude Code",
@@ -151,8 +140,8 @@ const PREFIX: Record<string, string> = {
         <LiveEmbed
           id="coding-cost-embed"
           iframeTitle="Coding agents cost per repository"
-          posters={CODING_COST_POSTERS}
-          initialKey="coding-cost"
+          label="Coding agents"
+          demoPath={CODING_COST_EMBED_ROUTE.demoPath}
           lazy
           height={292}
         />

@@ -1,22 +1,12 @@
 ---
 import Button from "../components/Button.astro";
-import LiveEmbed, { type EmbedPoster } from "../components/LiveEmbed.astro";
+import LiveEmbed from "../components/LiveEmbed.astro";
 import { buildFullDemoUrl, HERO_EMBED_ROUTES } from "../data/embeds.mjs";
 import { panelsOf, STORIES } from "../data/stories.mjs";
-import type { StoryId } from "../lib/story-sync";
 import { CLOUD, DEMO_URL } from "../site";
 
-const heroPosters: EmbedPoster[] = panelsOf("hero").map((panel) => {
-  const story = panel.story as StoryId;
-  return {
-    key: story,
-    shot: panel.shot,
-    alt: panel.alt,
-    label: panel.label,
-    caption: panel.caption,
-    demoPath: HERO_EMBED_ROUTES[story].demoPath,
-  };
-});
+const initialHero = panelsOf("hero").find((panel) => panel.story === "support");
+if (!initialHero) throw new Error('Hero: missing "support" panel');
 
 const envDemoUrl = import.meta.env.PUBLIC_DEMO_URL;
 const demoOrigin = typeof envDemoUrl === "string" && envDemoUrl !== "" ? envDemoUrl : DEMO_URL;
@@ -75,11 +65,13 @@ const initialDemoUrl = buildFullDemoUrl(demoOrigin, HERO_EMBED_ROUTES.support.de
       <LiveEmbed
         id="hero-embed"
         iframeTitle="Interactive cetra trace view"
-        posters={heroPosters}
-        initialKey="support"
+        label={initialHero.label}
+        caption={initialHero.caption}
+        demoPath={HERO_EMBED_ROUTES.support.demoPath}
         lazy={false}
-        eagerPoster={true}
         height={560}
+        mobileHeight={460}
+        mobileMinWidth={760}
       />
       <p class="demo-nudge">
         <a href={initialDemoUrl} data-hero-demo-link rel="noopener">Open this trace in the live demo →</a>

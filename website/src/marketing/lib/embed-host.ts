@@ -26,10 +26,8 @@ export interface EmbedHostHandle {
 
 /**
  * Hydrates a `[data-live-embed]` element: syncs initial metadata (`applyMeta(initial)`), mounts
- * its iframe (immediately or via IntersectionObserver), listens for `cetra:embed-ready` and
- * `cetra:embed-blocked`, and exposes `select()` for zero-reload postMessage switches.
- * On viewports narrower than 768px (`!matchMedia("(min-width: 768px)").matches`), skips booting
- * the iframe so phones keep the crisp scrollable screenshot poster.
+ * its iframe (immediately or via IntersectionObserver with a 1200px preload margin), listens for
+ * `cetra:embed-ready` and `cetra:embed-blocked`, and exposes `select()` for zero-reload switches.
  */
 export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHostHandle {
   const origin = resolveDemoOrigin(window.location.href, root.dataset.demoOrigin || undefined);
@@ -39,16 +37,13 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
   const captionEl = root.querySelector<HTMLElement>("[data-embed-caption]");
   const toastEl = root.querySelector<HTMLElement>("[data-embed-toast]");
   const toastCloseBtn = root.querySelector<HTMLButtonElement>("[data-embed-toast-close]");
-  const posters = Array.from(root.querySelectorAll<HTMLElement>("[data-embed-poster]"));
 
   let current = initial;
   let started = false;
   let ready = false;
   let pendingPath: string | null = null;
-  let intersected = root.dataset.embedLazy !== "true";
   let toastTimer: number | null = null;
   let toastPaused = false;
-  const mq = window.matchMedia("(min-width: 768px)");
 
   const clearToastTimer = () => {
     if (toastTimer !== null) {
@@ -100,13 +95,10 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
     if (labelEl) labelEl.textContent = target.label;
     if (captionEl) captionEl.textContent = target.caption;
     if (demoLink) demoLink.href = buildFullDemoUrl(origin, target.demoPath);
-    for (const poster of posters) {
-      poster.hidden = poster.dataset.embedPoster !== target.key;
-    }
   };
 
   const bootIframe = () => {
-    if (started || !iframe || !mq.matches) return;
+    if (started || !iframe) return;
     started = true;
     iframe.src = buildEmbedSrc(origin, current.path);
   };
@@ -151,24 +143,18 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
     root.dataset.embedReady = "true";
   });
 
-  mq.addEventListener("change", (event) => {
-    if (event.matches && intersected) bootIframe();
-  });
-
   if (root.dataset.embedLazy === "true" && "IntersectionObserver" in window) {
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) {
           observer.disconnect();
-          intersected = true;
           bootIframe();
         }
       },
-      { rootMargin: "400px 0px" },
+      { rootMargin: "1200px 0px" },
     );
     observer.observe(root);
   } else {
-    intersected = true;
     bootIframe();
   }
 

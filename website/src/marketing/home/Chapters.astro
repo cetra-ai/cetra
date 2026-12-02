@@ -1,20 +1,9 @@
 ---
-import LiveEmbed, { type EmbedPoster } from "../components/LiveEmbed.astro";
+import LiveEmbed from "../components/LiveEmbed.astro";
 import Section from "../components/Section.astro";
 import SectionHeading from "../components/SectionHeading.astro";
 import { SHOWCASE_EMBED_ROUTES } from "../data/embeds.mjs";
 import { panelsOf, STORIES } from "../data/stories.mjs";
-import type { StoryId } from "../lib/story-sync";
-
-type SharedChapterId = "explore" | "issues" | "evaluate" | "prompts" | "alert";
-
-const SHARED_CHAPTERS: readonly SharedChapterId[] = [
-  "explore",
-  "issues",
-  "evaluate",
-  "prompts",
-  "alert",
-];
 
 const PANELS = [
   {
@@ -73,31 +62,8 @@ const PANELS = [
   },
 ] as const;
 
-const showcasePosters: EmbedPoster[] = [
-  ...panelsOf("trace").map((panel) => {
-    const story = panel.story as StoryId;
-    return {
-      key: `trace:${story}`,
-      shot: panel.shot,
-      alt: panel.alt,
-      label: panel.label,
-      caption: panel.caption,
-      demoPath: SHOWCASE_EMBED_ROUTES.trace[story].demoPath,
-    };
-  }),
-  ...SHARED_CHAPTERS.map((chapter) => {
-    const [panel] = panelsOf(chapter);
-    if (!panel) throw new Error(`Chapters: missing panel for "${chapter}"`);
-    return {
-      key: chapter,
-      shot: panel.shot,
-      alt: panel.alt,
-      label: panel.label,
-      caption: panel.caption,
-      demoPath: SHOWCASE_EMBED_ROUTES[chapter].demoPath,
-    };
-  }),
-];
+const initialShowcase = panelsOf("trace").find((panel) => panel.story === "support");
+if (!initialShowcase) throw new Error('Chapters: missing "support" trace panel');
 ---
 
 <Section tone="raised" pad="md" id="product" labelledby="product-title">
@@ -182,11 +148,13 @@ const showcasePosters: EmbedPoster[] = [
         <LiveEmbed
           id="showcase-embed"
           iframeTitle="Interactive cetra product showcase"
-          posters={showcasePosters}
-          initialKey="trace:support"
+          label={initialShowcase.label}
+          caption={initialShowcase.caption}
+          demoPath={SHOWCASE_EMBED_ROUTES.trace.support.demoPath}
           lazy={true}
-          eagerPoster={false}
           height={540}
+          mobileHeight={480}
+          mobileMinWidth={760}
           captionAlign="start"
         />
       </div>

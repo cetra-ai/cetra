@@ -1,29 +1,21 @@
 ---
-import { Image } from "astro:assets";
-import type { ImageMetadata } from "astro";
 import { buildFullDemoUrl } from "../data/embeds.mjs";
 import { CLOUD, DEMO_URL } from "../site";
-
-export interface EmbedPoster {
-  key: string;
-  shot: string; // name in website/src/assets/screenshots/<shot>.png
-  alt: string;
-  label: string;
-  caption: string;
-  demoPath: string;
-}
 
 interface Props {
   id: string;
   iframeTitle: string;
-  posters: EmbedPoster[];
-  initialKey: string;
-  /** True for below-the-fold embeds (Showcase); false for Hero. */
+  label: string;
+  demoPath: string;
+  caption?: string;
+  /** True for below-the-fold embeds (Showcase, Coding agents); false for Hero. */
   lazy?: boolean;
-  /** Eagerly load the initial poster image (Hero only). */
-  eagerPoster?: boolean;
   /** Desktop viewport height in CSS px (default 560). */
   height?: number;
+  /** Mobile (< 768px) viewport height in CSS px (defaults to `height`). */
+  mobileHeight?: number;
+  /** Minimum iframe width on mobile (< 768px) in CSS px; stage scrolls horizontally when wider than viewport. */
+  mobileMinWidth?: number;
   /** Caption alignment on wide screens ("center" | "start"). */
   captionAlign?: "center" | "start";
 }
@@ -31,38 +23,26 @@ interface Props {
 const {
   id,
   iframeTitle,
-  posters,
-  initialKey,
+  label,
+  demoPath,
+  caption = "",
   lazy = false,
-  eagerPoster = false,
   height = 560,
+  mobileHeight,
+  mobileMinWidth,
   captionAlign = "center",
 } = Astro.props;
 
-const shots = import.meta.glob<ImageMetadata>("../../assets/screenshots/marketing-*.png", {
-  eager: true,
-  import: "default",
-});
-
-function shotOf(name: string): ImageMetadata {
-  const shot = shots[`../../assets/screenshots/${name}.png`];
-  if (!shot) throw new Error(`LiveEmbed: no src/assets/screenshots/${name}.png`);
-  return shot;
-}
-
 const envDemoUrl = import.meta.env.PUBLIC_DEMO_URL;
 const demoOrigin = typeof envDemoUrl === "string" && envDemoUrl !== "" ? envDemoUrl : DEMO_URL;
-const initial = posters.find((p) => p.key === initialKey);
-if (!initial) throw new Error(`LiveEmbed: unknown initialKey "${initialKey}"`);
 
-const resolvedPosters = posters.map((poster) => {
-  const image = shotOf(poster.shot);
-  return {
-    ...poster,
-    image,
-    cssWidth: Math.round(image.width / 2),
-  };
-});
+const styleVars = [
+  `--embed-height: ${height}px`,
+  mobileHeight !== undefined ? `--embed-mobile-height: ${mobileHeight}px` : null,
+  mobileMinWidth !== undefined ? `--embed-mobile-min-width: ${mobileMinWidth}px` : null,
+]
+  .filter(Boolean)
+  .join("; ");
 ---
 
 <div
@@ -71,14 +51,14 @@ const resolvedPosters = posters.map((poster) => {
   data-live-embed
   data-demo-origin={demoOrigin}
   data-embed-lazy={lazy ? "true" : "false"}
-  style={`--embed-height: ${height}px`}
+  style={styleVars}
 >
   <figure class="embed-frame">
     <div class="bar">
       <span class="dot" aria-hidden="true"></span>
       <span class="dot" aria-hidden="true"></span>
       <span class="dot" aria-hidden="true"></span>
-      <span class="label" data-embed-label>{initial.label}</span>
+      <span class="label" data-embed-label>{label}</span>
       <span class="spacer" aria-hidden="true"></span>
       <span class="live-pill" aria-hidden="true">
         <span class="live-dot"></span>
@@ -87,37 +67,24 @@ const resolvedPosters = posters.map((poster) => {
       <a
         class="bar-link"
         data-embed-demo-link
-        href={buildFullDemoUrl(demoOrigin, initial.demoPath)}
+        href={buildFullDemoUrl(demoOrigin, demoPath)}
         rel="noopener"
       >
         Open in demo ↗
       </a>
     </div>
-    <div class="embed-stage">
-      {
-        resolvedPosters.map((poster) => (
-          <div
-            class="embed-poster"
-            data-embed-poster={poster.key}
-            style={`--shot-width: ${poster.cssWidth}px`}
-            hidden={poster.key !== initialKey}
-          >
-            <Image
-              src={poster.image}
-              alt={poster.alt}
-              widths={[poster.cssWidth, poster.cssWidth * 2]}
-              sizes="(min-width: 1200px) 1140px, 100vw"
-              priority={eagerPoster && poster.key === initialKey}
-            />
-          </div>
-        ))
-      }
-      <iframe
-        class="embed-iframe"
-        data-embed-iframe
-        title={iframeTitle}
-        allow="clipboard-write"
-      ></iframe>
+    <div class="embed-stage-wrap">
+      <div class="embed-loader" aria-hidden="true">
+        <span class="embed-pulse"></span>
+      </div>
+      <div class="embed-stage">
+        <iframe
+          class="embed-iframe"
+          data-embed-iframe
+          title={iframeTitle}
+          allow="clipboard-write"
+        ></iframe>
+      </div>
       <div class="embed-toast" data-embed-toast role="status" aria-live="polite" hidden>
         <span class="embed-toast-text">Preview only</span>
         <span class="embed-toast-sep" aria-hidden="true">—</span>
@@ -144,7 +111,7 @@ const resolvedPosters = posters.map((poster) => {
     class:list={["embed-caption", captionAlign === "start" && "embed-caption--start"]}
     data-embed-caption
   >
-    {initial.caption}
+    {caption}
   </p>
 </div>
 
@@ -224,29 +191,52 @@ const resolvedPosters = posters.map((poster) => {
     color: var(--fg);
     text-decoration: underline;
   }
-  .embed-stage {
+  .embed-stage-wrap {
     position: relative;
     width: 100%;
     height: var(--embed-height, 560px);
     background: oklch(0.176 0.014 258.4);
-    overflow: hidden;
   }
-  .embed-poster {
+  .embed-loader {
     position: absolute;
     inset: 0;
+    z-index: 1;
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     justify-content: center;
-    overflow: hidden;
+    pointer-events: none;
+    transition: opacity 0.2s ease, visibility 0.2s ease;
   }
-  .embed-poster :global(img) {
-    display: block;
-    max-width: 100%;
-    max-height: 100%;
-    width: auto;
-    height: auto;
-    object-fit: contain;
-    object-position: top center;
+  .embed-pulse {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 0 0 rgb(45 212 191 / 0.45);
+    animation: embed-pulse 1.5s ease-in-out infinite;
+  }
+  @keyframes embed-pulse {
+    0%,
+    100% {
+      opacity: 0.45;
+      transform: scale(0.9);
+      box-shadow: 0 0 0 0 rgb(45 212 191 / 0.4);
+    }
+    50% {
+      opacity: 1;
+      transform: scale(1.1);
+      box-shadow: 0 0 0 8px rgb(45 212 191 / 0);
+    }
+  }
+  .live-embed[data-embed-ready="true"] .embed-loader {
+    opacity: 0;
+    visibility: hidden;
+  }
+  .embed-stage {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
   }
   .embed-iframe {
     position: absolute;
@@ -336,6 +326,7 @@ const resolvedPosters = posters.map((poster) => {
     }
   }
   @media (prefers-reduced-motion: reduce) {
+    .embed-pulse,
     .embed-toast {
       animation: none;
     }
@@ -349,11 +340,6 @@ const resolvedPosters = posters.map((poster) => {
   .embed-caption:empty {
     display: none;
   }
-  @media (min-width: 768px) {
-    .live-embed[data-embed-ready="true"] .embed-poster {
-      visibility: hidden;
-    }
-  }
   @media (min-width: 960px) {
     .embed-caption--start {
       text-align: left;
@@ -363,27 +349,23 @@ const resolvedPosters = posters.map((poster) => {
     .live-pill {
       display: none;
     }
+    .embed-stage-wrap {
+      height: var(--embed-mobile-height, var(--embed-height, 560px));
+    }
     .embed-stage {
-      height: auto;
+      overflow-x: auto;
+      overflow-y: hidden;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: thin;
+      scrollbar-color: var(--line-strong) transparent;
     }
     .embed-iframe {
-      display: none;
-    }
-    .embed-poster {
-      position: static;
+      position: relative;
+      inset: auto;
       display: block;
-      overflow-x: auto;
-      max-height: 460px;
-      overflow-y: auto;
+      width: 100%;
+      min-width: var(--embed-mobile-min-width, 100%);
+      height: 100%;
     }
-    .embed-poster :global(img) {
-      width: var(--shot-width);
-      max-width: none;
-      max-height: none;
-      height: auto;
-    }
-  }
-  .embed-poster[hidden] {
-    display: none;
   }
 </style>
