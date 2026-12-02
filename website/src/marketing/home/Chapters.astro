@@ -84,6 +84,7 @@ if (!initialShowcase) throw new Error('Chapters: missing "coding" trace panel');
       role="tablist"
       aria-label="Product capabilities"
     >
+      <span class="tab-indicator" data-tab-indicator aria-hidden="true"></span>
       {
         PANELS.map((panel, i) => (
           <button
@@ -123,31 +124,36 @@ if (!initialShowcase) throw new Error('Chapters: missing "coding" trace panel');
                   <li class="chip">{chip}</li>
                 ))}
               </ul>
+              {panel.picture === "trace" && (
+                <div class="trace-examples">
+                  <p class="trace-examples-label">Examples</p>
+                  <div
+                    id="story-trace"
+                    class="tablist story-tablist"
+                    role="tablist"
+                    aria-label="Story: Trace"
+                    data-trace-stories
+                  >
+                    {TRACE_STORIES.map((story, j) => (
+                      <button
+                        type="button"
+                        role="tab"
+                        data-trace-story={story.id}
+                        aria-controls="showcase-embed"
+                        aria-selected={j === 0 ? "true" : "false"}
+                        tabindex={j === 0 ? 0 : -1}
+                      >
+                        {story.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         ))
       }
       <div class="panel-visual">
-        <div
-          id="story-trace"
-          class="tablist story-tablist"
-          role="tablist"
-          aria-label="Story: Trace"
-          data-trace-stories
-        >
-          {TRACE_STORIES.map((story, j) => (
-            <button
-              type="button"
-              role="tab"
-              data-trace-story={story.id}
-              aria-controls="showcase-embed"
-              aria-selected={j === 0 ? "true" : "false"}
-              tabindex={j === 0 ? 0 : -1}
-            >
-              {story.label}
-            </button>
-          ))}
-        </div>
         <LiveEmbed
           id="showcase-embed"
           iframeTitle="Interactive cetra product showcase"
@@ -170,6 +176,7 @@ if (!initialShowcase) throw new Error('Chapters: missing "coding" trace panel');
     margin-top: var(--space-6);
   }
   .showcase-tablist {
+    position: relative;
     display: flex;
     flex-wrap: nowrap;
     gap: var(--space-2);
@@ -182,14 +189,40 @@ if (!initialShowcase) throw new Error('Chapters: missing "coding" trace panel');
     overflow-x: auto;
     margin-bottom: var(--space-6);
   }
+  .tab-indicator {
+    position: absolute;
+    top: 0.35rem;
+    bottom: 0.35rem;
+    left: 0;
+    border-radius: 999px;
+    background: var(--accent);
+    z-index: 0;
+    pointer-events: none;
+    opacity: 0;
+  }
+  .showcase-tablist[data-indicator-ready="true"] .tab-indicator {
+    opacity: 1;
+  }
+  .showcase-tablist[data-indicator-animated="true"] .tab-indicator {
+    transition:
+      transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+      width 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  }
   .showcase-tablist [role="tab"] {
+    position: relative;
+    z-index: 1;
     border-radius: 999px;
     padding: 0.5rem 1.05rem;
     font-weight: 500;
-    transition: background-color 0.15s ease, color 0.15s ease;
+    transition: color 0.16s ease;
+  }
+  .showcase-tablist:not([data-indicator-ready="true"]) [role="tab"][aria-selected="true"] {
+    background: var(--accent);
+  }
+  .showcase-tablist[data-indicator-ready="true"] [role="tab"][aria-selected="true"] {
+    background: transparent;
   }
   .showcase-tablist [role="tab"][aria-selected="true"] {
-    background: var(--accent);
     color: var(--accent-fg);
     font-weight: 600;
   }
@@ -198,9 +231,10 @@ if (!initialShowcase) throw new Error('Chapters: missing "coding" trace panel');
     border-radius: var(--radius-lg);
     background: var(--c-ink);
     padding: var(--space-6);
+    transition: height 0.28s cubic-bezier(0.22, 1, 0.36, 1);
   }
   .showcase-panel-meta {
-    animation: panel-in 0.22s ease;
+    animation: panel-in 0.2s cubic-bezier(0.22, 1, 0.36, 1);
   }
   .showcase-panel-meta[hidden] {
     display: none;
@@ -208,7 +242,7 @@ if (!initialShowcase) throw new Error('Chapters: missing "coding" trace panel');
   @keyframes panel-in {
     from {
       opacity: 0;
-      transform: translateY(4px);
+      transform: translateY(5px);
     }
     to {
       opacity: 1;
@@ -252,19 +286,58 @@ if (!initialShowcase) throw new Error('Chapters: missing "coding" trace panel');
     background: var(--surface);
     white-space: nowrap;
   }
+  .trace-examples {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    padding-top: var(--space-3);
+    border-top: 1px solid var(--line);
+    width: 100%;
+  }
+  .trace-examples-label {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--fg-muted);
+  }
   .story-tablist {
     justify-content: flex-start;
+    flex-wrap: wrap;
     border-bottom: 0;
-    margin-bottom: var(--space-4);
-    overflow-x: auto;
-    max-width: 100%;
+    margin-bottom: 0;
+    gap: var(--space-2);
   }
-  .story-tablist[hidden] {
-    display: none;
+  .story-tablist [role="tab"] {
+    border-radius: 999px;
+    border: 1px solid var(--line-strong);
+    background: transparent;
+    padding: 0.35rem 0.75rem;
+    font-size: var(--text-xs);
+    transition:
+      border-color 0.15s ease,
+      background-color 0.15s ease,
+      color 0.15s ease;
+  }
+  .story-tablist [role="tab"][aria-selected="true"] {
+    border-color: color-mix(in srgb, var(--accent) 45%, var(--line-strong));
+    background: color-mix(in srgb, var(--accent) 14%, var(--c-ink-2));
+    color: var(--accent);
+    font-weight: 600;
   }
   .panel-visual {
     margin-top: var(--space-5);
     min-width: 0;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .showcase-tablist[data-indicator-animated="true"] .tab-indicator,
+    .showcase-card {
+      transition: none;
+    }
+    .showcase-panel-meta {
+      animation: none;
+    }
   }
   @media (min-width: 980px) {
     .showcase-card[data-layout="split"] {
@@ -329,9 +402,10 @@ if (!initialShowcase) throw new Error('Chapters: missing "coding" trace panel');
   const showcase = document.querySelector<HTMLElement>("[data-showcase]");
   const embedRoot = document.getElementById("showcase-embed");
   if (showcase && embedRoot) {
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const tablist = showcase.querySelector<HTMLElement>(".showcase-tablist");
+    const indicator = showcase.querySelector<HTMLElement>("[data-tab-indicator]");
     const card = showcase.querySelector<HTMLElement>("[data-showcase-card]");
-    const traceStories = showcase.querySelector<HTMLElement>("[data-trace-stories]");
     const storyTabs = Array.from(
       showcase.querySelectorAll<HTMLElement>("[data-trace-stories] > [role=tab]"),
     );
@@ -342,9 +416,61 @@ if (!initialShowcase) throw new Error('Chapters: missing "coding" trace panel');
       showcase.querySelectorAll<HTMLElement>("[data-showcase-panel]"),
     );
 
-    const syncLayout = (tabEl: HTMLElement | undefined, chapter: ChapterId) => {
-      if (card) card.dataset.layout = tabEl?.dataset.layout === "wide" ? "wide" : "split";
-      if (traceStories) traceStories.hidden = chapter !== "trace";
+    const positionIndicator = (tabEl: HTMLElement | undefined, animate: boolean) => {
+      if (!tablist || !indicator || !tabEl) return;
+      if (animate && !reduced) {
+        tablist.dataset.indicatorAnimated = "true";
+      } else {
+        delete tablist.dataset.indicatorAnimated;
+      }
+      indicator.style.width = `${tabEl.offsetWidth}px`;
+      indicator.style.transform = `translateX(${tabEl.offsetLeft}px)`;
+      tablist.dataset.indicatorReady = "true";
+    };
+
+    let heightCleanupTimer: number | null = null;
+    let activeHeightEnd: ((event: TransitionEvent) => void) | null = null;
+    const clearCardHeight = () => {
+      if (heightCleanupTimer !== null) {
+        window.clearTimeout(heightCleanupTimer);
+        heightCleanupTimer = null;
+      }
+      if (card && activeHeightEnd) {
+        card.removeEventListener("transitionend", activeHeightEnd);
+        activeHeightEnd = null;
+      }
+      if (!card) return;
+      card.style.height = "";
+      card.style.overflow = "";
+    };
+
+    const applyLayout = (tabEl: HTMLElement | undefined, animate: boolean) => {
+      if (!card) return;
+      const nextLayout = tabEl?.dataset.layout === "wide" ? "wide" : "split";
+      const prevLayout = card.dataset.layout;
+      if (!animate || reduced || nextLayout === prevLayout) {
+        clearCardHeight();
+        card.dataset.layout = nextLayout;
+        return;
+      }
+      const fromHeight = card.getBoundingClientRect().height;
+      clearCardHeight();
+      card.dataset.layout = nextLayout;
+      const toHeight = card.getBoundingClientRect().height;
+      if (Math.abs(toHeight - fromHeight) < 2) {
+        return;
+      }
+      card.style.height = `${fromHeight}px`;
+      card.style.overflow = "hidden";
+      void card.offsetHeight;
+      card.style.height = `${toHeight}px`;
+      const onDone = (event: TransitionEvent) => {
+        if (event.target !== card || event.propertyName !== "height") return;
+        clearCardHeight();
+      };
+      activeHeightEnd = onDone;
+      card.addEventListener("transitionend", onDone);
+      heightCleanupTimer = window.setTimeout(clearCardHeight, 340);
     };
 
     if (tabs.length === metaPanels.length && tabs.length > 0) {
@@ -370,8 +496,17 @@ if (!initialShowcase) throw new Error('Chapters: missing "coding" trace panel');
       }
 
       let currentStory: TraceStoryId = "coding";
+      let activeIndex = initialIndex;
       let activeTab = (tabs[initialIndex]?.dataset.chapter ?? "trace") as ChapterId;
-      syncLayout(tabs[initialIndex], activeTab);
+      applyLayout(tabs[initialIndex], false);
+      positionIndicator(tabs[initialIndex], false);
+
+      if (tablist && "ResizeObserver" in window) {
+        const ro = new ResizeObserver(() => {
+          positionIndicator(tabs[activeIndex], false);
+        });
+        ro.observe(tablist);
+      }
 
       const host = mountEmbedHost(embedRoot, resolveTarget(activeTab, currentStory));
 
@@ -380,8 +515,10 @@ if (!initialShowcase) throw new Error('Chapters: missing "coding" trace panel');
         if (!tab) return;
         const chapter = tab.dataset.chapter as ChapterId | undefined;
         if (!chapter) return;
+        activeIndex = index;
         activeTab = chapter;
-        syncLayout(tab, activeTab);
+        applyLayout(tab, true);
+        positionIndicator(tab, true);
         const url = new URL(window.location.href);
         url.hash = tab.id;
         history.replaceState(null, "", url);
