@@ -154,7 +154,7 @@ export function installDemoOrg(): () => void {
     const method = (
       init?.method ?? (input instanceof Request ? input.method : "GET")
     ).toUpperCase();
-    if (url.pathname !== "/api/auth/me" || method !== "GET" || !response.ok) {
+    if (url.pathname !== "/api/auth/me" || method !== "GET" || !response.ok || response.status === 204 || response.status === 205) {
       return response;
     }
 

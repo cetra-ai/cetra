@@ -149,6 +149,13 @@ describe("installDemoOrg", () => {
     expect(response).toBe(unauthorized);
   });
 
+  it("returns the base answer itself for a 204 on /api/auth/me", async () => {
+    const empty = new Response(null, { status: 204 });
+    base.mockResolvedValueOnce(empty);
+    const response = await fetch(`${ORIGIN}/api/auth/me`);
+    expect(response).toBe(empty);
+  });
+
   it("sends other requests to the base fetch untouched", async () => {
     base.mockResolvedValue(new Response("{}", { status: 200 }));
     await fetch(`${ORIGIN}/api/v1/orgs/acme/projects`);

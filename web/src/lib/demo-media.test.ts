@@ -26,6 +26,10 @@ describe("dataUrlToBlob", () => {
     expect(bytes && new Uint8Array(bytes)).toEqual(new Uint8Array([0x52, 0x49, 0x46, 0x46]));
   });
 
+  it("accepts MIME parameters and an uppercase BASE64", () => {
+    expect(dataUrlToBlob("data:audio/wav;codecs=1;BASE64,UklGRg==")?.size).toBe(4);
+  });
+
   it.each([
     "data:image/png,abc",
     "data:;base64,AAAA",

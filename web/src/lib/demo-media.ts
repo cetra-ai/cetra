@@ -5,7 +5,8 @@ export type DemoObjectUrl =
   | { state: "ready"; url: string }
   | { state: "failed" };
 
-const DATA_URL = /^data:([^;,]+);base64,(.*)$/s;
+/** `data:<mime>[;<param>…];base64,<payload>`; parameters such as `codecs=…` are allowed. */
+const DATA_URL = /^data:([^;,]+)(?:;[^;,]*)*;base64,(.*)$/is;
 
 /** The bytes of a `data:<mime>;base64,<payload>` URL as a Blob of that MIME type; `undefined` for any other shape or bad base64. */
 export function dataUrlToBlob(src: string): Blob | undefined {
