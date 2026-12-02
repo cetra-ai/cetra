@@ -17,6 +17,7 @@ pub mod io;
 pub(crate) mod parallel;
 pub mod payload;
 pub mod reader;
+pub mod sans_io;
 pub mod simd;
 pub mod types;
 #[cfg(feature = "write")]
@@ -73,11 +74,14 @@ pub use gdpr::{
 pub use gdpr::{extract_rg_non_payload_and_refs, repack_l1_cetra_preserving_packs};
 pub use hooks::{AtomicCancelFlag, CancelFlag, FixedMemoryBudget, MemoryBudget};
 #[cfg(not(target_arch = "wasm32"))]
+pub use io::DirPackResolver;
+#[cfg(not(target_arch = "wasm32"))]
 pub use io::FileReader;
 pub use io::{
     IoCounters, RangeReader, S3_CACHE_BLOCK_BYTES, SimulatedS3Config, SimulatedS3Mode,
     SimulatedS3Reader, SliceReader, SubRangeReader, simulate_wave_latency_ms,
 };
+pub use io::{PackLocation, format_pack_uuid, resolve_pack_location};
 pub use parallel::{ExecutorScopeGuard, TaskExecutor, enter_executor_scope};
 pub use payload::{
     PayloadRefRow, decode_payload_refs,
@@ -98,6 +102,9 @@ pub use reader::{
     CetraFileMeta, CetraReader, CetraScanIter, CoalesceMode, FilterExpr, IdLookup,
     InMemoryPackResolver, MapReadMode, PackResolver, Predicate, ScanRequest, SubstringQuery,
     TimeRange, TopKSpec,
+};
+pub use sans_io::{
+    OpenMachine, OpenStep, OpenedCetraMeta, OpenedPackToc, PackOpenMachine, PackOpenStep,
 };
 pub use simd::{FilterOp, Sbbf, TrigramBloom, cetra_bloom_hash};
 pub use types::{

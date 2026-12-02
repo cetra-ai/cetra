@@ -4,6 +4,9 @@
 pub(crate) mod eval;
 mod materialize;
 mod meta;
+pub(crate) use meta::{
+    CetraOpenPrefix, cetra_open_finish, cetra_open_prefix, cetra_open_tail_range,
+};
 mod payload;
 mod plan;
 mod stream;

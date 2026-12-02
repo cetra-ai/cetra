@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::ops::Range;
 use std::sync::{Arc, Mutex};
 
 use crate::types::{FormatField, FormatSchema, PhysicalType};
@@ -28,6 +29,7 @@ use crate::payload::chunk_row_index::{
     CR01_MAX_HEADER_BYTES, ChunkRowIndexBucket, ChunkRowIndexHeader, cr01_bucket_for_chunk,
 };
 use crate::payload::pack::ChunkPackReader;
+use crate::sans_io::{OpenMachine, OpenStep};
 use crate::simd::bloom::BloomIndex;
 use crate::simd::trigram::TrigramBloom;
 
@@ -293,6 +295,681 @@ impl fmt::Debug for CetraFileMeta {
     }
 }
 
+/// Returns the initial tail range `tail_start..file_len` of a `.cetra` file.
+///
+/// Validates `file_len >= FILE_HEADER_LEN + POSTSCRIPT_LEN` first; `tail_start` is
+/// `file_len - max(tail_hint or DEFAULT_TAIL_HINT, POSTSCRIPT_LEN)`, saturating at 0.
+pub(crate) fn cetra_open_tail_range(
+    file_len: u64,
+    tail_hint: Option<u32>,
+) -> Result<Range<u64>, FormatError> {
+    let min_len = (FILE_HEADER_LEN + POSTSCRIPT_LEN) as u64;
+    if file_len < min_len {
+        return Err(FormatError::Corrupt {
+            reason: "cetra file smaller than header + postscript",
+        });
+    }
+
+    let hint = u64::from(tail_hint.unwrap_or(DEFAULT_TAIL_HINT)).max(POSTSCRIPT_LEN as u64);
+    let tail_start = file_len.saturating_sub(hint);
+    Ok(tail_start..file_len)
+}
+
+/// Result of the tail step of a `.cetra` open.
+pub(crate) struct CetraOpenPrefix {
+    pub(crate) ps: Postscript,
+    pub(crate) hot_tail_start: u64,
+    /// The `tail_start` passed to `cetra_open_prefix` (the finish step slices `tail` relative to it).
+    pub(crate) tail_start: u64,
+    /// `Some(hot_tail_start..file_len - POSTSCRIPT_LEN as u64)` iff `tail.len() < ps.hot_tail_len as usize`.
+    pub(crate) body_range: Option<Range<u64>>,
+}
+
+/// Runs the tail checks of a `.cetra` open, in order: the tail length check, `Postscript::decode`,
+/// the flag checks, the row-group/logical-column check, the `hot_tail_len` bounds check, and the
+/// `tail_start == 0` `FileHeader` check.
+pub(crate) fn cetra_open_prefix(
+    file_len: u64,
+    tail_start: u64,
+    tail: &[u8],
+) -> Result<CetraOpenPrefix, FormatError> {
+    let expected_tail_len = file_len
+        .checked_sub(tail_start)
+        .ok_or(FormatError::Corrupt {
+            reason: "invalid tail_start",
+        })?;
+    if tail.len() as u64 != expected_tail_len || tail.len() < POSTSCRIPT_LEN {
+        return Err(FormatError::Corrupt {
+            reason: "short read on cetra postscript",
+        });
+    }
+
+    let ps = Postscript::decode(&tail[tail.len() - POSTSCRIPT_LEN..])?;
+    if (ps.flags & FLAG_HAS_PACK_PATHS) != 0 && (ps.flags & FLAG_HAS_PACK_REFS) == 0 {
+        return Err(FormatError::Corrupt {
+            reason: "FLAG_HAS_PACK_PATHS requires FLAG_HAS_PACK_REFS",
+        });
+    }
+    if (ps.flags & FLAG_EMBEDDED_PACK) != 0 {
+        if (ps.flags & FLAG_HAS_PACK_PATHS) != 0 {
+            return Err(FormatError::Corrupt {
+                reason: "FLAG_EMBEDDED_PACK and FLAG_HAS_PACK_PATHS are mutually exclusive",
+            });
+        }
+        if (ps.flags & FLAG_HAS_PACK_REFS) == 0 {
+            return Err(FormatError::Corrupt {
+                reason: "FLAG_EMBEDDED_PACK requires FLAG_HAS_PACK_REFS",
+            });
+        }
+        if (ps.flags & FLAG_L1_COMPACT) == 0 {
+            return Err(FormatError::Corrupt {
+                reason: "FLAG_EMBEDDED_PACK requires FLAG_L1_COMPACT",
+            });
+        }
+    }
+    if ps.num_row_groups > 0 && ps.num_logical_cols == 0 {
+        return Err(FormatError::Corrupt {
+            reason: "non-empty row groups with zero logical columns",
+        });
+    }
+    let hot_tail_u64 = u64::from(ps.hot_tail_len);
+    if hot_tail_u64 > file_len - FILE_HEADER_LEN as u64 {
+        return Err(FormatError::Corrupt {
+            reason: "hot_tail_len overlaps file header",
+        });
+    }
+    let hot_tail_start = file_len - hot_tail_u64;
+
+    if tail_start == 0 && tail.len() >= FILE_HEADER_LEN {
+        let hdr = FileHeader::decode(&tail[0..FILE_HEADER_LEN])?;
+        if hdr.format_version != ps.format_version
+            || hdr.flags != (ps.flags & STATIC_FILE_FLAGS)
+            || hdr.checksum_alg != CHECKSUM_ALG_CRC32C
+        {
+            return Err(FormatError::Corrupt {
+                reason: "file header and postscript metadata mismatch",
+            });
+        }
+    }
+    let body_range = if tail.len() < ps.hot_tail_len as usize {
+        Some(hot_tail_start..file_len - POSTSCRIPT_LEN as u64)
+    } else {
+        None
+    };
+    Ok(CetraOpenPrefix {
+        ps,
+        hot_tail_start,
+        tail_start,
+        body_range,
+    })
+}
+
+/// Selects the stored hot tail body (from `tail` when `prefix.body_range` is `None`, else from
+/// `body`), then runs the CRC, decompression, schema, directory, bounds and `inline_lazy` steps in
+/// order and returns the [`CetraFileMeta`].
+///
+/// A `body` that does not match `prefix.body_range` (missing, or present when not needed) is an
+/// open-machine misuse and returns `Corrupt { reason: "open machine misuse" }`.
+pub(crate) fn cetra_open_finish(
+    prefix: &CetraOpenPrefix,
+    file_len: u64,
+    tail: &[u8],
+    body: Option<&[u8]>,
+) -> Result<CetraFileMeta, FormatError> {
+    let ps = prefix.ps;
+    let hot_tail_start = prefix.hot_tail_start;
+    let tail_start = prefix.tail_start;
+    let stored_body_len = (ps.hot_tail_len as usize) - POSTSCRIPT_LEN;
+    let stored_body: &[u8] = match (&prefix.body_range, body) {
+        (None, None) => {
+            let start =
+                tail.len()
+                    .checked_sub(ps.hot_tail_len as usize)
+                    .ok_or(FormatError::Corrupt {
+                        reason: "open machine misuse",
+                    })?;
+            &tail[start..start + stored_body_len]
+        }
+        (Some(_), Some(owned)) => {
+            if owned.len() != stored_body_len {
+                return Err(FormatError::Corrupt {
+                    reason: "short follow-up read on hot tail body",
+                });
+            }
+            owned
+        }
+        _ => {
+            return Err(FormatError::Corrupt {
+                reason: "open machine misuse",
+            });
+        }
+    };
+
+    if crc32c::crc32c(stored_body) != ps.hot_tail_crc32c {
+        return Err(FormatError::ChecksumMismatch {
+            context: "hot tail",
+        });
+    }
+
+    let hot_codec = if ps.flags & FLAG_HOT_TAIL_LZ4 != 0 {
+        Codec::Lz4
+    } else {
+        Codec::None
+    };
+    let raw_body = decompress_checked(
+        stored_body,
+        hot_codec,
+        ps.hot_tail_raw_len as usize,
+        MAX_HOT_TAIL_BYTES,
+    )?;
+    let schema_slice =
+        &raw_body[ps.schema_off as usize..ps.schema_off as usize + ps.schema_len as usize];
+    let schema_meta = decode_schema_with_flags(schema_slice, ps.flags)?;
+    if schema_meta.schema.len() != ps.num_logical_cols as usize {
+        return Err(FormatError::Corrupt {
+            reason: "schema logical field count mismatch with postscript",
+        });
+    }
+
+    let num_phys_cols = ps.num_phys_cols as usize;
+    let mut col_dir = Vec::with_capacity(num_phys_cols);
+    for idx in 0..num_phys_cols {
+        let off = ps.col_dir_off as usize + idx * COLUMN_DIR_ENTRY_LEN;
+        let entry = ColumnDirEntry::decode(&raw_body[off..off + COLUMN_DIR_ENTRY_LEN])?;
+        if entry.phys_col_id as usize != idx {
+            return Err(FormatError::Corrupt {
+                reason: "column directory phys_col_id out of sequence",
+            });
+        }
+        if (entry.logical_col_id as usize) >= ps.num_logical_cols as usize {
+            return Err(FormatError::Corrupt {
+                reason: "column directory logical_col_id out of bounds",
+            });
+        }
+        if idx < ps.num_logical_cols as usize && entry.logical_col_id as usize != idx {
+            return Err(FormatError::Corrupt {
+                reason: "logical column directory logical_col_id mismatch",
+            });
+        }
+        let blk_end = entry.first_block_idx.checked_add(entry.num_blocks).ok_or(
+            FormatError::BoundsExceeded {
+                reason: "column block range overflow",
+            },
+        )?;
+        if blk_end > ps.total_blocks {
+            return Err(FormatError::Corrupt {
+                reason: "column block range exceeds total_blocks",
+            });
+        }
+        col_dir.push(entry);
+    }
+
+    let num_logical_cols = ps.num_logical_cols as usize;
+    for cd in col_dir.iter().take(num_logical_cols) {
+        if (cd.col_flags & COL_FLAG_IS_VARLEN_CHILD) != 0 {
+            return Err(FormatError::Corrupt {
+                reason: "logical column cannot have COL_FLAG_IS_VARLEN_CHILD set",
+            });
+        }
+    }
+
+    let mut phys_col_types = Vec::with_capacity(num_phys_cols);
+    for field in schema_meta.schema.fields() {
+        phys_col_types.push(field.data_type.clone());
+    }
+    phys_col_types.resize(num_phys_cols, PhysicalType::Null);
+    let mut owned_subcols = vec![false; num_phys_cols];
+
+    for sm in &schema_meta.shredded_maps {
+        if (sm.logical_col_idx as usize) >= num_logical_cols {
+            return Err(FormatError::Corrupt {
+                reason: "shredded map logical_col_idx out of bounds",
+            });
+        }
+        if !schema_meta.schema.fields()[sm.logical_col_idx as usize]
+            .data_type
+            .is_map_utf8()
+        {
+            return Err(FormatError::Corrupt {
+                reason: "shredded map logical_col_idx is not Map<Utf8, Utf8, nullable>",
+            });
+        }
+        for k in &sm.keys {
+            let sidx = k.sub_col_idx as usize;
+            if sidx < num_logical_cols || sidx >= num_phys_cols {
+                return Err(FormatError::Corrupt {
+                    reason: "shredded map sub_col_idx out of physical column range",
+                });
+            }
+            if col_dir[sidx].logical_col_id != sm.logical_col_idx {
+                return Err(FormatError::Corrupt {
+                    reason: "shredded map sub_col_idx logical_col_id mismatch",
+                });
+            }
+            if (col_dir[sidx].col_flags & COL_FLAG_IS_VARLEN_CHILD) != 0 {
+                return Err(FormatError::Corrupt {
+                    reason: "shredded map sub-column cannot have COL_FLAG_IS_VARLEN_CHILD set",
+                });
+            }
+            if owned_subcols[sidx] {
+                return Err(FormatError::Corrupt {
+                    reason: "duplicate shredded map sub_col_idx",
+                });
+            }
+            owned_subcols[sidx] = true;
+            phys_col_types[sidx] = PhysicalType::Utf8;
+        }
+    }
+
+    let expected_struct_cols = schema_meta
+        .schema
+        .fields()
+        .iter()
+        .filter(|f| peel_struct_logical_type(&f.data_type).is_some())
+        .count();
+    if expected_struct_cols > 0 && (ps.flags & FLAG_HAS_SHREDDED_STRUCTS) == 0 {
+        return Err(FormatError::Corrupt {
+            reason: "schema contains Struct column without FLAG_HAS_SHREDDED_STRUCTS",
+        });
+    }
+    if schema_meta.shredded_structs.len() != expected_struct_cols {
+        return Err(FormatError::Corrupt {
+            reason: "shredded_structs count does not match schema Struct columns",
+        });
+    }
+
+    let mut prev_struct_logical: Option<usize> = None;
+    for dir in &schema_meta.shredded_structs {
+        let lidx = dir.logical_col_idx as usize;
+        if lidx >= num_logical_cols {
+            return Err(FormatError::Corrupt {
+                reason: "shredded struct logical_col_idx out of bounds",
+            });
+        }
+        if let Some(prev) = prev_struct_logical
+            && lidx <= prev
+        {
+            return Err(FormatError::Corrupt {
+                reason: "shredded_structs must have strictly increasing logical_col_idx",
+            });
+        }
+        prev_struct_logical = Some(lidx);
+
+        let Some((expected_depth, struct_fields)) =
+            peel_struct_logical_type(&schema_meta.schema.fields()[lidx].data_type)
+        else {
+            return Err(FormatError::Corrupt {
+                reason: "shredded struct logical_col_idx is not Struct or List<Struct>",
+            });
+        };
+        if dir.list_depth != expected_depth || usize::from(dir.list_depth) > MAX_NESTING_DEPTH {
+            return Err(FormatError::Corrupt {
+                reason: "shredded struct dir list_depth mismatch with schema",
+            });
+        }
+        let Some(remaining_depth) = MAX_NESTING_DEPTH.checked_sub(usize::from(dir.list_depth) + 1)
+        else {
+            return Err(FormatError::Corrupt {
+                reason: "shredded struct list_depth exceeds MAX_NESTING_DEPTH",
+            });
+        };
+        validate_shredded_struct_children(
+            dir.logical_col_idx,
+            col_dir[lidx].locality_group,
+            &dir.children,
+            struct_fields,
+            dir.list_depth > 0,
+            remaining_depth,
+            num_logical_cols,
+            &col_dir,
+            &mut owned_subcols,
+            &mut phys_col_types,
+        )?;
+    }
+
+    if owned_subcols[num_logical_cols..]
+        .iter()
+        .any(|&owned| !owned)
+    {
+        return Err(FormatError::Corrupt {
+            reason: "orphan physical sub-column not owned by shredded_maps or shredded_structs",
+        });
+    }
+
+    for (pidx, cd) in col_dir.iter().enumerate() {
+        let has_payload_flag = (cd.col_flags & COL_FLAG_IS_PAYLOAD_REFS) != 0;
+        let is_ext_payload = cd.locality_group == LocalityGroup::ExternalPayload;
+        if has_payload_flag != is_ext_payload {
+            return Err(FormatError::Corrupt {
+                reason: "COL_FLAG_IS_PAYLOAD_REFS must match LocalityGroup::ExternalPayload",
+            });
+        }
+        if is_ext_payload
+            && !matches!(
+                phys_col_types[pidx],
+                PhysicalType::Utf8 | PhysicalType::Binary
+            )
+        {
+            return Err(FormatError::Corrupt {
+                reason: "ExternalPayload column must have Utf8 or Binary physical type",
+            });
+        }
+    }
+
+    let num_row_groups = ps.num_row_groups as usize;
+    let mut rg_dir = Vec::with_capacity(num_row_groups);
+    let mut expected_first_row = 0u64;
+    for idx in 0..num_row_groups {
+        let off = ps.rg_dir_off as usize + idx * ROW_GROUP_ENTRY_LEN;
+        let rg = RowGroupEntry::decode(&raw_body[off..off + ROW_GROUP_ENTRY_LEN])?;
+        if u64::from(rg.first_row) != expected_first_row {
+            return Err(FormatError::Corrupt {
+                reason: "row group first_row not contiguous",
+            });
+        }
+        expected_first_row = expected_first_row
+            .checked_add(u64::from(rg.row_count))
+            .ok_or(FormatError::BoundsExceeded {
+                reason: "row group row_count sum overflow",
+            })?;
+        validate_rg_bounds(&rg, hot_tail_start)?;
+        rg_dir.push(rg);
+    }
+    if expected_first_row != ps.row_count {
+        return Err(FormatError::Corrupt {
+            reason: "row group row_counts do not sum to postscript row_count",
+        });
+    }
+
+    let total_blocks = ps.total_blocks as usize;
+    let mut block_dir = Vec::with_capacity(total_blocks);
+    for idx in 0..total_blocks {
+        let off = ps.block_dir_off as usize + idx * BLOCK_ENTRY_LEN;
+        let blk = BlockEntry::decode(&raw_body[off..off + BLOCK_ENTRY_LEN])?;
+        if blk.stored_len > 0 {
+            let total_blk = (BLOCK_FRAME_HEADER_LEN as u64)
+                .checked_add(u64::from(blk.stored_len))
+                .ok_or(FormatError::BoundsExceeded {
+                    reason: "block byte span overflow",
+                })?;
+            let blk_end = blk
+                .offset
+                .checked_add(total_blk)
+                .ok_or(FormatError::BoundsExceeded {
+                    reason: "block end offset overflow",
+                })?;
+            if blk.offset < FILE_HEADER_LEN as u64 || blk_end > hot_tail_start {
+                return Err(FormatError::Corrupt {
+                    reason: "block offset lies outside file data region",
+                });
+            }
+        }
+        block_dir.push(blk);
+    }
+
+    // Validate every physical column's blocks partition each RG's exact row range
+    // with identical mini-block count and identical (first_row, row_count), and every
+    // non-inline block lies within its owning RG's [core_offset .. wide_offset + wide_len].
+    let mut cursors = vec![0usize; num_phys_cols];
+    for rg in &rg_dir {
+        let rg_start = u64::from(rg.first_row);
+        let rg_end =
+            rg_start
+                .checked_add(u64::from(rg.row_count))
+                .ok_or(FormatError::BoundsExceeded {
+                    reason: "row group row end overflow",
+                })?;
+        let rg_wide_end = rg.wide_offset.checked_add(u64::from(rg.wide_len)).ok_or(
+            FormatError::BoundsExceeded {
+                reason: "row group wide end overflow",
+            },
+        )?;
+
+        if num_phys_cols == 0 {
+            continue;
+        }
+
+        let mut expected_mbs: Vec<(u32, u16)> = Vec::new();
+        {
+            let cd0 = &col_dir[0];
+            let col0_start = cd0.first_block_idx as usize;
+            let col0_end = col0_start + cd0.num_blocks as usize;
+            let mut cursor = col0_start + cursors[0];
+            let mut expected_row = rg_start;
+            while expected_row < rg_end {
+                if cursor >= col0_end {
+                    return Err(FormatError::Corrupt {
+                        reason: "column 0 blocks do not cover row group row range",
+                    });
+                }
+                let blk = &block_dir[cursor];
+                if blk.row_count == 0 || blk.null_count > blk.row_count {
+                    return Err(FormatError::Corrupt {
+                        reason: "invalid mini-block row_count or null_count",
+                    });
+                }
+                if u64::from(blk.first_row) != expected_row {
+                    return Err(FormatError::Corrupt {
+                        reason: "mini-block first_row not contiguous within row group",
+                    });
+                }
+                let next_row = expected_row + u64::from(blk.row_count);
+                if next_row > rg_end {
+                    return Err(FormatError::Corrupt {
+                        reason: "mini-block extends past row group row range",
+                    });
+                }
+                if (cd0.col_flags & COL_FLAG_IS_VARLEN_CHILD) != 0 {
+                    if blk.null_count != 0 {
+                        return Err(FormatError::Corrupt {
+                            reason: "varlen child BlockEntry must have null_count == 0",
+                        });
+                    }
+                    if blk.payload_split_inline_prefix_len()?.is_some() {
+                        return Err(FormatError::Corrupt {
+                            reason: "varlen child PayloadRefs cannot use split-inline mode",
+                        });
+                    }
+                }
+                validate_block_in_rg(blk, cd0.col_flags, rg, rg_wide_end)?;
+                expected_mbs.push((blk.first_row, blk.row_count));
+                expected_row = next_row;
+                cursor += 1;
+                cursors[0] += 1;
+            }
+        }
+
+        for (pidx, cd) in col_dir.iter().enumerate().skip(1) {
+            let col_start = cd.first_block_idx as usize;
+            let col_end = col_start + cd.num_blocks as usize;
+            let start_cursor = col_start + cursors[pidx];
+            for (cursor, &(exp_first, exp_count)) in (start_cursor..).zip(expected_mbs.iter()) {
+                if cursor >= col_end {
+                    return Err(FormatError::Corrupt {
+                        reason: "physical column missing mini-blocks for row group",
+                    });
+                }
+                let blk = &block_dir[cursor];
+                if blk.first_row != exp_first
+                    || blk.row_count != exp_count
+                    || blk.null_count > blk.row_count
+                {
+                    return Err(FormatError::Corrupt {
+                        reason: "physical column mini-block layout mismatch in row group",
+                    });
+                }
+                if (cd.col_flags & COL_FLAG_IS_VARLEN_CHILD) != 0 {
+                    if blk.null_count != 0 {
+                        return Err(FormatError::Corrupt {
+                            reason: "varlen child BlockEntry must have null_count == 0",
+                        });
+                    }
+                    if blk.payload_split_inline_prefix_len()?.is_some() {
+                        return Err(FormatError::Corrupt {
+                            reason: "varlen child PayloadRefs cannot use split-inline mode",
+                        });
+                    }
+                }
+                validate_block_in_rg(blk, cd.col_flags, rg, rg_wide_end)?;
+                cursors[pidx] += 1;
+            }
+        }
+    }
+    for (pidx, cd) in col_dir.iter().enumerate() {
+        if cursors[pidx] != cd.num_blocks as usize {
+            return Err(FormatError::Corrupt {
+                reason: "column directory has blocks outside row groups",
+            });
+        }
+    }
+
+    let hot_bloom_bytes = Bytes::copy_from_slice(
+        &raw_body[ps.hot_bloom_off as usize..ps.hot_bloom_off as usize + ps.hot_bloom_len as usize],
+    );
+    let hot_dict_bytes = Bytes::copy_from_slice(
+        &raw_body[ps.hot_dict_off as usize..ps.hot_dict_off as usize + ps.hot_dict_len as usize],
+    );
+
+    let lazy_count = (ps.lazy_dir_len as usize) / LAZY_INDEX_ENTRY_LEN;
+    let mut lazy_dir = Vec::with_capacity(lazy_count);
+    let mut inline_lazy: HashMap<usize, Bytes> = HashMap::new();
+    let mut seen_lazy_keys: HashSet<(u8, u32)> = HashSet::new();
+    let mut inline_lazy_bytes = 0usize;
+    for idx in 0..lazy_count {
+        let off = ps.lazy_dir_off as usize + idx * LAZY_INDEX_ENTRY_LEN;
+        let entry = LazyIndexEntry::decode(&raw_body[off..off + LAZY_INDEX_ENTRY_LEN])?;
+        if (entry.phys_col_id as usize) >= num_phys_cols {
+            return Err(FormatError::Corrupt {
+                reason: "lazy index phys_col_id out of bounds",
+            });
+        }
+        let end =
+            entry
+                .offset
+                .checked_add(u64::from(entry.len))
+                .ok_or(FormatError::BoundsExceeded {
+                    reason: "lazy index end offset overflow",
+                })?;
+        if entry.offset < FILE_HEADER_LEN as u64 || end > hot_tail_start {
+            return Err(FormatError::Corrupt {
+                reason: "lazy index section lies outside file data region",
+            });
+        }
+        let is_first_for_key = seen_lazy_keys.insert((entry.kind as u8, entry.phys_col_id));
+        if is_first_for_key
+            && entry.offset >= tail_start
+            && end <= hot_tail_start
+            && let Ok(rel_s) = usize::try_from(entry.offset - tail_start)
+            && let Some(rel_e) = rel_s.checked_add(entry.len as usize)
+            && let Some(slice) = tail.get(rel_s..rel_e)
+            && let Some(next_total) = inline_lazy_bytes.checked_add(slice.len())
+            && next_total <= tail.len()
+        {
+            inline_lazy_bytes = next_total;
+            inline_lazy.insert(idx, Bytes::copy_from_slice(slice));
+        }
+        lazy_dir.push(entry);
+    }
+
+    for cd in &col_dir {
+        if cd.col_flags & COL_FLAG_BLOOM_IN_HOT_TAIL != 0 && cd.bloom_len > 0 {
+            let end = cd.bloom_offset.checked_add(u64::from(cd.bloom_len)).ok_or(
+                FormatError::BoundsExceeded {
+                    reason: "hot bloom offset + len overflow",
+                },
+            )?;
+            if end > hot_bloom_bytes.len() as u64 {
+                return Err(FormatError::Corrupt {
+                    reason: "column hot bloom out of bounds",
+                });
+            }
+        }
+        if cd.col_flags & COL_FLAG_DICT_IN_HOT_TAIL != 0 && cd.dict_len > 0 {
+            let end = cd.dict_offset.checked_add(u64::from(cd.dict_len)).ok_or(
+                FormatError::BoundsExceeded {
+                    reason: "hot dict offset + len overflow",
+                },
+            )?;
+            if end > hot_dict_bytes.len() as u64 {
+                return Err(FormatError::Corrupt {
+                    reason: "column hot dict out of bounds",
+                });
+            }
+        }
+    }
+
+    if let Some((off, len)) = schema_meta.embedded_pack {
+        if schema_meta.pack_ids.len() != 1 {
+            return Err(FormatError::Corrupt {
+                reason: "embedded pack requires exactly one pack_id",
+            });
+        }
+        if len < (PACK_HEADER_LEN + PACK_POSTSCRIPT_LEN) as u64 {
+            return Err(FormatError::Corrupt {
+                reason: "embedded pack smaller than header + postscript",
+            });
+        }
+        let emb_end = off.checked_add(len).ok_or(FormatError::BoundsExceeded {
+            reason: "embedded pack end offset overflows u64",
+        })?;
+        let mut max_rg_end = FILE_HEADER_LEN as u64;
+        for rg in &rg_dir {
+            if rg.core_len > 0 {
+                let end = rg.core_offset.checked_add(u64::from(rg.core_len)).ok_or(
+                    FormatError::BoundsExceeded {
+                        reason: "row group core end overflow",
+                    },
+                )?;
+                max_rg_end = max_rg_end.max(end);
+            }
+            if rg.wide_len > 0 {
+                let end = rg.wide_offset.checked_add(u64::from(rg.wide_len)).ok_or(
+                    FormatError::BoundsExceeded {
+                        reason: "row group wide end overflow",
+                    },
+                )?;
+                max_rg_end = max_rg_end.max(end);
+            }
+            if rg.l0_payload_len > 0 {
+                let end = rg
+                    .l0_payload_offset
+                    .checked_add(u64::from(rg.l0_payload_len))
+                    .ok_or(FormatError::BoundsExceeded {
+                        reason: "row group l0_payload end overflow",
+                    })?;
+                max_rg_end = max_rg_end.max(end);
+            }
+        }
+        let min_lazy_off = lazy_dir
+            .iter()
+            .map(|e| e.offset)
+            .min()
+            .unwrap_or(hot_tail_start);
+        let upper_bound = min_lazy_off.min(hot_tail_start);
+        if off < max_rg_end || emb_end > upper_bound {
+            return Err(FormatError::Corrupt {
+                reason: "embedded pack overlaps row groups or lazy/hot tail sections",
+            });
+        }
+    }
+
+    Ok(CetraFileMeta {
+        file_len,
+        postscript: ps,
+        schema_meta,
+        col_dir,
+        rg_dir,
+        block_dir,
+        hot_bloom_bytes,
+        hot_dict_bytes,
+        lazy_dir,
+        hot_tail_start,
+        inline_lazy,
+        chunk_row_indexes: Mutex::new(HashMap::new()),
+        phys_col_types,
+    })
+}
+
 impl CetraFileMeta {
     /// Reads and validates the Hot Tail in **1 GET** (with at most 1 follow-up read if `hot_tail_len > tail_hint`).
     pub fn read_from(
@@ -407,624 +1084,19 @@ impl CetraFileMeta {
 
     /// Reads and validates the Hot Tail, also returning `(tail_start, tail)` from the initial
     /// tail prefetch so remote readers can retain covered data bytes in [`crate::io::TailCachedReader`].
+    ///
+    /// This is the sync driver of [`OpenMachine`]: it performs the same reads in the same order.
     pub(crate) fn read_from_with_tail(
         reader: &dyn RangeReader,
         tail_hint: Option<u32>,
     ) -> Result<(Self, u64, Bytes), FormatError> {
-        let file_len = reader.file_len();
-        let min_len = (FILE_HEADER_LEN + POSTSCRIPT_LEN) as u64;
-        if file_len < min_len {
-            return Err(FormatError::Corrupt {
-                reason: "cetra file smaller than header + postscript",
-            });
-        }
-
-        let hint = u64::from(tail_hint.unwrap_or(DEFAULT_TAIL_HINT)).max(POSTSCRIPT_LEN as u64);
-        let tail_start = file_len.saturating_sub(hint);
-        let expected_tail_len = file_len
-            .checked_sub(tail_start)
-            .ok_or(FormatError::Corrupt {
-                reason: "invalid tail_start",
-            })?;
-        let tail = reader.read_range(tail_start..file_len)?;
-        if tail.len() as u64 != expected_tail_len || tail.len() < POSTSCRIPT_LEN {
-            return Err(FormatError::Corrupt {
-                reason: "short read on cetra postscript",
-            });
-        }
-
-        let ps = Postscript::decode(&tail[tail.len() - POSTSCRIPT_LEN..])?;
-        if (ps.flags & FLAG_HAS_PACK_PATHS) != 0 && (ps.flags & FLAG_HAS_PACK_REFS) == 0 {
-            return Err(FormatError::Corrupt {
-                reason: "FLAG_HAS_PACK_PATHS requires FLAG_HAS_PACK_REFS",
-            });
-        }
-        if (ps.flags & FLAG_EMBEDDED_PACK) != 0 {
-            if (ps.flags & FLAG_HAS_PACK_PATHS) != 0 {
-                return Err(FormatError::Corrupt {
-                    reason: "FLAG_EMBEDDED_PACK and FLAG_HAS_PACK_PATHS are mutually exclusive",
-                });
-            }
-            if (ps.flags & FLAG_HAS_PACK_REFS) == 0 {
-                return Err(FormatError::Corrupt {
-                    reason: "FLAG_EMBEDDED_PACK requires FLAG_HAS_PACK_REFS",
-                });
-            }
-            if (ps.flags & FLAG_L1_COMPACT) == 0 {
-                return Err(FormatError::Corrupt {
-                    reason: "FLAG_EMBEDDED_PACK requires FLAG_L1_COMPACT",
-                });
+        let mut machine = OpenMachine::new(reader.file_len(), tail_hint)?;
+        loop {
+            match machine.poll()? {
+                OpenStep::NeedRange(range) => machine.feed(reader.read_range(range)?)?,
+                OpenStep::Done(opened) => return Ok((opened.meta, opened.tail_start, opened.tail)),
             }
         }
-        if ps.num_row_groups > 0 && ps.num_logical_cols == 0 {
-            return Err(FormatError::Corrupt {
-                reason: "non-empty row groups with zero logical columns",
-            });
-        }
-        let hot_tail_u64 = u64::from(ps.hot_tail_len);
-        if hot_tail_u64 > file_len - FILE_HEADER_LEN as u64 {
-            return Err(FormatError::Corrupt {
-                reason: "hot_tail_len overlaps file header",
-            });
-        }
-        let hot_tail_start = file_len - hot_tail_u64;
-
-        if tail_start == 0 && tail.len() >= FILE_HEADER_LEN {
-            let hdr = FileHeader::decode(&tail[0..FILE_HEADER_LEN])?;
-            if hdr.format_version != ps.format_version
-                || hdr.flags != (ps.flags & STATIC_FILE_FLAGS)
-                || hdr.checksum_alg != CHECKSUM_ALG_CRC32C
-            {
-                return Err(FormatError::Corrupt {
-                    reason: "file header and postscript metadata mismatch",
-                });
-            }
-        }
-
-        let stored_body_len = (ps.hot_tail_len as usize) - POSTSCRIPT_LEN;
-        let owned_body: Bytes;
-        let stored_body: &[u8] = if tail.len() >= ps.hot_tail_len as usize {
-            let start = tail.len() - ps.hot_tail_len as usize;
-            &tail[start..start + stored_body_len]
-        } else {
-            let body_end = file_len - POSTSCRIPT_LEN as u64;
-            owned_body = reader.read_range(hot_tail_start..body_end)?;
-            if owned_body.len() != stored_body_len {
-                return Err(FormatError::Corrupt {
-                    reason: "short follow-up read on hot tail body",
-                });
-            }
-            &owned_body
-        };
-
-        if crc32c::crc32c(stored_body) != ps.hot_tail_crc32c {
-            return Err(FormatError::ChecksumMismatch {
-                context: "hot tail",
-            });
-        }
-
-        let hot_codec = if ps.flags & FLAG_HOT_TAIL_LZ4 != 0 {
-            Codec::Lz4
-        } else {
-            Codec::None
-        };
-        let raw_body = decompress_checked(
-            stored_body,
-            hot_codec,
-            ps.hot_tail_raw_len as usize,
-            MAX_HOT_TAIL_BYTES,
-        )?;
-
-        let schema_slice =
-            &raw_body[ps.schema_off as usize..ps.schema_off as usize + ps.schema_len as usize];
-        let schema_meta = decode_schema_with_flags(schema_slice, ps.flags)?;
-        if schema_meta.schema.len() != ps.num_logical_cols as usize {
-            return Err(FormatError::Corrupt {
-                reason: "schema logical field count mismatch with postscript",
-            });
-        }
-
-        let num_phys_cols = ps.num_phys_cols as usize;
-        let mut col_dir = Vec::with_capacity(num_phys_cols);
-        for idx in 0..num_phys_cols {
-            let off = ps.col_dir_off as usize + idx * COLUMN_DIR_ENTRY_LEN;
-            let entry = ColumnDirEntry::decode(&raw_body[off..off + COLUMN_DIR_ENTRY_LEN])?;
-            if entry.phys_col_id as usize != idx {
-                return Err(FormatError::Corrupt {
-                    reason: "column directory phys_col_id out of sequence",
-                });
-            }
-            if (entry.logical_col_id as usize) >= ps.num_logical_cols as usize {
-                return Err(FormatError::Corrupt {
-                    reason: "column directory logical_col_id out of bounds",
-                });
-            }
-            if idx < ps.num_logical_cols as usize && entry.logical_col_id as usize != idx {
-                return Err(FormatError::Corrupt {
-                    reason: "logical column directory logical_col_id mismatch",
-                });
-            }
-            let blk_end = entry.first_block_idx.checked_add(entry.num_blocks).ok_or(
-                FormatError::BoundsExceeded {
-                    reason: "column block range overflow",
-                },
-            )?;
-            if blk_end > ps.total_blocks {
-                return Err(FormatError::Corrupt {
-                    reason: "column block range exceeds total_blocks",
-                });
-            }
-            col_dir.push(entry);
-        }
-
-        let num_logical_cols = ps.num_logical_cols as usize;
-        for cd in col_dir.iter().take(num_logical_cols) {
-            if (cd.col_flags & COL_FLAG_IS_VARLEN_CHILD) != 0 {
-                return Err(FormatError::Corrupt {
-                    reason: "logical column cannot have COL_FLAG_IS_VARLEN_CHILD set",
-                });
-            }
-        }
-
-        let mut phys_col_types = Vec::with_capacity(num_phys_cols);
-        for field in schema_meta.schema.fields() {
-            phys_col_types.push(field.data_type.clone());
-        }
-        phys_col_types.resize(num_phys_cols, PhysicalType::Null);
-        let mut owned_subcols = vec![false; num_phys_cols];
-
-        for sm in &schema_meta.shredded_maps {
-            if (sm.logical_col_idx as usize) >= num_logical_cols {
-                return Err(FormatError::Corrupt {
-                    reason: "shredded map logical_col_idx out of bounds",
-                });
-            }
-            if !schema_meta.schema.fields()[sm.logical_col_idx as usize]
-                .data_type
-                .is_map_utf8()
-            {
-                return Err(FormatError::Corrupt {
-                    reason: "shredded map logical_col_idx is not Map<Utf8, Utf8, nullable>",
-                });
-            }
-            for k in &sm.keys {
-                let sidx = k.sub_col_idx as usize;
-                if sidx < num_logical_cols || sidx >= num_phys_cols {
-                    return Err(FormatError::Corrupt {
-                        reason: "shredded map sub_col_idx out of physical column range",
-                    });
-                }
-                if col_dir[sidx].logical_col_id != sm.logical_col_idx {
-                    return Err(FormatError::Corrupt {
-                        reason: "shredded map sub_col_idx logical_col_id mismatch",
-                    });
-                }
-                if (col_dir[sidx].col_flags & COL_FLAG_IS_VARLEN_CHILD) != 0 {
-                    return Err(FormatError::Corrupt {
-                        reason: "shredded map sub-column cannot have COL_FLAG_IS_VARLEN_CHILD set",
-                    });
-                }
-                if owned_subcols[sidx] {
-                    return Err(FormatError::Corrupt {
-                        reason: "duplicate shredded map sub_col_idx",
-                    });
-                }
-                owned_subcols[sidx] = true;
-                phys_col_types[sidx] = PhysicalType::Utf8;
-            }
-        }
-
-        let expected_struct_cols = schema_meta
-            .schema
-            .fields()
-            .iter()
-            .filter(|f| peel_struct_logical_type(&f.data_type).is_some())
-            .count();
-        if expected_struct_cols > 0 && (ps.flags & FLAG_HAS_SHREDDED_STRUCTS) == 0 {
-            return Err(FormatError::Corrupt {
-                reason: "schema contains Struct column without FLAG_HAS_SHREDDED_STRUCTS",
-            });
-        }
-        if schema_meta.shredded_structs.len() != expected_struct_cols {
-            return Err(FormatError::Corrupt {
-                reason: "shredded_structs count does not match schema Struct columns",
-            });
-        }
-
-        let mut prev_struct_logical: Option<usize> = None;
-        for dir in &schema_meta.shredded_structs {
-            let lidx = dir.logical_col_idx as usize;
-            if lidx >= num_logical_cols {
-                return Err(FormatError::Corrupt {
-                    reason: "shredded struct logical_col_idx out of bounds",
-                });
-            }
-            if let Some(prev) = prev_struct_logical
-                && lidx <= prev
-            {
-                return Err(FormatError::Corrupt {
-                    reason: "shredded_structs must have strictly increasing logical_col_idx",
-                });
-            }
-            prev_struct_logical = Some(lidx);
-
-            let Some((expected_depth, struct_fields)) =
-                peel_struct_logical_type(&schema_meta.schema.fields()[lidx].data_type)
-            else {
-                return Err(FormatError::Corrupt {
-                    reason: "shredded struct logical_col_idx is not Struct or List<Struct>",
-                });
-            };
-            if dir.list_depth != expected_depth || usize::from(dir.list_depth) > MAX_NESTING_DEPTH {
-                return Err(FormatError::Corrupt {
-                    reason: "shredded struct dir list_depth mismatch with schema",
-                });
-            }
-            let Some(remaining_depth) =
-                MAX_NESTING_DEPTH.checked_sub(usize::from(dir.list_depth) + 1)
-            else {
-                return Err(FormatError::Corrupt {
-                    reason: "shredded struct list_depth exceeds MAX_NESTING_DEPTH",
-                });
-            };
-            validate_shredded_struct_children(
-                dir.logical_col_idx,
-                col_dir[lidx].locality_group,
-                &dir.children,
-                struct_fields,
-                dir.list_depth > 0,
-                remaining_depth,
-                num_logical_cols,
-                &col_dir,
-                &mut owned_subcols,
-                &mut phys_col_types,
-            )?;
-        }
-
-        if owned_subcols[num_logical_cols..]
-            .iter()
-            .any(|&owned| !owned)
-        {
-            return Err(FormatError::Corrupt {
-                reason: "orphan physical sub-column not owned by shredded_maps or shredded_structs",
-            });
-        }
-
-        for (pidx, cd) in col_dir.iter().enumerate() {
-            let has_payload_flag = (cd.col_flags & COL_FLAG_IS_PAYLOAD_REFS) != 0;
-            let is_ext_payload = cd.locality_group == LocalityGroup::ExternalPayload;
-            if has_payload_flag != is_ext_payload {
-                return Err(FormatError::Corrupt {
-                    reason: "COL_FLAG_IS_PAYLOAD_REFS must match LocalityGroup::ExternalPayload",
-                });
-            }
-            if is_ext_payload
-                && !matches!(
-                    phys_col_types[pidx],
-                    PhysicalType::Utf8 | PhysicalType::Binary
-                )
-            {
-                return Err(FormatError::Corrupt {
-                    reason: "ExternalPayload column must have Utf8 or Binary physical type",
-                });
-            }
-        }
-
-        let num_row_groups = ps.num_row_groups as usize;
-        let mut rg_dir = Vec::with_capacity(num_row_groups);
-        let mut expected_first_row = 0u64;
-        for idx in 0..num_row_groups {
-            let off = ps.rg_dir_off as usize + idx * ROW_GROUP_ENTRY_LEN;
-            let rg = RowGroupEntry::decode(&raw_body[off..off + ROW_GROUP_ENTRY_LEN])?;
-            if u64::from(rg.first_row) != expected_first_row {
-                return Err(FormatError::Corrupt {
-                    reason: "row group first_row not contiguous",
-                });
-            }
-            expected_first_row = expected_first_row
-                .checked_add(u64::from(rg.row_count))
-                .ok_or(FormatError::BoundsExceeded {
-                    reason: "row group row_count sum overflow",
-                })?;
-            validate_rg_bounds(&rg, hot_tail_start)?;
-            rg_dir.push(rg);
-        }
-        if expected_first_row != ps.row_count {
-            return Err(FormatError::Corrupt {
-                reason: "row group row_counts do not sum to postscript row_count",
-            });
-        }
-
-        let total_blocks = ps.total_blocks as usize;
-        let mut block_dir = Vec::with_capacity(total_blocks);
-        for idx in 0..total_blocks {
-            let off = ps.block_dir_off as usize + idx * BLOCK_ENTRY_LEN;
-            let blk = BlockEntry::decode(&raw_body[off..off + BLOCK_ENTRY_LEN])?;
-            if blk.stored_len > 0 {
-                let total_blk = (BLOCK_FRAME_HEADER_LEN as u64)
-                    .checked_add(u64::from(blk.stored_len))
-                    .ok_or(FormatError::BoundsExceeded {
-                        reason: "block byte span overflow",
-                    })?;
-                let blk_end =
-                    blk.offset
-                        .checked_add(total_blk)
-                        .ok_or(FormatError::BoundsExceeded {
-                            reason: "block end offset overflow",
-                        })?;
-                if blk.offset < FILE_HEADER_LEN as u64 || blk_end > hot_tail_start {
-                    return Err(FormatError::Corrupt {
-                        reason: "block offset lies outside file data region",
-                    });
-                }
-            }
-            block_dir.push(blk);
-        }
-
-        // Validate every physical column's blocks partition each RG's exact row range
-        // with identical mini-block count and identical (first_row, row_count), and every
-        // non-inline block lies within its owning RG's [core_offset .. wide_offset + wide_len].
-        let mut cursors = vec![0usize; num_phys_cols];
-        for rg in &rg_dir {
-            let rg_start = u64::from(rg.first_row);
-            let rg_end = rg_start.checked_add(u64::from(rg.row_count)).ok_or(
-                FormatError::BoundsExceeded {
-                    reason: "row group row end overflow",
-                },
-            )?;
-            let rg_wide_end = rg.wide_offset.checked_add(u64::from(rg.wide_len)).ok_or(
-                FormatError::BoundsExceeded {
-                    reason: "row group wide end overflow",
-                },
-            )?;
-
-            if num_phys_cols == 0 {
-                continue;
-            }
-
-            let mut expected_mbs: Vec<(u32, u16)> = Vec::new();
-            {
-                let cd0 = &col_dir[0];
-                let col0_start = cd0.first_block_idx as usize;
-                let col0_end = col0_start + cd0.num_blocks as usize;
-                let mut cursor = col0_start + cursors[0];
-                let mut expected_row = rg_start;
-                while expected_row < rg_end {
-                    if cursor >= col0_end {
-                        return Err(FormatError::Corrupt {
-                            reason: "column 0 blocks do not cover row group row range",
-                        });
-                    }
-                    let blk = &block_dir[cursor];
-                    if blk.row_count == 0 || blk.null_count > blk.row_count {
-                        return Err(FormatError::Corrupt {
-                            reason: "invalid mini-block row_count or null_count",
-                        });
-                    }
-                    if u64::from(blk.first_row) != expected_row {
-                        return Err(FormatError::Corrupt {
-                            reason: "mini-block first_row not contiguous within row group",
-                        });
-                    }
-                    let next_row = expected_row + u64::from(blk.row_count);
-                    if next_row > rg_end {
-                        return Err(FormatError::Corrupt {
-                            reason: "mini-block extends past row group row range",
-                        });
-                    }
-                    if (cd0.col_flags & COL_FLAG_IS_VARLEN_CHILD) != 0 {
-                        if blk.null_count != 0 {
-                            return Err(FormatError::Corrupt {
-                                reason: "varlen child BlockEntry must have null_count == 0",
-                            });
-                        }
-                        if blk.payload_split_inline_prefix_len()?.is_some() {
-                            return Err(FormatError::Corrupt {
-                                reason: "varlen child PayloadRefs cannot use split-inline mode",
-                            });
-                        }
-                    }
-                    validate_block_in_rg(blk, cd0.col_flags, rg, rg_wide_end)?;
-                    expected_mbs.push((blk.first_row, blk.row_count));
-                    expected_row = next_row;
-                    cursor += 1;
-                    cursors[0] += 1;
-                }
-            }
-
-            for (pidx, cd) in col_dir.iter().enumerate().skip(1) {
-                let col_start = cd.first_block_idx as usize;
-                let col_end = col_start + cd.num_blocks as usize;
-                let start_cursor = col_start + cursors[pidx];
-                for (cursor, &(exp_first, exp_count)) in (start_cursor..).zip(expected_mbs.iter()) {
-                    if cursor >= col_end {
-                        return Err(FormatError::Corrupt {
-                            reason: "physical column missing mini-blocks for row group",
-                        });
-                    }
-                    let blk = &block_dir[cursor];
-                    if blk.first_row != exp_first
-                        || blk.row_count != exp_count
-                        || blk.null_count > blk.row_count
-                    {
-                        return Err(FormatError::Corrupt {
-                            reason: "physical column mini-block layout mismatch in row group",
-                        });
-                    }
-                    if (cd.col_flags & COL_FLAG_IS_VARLEN_CHILD) != 0 {
-                        if blk.null_count != 0 {
-                            return Err(FormatError::Corrupt {
-                                reason: "varlen child BlockEntry must have null_count == 0",
-                            });
-                        }
-                        if blk.payload_split_inline_prefix_len()?.is_some() {
-                            return Err(FormatError::Corrupt {
-                                reason: "varlen child PayloadRefs cannot use split-inline mode",
-                            });
-                        }
-                    }
-                    validate_block_in_rg(blk, cd.col_flags, rg, rg_wide_end)?;
-                    cursors[pidx] += 1;
-                }
-            }
-        }
-        for (pidx, cd) in col_dir.iter().enumerate() {
-            if cursors[pidx] != cd.num_blocks as usize {
-                return Err(FormatError::Corrupt {
-                    reason: "column directory has blocks outside row groups",
-                });
-            }
-        }
-
-        let hot_bloom_bytes = Bytes::copy_from_slice(
-            &raw_body
-                [ps.hot_bloom_off as usize..ps.hot_bloom_off as usize + ps.hot_bloom_len as usize],
-        );
-        let hot_dict_bytes = Bytes::copy_from_slice(
-            &raw_body
-                [ps.hot_dict_off as usize..ps.hot_dict_off as usize + ps.hot_dict_len as usize],
-        );
-
-        let lazy_count = (ps.lazy_dir_len as usize) / LAZY_INDEX_ENTRY_LEN;
-        let mut lazy_dir = Vec::with_capacity(lazy_count);
-        let mut inline_lazy: HashMap<usize, Bytes> = HashMap::new();
-        let mut seen_lazy_keys: HashSet<(u8, u32)> = HashSet::new();
-        let mut inline_lazy_bytes = 0usize;
-        for idx in 0..lazy_count {
-            let off = ps.lazy_dir_off as usize + idx * LAZY_INDEX_ENTRY_LEN;
-            let entry = LazyIndexEntry::decode(&raw_body[off..off + LAZY_INDEX_ENTRY_LEN])?;
-            if (entry.phys_col_id as usize) >= num_phys_cols {
-                return Err(FormatError::Corrupt {
-                    reason: "lazy index phys_col_id out of bounds",
-                });
-            }
-            let end = entry.offset.checked_add(u64::from(entry.len)).ok_or(
-                FormatError::BoundsExceeded {
-                    reason: "lazy index end offset overflow",
-                },
-            )?;
-            if entry.offset < FILE_HEADER_LEN as u64 || end > hot_tail_start {
-                return Err(FormatError::Corrupt {
-                    reason: "lazy index section lies outside file data region",
-                });
-            }
-            let is_first_for_key = seen_lazy_keys.insert((entry.kind as u8, entry.phys_col_id));
-            if is_first_for_key
-                && entry.offset >= tail_start
-                && end <= hot_tail_start
-                && let Ok(rel_s) = usize::try_from(entry.offset - tail_start)
-                && let Some(rel_e) = rel_s.checked_add(entry.len as usize)
-                && let Some(slice) = tail.get(rel_s..rel_e)
-                && let Some(next_total) = inline_lazy_bytes.checked_add(slice.len())
-                && next_total <= tail.len()
-            {
-                inline_lazy_bytes = next_total;
-                inline_lazy.insert(idx, Bytes::copy_from_slice(slice));
-            }
-            lazy_dir.push(entry);
-        }
-
-        for cd in &col_dir {
-            if cd.col_flags & COL_FLAG_BLOOM_IN_HOT_TAIL != 0 && cd.bloom_len > 0 {
-                let end = cd.bloom_offset.checked_add(u64::from(cd.bloom_len)).ok_or(
-                    FormatError::BoundsExceeded {
-                        reason: "hot bloom offset + len overflow",
-                    },
-                )?;
-                if end > hot_bloom_bytes.len() as u64 {
-                    return Err(FormatError::Corrupt {
-                        reason: "column hot bloom out of bounds",
-                    });
-                }
-            }
-            if cd.col_flags & COL_FLAG_DICT_IN_HOT_TAIL != 0 && cd.dict_len > 0 {
-                let end = cd.dict_offset.checked_add(u64::from(cd.dict_len)).ok_or(
-                    FormatError::BoundsExceeded {
-                        reason: "hot dict offset + len overflow",
-                    },
-                )?;
-                if end > hot_dict_bytes.len() as u64 {
-                    return Err(FormatError::Corrupt {
-                        reason: "column hot dict out of bounds",
-                    });
-                }
-            }
-        }
-
-        if let Some((off, len)) = schema_meta.embedded_pack {
-            if schema_meta.pack_ids.len() != 1 {
-                return Err(FormatError::Corrupt {
-                    reason: "embedded pack requires exactly one pack_id",
-                });
-            }
-            if len < (PACK_HEADER_LEN + PACK_POSTSCRIPT_LEN) as u64 {
-                return Err(FormatError::Corrupt {
-                    reason: "embedded pack smaller than header + postscript",
-                });
-            }
-            let emb_end = off.checked_add(len).ok_or(FormatError::BoundsExceeded {
-                reason: "embedded pack end offset overflows u64",
-            })?;
-            let mut max_rg_end = FILE_HEADER_LEN as u64;
-            for rg in &rg_dir {
-                if rg.core_len > 0 {
-                    let end = rg.core_offset.checked_add(u64::from(rg.core_len)).ok_or(
-                        FormatError::BoundsExceeded {
-                            reason: "row group core end overflow",
-                        },
-                    )?;
-                    max_rg_end = max_rg_end.max(end);
-                }
-                if rg.wide_len > 0 {
-                    let end = rg.wide_offset.checked_add(u64::from(rg.wide_len)).ok_or(
-                        FormatError::BoundsExceeded {
-                            reason: "row group wide end overflow",
-                        },
-                    )?;
-                    max_rg_end = max_rg_end.max(end);
-                }
-                if rg.l0_payload_len > 0 {
-                    let end = rg
-                        .l0_payload_offset
-                        .checked_add(u64::from(rg.l0_payload_len))
-                        .ok_or(FormatError::BoundsExceeded {
-                            reason: "row group l0_payload end overflow",
-                        })?;
-                    max_rg_end = max_rg_end.max(end);
-                }
-            }
-            let min_lazy_off = lazy_dir
-                .iter()
-                .map(|e| e.offset)
-                .min()
-                .unwrap_or(hot_tail_start);
-            let upper_bound = min_lazy_off.min(hot_tail_start);
-            if off < max_rg_end || emb_end > upper_bound {
-                return Err(FormatError::Corrupt {
-                    reason: "embedded pack overlaps row groups or lazy/hot tail sections",
-                });
-            }
-        }
-
-        Ok((
-            Self {
-                file_len,
-                postscript: ps,
-                schema_meta,
-                col_dir,
-                rg_dir,
-                block_dir,
-                hot_bloom_bytes,
-                hot_dict_bytes,
-                lazy_dir,
-                hot_tail_start,
-                inline_lazy,
-                chunk_row_indexes: Mutex::new(HashMap::new()),
-                phys_col_types,
-            },
-            tail_start,
-            tail,
-        ))
     }
 
     /// Returns the logical [`FormatSchema`].

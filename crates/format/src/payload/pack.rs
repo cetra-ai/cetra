@@ -69,6 +69,7 @@ use crate::payload::posting::PostingBuilder;
 #[cfg(feature = "write")]
 use crate::payload::posting::extract_frame_trigram_keys;
 use crate::payload::posting::{PackPostingGranularity, PostingBucket, PostingIndexMeta};
+use crate::sans_io::{OpenedPackToc, PackOpenMachine, PackOpenStep};
 use crate::simd::trigram::{MAX_TRIGRAM_BLOOM_BYTES, MIN_TRIGRAM_BLOOM_BYTES, TrigramBloom};
 
 /// Maximum head/tail edge bytes stored per chunk in `EdgeTable`.
@@ -2498,11 +2499,8 @@ impl PackToc {
             };
             bytes.min(MAX_HOT_TAIL_BYTES as u64) as u32
         });
-        let (toc, tail_start, tail, data_end) = read_toc_and_tail(reader, tail_hint)?;
-        let retain_tail = reader.is_remote()
-            && tail_start < data_end
-            && tail.len() <= crate::io::MAX_RETAINED_TAIL_BYTES;
-        Ok((toc, retain_tail.then_some((tail_start, tail))))
+        let opened = drive_pack_open(reader, tail_hint)?;
+        Ok((opened.toc, opened.retained_tail))
     }
 
     /// Returns a deterministic non-zero heap memory estimate in bytes for external metadata caches.
@@ -2545,11 +2543,13 @@ impl PackToc {
     }
 }
 
-fn read_toc_and_tail(
-    reader: &dyn RangeReader,
+/// Validates `file_len >= PACK_HEADER_LEN + PACK_POSTSCRIPT_LEN` ("pack file smaller than header +
+/// postscript"), computes the default tail hint for `is_remote`, and returns the initial tail range.
+pub(crate) fn pack_open_tail_range(
+    file_len: u64,
+    is_remote: bool,
     tail_hint: Option<u32>,
-) -> Result<(Arc<PackToc>, u64, Bytes, u64), FormatError> {
-    let file_len = reader.file_len();
+) -> Result<Range<u64>, FormatError> {
     let min_len = (PACK_HEADER_LEN + PACK_POSTSCRIPT_LEN) as u64;
     if file_len < min_len {
         return Err(FormatError::Corrupt {
@@ -2557,7 +2557,7 @@ fn read_toc_and_tail(
         });
     }
 
-    let default_hint = if reader.is_remote() {
+    let default_hint = if is_remote {
         if file_len <= S3_CACHE_BLOCK_BYTES {
             file_len as u32
         } else if file_len <= PACK_REMOTE_ADAPTIVE_TAIL_MAX_FILE_LEN {
@@ -2570,7 +2570,27 @@ fn read_toc_and_tail(
     };
     let hint = u64::from(tail_hint.unwrap_or(default_hint)).max(PACK_POSTSCRIPT_LEN as u64);
     let tail_start = file_len.saturating_sub(hint);
-    let tail = reader.read_range(tail_start..file_len)?;
+    Ok(tail_start..file_len)
+}
+
+/// Result of the tail step of a `.ctpk` open.
+pub(crate) struct PackOpenPrefix {
+    pub(crate) ps: PackPostscript,
+    pub(crate) data_end: u64,
+    /// The `Vec<(u64, u64)>` returned by `validate_trailer_sections(&ps, data_end)`.
+    pub(crate) trailer_sections: Vec<(u64, u64)>,
+    /// `Some(data_end..data_end + toc_stored_len - PACK_POSTSCRIPT_LEN)` iff `tail.len() < ps.toc_stored_len`.
+    pub(crate) body_range: Option<Range<u64>>,
+}
+
+/// Runs the tail checks of a `.ctpk` open, in order: "short read on pack tail", "short read on pack
+/// postscript", `PackPostscript::decode`, the dict-flag check, the `toc_stored_len` bounds check, the
+/// `tail_start == 0` `PackHeader` check, and `validate_trailer_sections`.
+pub(crate) fn pack_open_prefix(
+    file_len: u64,
+    tail_start: u64,
+    tail: &[u8],
+) -> Result<PackOpenPrefix, FormatError> {
     if tail.len() as u64 != file_len - tail_start {
         return Err(FormatError::Corrupt {
             reason: "short read on pack tail",
@@ -2609,21 +2629,61 @@ fn read_toc_and_tail(
     }
 
     let trailer_sections = validate_trailer_sections(&ps, data_end)?;
-
     let toc_body_stored_len = (ps.toc_stored_len as usize) - PACK_POSTSCRIPT_LEN;
-    let owned_toc_body: Bytes;
-    let toc_body: &[u8] = if tail.len() >= ps.toc_stored_len as usize {
-        let start = tail.len() - (ps.toc_stored_len as usize);
-        &tail[start..start + toc_body_stored_len]
+    let body_range = if tail.len() < ps.toc_stored_len as usize {
+        Some(data_end..data_end + toc_body_stored_len as u64)
     } else {
-        let toc_off = file_len - toc_stored_u64;
-        owned_toc_body = reader.read_range(toc_off..toc_off + toc_body_stored_len as u64)?;
-        if owned_toc_body.len() != toc_body_stored_len {
+        None
+    };
+    Ok(PackOpenPrefix {
+        ps,
+        data_end,
+        trailer_sections,
+        body_range,
+    })
+}
+
+/// Selects the TOC body (from `tail`, or from `body` when `prefix.body_range` is set), runs the CRC,
+/// decompression and directory parse in order, then builds the [`OpenedPackToc`]: the inline
+/// sections are zero-copy slices of `tail`, and `tail` is retained iff
+/// `is_remote && tail_start < data_end && tail.len() <= MAX_RETAINED_TAIL_BYTES`.
+///
+/// A `body` that does not match `prefix.body_range` is an open-machine misuse and returns
+/// `Corrupt { reason: "open machine misuse" }`.
+pub(crate) fn pack_open_finish(
+    prefix: &PackOpenPrefix,
+    file_len: u64,
+    is_remote: bool,
+    tail_start: u64,
+    tail: Bytes,
+    body: Option<&[u8]>,
+) -> Result<OpenedPackToc, FormatError> {
+    let ps = prefix.ps;
+    let data_end = prefix.data_end;
+    let toc_body_stored_len = (ps.toc_stored_len as usize) - PACK_POSTSCRIPT_LEN;
+    let toc_body: &[u8] = match (&prefix.body_range, body) {
+        (None, None) => {
+            let start =
+                tail.len()
+                    .checked_sub(ps.toc_stored_len as usize)
+                    .ok_or(FormatError::Corrupt {
+                        reason: "open machine misuse",
+                    })?;
+            &tail[start..start + toc_body_stored_len]
+        }
+        (Some(_), Some(owned)) => {
+            if owned.len() != toc_body_stored_len {
+                return Err(FormatError::Corrupt {
+                    reason: "short read on pack TOC body",
+                });
+            }
+            owned
+        }
+        _ => {
             return Err(FormatError::Corrupt {
-                reason: "short read on pack TOC body",
+                reason: "open machine misuse",
             });
         }
-        &owned_toc_body
     };
 
     if crc32c::crc32c(toc_body) != ps.toc_crc32c {
@@ -2679,7 +2739,7 @@ fn read_toc_and_tail(
     for idx in 0..frame_count {
         let off = idx * FRAME_ENTRY_LEN;
         let entry = FrameEntry::decode(&toc_raw[off..off + FRAME_ENTRY_LEN])?;
-        validate_frame_entry(&entry, &ps, data_end, &trailer_sections)?;
+        validate_frame_entry(&entry, &ps, data_end, &prefix.trailer_sections)?;
         if frames_contiguous {
             if entry.first_chunk_id != expected_cid {
                 frames_contiguous = false;
@@ -2755,7 +2815,63 @@ fn read_toc_and_tail(
         edge_table_cache: OnceLock::new(),
         edge_table_init: Mutex::new(()),
     });
-    Ok((toc, tail_start, tail, data_end))
+    let retain =
+        is_remote && tail_start < data_end && tail.len() <= crate::io::MAX_RETAINED_TAIL_BYTES;
+
+    let slice_inline = |off: u64, len: u32| -> Option<Bytes> {
+        if len == 0
+            || off < tail_start
+            || off
+                .checked_add(u64::from(len))
+                .is_none_or(|end| end > data_end)
+        {
+            return None;
+        }
+        usize::try_from(off - tail_start).ok().and_then(|start| {
+            let end = start.checked_add(len as usize)?;
+            if end > tail.len() {
+                return None;
+            }
+            Some(tail.slice(start..end))
+        })
+    };
+
+    let inline_dict_framed = if (ps.flags & PACK_FLAG_HAS_DICT) != 0 {
+        slice_inline(ps.dict_off, ps.dict_len)
+    } else {
+        None
+    };
+    let inline_posting = ps
+        .trigram_off
+        .checked_sub(u64::from(ps.posting_len))
+        .and_then(|off| slice_inline(off, ps.posting_len));
+    let inline_trigram = slice_inline(ps.trigram_off, ps.trigram_len);
+    let inline_edge_table = slice_inline(ps.edge_table_off, ps.edge_table_len);
+
+    Ok(OpenedPackToc {
+        toc,
+        file_len,
+        data_end,
+        retained_tail: retain.then_some((tail_start, tail)),
+        inline_dict_framed,
+        inline_posting,
+        inline_trigram,
+        inline_edge_table,
+    })
+}
+
+/// The one sync driver of [`PackOpenMachine`] over a [`RangeReader`].
+pub(crate) fn drive_pack_open(
+    reader: &dyn RangeReader,
+    tail_hint: Option<u32>,
+) -> Result<OpenedPackToc, FormatError> {
+    let mut machine = PackOpenMachine::new(reader.file_len(), reader.is_remote(), tail_hint)?;
+    loop {
+        match machine.poll()? {
+            PackOpenStep::NeedRange(range) => machine.feed(reader.read_range(range)?)?,
+            PackOpenStep::Done(opened) => return Ok(opened),
+        }
+    }
 }
 
 pub(crate) type EdgePostingBuckets = (Vec<Arc<PostingBucket>>, Vec<Arc<PostingBucket>>);
@@ -2852,63 +2968,58 @@ impl ChunkPackReader {
         reader: Arc<dyn RangeReader>,
         tail_hint: Option<u32>,
     ) -> Result<Self, FormatError> {
-        let (toc, tail_start, tail, data_end) = read_toc_and_tail(reader.as_ref(), tail_hint)?;
-        let ps = &toc.postscript;
+        let opened = drive_pack_open(reader.as_ref(), tail_hint)?;
+        Self::from_opened_with_reader(reader, opened)
+    }
 
-        let retain_tail = reader.is_remote()
-            && tail_start < data_end
-            && tail.len() <= crate::io::MAX_RETAINED_TAIL_BYTES;
-
-        let slice_inline = |off: u64, len: u32| -> Option<Bytes> {
-            if len == 0
-                || off < tail_start
-                || off
-                    .checked_add(u64::from(len))
-                    .is_none_or(|end| end > data_end)
-            {
-                return None;
+    /// Builds a [`ChunkPackReader`] from an opened TOC over `reader`.
+    ///
+    /// On a retained tail the reader is wrapped in a [`crate::io::TailCachedReader`] and the
+    /// inline sections keep pointing into the tail; otherwise they are copied, so the whole
+    /// tail is never pinned.
+    pub(crate) fn from_opened_with_reader(
+        reader: Arc<dyn RangeReader>,
+        opened: OpenedPackToc,
+    ) -> Result<Self, FormatError> {
+        if reader.file_len() != opened.file_len {
+            return Err(FormatError::Corrupt {
+                reason: "pack reader file_len mismatch",
+            });
+        }
+        let OpenedPackToc {
+            toc,
+            file_len: _,
+            data_end,
+            retained_tail,
+            inline_dict_framed,
+            inline_posting,
+            inline_trigram,
+            inline_edge_table,
+        } = opened;
+        let retained_tail_start = retained_tail.as_ref().map(|(s, _)| *s);
+        let (reader, copy_inline): (Arc<dyn RangeReader>, bool) = match retained_tail {
+            Some((tail_start, tail)) => (
+                Arc::new(crate::io::TailCachedReader::new(reader, tail_start, tail)?),
+                false,
+            ),
+            None => (reader, true),
+        };
+        let own = |b: Option<Bytes>| {
+            if copy_inline {
+                b.map(|b| Bytes::copy_from_slice(&b))
+            } else {
+                b
             }
-            usize::try_from(off - tail_start).ok().and_then(|start| {
-                let end = start.checked_add(len as usize)?;
-                if end > tail.len() {
-                    return None;
-                }
-                if retain_tail {
-                    Some(tail.slice(start..end))
-                } else {
-                    Some(Bytes::copy_from_slice(&tail[start..end]))
-                }
-            })
         };
-
-        let inline_dict_framed = if (ps.flags & PACK_FLAG_HAS_DICT) != 0 {
-            slice_inline(ps.dict_off, ps.dict_len)
-        } else {
-            None
-        };
-        let inline_posting = ps
-            .trigram_off
-            .checked_sub(u64::from(ps.posting_len))
-            .and_then(|off| slice_inline(off, ps.posting_len));
-        let inline_trigram = slice_inline(ps.trigram_off, ps.trigram_len);
-        let inline_edge_table = slice_inline(ps.edge_table_off, ps.edge_table_len);
-
-        let retained_tail_start = retain_tail.then_some(tail_start);
-        let reader: Arc<dyn RangeReader> = if retain_tail {
-            Arc::new(crate::io::TailCachedReader::new(reader, tail_start, tail)?)
-        } else {
-            reader
-        };
-
         Ok(Self {
             reader,
             toc,
             data_end,
             retained_tail_start,
-            inline_dict_framed,
-            inline_posting,
-            inline_trigram,
-            inline_edge_table,
+            inline_dict_framed: own(inline_dict_framed),
+            inline_posting: own(inline_posting),
+            inline_trigram: own(inline_trigram),
+            inline_edge_table: own(inline_edge_table),
         })
     }
 
@@ -11071,5 +11182,195 @@ pub(crate) mod tests {
             PackPostscript::decode(&ps.encode()),
             Err(FormatError::EncryptionRequired)
         ));
+    }
+
+    #[test]
+    fn pack_open_machine_matches_chunk_pack_reader_with_trained_dict() {
+        fn drive_ranges(
+            reader: &dyn RangeReader,
+            tail_hint: Option<u32>,
+        ) -> (Vec<Range<u64>>, OpenedPackToc) {
+            let mut machine =
+                PackOpenMachine::new(reader.file_len(), reader.is_remote(), tail_hint).unwrap();
+            let mut ranges = Vec::new();
+            loop {
+                match machine.poll().unwrap() {
+                    PackOpenStep::NeedRange(range) => {
+                        ranges.push(range.clone());
+                        machine.feed(reader.read_range(range).unwrap()).unwrap();
+                    }
+                    PackOpenStep::Done(opened) => return (ranges, opened),
+                }
+            }
+        }
+
+        // >= 2 MiB with a trained dictionary (the 2 MiB half of
+        // `pack_dict_training_triggers_at_2mib_skips_under_2mib_and_scans_zero_copy`), with small frames.
+        let mut builder = ChunkPackBuilder::new_with_dict(
+            [0x23u8; 16],
+            PackWriteOptions {
+                target_frame_raw_bytes: 16 * 1024,
+                ..PackWriteOptions::default()
+            },
+        );
+        let mut expected = Vec::new();
+        for i in 0..1_200u32 {
+            let chunk = format!(
+                "{{\"role\":\"assistant\",\"model\":\"claude-3-7-sonnet\",\"span\":\"{i:06}\",\"payload\":\"alpha beta gamma delta epsilon {}\"}}",
+                "structured_observability_json_segment_".repeat(52)
+            )
+            .into_bytes();
+            builder.intern_chunk(&chunk).unwrap();
+            expected.push(chunk);
+        }
+        let mut bytes = Vec::new();
+        builder.finish(&mut bytes).unwrap();
+        let file_len = bytes.len() as u64;
+        let ps = PackPostscript::decode(&bytes[bytes.len() - PACK_POSTSCRIPT_LEN..]).unwrap();
+        assert_ne!(ps.flags & PACK_FLAG_HAS_DICT, 0);
+        let data_end = file_len - u64::from(ps.toc_stored_len);
+        let all_ids: Vec<u32> = (0..expected.len() as u32).collect();
+
+        // Local: the default hint reads the whole tail in one range, nothing is retained.
+        let local = SliceReader::new(bytes.clone());
+        let (local_ranges, local_default) = drive_ranges(&local, None);
+        assert_eq!(
+            local_ranges,
+            vec![file_len.saturating_sub(u64::from(PACK_DEFAULT_TAIL_HINT))..file_len]
+        );
+        assert!(local_default.retained_tail.is_none());
+        assert_inline_slices_match_file(&local_default, &bytes);
+
+        // Local: a tail hint below the TOC forces a second range for the TOC body.
+        let (small_ranges, small_open) = drive_ranges(&local, Some(PACK_POSTSCRIPT_LEN as u32));
+        assert_eq!(small_ranges.len(), 2);
+        assert_eq!(
+            small_ranges[1],
+            data_end..data_end + u64::from(ps.toc_stored_len) - PACK_POSTSCRIPT_LEN as u64
+        );
+        assert_eq!(*small_open.toc, *local_default.toc);
+
+        // Remote: the whole pack fits one S3 block, so the default hint retains the whole file.
+        assert!(file_len <= S3_CACHE_BLOCK_BYTES);
+        let remote = Arc::new(
+            SimulatedS3Reader::from_bytes(bytes.clone(), SimulatedS3Config::default())
+                .with_remote_hint(true),
+        );
+        let (remote_ranges, remote_open) = drive_ranges(remote.as_ref(), None);
+        assert_eq!(remote_ranges, vec![0..file_len]);
+        let (retained_start, retained) = remote_open.retained_tail.clone().unwrap();
+        assert_eq!(retained_start, 0);
+        assert_eq!(retained.len() as u64, file_len);
+        assert_inline_slices_match_file(&remote_open, &bytes);
+        // The inline dictionary keeps pointing into the retained tail on remote.
+        let tail_start_addr = retained.as_ptr() as usize;
+        let dict_addr = remote_open.inline_dict_framed.as_ref().unwrap().as_ptr() as usize;
+        assert!((tail_start_addr..tail_start_addr + retained.len()).contains(&dict_addr));
+
+        // from_opened_with_reader recovers every chunk, remote (retained) and local (copied).
+        let remote_pack = ChunkPackReader::from_opened_with_reader(remote, remote_open).unwrap();
+        let got = remote_pack.read_chunks(&all_ids).unwrap();
+        for (i, exp) in expected.iter().enumerate() {
+            assert_eq!(got[&(i as u32)], *exp);
+        }
+        let local_pack = ChunkPackReader::from_opened_with_reader(
+            Arc::new(SliceReader::new(bytes.clone())),
+            local_default.clone(),
+        )
+        .unwrap();
+        assert!(local_pack.retained_tail_start.is_none());
+        let got = local_pack.read_chunks(&all_ids).unwrap();
+        for (i, exp) in expected.iter().enumerate() {
+            assert_eq!(got[&(i as u32)], *exp);
+        }
+        let mismatch = ChunkPackReader::from_opened_with_reader(
+            Arc::new(SliceReader::new(vec![0u8; bytes.len() + 1])),
+            local_default,
+        )
+        .unwrap_err();
+        assert!(matches!(
+            mismatch,
+            FormatError::Corrupt {
+                reason: "pack reader file_len mismatch"
+            }
+        ));
+
+        // Out-of-order and wrong-length feeds are rejected.
+        let mut m = PackOpenMachine::new(file_len, false, None).unwrap();
+        assert!(matches!(
+            m.feed(Bytes::new()),
+            Err(FormatError::Corrupt { .. })
+        ));
+        assert!(matches!(m.poll(), Err(FormatError::Corrupt { .. })));
+
+        let mut m =
+            PackOpenMachine::new(file_len, false, Some(PACK_POSTSCRIPT_LEN as u32)).unwrap();
+        let tail_range = match m.poll().unwrap() {
+            PackOpenStep::NeedRange(r) => r,
+            PackOpenStep::Done(_) => panic!("expected a tail range"),
+        };
+        m.feed(local.read_range(tail_range).unwrap()).unwrap();
+        let body_range = match m.poll().unwrap() {
+            PackOpenStep::NeedRange(r) => r,
+            PackOpenStep::Done(_) => panic!("expected a TOC body range"),
+        };
+        let body = local.read_range(body_range).unwrap();
+        assert!(matches!(
+            m.feed(body.slice(..body.len() - 1)),
+            Err(FormatError::Corrupt {
+                reason: "short read on pack TOC body"
+            })
+        ));
+
+        // After Done, poll and feed are rejected.
+        let mut m = PackOpenMachine::new(file_len, false, None).unwrap();
+        let range = match m.poll().unwrap() {
+            PackOpenStep::NeedRange(r) => r,
+            PackOpenStep::Done(_) => panic!("expected a range"),
+        };
+        m.feed(local.read_range(range).unwrap()).unwrap();
+        assert!(matches!(m.poll().unwrap(), PackOpenStep::Done(_)));
+        assert!(matches!(m.poll(), Err(FormatError::Corrupt { .. })));
+        assert!(matches!(
+            m.feed(Bytes::new()),
+            Err(FormatError::Corrupt { .. })
+        ));
+    }
+
+    /// Checks that every present inline section is byte-equal to its range in the raw pack file.
+    fn assert_inline_slices_match_file(open: &OpenedPackToc, file: &[u8]) {
+        let ps = open.toc.postscript;
+        assert!(open.inline_dict_framed.is_some());
+        let sections = [
+            (
+                open.inline_dict_framed.as_ref(),
+                ps.dict_off,
+                u64::from(ps.dict_len),
+            ),
+            (
+                open.inline_posting.as_ref(),
+                ps.trigram_off
+                    .checked_sub(u64::from(ps.posting_len))
+                    .unwrap(),
+                u64::from(ps.posting_len),
+            ),
+            (
+                open.inline_trigram.as_ref(),
+                ps.trigram_off,
+                u64::from(ps.trigram_len),
+            ),
+            (
+                open.inline_edge_table.as_ref(),
+                ps.edge_table_off,
+                u64::from(ps.edge_table_len),
+            ),
+        ];
+        for (slice, off, len) in sections {
+            if let Some(bytes) = slice {
+                let start = off as usize;
+                let end = start + len as usize;
+                assert_eq!(bytes.as_ref(), &file[start..end]);
+            }
+        }
     }
 }

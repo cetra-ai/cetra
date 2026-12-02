@@ -13,6 +13,14 @@ use std::time::Duration;
 use bytes::{Bytes, BytesMut};
 
 use crate::FormatError;
+use crate::format::FLAG_HAS_PACK_PATHS;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::payload::pack::{ChunkPackReader, PackToc};
+use crate::reader::CetraFileMeta;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::reader::PackResolver;
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::PathBuf;
 
 /// Exact `ReadCache` alignment unit (1 MiB, matching `crates/storage/src/read_cache.rs`).
 pub const S3_CACHE_BLOCK_BYTES: u64 = 1 << 20;
@@ -1235,6 +1243,169 @@ fn assemble_range(range: &Range<u64>, blocks: &BTreeMap<u64, Bytes>) -> Result<B
     Ok(out.freeze())
 }
 
+/// Formats a 128-bit pack ID as a lowercase hyphenated UUID (groups 8-4-4-4-12, bytes in index order).
+///
+/// Identical to `uuid::Uuid::from_bytes(pack_id).to_string()`, which storage uses for `{pack_id}.ctpk`.
+pub fn format_pack_uuid(pack_id: [u8; 16]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(36);
+    for (i, b) in pack_id.iter().enumerate() {
+        if matches!(i, 4 | 6 | 8 | 10) {
+            out.push('-');
+        }
+        out.push(char::from(HEX[usize::from(b >> 4)]));
+        out.push(char::from(HEX[usize::from(b & 0x0f)]));
+    }
+    out
+}
+
+/// Resolved location of a `.ctpk` chunk pack referenced by a `.cetra` file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PackLocation {
+    Embedded { offset: u64, len: u64 },
+    RelativePath(String),
+}
+
+/// Resolves `pack_id` against `meta` without panicking.
+///
+/// An unknown id is `MissingPack`. An embedded pack resolves to its span in the `.cetra` file.
+/// With `FLAG_HAS_PACK_PATHS` the explicit path at the pack's index is used. Otherwise the
+/// deterministic name `<uuid>.ctpk` is used.
+pub fn resolve_pack_location(
+    meta: &CetraFileMeta,
+    pack_id: [u8; 16],
+) -> Result<PackLocation, FormatError> {
+    let pack_idx = meta
+        .schema_meta
+        .pack_ids
+        .iter()
+        .position(|id| *id == pack_id)
+        .ok_or(FormatError::MissingPack { pack_id })?;
+    if let Some((offset, len)) = meta.schema_meta.embedded_pack {
+        return Ok(PackLocation::Embedded { offset, len });
+    }
+    if (meta.postscript.flags & FLAG_HAS_PACK_PATHS) != 0 {
+        let path = meta
+            .schema_meta
+            .pack_paths
+            .get(pack_idx)
+            .ok_or(FormatError::Corrupt {
+                reason: "pack_paths missing entry for pack_idx",
+            })?;
+        return Ok(PackLocation::RelativePath(path.clone()));
+    }
+    Ok(PackLocation::RelativePath(format!(
+        "{}.ctpk",
+        format_pack_uuid(pack_id)
+    )))
+}
+
+/// Local-directory [`PackResolver`]: resolves `<parent_dir>/<explicit path or <uuid>.ctpk>` through
+/// a [`FileReader`], caching opened packs by id.
+///
+/// `Debug` logs the counts only, never filesystem paths.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct DirPackResolver {
+    parent_dir: PathBuf,
+    explicit_paths: HashMap<[u8; 16], String>,
+    cache: Mutex<HashMap<[u8; 16], Arc<ChunkPackReader>>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl fmt::Debug for DirPackResolver {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let cached_packs_len = self.cache.lock().unwrap_or_else(|p| p.into_inner()).len();
+        f.debug_struct("DirPackResolver")
+            .field("explicit_paths_len", &self.explicit_paths.len())
+            .field("cached_packs_len", &cached_packs_len)
+            .finish()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl DirPackResolver {
+    /// Creates a resolver where every pack resolves to `<parent_dir>/<uuid>.ctpk`.
+    pub fn new(parent_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            parent_dir: parent_dir.into(),
+            explicit_paths: HashMap::new(),
+            cache: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Creates a resolver for the packs of `meta`, read from the directory that holds `cetra_path`.
+    ///
+    /// The parent directory is `cetra_path.parent()`, or `"."` when that is `None` or empty.
+    /// With `FLAG_HAS_PACK_PATHS`, every `RelativePath` pack location is recorded as an explicit
+    /// path. Embedded packs are skipped: they are read through the `.cetra` file itself.
+    pub fn for_cetra_file(
+        cetra_path: impl AsRef<Path>,
+        meta: &CetraFileMeta,
+    ) -> Result<Self, FormatError> {
+        let parent_dir = match cetra_path.as_ref().parent() {
+            Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+            _ => PathBuf::from("."),
+        };
+        let mut explicit_paths = HashMap::new();
+        if (meta.postscript.flags & FLAG_HAS_PACK_PATHS) != 0 {
+            for &pack_id in &meta.schema_meta.pack_ids {
+                if let PackLocation::RelativePath(path) = resolve_pack_location(meta, pack_id)? {
+                    explicit_paths.insert(pack_id, path);
+                }
+            }
+        }
+        Ok(Self {
+            parent_dir,
+            explicit_paths,
+            cache: Mutex::new(HashMap::new()),
+        })
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl PackResolver for DirPackResolver {
+    fn resolve(&self, pack_id: [u8; 16]) -> Result<Arc<ChunkPackReader>, FormatError> {
+        let cached = self
+            .cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&pack_id)
+            .cloned();
+        if let Some(pack) = cached {
+            return Ok(pack);
+        }
+
+        let rel = self
+            .explicit_paths
+            .get(&pack_id)
+            .cloned()
+            .unwrap_or_else(|| format!("{}.ctpk", format_pack_uuid(pack_id)));
+        let file = match FileReader::open(self.parent_dir.join(rel)) {
+            Ok(file) => file,
+            Err(FormatError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(FormatError::MissingPack { pack_id });
+            }
+            Err(e) => return Err(e),
+        };
+        let pack = ChunkPackReader::open(Arc::new(file))?;
+        if pack.postscript().pack_id != pack_id {
+            return Err(FormatError::Corrupt {
+                reason: "pack_id header mismatch",
+            });
+        }
+
+        // Keep the first cached `Arc` when two callers race to open the same pack.
+        let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
+        let entry = cache.entry(pack_id).or_insert_with(|| Arc::new(pack));
+        Ok(Arc::clone(entry))
+    }
+
+    fn cached_toc(&self, pack_id: [u8; 16]) -> Option<Arc<PackToc>> {
+        let cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
+        cache.get(&pack_id).map(|p| Arc::clone(p.toc_arc()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Write;
@@ -1992,5 +2163,150 @@ mod tests {
             sub.read_ranges(&[0..10, 499..501]),
             Err(FormatError::Corrupt { .. })
         ));
+    }
+
+    #[test]
+    fn format_pack_uuid_matches_uuid_display() {
+        let mut ascending = [0u8; 16];
+        for (i, b) in ascending.iter_mut().enumerate() {
+            *b = (i + 1) as u8;
+        }
+        assert_eq!(
+            format_pack_uuid(ascending),
+            "01020304-0506-0708-090a-0b0c0d0e0f10"
+        );
+        assert_eq!(
+            format_pack_uuid([0u8; 16]),
+            "00000000-0000-0000-0000-000000000000"
+        );
+        assert_eq!(
+            format_pack_uuid([0xffu8; 16]),
+            "ffffffff-ffff-ffff-ffff-ffffffffffff"
+        );
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn resolve_pack_location_cases() {
+        let mut meta = CetraFileMeta::read_from(
+            &SliceReader::new(crate::sans_io::tests::small_cetra_bytes()),
+            None,
+        )
+        .unwrap();
+        let id = [0x41u8; 16];
+        meta.schema_meta.pack_ids = vec![id];
+        meta.schema_meta.embedded_pack = None;
+        meta.schema_meta.pack_paths = Vec::new();
+        meta.postscript.flags &= !FLAG_HAS_PACK_PATHS;
+
+        assert!(matches!(
+            resolve_pack_location(&meta, [0u8; 16]),
+            Err(FormatError::MissingPack { .. })
+        ));
+        assert_eq!(
+            resolve_pack_location(&meta, id).unwrap(),
+            PackLocation::RelativePath(format!("{}.ctpk", format_pack_uuid(id)))
+        );
+
+        meta.schema_meta.embedded_pack = Some((1000, 2000));
+        assert_eq!(
+            resolve_pack_location(&meta, id).unwrap(),
+            PackLocation::Embedded {
+                offset: 1000,
+                len: 2000
+            }
+        );
+        meta.schema_meta.embedded_pack = None;
+
+        meta.postscript.flags |= FLAG_HAS_PACK_PATHS;
+        assert!(matches!(
+            resolve_pack_location(&meta, id),
+            Err(FormatError::Corrupt {
+                reason: "pack_paths missing entry for pack_idx"
+            })
+        ));
+        meta.schema_meta.pack_paths = vec!["packs/p.ctpk".to_string()];
+        assert_eq!(
+            resolve_pack_location(&meta, id).unwrap(),
+            PackLocation::RelativePath("packs/p.ctpk".to_string())
+        );
+    }
+
+    #[cfg(all(feature = "write", not(target_arch = "wasm32")))]
+    fn write_test_pack(pack_id: [u8; 16], path: &Path) {
+        let mut builder = crate::payload::pack::ChunkPackBuilder::new(
+            pack_id,
+            crate::payload::pack::PackWriteOptions::default(),
+        );
+        for i in 0..4u8 {
+            builder.intern_chunk(&[i; 64]).unwrap();
+        }
+        let mut bytes = Vec::new();
+        builder.finish(&mut bytes).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    #[cfg(all(feature = "write", not(target_arch = "wasm32")))]
+    #[test]
+    fn dir_pack_resolver_resolves_uuids_explicit_paths_and_missing_packs() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = [0x31u8; 16];
+        let other = [0x32u8; 16];
+        write_test_pack(
+            id,
+            &dir.path().join(format!("{}.ctpk", format_pack_uuid(id))),
+        );
+
+        let resolver = DirPackResolver::new(dir.path());
+        let first = resolver.resolve(id).unwrap();
+        let second = resolver.resolve(id).unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        assert!(resolver.cached_toc(id).is_some());
+        assert!(resolver.cached_toc(other).is_none());
+        assert!(matches!(
+            resolver.resolve([0x99u8; 16]),
+            Err(FormatError::MissingPack { .. })
+        ));
+
+        // The same pack under another id's file name is rejected by its header.
+        std::fs::copy(
+            dir.path().join(format!("{}.ctpk", format_pack_uuid(id))),
+            dir.path().join(format!("{}.ctpk", format_pack_uuid(other))),
+        )
+        .unwrap();
+        assert!(matches!(
+            resolver.resolve(other),
+            Err(FormatError::Corrupt {
+                reason: "pack_id header mismatch"
+            })
+        ));
+
+        // An explicit relative path is used instead of `<uuid>.ctpk`.
+        let explicit = [0x33u8; 16];
+        std::fs::create_dir(dir.path().join("packs")).unwrap();
+        write_test_pack(explicit, &dir.path().join("packs").join("p.ctpk"));
+        let mut explicit_resolver = DirPackResolver::new(dir.path());
+        explicit_resolver
+            .explicit_paths
+            .insert(explicit, "packs/p.ctpk".to_string());
+        assert!(explicit_resolver.resolve(explicit).is_ok());
+    }
+
+    #[cfg(all(feature = "write", not(target_arch = "wasm32")))]
+    #[test]
+    fn dir_pack_resolver_for_cetra_file_uses_parent_dir() {
+        let meta = CetraFileMeta::read_from(
+            &SliceReader::new(crate::sans_io::tests::small_cetra_bytes()),
+            None,
+        )
+        .unwrap();
+        let bare = DirPackResolver::for_cetra_file("x.cetra", &meta).unwrap();
+        assert_eq!(bare.parent_dir, Path::new("."));
+        assert!(bare.explicit_paths.is_empty());
+
+        let dir = tempfile::tempdir().unwrap();
+        let nested = DirPackResolver::for_cetra_file(dir.path().join("a/b.cetra"), &meta).unwrap();
+        assert_eq!(nested.parent_dir, dir.path().join("a"));
+        assert!(nested.explicit_paths.is_empty());
     }
 }
