@@ -17,7 +17,7 @@ Every signed-in user gets a **Demo** org in the org switcher, beside their own o
 When done:
 - `GET /api/auth/me`, as the web app sees it, ends with one more membership: `{ id: "01900000-0000-7000-8000-000000000010", slug: "demo", name: "Acme", role: "owner" }`. The org switcher lists it last, after a separator, with a "Demo" badge, and the switcher's trigger shows the badge while the Demo org is open. The org is named "Acme" because the mocks' org (GET `/api/v1/orgs/{org}`, settings pages) is "Acme".
 - `/demo` is the Demo org's home. `/demo/support-bot/traces` (and every other page) works as on demo.cetra.sh, with the story projects "Support bot", "Code agent", "Voice desk", "Invoice pipeline", data anchored to the moment the Demo org is first opened in the tab.
-- Every same-origin request whose path is `/api/v1/orgs/demo`, `/api/v1/orgs/demo/…` or `/api/v1/projects/demo%2F…/…` is answered in the browser and never reaches the server. A path no mock answers gets `404 not_found`. Live trace streams (`…/traces/stream`, `…/traces/{id}/stream`) work through a fetch-based stand-in for `EventSource`.
+- Every same-origin request whose path is `/api/v1/orgs/demo`, `/api/v1/orgs/demo/…` or `/api/v1/projects/demo%2F…/…` is answered in the browser and never reaches the server. A path no mock answers gets `404 not_found`. Live trace streams (`…/traces/stream`, `…/traces/{id}/stream`) work through a fetch-based stand-in for `EventSource`. Images and audio in Demo traces (stored `media://` and inline `data:`) load through the mocks as `blob:` URLs (DC6). In the binary, the audio waveform of a Demo trace does not draw: `loadPeaks` fetches the `blob:` URL and the CSP's `connect-src` (from `default-src 'self'`) refuses it; the player falls back to its plain bar.
 - The role is `owner`, so every button shows. Writes change only the tab's in-memory mock state.
 - No pill or banner in the Demo org (the user, 2026-12-02).
 - `/` still opens the user's first real org. A user with no org of their own keeps the "You are not a member of any organization yet." empty state; the Demo org does not open by itself (the user, 2026-12-02). The CLI device-approval page lists only real orgs.
@@ -47,10 +47,11 @@ User's answers (2026-12-02):
 - **D187 and `tools/demo`:** remove both.
 - **Where:** every instance, cloud and self-hosted, with no config key. The binary grows by about 1.5 MB (the chunk raw and gzipped); accepted.
 - **No-org user:** keep the empty state.
+- **Media:** in the Demo org, stored and inline media are loaded through the mocks and shown as `blob:` object URLs; the UI's CSP `media-src` gains `blob:` (`img-src` already has it).
 
 Settled here from the code (not product questions):
 - **Slug `demo`.** It is already in the server's reserved org slugs (`crates/server/src/meta/orgs.rs` `RESERVED`), so no real org can collide. The mocks keep their org `acme`: the dispatcher rewrites `demo` to `acme` in the request path (see DC3). Request bodies and response bodies are not rewritten; a response field that says `acme` (an org's `slug` in the org settings) shows `acme`. That matches demo.cetra.sh.
-- **The `/demo` page route** in `crates/server/src/analytics/catalog.rs` `PAGE_ROUTES` and `fixtures/analytics/catalog.json` stays: `/demo` is still a page (the Demo org's home).
+- **The `/demo` page route** goes: `/demo` is no longer a route file of its own but `/$org/` with `org = demo`, and `web/src/lib/analytics-catalog.test.ts` compares the router's leaf routes with `fixtures/analytics/catalog.json`. DC1 removes `"/demo"` from `PAGE_ROUTES` and the golden file.
 - **Membership injection** is done in the global fetch wrapper (GET `/api/auth/me`), plus the three places that put a `Me` from another response into the cache (`login.tsx`, `signup.tsx`, `invite/$token.tsx`). About 25 components read `"/api/auth/me"` through `$api` directly, so a query-level injection would miss them.
 
 ## Versions
@@ -70,17 +71,18 @@ No new dependency. `msw` (devDependency, `3.0.7`) is bundled into the lazy chunk
 DC1 (server: remove D187) ──────┐
 DC2 (remove tools/demo) ────────┤
 DC3 (web: demo org layer) ──────┼──> DC4 (web + node-cli: wire the Demo org, remove D187's web side)
-DC5 (docs, decisions, CHANGELOG)┘
+DC5 (docs, decisions, CHANGELOG)┘    DC6 (web + ui: Demo media as blob: URLs), after DC3
 ```
 
-DC1, DC2, DC3 and DC5 touch disjoint files and can run in parallel from the same base commit. DC4 needs DC1 (the regenerated `schema.gen.ts` without `demo`) and DC3 (`@/lib/demo-org`).
+DC1, DC2, DC3 and DC5 touch disjoint files and can be written in parallel from the same base commit. Merge DC1 before DC3: DC3's `DEMO_MEMBERSHIP` type-checks only against DC1's `schema.gen.ts` (no `demo` field). DC4 needs DC1 and DC3. DC6 needs DC3 (`@/lib/demo-org`) and can run in parallel with DC4 (disjoint files).
 
 | Phase | Touches |
 |---|---|
-| DC1 | `crates/server/**`, `crates/cli/src/projects.rs`, `crates/server/openapi.json`, `web/src/api/schema.gen.ts`, `fixtures/api/static/*.json`, `website/src/content/docs/docs/self-hosting/configuration-reference.md` |
+| DC1 | `crates/server/**` (not `crates/ui`), `fixtures/analytics/catalog.json`, `crates/cli/src/projects.rs`, `crates/server/openapi.json`, `web/src/api/schema.gen.ts`, `fixtures/api/static/*.json`, `website/src/content/docs/docs/self-hosting/configuration-reference.md` |
 | DC2 | `tools/demo/**`, `Cargo.toml`, `Cargo.lock`, `justfile` |
-| DC3 | `web/src/lib/demo-org.ts` (+test), `web/src/mocks/demo-org.ts` (+test), `web/src/mocks/embed-fetch.ts` (+test), `web/src/mocks/projects.ts`, `web/src/lib/event-stream.ts` (+test), `web/src/lib/sse.ts` (+test), `web/src/main.tsx`, `web/scripts/check-dist.mjs` |
+| DC3 | `web/src/mocks/generated/handlers.ts` (+test), `web/src/lib/demo-org.ts` (+test), `web/src/mocks/demo-org.ts` (+test), `web/src/mocks/embed-fetch.ts` (+test), `web/src/mocks/projects.ts`, `web/src/lib/event-stream.ts` (+test), `web/src/lib/sse.ts` (+test), `web/src/main.tsx`, `web/scripts/check-dist.mjs` |
 | DC4 | `web/src/**` (listed), `node-cli/src/local.ts` (+tests) |
+| DC6 | `web/src/lib/demo-org.ts` (+test), `web/src/lib/demo-media.ts` (+test), `web/src/components/payload/media-view.tsx` (+test), `crates/ui/src/lib.rs` |
 | DC5 | `docs/**`, `website/src/content/docs/docs/{platform/organizations.mdx,tracing/custom-dashboards.mdx,get-started/ui-tour.mdx}`, `CHANGELOG.md` |
 
 ---
@@ -97,6 +99,7 @@ DC1, DC2, DC3 and DC5 touch disjoint files and can run in parallel from the same
 - `crates/cli/src/projects.rs`
 - `fixtures/api/static/me.json`, `org.json`, `orgs.json`, `setup-response.json`, `signup-response.json`
 - `website/src/content/docs/docs/self-hosting/configuration-reference.md`
+- `crates/server/src/analytics/catalog.rs`, `fixtures/analytics/catalog.json`
 - `crates/server/Cargo.toml` (step 2: `humantime-serde` becomes unused; the coordinating session refreshes `Cargo.lock` after the merge)
 
 **Steps:**
@@ -125,8 +128,9 @@ DC1, DC2, DC3 and DC5 touch disjoint files and can run in parallel from the same
 18. `crates/cli/src/projects.rs`: delete `"demo": false` from the test JSON strings (5 places; fix commas).
 19. `fixtures/api/static/me.json`, `org.json`, `orgs.json`, `setup-response.json`, `signup-response.json`: delete `"demo": false` (fix commas).
 20. `configuration-reference.md`: delete the `## [demo]` section (its key table and the sentence about `CETRA_DEMO__ORG`), and any line elsewhere in the page that links to or names it.
+20a. `crates/server/src/analytics/catalog.rs`: delete `"/demo",` from `PAGE_ROUTES`, and its test's `assert_eq!(PAGE_ROUTES.len(), 68)` becomes `67`. `fixtures/analytics/catalog.json`: delete `"/demo",` from `page_routes` (hand edit; `the_catalog_matches_the_golden_file` compares it).
 21. `crates/server/src/meta/orgs.rs` is not edited: `"demo"` stays in `RESERVED` (now the client-side Demo org's slug).
-22. Last, grep `crates/`, `fixtures/api` for `demo` (case-insensitive) and confirm no D187 hit remains. Unrelated hits stay: `demote`/`demoted` (`routes/admin.rs`, `routes/members.rs`, `routes/invites.rs`, `api/openapi.rs`, `openapi.json`, `meta/users.rs`), the model name `"demo"` in `crates/otel/src/context.rs` and `crates/otel/tests/fixtures.rs`, the reserved slug and its tests in `meta/orgs.rs` (`validate_slug("demo")`, `slug_from_name("Demo")`), and `"/demo"` in `analytics/catalog.rs` and `fixtures/analytics/catalog.json`. Report any other hit.
+22. Last, grep `crates/`, `fixtures/api` for `demo` (case-insensitive) and confirm no D187 hit remains. Unrelated hits stay: `demote`/`demoted` (`routes/admin.rs`, `routes/members.rs`, `routes/invites.rs`, `api/openapi.rs`, `openapi.json`, `meta/users.rs`), the model name `"demo"` in `crates/otel/src/context.rs` and `crates/otel/tests/fixtures.rs`, the reserved slug and its tests in `meta/orgs.rs` (`validate_slug("demo")`, `slug_from_name("Demo")`), Report any other hit.
 
 **Tests:** the D187 tests are deleted with their code (steps 2–12). No new test: this phase removes behaviour. The existing tests that build a `ServerConfig`, a `Limits` or an `OrgMembership` compile against the new shapes.
 
@@ -168,6 +172,7 @@ DC1, DC2, DC3 and DC5 touch disjoint files and can run in parallel from the same
 - `web/src/lib/sse.ts`, `web/src/lib/sse.test.ts`
 - `web/src/main.tsx`
 - `web/scripts/check-dist.mjs`
+- `web/src/mocks/generated/handlers.ts`, `web/src/mocks/generated/handlers.test.ts`
 
 **Steps:**
 
@@ -319,29 +324,31 @@ DC1, DC2, DC3 and DC5 touch disjoint files and can run in parallel from the same
    ```
 
 8. `scripts/check-dist.mjs`: the production build now holds the mocks in one lazy chunk. Change it so that:
-   - the demo chunk is the files of `dist/assets/` whose name matches `/^demo-org-[\w-]+\.js$/`; exactly one must exist, else the problem `no single assets/demo-org-*.js chunk (found N)`;
-   - each needle is a problem in every file except the demo chunk (same message as today);
+   - before the needle loop, compute the demo chunks: the files whose `path.relative(distDir, file).split(path.sep).join("/")` matches `/^assets\/demo-org-[\w-]+\.js$/`; exactly one must exist, else the problem `no single assets/demo-org-*.js chunk (found N)`;
+   - each needle is a problem in every file except that one demo chunk (same message as today);
    - `index.html` must not contain `demo-org-` (problem `dist/index.html preloads the demo-org chunk`);
    - no file other than the demo chunk may import it statically: a problem `<file> imports the demo-org chunk statically` when its text matches `/(?:from\s*|import\s*)["'][^"']*demo-org-[\w-]+\.js["']/` (a dynamic `import("…demo-org-….js")` has a `(` before the quote and does not match);
    - the `mockServiceWorker.js` and `index.html` URL checks stay as they are.
    Update the comment of the needle list: "Allowed only in the lazy demo-org chunk (D-C-35)."
 
+9. `mocks/generated/handlers.ts` `liveTraceSource`: the trace stream sends no `ping`, so `openStream`'s 45 s watchdog restarts it every 45 s. Give each listener a ping like `liveSpanSource` does: inside the returned `(emit) => { … }`, start `const ping = setInterval(() => { emit.ping(); }, PING_INTERVAL_MS);` before adding the listener, and `clearInterval(ping);` first thing in the returned cleanup. Test in `handlers.test.ts`: "the live trace stream pings every 15 s" (fake timers; follow the file's existing live-stream tests).
+
 **Tests** (vitest, jsdom; `vi.stubEnv("MODE", "production")` turns the Demo org on, `vi.unstubAllEnvs()` in `afterEach`):
-- `lib/demo-org.test.ts`:
+- `lib/demo-org.test.ts` (stub the base fetch with `const base = vi.fn<typeof fetch>(); vi.stubGlobal("fetch", base); const cleanup = installDemoOrg();`, and in `afterEach`: `cleanup(); vi.unstubAllGlobals(); vi.unstubAllEnvs();`):
   - `isDemoApiPath`: `/api/v1/orgs/demo`, `/api/v1/orgs/demo/projects`, `/api/v1/projects/demo%2Fsupport-bot/traces`, `/api/v1/projects/demo%2fsupport-bot` are true; `/api/v1/orgs/demo-co`, `/api/v1/orgs/acme/projects`, `/api/v1/projects/acme%2Fdemo/traces`, `/api/v1/projects/demox%2Fp`, `/api/v1/projects/%E0%A4%A`, `/api/auth/me`, `/api/v1/me` are false.
   - `withDemoOrg`: appends `DEMO_MEMBERSHIP` last when on; returns the same object when off (MODE `test`); does not add a second one.
   - `installDemoOrg` with a stubbed base fetch (`vi.fn`), restored by the returned cleanup:
-    - a request to `/api/v1/orgs/demo/projects` resolves with the four story projects and the base fetch is not called;
+    - a request to `/api/v1/orgs/demo/projects` resolves with project slugs containing (`expect.arrayContaining`) `support-bot`, `code-agent`, `voice-desk`, `invoice-pipeline`, and `base` is not called;
     - `api.GET("/api/v1/projects/{project}/traces", …)` with project `demo/support-bot` answers traces (through the openapi client, as the app does);
     - `/api/v1/projects/demo%2Fsupport-bot/no-such-route` answers 404 `not_found` without the base fetch;
     - `GET /api/auth/me` from the base fetch (returning the fixture me without the Demo org) comes back with `DEMO_MEMBERSHIP` last and the same status;
     - a non-JSON 200 or a 401 on `/api/auth/me` passes through unchanged;
     - `POST /api/auth/me`-like non-GET and other paths (`/api/v1/orgs/acme/projects`, a cross-origin URL) go to the base fetch untouched;
-    - the cleanup restores the previous fetch.
+    - after `cleanup()`, `globalThis.fetch === base`.
   - `DemoEventSource` over a stubbed fetch answering a `text/event-stream` body with a `trace` block: dispatches `open`, then a `MessageEvent` named `trace` with the data, then `error` when the body ends; `close()` before the end dispatches no `error`; a 404 dispatches `error` without `open`.
 - `mocks/demo-org.test.ts`:
   - `mockPathOf`: the org path, the org sub-path, the project path (`demo%2Fcode-agent/traces/abc` → `acme%2Fcode-agent/traces/abc`), and unchanged paths (`/api/v1/orgs/acme`, `/api/auth/me`, a malformed escape).
-  - `demoFetch`: the project list of `/api/v1/orgs/demo/projects` has the four story slugs; a POST with a JSON body (a dashboard create in `demo/support-bot`) succeeds and the next list shows it; an unknown path answers 404 with `code: "not_found"`; an aborted signal rejects with an `AbortError`.
+  - `demoFetch`: the project list of `/api/v1/orgs/demo/projects` contains (`expect.arrayContaining`) the four story slugs; a POST with a JSON body (a dashboard create in `demo/support-bot`) succeeds and the next list shows it; an unknown path answers 404 with `code: "not_found"`; an aborted signal rejects with an `AbortError`.
 - `mocks/embed-fetch.test.ts`: the existing tests unchanged, plus `createEmbedDispatcher` returns `undefined` for a path no handler matches and answers `/api/v1/orgs/acme/projects`.
 - `lib/event-stream.test.ts`: `readEventStream` on a body split across chunks (a block cut in the middle, `\r\n` line ends) calls `onBlock` once per block in order, ignores a block without data, and resolves on a response without a body; the existing `postEventStream` tests keep passing.
 - `lib/sse.test.ts`: `openStream` on a Demo URL (`traceStreamUrl("demo/support-bot", {})`) with `installDemoOrg` installed and `vi.stubEnv("MODE", "production")` reaches `open` and delivers a `trace` event from the mock's live source (use fake timers if the existing sse tests do; follow their pattern), and does not construct the global `EventSource` (spy on it).
@@ -364,7 +371,7 @@ DC1, DC2, DC3 and DC5 touch disjoint files and can run in parallel from the same
 - delete `web/src/routes/demo.tsx`, `routes/demo.test.tsx`, `web/src/components/demo-banner.tsx`, `components/demo-banner.test.tsx`
 - `web/src/routes/$org/route.tsx`, `routes/$org/$project/layout.test.tsx`, `routes/$org/$project/embed/assistant.test.tsx`
 - `web/src/components/shell/top-bar-slot.tsx`, `components/shell/top-bar.tsx`, `components/shell/top-bar.test.tsx`
-- `web/src/lib/dashboards/store.ts`, `lib/dashboards/store.test.ts`, `web/src/api/dashboards.ts`, `api/dashboards.test.tsx`, `web/src/components/dashboard/dashboard-body.tsx`, `dashboard-header.tsx`, `dashboard-view.tsx`, `use-layout-autosave.ts`, delete `components/dashboard/demo-dashboards.test.tsx`, and every other file that calls `useDashboardStore` or passes the `local` argument (grep; list them in the report)
+- `web/src/lib/dashboards/store.ts`, delete `lib/dashboards/store.test.ts` (it tests only `localStore`), `web/src/api/dashboards.ts`, `api/dashboards.test.tsx`, `web/src/components/dashboard/dashboard-body.tsx`, `dashboard-header.tsx`, `dashboard-view.tsx`, `use-layout-autosave.ts`, delete `components/dashboard/demo-dashboards.test.tsx`, and every other file that calls `useDashboardStore` or passes the `local` argument (grep; list them in the report)
 - `node-cli/src/local.ts`, `node-cli/src/local.test.ts`, `node-cli/src/init.test.ts`
 
 **Steps:**
@@ -378,19 +385,106 @@ DC1, DC2, DC3 and DC5 touch disjoint files and can run in parallel from the same
    - delete `localStore`, `localDashboardsKey`, the `LocalDashboard`/`Slot`/`Readable` types and every helper only they use (`problem`/`OVERVIEW_LOCKED` and others: delete a helper only when grep shows no other use), and `useDashboardStore`;
    - `DashboardStore` loses `local`; `apiStore` loses `local: false`; update the doc of `DashboardStore` ("The dashboards API, as one object of functions.");
    - `dashboardsKey(org, project)`, `overviewKey(org, project)`, `dashboardKey(org, project, id)` lose the `local` parameter and the trailing `"local"`; update their docs.
-   - Every caller of `useDashboardStore(org, project)` uses `const store = useMemo(() => apiStore(org, project), [org, project]);` (import `useMemo` where missing) and every use of the returned `local` is replaced by `false` and then simplified: `dashboard-body.tsx` `canEdit` becomes `canManageDashboards(data.role) && !narrow` for both branches as today without `local` (read the expression and drop the `local` terms), the "These dashboards are stored in this browser only." notice is deleted; `dashboard-header.tsx` `canManage = canManageDashboards(data.role)`, `if (!canManageDashboards(data.role))`, `canReset = target.kind === "overview" && target.stored !== null`; `dashboard-view.tsx` and `use-layout-autosave.ts` lose the `local` mentions and the demo-viewer doc text. `api/dashboards.ts`: the query keys use the new signatures; delete the doc text about "local" keys.
-   - Tests: delete the `localStore` suite of `store.test.ts` and `demo-dashboards.test.tsx`; in `api/dashboards.test.tsx` delete the local-key cases and keep the API ones with the new signatures; any other test that passes `local` or mocks `demo: true` follows the new signatures.
-8. Tests in the edit list: drop `demo: false`/`demo: true` from membership fixtures; delete `org-switcher.test.tsx` "lists the demo org last, badged" and "puts no separator above the demo org when it is the user's only org", `home.test.tsx` "opens the first org that is not the demo org" and "opens the demo org when it is the user's only org" (and the `DEMO` constant), `layout.test.tsx` "shows the demo notice on the pages of a project in the demo org", `top-bar.test.tsx` "marks the demo org", "portals TopBarDemo into the top bar inside TopBarLayout" and "TopBarDemo renders inline without the layout"; in `embed/assistant.test.tsx` keep the embed test and drop its demo membership and the `status` "Demo" assertion.
-9. New tests (`vi.stubEnv("MODE", "production")` where the Demo membership must exist; the me fixtures then carry `DEMO_MEMBERSHIP` appended with `withDemoOrg`):
+   - after the deletions, `store.ts` no longer uses the imports `useQuery`, `useQueryClient`, `useEffect`, `useMemo`, `meQuery`, `Schema`, `uuidv7`, `STORAGE_PREFIX`, `Definition`, `FieldIssue`, `validateDashboard`, nor the constant `MAX_DASHBOARDS`: delete them. It keeps `$api`, `api`, `projectRef` and the types `CreateDashboard`, `Dashboard`, `DashboardSummary`, `SaveOverview`, `UpdateDashboard` (delete any other import grep shows unused).
+   - per call site (import `useMemo` and `apiStore` where missing):
+     - `dashboard-body.tsx`: `const { store, local } = useDashboardStore(org, project);` becomes `const store = useMemo(() => apiStore(org, project), [org, project]);`; `canEdit` becomes `const canEdit = canManageDashboards(data.role) && !narrow;` (delete the comment above it that speaks of demo viewers); delete the `{editing && local ? (…) : null}` block with "These dashboards are stored in this browser only."; `overviewKey(org, project, false)` becomes `overviewKey(org, project)`.
+     - `dashboard-header.tsx` `DashboardSwitcher`: the same `store` line; `const canManage = canManageDashboards(data.role);` (delete the D-C-17 comment).
+     - `dashboard-header.tsx` `DashboardMenu`: delete the `const { local } = useDashboardStore(org, project);` line (no store); `if (!local && !canManageDashboards(data.role))` becomes `if (!canManageDashboards(data.role))`; `const canReset = target.kind === "overview" && target.stored !== null;` with its comment "Only a stored Overview can be reset."
+     - `dashboard-view.tsx` and each `useDashboardStore` call in `api/dashboards.ts`: the same `store` line. In `api/dashboards.ts`, the key calls use the new signatures and the doc text about "local" keys goes.
+     - `use-layout-autosave.ts`: delete "(or a demo-org viewer on a browser dashboard)" from its doc.
+   - Tests: delete `store.test.ts` and `demo-dashboards.test.tsx`. `api/dashboards.test.tsx`: drop `localStore` from the import; delete "local and API dashboards use different query keys" and "keeps the stored Overview's query key apart in the browser's store"; every `…Key(…, false)` loses the last argument. Any other test that passes `local` follows the new signatures.
+8. Tests in the edit list: drop `demo: false`/`demo: true` from membership fixtures; delete `org-switcher.test.tsx` "lists the demo org last, badged" and "puts no separator above the demo org when it is the user's only org", `home.test.tsx` "opens the first org that is not the demo org" and "opens the demo org when it is the user's only org" (and the `DEMO` constant), `layout.test.tsx` "shows the demo notice on the pages of a project in the demo org", `top-bar.test.tsx` "marks the demo org", "portals TopBarDemo into the top bar inside TopBarLayout" and "TopBarDemo renders inline without the layout"; in `embed/assistant.test.tsx` keep the embed test, rename it "does not render TopBar or ProjectSidebar in embed mode", and drop its demo membership and the `status` "Demo" assertion. `top-bar.test.tsx`: the import of `TopBarDemo` goes (keep the file's other imports from `top-bar-slot`, e.g. `TopBarCrumb`).
+9. New tests. In vitest nothing installs the fetch wrapper, so a test that needs the Demo membership answers `/api/auth/me` itself with `server.use(http.get("/api/auth/me", () => HttpResponse.json({ user: meFixture.user, orgs: [...] })))`, listing `DEMO_MEMBERSHIP` where the case needs it; no `stubEnv`. `DEMO_MEMBERSHIP.id` equals the `acme` fixture org's id: never look a membership up by id in these tests.
    - `org-switcher.test.tsx`: "lists the Demo org last, badged" (me = fixture + `DEMO_MEMBERSHIP`: items Acme, separator, Acme with badge "Demo"); "badges the trigger in the Demo org" (current org `demo`); "puts no separator above the Demo org when it is the only org".
    - `home.test.tsx`: "opens the first real org, not the Demo org" (Demo first in the list on purpose); "shows the empty state when the Demo org is the only org".
    - `device.test.tsx`: "does not offer the Demo org" (me with Demo; the org picker lists only the real org).
-10. `node-cli/src/local.ts` `firstOrganization`: return the first org's slug (the server has no demo org any more); update its doc. Tests: drop `demo` from org fixtures in `local.test.ts` and `init.test.ts`; delete "refuses a server with no organization that is not the demo one"; keep or add "uses the first organization".
+10. `node-cli/src/local.ts` `firstOrganization`: return the first org's slug (the server has no demo org any more); update its doc. Tests:
+    - `local.test.ts` `signInAnswers()`: delete the `demo-org` entry (the one with `demo: true`), so `acme` is first; drop `demo: false` from the other org fixtures in `local.test.ts` and `init.test.ts`.
+    - replace "refuses a server with no organization that is not the demo one" with "refuses a server with no organization": the sign-in answer's body is `{ user: {}, orgs: [] }` (keep the rest of that test's setup), with the same expected error.
+    - add "uses the first organization": two orgs, the first one's slug is the one used (assert the same request path the sign-in test asserts, with that slug).
 11. Grep `web/src` and `node-cli/src` for `\.demo\b`, `demo:`, `DemoBanner`, `TopBarDemo`, `useDashboardStore`, `localStore`, `"local"`; report anything left that is not D-C-22's demo build (`DemoBar`, `MODE === "demo"`, `isEmbedMode`).
 
 **Done when:** committed.
 
 **Commit:** `Show the Demo org in the switcher and drop the server demo org's UI`
+
+---
+
+## DC6 — Web and UI: Demo media as blob: URLs
+
+**Goal:** images and audio in the Demo org's traces load through the in-browser mocks, in the binary too.
+
+**Why:** `<img src>` and `<audio src>` load `/api/v1/projects/demo%2F…/media/…` without `fetch`, so the request would reach the server; and the Voice desk story's audio is a `data:audio/wav;base64,…` URL that the binary's CSP (`media-src 'self'`, `crates/ui/src/lib.rs`) refuses. In the Demo org the media view loads the bytes itself (stored: the wrapped `fetch`, answered by the mocks; inline: decoded in place, since `connect-src` refuses `fetch("data:…")`) and shows a `blob:` object URL. `img-src` already allows `blob:`; `media-src` gains it (the user, 2026-12-02).
+
+**Edit:**
+- `web/src/lib/demo-org.ts`, `web/src/lib/demo-org.test.ts`
+- create `web/src/lib/demo-media.ts`, `web/src/lib/demo-media.test.ts`
+- `web/src/components/payload/media-view.tsx`, `web/src/components/payload/media-view.test.tsx`
+- `crates/ui/src/lib.rs`
+
+**Steps:**
+1. `lib/demo-org.ts`: add
+   ```ts
+   /** Whether an API project ref (`<org>/<project>`) is in the Demo org. */
+   export function isDemoProjectRef(ref: string | undefined): boolean {
+     return ref !== undefined && ref.startsWith(`${DEMO_ORG_SLUG}/`);
+   }
+   ```
+2. Create `lib/demo-media.ts`:
+   ```ts
+   export type DemoObjectUrl =
+     | { state: "loading" }
+     | { state: "ready"; url: string }
+     | { state: "failed" };
+
+   /** The bytes of a `data:<mime>;base64,<payload>` URL as a Blob of that MIME type; `undefined` for any other shape or bad base64. */
+   export function dataUrlToBlob(src: string): Blob | undefined;
+
+   /**
+    * `src` (a Demo org media API URL or a `data:` URL) as a `blob:` object URL (D-C-35): a `data:` URL
+    * is decoded with `dataUrlToBlob`, anything else is fetched with the global (wrapped) `fetch`.
+    * A non-ok answer, a fetch error or an undecodable `data:` URL is `failed`. The URL is revoked
+    * when `src` changes or the component unmounts; a load still running then is aborted and its
+    * result dropped.
+    */
+   export function useDemoObjectUrl(src: string): DemoObjectUrl;
+   ```
+   - `dataUrlToBlob`: match `/^data:([^;,]+);base64,(.*)$/s`; no match is `undefined`; `atob` the payload inside `try`/`catch` (`undefined` on throw); copy into a `Uint8Array` with `charCodeAt`; return `new Blob([bytes], { type: match[1] })`.
+   - `useDemoObjectUrl`: `useState<DemoObjectUrl>({ state: "loading" })` and a `useEffect` on `[src]` that sets `loading`, creates an `AbortController` and a `let url: string | undefined`; for a `data:` src, `const blob = dataUrlToBlob(src)`, then `failed` or `url = URL.createObjectURL(blob)` and `ready`; else `fetch(src, { signal })` → `!response.ok` is `failed`, else `await response.blob()` → if not aborted, `url = URL.createObjectURL(blob)` and `ready`; a rejection that is not an abort is `failed`. The cleanup aborts the controller and revokes `url` when set.
+3. `components/payload/media-view.tsx`: `MediaBody` computes `const demo = isDemoProjectRef(projectRef);`. When `demo` is true, a blob part, a `stored` source or an `inline` source that is an image or audio renders `<DemoMedia src={…} mime={mime} audio={isAudio(modality, mime)} />` instead of `ImageMedia`/`AudioPlayer` (`src` is `blobUrl(part)` for a blob part, `source.url` otherwise). Everything else is unchanged, including the non-demo paths. Add in the same file:
+   ```tsx
+   /** A Demo org image or audio, shown from a `blob:` URL once loaded (D-C-35). */
+   function DemoMedia({ src, mime, audio }: { src: string; mime: string | undefined; audio: boolean }) {
+     const media = useDemoObjectUrl(src);
+     if (media.state === "loading") {
+       return <span className="text-caption text-muted-foreground">Loading media…</span>;
+     }
+     if (media.state === "failed") {
+       return <MediaChip uri={src} mimeType={mime} />;
+     }
+     return audio ? (
+       <AudioPlayer key={media.url} src={media.url} mimeType={mime} waveform />
+     ) : (
+       <ImageMedia src={media.url} />
+     );
+   }
+   ```
+   (`MediaChip` without `projectRef` shows the chip without a link, so a failed Demo media never links to the server.)
+4. `crates/ui/src/lib.rs`: in `CONTENT_SECURITY_POLICY_VALUE` and in the test that asserts the header, `media-src 'self';` becomes `media-src 'self' blob:;`. Add a comment above the constant: "`blob:` media are the Demo org's images and audio, loaded through the in-browser mocks (D-C-35)."
+
+**Tests:**
+- `lib/demo-org.test.ts`: `isDemoProjectRef("demo/support-bot")` true; `"acme/demo"`, `"demox/p"`, `undefined` false.
+- `lib/demo-media.test.ts` (`renderHook` from `@testing-library/react`; stub `URL.createObjectURL`/`URL.revokeObjectURL` with `vi.fn` through `vi.stubGlobal` or `vi.spyOn`, whichever jsdom allows; `vi.stubGlobal("fetch", …)` for the fetch cases; `vi.unstubAllGlobals()` in `afterEach`):
+  - `dataUrlToBlob`: a `data:audio/wav;base64,UklGRg==` gives a 4-byte `audio/wav` Blob; `data:image/png,abc` (not base64), `data:;base64,AAAA`, `data:audio/wav;base64,@@@` are `undefined`.
+  - the hook on a `data:` URL is `ready` with the created URL and does not call `fetch`;
+  - on an API URL answered 200 with bytes, `ready`; answered 404, `failed`; a rejected fetch, `failed`;
+  - unmount revokes the created URL; changing `src` revokes the old one and aborts a running fetch.
+- `media-view.test.tsx`: with `projectRef="demo/voice-desk"` and an inline `data:audio/wav;base64,…` part, the player's `<audio>` gets the `blob:` URL (stub `URL.createObjectURL` to return `blob:demo-1`); with `projectRef="demo/support-bot"` and a stored `media://<sha>` image part, the `<img>` gets the `blob:` URL after the stubbed fetch answers; with `projectRef="acme/support-bot"`, the existing behaviour (direct `src`) is unchanged.
+- `crates/ui/src/lib.rs`: the existing CSP header test with the new value.
+
+**Done when:** committed.
+
+**Commit:** `Load the Demo org's media through the mocks`
 
 ---
 
@@ -402,7 +496,7 @@ DC1, DC2, DC3 and DC5 touch disjoint files and can run in parallel from the same
 
 **Steps:**
 1. `docs/mvp-decisions.md`, Track C section, after D-C-34, add:
-   `| D-C-35 | Demo org in the browser | **Every signed-in user sees a Demo org, last in the org switcher with a "Demo" badge, answered entirely in the browser by the mock layer of the website previews (D-C-22): the four story projects generated at first use and anchored to that moment, and the simulated writes, assistant, playground, SQL and dashboards. The web app adds the membership (slug `demo`, the mocks' org "Acme", role `owner`) to `/api/auth/me`, and a fetch wrapper sends every `/api/v1/orgs/demo…` and `/api/v1/projects/demo%2F…` request to a lazily loaded chunk instead of the server; live streams use a fetch-based stand-in for `EventSource`. Nothing is hidden, writes reset on reload, there is no pill or banner, and a user without an org of their own keeps the empty state (the user, 2026-12-02).** It is on in the production build on every instance and in `vite --mode server`, off in the mock builds. The server reserves the slug `demo`. The chunk is about 1.6 MB (200 KB gzipped), loaded only when the Demo org opens; the binary grows by about 1.5 MB. Supersedes D187, D-C-17 and D-EA-23; amends D-C-18, D-C-22, D-C-33, D-C-34, D-W-30 and D-AS-4. Rejected: the server-side demo org of D187 and cetra-control#86 (a published generator image, API keys, a tunnel and a mock judge per cell, and a read-only viewer that hides buttons); a sample project copied into each org. | Demo org, 2026-12-02 |`
+   `| D-C-35 | Demo org in the browser | **Every signed-in user sees a Demo org, last in the org switcher with a "Demo" badge, answered entirely in the browser by the mock layer of the website previews (D-C-22): the four story projects generated at first use and anchored to that moment, and the simulated writes, assistant, playground, SQL and dashboards. The web app adds the membership (slug `demo`, the mocks' org "Acme", role `owner`) to `/api/auth/me`, and a fetch wrapper sends every `/api/v1/orgs/demo…` and `/api/v1/projects/demo%2F…` request to a lazily loaded chunk instead of the server; live streams use a fetch-based stand-in for `EventSource`, and its images and audio load through the mocks as `blob:` URLs (the CSP's `media-src` gains `blob:`). Nothing is hidden, writes reset on reload, there is no pill or banner, and a user without an org of their own keeps the empty state (the user, 2026-12-02).** It is on in the production build on every instance and in `vite --mode server`, off in the mock builds. The server reserves the slug `demo`. The chunk is about 1.6 MB (200 KB gzipped), loaded only when the Demo org opens; the binary grows by about 1.5 MB. Supersedes D187, D-C-17 and D-EA-23; amends D-C-18, D-C-22, D-C-33, D-C-34, D-W-30 and D-AS-4. Rejected: the server-side demo org of D187 and cetra-control#86 (a published generator image, API keys, a tunnel and a mock judge per cell, and a read-only viewer that hides buttons); a sample project copied into each org. | Demo org, 2026-12-02 |`
 2. D187: prefix the decision cell with `**Superseded by D-C-35: the demo org runs in the browser; `demo.org`, the implicit viewer, its limits and `tools/demo` are removed (the user, 2026-12-02).** Was: ` and keep the old text after it.
 3. D-C-17: same prefix `**Superseded by D-C-35: the Demo org's dashboards go through the mocked API; the browser-local store is removed.** Was: `.
 4. D-C-18: delete the sentence "Demo-org viewers keep the read-only preset (D-C-17)." (or the clause that says it).
@@ -415,7 +509,7 @@ DC1, DC2, DC3 and DC5 touch disjoint files and can run in parallel from the same
 10. `docs/spec/08-auth.md`: delete the `### Demo org (D187)` section, and the sentence "SQL runs by demo-org visitors are not recorded (D-EA-23)." at the end of the audit catalog paragraph (~254).
 11. `docs/spec/09-api.md`: delete the 429 sentence about implicit demo visitors (line ~35); in `GET /me` (~58) delete the sentence about the `demo` flag and the demo org listed last; in `GET /api/v1/orgs` (~64) delete "lists the demo org as /me does" and change "An org slug is never `demo`, the UI's demo route (spec 11)" to "An org slug is never `demo`, the UI's Demo org (spec 11, D-C-35)".
 12. `docs/spec/11-ui.md`: route table: the `/demo` row's description becomes "the Demo org (D-C-35): an `/$org` like any other, answered in the browser" (keep the table's format); replace the **Demo org (D187, D-C-34)** paragraph with a **Demo org (D-C-35)** paragraph saying what D-C-35 says (slug, membership added to `/api/auth/me`, switcher last with badge, `/` never opens it, device page excludes it, requests answered in the browser by the lazy `demo-org` chunk, live streams via `DemoEventSource`, `owner` role, no pill, on in the production build and `vite --mode server`); in the top bar paragraph (~69), keep only the demo-build pill (D-C-22); delete the **Demo org** dashboards paragraph (~158) and any "local" store wording.
-13. `docs/spec/12-operations.md`: delete the three `demo.*` rows of the config table and the `## Demo org (D187)` runbook section.
+13. `docs/spec/12-operations.md`: delete the three `demo.*` rows of the config table and the `## Demo org (D187)` runbook section. In the Content-Security-Policy line, `media-src 'self';` becomes `media-src 'self' blob:;` and add after the policy: "(`blob:` media are the Demo org's images and audio, loaded through the in-browser mocks, D-C-35)".
 14. `docs/spec/05-query.md`: delete "A demo visitor's run is not recorded (D-EA-6, D-EA-23)" (keep D-EA-6's sentence if the line carries more).
 15. `docs/roadmap.md` line 37 (Track C row): "CD1–CD7 done; CD8, browser-local dashboards in the demo org (D-C-17), waits for the demo-org branch." becomes "CD1–CD7 done; CD8 (browser-local dashboards in the demo org, D-C-17) dropped: superseded by the Demo org in the browser (D-C-35, [`plans/c-web-ui/demo-org-client.md`](plans/c-web-ui/demo-org-client.md))."
 16. `docs/plans/demo-org/README.md`: keep the file as history and add, right under its title, `**Superseded by D-C-35 (2026-12-02):** the server-side demo org and \`tools/demo\` were removed; the Demo org runs in the browser (\`docs/plans/c-web-ui/demo-org-client.md\`).`
