@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { Schema } from "@/api/types";
 import { AudioPlayer, MediaWithTranscript } from "@/components/payload/audio-player";
 import { MediaChip } from "@/components/payload/media-chip";
+import { useOptionalProject } from "@/components/shell/project-context";
 import {
   Dialog,
   DialogContent,
@@ -10,6 +11,8 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
+import { useDemoObjectUrl } from "@/lib/demo-media";
+import { isDemoProjectRef } from "@/lib/demo-org";
 import { classifyMedia } from "@/lib/media";
 
 export function MediaView({
@@ -40,6 +43,22 @@ function MediaBody({
   modality: string | undefined;
   projectRef?: string;
 }) {
+  const project = useOptionalProject();
+  const ref = projectRef ?? project?.ref;
+  if (isDemoProjectRef(ref)) {
+    const media = demoMediaSource(part, ref);
+    if (media && (isImage(modality, mime) || isAudio(modality, mime))) {
+      return (
+        <DemoMedia
+          key={media.src}
+          src={media.src}
+          uri={media.uri}
+          mime={mime}
+          audio={!isImage(modality, mime)}
+        />
+      );
+    }
+  }
   if (part.type === "blob") {
     const src = blobUrl(part);
     if (isImage(modality, mime)) return <ImageMedia src={src} />;
@@ -62,6 +81,49 @@ function MediaBody({
     }
   }
   return <MediaChip uri={part.uri} mimeType={mime} projectRef={projectRef} />;
+}
+
+/** A Demo org image or audio, shown from a `blob:` URL once loaded (D-C-35). */
+function DemoMedia({
+  src,
+  uri,
+  mime,
+  audio,
+}: {
+  src: string;
+  uri: string;
+  mime: string | undefined;
+  audio: boolean;
+}) {
+  const media = useDemoObjectUrl(src);
+  if (media.state === "loading") {
+    return <span className="text-caption text-muted-foreground">Loading media…</span>;
+  }
+  if (media.state === "failed") {
+    return <MediaChip uri={uri} mimeType={mime} />;
+  }
+  // The binary's CSP refuses `fetch(blob:)` (`connect-src`), so the waveform is drawn only on the dev server.
+  return audio ? (
+    <AudioPlayer key={media.url} src={media.url} mimeType={mime} waveform={import.meta.env.DEV} />
+  ) : (
+    <ImageMedia src={media.url} />
+  );
+}
+
+/** What a Demo org part loads through the mocks: a blob part's data URL, or a stored or inline URI. */
+function demoMediaSource(
+  part: Schema<"UriPart"> | Schema<"BlobPart">,
+  ref: string | undefined,
+): { src: string; uri: string } | undefined {
+  if (part.type === "blob") {
+    const src = blobUrl(part);
+    return { src, uri: src };
+  }
+  const source = classifyMedia(ref, part.uri);
+  if (source.kind === "stored" || source.kind === "inline") {
+    return { src: source.url, uri: part.uri };
+  }
+  return undefined;
 }
 
 function ExternalMedia({ uri, mime, modality }: { uri: string; mime?: string; modality?: string }) {
