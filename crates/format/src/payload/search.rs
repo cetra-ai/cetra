@@ -11,7 +11,7 @@ use memchr::memmem;
 
 use crate::FormatError;
 use crate::bitmap::Bitmap;
-use crate::format::{ChunkLoc, MAX_ROW_PAYLOAD_BYTES, PackPostscript};
+use crate::format::{ChunkLoc, MAX_ROW_PAYLOAD_BYTES, PackDecoderDict, PackPostscript};
 use crate::hooks::CancelFlag;
 use crate::payload::pack::{
     ChunkPackReader, EdgePostingMeta, FlatEdgeTable, PackToc, TrigramSectionData,
@@ -1954,6 +1954,32 @@ pub(crate) fn match_edge_pairs_for_window(
     }
 
     let edges = pack.read_edge_table_flat()?;
+    match_edge_pairs_with_table(
+        edges,
+        distinct_pairs,
+        window,
+        case_insensitive,
+        read_threads,
+        cancel,
+    )
+}
+
+/// Matches `distinct_pairs` against an edge table that is already loaded. Performs no I/O.
+pub(crate) fn match_edge_pairs_with_table(
+    edges: Arc<FlatEdgeTable>,
+    distinct_pairs: Vec<(u32, u32)>,
+    window: &[u8],
+    case_insensitive: bool,
+    read_threads: usize,
+    cancel: Option<&Arc<dyn CancelFlag>>,
+) -> Result<HashSet<(u32, u32), BuildHasherDefault<FastPairHasher>>, FormatError> {
+    if distinct_pairs.is_empty() {
+        return Ok(HashSet::default());
+    }
+    if cancel.is_some_and(|c| c.is_cancelled()) {
+        return Err(FormatError::Cancelled);
+    }
+
     let threads = read_threads.clamp(1, crate::parallel::MAX_PARALLEL_THREADS);
     let mut matched_pairs: HashSet<(u32, u32), BuildHasherDefault<FastPairHasher>> =
         HashSet::default();
@@ -2011,6 +2037,173 @@ pub(crate) fn match_edge_pairs_for_window(
     Ok(matched_pairs)
 }
 
+/// Retention context for a short-needle scan: the pack id, the retained-chunk budget and the
+/// same-frame sibling index. `None` when nothing is retained (`retain` absent or exhausted).
+fn short_needle_retain_ctx(
+    toc_chunks: &[ChunkLoc],
+    retain: Option<([u8; 16], &RetainedPackChunks)>,
+    build_siblings: impl FnOnce(&[ChunkLoc]) -> SameFrameSiblings,
+) -> Option<([u8; 16], RetainedPackChunks, Arc<SameFrameSiblings>)> {
+    if let Some((pack_id, retained)) = retain
+        && retained.remaining_bytes() > 0
+    {
+        let same_frame_siblings = Arc::new(build_siblings(toc_chunks));
+        Some((pack_id, retained.clone(), same_frame_siblings))
+    } else {
+        None
+    }
+}
+
+/// Folds the per-frame matched chunk ids into the chunk bitset and the any-match flag.
+fn short_needle_bits(bitset_words: usize, frame_results: Vec<Vec<u32>>) -> (Vec<u64>, bool) {
+    let mut matched_bits = vec![0u64; bitset_words];
+    let mut any_matched = false;
+    for matched_cids in frame_results {
+        for cid in matched_cids {
+            bitset_set(&mut matched_bits, cid as usize);
+            any_matched = true;
+        }
+    }
+    (matched_bits, any_matched)
+}
+
+/// Per-frame body of a short-needle scan: finds the matched chunks of one decoded frame and
+/// retains their bytes while the retention budget lasts. Performs no I/O.
+fn scan_short_needle_frame(
+    toc_chunks: &[ChunkLoc],
+    m: &mut NeedleMatcher,
+    chunk_spans: &mut Vec<(u32, usize, usize)>,
+    decoded: &[u8],
+    cids: &[u32],
+    retain_ctx: Option<&([u8; 16], RetainedPackChunks, Arc<SameFrameSiblings>)>,
+) -> Result<Option<Vec<u32>>, FormatError> {
+    chunk_spans.clear();
+    chunk_spans.reserve(cids.len());
+    for &cid in cids {
+        let loc = toc_chunks.get(cid as usize).ok_or(FormatError::Corrupt {
+            reason: "chunk slice out of decoded frame bounds",
+        })?;
+        let start = loc.offset_in_frame as usize;
+        let end = start
+            .checked_add(loc.raw_len as usize)
+            .ok_or(FormatError::Corrupt {
+                reason: "chunk slice out of decoded frame bounds",
+            })?;
+        if end > decoded.len() {
+            return Err(FormatError::Corrupt {
+                reason: "chunk slice out of decoded frame bounds",
+            });
+        }
+        chunk_spans.push((cid, start, end));
+    }
+    let mut matched_cids = Vec::new();
+    m.scan_frame_chunks(decoded, chunk_spans, &mut matched_cids);
+    if matched_cids.is_empty() {
+        return Ok(None);
+    }
+    if let Some((pack_id, retained_owned, same_frame_siblings)) = retain_ctx
+        && retained_owned.remaining_bytes() > 0
+    {
+        let mut kept = ReservedFrameChunks::new(retained_owned);
+        let mut seen_in_frame: HashSet<u32> = if same_frame_siblings.is_empty() {
+            HashSet::new()
+        } else {
+            HashSet::with_capacity(matched_cids.len())
+        };
+        let mut visited_groups: HashSet<usize> = HashSet::new();
+        'retain: for &cid in &matched_cids {
+            if retained_owned.remaining_bytes() == 0 {
+                break;
+            }
+            if same_frame_siblings.is_empty() || seen_in_frame.insert(cid) {
+                let loc = &toc_chunks[cid as usize];
+                let start = loc.offset_in_frame as usize;
+                let end = start
+                    .checked_add(loc.raw_len as usize)
+                    .ok_or(FormatError::Corrupt {
+                        reason: "chunk slice out of decoded frame bounds",
+                    })?;
+                let slice = decoded.get(start..end).ok_or(FormatError::Corrupt {
+                    reason: "chunk slice out of decoded frame bounds",
+                })?;
+                let _ = kept.try_push(cid, slice);
+            }
+            if let Some(group_idxs) = same_frame_siblings.group_indices(cid) {
+                for &gidx in group_idxs {
+                    if visited_groups.insert(gidx) {
+                        for &sib_cid in same_frame_siblings.group(gidx) {
+                            if retained_owned.remaining_bytes() == 0 {
+                                break 'retain;
+                            }
+                            if seen_in_frame.insert(sib_cid) {
+                                let loc = &toc_chunks[sib_cid as usize];
+                                let start = loc.offset_in_frame as usize;
+                                let end = start.checked_add(loc.raw_len as usize).ok_or(
+                                    FormatError::Corrupt {
+                                        reason: "sibling chunk slice out of decoded frame bounds",
+                                    },
+                                )?;
+                                let slice =
+                                    decoded.get(start..end).ok_or(FormatError::Corrupt {
+                                        reason: "sibling chunk slice out of decoded frame bounds",
+                                    })?;
+                                let _ = kept.try_push(sib_cid, slice);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        kept.commit(*pack_id);
+    }
+    Ok(Some(matched_cids))
+}
+
+/// Post-fetch half of [`scan_short_needle_step_a`] over already-fetched frames: runs
+/// [`scan_short_needle_frame`] over `frame_groups` and folds the matches into the bitset.
+#[allow(clippy::too_many_arguments)]
+fn scan_short_needle_fetched_frames(
+    pack: &ChunkPackReader,
+    frame_groups: Vec<(u32, Vec<u32>)>,
+    fetched_frames: Vec<Bytes>,
+    dict: Option<Arc<PackDecoderDict>>,
+    bitset_words: usize,
+    needle: &[u8],
+    case_insensitive: bool,
+    read_threads: usize,
+    retain: Option<([u8; 16], &RetainedPackChunks)>,
+    cancel: Option<&Arc<dyn CancelFlag>>,
+    build_siblings: impl FnOnce(&[ChunkLoc]) -> SameFrameSiblings,
+) -> Result<(Vec<u64>, bool), FormatError> {
+    let toc_arc = Arc::clone(pack.toc_arc());
+    let retain_ctx = short_needle_retain_ctx(&toc_arc.chunks, retain, build_siblings);
+    let needle_owned: Arc<[u8]> = Arc::from(needle);
+    let frame_results = pack.scan_fetched_frames_parallel_static_cancellable(
+        frame_groups,
+        fetched_frames,
+        dict,
+        read_threads,
+        cancel,
+        move || {
+            Ok((
+                NeedleMatcher::new(&needle_owned, case_insensitive),
+                Vec::<(u32, usize, usize)>::new(),
+            ))
+        },
+        move |(m, chunk_spans), _fid, decoded, cids| {
+            scan_short_needle_frame(
+                &toc_arc.chunks,
+                m,
+                chunk_spans,
+                decoded,
+                cids,
+                retain_ctx.as_ref(),
+            )
+        },
+    )?;
+    Ok(short_needle_bits(bitset_words, frame_results))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn scan_short_needle_step_a(
     pack: &ChunkPackReader,
@@ -2023,22 +2216,33 @@ fn scan_short_needle_step_a(
     cancel: Option<&Arc<dyn CancelFlag>>,
     build_siblings: impl FnOnce(&[ChunkLoc]) -> SameFrameSiblings,
 ) -> Result<(Vec<u64>, bool), FormatError> {
-    let mut matched_bits = vec![0u64; bitset_words];
-    let mut any_matched = false;
     if surviving_chunks.is_empty() {
-        return Ok((matched_bits, any_matched));
+        return Ok((vec![0u64; bitset_words], false));
+    }
+
+    if !pack.supports_parallel_local_reads() {
+        if cancel.is_some_and(|c| c.is_cancelled()) {
+            return Err(FormatError::Cancelled);
+        }
+        let (frame_groups, fetched_frames, dict) =
+            pack.prepare_and_fetch_frames(surviving_chunks)?;
+        return scan_short_needle_fetched_frames(
+            pack,
+            frame_groups,
+            fetched_frames,
+            dict,
+            bitset_words,
+            needle,
+            case_insensitive,
+            read_threads,
+            retain,
+            cancel,
+            build_siblings,
+        );
     }
 
     let toc_arc = Arc::clone(pack.toc_arc());
-    let retain_ctx: Option<([u8; 16], RetainedPackChunks, Arc<SameFrameSiblings>)> =
-        if let Some((pack_id, retained)) = retain
-            && retained.remaining_bytes() > 0
-        {
-            let same_frame_siblings = Arc::new(build_siblings(&toc_arc.chunks));
-            Some((pack_id, retained.clone(), same_frame_siblings))
-        } else {
-            None
-        };
+    let retain_ctx = short_needle_retain_ctx(&toc_arc.chunks, retain, build_siblings);
     let needle_owned: Arc<[u8]> = Arc::from(needle);
     let frame_results = pack.scan_frames_parallel_static_cancellable(
         surviving_chunks,
@@ -2051,100 +2255,17 @@ fn scan_short_needle_step_a(
             ))
         },
         move |(m, chunk_spans), _fid, decoded, cids| {
-            let toc_chunks = &toc_arc.chunks;
-            chunk_spans.clear();
-            chunk_spans.reserve(cids.len());
-            for &cid in cids {
-                let loc = toc_chunks.get(cid as usize).ok_or(FormatError::Corrupt {
-                    reason: "chunk slice out of decoded frame bounds",
-                })?;
-                let start = loc.offset_in_frame as usize;
-                let end = start
-                    .checked_add(loc.raw_len as usize)
-                    .ok_or(FormatError::Corrupt {
-                        reason: "chunk slice out of decoded frame bounds",
-                    })?;
-                if end > decoded.len() {
-                    return Err(FormatError::Corrupt {
-                        reason: "chunk slice out of decoded frame bounds",
-                    });
-                }
-                chunk_spans.push((cid, start, end));
-            }
-            let mut matched_cids = Vec::new();
-            m.scan_frame_chunks(decoded, chunk_spans, &mut matched_cids);
-            if matched_cids.is_empty() {
-                return Ok(None);
-            }
-            if let Some((pack_id, retained_owned, same_frame_siblings)) = &retain_ctx
-                && retained_owned.remaining_bytes() > 0
-            {
-                let mut kept = ReservedFrameChunks::new(retained_owned);
-                let mut seen_in_frame: HashSet<u32> = if same_frame_siblings.is_empty() {
-                    HashSet::new()
-                } else {
-                    HashSet::with_capacity(matched_cids.len())
-                };
-                let mut visited_groups: HashSet<usize> = HashSet::new();
-                'retain: for &cid in &matched_cids {
-                    if retained_owned.remaining_bytes() == 0 {
-                        break;
-                    }
-                    if same_frame_siblings.is_empty() || seen_in_frame.insert(cid) {
-                        let loc = &toc_chunks[cid as usize];
-                        let start = loc.offset_in_frame as usize;
-                        let end = start
-                            .checked_add(loc.raw_len as usize)
-                            .ok_or(FormatError::Corrupt {
-                                reason: "chunk slice out of decoded frame bounds",
-                            })?;
-                        let slice = decoded.get(start..end).ok_or(FormatError::Corrupt {
-                            reason: "chunk slice out of decoded frame bounds",
-                        })?;
-                        let _ = kept.try_push(cid, slice);
-                    }
-                    if let Some(group_idxs) = same_frame_siblings.group_indices(cid) {
-                        for &gidx in group_idxs {
-                            if visited_groups.insert(gidx) {
-                                for &sib_cid in same_frame_siblings.group(gidx) {
-                                    if retained_owned.remaining_bytes() == 0 {
-                                        break 'retain;
-                                    }
-                                    if seen_in_frame.insert(sib_cid) {
-                                        let loc = &toc_chunks[sib_cid as usize];
-                                        let start = loc.offset_in_frame as usize;
-                                        let end = start
-                                            .checked_add(loc.raw_len as usize)
-                                            .ok_or(FormatError::Corrupt {
-                                                reason:
-                                                    "sibling chunk slice out of decoded frame bounds",
-                                            })?;
-                                        let slice = decoded.get(start..end).ok_or(
-                                            FormatError::Corrupt {
-                                                reason:
-                                                    "sibling chunk slice out of decoded frame bounds",
-                                            },
-                                        )?;
-                                        let _ = kept.try_push(sib_cid, slice);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                kept.commit(*pack_id);
-            }
-            Ok(Some(matched_cids))
+            scan_short_needle_frame(
+                &toc_arc.chunks,
+                m,
+                chunk_spans,
+                decoded,
+                cids,
+                retain_ctx.as_ref(),
+            )
         },
     )?;
-    for matched_cids in frame_results {
-        for cid in matched_cids {
-            bitset_set(&mut matched_bits, cid as usize);
-            any_matched = true;
-        }
-    }
-
-    Ok((matched_bits, any_matched))
+    Ok(short_needle_bits(bitset_words, frame_results))
 }
 
 fn fetch_chunks_for_long_needle(
@@ -4749,6 +4870,34 @@ fn select_best_short_window<'a>(
     needle: &'a [u8],
     case_insensitive: bool,
 ) -> Result<Option<&'a [u8]>, FormatError> {
+    let has_candidate = split_short_needle_windows(needle, case_insensitive)
+        .into_iter()
+        .any(|w| {
+            w.len() >= 5 && max_haystack_match_bytes(w, case_insensitive) <= MAX_EDGE_NEEDLE_LEN
+        });
+    if !has_candidate {
+        return Ok(None);
+    }
+
+    let ts = if pack.toc().postscript.trigram_len > 0 {
+        Some(pack.trigram_section_cached()?)
+    } else {
+        None
+    };
+    Ok(select_best_short_window_with_trigram(
+        ts,
+        needle,
+        case_insensitive,
+    ))
+}
+
+/// Picks the best `>= 5 B` window of `needle` given the loaded trigram section (`None` when the
+/// pack has no trigram section). Performs no I/O.
+fn select_best_short_window_with_trigram<'a>(
+    ts: Option<&TrigramSectionData>,
+    needle: &'a [u8],
+    case_insensitive: bool,
+) -> Option<&'a [u8]> {
     let candidates: Vec<&'a [u8]> = split_short_needle_windows(needle, case_insensitive)
         .into_iter()
         .filter(|w| {
@@ -4756,11 +4905,10 @@ fn select_best_short_window<'a>(
         })
         .collect();
     if candidates.is_empty() {
-        return Ok(None);
+        return None;
     }
 
-    if pack.toc().postscript.trigram_len > 0 {
-        let ts = pack.trigram_section_cached()?;
+    if let Some(ts) = ts {
         let edge_blooms = ts.edge_blooms.as_ref();
         let mut best = None;
         for &w in &candidates {
@@ -4769,7 +4917,7 @@ fn select_best_short_window<'a>(
             let boundary_rejected =
                 pack_rejects_boundary_pigeonhole(edge_blooms, w, case_insensitive);
             if bloom_rejected && boundary_rejected {
-                return Ok(Some(w));
+                return Some(w);
             }
             let key = (
                 !bloom_rejected,
@@ -4783,16 +4931,16 @@ fn select_best_short_window<'a>(
                 best = Some((key, w));
             }
         }
-        Ok(best.map(|(_, w)| w))
+        best.map(|(_, w)| w)
     } else {
-        Ok(candidates.into_iter().min_by_key(|&w| {
+        candidates.into_iter().min_by_key(|&w| {
             let probes = extract_needle_trigram_probes(w, case_insensitive);
             (
                 trigram_top3_rank_u32(&probes),
                 window_pair_rank_sum(w),
                 usize::MAX - w.len(),
             )
-        }))
+        })
     }
 }
 
@@ -5673,6 +5821,22 @@ pub(crate) enum EdgePostingBoundary {
     Fallback,
 }
 
+/// The edge-table-free part of [`tiny_middle_sound_for_window`]: `Some` when the answer is
+/// known from the trigram section alone, `None` when the `FlatEdgeTable` must be loaded.
+fn tiny_middle_sound_without_edge_table(
+    ts: &TrigramSectionData,
+    no_edges: bool,
+    min_chunk_raw_len: usize,
+    w_max_match: usize,
+) -> Option<bool> {
+    if no_edges || min_chunk_raw_len >= w_max_match {
+        return Some(true);
+    }
+    ts.edge_posting
+        .as_ref()
+        .map(|ep| ep.min_middle_chunk_raw_len as usize >= w_max_match)
+}
+
 fn tiny_middle_sound_for_window(
     pack: &ChunkPackReader,
     ts: &TrigramSectionData,
@@ -5680,14 +5844,12 @@ fn tiny_middle_sound_for_window(
     min_chunk_raw_len: usize,
     w_max_match: usize,
 ) -> Result<bool, FormatError> {
-    if no_edges || min_chunk_raw_len >= w_max_match {
-        return Ok(true);
+    if let Some(sound) =
+        tiny_middle_sound_without_edge_table(ts, no_edges, min_chunk_raw_len, w_max_match)
+    {
+        return Ok(sound);
     }
-    let min_mid = if let Some(ref ep) = ts.edge_posting {
-        ep.min_middle_chunk_raw_len as usize
-    } else {
-        pack.read_edge_table_flat()?.min_middle_chunk_raw_len() as usize
-    };
+    let min_mid = pack.read_edge_table_flat()?.min_middle_chunk_raw_len() as usize;
     Ok(min_mid >= w_max_match)
 }
 
@@ -5701,20 +5863,111 @@ pub(crate) fn lookup_edge_posting_boundary(
     case_insensitive: bool,
     max_out_cids: usize,
 ) -> Result<EdgePostingBoundary, FormatError> {
+    let (probe_splits, split_plans, tail_bids, head_bids) = match plan_edge_posting_boundary(
+        pack.postscript(),
+        ts,
+        ep,
+        needle,
+        case_insensitive,
+        pack.supports_parallel_local_reads(),
+    ) {
+        EdgePostingBoundaryPlan::Skip => return Ok(EdgePostingBoundary::Skip),
+        EdgePostingBoundaryPlan::Fallback => return Ok(EdgePostingBoundary::Fallback),
+        EdgePostingBoundaryPlan::NeedBuckets {
+            probe_splits,
+            split_plans,
+            tail_bids,
+            head_bids,
+        } => (probe_splits, split_plans, tail_bids, head_bids),
+    };
+
+    let (tail_buckets, head_buckets) =
+        pack.load_edge_posting_buckets_both(&tail_bids, &head_bids)?;
+    let (sides, aligned_splits, best_est) = match eval_edge_posting_boundary_buckets(
+        pack.toc(),
+        ep,
+        probe_splits,
+        split_plans,
+        &tail_bids,
+        &head_bids,
+        &tail_buckets,
+        &head_buckets,
+    )? {
+        EdgePostingBucketsEval::Skip => return Ok(EdgePostingBoundary::Skip),
+        EdgePostingBucketsEval::Fallback => return Ok(EdgePostingBoundary::Fallback),
+        EdgePostingBucketsEval::Scored {
+            sides,
+            aligned_splits,
+            best_est,
+        } => (sides, aligned_splits, best_est),
+    };
+
+    let edge_table = if best_est <= max_out_cids
+        && (pack.supports_parallel_local_reads() || pack.edge_table_is_cached())
+    {
+        Some(pack.read_edge_table_flat()?)
+    } else {
+        None
+    };
+    Ok(finish_edge_posting_boundary(
+        pack.toc(),
+        sides,
+        aligned_splits,
+        best_est,
+        case_insensitive,
+        max_out_cids,
+        edge_table.as_deref(),
+    ))
+}
+
+/// Stage 1 output of [`lookup_edge_posting_boundary`]: the bucket ids to load, or the outcome
+/// known without any bucket read.
+enum EdgePostingBoundaryPlan {
+    Skip,
+    Fallback,
+    NeedBuckets {
+        probe_splits: Vec<BoundaryProbeSplit>,
+        split_plans: Vec<(BoundarySidePlan, BoundarySidePlan)>,
+        tail_bids: Vec<u16>,
+        head_bids: Vec<u16>,
+    },
+}
+
+/// Stage 2 output of [`lookup_edge_posting_boundary`]: the scored splits, best first.
+enum EdgePostingBucketsEval {
+    Skip,
+    Fallback,
+    Scored {
+        sides: Vec<(BoundarySideFilter, BoundarySideFilter)>,
+        aligned_splits: Vec<BoundaryProbeSplit>,
+        best_est: usize,
+    },
+}
+
+/// Stage 1 of [`lookup_edge_posting_boundary`]: decides from the trigram section and the blooms
+/// which bucket ids are needed. Performs no I/O.
+fn plan_edge_posting_boundary(
+    postscript: &PackPostscript,
+    ts: &TrigramSectionData,
+    ep: &EdgePostingMeta,
+    needle: &[u8],
+    case_insensitive: bool,
+    supports_parallel_local_reads: bool,
+) -> EdgePostingBoundaryPlan {
     if needle.len() < 6
         || max_haystack_match_bytes(needle, case_insensitive) > MAX_EDGE_NEEDLE_LEN
         || !ts.unindexed_frames.is_empty()
-        || pack.postscript().edge_table_len == 0
+        || postscript.edge_table_len == 0
     {
-        return Ok(EdgePostingBoundary::Fallback);
+        return EdgePostingBoundaryPlan::Fallback;
     }
 
     let probe_splits = build_boundary_probe_splits(needle, case_insensitive);
     if probe_splits.is_empty() {
-        return Ok(EdgePostingBoundary::Fallback);
+        return EdgePostingBoundaryPlan::Fallback;
     }
 
-    let max_probes = if pack.supports_parallel_local_reads() {
+    let max_probes = if supports_parallel_local_reads {
         MAX_LOCAL_POSTING_PROBES
     } else {
         MAX_REMOTE_POSTING_PROBES
@@ -5734,7 +5987,7 @@ pub(crate) fn lookup_edge_posting_boundary(
             .as_ref()
             .is_some_and(|(_, head_bloom)| !ps.right_probes.may_match(head_bloom));
         if left_bloom_absent && right_bloom_absent {
-            return Ok(EdgePostingBoundary::Skip);
+            return EdgePostingBoundaryPlan::Skip;
         }
 
         let lp = if left_bloom_absent {
@@ -5772,10 +6025,28 @@ pub(crate) fn lookup_edge_posting_boundary(
     tail_bids.dedup();
     head_bids.sort_unstable();
     head_bids.dedup();
-    let (tail_buckets, head_buckets) =
-        pack.load_edge_posting_buckets_both(&tail_bids, &head_bids)?;
+    EdgePostingBoundaryPlan::NeedBuckets {
+        probe_splits,
+        split_plans,
+        tail_bids,
+        head_bids,
+    }
+}
 
-    let frame_count = pack.postscript().frame_count;
+/// Stage 2 of [`lookup_edge_posting_boundary`]: scores the splits against the loaded `EB01`
+/// buckets. Performs no I/O.
+#[allow(clippy::too_many_arguments)]
+fn eval_edge_posting_boundary_buckets(
+    toc: &PackToc,
+    ep: &EdgePostingMeta,
+    probe_splits: Vec<BoundaryProbeSplit>,
+    split_plans: Vec<(BoundarySidePlan, BoundarySidePlan)>,
+    tail_bids: &[u16],
+    head_bids: &[u16],
+    tail_buckets: &[Arc<PostingBucket>],
+    head_buckets: &[Arc<PostingBucket>],
+) -> Result<EdgePostingBucketsEval, FormatError> {
+    let frame_count = toc.postscript.frame_count;
     let eval_side = |plan: BoundarySidePlan,
                      meta: &PostingIndexMeta,
                      bids: &[u16],
@@ -5787,7 +6058,7 @@ pub(crate) fn lookup_edge_posting_boundary(
                 let inter = if exact.is_empty() && disj.is_empty() {
                     PostingIntersection::All
                 } else {
-                    intersect_from_bucket_slice(pack.toc(), meta, bids, buckets, &exact, &disj)?
+                    intersect_from_bucket_slice(toc, meta, bids, buckets, &exact, &disj)?
                 };
                 Ok(BoundarySideFilter::from_intersection(
                     inter,
@@ -5805,10 +6076,10 @@ pub(crate) fn lookup_edge_posting_boundary(
         BoundaryProbeSplit,
     )> = Vec::with_capacity(split_plans.len());
     for ((lp, rp), ps) in split_plans.into_iter().zip(probe_splits) {
-        let left = eval_side(lp, &ep.tail_meta, &tail_bids, &tail_buckets)?;
-        let right = eval_side(rp, &ep.head_meta, &head_bids, &head_buckets)?;
+        let left = eval_side(lp, &ep.tail_meta, tail_bids, tail_buckets)?;
+        let right = eval_side(rp, &ep.head_meta, head_bids, head_buckets)?;
         if matches!(left, BoundarySideFilter::Empty) && matches!(right, BoundarySideFilter::Empty) {
-            return Ok(EdgePostingBoundary::Skip);
+            return Ok(EdgePostingBucketsEval::Skip);
         }
         if matches!(left, BoundarySideFilter::All) || matches!(right, BoundarySideFilter::All) {
             continue;
@@ -5820,43 +6091,64 @@ pub(crate) fn lookup_edge_posting_boundary(
     }
 
     if scored_splits.is_empty() {
-        return Ok(EdgePostingBoundary::Fallback);
+        return Ok(EdgePostingBucketsEval::Fallback);
     }
 
     scored_splits.sort_by_key(|(score, _, _, _)| *score);
-    let mut sides_out = Vec::with_capacity(scored_splits.len());
-    let mut aligned_splits_out = Vec::with_capacity(scored_splits.len());
+    let mut sides = Vec::with_capacity(scored_splits.len());
+    let mut aligned_splits = Vec::with_capacity(scored_splits.len());
     for (_, left, right, ps) in scored_splits {
-        sides_out.push((left, right));
-        aligned_splits_out.push(ps);
+        sides.push((left, right));
+        aligned_splits.push(ps);
     }
 
-    let best_est = sides_out[0]
-        .0
+    let Some((best_left, best_right)) = sides.first() else {
+        // Unreachable: `scored_splits` is non-empty, so `sides` is too.
+        return Ok(EdgePostingBucketsEval::Fallback);
+    };
+    let best_est = best_left
         .estimated_hits(1)
-        .saturating_add(sides_out[0].1.estimated_hits(1));
+        .saturating_add(best_right.estimated_hits(1));
+    Ok(EdgePostingBucketsEval::Scored {
+        sides,
+        aligned_splits,
+        best_est,
+    })
+}
+
+/// Stage 3 of [`lookup_edge_posting_boundary`]: when the best split is cheap enough
+/// (`best_est <= max_out_cids`), collects its chunk ids, refining them against `edge_table` when
+/// it is loaded. Performs no I/O.
+#[allow(clippy::too_many_arguments)]
+fn finish_edge_posting_boundary(
+    toc: &PackToc,
+    sides: Vec<(BoundarySideFilter, BoundarySideFilter)>,
+    aligned_splits: Vec<BoundaryProbeSplit>,
+    best_est: usize,
+    case_insensitive: bool,
+    max_out_cids: usize,
+    edge_table: Option<&FlatEdgeTable>,
+) -> EdgePostingBoundary {
     let cand_cids = if best_est <= max_out_cids {
-        let edge_table = if pack.supports_parallel_local_reads() || pack.edge_table_is_cached() {
-            Some(pack.read_edge_table_flat()?)
-        } else {
-            None
+        let (Some((best_left, best_right)), Some(best_ps)) =
+            (sides.first(), aligned_splits.first())
+        else {
+            return EdgePostingBoundary::Fallback;
         };
-        let (best_left, best_right) = &sides_out[0];
-        let best_ps = &aligned_splits_out[0];
         let mut out: Vec<u32> = Vec::new();
         let mut fold_buf = String::new();
         let mut collect_side =
             |side: &BoundarySideFilter, side_bytes: &[u8], is_tail: bool| -> bool {
-                let mut matcher = edge_table.as_ref().map(|_| {
+                let mut matcher = edge_table.map(|_| {
                     NeedleMatcher::new(side_bytes, !best_ps.unicode_folded && case_insensitive)
                 });
                 for_each_boundary_side_cid(
                     side,
                     PackPostingGranularity::Chunk,
-                    pack.toc(),
+                    toc,
                     usize::MAX,
                     &mut |cid| {
-                        if let (Some(et), Some(m)) = (edge_table.as_deref(), matcher.as_mut()) {
+                        if let (Some(et), Some(m)) = (edge_table, matcher.as_mut()) {
                             let edge = if is_tail { et.tail(cid) } else { et.head(cid) };
                             if edge_slice_matches_side(
                                 edge,
@@ -5877,12 +6169,12 @@ pub(crate) fn lookup_edge_posting_boundary(
         if !collect_side(best_left, &best_ps.left_bytes, true)
             || !collect_side(best_right, &best_ps.right_bytes, false)
         {
-            return Ok(EdgePostingBoundary::Fallback);
+            return EdgePostingBoundary::Fallback;
         }
         out.sort_unstable();
         out.dedup();
         if out.is_empty() {
-            return Ok(EdgePostingBoundary::Skip);
+            return EdgePostingBoundary::Skip;
         }
         if out.len() > max_out_cids {
             None
@@ -5893,16 +6185,15 @@ pub(crate) fn lookup_edge_posting_boundary(
         None
     };
 
-    let filter = BoundaryPairFilter::Sides {
-        granularity: PackPostingGranularity::Chunk,
-        splits: sides_out,
-        unindexed_frames: Vec::new(),
-    };
-    Ok(EdgePostingBoundary::Candidates {
-        filter,
-        aligned_splits: aligned_splits_out,
+    EdgePostingBoundary::Candidates {
+        filter: BoundaryPairFilter::Sides {
+            granularity: PackPostingGranularity::Chunk,
+            splits: sides,
+            unindexed_frames: Vec::new(),
+        },
+        aligned_splits,
         cand_cids,
-    })
+    }
 }
 
 /// Lightweight check whether any boundary split rejects all boundary pairs via blooms or `PB02`
@@ -5979,38 +6270,97 @@ fn build_boundary_pair_filter_from_main_pb02(
     needle: &[u8],
     case_insensitive: bool,
 ) -> Result<Option<(BoundaryPairFilter, Vec<BoundaryProbeSplit>)>, FormatError> {
-    if !pack.supports_parallel_local_reads()
-        || pack.toc().postscript.trigram_len == 0
-        || needle.len() < 6
-    {
-        return Ok(None);
+    match plan_main_pb02_boundary_filter(
+        pack.supports_parallel_local_reads(),
+        pack.postscript(),
+        ts,
+        needle,
+        case_insensitive,
+    ) {
+        MainPb02BoundaryPlan::None => Ok(None),
+        MainPb02BoundaryPlan::RejectAll => Ok(Some((BoundaryPairFilter::RejectAll, Vec::new()))),
+        MainPb02BoundaryPlan::NeedBuckets {
+            probe_splits,
+            split_plans,
+            all_bids,
+        } => {
+            let buckets = if all_bids.is_empty() {
+                Vec::new()
+            } else {
+                pack.load_posting_buckets(&all_bids)?
+            };
+            finish_main_pb02_boundary_filter(
+                pack.toc(),
+                ts,
+                probe_splits,
+                split_plans,
+                &all_bids,
+                &buckets,
+            )
+        }
+    }
+}
+
+/// Stage 1 output of [`build_boundary_pair_filter_from_main_pb02`].
+enum MainPb02BoundaryPlan {
+    None,
+    RejectAll,
+    NeedBuckets {
+        probe_splits: Vec<BoundaryProbeSplit>,
+        split_plans: Vec<(BoundarySidePlan, BoundarySidePlan)>,
+        all_bids: Vec<u16>,
+    },
+}
+
+/// Stage 1 of [`build_boundary_pair_filter_from_main_pb02`]: decides which `PB02` buckets are
+/// needed. Performs no I/O.
+fn plan_main_pb02_boundary_filter(
+    supports_parallel_local_reads: bool,
+    postscript: &PackPostscript,
+    ts: &TrigramSectionData,
+    needle: &[u8],
+    case_insensitive: bool,
+) -> MainPb02BoundaryPlan {
+    if !supports_parallel_local_reads || postscript.trigram_len == 0 || needle.len() < 6 {
+        return MainPb02BoundaryPlan::None;
     }
 
     let probe_splits = build_boundary_probe_splits(needle, case_insensitive);
     if probe_splits.is_empty() {
-        return Ok(None);
+        return MainPb02BoundaryPlan::None;
     }
 
     let Some(meta) = ts.posting_meta.as_ref() else {
-        return Ok(None);
+        return MainPb02BoundaryPlan::None;
     };
 
     let (split_plans, all_bids, both_bloom_rejected) =
         plan_boundary_splits(ts, meta.num_buckets, &probe_splits);
     if both_bloom_rejected {
-        return Ok(Some((BoundaryPairFilter::RejectAll, Vec::new())));
+        return MainPb02BoundaryPlan::RejectAll;
     }
+    MainPb02BoundaryPlan::NeedBuckets {
+        probe_splits,
+        split_plans,
+        all_bids,
+    }
+}
 
-    let buckets = if all_bids.is_empty() {
-        Vec::new()
-    } else {
-        pack.load_posting_buckets(&all_bids)?
+/// Stage 2 of [`build_boundary_pair_filter_from_main_pb02`]: scores the splits against the loaded
+/// `PB02` buckets and builds the filter. Performs no I/O.
+fn finish_main_pb02_boundary_filter(
+    toc: &PackToc,
+    ts: &TrigramSectionData,
+    probe_splits: Vec<BoundaryProbeSplit>,
+    split_plans: Vec<(BoundarySidePlan, BoundarySidePlan)>,
+    all_bids: &[u16],
+    buckets: &[Arc<PostingBucket>],
+) -> Result<Option<(BoundaryPairFilter, Vec<BoundaryProbeSplit>)>, FormatError> {
+    let Some(meta) = ts.posting_meta.as_ref() else {
+        return Ok(None);
     };
-
-    let frame_count = pack.postscript().frame_count;
-    let frame_scale = meta
-        .unit_count
-        .div_ceil(pack.toc().frames.len().max(1) as u32) as usize;
+    let frame_count = toc.postscript.frame_count;
+    let frame_scale = meta.unit_count.div_ceil(toc.frames.len().max(1) as u32) as usize;
     let mut scored_splits: Vec<(
         usize,
         BoundarySideFilter,
@@ -6025,14 +6375,7 @@ fn build_boundary_pair_filter_from_main_pb02(
                     let inter = if exact.is_empty() && disj.is_empty() {
                         PostingIntersection::All
                     } else {
-                        intersect_from_bucket_slice(
-                            pack.toc(),
-                            meta,
-                            &all_bids,
-                            &buckets,
-                            &exact,
-                            &disj,
-                        )?
+                        intersect_from_bucket_slice(toc, meta, all_bids, buckets, &exact, &disj)?
                     };
                     Ok(BoundarySideFilter::from_intersection(
                         inter,
@@ -6495,24 +6838,63 @@ pub(crate) fn sieve_boundary_filter_with_edge_table(
     max_pre_sieve_cids: usize,
     max_out_cids: usize,
 ) -> Result<SievedBoundary, FormatError> {
+    if let Some(sieved) = precheck_sieve_boundary_filter(bf, aligned_splits) {
+        return Ok(sieved);
+    }
+    let edge_table = pack.read_edge_table_flat()?;
+    Ok(sieve_boundary_filter_with_loaded_edge_table(
+        pack.toc(),
+        &edge_table,
+        bf,
+        aligned_splits,
+        case_insensitive,
+        max_pre_sieve_cids,
+        max_out_cids,
+    ))
+}
+
+/// Pre-load check of [`sieve_boundary_filter_with_edge_table`]: `Some` when the outcome is
+/// already known without the `FlatEdgeTable`, `None` when the table must be loaded.
+fn precheck_sieve_boundary_filter(
+    bf: &BoundaryPairFilter,
+    aligned_splits: &[BoundaryProbeSplit],
+) -> Option<SievedBoundary> {
+    let BoundaryPairFilter::Sides {
+        splits,
+        unindexed_frames,
+        ..
+    } = bf
+    else {
+        return Some(SievedBoundary::Skip);
+    };
+    if !unindexed_frames.is_empty() || splits.is_empty() || splits.len() != aligned_splits.len() {
+        return Some(SievedBoundary::Fallback);
+    }
+    None
+}
+
+/// Post-load body of [`sieve_boundary_filter_with_edge_table`]. Performs no I/O.
+fn sieve_boundary_filter_with_loaded_edge_table(
+    toc: &PackToc,
+    edge_table: &FlatEdgeTable,
+    bf: &BoundaryPairFilter,
+    aligned_splits: &[BoundaryProbeSplit],
+    case_insensitive: bool,
+    max_pre_sieve_cids: usize,
+    max_out_cids: usize,
+) -> SievedBoundary {
     let BoundaryPairFilter::Sides {
         granularity,
         splits,
-        unindexed_frames,
+        ..
     } = bf
     else {
-        return Ok(SievedBoundary::Skip);
+        return SievedBoundary::Skip;
     };
-    if !unindexed_frames.is_empty() || splits.is_empty() || splits.len() != aligned_splits.len() {
-        return Ok(SievedBoundary::Fallback);
-    }
-
-    let edge_table = pack.read_edge_table_flat()?;
     // `build_boundary_pair_filter_with_splits` already sorts splits by ascending estimated hits.
-    let best_idx = 0;
-
-    let (left_side, right_side) = &splits[best_idx];
-    let ps = &aligned_splits[best_idx];
+    let (Some((left_side, right_side)), Some(ps)) = (splits.first(), aligned_splits.first()) else {
+        return SievedBoundary::Fallback;
+    };
     let mut out: Vec<u32> = Vec::new();
     let mut fold_buf = String::new();
     let mut left_matcher =
@@ -6520,7 +6902,7 @@ pub(crate) fn sieve_boundary_filter_with_edge_table(
     let left_ok = for_each_boundary_side_cid(
         left_side,
         *granularity,
-        pack.toc(),
+        toc,
         max_pre_sieve_cids,
         &mut |cid| {
             if edge_slice_matches_side(
@@ -6539,7 +6921,7 @@ pub(crate) fn sieve_boundary_filter_with_edge_table(
         },
     );
     if !left_ok {
-        return Ok(SievedBoundary::Fallback);
+        return SievedBoundary::Fallback;
     }
 
     let mut right_matcher =
@@ -6548,7 +6930,7 @@ pub(crate) fn sieve_boundary_filter_with_edge_table(
     let right_ok = for_each_boundary_side_cid(
         right_side,
         *granularity,
-        pack.toc(),
+        toc,
         max_pre_sieve_cids,
         &mut |cid| {
             if edge_slice_matches_side(
@@ -6567,17 +6949,17 @@ pub(crate) fn sieve_boundary_filter_with_edge_table(
         },
     );
     if !right_ok {
-        return Ok(SievedBoundary::Fallback);
+        return SievedBoundary::Fallback;
     }
 
     out.sort_unstable();
     out.dedup();
     if out.is_empty() {
-        Ok(SievedBoundary::Skip)
+        SievedBoundary::Skip
     } else if out.len() > max_out_cids {
-        Ok(SievedBoundary::Fallback)
+        SievedBoundary::Fallback
     } else {
-        Ok(SievedBoundary::Candidates(out))
+        SievedBoundary::Candidates(out)
     }
 }
 
@@ -6769,7 +7151,9 @@ pub(crate) fn prepare_cr01_pack_plan(
             boundary,
         }))
     } else {
-        let Some(window) = select_best_short_window(pack, needle, case_insensitive)? else {
+        let Some(window) =
+            select_best_short_window_with_trigram(Some(ts), needle, case_insensitive)
+        else {
             return Ok(None);
         };
         let w_probes = extract_needle_trigram_probes(window, case_insensitive);
@@ -13808,6 +14192,306 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, FormatError::Cancelled));
+    }
+
+    #[test]
+    fn cr01_boundary_and_window_plan_finish_splits_preserve_behavior() {
+        let alphabet = b"abcdefghijklmnop0123456789";
+        let needle =
+            b"qxzw_EMPTY_MID_CHUNK_NEEDLE_SPANNING_LEFT_AND_RIGHT_CHUNKS_0123456789_ABCDEFGHIJKLMN";
+        let mut chunk_l = vec![b'~'; 80];
+        chunk_l.extend_from_slice(&needle[..42]);
+        let mut chunk_r = needle[42..].to_vec();
+        chunk_r.extend_from_slice(&[b'!'; 80]);
+        let make_pack = |track: bool| -> (ChunkPackReader, [u32; 3]) {
+            let opts = PackWriteOptions {
+                codec: Codec::Zstd,
+                zstd_level: 1,
+                target_frame_raw_bytes: 16 * 1024,
+                enable_trigram_skip: true,
+                posting_granularity: PackPostingGranularity::Chunk,
+                compress_toc_lz4: false,
+                write_threads: 1,
+                ..PackWriteOptions::default()
+            };
+            let mut pb = ChunkPackBuilder::new([0xE9u8; 16], opts);
+            if track {
+                pb.enable_boundary_tracking();
+            }
+            let mut lfsr = 0xDEAD_BEEF_CAFE_1234u64;
+            for _ in 0..320 {
+                let mut chunk = vec![0u8; 256];
+                for b in &mut chunk {
+                    lfsr ^= lfsr << 13;
+                    lfsr ^= lfsr >> 7;
+                    lfsr ^= lfsr << 17;
+                    *b = alphabet[(lfsr as usize) % alphabet.len()];
+                }
+                pb.intern_chunk(&chunk).unwrap();
+            }
+            let cid_l = pb.intern_chunk(&chunk_l).unwrap();
+            let cid_empty = pb.intern_chunk(b"").unwrap();
+            let cid_r = pb.intern_chunk(&chunk_r).unwrap();
+            if track {
+                pb.mark_boundary_chunks(&[cid_l, cid_empty, cid_r]);
+            }
+            let mut pack_bytes = Vec::new();
+            pb.finish(&mut pack_bytes).unwrap();
+            let pack = ChunkPackReader::open(Arc::new(SliceReader::new(pack_bytes))).unwrap();
+            (pack, [cid_l, cid_empty, cid_r])
+        };
+
+        let (pack, [cid_l, cid_empty, cid_r]) = make_pack(true);
+        let ts = pack.trigram_section_cached().unwrap();
+        let ep = ts.edge_posting.as_ref().expect("TS03 must emit EB01");
+        let ps = pack.postscript();
+
+        // Window selection: the loaded-section helper matches the wrapper; no `>= 5 B` window -> None.
+        let window = &needle[12..72];
+        assert_eq!(
+            select_best_short_window_with_trigram(Some(ts), window, false),
+            select_best_short_window(&pack, window, false).unwrap()
+        );
+        assert_eq!(
+            select_best_short_window_with_trigram(None, b"abc", false),
+            None
+        );
+        assert_eq!(
+            select_best_short_window(&pack, b"abc", false).unwrap(),
+            None
+        );
+
+        // tiny_middle_sound_without_edge_table: `Some(true)`, `Some(false)` from EB01, `None` without EB01.
+        assert_eq!(
+            tiny_middle_sound_without_edge_table(ts, true, 0, 16),
+            Some(true)
+        );
+        assert_eq!(
+            tiny_middle_sound_without_edge_table(ts, false, 16, 16),
+            Some(true)
+        );
+        assert_eq!(
+            tiny_middle_sound_without_edge_table(ts, false, 0, 16),
+            Some(false)
+        );
+        assert!(!tiny_middle_sound_for_window(&pack, ts, false, 0, 16).unwrap());
+        // Without EB01 the answer needs the edge table: `None`, unless `no_edges` or `min >= w`.
+        let mut ts_without_eb01 = ts.clone();
+        ts_without_eb01.edge_posting = None;
+        assert_eq!(
+            tiny_middle_sound_without_edge_table(&ts_without_eb01, false, 0, 16),
+            None
+        );
+        assert_eq!(
+            tiny_middle_sound_without_edge_table(&ts_without_eb01, true, 0, 16),
+            Some(true)
+        );
+
+        // lookup_edge_posting_boundary (wrapper) equals the staged plan -> eval -> finish run.
+        fn kind(b: &EdgePostingBoundary) -> (u8, Option<Vec<u32>>) {
+            match b {
+                EdgePostingBoundary::Skip => (0, None),
+                EdgePostingBoundary::Fallback => (1, None),
+                EdgePostingBoundary::Candidates { cand_cids, .. } => (2, cand_cids.clone()),
+            }
+        }
+        let staged = |ci: bool, max_out_cids: usize, with_table: bool| -> EdgePostingBoundary {
+            let (probe_splits, split_plans, tail_bids, head_bids) = match plan_edge_posting_boundary(
+                ps,
+                ts,
+                ep,
+                window,
+                ci,
+                pack.supports_parallel_local_reads(),
+            ) {
+                EdgePostingBoundaryPlan::NeedBuckets {
+                    probe_splits,
+                    split_plans,
+                    tail_bids,
+                    head_bids,
+                } => (probe_splits, split_plans, tail_bids, head_bids),
+                EdgePostingBoundaryPlan::Skip => return EdgePostingBoundary::Skip,
+                EdgePostingBoundaryPlan::Fallback => return EdgePostingBoundary::Fallback,
+            };
+            let (tail_buckets, head_buckets) = pack
+                .load_edge_posting_buckets_both(&tail_bids, &head_bids)
+                .unwrap();
+            let (sides, aligned_splits, best_est) = match eval_edge_posting_boundary_buckets(
+                pack.toc(),
+                ep,
+                probe_splits,
+                split_plans,
+                &tail_bids,
+                &head_bids,
+                &tail_buckets,
+                &head_buckets,
+            )
+            .unwrap()
+            {
+                EdgePostingBucketsEval::Scored {
+                    sides,
+                    aligned_splits,
+                    best_est,
+                } => (sides, aligned_splits, best_est),
+                EdgePostingBucketsEval::Skip => return EdgePostingBoundary::Skip,
+                EdgePostingBucketsEval::Fallback => return EdgePostingBoundary::Fallback,
+            };
+            let table = with_table.then(|| pack.read_edge_table_flat().unwrap());
+            finish_edge_posting_boundary(
+                pack.toc(),
+                sides,
+                aligned_splits,
+                best_est,
+                ci,
+                max_out_cids,
+                table.as_deref(),
+            )
+        };
+        for &ci in &[false, true] {
+            // `max_out_cids == 0`: a best split costs at least 1 chunk, so nothing is collected.
+            let zero = staged(ci, 0, true);
+            if let EdgePostingBoundary::Candidates { cand_cids, .. } = &zero {
+                assert!(cand_cids.is_none());
+            }
+            assert_eq!(
+                kind(&lookup_edge_posting_boundary(&pack, ts, ep, window, ci, 0).unwrap()),
+                kind(&zero)
+            );
+
+            // `max_out_cids > 0`: refining against the edge table only narrows the candidates.
+            let refined = kind(&staged(ci, 2_048, true));
+            let unrefined = kind(&staged(ci, 2_048, false));
+            assert_eq!(
+                kind(&lookup_edge_posting_boundary(&pack, ts, ep, window, ci, 2_048).unwrap()),
+                refined
+            );
+            if let (Some(r), Some(u)) = (&refined.1, &unrefined.1) {
+                assert!(r.iter().all(|c| u.contains(c)));
+            }
+        }
+
+        // plan_main_pb02_boundary_filter: disabled or too-short inputs plan None; otherwise the
+        // finish helper matches the wrapper.
+        assert!(matches!(
+            plan_main_pb02_boundary_filter(false, ps, ts, window, false),
+            MainPb02BoundaryPlan::None
+        ));
+        assert!(matches!(
+            plan_main_pb02_boundary_filter(true, ps, ts, b"abc", false),
+            MainPb02BoundaryPlan::None
+        ));
+        let via_wrapper = build_boundary_pair_filter_from_main_pb02(&pack, ts, window, false)
+            .unwrap()
+            .map(|(filter, _)| matches!(filter, BoundaryPairFilter::RejectAll));
+        match plan_main_pb02_boundary_filter(true, ps, ts, window, false) {
+            MainPb02BoundaryPlan::None => panic!("a window with trigram probes must not plan None"),
+            MainPb02BoundaryPlan::RejectAll => assert_eq!(via_wrapper, Some(true)),
+            MainPb02BoundaryPlan::NeedBuckets {
+                probe_splits,
+                split_plans,
+                all_bids,
+            } => {
+                let buckets = if all_bids.is_empty() {
+                    Vec::new()
+                } else {
+                    pack.load_posting_buckets(&all_bids).unwrap()
+                };
+                let via_finish = finish_main_pb02_boundary_filter(
+                    pack.toc(),
+                    ts,
+                    probe_splits,
+                    split_plans,
+                    &all_bids,
+                    &buckets,
+                )
+                .unwrap()
+                .map(|(filter, _)| matches!(filter, BoundaryPairFilter::RejectAll));
+                assert_eq!(via_finish, via_wrapper);
+            }
+        }
+
+        // precheck_sieve_boundary_filter: the pre-load answers.
+        assert!(matches!(
+            precheck_sieve_boundary_filter(&BoundaryPairFilter::RejectAll, &[]),
+            Some(SievedBoundary::Skip)
+        ));
+        let no_splits = BoundaryPairFilter::Sides {
+            granularity: PackPostingGranularity::Chunk,
+            splits: Vec::new(),
+            unindexed_frames: Vec::new(),
+        };
+        assert!(matches!(
+            precheck_sieve_boundary_filter(&no_splits, &[]),
+            Some(SievedBoundary::Fallback)
+        ));
+        let mut aligned = build_boundary_probe_splits(window, false);
+        assert!(
+            !aligned.is_empty(),
+            "the window must yield boundary probe splits"
+        );
+        aligned.truncate(1);
+        let one_split = BoundaryPairFilter::Sides {
+            granularity: PackPostingGranularity::Chunk,
+            splits: vec![(BoundarySideFilter::All, BoundarySideFilter::All)],
+            unindexed_frames: Vec::new(),
+        };
+        assert!(precheck_sieve_boundary_filter(&one_split, &aligned).is_none());
+        assert!(matches!(
+            precheck_sieve_boundary_filter(&one_split, &[]),
+            Some(SievedBoundary::Fallback)
+        ));
+        let unindexed = BoundaryPairFilter::Sides {
+            granularity: PackPostingGranularity::Chunk,
+            splits: vec![(BoundarySideFilter::All, BoundarySideFilter::All)],
+            unindexed_frames: vec![0],
+        };
+        assert!(matches!(
+            precheck_sieve_boundary_filter(&unindexed, &aligned),
+            Some(SievedBoundary::Fallback)
+        ));
+
+        // match_edge_pairs_with_table equals the wrapper; empty and cancelled calls return early.
+        let pairs = vec![(cid_l, cid_r), (cid_l, cid_empty), (cid_empty, cid_r)];
+        for &ci in &[false, true] {
+            let via_wrapper =
+                match_edge_pairs_for_window(&pack, pairs.clone(), window, ci, 1, None).unwrap();
+            let via_table = match_edge_pairs_with_table(
+                pack.read_edge_table_flat().unwrap(),
+                pairs.clone(),
+                window,
+                ci,
+                1,
+                None,
+            )
+            .unwrap();
+            assert_eq!(via_table, via_wrapper);
+            assert!(
+                match_edge_pairs_with_table(
+                    pack.read_edge_table_flat().unwrap(),
+                    Vec::new(),
+                    window,
+                    ci,
+                    1,
+                    None,
+                )
+                .unwrap()
+                .is_empty()
+            );
+        }
+        let flag = Arc::new(crate::hooks::AtomicCancelFlag::new());
+        flag.cancel();
+        let cancel: Arc<dyn CancelFlag> = flag;
+        assert!(matches!(
+            match_edge_pairs_with_table(
+                pack.read_edge_table_flat().unwrap(),
+                pairs,
+                window,
+                false,
+                1,
+                Some(&cancel),
+            ),
+            Err(FormatError::Cancelled)
+        ));
     }
 
     #[test]

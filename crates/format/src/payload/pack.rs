@@ -3753,21 +3753,6 @@ impl ChunkPackReader {
         install_decoder_dict_from_framed_for_toc(&self.toc, framed)
     }
 
-    fn resolve_or_append_dict_range(
-        &self,
-        needs_dict: bool,
-        ranges: &mut Vec<Range<u64>>,
-    ) -> Result<(Option<Arc<PackDecoderDict>>, bool), FormatError> {
-        resolve_or_append_dict_range_for_toc(
-            &self.toc,
-            self.data_end,
-            self.reader.file_len(),
-            self.inline_dict_framed.as_deref(),
-            needs_dict,
-            ranges,
-        )
-    }
-
     fn read_ranges_remote_coalesced(
         &self,
         ranges: &[Range<u64>],
@@ -3913,101 +3898,36 @@ impl ChunkPackReader {
 
     /// Reads all requested `chunk_ids`, coalescing frame reads into a single `read_ranges` wave.
     pub fn read_chunks(&self, chunk_ids: &[u32]) -> Result<HashMap<u32, Vec<u8>>, FormatError> {
+        Ok(self
+            .read_chunks_as_bytes(chunk_ids)?
+            .into_iter()
+            .map(|(cid, bytes)| (cid, bytes.to_vec()))
+            .collect())
+    }
+
+    /// Like [`Self::read_chunks`], but returns zero-copy [`Bytes`] slices of the decoded frames.
+    /// An empty `chunk_ids` returns an empty map without any read.
+    pub(crate) fn read_chunks_as_bytes(
+        &self,
+        chunk_ids: &[u32],
+    ) -> Result<HashMap<u32, Bytes>, FormatError> {
         if chunk_ids.is_empty() {
             return Ok(HashMap::new());
         }
 
-        let mut needed_frames = BTreeSet::new();
-        let mut unique_chunks = BTreeSet::new();
         let mut total_chunk_bytes = 0usize;
         let mut total_frame_bytes = 0usize;
-        for &cid in chunk_ids {
-            let loc = self
-                .toc
-                .chunks
-                .get(cid as usize)
-                .ok_or(FormatError::Corrupt {
-                    reason: "chunk_id out of bounds",
-                })?;
-            if unique_chunks.insert(cid) {
-                total_chunk_bytes = total_chunk_bytes.checked_add(loc.raw_len as usize).ok_or(
-                    FormatError::BoundsExceeded {
-                        reason: "pack chunk decoded bytes overflow",
-                    },
-                )?;
-                if total_chunk_bytes > MAX_BATCH_DECODED_BYTES {
-                    return Err(FormatError::BoundsExceeded {
-                        reason: "requested pack chunk bytes exceed MAX_BATCH_DECODED_BYTES",
-                    });
-                }
-            }
-            if needed_frames.insert(loc.frame_id) {
-                let entry = &self.toc.frames[loc.frame_id as usize];
-                total_frame_bytes = total_frame_bytes
-                    .checked_add(entry.raw_len as usize)
-                    .ok_or(FormatError::BoundsExceeded {
-                        reason: "pack frame decoded bytes overflow",
-                    })?;
-                if total_frame_bytes > MAX_BATCH_DECODED_BYTES {
-                    return Err(FormatError::BoundsExceeded {
-                        reason: "requested pack frame bytes exceed MAX_BATCH_DECODED_BYTES",
-                    });
-                }
-            }
-        }
-
-        let frame_ids: Vec<u32> = needed_frames.into_iter().collect();
-        let mut ranges = Vec::with_capacity(frame_ids.len() + 1);
-        let mut needs_dict = false;
-        for &fid in &frame_ids {
-            let entry = &self.toc.frames[fid as usize];
-            if (entry.flags & PACK_FRAME_FLAG_USES_DICT) != 0 {
-                needs_dict = true;
-            }
-            ranges.push(frame_byte_range(entry)?);
-        }
-
-        let (dict, has_trailing_dict) =
-            self.resolve_or_append_dict_range(needs_dict, &mut ranges)?;
+        self.check_chunks_budget(chunk_ids, &mut total_chunk_bytes, &mut total_frame_bytes)?;
+        let (frame_groups, ranges, dict, has_trailing_dict) =
+            self.prepare_frame_chunk_groups(chunk_ids)?;
         let (frame_bytes_list, dict) =
-            self.fetch_frames_and_dict(&ranges, frame_ids.len(), dict, has_trailing_dict)?;
-
-        let mut decoded_frames: HashMap<u32, Vec<u8>> = HashMap::with_capacity(frame_ids.len());
-        let mut dict_decomp = PackFrameDecompressor::new();
-        for (&fid, raw) in frame_ids.iter().zip(frame_bytes_list.iter()) {
-            let entry = &self.toc.frames[fid as usize];
-            let vf = verify_pack_frame_matches_entry(raw, entry)?;
-            let decoded = decompress_verified_pack_frame_with_decompressor(
-                vf,
-                MAX_FRAME_RAW_BYTES,
-                dict.as_deref(),
-                &mut dict_decomp,
-            )?;
-            if decoded.len() != entry.raw_len as usize {
-                return Err(FormatError::Corrupt {
-                    reason: "decompressed frame length mismatch",
-                });
-            }
-            decoded_frames.insert(fid, decoded);
-        }
-
-        let mut out = HashMap::with_capacity(unique_chunks.len());
-        for cid in unique_chunks {
-            let loc = &self.toc.chunks[cid as usize];
-            let frame_buf = decoded_frames
-                .get(&loc.frame_id)
-                .ok_or(FormatError::Corrupt {
-                    reason: "missing decoded frame for chunk",
-                })?;
-            let start = loc.offset_in_frame as usize;
-            let end = start + loc.raw_len as usize;
-            let slice = frame_buf.get(start..end).ok_or(FormatError::Corrupt {
-                reason: "chunk slice out of decoded frame bounds",
-            })?;
-            out.insert(cid, slice.to_vec());
-        }
-
-        Ok(out)
+            self.fetch_frames_and_dict(&ranges, frame_groups.len(), dict, has_trailing_dict)?;
+        decompress_fetched_frame_groups_as_bytes_with_toc(
+            &self.toc,
+            &frame_groups,
+            &frame_bytes_list,
+            dict.as_deref(),
+        )
     }
 
     pub(crate) fn prepare_frame_chunk_groups(
@@ -4724,61 +4644,105 @@ impl ChunkPackReader {
         } else {
             let (frame_bytes_list, dict) =
                 self.fetch_frames_and_dict(&ranges, frame_groups.len(), dict, has_trailing_dict)?;
-            let Some(workers) = workers_opt else {
-                let mut state = init()?;
-                let mut dict_decomp = PackFrameDecompressor::new();
-                let mut out = Vec::new();
-                for ((fid, cids), raw) in frame_groups.iter().zip(frame_bytes_list.iter()) {
-                    if cancel.is_some_and(|c| c.is_cancelled()) {
-                        return Err(FormatError::Cancelled);
-                    }
-                    if let Some(item) = decompress_and_run_frame_with_toc(
-                        &self.toc,
-                        *fid,
-                        raw,
-                        cids,
-                        dict.as_deref(),
-                        &mut dict_decomp,
-                        &mut state,
-                        &f,
-                    )? {
-                        out.push(item);
-                    }
-                }
-                return Ok(out);
-            };
-            let frame_tasks: Vec<(u32, Bytes, Vec<u32>)> = frame_groups
-                .into_iter()
-                .zip(frame_bytes_list)
-                .map(|((fid, cids), raw)| (fid, raw, cids))
-                .collect();
-
-            parallel_map_in_order_static_with_ctx(
-                (Arc::clone(&self.toc), dict, cancel.map(Arc::clone), init, f),
-                frame_tasks,
-                workers,
-                |(toc, dict, cancel_opt, init, f), worker| {
-                    worker.run_with_init(
-                        || Ok((init()?, PackFrameDecompressor::new())),
-                        |(state, dict_decomp), (fid, raw, cids)| {
-                            if cancel_opt.as_ref().is_some_and(|c| c.is_cancelled()) {
-                                return Err(FormatError::Cancelled);
-                            }
-                            decompress_and_run_frame_with_toc(
-                                toc,
-                                fid,
-                                &raw,
-                                &cids,
-                                dict.as_deref(),
-                                dict_decomp,
-                                state,
-                                f,
-                            )
-                        },
-                    )
-                },
-            )?
+            return self.scan_fetched_frames_parallel_static_cancellable(
+                frame_groups,
+                frame_bytes_list,
+                dict,
+                read_threads,
+                cancel,
+                init,
+                f,
+            );
         };
+
+        Ok(per_frame.into_iter().flatten().collect())
+    }
+
+    /// Post-fetch half of [`Self::scan_frames_parallel_static_cancellable`]: runs `init` and `f`
+    /// over frames that are already fetched (`fetched_frames[i]` belongs to `frame_groups[i]`),
+    /// sequentially or with ordered parallel decompression. Performs no I/O.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn scan_fetched_frames_parallel_static_cancellable<S, T, Init, F>(
+        &self,
+        frame_groups: Vec<(u32, Vec<u32>)>,
+        fetched_frames: Vec<Bytes>,
+        dict: Option<Arc<PackDecoderDict>>,
+        read_threads: usize,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+        init: Init,
+        f: F,
+    ) -> Result<Vec<T>, FormatError>
+    where
+        T: Send + 'static,
+        Init: Fn() -> Result<S, FormatError> + Send + Sync + 'static,
+        F: Fn(&mut S, u32, &[u8], &[u32]) -> Result<Option<T>, FormatError> + Send + Sync + 'static,
+    {
+        if cancel.is_some_and(|c| c.is_cancelled()) {
+            return Err(FormatError::Cancelled);
+        }
+        if fetched_frames.len() != frame_groups.len() {
+            return Err(FormatError::Corrupt {
+                reason: "fetched frame count mismatch",
+            });
+        }
+        if frame_groups.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let Some(workers) = self.parallel_frame_scan_workers(&frame_groups, read_threads) else {
+            let mut state = init()?;
+            let mut dict_decomp = PackFrameDecompressor::new();
+            let mut out = Vec::new();
+            for ((fid, cids), raw) in frame_groups.iter().zip(fetched_frames.iter()) {
+                if cancel.is_some_and(|c| c.is_cancelled()) {
+                    return Err(FormatError::Cancelled);
+                }
+                if let Some(item) = decompress_and_run_frame_with_toc(
+                    &self.toc,
+                    *fid,
+                    raw,
+                    cids,
+                    dict.as_deref(),
+                    &mut dict_decomp,
+                    &mut state,
+                    &f,
+                )? {
+                    out.push(item);
+                }
+            }
+            return Ok(out);
+        };
+        let frame_tasks: Vec<(u32, Bytes, Vec<u32>)> = frame_groups
+            .into_iter()
+            .zip(fetched_frames)
+            .map(|((fid, cids), raw)| (fid, raw, cids))
+            .collect();
+
+        let per_frame = parallel_map_in_order_static_with_ctx(
+            (Arc::clone(&self.toc), dict, cancel.map(Arc::clone), init, f),
+            frame_tasks,
+            workers,
+            |(toc, dict, cancel_opt, init, f), worker| {
+                worker.run_with_init(
+                    || Ok((init()?, PackFrameDecompressor::new())),
+                    |(state, dict_decomp), (fid, raw, cids)| {
+                        if cancel_opt.as_ref().is_some_and(|c| c.is_cancelled()) {
+                            return Err(FormatError::Cancelled);
+                        }
+                        decompress_and_run_frame_with_toc(
+                            toc,
+                            fid,
+                            &raw,
+                            &cids,
+                            dict.as_deref(),
+                            dict_decomp,
+                            state,
+                            f,
+                        )
+                    },
+                )
+            },
+        )?;
 
         Ok(per_frame.into_iter().flatten().collect())
     }
@@ -6270,6 +6234,31 @@ where
     f(state, fid, decoded, cids)
 }
 
+/// Pure post-fetch decompressor: turns already-fetched frames (one `Bytes` per `frame_groups`
+/// entry, in order) into the requested chunks. Performs no I/O.
+pub(crate) fn decompress_fetched_frame_groups_as_bytes_with_toc(
+    toc: &PackToc,
+    frame_groups: &[(u32, Vec<u32>)],
+    fetched_frames: &[Bytes],
+    dict: Option<&PackDecoderDict>,
+) -> Result<HashMap<u32, Bytes>, FormatError> {
+    if fetched_frames.len() != frame_groups.len() {
+        return Err(FormatError::Corrupt {
+            reason: "pack fetch frame count mismatch",
+        });
+    }
+    let mut dict_decomp = PackFrameDecompressor::new();
+    let mut out = HashMap::new();
+    for ((fid, cids), raw) in frame_groups.iter().zip(fetched_frames) {
+        for (cid, bytes) in
+            decompress_frame_chunks_as_bytes_with_toc(toc, *fid, raw, cids, dict, &mut dict_decomp)?
+        {
+            out.insert(cid, bytes);
+        }
+    }
+    Ok(out)
+}
+
 pub(crate) fn decompress_frame_chunks_as_bytes_with_toc<'a>(
     toc: &PackToc,
     fid: u32,
@@ -7547,6 +7536,108 @@ pub(crate) mod tests {
         assert!(!bloom_may_match(&tail_b, b"ZQX"));
         assert!(bloom_may_match(&tail_b, b"BND_TAIL_EDGE"));
         assert!(bloom_may_match(&head_b, b"BND_HEAD_EDGE"));
+    }
+
+    #[test]
+    fn decompress_fetched_frame_groups_and_scan_fetched_frames_validate_counts() {
+        let opts = PackWriteOptions {
+            codec: test_codec(),
+            zstd_level: 1,
+            target_frame_raw_bytes: 4 * 1024,
+            ..PackWriteOptions::default()
+        };
+        let mut pb = ChunkPackBuilder::new([0x5Au8; 16], opts);
+        let chunks: Vec<Vec<u8>> = (0..48u32)
+            .map(|i| format!("fetched_chunk_{i:03}_{}", "frame_payload_".repeat(40)).into_bytes())
+            .collect();
+        for chunk in &chunks {
+            pb.intern_chunk(chunk).unwrap();
+        }
+        let mut pack_bytes = Vec::new();
+        pb.finish(&mut pack_bytes).unwrap();
+        let reader = ChunkPackReader::open(Arc::new(SliceReader::new(pack_bytes))).unwrap();
+
+        let wanted: Vec<u32> = vec![0, 1, 5, 9, 17, 23, 40];
+        let reference = reader.read_chunks(&wanted).unwrap();
+        let as_bytes = reader.read_chunks_as_bytes(&wanted).unwrap();
+        assert_eq!(as_bytes.len(), wanted.len());
+        for &cid in &wanted {
+            assert_eq!(reference[&cid], chunks[cid as usize]);
+            assert_eq!(as_bytes[&cid].as_ref(), reference[&cid].as_slice());
+        }
+        assert!(reader.read_chunks_as_bytes(&[]).unwrap().is_empty());
+
+        // Fetch by hand, then decompress and scan the fetched frames with the pure helpers.
+        let (frame_groups, ranges, dict, has_trailing_dict) =
+            reader.prepare_frame_chunk_groups(&wanted).unwrap();
+        let (fetched, dict) = reader
+            .fetch_frames_and_dict(&ranges, frame_groups.len(), dict, has_trailing_dict)
+            .unwrap();
+        assert!(
+            fetched.len() >= 2,
+            "the wanted chunks must span several frames"
+        );
+
+        let short = fetched[..fetched.len() - 1].to_vec();
+        assert!(matches!(
+            decompress_fetched_frame_groups_as_bytes_with_toc(
+                reader.toc(),
+                &frame_groups,
+                &short,
+                dict.as_deref(),
+            ),
+            Err(FormatError::Corrupt { .. })
+        ));
+        assert!(
+            decompress_fetched_frame_groups_as_bytes_with_toc(reader.toc(), &[], &[], None)
+                .unwrap()
+                .is_empty()
+        );
+        let split = decompress_fetched_frame_groups_as_bytes_with_toc(
+            reader.toc(),
+            &frame_groups,
+            &fetched,
+            dict.as_deref(),
+        )
+        .unwrap();
+        assert_eq!(split, as_bytes);
+
+        let scan_split = |groups: Vec<(u32, Vec<u32>)>, frames: Vec<Bytes>, cancel| {
+            reader.scan_fetched_frames_parallel_static_cancellable(
+                groups,
+                frames,
+                dict.clone(),
+                4,
+                cancel,
+                || Ok(()),
+                |_, fid, decoded, cids| Ok(Some((fid, decoded.len(), cids.to_vec()))),
+            )
+        };
+        assert!(matches!(
+            scan_split(frame_groups.clone(), short, None),
+            Err(FormatError::Corrupt { .. })
+        ));
+        assert!(scan_split(Vec::new(), Vec::new(), None).unwrap().is_empty());
+
+        let flag = Arc::new(crate::hooks::AtomicCancelFlag::new());
+        flag.cancel();
+        let cancel: Arc<dyn CancelFlag> = flag;
+        assert!(matches!(
+            scan_split(frame_groups.clone(), fetched.clone(), Some(&cancel)),
+            Err(FormatError::Cancelled)
+        ));
+
+        let via_scan = reader
+            .scan_frames_parallel_static_cancellable(
+                &wanted,
+                1,
+                None,
+                || Ok(()),
+                |_, fid, decoded, cids| Ok(Some((fid, decoded.len(), cids.to_vec()))),
+            )
+            .unwrap();
+        let via_fetched = scan_split(frame_groups, fetched, None).unwrap();
+        assert_eq!(via_fetched, via_scan);
     }
 
     #[test]

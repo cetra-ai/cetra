@@ -20,10 +20,10 @@ use crate::format::{PackDecoderDict, PackFrameDecompressor};
 use crate::payload::pack::{
     PackCoalescedPlan, PackOpenPrefix, PackToc, PostingBucketPlan, TrigramSectionData,
     check_chunks_budget_with_toc, decompress_and_run_frame_with_toc,
-    decompress_frame_chunks_as_bytes_with_toc, install_decoder_dict_from_framed_for_toc,
-    install_posting_buckets_for_toc, install_trigram_section_for_toc, pack_open_finish,
-    pack_open_prefix, pack_open_tail_range, plan_pack_coalesced_ranges,
-    plan_posting_bucket_ranges_for_toc, plan_trigram_range_for_toc,
+    decompress_fetched_frame_groups_as_bytes_with_toc, decompress_frame_chunks_as_bytes_with_toc,
+    install_decoder_dict_from_framed_for_toc, install_posting_buckets_for_toc,
+    install_trigram_section_for_toc, pack_open_finish, pack_open_prefix, pack_open_tail_range,
+    plan_pack_coalesced_ranges, plan_posting_bucket_ranges_for_toc, plan_trigram_range_for_toc,
     prepare_frame_chunk_groups_for_toc, unpack_pack_coalesced_ranges,
 };
 use crate::payload::posting::{PostingIndexMeta, PostingIntersection};
@@ -778,26 +778,12 @@ impl PackFetchMachine {
             has_trailing_dict,
             &mut self.decoded_dict,
         )?;
-        if frames.len() != frame_groups.len() {
-            return Err(FormatError::Corrupt {
-                reason: "pack fetch frame count mismatch",
-            });
-        }
-        let mut dict_decomp = PackFrameDecompressor::new();
-        let mut out = HashMap::new();
-        for ((fid, cids), raw) in frame_groups.iter().zip(&frames) {
-            for (cid, bytes) in decompress_frame_chunks_as_bytes_with_toc(
-                &self.opened.toc,
-                *fid,
-                raw,
-                cids,
-                self.decoded_dict.as_deref(),
-                &mut dict_decomp,
-            )? {
-                out.insert(cid, bytes);
-            }
-        }
-        Ok(out)
+        decompress_fetched_frame_groups_as_bytes_with_toc(
+            &self.opened.toc,
+            frame_groups,
+            &frames,
+            self.decoded_dict.as_deref(),
+        )
     }
 }
 
