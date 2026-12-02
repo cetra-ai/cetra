@@ -1,8 +1,9 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ERROR_HINTS } from "@/components/evaluators/error-hints";
+import { resetEmbedModeForTests } from "@/lib/embed";
 import { server } from "@/mocks/node";
 import { problemResponse } from "@/test/problem";
 import { renderApp } from "@/test/render";
@@ -73,6 +74,10 @@ function mappingRows(dialog: HTMLElement): [string, string][] {
       (within(dialog).getByLabelText(`Mapping expression ${index + 1}`) as HTMLInputElement).value,
     ]);
 }
+
+afterEach(() => {
+  resetEmbedModeForTests();
+});
 
 describe("run evaluator dialog", () => {
   it("runs on the whole trace and shows the result", async () => {
@@ -253,5 +258,19 @@ describe("run evaluator dialog", () => {
       "Could not load the evaluators.",
     );
     expect(within(dialog).getByRole("button", { name: "Run" })).toBeDisabled();
+  });
+
+  it("sends no run in embed mode", async () => {
+    const bodies = captureRuns(() => HttpResponse.json(queuedFixture, { status: 202 }));
+    const { user, dialog } = await openDialog(
+      `/acme/support-bot/traces?mock=fixtures&trace=${TRACE}`,
+    );
+    resetEmbedModeForTests(true);
+
+    await choose(user, dialog, "Evaluator", RELEVANCE_OPTION);
+    await user.click(within(dialog).getByRole("button", { name: "Run" }));
+
+    expect(within(dialog).queryByText("Queued")).toBeNull();
+    expect(bodies).toEqual([]);
   });
 });
