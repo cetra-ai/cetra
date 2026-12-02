@@ -1,15 +1,15 @@
 ---
 import Section from "../components/Section.astro";
 import SectionHeading from "../components/SectionHeading.astro";
-import { findResult, formatValue, loadBenchmarks } from "../data/benchmarks.mjs";
+import { findResult, formatEntry, loadBenchmarks } from "../data/benchmarks.mjs";
 
 const b = loadBenchmarks();
 const idle = findResult(b, "idle-memory");
 const coldStart = findResult(b, "cold-start");
 const restore = findResult(b, "restore");
 
-const idleCetra = formatValue(idle.values.cetra.value, idle.unit);
-const restoreCetra = formatValue(restore.values.cetra.value, restore.unit);
+const idleCetra = formatEntry(idle.values.cetra, idle.unit);
+const restoreCetra = formatEntry(restore.values.cetra, restore.unit);
 
 const MODULES = [
   "Web UI & API",
@@ -28,17 +28,17 @@ const DELTAS = [
   },
   {
     label: "Idle memory",
-    before: formatValue(idle.values.langfuse.value, idle.unit),
+    before: formatEntry(idle.values.langfuse, idle.unit),
     after: idleCetra,
   },
   {
     label: "Cold start",
-    before: formatValue(coldStart.values.langfuse.value, coldStart.unit),
-    after: formatValue(coldStart.values.cetra.value, coldStart.unit),
+    before: formatEntry(coldStart.values.langfuse, coldStart.unit),
+    after: formatEntry(coldStart.values.cetra, coldStart.unit),
   },
   {
     label: "Restart (1M spans)",
-    before: formatValue(restore.values.langfuse.value, restore.unit),
+    before: formatEntry(restore.values.langfuse, restore.unit),
     after: restoreCetra,
   },
 ] as const;

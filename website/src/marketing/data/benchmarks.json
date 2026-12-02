@@ -1,5 +1,6 @@
 {
-  "date": "2026-12-01",
+  "date": "2026-12-02",
+  "runs": 3,
   "machine": "Intel Core i7-8700 (6 cores, 12 threads), 94 GiB RAM, virtio SSD, Linux x86_64 VM; one product at a time",
   "dataset": "OpenAssistant oasst2 (Apache-2.0) as span text, seed 42, about 7.4 KiB per span, sent over OTLP/HTTP protobuf",
   "reproduce": "https://github.com/cetra-ai/cetra/tree/main/tools/bench",
@@ -7,7 +8,7 @@
     {
       "id": "cetra",
       "name": "cetra",
-      "version": "main at 30c26fc, release build (codegen-units = 1)",
+      "version": "main at 4888448 (tested at 4bcb79d), release build",
       "setup": "1 process, no containers"
     },
     {
@@ -33,32 +34,32 @@
     {
       "id": "ingest",
       "title": "Ingest",
-      "lede": "For each product, the highest send rate it held for 120 seconds with no rejected span, while achieving at least 95% of that rate and showing new spans in the trace list within 60 seconds. The rate shown is the one it achieved."
+      "lede": "Highest send rate held for 600 seconds with no rejected spans, >= 95% rate achieved and visibility under 60 s. Medians of 3 runs."
     },
     {
       "id": "browse",
       "title": "Browsing 1 million spans",
-      "lede": "On 1 million stored spans: median latency, or total time where the test says so."
+      "lede": "On 1 million stored spans across all four products: medians of 3 runs (or total time where stated)."
     },
     {
       "id": "concurrency",
       "title": "Four users at once",
-      "lede": "Four clients mixing list, detail, search and dashboard calls for 15 seconds, on 1 million stored spans."
+      "lede": "Four clients mixing list, detail, search and dashboard calls for 15 seconds, on 1 million stored spans. Medians of 3 runs."
     },
     {
       "id": "search",
       "title": "Full-text search over 1 million spans",
-      "lede": "Each product's own full-text search on 1 million stored spans, up to 500 results, median latency. Under each time, the number of results it returned."
+      "lede": "Each product's full-text search on 1 million stored spans, up to 500 results. Medians of 3 runs with hit counts."
     },
     {
       "id": "load",
       "title": "Under load",
-      "lede": "Reads and memory while 1,000 spans per second arrive, on 1 million stored spans. Latencies are medians."
+      "lede": "Reads and memory while 1,000 spans/s arrive on 1 million stored spans (50 spans/s for Phoenix). Medians of 3 runs."
     },
     {
       "id": "resources",
       "title": "What it takes to run",
-      "lede": "Memory, disk, start-up and services, each product in its own documented self-hosted setup."
+      "lede": "Memory, disk, start-up and services, each product in its documented self-hosted setup. Medians of 3 runs."
     }
   ],
   "results": [
@@ -66,31 +67,73 @@
       "id": "ingest-rate",
       "group": "ingest",
       "label": "Sustained ingest",
-      "method": "Spans per second achieved over a 120 s hold at the highest rate that passed, 50 spans per request.",
+      "method": "Spans/s achieved over a 600 s hold at each product's top passing rate, 50 spans per request.",
       "unit": "spans/s",
       "better": "higher",
       "values": {
-        "cetra": { "value": 41133.5 },
-        "langfuse": { "value": 1500.2 },
-        "laminar": { "value": 850 },
-        "phoenix": { "value": 200.8 }
+        "cetra": {
+          "value": 40281.3,
+          "min": 39496.5,
+          "max": 40752.8,
+          "context": "42k target; 1 run at 94%"
+        },
+        "langfuse": { "value": 1000.0, "min": 1000.0, "max": 1000.1 },
+        "laminar": { "value": 500.0, "min": 500.0, "max": 500.0 },
+        "phoenix": { "value": 150.1, "min": 150.1, "max": 150.1 }
       }
     },
     {
       "id": "visibility-lag",
       "group": "ingest",
-      "label": "Time until a new span shows, at its top rate",
-      "method": "Time from sending a span to finding it through the trace-list API, during the hold above.",
+      "label": "Live visibility at half top rate",
+      "method": "Time until a new span appears while ingesting at half each product's top rate (21k, 500, 250, 75 spans/s).",
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 60.5 },
-        "langfuse": { "value": 41672 },
-        "laminar": { "value": 14087 },
-        "phoenix": { "value": 30084 }
+        "cetra": {
+          "value": 16.7,
+          "min": 16.0,
+          "max": 17.4,
+          "p95": 29.2,
+          "context": "at 21,000/s"
+        },
+        "langfuse": {
+          "value": 1110.8,
+          "min": 1003.8,
+          "max": 1368.0,
+          "p95": 1452.1,
+          "context": "at 500/s"
+        },
+        "laminar": {
+          "value": 522.4,
+          "min": 521.4,
+          "max": 989.7,
+          "p95": 1038.6,
+          "context": "at 250/s"
+        },
+        "phoenix": {
+          "value": 326.0,
+          "min": 300.7,
+          "max": 366.4,
+          "p95": 614.8,
+          "context": "at 75/s"
+        }
       }
     },
-
+    {
+      "id": "post-hold-visibility",
+      "group": "ingest",
+      "label": "Visibility after the 600 s hold",
+      "method": "Time until a probe span appears in the trace list immediately after the 600 s hold finishes.",
+      "unit": "ms",
+      "better": "lower",
+      "values": {
+        "cetra": { "value": 94.2, "min": 83.6, "max": 98.4 },
+        "langfuse": { "value": 1120.6, "min": 1044.3, "max": 1186.4 },
+        "laminar": { "value": 1179.5, "min": 949.9, "max": 1919.7 },
+        "phoenix": { "value": 603.4, "min": 385.5, "max": 8568.0 }
+      }
+    },
     {
       "id": "trace-list",
       "group": "browse",
@@ -99,10 +142,10 @@
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 6.1 },
-        "langfuse": { "value": 55.0 },
-        "laminar": { "value": 302.3 },
-        "phoenix": { "value": 24.4, "note": "on 100k spans" }
+        "cetra": { "value": 5.9, "min": 5.9, "max": 6.0, "p95": 6.6 },
+        "langfuse": { "value": 27.1, "min": 26.4, "max": 27.4, "p95": 35.2 },
+        "laminar": { "value": 271.6, "min": 270.9, "max": 281.5, "p95": 313.5 },
+        "phoenix": { "value": 24.3, "min": 24.2, "max": 25.3, "p95": 29.9 }
       }
     },
     {
@@ -113,10 +156,10 @@
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 6.6 },
-        "langfuse": { "value": 55.4 },
-        "laminar": { "value": 275.9 },
-        "phoenix": { "value": 32.9, "note": "on 100k spans" }
+        "cetra": { "value": 6.2, "min": 6.1, "max": 6.3, "p95": 6.5 },
+        "langfuse": { "value": 27.9, "min": 26.4, "max": 37.2, "p95": 32.5 },
+        "laminar": { "value": 280.0, "min": 276.3, "max": 288.8, "p95": 369.0 },
+        "phoenix": { "value": 215.6, "min": 211.8, "max": 220.6, "p95": 244.0 }
       }
     },
     {
@@ -127,10 +170,10 @@
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 9.6 },
-        "langfuse": { "value": 344.7 },
-        "laminar": { "value": 69.5 },
-        "phoenix": { "value": 24.0, "note": "on 100k spans" }
+        "cetra": { "value": 4.3, "min": 4.1, "max": 4.3, "p95": 4.9 },
+        "langfuse": { "value": 152.7, "min": 147.1, "max": 155.4, "p95": 203.9 },
+        "laminar": { "value": 67.0, "min": 66.1, "max": 76.8, "p95": 84.6 },
+        "phoenix": { "value": 24.1, "min": 23.9, "max": 24.1, "p95": 26.7 }
       }
     },
     {
@@ -141,9 +184,9 @@
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 12.01, "hits": 50 },
-        "langfuse": { "value": 24.48, "hits": 50 },
-        "laminar": { "value": 317.09, "hits": 0 }
+        "cetra": { "value": 15.44, "min": 14.6, "max": 15.61, "hits": 50 },
+        "langfuse": { "value": 23.37, "min": 23.34, "max": 23.81, "hits": 50 },
+        "laminar": { "value": 320.09, "min": 312.25, "max": 332.32, "hits": 0 }
       }
     },
     {
@@ -154,9 +197,9 @@
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 3.78, "hits": 50 },
-        "langfuse": { "value": 24.61, "hits": 50 },
-        "laminar": { "value": 319.7, "hits": 50 }
+        "cetra": { "value": 3.44, "min": 3.22, "max": 3.57, "hits": 50 },
+        "langfuse": { "value": 23.08, "min": 23.01, "max": 23.87, "hits": 50 },
+        "laminar": { "value": 321.22, "min": 302.15, "max": 322.16, "hits": 50 }
       }
     },
     {
@@ -167,9 +210,9 @@
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 4.92, "hits": 50 },
-        "langfuse": { "value": 25.49, "hits": 50 },
-        "laminar": { "value": 315.21, "hits": 50 }
+        "cetra": { "value": 3.32, "min": 3.27, "max": 3.43, "hits": 50 },
+        "langfuse": { "value": 25.19, "min": 23.45, "max": 28.33, "hits": 50 },
+        "laminar": { "value": 315.7, "min": 314.15, "max": 325.13, "hits": 50 }
       }
     },
     {
@@ -180,9 +223,9 @@
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 35.8, "hits": 7 },
-        "langfuse": { "value": 20.84, "hits": 0 },
-        "laminar": { "value": 289.59, "hits": 0 }
+        "cetra": { "value": 77.16, "min": 76.45, "max": 77.92, "hits": 7 },
+        "langfuse": { "value": 20.09, "min": 18.81, "max": 20.42, "hits": 0 },
+        "laminar": { "value": 277.26, "min": 263.67, "max": 285.51, "hits": 0 }
       }
     },
     {
@@ -193,9 +236,9 @@
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 54.6 },
-        "langfuse": { "value": 286.7 },
-        "laminar": { "value": 2596 }
+        "cetra": { "value": 40.03, "min": 38.01, "max": 40.46 },
+        "langfuse": { "value": 273.73, "min": 272.85, "max": 278.26 },
+        "laminar": { "value": 2708.24, "min": 2586.27, "max": 2711.84 }
       }
     },
     {
@@ -206,9 +249,9 @@
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 25.9 },
-        "langfuse": { "value": 53.91 },
-        "laminar": { "value": 89.41 }
+        "cetra": { "value": 27.25, "min": 25.97, "max": 28.0 },
+        "langfuse": { "value": 49.73, "min": 49.62, "max": 55.53 },
+        "laminar": { "value": 89.22, "min": 88.65, "max": 90.83 }
       }
     },
     {
@@ -219,9 +262,10 @@
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 15.36 },
-        "langfuse": { "value": 54.01 },
-        "laminar": { "value": 100.14 }
+        "cetra": { "value": 17.25, "min": 16.39, "max": 17.61 },
+        "langfuse": { "value": 51.83, "min": 51.77, "max": 54.37 },
+        "laminar": { "value": 89.73, "min": 82.9, "max": 93.38 },
+        "phoenix": { "value": 1053.14, "min": 1052.2, "max": 1067.93 }
       }
     },
     {
@@ -232,9 +276,15 @@
       "unit": "req/s",
       "better": "higher",
       "values": {
-        "cetra": { "value": 158.76 },
-        "langfuse": { "value": 11.57 },
-        "laminar": { "value": 10.89 }
+        "cetra": { "value": 178.68, "min": 177.7, "max": 178.8 },
+        "langfuse": { "value": 10.89, "min": 10.6, "max": 11.42 },
+        "laminar": { "value": 11.14, "min": 10.98, "max": 11.19 },
+        "phoenix": {
+          "value": 1.03,
+          "min": 1.03,
+          "max": 1.03,
+          "note": "4 search errors per run"
+        }
       }
     },
     {
@@ -245,12 +295,17 @@
       "unit": "MiB",
       "better": "lower",
       "values": {
-        "cetra": { "value": 1237.4 },
-        "langfuse": { "value": 4694.8 },
-        "laminar": { "value": 2411.9 }
+        "cetra": { "value": 1131.5, "min": 1131.1, "max": 1157.8 },
+        "langfuse": { "value": 4096.0, "min": 3652.2, "max": 4141.4 },
+        "laminar": { "value": 2392.7, "min": 2336.7, "max": 2689.6 },
+        "phoenix": {
+          "value": 884.5,
+          "min": 869.0,
+          "max": 1047.0,
+          "note": "at 1.03 req/s, 4 errors/run"
+        }
       }
     },
-
     {
       "id": "search-rare",
       "group": "search",
@@ -259,10 +314,10 @@
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 33.05, "hits": 500 },
-        "langfuse": { "value": 616.23, "hits": 500 },
-        "laminar": { "value": 446.88, "hits": 500 },
-        "phoenix": { "value": 16158, "hits": 500, "note": "on 100k spans" }
+        "cetra": { "value": 36.97, "min": 35.97, "max": 37.35, "hits": 500 },
+        "langfuse": { "value": 591.09, "min": 589.5, "max": 593.49, "hits": 500 },
+        "laminar": { "value": 412.42, "min": 390.07, "max": 420.95, "hits": 500 },
+        "phoenix": { "timeoutSecs": 120 }
       }
     },
     {
@@ -273,10 +328,10 @@
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 18.86, "hits": 500 },
-        "langfuse": { "value": 598.33, "hits": 500 },
-        "laminar": { "value": 341.39, "hits": 500 },
-        "phoenix": { "value": 16011, "hits": 500, "note": "on 100k spans" }
+        "cetra": { "value": 13.85, "min": 13.11, "max": 14.31, "hits": 500 },
+        "langfuse": { "value": 570.17, "min": 561.89, "max": 592.47, "hits": 500 },
+        "laminar": { "value": 348.91, "min": 339.75, "max": 363.66, "hits": 500 },
+        "phoenix": { "timeoutSecs": 120 }
       }
     },
     {
@@ -287,10 +342,10 @@
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 20.39, "hits": 500 },
-        "langfuse": { "value": 500.34, "hits": 500 },
-        "laminar": { "value": 336.36, "hits": 500 },
-        "phoenix": { "value": 16084, "hits": 500, "note": "on 100k spans" }
+        "cetra": { "value": 13.57, "min": 13.35, "max": 14.49, "hits": 500 },
+        "langfuse": { "value": 492.03, "min": 491.87, "max": 498.39, "hits": 500 },
+        "laminar": { "value": 343.16, "min": 338.66, "max": 344.43, "hits": 500 },
+        "phoenix": { "timeoutSecs": 120 }
       }
     },
     {
@@ -301,10 +356,10 @@
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 19.16, "hits": 500 },
-        "langfuse": { "value": 516.33, "hits": 500 },
-        "laminar": { "value": 353.1, "hits": 500 },
-        "phoenix": { "value": 15465, "hits": 500, "note": "on 100k spans" }
+        "cetra": { "value": 13.46, "min": 13.15, "max": 14.08, "hits": 500 },
+        "langfuse": { "value": 541.38, "min": 526.04, "max": 554.9, "hits": 500 },
+        "laminar": { "value": 353.03, "min": 352.64, "max": 353.78, "hits": 500 },
+        "phoenix": { "timeoutSecs": 120 }
       }
     },
     {
@@ -315,10 +370,10 @@
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 176.73, "hits": 168 },
-        "langfuse": { "value": 6918.24, "hits": 153 },
-        "laminar": { "value": 399.48, "hits": 168 },
-        "phoenix": { "value": 16627, "hits": 13, "note": "on 100k spans" }
+        "cetra": { "value": 148.39, "min": 145.55, "max": 152.46, "hits": 168 },
+        "langfuse": { "value": 6726.75, "min": 6720.25, "max": 6735.17, "hits": 153 },
+        "laminar": { "value": 377.33, "min": 373.33, "max": 402.45, "hits": 168 },
+        "phoenix": { "timeoutSecs": 120 }
       }
     },
     {
@@ -329,10 +384,10 @@
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 19.63, "hits": 500 },
-        "langfuse": { "value": 578.12, "hits": 500 },
-        "laminar": { "value": 352.08, "hits": 500 },
-        "phoenix": { "value": 14864, "hits": 500, "note": "on 100k spans" }
+        "cetra": { "value": 14.28, "min": 14.0, "max": 14.41, "hits": 500 },
+        "langfuse": { "value": 577.05, "min": 570.97, "max": 586.82, "hits": 500 },
+        "laminar": { "value": 354.77, "min": 349.63, "max": 359.38, "hits": 500 },
+        "phoenix": { "timeoutSecs": 120 }
       }
     },
     {
@@ -343,10 +398,10 @@
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 84.65, "hits": 161 },
-        "langfuse": { "value": 4815.59, "hits": 148 },
-        "laminar": { "value": 393.84, "hits": 161 },
-        "phoenix": { "value": 15654, "hits": 16, "note": "on 100k spans" }
+        "cetra": { "value": 68.63, "min": 66.09, "max": 71.67, "hits": 161 },
+        "langfuse": { "value": 4697.01, "min": 4669.04, "max": 4730.87, "hits": 148 },
+        "laminar": { "value": 393.69, "min": 388.05, "max": 398.62, "hits": 161 },
+        "phoenix": { "timeoutSecs": 120 }
       }
     },
     {
@@ -357,10 +412,10 @@
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 57.93, "hits": 169 },
-        "langfuse": { "value": 4363.98, "hits": 153 },
-        "laminar": { "value": 397.31, "hits": 169 },
-        "phoenix": { "value": 16326, "hits": 12, "note": "on 100k spans" }
+        "cetra": { "value": 50.1, "min": 50.07, "max": 52.3, "hits": 169 },
+        "langfuse": { "value": 4326.9, "min": 4257.3, "max": 4331.31, "hits": 153 },
+        "laminar": { "value": 386.77, "min": 371.27, "max": 393.8, "hits": 169 },
+        "phoenix": { "timeoutSecs": 120 }
       }
     },
     {
@@ -371,10 +426,22 @@
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 67.23, "hits": 299 },
-        "langfuse": { "value": 22.54, "hits": 0 },
-        "laminar": { "value": 17.05, "hits": 0 },
-        "phoenix": { "value": 15108, "hits": 43, "note": "on 100k spans" }
+        "cetra": { "value": 51.98, "min": 51.17, "max": 53.99, "hits": 299 },
+        "langfuse": {
+          "value": 19.62,
+          "min": 19.61,
+          "max": 21.54,
+          "hits": 0,
+          "note": "ClickHouse token index skips unspaced CJK"
+        },
+        "laminar": {
+          "value": 17.36,
+          "min": 16.34,
+          "max": 17.36,
+          "hits": 0,
+          "note": "Quickwit default tokenizer skips unspaced CJK"
+        },
+        "phoenix": { "timeoutSecs": 120 }
       }
     },
     {
@@ -385,10 +452,10 @@
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 8.1, "hits": 0 },
-        "langfuse": { "value": 21.68, "hits": 0 },
-        "laminar": { "value": 15.61, "hits": 0 },
-        "phoenix": { "value": 16273, "hits": 0, "note": "on 100k spans" }
+        "cetra": { "value": 6.39, "min": 6.23, "max": 6.69, "hits": 0 },
+        "langfuse": { "value": 20.94, "min": 20.04, "max": 21.61, "hits": 0 },
+        "laminar": { "value": 16.43, "min": 15.93, "max": 17.78, "hits": 0 },
+        "phoenix": { "timeoutSecs": 120 }
       }
     },
     {
@@ -399,10 +466,10 @@
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 8.25, "hits": 0 },
-        "langfuse": { "value": 20.06, "hits": 0 },
-        "laminar": { "value": 16.57, "hits": 0 },
-        "phoenix": { "value": 16098, "hits": 0, "note": "on 100k spans" }
+        "cetra": { "value": 6.43, "min": 6.38, "max": 6.51, "hits": 0 },
+        "langfuse": { "value": 20.92, "min": 19.58, "max": 24.19, "hits": 0 },
+        "laminar": { "value": 17.25, "min": 17.17, "max": 17.36, "hits": 0 },
+        "phoenix": { "timeoutSecs": 120 }
       }
     },
     {
@@ -413,13 +480,12 @@
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 9.29, "hits": 0 },
-        "langfuse": { "value": 21.87, "hits": 0 },
-        "laminar": { "value": 15.39, "hits": 0 },
-        "phoenix": { "value": 16527, "hits": 0, "note": "on 100k spans" }
+        "cetra": { "value": 7.76, "min": 7.76, "max": 8.74, "hits": 0 },
+        "langfuse": { "value": 19.26, "min": 19.08, "max": 19.79, "hits": 0 },
+        "laminar": { "value": 16.65, "min": 15.85, "max": 17.32, "hits": 0 },
+        "phoenix": { "timeoutSecs": 120 }
       }
     },
-
     {
       "id": "load-list",
       "group": "load",
@@ -428,10 +494,10 @@
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 29.5 },
-        "langfuse": { "value": 225.0 },
-        "laminar": { "value": 612.6 },
-        "phoenix": { "value": 29.5, "note": "on 100k spans, at 50 spans/s" }
+        "cetra": { "value": 5.6, "min": 5.4, "max": 7.3, "p95": 15.0 },
+        "langfuse": { "value": 36.9, "min": 36.9, "max": 37.5, "p95": 60.2 },
+        "laminar": { "value": 502.3, "min": 497.6, "max": 621.2, "p95": 652.5 },
+        "phoenix": { "value": 27.9, "min": 26.7, "max": 38.5, "note": "at 50 spans/s" }
       }
     },
     {
@@ -442,10 +508,10 @@
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 9.6 },
-        "langfuse": { "value": 952.1 },
-        "laminar": { "value": 134.5 },
-        "phoenix": { "value": 38.2, "note": "on 100k spans, at 50 spans/s" }
+        "cetra": { "value": 4.5, "min": 4.3, "max": 4.6, "p95": 5.1 },
+        "langfuse": { "value": 234.3, "min": 219.6, "max": 240.0, "p95": 335.1 },
+        "laminar": { "value": 123.7, "min": 123.1, "max": 125.5, "p95": 160.1 },
+        "phoenix": { "value": 43.4, "min": 42.5, "max": 43.6, "note": "at 50 spans/s" }
       }
     },
     {
@@ -456,10 +522,15 @@
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 40.8 },
-        "langfuse": { "value": 55753, "note": "1,239 errors" },
-        "laminar": { "value": 12846 },
-        "phoenix": { "value": 331.8, "note": "on 100k spans, at 50 spans/s" }
+        "cetra": { "value": 9.8, "min": 9.5, "max": 10.8, "p95": 17.6 },
+        "langfuse": { "value": 1447.4, "min": 1309.9, "max": 1601.5, "p95": 2044.5 },
+        "laminar": {
+          "value": 21316.2,
+          "min": 19909.0,
+          "max": 30820.7,
+          "note": "51 errors run 1, 2 timeouts run 2"
+        },
+        "phoenix": { "value": 291.3, "min": 289.3, "max": 297.6, "note": "at 50 spans/s" }
       }
     },
     {
@@ -470,13 +541,12 @@
       "unit": "MiB",
       "better": "lower",
       "values": {
-        "cetra": { "value": 634.9 },
-        "langfuse": { "value": 4782.1 },
-        "laminar": { "value": 8499.2 },
-        "phoenix": { "value": 860.2, "note": "on 100k spans, at 50 spans/s" }
+        "cetra": { "value": 575.0, "min": 556.3, "max": 580.9 },
+        "langfuse": { "value": 3748.2, "min": 3700.7, "max": 3767.5 },
+        "laminar": { "value": 3287.1, "min": 3218.1, "max": 3503.2 },
+        "phoenix": { "value": 851.6, "min": 719.2, "max": 1005.6, "note": "at 50 spans/s" }
       }
     },
-
     {
       "id": "idle-memory",
       "group": "resources",
@@ -485,10 +555,10 @@
       "unit": "MiB",
       "better": "lower",
       "values": {
-        "cetra": { "value": 100.3 },
-        "langfuse": { "value": 3813.3 },
-        "laminar": { "value": 899.5 },
-        "phoenix": { "value": 825.9 }
+        "cetra": { "value": 86.7, "min": 86.4, "max": 87.8 },
+        "langfuse": { "value": 2920.7, "min": 2614.5, "max": 2930.0 },
+        "laminar": { "value": 835.2, "min": 829.7, "max": 1004.4 },
+        "phoenix": { "value": 524.8, "min": 524.8, "max": 854.1 }
       }
     },
     {
@@ -499,10 +569,10 @@
       "unit": "MiB",
       "better": "lower",
       "values": {
-        "cetra": { "value": 287.5 },
-        "langfuse": { "value": 3332.6 },
-        "laminar": { "value": 6217.8 },
-        "phoenix": { "value": 688.8, "note": "on 100k spans" }
+        "cetra": { "value": 151.1, "min": 148.2, "max": 153.3 },
+        "langfuse": { "value": 2888.3, "min": 2888.2, "max": 3231.2 },
+        "laminar": { "value": 964.1, "min": 879.5, "max": 968.9 },
+        "phoenix": { "value": 632.5, "min": 504.0, "max": 662.6 }
       }
     },
     {
@@ -513,10 +583,10 @@
       "unit": "MiB",
       "better": "lower",
       "values": {
-        "cetra": { "value": 995.9 },
-        "langfuse": { "value": 10970.5 },
-        "laminar": { "value": 24541.9 },
-        "phoenix": { "value": 12619.1, "note": "on 100k spans, scaled to 1M" }
+        "cetra": { "value": 869.76 },
+        "langfuse": { "value": 10965.31 },
+        "laminar": { "value": 24541.89 },
+        "phoenix": { "value": 8844.36 }
       }
     },
     {
@@ -527,10 +597,10 @@
       "unit": "s",
       "better": "lower",
       "values": {
-        "cetra": { "value": 2.89 },
-        "langfuse": { "value": 44.24 },
-        "laminar": { "value": 33.68 },
-        "phoenix": { "value": 27.34 }
+        "cetra": { "value": 2.79, "min": 2.74, "max": 2.88 },
+        "langfuse": { "value": 43.66, "min": 41.87, "max": 54.55 },
+        "laminar": { "value": 33.78, "min": 33.17, "max": 37.64 },
+        "phoenix": { "value": 27.11, "min": 24.32, "max": 29.65 }
       }
     },
     {
@@ -541,9 +611,10 @@
       "unit": "s",
       "better": "lower",
       "values": {
-        "cetra": { "value": 0.9 },
-        "langfuse": { "value": 72.93 },
-        "laminar": { "value": 63.76 }
+        "cetra": { "value": 0.48, "min": 0.41, "max": 0.48 },
+        "langfuse": { "value": 47.27, "min": 46.82, "max": 65.64 },
+        "laminar": { "value": 49.48, "min": 47.09, "max": 54.13 },
+        "phoenix": { "value": 31.89, "min": 30.41, "max": 36.62 }
       }
     },
     {
@@ -562,5 +633,19 @@
     }
   ],
   "headline": ["ingest-rate", "visibility-lag", "search-rare", "disk", "idle-memory"],
-  "home": ["ingest-rate", "visibility-lag", "disk"]
+  "home": ["ingest-rate", "visibility-lag", "disk"],
+  "whereOthersLead": [
+    {
+      "title": "Lower peak memory at low ingest rates",
+      "detail": "Phoenix uses 723 MiB peak memory during its 600-second hold at 150 spans/s and 885 MiB during the 4-user concurrency test at 1.03 req/s; cetra uses 5.3 GiB peak at 40,281 spans/s and 1.1 GiB at 179 req/s."
+    },
+    {
+      "title": "One run at the 42,000 spans/s target missed the 95% bar",
+      "detail": "Two of three 600-second runs for cetra passed at 40,281 and 40,753 spans/s with zero errors; the second run achieved 39,497 spans/s (94.0%, zero errors). A 600-second hold at 40,000 spans/s achieved 38,879 spans/s (97.2%, zero errors, 56.4 ms visibility)."
+    },
+    {
+      "title": "User-id filter matches",
+      "detail": "On the user-id filter test, Langfuse returned in 20.1 ms with zero matches, whereas cetra took 77.2 ms and returned the 7 matching traces."
+    }
+  ]
 }

@@ -1,20 +1,21 @@
 ---
-import BenchmarkCard from "../marketing/components/BenchmarkCard.astro";
-import BenchmarkTable from "../marketing/components/BenchmarkTable.astro";
-import Button from "../marketing/components/Button.astro";
-import Section from "../marketing/components/Section.astro";
-import SectionHeading from "../marketing/components/SectionHeading.astro";
-import { competitorNames, findResult, loadBenchmarks } from "../marketing/data/benchmarks.mjs";
-import { formatDate } from "../marketing/data/compare.mjs";
-import MarketingLayout from "../marketing/layouts/MarketingLayout.astro";
+import BenchmarkCard from "../../marketing/components/BenchmarkCard.astro";
+import BenchmarkTable from "../../marketing/components/BenchmarkTable.astro";
+import Button from "../../marketing/components/Button.astro";
+import Section from "../../marketing/components/Section.astro";
+import SectionHeading from "../../marketing/components/SectionHeading.astro";
+import { competitorNames, findResult, loadBenchmarks } from "../../marketing/data/benchmarks.mjs";
+import { formatDate } from "../../marketing/data/compare.mjs";
+import MarketingLayout from "../../marketing/layouts/MarketingLayout.astro";
 
 const b = loadBenchmarks();
 const names = competitorNames(b);
 const headline = b.headline.map((id) => findResult(b, id));
 
-// Bands alternate ink and raised, starting with ink; the setup band takes the next one.
+// Bands alternate ink and raised, starting with ink; caveats and setup follow in order.
 const tones = ["ink", "raised"] as const;
-const setupTone = tones[b.groups.length % 2];
+const whereTone = tones[b.groups.length % 2];
+const setupTone = tones[(b.groups.length + 1) % 2];
 ---
 
 <MarketingLayout
@@ -30,7 +31,9 @@ const setupTone = tones[b.groups.length % 2];
       id="bench-hero-title"
       lede={`cetra against ${names}, on the same machine with the same traces.`}
     />
-    <p class="muted run">Results as of {formatDate(b.date)} · {b.machine}</p>
+    <p class="muted run">
+      Results as of {formatDate(b.date)} · Medians of {b.runs} runs · {b.machine}
+    </p>
   </Section>
 
   <Section tone="raised" divider labelledby="bench-headline-title">
@@ -57,6 +60,24 @@ const setupTone = tones[b.groups.length % 2];
     ))
   }
 
+  <Section tone={whereTone} divider labelledby="bench-caveats-title">
+    <SectionHeading
+      title="Where others lead"
+      id="bench-caveats-title"
+      lede="Cases where another product used less memory, ran faster, or where cetra missed a target bar."
+    />
+    <ul class="caveats" role="list">
+      {
+        b.whereOthersLead.map((caveat) => (
+          <li class="caveat">
+            <h3 class="caveat-title">{caveat.title}</h3>
+            <p class="muted caveat-detail">{caveat.detail}</p>
+          </li>
+        ))
+      }
+    </ul>
+  </Section>
+
   <Section tone={setupTone} divider labelledby="bench-setup-title">
     <SectionHeading
       title="How it was run"
@@ -72,26 +93,26 @@ const setupTone = tones[b.groups.length % 2];
       <dd>{b.dataset}</dd>
     </dl>
     <div class="products" tabindex="0" role="region" aria-label="Products and versions">
-    <table class="fact-table">
-      <thead>
-        <tr>
-          <th scope="col">Product</th>
-          <th scope="col">Version</th>
-          <th scope="col">What runs</th>
-        </tr>
-      </thead>
-      <tbody>
-        {
-          b.products.map((p) => (
-            <tr>
-              <th scope="row">{p.name}</th>
-              <td>{p.version}</td>
-              <td>{p.setup}</td>
-            </tr>
-          ))
-        }
-      </tbody>
-    </table>
+      <table class="fact-table">
+        <thead>
+          <tr>
+            <th scope="col">Product</th>
+            <th scope="col">Version</th>
+            <th scope="col">What runs</th>
+          </tr>
+        </thead>
+        <tbody>
+          {
+            b.products.map((p) => (
+              <tr>
+                <th scope="row">{p.name}</th>
+                <td>{p.version}</td>
+                <td>{p.setup}</td>
+              </tr>
+            ))
+          }
+        </tbody>
+      </table>
     </div>
     <p>The load generator, the setups and the exact commands are in the repository.</p>
     <div class="actions">
@@ -109,6 +130,27 @@ const setupTone = tones[b.groups.length % 2];
   }
   .run {
     margin-top: var(--space-5);
+    font-size: var(--text-sm);
+  }
+  .caveats {
+    list-style: none;
+    margin: var(--space-6) 0 0;
+    padding: 0;
+    display: grid;
+    gap: var(--space-4);
+  }
+  .caveat {
+    padding: var(--space-5);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+  }
+  .caveat-title {
+    font-size: var(--text-base);
+    font-weight: 600;
+  }
+  .caveat-detail {
+    margin-top: var(--space-2);
     font-size: var(--text-sm);
   }
   .setup {
