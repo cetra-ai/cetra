@@ -1,5 +1,7 @@
 # Demo org
 
+**Superseded by D-C-35 (2026-12-02):** the server-side demo org and `tools/demo` were removed; the Demo org runs in the browser (`docs/plans/c-web-ui/demo-org-client.md`).
+
 Status: DO1–DO6 implemented on 2026-11-18 on three branches: `claude/demo-org-impl` (DO1–DO3), `claude/demo-web` (DO4, cut from DO2), `claude/demo-gen` (DO5–DO6), not merged. Reviewed (Sonnet): no blocker; the minors are fixed. Not verified: the demo image (no Docker on the build machine), a run against a real cell, the UI in a browser. The control-plane requests below are pending.
 
 Cross-cutting (server, web, tools). Plan for 7 phases, DO1–DO7, each one commit, done in order. Do one phase, nothing more. Decision **D187**; spec 08 § Demo org, spec 09 (`GET /api/auth/me`, `GET /api/v1/orgs`, 429), spec 11 § Navigation → Demo org, spec 12 § Configuration (`demo.*`) and § Demo org.
