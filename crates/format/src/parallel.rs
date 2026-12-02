@@ -661,20 +661,7 @@ where
         threads.min(len)
     };
     if workers <= 1 {
-        let mut items = items;
-        let mut result = None;
-        let _done = run_worker(
-            &ctx,
-            BatchWorker {
-                inner: BatchWorkerInner::Sequential {
-                    items: &mut items,
-                    result: &mut result,
-                },
-            },
-        );
-        return result.unwrap_or(Err(FormatError::Corrupt {
-            reason: "parallel worker missing sequential result",
-        }));
+        return run_batch_sequential(ctx, items, run_worker);
     }
 
     let mut slots = Vec::with_capacity(len);

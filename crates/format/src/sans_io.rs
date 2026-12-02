@@ -23,6 +23,7 @@ use crate::reader::{
 /// Output of a completed [`OpenMachine`].
 ///
 /// Manual `Debug` logs the metadata summary, `tail_start` and `tail.len()` only, never the tail bytes.
+#[derive(Clone)]
 pub struct OpenedCetraMeta {
     pub meta: CetraFileMeta,
     /// Start offset of the initial tail prefetch (`tail_start..file_len`).

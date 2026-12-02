@@ -10,6 +10,7 @@ pub mod nested;
 pub mod numeric;
 pub mod zonemap;
 
+#[cfg(feature = "write")]
 use std::fmt;
 use std::sync::Arc;
 
@@ -56,14 +57,15 @@ use crate::format::{
 use crate::format::{write_framed_block_adaptive, write_framed_block_with_min_savings};
 use crate::types::{PhysicalType, ScalarValue};
 
-pub use alp::{
-    ALP_MAX_EXP, decode_alp_body, decode_alp_selected, decode_alp_take, encode_alp_body,
-};
+#[cfg(feature = "write")]
+pub use alp::encode_alp_body;
+pub use alp::{ALP_MAX_EXP, decode_alp_body, decode_alp_selected, decode_alp_take};
 pub use dict::{
-    DICT_HEADER_LEN, DICT_PASSTHROUGH_MAX_BYTES, DictBuildMode, DictBuilder, DictValueKind,
-    FileDict as CodecFileDict, L0_DICT_MAX_ENTRIES, decode_dict_codes_body, decode_dict_selected,
-    encode_dict_codes_body as encode_dict_codes,
+    DICT_HEADER_LEN, DICT_PASSTHROUGH_MAX_BYTES, DictValueKind, FileDict as CodecFileDict,
+    L0_DICT_MAX_ENTRIES, decode_dict_codes_body, decode_dict_selected,
 };
+#[cfg(feature = "write")]
+pub use dict::{DictBuildMode, DictBuilder, encode_dict_codes_body as encode_dict_codes};
 #[cfg(feature = "write")]
 pub use fsst::encode_fsst_body;
 pub use fsst::{
@@ -74,13 +76,13 @@ pub use fsst::{
 pub use nested::encode_shredded_residual_block;
 #[cfg(feature = "write")]
 pub use nested::encode_shredded_subcol;
+#[cfg(feature = "write")]
+pub use nested::{ShreddedMapBlocks, select_shredded_keys, shred_map};
 pub use nested::{
-    ShreddedMapBlocks, ShreddedSubCol, decode_nested_column_selected,
-    decode_shredded_residual_block, decode_shredded_residual_block_keys_only,
-    decode_shredded_residual_block_selected, decode_shredded_subcol,
-    decode_shredded_subcol_in_map_only, decode_shredded_subcol_selected, decode_single_map_key,
-    select_shredded_keys, shred_map, unshred_map, unshred_map_keys_only_selected,
-    unshred_map_selected,
+    ShreddedSubCol, decode_nested_column_selected, decode_shredded_residual_block,
+    decode_shredded_residual_block_keys_only, decode_shredded_residual_block_selected,
+    decode_shredded_subcol, decode_shredded_subcol_in_map_only, decode_shredded_subcol_selected,
+    decode_single_map_key, unshred_map, unshred_map_keys_only_selected, unshred_map_selected,
 };
 pub use zonemap::{
     ZoneMapSummary, ZonePred, ZoneValue, compute_zone_map as block_zone_map,
@@ -147,6 +149,7 @@ impl<'a> FastUtf8Ref<'a> {
 }
 
 /// Encoding and compression profile controlling speed vs. density trade-offs.
+#[cfg(feature = "write")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WriteProfile {
     /// Fast self-contained single-pass profile (`Const`, `Rle`, `ForBitpack`/`DeltaBitpack` via
@@ -163,7 +166,7 @@ pub(crate) fn zstd_or_lz4_codec() -> Codec {
     Codec::Zstd
 }
 
-#[cfg(miri)]
+#[cfg(all(miri, feature = "write"))]
 #[inline]
 pub(crate) fn zstd_or_lz4_codec() -> Codec {
     Codec::Lz4
@@ -189,6 +192,7 @@ pub(crate) fn preferred_block_codec(
 }
 
 /// Encoded mini-block payload and metadata prior to framing and outer compression.
+#[cfg(feature = "write")]
 #[derive(Clone)]
 pub struct EncodedMiniBlock {
     /// Chosen column encoding (`0..=16`).
@@ -211,6 +215,7 @@ pub struct EncodedMiniBlock {
     pub preferred_codec: Codec,
 }
 
+#[cfg(feature = "write")]
 impl fmt::Debug for EncodedMiniBlock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("EncodedMiniBlock")
@@ -225,6 +230,7 @@ impl fmt::Debug for EncodedMiniBlock {
     }
 }
 
+#[cfg(feature = "write")]
 impl EncodedMiniBlock {
     /// Frames this mini-block into `out` (unless inline `ConstNull`/`Const`) and
     /// returns the completed [`BlockEntry`].

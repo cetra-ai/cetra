@@ -2,29 +2,31 @@
 //! `StructEncoded`, `ShreddedListHeader`, and `ShreddedMap` (with promoted key sub-columns,
 //! key-dict residual, and `decode_single_map_key` fast path).
 
+#[cfg(feature = "write")]
 use std::collections::HashMap;
 use std::fmt;
+#[cfg(feature = "write")]
 use std::hash::BuildHasherDefault;
 use std::sync::Arc;
 
 use crate::bitmap::Bitmap;
 #[cfg(feature = "write")]
 use crate::codec::EncodedMiniBlock;
+use crate::codec::FastUtf8Ref;
 #[cfg(feature = "write")]
 use crate::codec::WriteProfile;
 #[cfg(feature = "write")]
-#[cfg(feature = "write")]
 use crate::codec::dict::DictBuilder;
-#[cfg(feature = "write")]
 #[cfg(feature = "write")]
 use crate::codec::dict::DictValueKind;
 #[cfg(feature = "write")]
+use crate::codec::dict::FastSliceHasher;
 #[cfg(feature = "write")]
 use crate::codec::dict::encode_dict_codes_body;
 use crate::codec::dict::{
-    DICT_PASSTHROUGH_MAX_BYTES, FastSliceHasher, FileDict, decode_dict_codes_body,
-    decode_dict_column, decode_dict_selected, dict_logical_materialized_bytes,
-    materialize_from_dict, sum_varlen_take_bytes,
+    DICT_PASSTHROUGH_MAX_BYTES, FileDict, decode_dict_codes_body, decode_dict_column,
+    decode_dict_selected, dict_logical_materialized_bytes, materialize_from_dict,
+    sum_varlen_take_bytes,
 };
 #[cfg(feature = "write")]
 use crate::codec::fsst::encode_fsst_body;
@@ -32,7 +34,6 @@ use crate::codec::fsst::{
     FsstBlockView, FsstSubchunkedView, decode_fsst_binary_subchunked, decode_fsst_utf8,
     decode_fsst_utf8_selected_with_flag, decode_fsst_utf8_subchunked,
 };
-#[cfg(feature = "write")]
 #[cfg(feature = "write")]
 use crate::codec::numeric::encode_plain_body;
 #[cfg(feature = "write")]
@@ -49,23 +50,25 @@ use crate::codec::numeric::{
 #[cfg(feature = "write")]
 use crate::codec::preferred_block_codec;
 #[cfg(feature = "write")]
+use crate::codec::utf8_bytes_at;
+#[cfg(feature = "write")]
 use crate::codec::zonemap::ZoneMapSummary;
 #[cfg(feature = "write")]
 use crate::codec::zonemap::compute_zone_map;
 #[cfg(feature = "write")]
-#[cfg(feature = "write")]
 use crate::codec::zonemap::count_col_nulls;
-use crate::codec::{FastUtf8Ref, utf8_bytes_at};
 use crate::column::{
     BinaryBuffer, DecodedColumn, DecodedDictColumn, DecodedFlat, DecodedFlatColumn, MapUtf8Buffer,
     RawUtf8Buffer,
 };
 #[cfg(feature = "write")]
 use crate::format::BLOCK_FLAG_ALL_NULL;
+#[cfg(feature = "write")]
+use crate::format::MAX_SHREDDED_KEYS;
 use crate::format::{
     BLOCK_FLAG_CONST_EMPTY_COLLECTION, BLOCK_FLAG_FSST_SUBCHUNKED, BLOCK_FLAG_HAS_NULLS,
     BLOCK_FLAG_NO_INLINE_PAYLOADS, BLOCK_FLAG_PLAIN_SUBCHUNKED, BlockEntry, Codec, Encoding,
-    MAX_NESTING_DEPTH, MAX_SHREDDED_KEYS,
+    MAX_NESTING_DEPTH,
 };
 #[cfg(feature = "write")]
 use crate::simd::bitpack::min_bits_u32;
@@ -76,6 +79,7 @@ use crate::types::{FormatField, MAX_FIXED_BINARY_WIDTH, PhysicalType, ScalarValu
 use crate::{FormatError, MAX_BLOCK_RAW_BYTES, MAX_DICT_BYTES};
 
 /// Minimum fraction of rows (`1 / 20` = 5%) required to promote a `MapUtf8` key.
+#[cfg(feature = "write")]
 const SHRED_MIN_PCT_DENOM: usize = 20;
 
 /// One promoted key sub-column produced by [`shred_map`].
@@ -102,6 +106,7 @@ impl fmt::Debug for ShreddedSubCol {
 
 /// Output of shredding a `MapUtf8` [`DecodedFlatColumn`] against a list of promoted keys.
 #[derive(Clone)]
+#[cfg(feature = "write")]
 pub struct ShreddedMapBlocks {
     /// Promoted key names in sub-column order.
     pub promoted_keys: Vec<String>,
@@ -113,6 +118,7 @@ pub struct ShreddedMapBlocks {
     pub residual_counts: Vec<u32>,
 }
 
+#[cfg(feature = "write")]
 impl fmt::Debug for ShreddedMapBlocks {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ShreddedMapBlocks")
@@ -128,6 +134,7 @@ impl fmt::Debug for ShreddedMapBlocks {
 ///
 /// If a key appears multiple times in the same row, it counts as 1 row for presence.
 /// For high-cardinality dynamic maps (e.g. `W4` with 5,000 distinct keys), returns `vec![]`.
+#[cfg(feature = "write")]
 pub fn select_shredded_keys(map: &MapUtf8Buffer) -> Vec<String> {
     let total_rows = map.len();
     if total_rows == 0 || map.entry_count() == 0 {
@@ -192,6 +199,7 @@ pub fn select_shredded_keys(map: &MapUtf8Buffer) -> Vec<String> {
 /// `attributes`, `metadata`, and `resource_attributes`) round-trip with exact
 /// `DecodedFlatColumn::semantic_eq` when `promoted_keys` is sorted; unsorted input maps preserve
 /// logical key-value pairs per row.
+#[cfg(feature = "write")]
 pub fn shred_map(
     col: &DecodedFlatColumn,
     promoted_keys: &[String],

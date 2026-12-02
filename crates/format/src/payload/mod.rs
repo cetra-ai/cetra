@@ -28,7 +28,9 @@ use crate::format::{
     MAX_BLOCK_RAW_BYTES, MAX_CHUNKS_PER_ROW, MAX_REF_CHAIN_DEPTH, MAX_ROWS_PER_FILE,
     check_decompress_bounds, decompress_checked, decompress_checked_into,
 };
-use crate::simd::bitpack::{zigzag_decode_i64, zigzag_encode_i64};
+use crate::simd::bitpack::zigzag_decode_i64;
+#[cfg(feature = "write")]
+use crate::simd::bitpack::zigzag_encode_i64;
 
 /// Mode byte at offset 0 of a sub-chunked `PayloadRefs` mini-block body (`0`/`1` = monolithic
 /// null-flag prefix, `2` = independently compressed 1024-row sub-chunks with outer `Codec::None`,
@@ -65,6 +67,7 @@ const PAYLOAD_REFS_SUBCHUNK_ENTRY_LEN: usize = 9;
 /// Maximum lookback distance (`1..=32`) allowed by the wire decoder for `PayloadRefs` delta rows.
 const MAX_TAIL_SHARE_BACK: usize = 32;
 /// Encoder lookback window (`1..=8`) for fast `PayloadRefs` tail-sharing.
+#[cfg(feature = "write")]
 const ENCODE_TAIL_SHARE_BACK: usize = 8;
 /// Tag for inline payload bytes (`<= 256 B`, or up to `u16::MAX`).
 const TAG_INLINE: u8 = 0;
@@ -105,6 +108,7 @@ impl fmt::Debug for PayloadRefRow {
 }
 
 /// Encodes `rows` using null-bitmap prefix + tail-sharing keyframe/delta compression.
+#[cfg(feature = "write")]
 pub fn encode_payload_refs(rows: &[PayloadRefRow], out: &mut Vec<u8>) -> Result<(), FormatError> {
     let _ = encode_payload_refs_with_inline_mode(rows, false, out)?;
     Ok(())
@@ -112,6 +116,7 @@ pub fn encode_payload_refs(rows: &[PayloadRefRow], out: &mut Vec<u8>) -> Result<
 
 /// Encodes `rows` using either monolithic `TAG_INLINE` or `SplitInline` `TAG_SPLIT_INLINE`,
 /// returning `true` if any `Chunks` row contains `>= 2` chunks.
+#[cfg(feature = "write")]
 fn encode_payload_refs_with_inline_mode(
     rows: &[PayloadRefRow],
     use_split_inline_tag: bool,
@@ -246,6 +251,7 @@ fn encode_payload_refs_with_inline_mode(
 }
 
 /// Fast `L0Fast` encoder emitting `TAG_INLINE` / `TAG_KEYFRAME` directly without tail-sharing.
+#[cfg(feature = "write")]
 pub fn encode_payload_refs_l0_direct(
     rows: &[PayloadRefRow],
     out: &mut Vec<u8>,
@@ -4076,6 +4082,7 @@ fn scan_payload_refs_inline_substring_monolithic(
     Ok((results, consumed_inline))
 }
 
+#[cfg(feature = "write")]
 fn common_prefix_len(a: &[(u16, u32)], b: &[(u16, u32)]) -> usize {
     a.iter().zip(b.iter()).take_while(|(x, y)| x == y).count()
 }
@@ -4105,6 +4112,7 @@ fn add_budget(current: usize, delta: usize, max_bytes: usize) -> Result<usize, F
     Ok(next)
 }
 
+#[cfg(feature = "write")]
 fn encode_varint_u64(mut val: u64, out: &mut Vec<u8>) {
     while val >= 0x80 {
         out.push(((val as u8) & 0x7F) | 0x80);

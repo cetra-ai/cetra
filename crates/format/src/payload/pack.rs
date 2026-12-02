@@ -3025,22 +3025,44 @@ pub(crate) fn unpack_pack_coalesced_ranges(
         });
     }
 
+    if plan.spans.len() != plan.members.len() {
+        return Err(FormatError::Corrupt {
+            reason: "coalesced pack plan span and member counts differ",
+        });
+    }
+
     let mut out = vec![Bytes::new(); ranges.len()];
     for ((span, members), span_bytes) in plan.spans.iter().zip(&plan.members).zip(fetched) {
-        let expected = span.end - span.start;
+        let expected = span
+            .end
+            .checked_sub(span.start)
+            .ok_or(FormatError::Corrupt {
+                reason: "coalesced pack span end precedes start",
+            })?;
         if span_bytes.len() as u64 != expected {
             return Err(FormatError::Corrupt {
                 reason: "short read on coalesced pack frame span",
             });
         }
         for &idx in members {
-            let r = &ranges[idx];
+            let r = ranges.get(idx).ok_or(FormatError::Corrupt {
+                reason: "coalesced pack member index out of range",
+            })?;
+            let rel_start_u64 = r
+                .start
+                .checked_sub(span.start)
+                .ok_or(FormatError::Corrupt {
+                    reason: "coalesced pack range starts before its span",
+                })?;
+            let rel_end_u64 = r.end.checked_sub(span.start).ok_or(FormatError::Corrupt {
+                reason: "coalesced pack range ends before its span",
+            })?;
             let rel_start =
-                usize::try_from(r.start - span.start).map_err(|_| FormatError::BoundsExceeded {
+                usize::try_from(rel_start_u64).map_err(|_| FormatError::BoundsExceeded {
                     reason: "coalesced pack range start overflows usize",
                 })?;
             let rel_end =
-                usize::try_from(r.end - span.start).map_err(|_| FormatError::BoundsExceeded {
+                usize::try_from(rel_end_u64).map_err(|_| FormatError::BoundsExceeded {
                     reason: "coalesced pack range end overflows usize",
                 })?;
             if rel_start > rel_end || rel_end > span_bytes.len() {
@@ -4564,10 +4586,21 @@ impl ChunkPackReader {
                 reason: "posting bucket fetch count mismatch",
             });
         }
+        if out.len() != bucket_ids.len() {
+            return Err(FormatError::Corrupt {
+                reason: "posting bucket plan slot count mismatch",
+            });
+        }
         let mut decoded_missing: Vec<(u16, Arc<PostingBucket>)> = Vec::with_capacity(missing.len());
         for (m, raw) in missing.into_iter().zip(fetched) {
-            let expected = (m.range.end - m.range.start) as usize;
-            if raw.len() != expected {
+            let expected = m
+                .range
+                .end
+                .checked_sub(m.range.start)
+                .ok_or(FormatError::Corrupt {
+                    reason: "posting bucket range end precedes start",
+                })?;
+            if raw.len() as u64 != expected {
                 return Err(FormatError::Corrupt {
                     reason: "short read on pb02 posting bucket",
                 });
@@ -4586,7 +4619,10 @@ impl ChunkPackReader {
             }
             for (i, slot) in out.iter_mut().enumerate() {
                 if slot.is_none() {
-                    let cached = cache.get(&bucket_ids[i]).ok_or(FormatError::Corrupt {
+                    let bid = bucket_ids.get(i).ok_or(FormatError::Corrupt {
+                        reason: "posting bucket plan slot index out of range",
+                    })?;
+                    let cached = cache.get(bid).ok_or(FormatError::Corrupt {
                         reason: "posting bucket cache missing after decode",
                     })?;
                     *slot = Some(Arc::clone(cached));
@@ -4783,11 +4819,22 @@ impl ChunkPackReader {
                 reason: "read_ranges returned wrong EB01 posting bucket count",
             });
         }
+        if tail_out.len() != tail_bids.len() || head_out.len() != head_bids.len() {
+            return Err(FormatError::Corrupt {
+                reason: "EB01 posting bucket plan slot count mismatch",
+            });
+        }
         let mut decoded_missing: Vec<((bool, u16), Arc<PostingBucket>)> =
             Vec::with_capacity(missing.len());
         for (m, raw) in missing.into_iter().zip(fetched) {
-            let expected = (m.range.end - m.range.start) as usize;
-            if raw.len() != expected {
+            let expected = m
+                .range
+                .end
+                .checked_sub(m.range.start)
+                .ok_or(FormatError::Corrupt {
+                    reason: "EB01 posting bucket range end precedes start",
+                })?;
+            if raw.len() as u64 != expected {
                 return Err(FormatError::Corrupt {
                     reason: "short read on EB01 posting bucket",
                 });
@@ -4810,21 +4857,23 @@ impl ChunkPackReader {
         }
         for (i, slot) in tail_out.iter_mut().enumerate() {
             if slot.is_none() {
-                let cached = cache
-                    .get(&(true, tail_bids[i]))
-                    .ok_or(FormatError::Corrupt {
-                        reason: "EB01 tail posting bucket cache missing after decode",
-                    })?;
+                let bid = tail_bids.get(i).ok_or(FormatError::Corrupt {
+                    reason: "EB01 tail posting bucket plan slot index out of range",
+                })?;
+                let cached = cache.get(&(true, *bid)).ok_or(FormatError::Corrupt {
+                    reason: "EB01 tail posting bucket cache missing after decode",
+                })?;
                 *slot = Some(Arc::clone(cached));
             }
         }
         for (i, slot) in head_out.iter_mut().enumerate() {
             if slot.is_none() {
-                let cached = cache
-                    .get(&(false, head_bids[i]))
-                    .ok_or(FormatError::Corrupt {
-                        reason: "EB01 head posting bucket cache missing after decode",
-                    })?;
+                let bid = head_bids.get(i).ok_or(FormatError::Corrupt {
+                    reason: "EB01 head posting bucket plan slot index out of range",
+                })?;
+                let cached = cache.get(&(false, *bid)).ok_or(FormatError::Corrupt {
+                    reason: "EB01 head posting bucket cache missing after decode",
+                })?;
                 *slot = Some(Arc::clone(cached));
             }
         }
@@ -8178,6 +8227,34 @@ pub(crate) mod tests {
         assert!(empty_only.spans.is_empty());
         let out = unpack_pack_coalesced_ranges(&[3..3, 7..7], &empty_only, vec![]).unwrap();
         assert_eq!(out, vec![Bytes::new(), Bytes::new()]);
+
+        // Corrupt plans: span and member counts differ, and a member index past `ranges`.
+        let refetch = || -> Vec<Bytes> {
+            plan.spans
+                .iter()
+                .map(|s| Bytes::copy_from_slice(&buf[s.start as usize..s.end as usize]))
+                .collect()
+        };
+        let no_members = PackCoalescedPlan {
+            spans: plan.spans.clone(),
+            members: Vec::new(),
+        };
+        assert!(matches!(
+            unpack_pack_coalesced_ranges(&ranges, &no_members, refetch()),
+            Err(FormatError::Corrupt {
+                reason: "coalesced pack plan span and member counts differ"
+            })
+        ));
+        let bad_member = PackCoalescedPlan {
+            spans: plan.spans.clone(),
+            members: vec![vec![0, 99], vec![1]],
+        };
+        assert!(matches!(
+            unpack_pack_coalesced_ranges(&ranges, &bad_member, refetch()),
+            Err(FormatError::Corrupt {
+                reason: "coalesced pack member index out of range"
+            })
+        ));
     }
 
     #[test]

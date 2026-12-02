@@ -53,7 +53,9 @@ use crate::column::{
 #[cfg(feature = "write")]
 use crate::format::compress_guarded;
 use crate::format::{Codec, DICT_MAGIC, decompress_checked};
-use crate::simd::bitpack::{min_bits_u32, pack_u32, packed_bytes_len, unpack_u32, unpack_u32_at};
+#[cfg(feature = "write")]
+use crate::simd::bitpack::{min_bits_u32, pack_u32};
+use crate::simd::bitpack::{packed_bytes_len, unpack_u32, unpack_u32_at};
 use crate::types::{MAX_FIXED_BINARY_WIDTH, PhysicalType, ScalarValue};
 use crate::{FormatError, MAX_BLOCK_RAW_BYTES, MAX_DICT_BYTES};
 
@@ -559,6 +561,7 @@ fn validate_dict_entries(values: &DecodedFlatColumn, sorted: bool) -> Result<(),
 }
 
 /// Profile mode for [`DictBuilder`].
+#[cfg(feature = "write")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DictBuildMode {
     /// Bounded insertion-order dictionary (`<= max_entries`, default 4096).
@@ -574,11 +577,13 @@ pub enum DictBuildMode {
 }
 
 /// Builds a [`FileDict`] and row codes from a [`DecodedFlatColumn`].
+#[cfg(feature = "write")]
 #[derive(Debug, Clone)]
 pub struct DictBuilder {
     mode: DictBuildMode,
 }
 
+#[cfg(feature = "write")]
 impl DictBuilder {
     /// Creates an `L0Fast` dictionary builder capped at `4096` entries.
     pub fn l0_fast() -> Self {
@@ -705,6 +710,7 @@ fn flat_row_bytes(col: &DecodedFlatColumn, row: usize) -> Option<&[u8]> {
     }
 }
 
+#[cfg(feature = "write")]
 fn build_flat_from_slices(
     kind: DictValueKind,
     slices: &[&[u8]],
@@ -782,6 +788,7 @@ fn build_flat_from_slices(
 }
 
 /// Encodes `u32` dictionary codes (without leading row null bitmap) using `ForBitpack` or `Rle`.
+#[cfg(feature = "write")]
 pub fn encode_dict_codes_body(
     codes: &[u32],
     nulls: Option<&Bitmap>,
@@ -2039,6 +2046,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "write")]
     #[test]
     fn decode_dict_selected_parity_small_large_forbitpack_rle_and_all_null() {
         let row_count = 128usize;
@@ -2141,6 +2149,7 @@ mod tests {
         assert_dict_selected_parity(&bin_body, row_count, Some(&nulls), &f32_dec);
     }
 
+    #[cfg(feature = "write")]
     #[test]
     fn decode_dict_selected_empty_mask_rejects_out_of_bounds_codes() {
         let dict = FileDict::from_flat(
@@ -2306,6 +2315,7 @@ mod tests {
         ));
     }
 
+    #[cfg(feature = "write")]
     #[test]
     fn pass16c_decode_dict_selected_dense_small_dict_fast_path_parity_and_corrupt_oob() {
         let row_count = 256usize;
@@ -2375,6 +2385,7 @@ mod tests {
         ));
     }
 
+    #[cfg(feature = "write")]
     #[test]
     fn pass22_dict_max_entry_len_fast_path_and_exact_fallback() {
         // 1. Empty dicts -> max_entry_len == 0 across all 4 DictValueKinds.

@@ -5354,7 +5354,6 @@ pub(crate) struct StreamingL0Payload {
 
 #[cfg(feature = "write")]
 impl StreamingL0Payload {
-    #[cfg(feature = "write")]
     pub(super) fn from_bytes(buf: Bytes) -> Result<Self, FormatError> {
         let parsed = ParsedL0Payload::parse(buf)?;
         Ok(Self {
@@ -5365,7 +5364,6 @@ impl StreamingL0Payload {
         })
     }
 
-    #[cfg(feature = "write")]
     pub(crate) fn read_chunk(&mut self, cid: u32) -> Result<&[u8], FormatError> {
         let loc = *self.chunks.get(cid as usize).ok_or(FormatError::Corrupt {
             reason: "L0 chunk_id out of bounds",

@@ -1310,10 +1310,8 @@ struct U24Set {
 
 #[cfg(feature = "write")]
 impl U24Set {
-    #[cfg(feature = "write")]
     const EMPTY: u32 = u32::MAX;
 
-    #[cfg(feature = "write")]
     fn with_estimated_keys(est_keys: usize) -> Self {
         let cap = est_keys
             .saturating_mul(2)
@@ -1330,7 +1328,6 @@ impl U24Set {
     }
 
     #[inline]
-    #[cfg(feature = "write")]
     fn insert(&mut self, key: u32) {
         if self.len >= self.grow_at {
             self.grow();
@@ -1351,7 +1348,6 @@ impl U24Set {
     }
 
     #[inline]
-    #[cfg(feature = "write")]
     fn insert_trigrams(&mut self, bytes: &[u8]) {
         for w in bytes.windows(3) {
             self.insert(trigram_key_u24(w[0], w[1], w[2]));
@@ -1359,7 +1355,6 @@ impl U24Set {
     }
 
     #[cold]
-    #[cfg(feature = "write")]
     fn grow(&mut self) {
         let new_cap = self.slots.len() * 2;
         let bits = new_cap.trailing_zeros();
@@ -1382,12 +1377,10 @@ impl U24Set {
     }
 
     #[inline]
-    #[cfg(feature = "write")]
     fn len(&self) -> usize {
         self.len
     }
 
-    #[cfg(feature = "write")]
     fn into_keys(self) -> Vec<u32> {
         let mut out = Vec::with_capacity(self.len);
         for k in self.slots {
@@ -1790,7 +1783,6 @@ fn encode_pb02_bucket(
 #[cfg(feature = "write")]
 impl PostingBuilder {
     /// Creates an empty 1024-shard builder for the given posting granularity.
-    #[cfg(feature = "write")]
     pub(crate) fn new(granularity: PackPostingGranularity) -> Self {
         Self {
             granularity,
@@ -1801,7 +1793,6 @@ impl PostingBuilder {
     }
 
     /// Appends one frame's extracted trigram keys into the 1024 shards.
-    #[cfg(feature = "write")]
     pub(crate) fn push_frame(
         &mut self,
         frame_id: u32,
@@ -1841,7 +1832,6 @@ impl PostingBuilder {
     /// Appends one chunk-edge byte slice for `unit_id`, applying SIMD ASCII lowercasing plus
     /// conditional `K`/`ſ` folding (matching [`extract_frame_trigram_keys`] and
     /// [`TrigramBloom::insert_bytes_ilike_folded`]).
-    #[cfg(feature = "write")]
     pub(crate) fn push_bytes_ilike_folded(&mut self, unit_id: u32, bytes: &[u8]) {
         if bytes.len() < 3 {
             return;
@@ -1873,7 +1863,6 @@ impl PostingBuilder {
     }
 
     /// Sorts, deduplicates, hybrid-downgrades, and encodes all buckets in parallel across `write_threads`.
-    #[cfg(feature = "write")]
     pub(crate) fn finish(
         self,
         unit_count: u32,
@@ -1894,7 +1883,6 @@ impl PostingBuilder {
 
     /// Sorts, deduplicates, hybrid-downgrades, and encodes all buckets in parallel across
     /// `write_threads`, optionally forcing an exact power-of-two `forced_buckets` count.
-    #[cfg(feature = "write")]
     pub(crate) fn finish_with_buckets(
         self,
         unit_count: u32,

@@ -15,6 +15,8 @@ use bytes::{Bytes, BytesMut};
 use crate::FormatError;
 use crate::format::FLAG_HAS_PACK_PATHS;
 #[cfg(not(target_arch = "wasm32"))]
+use crate::format::validate_relative_pack_path;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::payload::pack::{ChunkPackReader, PackToc};
 use crate::reader::CetraFileMeta;
 #[cfg(not(target_arch = "wasm32"))]
@@ -1350,6 +1352,7 @@ impl DirPackResolver {
         if (meta.postscript.flags & FLAG_HAS_PACK_PATHS) != 0 {
             for &pack_id in &meta.schema_meta.pack_ids {
                 if let PackLocation::RelativePath(path) = resolve_pack_location(meta, pack_id)? {
+                    validate_relative_pack_path(&path)?;
                     explicit_paths.insert(pack_id, path);
                 }
             }
@@ -2308,5 +2311,27 @@ mod tests {
         let nested = DirPackResolver::for_cetra_file(dir.path().join("a/b.cetra"), &meta).unwrap();
         assert_eq!(nested.parent_dir, dir.path().join("a"));
         assert!(nested.explicit_paths.is_empty());
+    }
+
+    #[cfg(all(feature = "write", not(target_arch = "wasm32")))]
+    #[test]
+    fn dir_pack_resolver_for_cetra_file_rejects_unsafe_pack_paths() {
+        let mut meta = CetraFileMeta::read_from(
+            &SliceReader::new(crate::sans_io::tests::small_cetra_bytes()),
+            None,
+        )
+        .unwrap();
+        meta.schema_meta.pack_ids = vec![[0x42u8; 16]];
+        meta.schema_meta.embedded_pack = None;
+        meta.postscript.flags |= FLAG_HAS_PACK_PATHS;
+        for bad in ["../escape.ctpk", "/abs/p.ctpk"] {
+            meta.schema_meta.pack_paths = vec![bad.to_string()];
+            assert!(matches!(
+                DirPackResolver::for_cetra_file("x.cetra", &meta),
+                Err(FormatError::Corrupt { .. })
+            ));
+        }
+        meta.schema_meta.pack_paths = vec!["packs/ok.ctpk".to_string()];
+        assert!(DirPackResolver::for_cetra_file("x.cetra", &meta).is_ok());
     }
 }

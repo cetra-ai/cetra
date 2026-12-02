@@ -1331,6 +1331,11 @@ pub(crate) fn unpack_coalesced_blocks(
             reason: "read_ranges returned unexpected span count",
         });
     }
+    if groups.len() != coalesced.len() {
+        return Err(FormatError::Corrupt {
+            reason: "coalesced block groups and spans differ in count",
+        });
+    }
 
     let mut map = HashMap::with_capacity(groups.iter().map(Vec::len).sum());
     for ((span, items), bytes) in coalesced.iter().zip(groups).zip(fetched) {
@@ -1446,4 +1451,21 @@ pub(crate) fn resolve_time_column(
         });
     }
     Ok(Some(cidx))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unpack_coalesced_blocks_rejects_group_span_count_mismatch() {
+        let coalesced = std::slice::from_ref(&(0u64..4));
+        let groups: Vec<Vec<(u64, u64)>> = Vec::new();
+        assert!(matches!(
+            unpack_coalesced_blocks(coalesced, &groups, vec![Bytes::from_static(b"abcd")]),
+            Err(FormatError::Corrupt {
+                reason: "coalesced block groups and spans differ in count"
+            })
+        ));
+    }
 }

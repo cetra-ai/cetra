@@ -109,7 +109,7 @@ impl ChunkRowIndexCache {
     }
 
     /// For a non-inline section: the touched non-empty buckets of `(pack_idx, cids)` that are not cached yet, with
-    /// their absolute ranges in the pack. Returns `vec![]` for an inline section, empty `cids`, or no index entries.
+    /// their absolute ranges in the .cetra file. Returns `vec![]` for an inline section, empty `cids`, or no index entries.
     pub(crate) fn plan_missing_bucket_ranges(
         &self,
         pack_idx: u16,
@@ -162,6 +162,11 @@ impl ChunkRowIndexCache {
         let nb = usize::from(self.header.num_buckets);
         let mut decoded: Vec<(usize, Arc<ChunkRowIndexBucket>)> = Vec::with_capacity(fetched.len());
         for (bid, bytes) in fetched {
+            if *bid >= nb {
+                return Err(FormatError::Corrupt {
+                    reason: "chunk row index bucket id out of range",
+                });
+            }
             let bucket = ChunkRowIndexBucket::decode(
                 bytes,
                 *bid,
@@ -2594,7 +2599,29 @@ mod tests {
     use crate::FormatError;
     use crate::format::LazyIndexKind;
     use crate::io::SliceReader;
-    use crate::payload::chunk_row_index::ChunkRowIndexBuilder;
+    use crate::payload::chunk_row_index::{ChunkRowIndexBuilder, ChunkRowIndexHeader};
+
+    use super::ChunkRowIndexCache;
+
+    #[test]
+    fn install_fetched_buckets_rejects_bucket_id_past_num_buckets() {
+        let header = ChunkRowIndexHeader {
+            flags: 0,
+            num_buckets: 2,
+            total_rows: 0,
+            entry_count: 0,
+            bucket_offsets: vec![0, 0, 0],
+            payloads_rel_off: 0,
+        };
+        let cache = ChunkRowIndexCache::new(0, header, None);
+        // Bucket id 2 is out of range for two buckets, even with an empty (early-return) body.
+        assert!(matches!(
+            cache.install_fetched_buckets(&[(2, bytes::Bytes::new())]),
+            Err(FormatError::Corrupt {
+                reason: "chunk row index bucket id out of range"
+            })
+        ));
+    }
 
     #[test]
     fn cr01_header_total_rows_mismatch_is_rejected() {

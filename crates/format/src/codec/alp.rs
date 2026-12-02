@@ -10,7 +10,9 @@ use std::cmp::Ordering;
 
 use crate::bitmap::Bitmap;
 
-use crate::simd::bitpack::{min_bits_u64, pack_u64, unpack_u64, unpack_u64_at};
+#[cfg(feature = "write")]
+use crate::simd::bitpack::{min_bits_u64, pack_u64};
+use crate::simd::bitpack::{unpack_u64, unpack_u64_at};
 use crate::{FormatError, MAX_BLOCK_RAW_BYTES};
 
 /// Maximum `exp` / `fac` index in ALP (`0..=18`).
@@ -21,9 +23,11 @@ pub const ALP_MAX_EXP: u8 = 18;
 const ALP_DIV_MODE_FLAG: u8 = 0x80;
 
 /// Maximum exact integer magnitude representable cleanly in ALP (`2^52`).
+#[cfg(feature = "write")]
 const ALP_MAX_SAFE_INT: f64 = (1i64 << 52) as f64;
 
 /// Maximum sample size used to select `(exp, fac)`.
+#[cfg(feature = "write")]
 const ALP_SAMPLE_LIMIT: usize = 32;
 
 /// Powers of 10 (`10^0 ..= 10^18`).
@@ -38,6 +42,7 @@ const FRAC10: [f64; 19] = [
     1e-15, 1e-16, 1e-17, 1e-18,
 ];
 
+#[cfg(feature = "write")]
 #[inline]
 fn try_scale_exact(v: f64, exp: u8, fac: u8, div_mode: bool) -> Option<i64> {
     if !v.is_finite() {
@@ -69,6 +74,7 @@ fn unscale(scaled: i64, exp: u8, fac: u8, div_mode: bool) -> f64 {
     }
 }
 
+#[cfg(feature = "write")]
 fn pick_best_params(values: &[f64], nulls: Option<&Bitmap>) -> (u8, u8, bool) {
     let mut samples = [0.0f64; ALP_SAMPLE_LIMIT];
     let mut sample_count = 0usize;
@@ -172,6 +178,7 @@ fn pick_best_params(values: &[f64], nulls: Option<&Bitmap>) -> (u8, u8, bool) {
 ///
 /// Returns `Ok(None)` if `values` is empty, `values.len() > 65_536`, exception rate
 /// exceeds 25%, or the encoded body is not `< 75%` of raw `values.len() * 8`.
+#[cfg(feature = "write")]
 pub fn encode_alp_body(
     values: &[f64],
     nulls: Option<&Bitmap>,
@@ -657,6 +664,7 @@ pub fn decode_alp_selected(
 mod tests {
     use super::*;
 
+    #[cfg(feature = "write")]
     #[test]
     fn decode_alp_rejects_mismatched_length_and_nulls_before_allocating() {
         // 13-byte header claiming 8M rows (64 MiB) with bit_width=1 (needs 1 MiB packed)
@@ -780,6 +788,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "write")]
     #[test]
     fn decode_alp_take_and_selected_bit_exact_parity() {
         let n = 1300usize;
@@ -855,6 +864,7 @@ mod tests {
         assert_alp_sparse_parity(&crafted, crafted_n, Some(&crafted_nulls));
     }
 
+    #[cfg(feature = "write")]
     #[test]
     fn decode_alp_take_and_selected_reject_corrupt_inputs() {
         let vals: Vec<f64> = (0..64).map(|i| (i as f64) * 0.5 + 0.25).collect();

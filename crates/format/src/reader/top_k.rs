@@ -1771,6 +1771,11 @@ impl CetraReader {
         spec: TopKSpec,
         has_payload_sub: bool,
     ) -> Result<Option<SharedTopKP1Plan>, FormatError> {
+        if candidates.len() != prebuilt_plans.len() {
+            return Err(FormatError::Corrupt {
+                reason: "top_k prebuilt plans and candidates differ in count",
+            });
+        }
         if candidates.len() < 2 {
             return Ok(None);
         }
@@ -1894,6 +1899,38 @@ impl CetraReader {
 /// `ordered_rows` order, and reconciles the memory `Reservation`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn concat_and_reorder_top_k_batches(
+    proj_schema: &Arc<FormatSchema>,
+    proj_indices: &[usize],
+    ordered_rows: &[u64],
+    sorted_rows: &[u64],
+    already_in_order: bool,
+    taken: Vec<DecodedBatch>,
+    mut res: Option<&mut (dyn MemoryBudget + '_)>,
+    res_before: Option<usize>,
+) -> Result<Vec<DecodedBatch>, FormatError> {
+    let outcome = concat_and_reorder_top_k_batches_inner(
+        proj_schema,
+        proj_indices,
+        ordered_rows,
+        sorted_rows,
+        already_in_order,
+        taken,
+        res.as_deref_mut(),
+        res_before,
+    );
+    // Roll the budget back to `res_before` on every error path, so no caller can leak the
+    // intermediate concat and reorder reservations.
+    if outcome.is_err()
+        && let (Some(r), Some(before)) = (res, res_before)
+        && r.size() > before
+    {
+        r.shrink(r.size() - before);
+    }
+    outcome
+}
+
+#[allow(clippy::too_many_arguments)]
+fn concat_and_reorder_top_k_batches_inner(
     proj_schema: &Arc<FormatSchema>,
     proj_indices: &[usize],
     ordered_rows: &[u64],
@@ -3426,6 +3463,10 @@ mod tests {
                     .unwrap()
                     .is_none()
             );
+            assert!(matches!(
+                r.plan_shared_top_k_p1_wave(&c, &plans[..1], spec, false),
+                Err(FormatError::Corrupt { .. })
+            ));
         }
     }
 }
