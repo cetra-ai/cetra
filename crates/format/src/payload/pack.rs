@@ -3186,7 +3186,12 @@ pub(crate) fn check_chunks_budget_with_toc(
             }
         }
         if seen_frames.insert(loc.frame_id) {
-            let entry = &toc.frames[loc.frame_id as usize];
+            let entry = toc
+                .frames
+                .get(loc.frame_id as usize)
+                .ok_or(FormatError::Corrupt {
+                    reason: "frame_id out of bounds",
+                })?;
             *total_frame_bytes = total_frame_bytes
                 .checked_add(entry.raw_len as usize)
                 .ok_or(FormatError::BoundsExceeded {
@@ -3395,7 +3400,7 @@ pub(crate) fn prepare_frame_chunk_groups_for_toc(
 
 /// Steps 1–4 of `read_trigram_section_uncached`: `Ok(None)` when `trigram_len == 0`, then the
 /// length, overflow and bounds checks, returning the section's absolute range.
-pub(crate) fn trigram_section_bounds_for_toc(
+fn trigram_section_bounds_for_toc(
     toc: &PackToc,
     data_end: u64,
     file_len: u64,

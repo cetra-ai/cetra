@@ -2,6 +2,8 @@
 //!
 //! A machine never performs I/O. [`OpenMachine::poll`] / [`PackOpenMachine::poll`] report the byte
 //! range the caller must read next (`NeedRange`), and the caller feeds the bytes back with `feed`.
+//! [`PackFetchMachine`] and [`PackSearchMachine`] do the same for chunk fetches and substring
+//! searches over a `.ctpk` pack.
 //! The parsing and validation live in the prefix/finish steps of `reader::meta` and
 //! `payload::pack`; the machines only sequence them, so blocking, `Send` async and `wasm32`
 //! callers share one implementation.
@@ -503,7 +505,14 @@ impl TailResolvedWave {
                     span_bytes.push(match suffix {
                         None => buf,
                         Some(suffix) => {
-                            let mut joined = BytesMut::with_capacity(buf.len() + suffix.len());
+                            let total = buf
+                                .len()
+                                .checked_add(suffix.len())
+                                .filter(|&n| n <= isize::MAX as usize)
+                                .ok_or(FormatError::BoundsExceeded {
+                                    reason: "straddling range exceeds usize",
+                                })?;
+                            let mut joined = BytesMut::with_capacity(total);
                             joined.extend_from_slice(&buf);
                             joined.extend_from_slice(&suffix);
                             joined.freeze()
@@ -538,8 +547,13 @@ fn split_trailing_dict(
     Ok(fetched)
 }
 
-/// `(cid, start, end)` of each chunk inside its decoded frame, for [`NeedleMatcher::scan_frame_chunks`].
-fn frame_chunk_spans(toc: &PackToc, cids: &[u32]) -> Result<Vec<(u32, usize, usize)>, FormatError> {
+/// `(cid, start, end)` of each chunk inside its decoded frame of `decoded_len` bytes, for
+/// [`NeedleMatcher::scan_frame_chunks`].
+fn frame_chunk_spans(
+    toc: &PackToc,
+    cids: &[u32],
+    decoded_len: usize,
+) -> Result<Vec<(u32, usize, usize)>, FormatError> {
     cids.iter()
         .map(|&cid| {
             let loc = toc.chunks.get(cid as usize).ok_or(FormatError::Corrupt {
@@ -551,6 +565,11 @@ fn frame_chunk_spans(toc: &PackToc, cids: &[u32]) -> Result<Vec<(u32, usize, usi
                 .ok_or(FormatError::Corrupt {
                     reason: "chunk slice offset overflow",
                 })?;
+            if end > decoded_len {
+                return Err(FormatError::Corrupt {
+                    reason: "chunk slice out of decoded frame bounds",
+                });
+            }
             Ok((cid, start, end))
         })
         .collect()
@@ -764,7 +783,6 @@ impl PackFetchMachine {
                 reason: "pack fetch frame count mismatch",
             });
         }
-        let dict = self.decoded_dict.clone();
         let mut dict_decomp = PackFrameDecompressor::new();
         let mut out = HashMap::new();
         for ((fid, cids), raw) in frame_groups.iter().zip(&frames) {
@@ -773,7 +791,7 @@ impl PackFetchMachine {
                 *fid,
                 raw,
                 cids,
-                dict.as_deref(),
+                self.decoded_dict.as_deref(),
                 &mut dict_decomp,
             )? {
                 out.insert(cid, bytes);
@@ -1221,7 +1239,6 @@ impl PackSearchMachine {
                 reason: "pack search frame count mismatch",
             });
         }
-        let dict = self.decoded_dict.clone();
         let mut dict_decomp = PackFrameDecompressor::new();
         let mut matching = Vec::new();
         let mut retained = HashMap::new();
@@ -1233,7 +1250,7 @@ impl PackSearchMachine {
                     *fid,
                     raw,
                     cids,
-                    dict.as_deref(),
+                    self.decoded_dict.as_deref(),
                     &mut dict_decomp,
                 )? {
                     if matcher.matches(&bytes) {
@@ -1252,7 +1269,7 @@ impl PackSearchMachine {
                               decoded: &[u8],
                               cids: &[u32]|
              -> Result<Option<()>, FormatError> {
-                let chunks = frame_chunk_spans(&toc, cids)?;
+                let chunks = frame_chunk_spans(&toc, cids, decoded.len())?;
                 state.0.scan_frame_chunks(decoded, &chunks, &mut state.1);
                 Ok(None)
             };
@@ -1262,7 +1279,7 @@ impl PackSearchMachine {
                     *fid,
                     raw,
                     cids,
-                    dict.as_deref(),
+                    self.decoded_dict.as_deref(),
                     &mut dict_decomp,
                     &mut scan,
                     &scan_frame,
@@ -1555,6 +1572,8 @@ pub(crate) mod tests {
     #[cfg(feature = "write")]
     use crate::io::{SimulatedS3Config, SimulatedS3Reader};
     #[cfg(feature = "write")]
+    use crate::payload::pack::check_chunks_budget_with_toc;
+    #[cfg(feature = "write")]
     use crate::payload::pack::{ChunkPackBuilder, ChunkPackReader, PackWriteOptions};
     #[cfg(feature = "write")]
     use crate::payload::search::search_pack_chunks;
@@ -1668,6 +1687,10 @@ pub(crate) mod tests {
         loop {
             match m.poll().unwrap() {
                 PackFetchStep::NeedRanges(ranges) => {
+                    assert!(
+                        matches!(m.poll(), Ok(PackFetchStep::NeedRanges(r)) if r == ranges),
+                        "poll must be idempotent while awaiting feed"
+                    );
                     let bufs = ranges
                         .iter()
                         .map(|r| reader.read_range(r.clone()).unwrap())
@@ -1693,6 +1716,10 @@ pub(crate) mod tests {
         loop {
             match m.poll().unwrap() {
                 PackSearchStep::NeedRanges(ranges) => {
+                    assert!(
+                        matches!(m.poll(), Ok(PackSearchStep::NeedRanges(r)) if r == ranges),
+                        "poll must be idempotent while awaiting feed"
+                    );
                     let bufs = ranges
                         .iter()
                         .map(|r| reader.read_range(r.clone()).unwrap())
@@ -1892,10 +1919,33 @@ pub(crate) mod tests {
         assert!(opened_tail.retained_tail.is_some());
         assert!(opened_tail.inline_dict_framed.is_some());
         let mut m = PackFetchMachine::new(&opened_tail, None, true, &all_ids).unwrap();
-        assert!(matches!(m.poll().unwrap(), PackFetchStep::Done(_)));
+        let PackFetchStep::Done(chunks) = m.poll().unwrap() else {
+            panic!("dictionary in the tail needs no wire wave");
+        };
+        for cid in &all_ids {
+            assert_eq!(chunks[cid].as_ref(), payloads[*cid as usize].as_slice());
+        }
         assert!(
             m.decoded_dict().is_some(),
             "dictionary not reported after the tail decode"
+        );
+
+        // (b2) A fresh open with no inline dictionary: the trailing range lies in the retained tail,
+        // so `has_trailing_dict` is served with no wire wave.
+        let mut opened_b2 = drive_open(&remote, true);
+        opened_b2.inline_dict_framed = None;
+        assert!(opened_b2.retained_tail.is_some());
+        assert!(opened_b2.toc.dict_cache.get().is_none());
+        let mut m = PackFetchMachine::new(&opened_b2, None, true, &all_ids).unwrap();
+        let PackFetchStep::Done(chunks) = m.poll().unwrap() else {
+            panic!("trailing dictionary in the tail needs no wire wave");
+        };
+        for cid in &all_ids {
+            assert_eq!(chunks[cid].as_ref(), payloads[*cid as usize].as_slice());
+        }
+        assert!(
+            m.decoded_dict().is_some(),
+            "trailing dictionary not decoded from the tail"
         );
 
         // (a) Uncached trailing dictionary on the wire: the tail starts at the end of the data
@@ -1908,6 +1958,10 @@ pub(crate) mod tests {
         let chunks = loop {
             match m.poll().unwrap() {
                 PackFetchStep::NeedRanges(ranges) => {
+                    assert!(
+                        matches!(m.poll(), Ok(PackFetchStep::NeedRanges(r)) if r == ranges),
+                        "poll must be idempotent while awaiting feed"
+                    );
                     let bufs = ranges
                         .iter()
                         .map(|r| remote.read_range(r.clone()).unwrap())
@@ -1979,6 +2033,7 @@ pub(crate) mod tests {
         let opened_remote = drive_open(&remote, true);
         let ts_off = opened_local.toc.postscript.trigram_off;
         let posting_off = ts_off - u64::from(opened_local.toc.postscript.posting_len);
+        let data_end = opened_local.data_end;
         // The tail starts at the trigram section: TS03 is inline, PB02 and frames are remote.
         let opened_pb_remote = drive_open_hint(&remote, true, hint_from(file_len, ts_off));
         assert!(opened_pb_remote.inline_trigram.is_some());
@@ -2064,6 +2119,124 @@ pub(crate) mod tests {
             assert!(waves.is_empty(), "needle {needle:?} used waves");
         }
 
+        // Case 7b: on a fresh open with TS03 and PB02 on the wire, a needle under 3 bytes reads neither
+        // section and leaves the trigram cache empty.
+        for needle in [&b"N"[..], &b"EE"[..]] {
+            let opened = drive_open_hint(&remote, true, hint_from(file_len, data_end));
+            assert!(opened.inline_trigram.is_none() && opened.inline_posting.is_none());
+            let machine =
+                PackSearchMachine::new(&opened, None, true, needle.to_vec(), false, None, false)
+                    .unwrap();
+            let (output, waves) = drive_search(machine, &remote);
+            assert!(
+                waves
+                    .iter()
+                    .flatten()
+                    .all(|r| r.end <= ts_off || r.start >= data_end),
+                "needle {needle:?} read the trigram or posting section: {waves:?}"
+            );
+            assert!(opened.toc.trigram_cache.get().is_none());
+            assert_eq!(
+                output.matching_chunks,
+                search_pack_chunks(&reference, needle, false).unwrap()
+            );
+        }
+
+        // Case 7c: the empty needle without retention needs no wave, even on a non-tail open.
+        let machine =
+            PackSearchMachine::new(&opened_local, None, false, Vec::new(), false, None, false)
+                .unwrap();
+        let (output, waves) = drive_search(machine, &local);
+        assert!(waves.is_empty(), "empty needle used waves {waves:?}");
+        assert_eq!(
+            output.matching_chunks,
+            search_pack_chunks(&reference, b"", false).unwrap()
+        );
+
+        // Case 9c: a fresh open with TS03 and PB02 on the wire: a hit takes three waves, TS03 then
+        // PB02 then the frames.
+        let opened_cold = drive_open_hint(&remote, true, hint_from(file_len, data_end));
+        assert!(opened_cold.inline_trigram.is_none() && opened_cold.inline_posting.is_none());
+        let machine = PackSearchMachine::new(
+            &opened_cold,
+            None,
+            true,
+            b"NEEDLE_017".to_vec(),
+            false,
+            None,
+            false,
+        )
+        .unwrap();
+        let (output, waves) = drive_search(machine, &remote);
+        assert_eq!(waves.len(), 3, "cold hit waves: {waves:?}");
+        assert!(
+            waves[0]
+                .iter()
+                .all(|r| r.start >= ts_off && r.end <= data_end)
+        );
+        assert!(
+            waves[1]
+                .iter()
+                .all(|r| r.start >= posting_off && r.end <= ts_off)
+        );
+        assert!(waves[2].iter().all(|r| r.end <= posting_off));
+        assert_eq!(
+            output.matching_chunks,
+            search_pack_chunks(&reference, b"NEEDLE_017", false).unwrap()
+        );
+
+        // Straddling retained tail: the tail starts inside PB02, so the buckets come partly from the
+        // wire and partly from the tail, and the frames lie outside the tail.
+        let opened_straddle = drive_open_hint(&remote, true, hint_from(file_len, posting_off + 1));
+        assert_eq!(
+            opened_straddle.retained_tail.as_ref().map(|(s, _)| *s),
+            Some(posting_off + 1)
+        );
+        for needle in [&b"NEEDLE_017"[..], &b"TOKEN"[..]] {
+            for retain in [false, true] {
+                let machine = PackSearchMachine::new(
+                    &opened_straddle,
+                    None,
+                    true,
+                    needle.to_vec(),
+                    false,
+                    None,
+                    retain,
+                )
+                .unwrap();
+                let (output, _) = drive_search(machine, &remote);
+                assert_eq!(
+                    output.matching_chunks,
+                    search_pack_chunks(&reference, needle, false).unwrap(),
+                    "straddle needle {needle:?}"
+                );
+            }
+        }
+
+        // The tail starts at PB02 and the inline copy is cleared: PB02 is served from the retained
+        // tail, so no wave reaches the posting section (0-wire-range `after_trigram` path).
+        let mut opened_pb_tail = drive_open_hint(&remote, true, hint_from(file_len, posting_off));
+        opened_pb_tail.inline_posting = None;
+        let machine = PackSearchMachine::new(
+            &opened_pb_tail,
+            None,
+            true,
+            b"NEEDLE_017".to_vec(),
+            false,
+            None,
+            false,
+        )
+        .unwrap();
+        let (output, waves) = drive_search(machine, &remote);
+        assert!(
+            waves.iter().flatten().all(|r| r.end <= posting_off),
+            "posting bucket read from the wire: {waves:?}"
+        );
+        assert_eq!(
+            output.matching_chunks,
+            search_pack_chunks(&reference, b"NEEDLE_017", false).unwrap()
+        );
+
         // Case 8: an absent needle is rejected by the trigram bloom: no frame or posting range is read.
         let machine = PackSearchMachine::new(
             &drive_open_hint(&remote, true, hint_from(file_len, ts_off)),
@@ -2091,11 +2264,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         let (output, waves) = drive_search(machine, &remote);
-        assert!(
-            waves.len() == 2 || waves.len() == 3,
-            "PB02 case used {} waves",
-            waves.len()
-        );
+        assert_eq!(waves.len(), 2, "PB02 case waves: {waves:?}");
         assert!(
             waves[0]
                 .iter()
@@ -2122,6 +2291,139 @@ pub(crate) mod tests {
             waves.iter().flatten().all(|r| r.end <= posting_off),
             "local search read {waves:?}"
         );
+
+        // Dictionary-compressed pack: (a) the dictionary is in the retained tail, (b) it is a trailing
+        // wire range, (c) a cached dictionary is reused with no wire read of it, and (d) it is kept on
+        // a bloom-rejected early exit.
+        let (dbytes, dpayloads) = pack_fixture_with_dict();
+        let dfile_len = dbytes.len() as u64;
+        let dref = ChunkPackReader::open(Arc::new(SliceReader::new(dbytes.clone()))).unwrap();
+        let dlocal = SliceReader::new(dbytes.clone());
+        let dremote = remote_reader(&dbytes);
+        let dopened_local = drive_open(&dlocal, false);
+        let dps = &dopened_local.toc.postscript;
+        let dict_range = dps.dict_off..dps.dict_off + u64::from(dps.dict_len);
+        let dts_off = dps.trigram_off;
+        let ddata_end = dopened_local.data_end;
+        let dneedle: &[u8] = b"NEEDLE_01234";
+        let dexpected = search_pack_chunks(&dref, dneedle, false).unwrap();
+
+        let dfull = drive_open(&dremote, true);
+        assert!(dfull.inline_dict_framed.is_some());
+        let machine =
+            PackSearchMachine::new(&dfull, None, true, dneedle.to_vec(), false, None, true)
+                .unwrap();
+        let (out_a, _) = drive_search(machine, &dremote);
+        assert_eq!(out_a.matching_chunks, dexpected);
+        for cid in &dexpected {
+            assert_eq!(
+                out_a.retained_chunks[cid].as_ref(),
+                dpayloads[*cid as usize].as_slice()
+            );
+        }
+        assert!(out_a.decoded_dict.is_some());
+
+        let dcold = drive_open_hint(&dremote, true, hint_from(dfile_len, ddata_end));
+        assert!(dcold.inline_dict_framed.is_none());
+        let machine =
+            PackSearchMachine::new(&dcold, None, true, dneedle.to_vec(), false, None, true)
+                .unwrap();
+        let (out_b, waves_b) = drive_search(machine, &dremote);
+        assert_eq!(out_b.matching_chunks, dexpected);
+        assert!(
+            waves_b
+                .iter()
+                .flatten()
+                .any(|r| r.start <= dict_range.start && dict_range.end <= r.end),
+            "trailing dictionary range was not read: {waves_b:?}"
+        );
+        let d = out_b
+            .decoded_dict
+            .expect("dictionary decoded from the trailing range");
+
+        let dcached = drive_open_hint(&dremote, true, hint_from(dfile_len, ddata_end));
+        let machine = PackSearchMachine::new(
+            &dcached,
+            Some(Arc::clone(&d)),
+            true,
+            dneedle.to_vec(),
+            false,
+            None,
+            false,
+        )
+        .unwrap();
+        let (out_c, waves_c) = drive_search(machine, &dremote);
+        assert_eq!(out_c.matching_chunks, dexpected);
+        assert!(
+            waves_c
+                .iter()
+                .flatten()
+                .all(|r| r.end <= dict_range.start || r.start >= dict_range.end),
+            "cached dictionary was read from the wire: {waves_c:?}"
+        );
+        assert!(Arc::ptr_eq(out_c.decoded_dict.as_ref().unwrap(), &d));
+
+        let dtrigram = drive_open_hint(&dremote, true, hint_from(dfile_len, dts_off));
+        let machine = PackSearchMachine::new(
+            &dtrigram,
+            Some(Arc::clone(&d)),
+            true,
+            b"QQQQ_ABSENT_9".to_vec(),
+            false,
+            None,
+            false,
+        )
+        .unwrap();
+        let (out_d, waves_d) = drive_search(machine, &dremote);
+        assert!(out_d.matching_chunks.is_empty());
+        assert!(waves_d.is_empty(), "bloom-rejected needle read {waves_d:?}");
+        assert!(Arc::ptr_eq(out_d.decoded_dict.as_ref().unwrap(), &d));
+
+        // Non-contiguous frames: the frame table order differs from the file order, so the planner must
+        // not assume contiguity and the matches stay strictly ascending with exact retained bytes.
+        let mut nc_toc = (*opened_local.toc).clone();
+        assert!(nc_toc.frames.len() >= 2);
+        nc_toc.frames.swap(0, 1);
+        for loc in &mut nc_toc.chunks {
+            loc.frame_id = match loc.frame_id {
+                0 => 1,
+                1 => 0,
+                other => other,
+            };
+        }
+        nc_toc.frames_contiguous = false;
+        nc_toc.postscript.trigram_len = 0;
+        let mut opened_nc = opened_local.clone();
+        opened_nc.toc = Arc::new(nc_toc);
+        for needle in [&b"NEEDLE_017"[..], &b"TOKEN"[..], &b""[..]] {
+            let expected = search_pack_chunks(&reference, needle, false).unwrap();
+            for retain in [false, true] {
+                let machine = PackSearchMachine::new(
+                    &opened_nc,
+                    None,
+                    false,
+                    needle.to_vec(),
+                    false,
+                    None,
+                    retain,
+                )
+                .unwrap();
+                let (output, _) = drive_search(machine, &local);
+                assert!(output.matching_chunks.windows(2).all(|w| w[0] < w[1]));
+                assert_eq!(
+                    output.matching_chunks, expected,
+                    "non-contiguous {needle:?}"
+                );
+                if retain {
+                    for cid in &expected {
+                        assert_eq!(
+                            output.retained_chunks[cid].as_ref(),
+                            payloads[*cid as usize].as_slice()
+                        );
+                    }
+                }
+            }
+        }
 
         // Case 11: search misuse is sticky Failed, and feeding a machine not awaiting input is Corrupt.
         let mut m = PackSearchMachine::new(
@@ -2201,5 +2503,31 @@ pub(crate) mod tests {
         let debug = format!("{output:?}");
         assert!(!debug.contains("lorem"));
         assert!(!debug.contains("NEEDLE"));
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn pack_machines_reject_corrupt_toc_frame_and_chunk_bounds() {
+        let (bytes, _payloads) = pack_fixture();
+        let local = SliceReader::new(bytes);
+        let opened = drive_open(&local, false);
+
+        // A chunk slice that runs past its decoded frame is Corrupt, not a panic.
+        let mut toc = (*opened.toc).clone();
+        toc.chunks[0].offset_in_frame = 10;
+        toc.chunks[0].raw_len = 100;
+        assert!(matches!(
+            super::frame_chunk_spans(&toc, &[0u32], 109),
+            Err(FormatError::Corrupt { .. })
+        ));
+        assert!(super::frame_chunk_spans(&toc, &[0u32], 110).is_ok());
+
+        // An out-of-bounds frame id is Corrupt in the budget check, without indexing the frame table.
+        let mut toc = (*opened.toc).clone();
+        toc.chunks[0].frame_id = u32::MAX;
+        assert!(matches!(
+            check_chunks_budget_with_toc(&toc, &[0u32], &mut 0, &mut 0),
+            Err(FormatError::Corrupt { .. })
+        ));
     }
 }
