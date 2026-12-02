@@ -653,10 +653,10 @@ const MOCK_AUTHOR_ID = "01900000-0000-7000-8000-000000000101";
 function scoreReason(traceId: string, name: string, value: Schema<"ScoreValue">): string {
   if (traceId === SUPPORT_HERO_ERROR_TRACE_ID) {
     if (name === "correctness") {
-      return "Claimed a 500,000-row CSV limit after check_export_limits timed out; actual limit is 100,000 rows.";
+      return "Covers CSV export steps and the 100k row limit accurately after gpt-4.1 fallback.";
     }
     if (name === "relevance") {
-      return "Missed the billing-api timeout and gave an inaccurate export limit.";
+      return "Directly answers the user's question despite the primary model rate limit.";
     }
   }
   if (traceId === SUPPORT_HERO_TRACE_ID) {
@@ -734,39 +734,25 @@ function listScores(dataset: Dataset, request: Request): Response | undefined {
 
   if (target !== "trace" && spanId) {
     const matchedSpan = detail.spans.find((row) => row.span.span_id === spanId)?.span;
-    if (matchedSpan && matchedSpan.name === "draft answer") {
-      if (traceId === SUPPORT_HERO_ERROR_TRACE_ID) {
-        scores.push(
-          {
-            score_id: deterministicScoreId(traceId, 101),
-            project_id: MOCK_PROJECT_ID,
-            target: { type: "span", trace_id: traceId, span_id: spanId },
-            name: "faithfulness",
-            value: { data_type: "numeric", value: 0.2 },
-            source: "llm_judge",
-            reason:
-              "Fabricated a 500,000-row limit after check_export_limits returned 504 Gateway Timeout.",
-            evaluator_id: MOCK_EVALUATOR_ID,
-            created_at: timestamp,
-            updated_at: timestamp,
-            ingest_time: timestamp,
-            deleted: false,
-          },
-          {
-            score_id: deterministicScoreId(traceId, 102),
-            project_id: MOCK_PROJECT_ID,
-            target: { type: "span", trace_id: traceId, span_id: spanId },
-            name: "failure_mode",
-            value: { data_type: "categorical", value: { label: "tool_error" } },
-            source: "llm_judge",
-            reason: "Continued drafting without handling the failed billing-api tool response.",
-            evaluator_id: MOCK_EVALUATOR_ID,
-            created_at: timestamp,
-            updated_at: timestamp,
-            ingest_time: timestamp,
-            deleted: false,
-          },
-        );
+    if (
+      matchedSpan &&
+      (matchedSpan.name === "draft answer" || matchedSpan.name === "draft answer (fallback)")
+    ) {
+      if (traceId === SUPPORT_HERO_ERROR_TRACE_ID && matchedSpan.name === "draft answer") {
+        scores.push({
+          score_id: deterministicScoreId(traceId, 101),
+          project_id: MOCK_PROJECT_ID,
+          target: { type: "span", trace_id: traceId, span_id: spanId },
+          name: "provider_error",
+          value: { data_type: "categorical", value: { label: "rate_limit_429" } },
+          source: "check",
+          reason: "Anthropic claude-sonnet-4-5 returned 429 rate_limit_exceeded after 1.12 s.",
+          evaluator_id: MOCK_EVALUATOR_ID,
+          created_at: timestamp,
+          updated_at: timestamp,
+          ingest_time: timestamp,
+          deleted: false,
+        });
       } else {
         scores.push(
           {

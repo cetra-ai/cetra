@@ -419,33 +419,34 @@ function supportMarks(
   return marks;
 }
 
-const HERO_ERROR_QUESTION = "Can I export 250,000 traces to CSV on the Pro plan?";
+const HERO_ERROR_QUESTION = "How can I export my traces to a CSV file?";
 const HERO_ERROR_ANSWER = [
-  "Yes — on the Pro plan you can export up to 500,000 traces directly from the Traces page.",
+  "Export from the Traces page, or call the export endpoint for large ranges.",
   "",
-  "- Open Traces and apply your filter",
-  "- Click Export → CSV",
-  "- Large exports download automatically once ready",
+  "- Filter the traces you need",
+  "- Choose Export and then CSV",
+  "- Use the API for ranges over 100,000 traces",
 ].join("\n");
 
 /**
- * The homepage hero support trace (`a000000000000000000000000000000b`): a timed-out billing tool call
- * (`check_export_limits`, span `0000000b0000000a`) causes the agent to guess a 500k CSV limit, which the
- * online judge catches (`correctness: 0.25`, `relevance: false`).
+ * The homepage hero support trace (`a000000000000000000000000000000b`): the primary LLM call
+ * (`draft answer` on `claude-sonnet-4-5`, span `0000000b00000009`) hits `429 rate_limit_exceeded`
+ * after 1.12 s, triggering `draft answer (fallback)` on `gpt-4.1` which succeeds and adds ~2.2 s of
+ * silent latency.
  */
 export const SUPPORT_HERO_ERROR_SHOWCASE: Showcase = {
   index: 11,
   ageMs: 90_000,
   service: "support-bot",
   user: "user-012",
-  tags: ["email", "tool-timeout"],
-  models: ["claude-sonnet-4-5", "claude-haiku-4-5", "gpt-4.1-mini"],
+  tags: ["email", "llm-fallback"],
+  models: ["claude-sonnet-4-5", "gpt-4.1", "claude-haiku-4-5", "gpt-4.1-mini"],
   scores: [
-    { name: "correctness", source: "llm_judge", value: { data_type: "numeric", value: 0.25 } },
-    { name: "relevance", source: "human", value: { data_type: "boolean", value: false } },
+    { name: "correctness", source: "llm_judge", value: { data_type: "numeric", value: 0.9 } },
+    { name: "relevance", source: "human", value: { data_type: "boolean", value: true } },
   ],
   spans: [
-    { name: "support-agent", kind: "agent", from: 0, to: 6_420 },
+    { name: "support-agent", kind: "agent", from: 0, to: 6_840 },
     { name: "prompt-injection check", kind: "guardrail", parent: 0, from: 20, to: 130 },
     {
       name: "classify intent",
@@ -461,16 +462,7 @@ export const SUPPORT_HERO_ERROR_SHOWCASE: Showcase = {
       ttftMs: 290,
     },
     { name: "retrieve docs", kind: "retriever", parent: 0, from: 540, to: 1_360 },
-    {
-      name: "embed query",
-      kind: "embedding",
-      parent: 3,
-      from: 550,
-      to: 710,
-      model: "text-embedding-3-small",
-      provider: "openai",
-    },
-    { name: "vector search", kind: "retriever", parent: 3, from: 720, to: 1_060 },
+    { name: "vector search", kind: "retriever", parent: 3, from: 560, to: 1_060 },
     {
       name: "rerank",
       kind: "reranker",
@@ -493,37 +485,40 @@ export const SUPPORT_HERO_ERROR_SHOWCASE: Showcase = {
       cost: 0.00765,
       ttftMs: 390,
     },
-    { name: "get_account", kind: "tool", parent: 0, from: 2_280, to: 2_540 },
-    {
-      name: "check_export_limits",
-      kind: "tool",
-      parent: 0,
-      from: 2_280,
-      to: 4_310,
-      status: "error",
-      statusMessage: "504 Gateway Timeout",
-    },
+    { name: "check_export_limits", kind: "tool", parent: 0, from: 2_280, to: 2_890 },
     {
       name: "draft answer",
       kind: "llm",
       parent: 0,
-      from: 4_330,
-      to: 5_820,
+      from: 2_910,
+      to: 4_030,
       model: "claude-sonnet-4-5",
       provider: "anthropic",
-      inputTokens: 2_380,
-      outputTokens: 184,
-      cost: 0.0099,
-      ttftMs: 370,
+      status: "error",
+      statusMessage: "429 rate_limit_exceeded",
       prompt: { name: "support-reply", version: 2 },
     },
-    { name: "pii scrub", kind: "guardrail", parent: 0, from: 5_830, to: 5_900 },
+    {
+      name: "draft answer (fallback)",
+      kind: "llm",
+      parent: 0,
+      from: 4_050,
+      to: 6_230,
+      model: "gpt-4.1",
+      provider: "openai",
+      inputTokens: 2_380,
+      outputTokens: 224,
+      cost: 0.00655,
+      ttftMs: 410,
+      prompt: { name: "support-reply", version: 2 },
+    },
+    { name: "pii scrub", kind: "guardrail", parent: 0, from: 6_240, to: 6_310 },
     {
       name: "judge helpfulness",
       kind: "evaluator",
       parent: 0,
-      from: 5_910,
-      to: 6_410,
+      from: 6_320,
+      to: 6_830,
       model: "gpt-4.1-mini",
       provider: "openai",
       inputTokens: 710,
@@ -533,8 +528,7 @@ export const SUPPORT_HERO_ERROR_SHOWCASE: Showcase = {
   ],
   story: {
     inputPreview: HERO_ERROR_QUESTION,
-    outputPreview:
-      "Yes — on the Pro plan you can export up to 500,000 traces directly from the Traces page.",
+    outputPreview: "Export from the Traces page, or call the export endpoint for large ranges.",
     payloads: [
       { input: textPayload(HERO_ERROR_QUESTION), output: textPayload(HERO_ERROR_ANSWER) },
       {
@@ -560,10 +554,6 @@ export const SUPPORT_HERO_ERROR_SHOWCASE: Showcase = {
         }),
       },
       {
-        input: jsonPayload({ input: HERO_ERROR_QUESTION, model: "text-embedding-3-small" }),
-        output: jsonPayload({ dimensions: 1536, tokens: 15 }),
-      },
-      {
         input: jsonPayload({ top_k: 8, namespace: "help-center" }),
         output: jsonPayload({ matches: ["export.md", "api-export.md", "plans.md"] }),
       },
@@ -574,32 +564,36 @@ export const SUPPORT_HERO_ERROR_SHOWCASE: Showcase = {
       chatPayloads(
         "Decide which account tools to call before drafting an answer.",
         HERO_ERROR_QUESTION,
-        "Call get_account and check_export_limits(org='acme', plan='pro', requested_rows=250000).",
+        "Call check_export_limits for user-012.",
       ),
       {
-        input: jsonPayload({ user_id: "user-012" }),
-        output: jsonPayload({ org: "acme", plan: "pro", seats: 12 }),
+        input: jsonPayload({ org: "acme", plan: "pro" }),
+        output: jsonPayload({ max_csv_rows: 100_000, api_cursor: true }),
       },
       {
-        input: jsonPayload({ org: "acme", plan: "pro", requested_rows: 250_000 }),
+        input: {
+          format: "messages",
+          value: [
+            { role: "system", parts: [{ type: "text", content: SUPPORT_AGENT_SYSTEM }] },
+            { role: "user", parts: [{ type: "text", content: HERO_ERROR_QUESTION }] },
+          ],
+        },
         output: jsonPayload({
-          error: "GatewayTimeout",
-          status: 504,
-          service: "billing-api",
-          message: "upstream billing-api timed out after 2000ms",
+          error: "rate_limit_exceeded",
+          status: 429,
+          provider: "anthropic",
+          model: "claude-sonnet-4-5",
+          retry_after_ms: 1120,
+          fallback_model: "gpt-4.1",
         }),
         error: {
-          type: "GatewayTimeout",
-          message: "504 Gateway Timeout (billing-api after 2000ms)",
+          type: "RateLimitError",
+          message: "429 rate_limit_exceeded",
           stacktrace:
-            "GatewayTimeout: upstream billing-api timed out after 2000ms\n    at checkExportLimits (tools/billing.ts:42:11)\n    at runTool (agent/tools.ts:118:19)",
+            "RateLimitError: 429 rate_limit_exceeded (anthropic/claude-sonnet-4-5, org token limit)\n    at complete (llm/anthropic.ts:84:15)\n    at draftWithFallback (agent/answer.ts:47:11)",
         },
       },
-      chatPayloads(
-        `${SUPPORT_AGENT_SYSTEM}\n\nTool check_export_limits failed: 504 Gateway Timeout.`,
-        HERO_ERROR_QUESTION,
-        HERO_ERROR_ANSWER,
-      ),
+      chatPayloads(SUPPORT_AGENT_SYSTEM, HERO_ERROR_QUESTION, HERO_ERROR_ANSWER),
       {
         input: textPayload(HERO_ERROR_ANSWER),
         output: jsonPayload({ redacted: false, entities: [] }),
@@ -608,12 +602,12 @@ export const SUPPORT_HERO_ERROR_SHOWCASE: Showcase = {
         input: jsonPayload({
           question: HERO_ERROR_QUESTION,
           answer: HERO_ERROR_ANSWER,
-          expected_limit: 100_000,
+          fallback_used: true,
         }),
         output: jsonPayload({
-          correctness: 0.25,
+          correctness: 0.9,
           reason:
-            "Claimed a 500,000-row CSV limit after check_export_limits timed out; actual limit is 100,000 rows.",
+            "Covers CSV export steps and the 100k row limit accurately after gpt-4.1 fallback.",
         }),
       },
     ],

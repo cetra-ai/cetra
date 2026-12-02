@@ -98,8 +98,11 @@ describe("installEmbedFetch", () => {
     expect(heroErrorBody.trace.status).toBe("error");
     expect(heroErrorBody.trace.error_count).toBe(1);
     expect(
+      heroErrorBody.spans.find((row) => row.span.span_id === "0000000b00000009")?.span,
+    ).toMatchObject({ name: "draft answer", status: "error" });
+    expect(
       heroErrorBody.spans.find((row) => row.span.span_id === "0000000b0000000a")?.span,
-    ).toMatchObject({ name: "check_export_limits", status: "error" });
+    ).toMatchObject({ name: "draft answer (fallback)", status: "ok" });
 
     const heroErrorScoresRes = await fetch(
       "/api/v1/projects/acme%2Fsupport-bot/scores?trace_id=a000000000000000000000000000000b&target=trace&limit=1000",
@@ -112,8 +115,8 @@ describe("installEmbedFetch", () => {
         reason?: string;
       }[];
     };
-    expect(heroErrorScoresBody.data[0]?.value).toEqual({ data_type: "numeric", value: 0.25 });
-    expect(heroErrorScoresBody.data[0]?.reason).toContain("check_export_limits");
+    expect(heroErrorScoresBody.data[0]?.value).toEqual({ data_type: "numeric", value: 0.9 });
+    expect(heroErrorScoresBody.data[0]?.reason).toContain("gpt-4.1 fallback");
   });
 
   it("serves extraction experiment compare and voice audio trace on demand", async () => {
