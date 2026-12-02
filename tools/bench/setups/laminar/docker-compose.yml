@@ -1,0 +1,154 @@
+# Official Laminar production self-hosted Docker Compose setup
+# Source: lmnr-ai/lmnr docker-compose-full.yml + .env defaults
+# Only changes from upstream: bind host ports to 127.0.0.1, disable anonymous telemetry,
+# drop fixed clickhouse container_name so compose project isolation works cleanly.
+services:
+  rabbitmq:
+    image: docker.io/library/rabbitmq:latest@sha256:aa82e78ca0dfa59f4eeb9e8086ac7b5c8e0b31a7bb978d948c6d32756802fb27
+    environment:
+      RABBITMQ_DEFAULT_USER: admin
+      RABBITMQ_DEFAULT_PASS: adminpasswd
+    healthcheck:
+      test: rabbitmq-diagnostics -q check_running && rabbitmq-diagnostics -q check_local_alarms
+      interval: 10s
+      timeout: 10s
+      retries: 5
+
+  clickhouse:
+    image: docker.io/clickhouse/clickhouse-server:26.5@sha256:84d05b9c205e8de9d8e471fc8fbb3aaf0c07a8bec1bd57ac3a4a4ac2399abe38
+    volumes:
+      - clickhouse-data:/var/lib/clickhouse/
+      - clickhouse-logs:/var/log/clickhouse-server/
+      - ./clickhouse-profiles-config.xml:/etc/clickhouse-server/users.d/lmnr.xml:ro
+      - ./clickhouse-server-config.xml:/etc/clickhouse-server/config.d/lmnr.xml:ro
+    environment:
+      CLICKHOUSE_USER: ch_user
+      CLICKHOUSE_PASSWORD: ch_passwd
+    cap_add:
+      - SYS_NICE
+      - NET_ADMIN
+      - IPC_LOCK
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    healthcheck:
+      test: wget --no-verbose --tries=1 --spider http://localhost:8123/ping || exit 1
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  postgres:
+    image: docker.io/library/postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres_passwordabc
+      POSTGRES_DB: postgres
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "postgres"]
+      interval: 2s
+      timeout: 5s
+      retries: 10
+
+  valkey:
+    image: docker.io/valkey/valkey:9.1@sha256:3ab0eca823ebbf0fe352476ebac330ac9e5f14b592b9a954eab296d341e81b0e
+    volumes:
+      - valkey-data:/data
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  quickwit:
+    image: docker.io/quickwit/quickwit:v0.9.1@sha256:3e0f079eb57dd5563f36a457e9a7a2963ff882316d6c77e3180ac3c59767a68f
+    ports:
+      - "127.0.0.1:7280:7280"
+      - "127.0.0.1:7281:7281"
+    environment:
+      QW_DATA_DIR: /quickwit/qwdata
+    command: ["run"]
+    volumes:
+      - quickwit-data:/quickwit/qwdata
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/7280 && printf 'GET /health/livez HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '200 OK' <&3"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app-server:
+    image: ghcr.io/lmnr-ai/app-server:latest@sha256:d2457055555b49cca9663ae60749c8e671c0866019d97d00e8fe54e4bc2d0656
+    ports:
+      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:8001:8001"
+      - "127.0.0.1:8002:8002"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+      quickwit:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+    environment:
+      PORT: 8000
+      GRPC_PORT: 8001
+      DATABASE_URL: postgres://postgres:postgres_passwordabc@postgres:5432/postgres
+      RABBITMQ_URL: amqp://admin:adminpasswd@rabbitmq:5672/%2f
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_USER: ch_user
+      CLICKHOUSE_PASSWORD: ch_passwd
+      CLICKHOUSE_RO_USER: ch_user
+      CLICKHOUSE_RO_PASSWORD: ch_passwd
+      SHARED_SECRET_TOKEN: some_secret
+      ENVIRONMENT: FULL
+      AEAD_SECRET_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      QUICKWIT_SEARCH_URL: http://quickwit:7280
+      QUICKWIT_INGEST_URL: http://quickwit:7281
+      QUICKWIT_SPANS_INDEX_ID: spans_v2
+      REDIS_URL: redis://valkey:6379
+
+  frontend:
+    image: ghcr.io/lmnr-ai/frontend:latest@sha256:a8b845c33f2c4fed7bdbe0a37237f75133e271a080fed473c2a74fe265be1e96
+    ports:
+      - "127.0.0.1:5667:5667"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+      quickwit:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+    environment:
+      PORT: 5667
+      BACKEND_URL: http://app-server:8000
+      BACKEND_RT_URL: http://app-server:8002
+      SHARED_SECRET_TOKEN: some_secret
+      DATABASE_URL: postgres://postgres:postgres_passwordabc@postgres:5432/postgres
+      NEXTAUTH_URL: http://127.0.0.1:5667
+      NEXTAUTH_SECRET: 0123456789abcdef0123456789abcdef
+      NEXT_PUBLIC_URL: http://127.0.0.1:5667
+      ENVIRONMENT: FULL
+      LAMINAR_TELEMETRY_DISABLED: "true"
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_USER: ch_user
+      CLICKHOUSE_PASSWORD: ch_passwd
+      CLICKHOUSE_RO_USER: ch_user
+      CLICKHOUSE_RO_PASSWORD: ch_passwd
+      AEAD_SECRET_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      QUICKWIT_SEARCH_URL: http://quickwit:7280
+      REDIS_URL: redis://valkey:6379
+
+volumes:
+  clickhouse-data:
+  clickhouse-logs:
+  postgres-data:
+  quickwit-data:
+  valkey-data:

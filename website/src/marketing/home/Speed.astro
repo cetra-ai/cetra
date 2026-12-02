@@ -7,7 +7,7 @@ import {
   barPercent,
   competitorNames,
   findResult,
-  formatValue,
+  formatEntry,
   loadBenchmarks,
 } from "../data/benchmarks.mjs";
 import { formatDate } from "../data/compare.mjs";
@@ -16,16 +16,20 @@ const b = loadBenchmarks();
 const names = competitorNames(b);
 const shown = b.home.map((id) => findResult(b, id));
 const lag = findResult(b, "visibility-lag");
-const raceMax = Math.max(...Object.values(lag.values).map((v) => v.value));
+const raceValues = Object.values(lag.values).flatMap((v) =>
+  v.value !== undefined ? [v.value] : [],
+);
+const raceMax = raceValues.length > 0 ? Math.max(...raceValues) : 1;
 const raceLanes = b.products
   .map((product) => {
     const v = lag.values[product.id];
-    if (!v) return null;
+    if (!v || v.value === undefined) return null;
     return {
       id: product.id,
       name: product.name,
       ms: v.value,
-      formatted: formatValue(v.value, lag.unit),
+      formatted: formatEntry(v, lag.unit),
+      context: v.context ?? "",
       width: barPercent(v.value, raceMax),
       ours: product.id === "cetra",
     };
@@ -56,8 +60,8 @@ const raceLanes = b.products
       </div>
       <div class="race-controls">
         <div class="speed-toggle" role="group" aria-label="Simulation speed">
-          <button type="button" class="speed-btn" data-speed="5" aria-pressed="true">5× speed</button>
-          <button type="button" class="speed-btn" data-speed="1" aria-pressed="false">1× real time</button>
+          <button type="button" class="speed-btn" data-speed="1" aria-pressed="true">1× real time</button>
+          <button type="button" class="speed-btn" data-speed="0.25" aria-pressed="false">0.25× slow motion</button>
         </div>
         <button type="button" class="run-btn" data-race-run>Replay race</button>
       </div>
@@ -71,7 +75,10 @@ const raceLanes = b.products
             data-lane-ms={lane.ms}
             data-lane-final={lane.formatted}
           >
-            <span class="lane-name">{lane.name}</span>
+            <span class="lane-name">
+              {lane.name}
+              {lane.context && <span class="lane-rate muted">{lane.context}</span>}
+            </span>
             <span class="lane-track" aria-hidden="true">
               <span class="lane-fill" style={`--final-w: ${lane.width}%; width: ${lane.width}%`} />
             </span>
@@ -84,7 +91,7 @@ const raceLanes = b.products
       }
     </ul>
     <p class="race-note muted" data-race-status aria-live="polite">
-      Measured at each tool's top sustained ingest rate. Lower is better.
+      Measured while ingesting at half each tool's top sustained rate (21,000/s for cetra, 500/s for Langfuse, 250/s for Laminar, 75/s for Phoenix). Lower is better.
     </p>
   </div>
 
@@ -192,6 +199,13 @@ const raceLanes = b.products
   }
   .lane-name {
     font-weight: 500;
+  }
+  .lane-rate {
+    display: block;
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    font-weight: 400;
+    line-height: 1.25;
   }
   .lane-track {
     height: 0.65rem;
@@ -339,7 +353,7 @@ const raceLanes = b.products
   // Interactive visibility-lag race (auto-plays once when scrolled into view).
   const race = document.querySelector<HTMLElement>("[data-lag-race]");
   if (race) {
-    const maxMs = Number(race.dataset.maxMs ?? "41672");
+    const maxMs = Number(race.dataset.maxMs ?? "1111");
     const runBtn = race.querySelector<HTMLButtonElement>("[data-race-run]");
     const status = race.querySelector<HTMLElement>("[data-race-status]");
     const speedBtns = Array.from(race.querySelectorAll<HTMLButtonElement>("[data-speed]"));
@@ -353,7 +367,7 @@ const raceLanes = b.products
       ours: el.classList.contains("lane--ours"),
     }));
 
-    let speed = 5;
+    let speed = 1;
     let raf = 0;
     let running = false;
     let autoPlayed = false;
@@ -391,7 +405,7 @@ const raceLanes = b.products
 
     for (const btn of speedBtns) {
       btn.addEventListener("click", () => {
-        speed = Number(btn.dataset.speed ?? "5");
+        speed = Number(btn.dataset.speed ?? "1");
         for (const other of speedBtns) {
           other.setAttribute("aria-pressed", String(other === btn));
         }
@@ -453,7 +467,8 @@ const raceLanes = b.products
       if (running) {
         settle();
         if (status) {
-          status.textContent = "Measured at each tool's top sustained ingest rate. Lower is better.";
+          status.textContent =
+            "Measured while ingesting at half each tool's top sustained rate (21,000/s for cetra, 500/s for Langfuse, 250/s for Laminar, 75/s for Phoenix). Lower is better.";
         }
       } else {
         startRace();

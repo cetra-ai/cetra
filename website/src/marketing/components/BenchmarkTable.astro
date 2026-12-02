@@ -1,5 +1,5 @@
 ---
-import { formatValue, type loadBenchmarks } from "../data/benchmarks.mjs";
+import { formatEntry, formatRange, type loadBenchmarks } from "../data/benchmarks.mjs";
 
 type Benchmarks = ReturnType<typeof loadBenchmarks>;
 interface Props {
@@ -34,12 +34,18 @@ const { group, results, products } = Astro.props;
             </th>
             {products.map((p) => {
               const v = r.values[p.id];
+              const range =
+                v && v.min !== undefined && v.max !== undefined
+                  ? formatRange(v.min, v.max, r.unit)
+                  : null;
               return (
                 <td class:list={[p.id === "cetra" && "ours"]}>
                   {v ? (
                     <>
-                      {formatValue(v.value, r.unit)}
+                      {formatEntry(v, r.unit)}
+                      {range !== null && <span class="sub muted">range {range}</span>}
                       {v.hits !== undefined && <span class="sub muted">{v.hits} returned</span>}
+                      {v.context !== undefined && <span class="sub muted">{v.context}</span>}
                       {v.note !== undefined && <span class="sub muted">{v.note}</span>}
                     </>
                   ) : (
@@ -72,6 +78,10 @@ const { group, results, products } = Astro.props;
     font-weight: 400;
     font-size: var(--text-xs);
     margin-top: var(--space-1);
+  }
+  .sub {
+    white-space: normal;
+    max-width: 14rem;
   }
   td {
     /* Contains the absolutely positioned "not in this test" text, which would otherwise widen the page on phones. */

@@ -5,14 +5,35 @@ import { join } from "node:path";
 import { textProblems } from "./compare.mjs";
 
 /**
- * @typedef {{ value: number, hits?: number, note?: string }} Value
+ * @typedef {{
+ *   value?: number,
+ *   min?: number,
+ *   max?: number,
+ *   p95?: number,
+ *   timeoutSecs?: number,
+ *   hits?: number,
+ *   context?: string,
+ *   note?: string,
+ * }} Value
  * @typedef {{ id: string, name: string, version: string, setup: string }} Product
  * @typedef {{ id: string, title: string, lede: string }} Group
  * @typedef {{ id: string, group: string, label: string, method: string, unit: Unit,
  *   better: "higher" | "lower", values: Record<string, Value> }} Result
  * @typedef {"spans/s" | "req/s" | "ms" | "s" | "MiB" | "services"} Unit
- * @typedef {{ date: string, machine: string, dataset: string, reproduce: string,
- *   products: Product[], groups: Group[], results: Result[], headline: string[], home: string[] }} Benchmarks
+ * @typedef {{ title: string, detail: string }} Caveat
+ * @typedef {{
+ *   date: string,
+ *   runs: number,
+ *   machine: string,
+ *   dataset: string,
+ *   reproduce: string,
+ *   products: Product[],
+ *   groups: Group[],
+ *   results: Result[],
+ *   headline: string[],
+ *   home: string[],
+ *   whereOthersLead: Caveat[],
+ * }} Benchmarks
  */
 
 export const UNITS = ["spans/s", "req/s", "ms", "s", "MiB", "services"];
@@ -23,6 +44,8 @@ export const MIN_HEADLINE_LEAD = 1.05;
 export const LABEL_MAX = 60;
 export const METHOD_MAX = 120;
 export const NOTE_MAX = 60;
+export const CAVEAT_TITLE_MAX = 80;
+export const CAVEAT_DETAIL_MAX = 260;
 export const REPRODUCE_PREFIX = "https://github.com/cetra-ai/cetra/";
 
 // Both `astro build` and `node --test` run with the cwd at website/ (as compare.mjs).
@@ -54,6 +77,28 @@ export function formatValue(value, unit) {
     default:
       return `${num(value)} ${unit}`;
   }
+}
+
+/** @param {Value} v @param {Unit} unit @returns {string} */
+export function formatEntry(v, unit) {
+  if (v.timeoutSecs !== undefined) return `Timed out (> ${v.timeoutSecs} s)`;
+  if (v.value === undefined) throw new Error("benchmarks: entry has neither value nor timeoutSecs");
+  return formatValue(v.value, unit);
+}
+
+/** @param {number} min @param {number} max @param {Unit} unit @returns {string | null} */
+export function formatRange(min, max, unit) {
+  const lo = formatValue(min, unit);
+  const hi = formatValue(max, unit);
+  if (lo === hi) return null;
+  const loSpace = lo.indexOf(" ");
+  const hiSpace = hi.indexOf(" ");
+  const loNum = loSpace === -1 ? lo : lo.slice(0, loSpace);
+  const loUnit = loSpace === -1 ? "" : lo.slice(loSpace + 1);
+  const hiNum = hiSpace === -1 ? hi : hi.slice(0, hiSpace);
+  const hiUnit = hiSpace === -1 ? "" : hi.slice(hiSpace + 1);
+  if (loUnit === hiUnit) return `${loNum}–${hiNum} ${hiUnit}`;
+  return `${lo}–${hi}`;
 }
 
 /** 28.67 -> "28.7×", 11.02 -> "11×", 232.8 -> "233×". @param {number} ratio */
@@ -97,7 +142,12 @@ export function barPercent(value, max) {
  * @param {Value} own @param {Value} other
  */
 export function comparable(own, other) {
-  return other.note === undefined && (own.hits === undefined || other.hits === own.hits);
+  return (
+    own.value !== undefined &&
+    other.value !== undefined &&
+    other.note === undefined &&
+    (own.hits === undefined || other.hits === own.hits)
+  );
 }
 
 /**
@@ -108,16 +158,25 @@ export function comparable(own, other) {
  */
 export function lead(result) {
   const own = result.values.cetra;
+  if (!own || own.value === undefined) return null;
+  const ownValue = own.value;
   const rivals = Object.entries(result.values).filter(
     ([id, v]) => id !== "cetra" && comparable(own, v),
   );
   if (rivals.length === 0) return null;
   const higher = result.better === "higher";
   const [id, best] = rivals.reduce((a, b) =>
-    higher ? (b[1].value > a[1].value ? b : a) : b[1].value < a[1].value ? b : a,
+    higher
+      ? /** @type {number} */ (b[1].value) > /** @type {number} */ (a[1].value)
+        ? b
+        : a
+      : /** @type {number} */ (b[1].value) < /** @type {number} */ (a[1].value)
+        ? b
+        : a,
   );
-  const ratio = higher ? own.value / best.value : best.value / own.value;
-  return { id, value: best.value, ratio };
+  const bestValue = /** @type {number} */ (best.value);
+  const ratio = higher ? ownValue / bestValue : bestValue / ownValue;
+  return { id, value: bestValue, ratio };
 }
 
 /** @param {Benchmarks} b @param {string} id @returns {Result} */
@@ -169,6 +228,10 @@ export function validate(b, now) {
     problems.push("date must be YYYY-MM-DD");
   } else if (new Date(`${b.date}T00:00:00Z`).getTime() - now.getTime() > DAY_MS) {
     problems.push("date is in the future");
+  }
+
+  if (!Number.isInteger(b.runs) || b.runs < 1) {
+    problems.push("runs must be a positive integer");
   }
 
   if (!isFilled(b.machine) || !isFilled(b.dataset)) {
@@ -272,12 +335,55 @@ export function validate(b, now) {
         if (!("cetra" in values)) found.push(`${id}: no value for cetra`);
 
         for (const [p, v] of Object.entries(values)) {
-          if (!v || typeof v !== "object" || !Number.isFinite(v.value) || v.value <= 0) {
+          if (!v || typeof v !== "object") {
             found.push(`${id}.${p}: value must be a number above 0`);
             continue;
           }
+          if (v.timeoutSecs !== undefined) {
+            if (!Number.isFinite(v.timeoutSecs) || v.timeoutSecs <= 0) {
+              found.push(`${id}.${p}: timeoutSecs must be a number above 0`);
+            }
+            if (p === "cetra") {
+              found.push(`${id}.cetra: cetra cannot time out`);
+            }
+            if (
+              v.value !== undefined ||
+              v.min !== undefined ||
+              v.max !== undefined ||
+              v.p95 !== undefined
+            ) {
+              found.push(`${id}.${p}: timeoutSecs cannot be combined with value, min, max, or p95`);
+            }
+          } else {
+            if (!Number.isFinite(v.value) || v.value <= 0) {
+              found.push(`${id}.${p}: value must be a number above 0`);
+              continue;
+            }
+            if (v.min !== undefined || v.max !== undefined) {
+              if (
+                !Number.isFinite(v.min) ||
+                v.min <= 0 ||
+                !Number.isFinite(v.max) ||
+                v.max <= 0 ||
+                v.min > v.value ||
+                v.value > v.max
+              ) {
+                found.push(`${id}.${p}: min and max must bound value above 0`);
+              }
+            }
+            if (v.p95 !== undefined && (!Number.isFinite(v.p95) || v.p95 < v.value)) {
+              found.push(`${id}.${p}: p95 must be at least value`);
+            }
+          }
           if (v.hits !== undefined && !(Number.isInteger(v.hits) && v.hits >= 0)) {
             found.push(`${id}.${p}: hits must be a whole number`);
+          }
+          if (v.context !== undefined) {
+            if (isText(v.context, NOTE_MAX)) {
+              text.push(...textProblems(`${id}.${p}.context`, v.context));
+            } else {
+              found.push(`${id}.${p}: context must be 1 to ${NOTE_MAX} characters`);
+            }
           }
           if (v.note !== undefined) {
             if (isText(v.note, NOTE_MAX)) {
@@ -291,7 +397,13 @@ export function validate(b, now) {
         const cetra = values.cetra;
         if (cetra && typeof cetra === "object" && cetra.hits !== undefined) {
           for (const [p, v] of Object.entries(values)) {
-            if (v && typeof v === "object" && v.note === undefined && v.hits === undefined) {
+            if (
+              v &&
+              typeof v === "object" &&
+              v.note === undefined &&
+              v.timeoutSecs === undefined &&
+              v.hits === undefined
+            ) {
               found.push(`${id}.${p}: hits missing`);
             }
           }
@@ -348,6 +460,36 @@ export function validate(b, now) {
     !home.every((id) => headlineIds.has(id))
   ) {
     problems.push(`home must list ${HOME_COUNT} different headline results`);
+  }
+
+  // Where others lead: 1..5 caveats.
+  if (
+    !Array.isArray(b.whereOthersLead) ||
+    b.whereOthersLead.length < 1 ||
+    b.whereOthersLead.length > 5
+  ) {
+    problems.push("whereOthersLead must have 1 to 5 items");
+  } else {
+    b.whereOthersLead.forEach((c, index) => {
+      if (!c || typeof c !== "object") {
+        problems.push(`whereOthersLead[${index}]: must be an object`);
+        return;
+      }
+      if (isText(c.title, CAVEAT_TITLE_MAX) && isFilled(c.title)) {
+        problems.push(...textProblems(`whereOthersLead[${index}].title`, c.title));
+      } else {
+        problems.push(
+          `whereOthersLead[${index}].title: must be 1 to ${CAVEAT_TITLE_MAX} characters`,
+        );
+      }
+      if (isText(c.detail, CAVEAT_DETAIL_MAX) && isFilled(c.detail)) {
+        problems.push(...textProblems(`whereOthersLead[${index}].detail`, c.detail));
+      } else {
+        problems.push(
+          `whereOthersLead[${index}].detail: must be 1 to ${CAVEAT_DETAIL_MAX} characters`,
+        );
+      }
+    });
   }
 
   return problems;
