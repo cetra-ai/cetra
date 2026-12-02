@@ -40,7 +40,8 @@ let dispatch: EmbedDispatch | undefined;
  * at the first call. A path no mock answers gets `404 not_found`: nothing reaches the server.
  */
 export async function demoFetch(request: Request): Promise<Response> {
-  const dispatcher = (dispatch ??= createEmbedDispatcher(Date.now()));
+  dispatch ??= createEmbedDispatcher(Date.now());
+  const dispatcher = dispatch;
   const url = new URL(request.url);
   url.pathname = mockPathOf(url.pathname);
   const body =

@@ -29,7 +29,7 @@ export function isDemoOrg(slug: string): boolean {
 
 /** Whether an API project ref (`<org>/<project>`) is in the Demo org. */
 export function isDemoProjectRef(ref: string | undefined): boolean {
-  return ref !== undefined && ref.startsWith(`${DEMO_ORG_SLUG}/`);
+  return ref?.startsWith(`${DEMO_ORG_SLUG}/`) === true;
 }
 
 /** `me` with the Demo membership last. Unchanged when the demo org is off or `me` already has it. */
