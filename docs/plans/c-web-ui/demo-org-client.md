@@ -539,8 +539,8 @@ DC1, DC2, DC3 and DC5 touch disjoint files and can be written in parallel from t
 
 ## Final checks (coordinating session)
 
-After merging DC1–DC5 into the plan branch:
-1. On `macbook-m4-vm`, in this plan's own checkout: `just openapi` (commit any difference in `openapi.json`/`schema.gen.ts`), then `just check`.
+After merging DC1–DC6 into the plan branch:
+1. On `macbook-m4-vm`, in this plan's own checkout: `cargo metadata --format-version 1 >/dev/null` to refresh `Cargo.lock` (DC1 drops `humantime-serde` from `cetra-server`), `just openapi` (commit any difference in `openapi.json`/`schema.gen.ts`), then `just check`.
 2. Measure: `pnpm --dir web build` main entry size (before: `index-*.js` 304,681 bytes on `375a1b4`) and the `demo-org-*.js` chunk; record both in the PR.
 3. By hand with `just web-dev-server` against a `cetra serve`: the switcher shows Demo; `/demo` lists the four projects; the traces list has data in the last 24 h; a trace opens; Live shows new traces; creating a dashboard works and is gone after reload; a real org still loads from the server; the network panel shows no request to the server for `demo` paths.
 4. A code review (Sonnet) of the whole branch, fixes, then the PR.
