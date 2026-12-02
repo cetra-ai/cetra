@@ -25,7 +25,7 @@ import { useRowHeight } from "@/components/theme-provider";
 import { SpanBar } from "@/components/trace/span-bar";
 import { TreeToolbar } from "@/components/trace/tree-toolbar";
 import { Badge } from "@/components/ui/badge";
-import { TooltipProvider } from "@/components/ui/tooltip";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import { formatCost, formatDuration, formatTokens } from "@/lib/format";
 import type { TraceMode } from "@/lib/search/traces";
@@ -780,9 +780,16 @@ export function TreeGrid({
                         <KindIcon kind={span.span_kind} />
                         <span className="min-w-0 truncate">{highlightName(span.name, query)}</span>
                         {span.status === "error" ? (
-                          <span className="ml-1.5 inline-flex shrink-0">
-                            <StatusDot status="error" />
-                          </span>
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <span className="ml-1.5 inline-flex shrink-0">
+                                <StatusDot status="error" />
+                              </span>
+                            </TooltipTrigger>
+                            <TooltipContent className="block max-w-sm break-words whitespace-pre-wrap">
+                              <span className="line-clamp-6">{span.status_message || "Error"}</span>
+                            </TooltipContent>
+                          </Tooltip>
                         ) : null}
                         {row.detached ? (
                           <Badge variant="secondary" className="h-4 px-1.5 text-caption">

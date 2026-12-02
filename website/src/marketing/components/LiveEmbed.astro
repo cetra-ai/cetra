@@ -1,12 +1,11 @@
 ---
-import { buildFullDemoUrl } from "../data/embeds.mjs";
-import { CLOUD, DEMO_URL } from "../site";
+import { DEFAULT_DEMO_ORIGIN } from "../data/embeds.mjs";
+import { CLOUD } from "../site";
 
 interface Props {
   id: string;
   iframeTitle: string;
   label: string;
-  demoPath: string;
   caption?: string;
   /** True for below-the-fold embeds (Showcase, Coding agents); false for Hero. */
   lazy?: boolean;
@@ -24,7 +23,6 @@ const {
   id,
   iframeTitle,
   label,
-  demoPath,
   caption = "",
   lazy = false,
   height = 560,
@@ -34,7 +32,8 @@ const {
 } = Astro.props;
 
 const envDemoUrl = import.meta.env.PUBLIC_DEMO_URL;
-const demoOrigin = typeof envDemoUrl === "string" && envDemoUrl !== "" ? envDemoUrl : DEMO_URL;
+const demoOrigin =
+  typeof envDemoUrl === "string" && envDemoUrl !== "" ? envDemoUrl : DEFAULT_DEMO_ORIGIN;
 
 const styleVars = [
   `--embed-height: ${height}px`,
@@ -64,14 +63,6 @@ const styleVars = [
         <span class="live-dot"></span>
         Interactive
       </span>
-      <a
-        class="bar-link"
-        data-embed-demo-link
-        href={buildFullDemoUrl(demoOrigin, demoPath)}
-        rel="noopener"
-      >
-        Open in demo ↗
-      </a>
     </div>
     <div class="embed-stage-wrap">
       <div class="embed-loader" aria-hidden="true">
@@ -177,19 +168,6 @@ const styleVars = [
     height: 6px;
     border-radius: 50%;
     background: var(--accent);
-  }
-  .bar-link {
-    margin-left: var(--space-3);
-    font-family: var(--font-mono);
-    font-size: var(--text-xs);
-    color: var(--fg-muted);
-    text-decoration: none;
-    white-space: nowrap;
-    flex-shrink: 0;
-  }
-  .bar-link:hover {
-    color: var(--fg);
-    text-decoration: underline;
   }
   .embed-stage-wrap {
     position: relative;

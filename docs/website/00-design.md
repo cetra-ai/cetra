@@ -15,7 +15,7 @@ The comparison with screenshots is in the Artifact https://claude.ai/artifact/G8
 ## 1. Goals and non-goals
 
 **Goals**
-1. **Sell.** Turn visitors into cloud sign-ups (demo first, then a plan) and self-hosted installs, and route companies to pricing, security and "talk to us". Revenue comes from cloud plans and self-hosted licence keys (D172, D177).
+1. **Sell.** Turn visitors into cloud sign-ups (the demo org after sign-up, then a plan; §9.11) and self-hosted installs, and route companies to pricing, security and "talk to us". Revenue comes from cloud plans and self-hosted licence keys (D172, D177).
 2. **Say the difference in five seconds.** Run it yourself in a minute, nothing to babysit, your data stays with you, or use our cloud (`positioning.md` §7).
 3. **Look as good as the best in the category.** Braintrust is the bar among competitors; Linear is the bar for showing the product.
 4. **Stay true.** Every number on the site is measured, dated and linked to its method. Nothing claims a feature the product doesn't have.
@@ -25,7 +25,7 @@ The comparison with screenshots is in the Artifact https://claude.ai/artifact/G8
 - A blog, newsletter, changelog page or customer stories. The docs already have a changelog (track W). Stories come after the first customers.
 - Sign-up, login or any form on cetra.sh. Those live on the cloud. The site only links to them.
 - Localisation: English only.
-- A public demo instance with real data. Since §9.6 "Try the demo" opens the web demo on sample data (D-C-22), not the cloud demo org (D187).
+- A public demo instance, and since §9.11 any link to a standalone demo. The previews embed the web demo on sample data (D-C-22); the real demo is the cloud demo org (D187), after sign-up.
 - Building the benchmark itself. The site shows its results once they exist (§8, §10 M6).
 
 ## 2. Decisions already made (inputs to this design)
@@ -38,7 +38,7 @@ The comparison with screenshots is in the Artifact https://claude.ai/artifact/G8
 | Analytics | Cloudflare Web Analytics only: no cookies, no consent banner | D-W-10 |
 | Theme | **Dark** | User 2026-11-19 |
 | References | **Bun** (selling structure), **Braintrust** (visual style and rhythm), **Linear** (how the product is shown) | User 2026-11-19 |
-| Main hero action | **"Try the demo"** opens the web demo: the real UI on sample data, no sign-in (D-C-22), at `https://demo.cetra.sh`. Second: "Start free" (cloud sign-up). Below: the self-host install command. The cloud demo org (D187) is not linked from the site | User 2026-11-22 (§9.6), replacing 2026-11-19 |
+| Main hero action | **"Start free"** (cloud sign-up); then "Self-host". The site links to no standalone demo: the interactive previews show the mock UI from `demo.cetra.sh` and offer "Start free", and the real demo is the cloud demo org (D187) after sign-up | User 2026-12-02 (§9.11, D-W-30), replacing 2026-11-22 (§9.6) and 2026-11-19 |
 | Headline direction | "Run it yourself, in a minute" (candidate A in `positioning.md` §7). Final wording reviewed in M2 | User 2026-11-19 |
 | Comparison pages | **Yes, one per competitor, honest and dated** | User 2026-11-19 |
 | Launch | **Everything at once**, except `/benchmarks/` (M6, after the benchmark exists). The holding page stays until every launch page is ready | User 2026-11-19 (§9) |
@@ -121,20 +121,19 @@ website/                          (one Astro project, one Cloudflare Pages proje
 | Compare | `/compare/` + `/compare/<x>/` | **Off since 2026-11-26 (the user):** the pages are not built (`src/pages/_compare/`), the nav and footer links drop out with the route, and the homepage section 10 and the stack caption link are removed. One page per competitor: Langfuse, Arize Phoenix, LangSmith, Braintrust, Helicone, Opik, LangWatch, Laminar, MLflow. Since 2026-11-26 (the user) a page leads with three areas where cetra is ahead (the first often the services they run against one binary), then a check-mark table of short labels, "when to choose them", and the full sourced table folded under "Full comparison, with sources"; migration notes and the "checked on" date stay | Langfuse vs LangSmith, PostHog, Supabase |
 | Benchmarks | `/benchmarks/` | Named competitors on the same machine, versions, machine, dataset, method and a link to the scripts; no tradeoffs section (the user, 2026-12-01; §14, M6) | PlanetScale, Relax, Bun |
 | Docs | `/docs/` | Existing (track W) | — |
-| Demo | `https://demo.cetra.sh` | The web demo on sample data (D-C-22, §9.6) | — |
 
-The header holds Product (the homepage, at its top; the user, 2026-11-26), Pricing, Docs, Compare, GitHub with its star count, Log in, and the "Try the demo" button. The footer holds every page, the licence, the status page if one exists, and contact. The docs show the same header (the user, 2026-11-26): Starlight's `Header` is overridden with the site's bar, which keeps the docs' search and theme switch and stays dark in both themes; below 1,200 px wide the site links leave room for the search.
+The header holds Product (the homepage, at its top; the user, 2026-11-26), Pricing, Docs, Compare, GitHub with its star count, Log in, and the "Start free" button (no demo link since §9.11). The footer holds every page, the licence, the status page if one exists, and contact. The docs show the same header (the user, 2026-11-26): Starlight's `Header` is overridden with the site's bar, which keeps the docs' search and theme switch and stays dark in both themes; below 1,200 px wide the site links leave room for the search.
 
 ## 6. Homepage, section by section
 
 Copy here is **direction**, not final wording; M2 drafts it and reviews it with the user. No text, branding or illustration is copied from another site.
 
-1. **Header.** Logo, nav, "Try the demo".
+1. **Header.** Logo, nav, "Start free" (§9.11).
 2. **Hero** (Bun structure, Linear product):
    - eyebrow: "Open-source LLM observability";
    - headline in the direction of *"LLM observability you run yourself. In a minute."*;
    - sub: one binary, nothing to babysit, your data stays on your server, or use our cloud;
-   - buttons: **Try the demo** (main) and **Start free**;
+   - buttons: **Start free** (main) and **Self-host** (since §9.11; no demo button);
    - under them, a copyable **install command** with OS tabs and a "what does this run?" link;
    - on screens 1,100 px and wider, the eyebrow and headline sit on the left, the sub and buttons on the right, and the install command under both, centred like the story tabs and picture below it; the headline shrinks so "LLM observability" stays on one line (the user, 2026-11-26). Narrower screens stack them in that order;
    - a dark **screenshot of the trace view** (an agent trace's span tree, LLM messages, cost) under the text, full width: a crop of the trace panel with the timeline on, shown at its own size (D-W-23). Tabs above it switch between four example traces, Support agent, Coding agent, Voice agent and Document extraction, each with a one-line caption under the picture (D-W-24, M12).
@@ -152,10 +151,10 @@ Copy here is **direction**, not final wording; M2 drafts it and reviews it with 
 6. **Your agents can read it too.** MCP and SQL: a coding agent querying production traces, shown as a terminal next to the UI. This uses the user's earlier idea, as a section, not the hero. Since M8 it also offers `cetra-cli init` and the docs MCP.
 7. **Integrations.** A logo grid of frameworks and SDKs, each linking to its docs page; "and anything that speaks OpenTelemetry".
 8. **Your data, your rules.** Self-host by default, no telemetry (to confirm in the code before stating it), retention and GDPR deletion, open Parquet files. Links to Security.
-9. **Cloud or self-hosted.** Two cards, the audience routing. **Cloud:** start free, plans from $30, the demo. **Self-hosted:** free with no limits, licence key for SSO and audit, "talk to us". Links to Pricing and Self-hosting.
+9. **Cloud or self-hosted.** Two cards, the audience routing. **Cloud:** start free, plans from $30. **Self-hosted:** free with no limits, licence key for SSO and audit, "talk to us". Links to Pricing and Self-hosting.
 10. **How cetra compares.** Off since 2026-11-26 with the compare pages (the user); `home/Compare.astro` stays for when they return. A short honest table (setup, services to run, self-host limits, SQL access, OTel) linking to `/compare/`. This is the light paper band.
 11. **FAQ.** The objections from `positioning.md` §7, as plain questions: "Will one machine handle my traffic?", "Is this a toy?", "What if the project disappears?", "Cloud or self-host?".
-12. **Closing call to action.** "Try the demo" and the install command, repeated.
+12. **Closing call to action.** "Start free" and the install command, repeated (§9.11).
 13. **Footer.**
 
 ## 7. Keeping it true (checks)
@@ -176,7 +175,7 @@ Run in CI with the docs checks (`just check-docs` or a sibling recipe):
 | Real screenshots from the MSW mocks | M2–M4 | Yes (track W tooling) | Track W tooling |
 | Install command that works on a clean machine | M2 | Packaging done (track N); exact command to confirm | N |
 | Cloud URLs: sign-up, log in; the web demo domain | M2; M8 | Cloud exists; URLs to confirm | Cloud track |
-| `demo.cetra.sh` attached to the `cetra-web-demo` Worker | Launch | Not done | User |
+| `demo.cetra.sh` attached to the `cetra-web-demo` Worker (the previews' iframes load from it, §9.11) | Launch | Not done | User |
 | GitHub star count | M2 | Build-time fetch | This track |
 | Integration list with fixtures | M4 | Yes (docs matrix) | Track W |
 | Facts per competitor, sourced and dated | M5 | Partly (`docs/research/competitors.md`, `evidence/`) | This track |
@@ -193,7 +192,7 @@ Run in CI with the docs checks (`just check-docs` or a sibling recipe):
 
 Answers of 2026-11-22, after main gained the features of D191–D195:
 
-6. **"Try the demo" opens the web demo** (D-C-22): the real UI on sample data, with no sign-in. It replaces §9.1. The link is `https://demo.cetra.sh`; that custom domain must be attached to the `cetra-web-demo` Worker before launch (the domain name is the planner's choice, to confirm at launch).
+6. *(Replaced by §9.11 on 2026-12-02.)* **"Try the demo" opens the web demo** (D-C-22): the real UI on sample data, with no sign-in. It replaces §9.1. The link is `https://demo.cetra.sh`; that custom domain must be attached to the `cetra-web-demo` Worker before launch (the domain name is the planner's choice, to confirm at launch).
 7. **Sell the full product story:** the hero names the breadth, the "one binary" box lists all of it, six product chapters, a coding-agents section, and the compare table, pricing and FAQ updated (§6).
 8. **One pull request** for the whole site, from `claude/website`, replacing the stack #174–#180.
 
@@ -212,6 +211,10 @@ Answers of 2026-11-24:
    1. **The self-hosted licence shows no price** (D-W-22). It reads "Custom" with "Talk to us", like the Cloud Enterprise plan and the competitors' enterprise self-hosted tiers. It stays one licence with every enterprise feature, SAML included; the user chose this over a $5,400 Teams licence beside a custom-priced Enterprise one.
    2. **The homepage screenshots show one panel each** (D-W-23, M10). The whole-app captures at 1440×900 read at about 9 px on the page, and no competitor shows the whole app: Laminar shows one cropped panel, Langfuse drawings, Helicone one simplified dashboard. Each `marketing-*` shot is a crop of the panel its section talks about, in a smaller window. The six chapters put their text beside the picture, alternating sides. The hero keeps its picture under the text, full width, with the trace timeline on (the user, 2026-11-24, after seeing the preview).
    3. **The hero shows four example traces behind tabs** (D-W-24, M12): Support agent, Coding agent (a failed test run, then a fix), Research agent (searches in parallel, then a cited answer) and Document extraction (a cheap model, a failed schema check, a stronger model). The user chose labelled tabs over a carousel or a scroll strip. M13 replaces the research agent with a voice agent (§12).
+
+Answer of 2026-12-02 (D-W-30):
+
+11. **No standalone demo on the site.** The site no longer links to `demo.cetra.sh`: no "Try the demo" button, no `Demo` nav item, no "Open in demo" link on the previews. The previews keep loading the mock UI from `demo.cetra.sh` with `?embed=1`, and their "Preview only" notice offers "Start free". People reach the real demo after signing up on cetra Cloud: each cell has a demo org (D187), and track Q (cetra-control) sets it up and lands new users there. It replaces §9.6.
 
 ## 10. Milestones
 

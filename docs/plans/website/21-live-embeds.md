@@ -1,5 +1,7 @@
 # Website live embeds — real `web/` screens on the homepage
 
+> **Amended by D-W-30 (2026-12-02).** The site no longer links to a standalone demo: no "Try the demo" button, no `Demo` nav item, no "Open in demo" link on the previews. The previews keep loading the mock UI from `demo.cetra.sh` with `?embed=1`, and offer "Start free". The real demo is the cloud demo org (D187), reached after sign-up. `demoPath`, `buildFullDemoUrl`, `[data-embed-demo-link]`, the hero's demo nudge and `EmbedHostHandle.origin` were removed; `LiveEmbed.astro` falls back to `DEFAULT_DEMO_ORIGIN`.
+
 Replace the static homepage screenshots in the Hero and all six Product Showcase tabs (`Trace`, `Explore & SQL`, `Issues`, `Evaluate`, `Prompts`, `Alerts`) with live interactive embeds of the real `web/` React application served from `demo.cetra.sh`. The existing `web/` components, Tailwind tokens, and mock datasets run inside two persistent cross-origin iframes (one in the Hero, one lazy-loaded in the Product Showcase) driven by an in-memory MSW fetch dispatcher (no Service Worker registration) and a `postMessage` navigation bridge, while the existing WebP screenshots remain underneath as instant first-paint posters and narrow-mobile / no-JS / offline fallbacks.
 
 ## Prerequisites

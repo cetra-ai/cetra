@@ -1,5 +1,7 @@
 # M2: homepage
 
+> **Amended by D-W-30 (2026-12-02).** The site no longer links to a standalone demo: no "Try the demo" button, no `Demo` nav item, no "Open in demo" link on the previews. The previews keep loading the mock UI from `demo.cetra.sh` with `?embed=1`, and offer "Start free". The real demo is the cloud demo org (D187), reached after sign-up. This plan's demo buttons were first replaced by M8 S2, then removed.
+
 Status: planned 2026-11-20. Three phases, H1–H3, done in order, one commit each.
 
 **Summary.** Build the homepage of design §6 at the preview route `/home/` (`noindex`, linked from nowhere). M7 moves it to `/`. The homepage shows real cetra screens in the web UI's dark theme, captured by the docs' screenshot tool. This needs a small change to that tool (H1). Two new components follow (H2): a window frame for screenshots and a terminal transcript. H3 builds the page, with all its copy written in this plan.

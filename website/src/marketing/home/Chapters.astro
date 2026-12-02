@@ -159,7 +159,6 @@ if (!initialShowcase) throw new Error('Chapters: missing "coding" trace panel');
           iframeTitle="Interactive cetra product showcase"
           label={initialShowcase.label}
           caption={initialShowcase.caption}
-          demoPath={SHOWCASE_EMBED_ROUTES.trace.coding.demoPath}
           lazy={true}
           height={540}
           mobileHeight={480}
@@ -382,7 +381,6 @@ if (!initialShowcase) throw new Error('Chapters: missing "coding" trace panel');
       return {
         key: `trace:${story}`,
         path: route.path,
-        demoPath: route.demoPath,
         label: panel.label,
         caption: panel.caption,
       };
@@ -393,7 +391,6 @@ if (!initialShowcase) throw new Error('Chapters: missing "coding" trace panel');
     return {
       key: tab,
       path: route.path,
-      demoPath: route.demoPath,
       label: panel.label,
       caption: panel.caption,
     };

@@ -14,6 +14,7 @@ with an `### Upgrade notes` section (https://cetra.sh/docs/self-hosting/upgrade/
 ### Added
 
 - Background loops restart after a panic, counted in `cetra_task_restarts_total`.
+- Hovering the red error dot of a span in the trace tree shows its error message.
 
 ### Changed
 
