@@ -2,13 +2,8 @@
 import Button from "../components/Button.astro";
 import LiveEmbed from "../components/LiveEmbed.astro";
 import { HERO_EMBED_ROUTES } from "../data/embeds.mjs";
-import { panelsOf, STORIES } from "../data/stories.mjs";
+import { panelsOf } from "../data/stories.mjs";
 import { CLOUD } from "../site";
-
-const HERO_STORIES = STORIES.filter(
-  (story): story is (typeof STORIES)[0] | (typeof STORIES)[1] =>
-    story.id === "support" || story.id === "coding",
-);
 
 const initialHero = panelsOf("hero").find((panel) => panel.story === "support");
 if (!initialHero) throw new Error('Hero: missing "support" panel');
@@ -40,31 +35,6 @@ if (!initialHero) throw new Error('Hero: missing "support" panel');
 
     <div class="visual">
       <div class="visual-glow" aria-hidden="true"></div>
-      <div class="hero-tabs-wrap">
-        <div
-          id="story-hero"
-          class="tablist hero-tablist"
-          role="tablist"
-          aria-label="Trace example"
-          data-hero-stories
-        >
-          <span class="hero-tab-indicator" data-hero-indicator aria-hidden="true"></span>
-          {
-            HERO_STORIES.map((story, i) => (
-              <button
-                type="button"
-                role="tab"
-                data-hero-story={story.id}
-                aria-controls="hero-embed"
-                aria-selected={i === 0 ? "true" : "false"}
-                tabindex={i === 0 ? 0 : -1}
-              >
-                {story.label}
-              </button>
-            ))
-          }
-        </div>
-      </div>
       <LiveEmbed
         id="hero-embed"
         iframeTitle="Interactive cetra trace view"
@@ -177,67 +147,6 @@ if (!initialHero) throw new Error('Hero: missing "support" panel');
     filter: blur(24px);
     pointer-events: none;
   }
-  .hero-tabs-wrap {
-    position: relative;
-    display: flex;
-    justify-content: center;
-    margin-bottom: var(--space-3);
-  }
-  .hero-tablist {
-    position: relative;
-    display: inline-flex;
-    flex-wrap: nowrap;
-    gap: var(--space-1);
-    padding: 0.25rem;
-    border: 1px solid var(--line-strong);
-    border-radius: 999px;
-    background: var(--c-ink);
-    max-width: 100%;
-    overflow-x: auto;
-  }
-  .hero-tab-indicator {
-    position: absolute;
-    top: 0.25rem;
-    bottom: 0.25rem;
-    left: 0;
-    border-radius: 999px;
-    background: var(--accent);
-    z-index: 0;
-    pointer-events: none;
-    opacity: 0;
-  }
-  .hero-tablist[data-indicator-ready="true"] .hero-tab-indicator {
-    opacity: 1;
-  }
-  .hero-tablist[data-indicator-animated="true"] .hero-tab-indicator {
-    transition:
-      transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
-      width 0.22s cubic-bezier(0.22, 1, 0.36, 1);
-  }
-  .hero-tablist [role="tab"] {
-    position: relative;
-    z-index: 1;
-    border-radius: 999px;
-    padding: 0.35rem 0.9rem;
-    font-size: var(--text-xs);
-    font-weight: 500;
-    transition: color 0.16s ease;
-  }
-  .hero-tablist:not([data-indicator-ready="true"]) [role="tab"][aria-selected="true"] {
-    background: var(--accent);
-  }
-  .hero-tablist[data-indicator-ready="true"] [role="tab"][aria-selected="true"] {
-    background: transparent;
-  }
-  .hero-tablist [role="tab"][aria-selected="true"] {
-    color: var(--accent-fg);
-    font-weight: 600;
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .hero-tablist[data-indicator-animated="true"] .hero-tab-indicator {
-      transition: none;
-    }
-  }
   .visual :global(.live-embed) {
     position: relative;
   }
@@ -262,66 +171,16 @@ if (!initialHero) throw new Error('Hero: missing "support" panel');
 <script>
   import { HERO_EMBED_ROUTES } from "../data/embeds.mjs";
   import { panelsOf } from "../data/stories.mjs";
-  import { type EmbedTarget, mountEmbedHost } from "../lib/embed-host";
-  import { wireTabs } from "../lib/tabs";
-
-  type HeroStoryId = "support" | "coding";
-
-  function resolveHeroTarget(story: HeroStoryId): EmbedTarget {
-    const panel = panelsOf("hero").find((entry) => entry.story === story);
-    const route = HERO_EMBED_ROUTES[story];
-    if (!panel) throw new Error(`Hero: missing "${story}" panel`);
-    return {
-      key: story,
-      path: route.path,
-      label: panel.label,
-      caption: panel.caption,
-    };
-  }
+  import { mountEmbedHost } from "../lib/embed-host";
 
   const root = document.getElementById("hero-embed");
-  if (root) {
-    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const tablist = document.querySelector<HTMLElement>("[data-hero-stories]");
-    const indicator = document.querySelector<HTMLElement>("[data-hero-indicator]");
-    const tabs = tablist
-      ? Array.from(tablist.querySelectorAll<HTMLElement>("[role=tab]"))
-      : [];
-
-    let activeIndex = 0;
-    const positionIndicator = (tabEl: HTMLElement | undefined, animate: boolean) => {
-      if (!tablist || !indicator || !tabEl) return;
-      if (animate && !reduced) {
-        tablist.dataset.indicatorAnimated = "true";
-      } else {
-        delete tablist.dataset.indicatorAnimated;
-      }
-      indicator.style.width = `${tabEl.offsetWidth}px`;
-      indicator.style.transform = `translateX(${tabEl.offsetLeft}px)`;
-      tablist.dataset.indicatorReady = "true";
-    };
-
-    const initialTarget = resolveHeroTarget("support");
-    const host = mountEmbedHost(root, initialTarget);
-
-    positionIndicator(tabs[0], false);
-    if (tablist && "ResizeObserver" in window) {
-      const ro = new ResizeObserver(() => {
-        positionIndicator(tabs[activeIndex], false);
-      });
-      ro.observe(tablist);
-    }
-
-    if (tabs.length > 0) {
-      wireTabs(tabs, [], (index) => {
-        const tab = tabs[index];
-        const story = tab?.dataset.heroStory as HeroStoryId | undefined;
-        if (!story) return;
-        activeIndex = index;
-        positionIndicator(tab, true);
-        const target = resolveHeroTarget(story);
-        host.select(target);
-      });
-    }
+  const panel = panelsOf("hero").find((entry) => entry.story === "support");
+  if (root && panel) {
+    mountEmbedHost(root, {
+      key: "support",
+      path: HERO_EMBED_ROUTES.support.path,
+      label: panel.label,
+      caption: panel.caption,
+    });
   }
 </script>
