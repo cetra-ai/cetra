@@ -120,7 +120,7 @@ function PayloadBody({
   }
   return (
     <ShowMore>
-      <JsonView value={payload.value} />
+      <JsonView value={payload.value} showCopy={false} />
     </ShowMore>
   );
 }
