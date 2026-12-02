@@ -1,30 +1,29 @@
+/**
+ * Where the embedded previews load the mock UI from: the `cetra-web-demo` Worker (D-C-22),
+ * opened only with `?embed=1` inside the site's iframes. The site never links to it (D-W-30).
+ * `PUBLIC_DEMO_URL` overrides it at build time (LiveEmbed.astro).
+ */
 export const DEFAULT_DEMO_ORIGIN = "https://demo.cetra.sh";
 export const EMBED_NAVIGATE_EVENT = "cetra:navigate";
 export const EMBED_VISIBLE_EVENT = "cetra:embed-visible";
 export const EMBED_READY_EVENT = "cetra:embed-ready";
 export const EMBED_BLOCKED_EVENT = "cetra:embed-blocked";
 
-/** @typedef {{ path: string, demoPath: string }} EmbedRoute */
+/** @typedef {{ path: string }} EmbedRoute */
 
 /** @type {Record<"support" | "coding" | "voice" | "extraction", EmbedRoute>} */
 export const HERO_EMBED_ROUTES = {
   support: {
     path: "/acme/support-bot/traces/a000000000000000000000000000000b?mode=timeline&span=0000000b00000009",
-    demoPath:
-      "/acme/support-bot/traces/a000000000000000000000000000000b?mode=timeline&span=0000000b00000009",
   },
   coding: {
     path: "/acme/code-agent/traces/a0000000000000000000000000000004?mode=timeline&span=0000000400000009",
-    demoPath:
-      "/acme/code-agent/traces/a0000000000000000000000000000004?mode=timeline&span=0000000400000009",
   },
   voice: {
     path: "/acme/voice-desk/traces/a0000000000000000000000000000005?mode=timeline",
-    demoPath: "/acme/voice-desk/traces/a0000000000000000000000000000005?mode=timeline",
   },
   extraction: {
     path: "/acme/invoice-pipeline/traces/a0000000000000000000000000000006?mode=timeline",
-    demoPath: "/acme/invoice-pipeline/traces/a0000000000000000000000000000006?mode=timeline",
   },
 };
 
@@ -52,42 +51,31 @@ export const SHOWCASE_EMBED_ROUTES = {
   trace: {
     support: {
       path: "/acme/support-bot/sessions/sess-0142?focus=conversation",
-      demoPath: "/acme/support-bot/sessions/sess-0142",
     },
     coding: {
       path: "/acme/code-agent/traces/a0000000000000000000000000000004?mode=transcript&focus=transcript",
-      demoPath: "/acme/code-agent/traces/a0000000000000000000000000000004?mode=transcript",
     },
     voice: {
       path: "/acme/voice-desk/traces/a000000000000000000000000000006e?span=0000006e00000008&focus=chat",
-      demoPath: "/acme/voice-desk/traces/a000000000000000000000000000006e?span=0000006e00000008",
     },
     extraction: {
       path: "/acme/invoice-pipeline/traces?filter=tags+%40%3E+%5B%27batch-1119%27%5D&cols=status,input,output&focus=table",
-      demoPath:
-        "/acme/invoice-pipeline/traces?filter=tags+%40%3E+%5B%27batch-1119%27%5D&cols=status,input,output",
     },
   },
   explore: {
     path: "/acme/support-bot/embed/assistant?conversation=01900000-0000-7000-8000-000000570801",
-    demoPath: "/acme/support-bot/traces?range=7d",
   },
   issues: {
     path: "/acme/support-bot/issues/01900000-0000-7000-8000-000000570105",
-    demoPath: "/acme/support-bot/issues/01900000-0000-7000-8000-000000570105",
   },
   evaluate: {
     path: "/acme/invoice-pipeline/experiments/compare?ids=01900000-0000-7000-8000-000000570931,01900000-0000-7000-8000-000000570932",
-    demoPath:
-      "/acme/invoice-pipeline/experiments/compare?ids=01900000-0000-7000-8000-000000570931,01900000-0000-7000-8000-000000570932",
   },
   prompts: {
     path: `/acme/support-bot/playground?prompt=support-reply&version=2&compare=3&vars=${PLAYGROUND_VARS}&autorun=1`,
-    demoPath: "/acme/support-bot/playground?prompt=support-reply&version=2&compare=3",
   },
   alert: {
     path: "/acme/support-bot/alerts",
-    demoPath: "/acme/support-bot/alerts",
   },
 };
 
@@ -97,7 +85,6 @@ export const SHOWCASE_EMBED_ROUTES = {
  */
 export const CODING_COST_EMBED_ROUTE = {
   path: "/acme/code-agent/dashboard/01900000-0000-7000-8000-000000570405?range=7d&widget=cost-per-repository",
-  demoPath: "/acme/code-agent/dashboard/01900000-0000-7000-8000-000000570405?range=7d",
 };
 
 /**
@@ -147,14 +134,4 @@ export function buildEmbedSrc(origin, path) {
   const url = new URL(path, origin);
   url.searchParams.set("embed", "1");
   return url.toString();
-}
-
-/**
- * Returns the full non-embed demo URL (`origin + demoPath`).
- * @param {string} origin
- * @param {string} demoPath
- * @returns {string}
- */
-export function buildFullDemoUrl(origin, demoPath) {
-  return new URL(demoPath, origin).toString();
 }

@@ -141,7 +141,6 @@ const PREFIX: Record<string, string> = {
           id="coding-cost-embed"
           iframeTitle="Coding agents cost per repository"
           label="Coding agents"
-          demoPath={CODING_COST_EMBED_ROUTE.demoPath}
           lazy
           height={292}
         />
@@ -446,7 +445,6 @@ const PREFIX: Record<string, string> = {
     mountEmbedHost(codingEmbed, {
       key: "coding-cost",
       path: CODING_COST_EMBED_ROUTE.path,
-      demoPath: CODING_COST_EMBED_ROUTE.demoPath,
       label: "Coding agents",
       caption: "",
     });

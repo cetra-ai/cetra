@@ -84,7 +84,7 @@ So the homepage speaks to the developer first, because they arrive first and ins
 
   Seats (D176): viewers are free. Paid features (D178): unlimited rules, SSO, audit log and SCIM.
 - **Self-hosted licence key:** SSO, audit log, SCIM and fine-grained roles for companies running cetra themselves.
-- **Demo (D187):** a read-only demo org on the cloud. The website's "Try demo" opens `/demo`.
+- **Demo (D187):** a read-only demo org on the cloud. New users reach it after sign-up; the website links to no standalone demo (D-W-30).
 
 What this means for the message:
 - **"No meter" is a self-host promise only.** The cloud is metered, so the site says "self-host free with no limits" and "cloud with transparent, predictable pricing" (overage rates and a spend cap, D174). It never says "no meter" in general.

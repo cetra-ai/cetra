@@ -25,12 +25,6 @@ export const CLOUD = {
   regions: ["EU (eu1)", "US (us1)"],
 } as const;
 
-/**
- * The web demo: the real UI on sample data, with no sign-in and no backend (D-C-22, design §9.6).
- * The custom domain is attached to the `cetra-web-demo` Worker by hand before launch.
- */
-export const DEMO_URL = "https://demo.cetra.sh";
-
 /** False until the first release; the layout then shows the release banner. */
 export const RELEASED = false;
 
@@ -57,7 +51,6 @@ export interface NavItem {
 export const NAV: NavItem[] = [
   { label: "Product", href: "/", route: "/" },
   { label: "Pricing", href: "/pricing/", route: "/pricing/" },
-  { label: "Demo", href: DEMO_URL },
   { label: "Integrations", href: "/integrations/", route: "/integrations/" },
   { label: "Benchmarks", href: "/benchmarks/", route: "/benchmarks/" },
   { label: "Compare", href: "/compare/", route: "/compare/" },

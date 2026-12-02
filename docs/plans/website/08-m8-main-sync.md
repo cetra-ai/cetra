@@ -1,5 +1,7 @@
 # M8: main sync
 
+> **Amended by D-W-30 (2026-12-02).** The site no longer links to a standalone demo: no "Try the demo" button, no `Demo` nav item, no "Open in demo" link on the previews. The previews keep loading the mock UI from `demo.cetra.sh` with `?embed=1`, and offer "Start free". The real demo is the cloud demo org (D187), reached after sign-up. S2 below is history: `DEMO_URL` is gone.
+
 Status: planned 2026-11-22. Eight phases, S1–S8, done in order on one branch, one commit each.
 
 **Summary.** On 2026-11-20 and 21, main gained prompts and a playground (D191), annotation queues (D192), an in-app assistant (D193), issue clustering (D194), coding-agent tracing (D195), `cetra-cli` with a docs MCP (track AO), and a public web demo on mocks (D-C-22). The marketing site was built before that. It says "No prompt registry", it doesn't sell any of these features, and its build breaks on main's new integrations rows. M8 fixes the build, and switches "Try the demo" to the web demo without sign-in. It also sells the whole product: six homepage chapters, a coding-agents section, four new comparison rows, an "everything on every plan" section on pricing, and updated FAQ and self-hosting copy. The user's direction (2026-11-22): it's a marketing site, sell hard, and never claim more than the docs state.

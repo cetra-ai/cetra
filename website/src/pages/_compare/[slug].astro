@@ -14,7 +14,7 @@ import {
   strengthProblems,
 } from "../../marketing/data/compare.mjs";
 import MarketingLayout from "../../marketing/layouts/MarketingLayout.astro";
-import { CONTACT_EMAIL, DEMO_URL } from "../../marketing/site";
+import { CLOUD, CONTACT_EMAIL } from "../../marketing/site";
 
 export function getStaticPaths() {
   return COMPETITORS.map((slug) => ({
@@ -120,8 +120,8 @@ const hasGuide = ["mdx", "md"].some((ext) =>
           <Button href="/docs/get-started/opentelemetry/">Send OpenTelemetry</Button>
         )
       }
-      <Button href={DEMO_URL} variant="secondary" external>
-        Try the demo
+      <Button href={CLOUD.signup} variant="secondary" external>
+        Start free
       </Button>
     </div>
   </Section>

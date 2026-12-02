@@ -1,9 +1,9 @@
 ---
 import Button from "../components/Button.astro";
 import LiveEmbed from "../components/LiveEmbed.astro";
-import { buildFullDemoUrl, HERO_EMBED_ROUTES } from "../data/embeds.mjs";
+import { HERO_EMBED_ROUTES } from "../data/embeds.mjs";
 import { panelsOf, STORIES } from "../data/stories.mjs";
-import { CLOUD, DEMO_URL } from "../site";
+import { CLOUD } from "../site";
 
 const HERO_STORIES = STORIES.filter(
   (story): story is (typeof STORIES)[0] | (typeof STORIES)[1] =>
@@ -12,10 +12,6 @@ const HERO_STORIES = STORIES.filter(
 
 const initialHero = panelsOf("hero").find((panel) => panel.story === "support");
 if (!initialHero) throw new Error('Hero: missing "support" panel');
-
-const envDemoUrl = import.meta.env.PUBLIC_DEMO_URL;
-const demoOrigin = typeof envDemoUrl === "string" && envDemoUrl !== "" ? envDemoUrl : DEMO_URL;
-const initialDemoUrl = buildFullDemoUrl(demoOrigin, HERO_EMBED_ROUTES.support.demoPath);
 ---
 
 <section id="top" class="hero-band tone-ink" aria-labelledby="hero-title">
@@ -35,11 +31,10 @@ const initialDemoUrl = buildFullDemoUrl(demoOrigin, HERO_EMBED_ROUTES.support.de
       </p>
       <div class="actions">
         <Button href={CLOUD.signup} size="lg" external>Start free</Button>
-        <Button href={DEMO_URL} size="lg" variant="secondary" external>Try live demo</Button>
         <Button href="/docs/self-hosting/install/" size="lg" variant="ghost">Self-host →</Button>
       </div>
       <p class="micro muted">
-        100,000 free spans a month · No credit card · Live demo with no sign-up
+        100,000 free spans a month · No credit card
       </p>
     </div>
 
@@ -75,15 +70,11 @@ const initialDemoUrl = buildFullDemoUrl(demoOrigin, HERO_EMBED_ROUTES.support.de
         iframeTitle="Interactive cetra trace view"
         label={initialHero.label}
         caption={initialHero.caption}
-        demoPath={HERO_EMBED_ROUTES.support.demoPath}
         lazy={false}
         height={600}
         mobileHeight={460}
         mobileMinWidth={760}
       />
-      <p class="demo-nudge">
-        <a href={initialDemoUrl} data-hero-demo-link rel="noopener">Open this trace in the live demo →</a>
-      </p>
     </div>
   </div>
 </section>
@@ -257,18 +248,6 @@ const initialDemoUrl = buildFullDemoUrl(demoOrigin, HERO_EMBED_ROUTES.support.de
       0 30px 70px -28px rgb(0 0 0 / 0.85),
       0 0 0 1px rgb(45 212 191 / 0.08);
   }
-  .demo-nudge {
-    margin-top: var(--space-3);
-    text-align: center;
-    font-size: var(--text-sm);
-    font-weight: 500;
-  }
-  .demo-nudge a {
-    text-decoration: none;
-  }
-  .demo-nudge a:hover {
-    text-decoration: underline;
-  }
   @media (max-width: 640px) {
     .badge {
       font-size: 0.72rem;
@@ -281,7 +260,7 @@ const initialDemoUrl = buildFullDemoUrl(demoOrigin, HERO_EMBED_ROUTES.support.de
 </style>
 
 <script>
-  import { buildFullDemoUrl, HERO_EMBED_ROUTES } from "../data/embeds.mjs";
+  import { HERO_EMBED_ROUTES } from "../data/embeds.mjs";
   import { panelsOf } from "../data/stories.mjs";
   import { type EmbedTarget, mountEmbedHost } from "../lib/embed-host";
   import { wireTabs } from "../lib/tabs";
@@ -295,7 +274,6 @@ const initialDemoUrl = buildFullDemoUrl(demoOrigin, HERO_EMBED_ROUTES.support.de
     return {
       key: story,
       path: route.path,
-      demoPath: route.demoPath,
       label: panel.label,
       caption: panel.caption,
     };
@@ -309,7 +287,6 @@ const initialDemoUrl = buildFullDemoUrl(demoOrigin, HERO_EMBED_ROUTES.support.de
     const tabs = tablist
       ? Array.from(tablist.querySelectorAll<HTMLElement>("[role=tab]"))
       : [];
-    const nudgeLink = document.querySelector<HTMLAnchorElement>("[data-hero-demo-link]");
 
     let activeIndex = 0;
     const positionIndicator = (tabEl: HTMLElement | undefined, animate: boolean) => {
@@ -326,9 +303,6 @@ const initialDemoUrl = buildFullDemoUrl(demoOrigin, HERO_EMBED_ROUTES.support.de
 
     const initialTarget = resolveHeroTarget("support");
     const host = mountEmbedHost(root, initialTarget);
-    if (nudgeLink) {
-      nudgeLink.href = buildFullDemoUrl(host.origin, initialTarget.demoPath);
-    }
 
     positionIndicator(tabs[0], false);
     if (tablist && "ResizeObserver" in window) {
@@ -347,9 +321,6 @@ const initialDemoUrl = buildFullDemoUrl(demoOrigin, HERO_EMBED_ROUTES.support.de
         positionIndicator(tab, true);
         const target = resolveHeroTarget(story);
         host.select(target);
-        if (nudgeLink) {
-          nudgeLink.href = buildFullDemoUrl(host.origin, target.demoPath);
-        }
       });
     }
   }

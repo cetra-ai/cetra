@@ -1,5 +1,7 @@
 # M1: marketing site foundation
 
+> **Amended by D-W-30 (2026-12-02).** The site no longer links to a standalone demo: no "Try the demo" button, no `Demo` nav item, no "Open in demo" link on the previews. The previews keep loading the mock UI from `demo.cetra.sh` with `?embed=1`, and offer "Start free". The real demo is the cloud demo org (D187), reached after sign-up. This plan's demo buttons were first replaced by M8 S2, then removed.
+
 Status: planned 2026-11-20. Four phases, F1–F4, done in order, one commit each.
 
 **Summary.** Add the marketing-site layer to the existing Astro project `website/`:

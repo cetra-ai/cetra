@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   buildEmbedSrc,
-  buildFullDemoUrl,
   CODING_COST_EMBED_ROUTE,
   DEFAULT_DEMO_ORIGIN,
   EMBED_BLOCKED_EVENT,
@@ -31,16 +30,13 @@ test("every story has a valid hero embed route and trace showcase route", () => 
   for (const id of storyIds) {
     for (const route of [HERO_EMBED_ROUTES[id], SHOWCASE_EMBED_ROUTES.trace[id]]) {
       assert.ok(route.path.startsWith("/acme/"), `${id}: path must start with /acme/`);
-      assert.ok(route.demoPath.startsWith("/acme/"), `${id}: demoPath must start with /acme/`);
       const embedUrl = new URL(route.path, DEFAULT_DEMO_ORIGIN);
-      const demoUrl = new URL(route.demoPath, DEFAULT_DEMO_ORIGIN);
       assert.equal(embedUrl.searchParams.get("embed"), null);
-      assert.equal(demoUrl.searchParams.get("embed"), null);
     }
   }
 });
 
-test("every shared showcase chapter has a valid embed path and non-embed demoPath", () => {
+test("every shared showcase chapter has a valid embed path", () => {
   const sharedChapters = PICTURES.filter((p) => p.shared !== undefined).map((p) => p.id);
   assert.deepEqual(sharedChapters, ["explore", "issues", "evaluate", "prompts", "alert"]);
 
@@ -48,21 +44,14 @@ test("every shared showcase chapter has a valid embed path and non-embed demoPat
     const route = SHOWCASE_EMBED_ROUTES[id];
     assert.ok(route, `missing showcase route for ${id}`);
     assert.ok(route.path.startsWith("/acme/"), `${id}: path must start with /acme/`);
-    assert.ok(route.demoPath.startsWith("/acme/"), `${id}: demoPath must start with /acme/`);
     const embedUrl = new URL(route.path, DEFAULT_DEMO_ORIGIN);
-    const demoUrl = new URL(route.demoPath, DEFAULT_DEMO_ORIGIN);
     assert.equal(embedUrl.searchParams.get("embed"), null);
-    assert.equal(demoUrl.searchParams.get("embed"), null);
   }
 
   assert.ok(SHOWCASE_EMBED_ROUTES.explore.path.includes("/embed/assistant"));
-  assert.equal(SHOWCASE_EMBED_ROUTES.explore.demoPath, "/acme/support-bot/traces?range=7d");
   const promptsEmbed = new URL(SHOWCASE_EMBED_ROUTES.prompts.path, DEFAULT_DEMO_ORIGIN);
   assert.equal(promptsEmbed.searchParams.get("autorun"), "1");
   assert.ok(promptsEmbed.searchParams.get("vars"));
-  const promptsDemo = new URL(SHOWCASE_EMBED_ROUTES.prompts.demoPath, DEFAULT_DEMO_ORIGIN);
-  assert.equal(promptsDemo.searchParams.get("autorun"), null);
-  assert.equal(promptsDemo.searchParams.get("vars"), null);
   const alertsEmbed = new URL(SHOWCASE_EMBED_ROUTES.alert.path, DEFAULT_DEMO_ORIGIN);
   assert.equal(alertsEmbed.pathname, "/acme/support-bot/alerts");
   assert.equal(alertsEmbed.searchParams.get("rule"), null);
@@ -94,17 +83,6 @@ test("buildEmbedSrc appends embed=1 while preserving existing query parameters",
   assert.equal(extractionSrc.searchParams.get("embed"), "1");
   assert.equal(extractionSrc.searchParams.get("filter"), "tags @> ['batch-1119']");
   assert.equal(extractionSrc.searchParams.get("cols"), "status,input,output");
-});
-
-test("buildFullDemoUrl combines origin and demoPath without embed=1", () => {
-  assert.equal(
-    buildFullDemoUrl("https://demo.cetra.sh/", "/acme/support-bot/traces?range=7d"),
-    "https://demo.cetra.sh/acme/support-bot/traces?range=7d",
-  );
-  assert.equal(
-    buildFullDemoUrl("http://127.0.0.1:4173", SHOWCASE_EMBED_ROUTES.evaluate.demoPath),
-    "http://127.0.0.1:4173/acme/invoice-pipeline/experiments/compare?ids=01900000-0000-7000-8000-000000570931,01900000-0000-7000-8000-000000570932",
-  );
 });
 
 test("resolveDemoOrigin honors ?demo= on localhost and 127.0.0.1, normalizes trailing slashes/paths to origin, and ignores ?demo= on cetra.sh", () => {

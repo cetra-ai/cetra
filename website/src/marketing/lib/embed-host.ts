@@ -1,6 +1,5 @@
 import {
   buildEmbedSrc,
-  buildFullDemoUrl,
   EMBED_BLOCKED_EVENT,
   EMBED_NAVIGATE_EVENT,
   EMBED_READY_EVENT,
@@ -14,16 +13,13 @@ const SWITCH_FALLBACK_MS = 900;
 export interface EmbedTarget {
   key: string;
   path: string;
-  demoPath: string;
   label: string;
   caption: string;
 }
 
 export interface EmbedHostHandle {
-  /** Switches title bar, poster, caption, external demo link, and navigates the iframe via postMessage. */
+  /** Switches title bar, poster and caption, and navigates the iframe via postMessage. */
   select(target: EmbedTarget): void;
-  /** Returns the resolved demo origin in use. */
-  origin: string;
 }
 
 /**
@@ -35,7 +31,6 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
   const origin = resolveDemoOrigin(window.location.href, root.dataset.demoOrigin || undefined);
   const iframe = root.querySelector<HTMLIFrameElement>("[data-embed-iframe]");
   const labelEl = root.querySelector<HTMLElement>("[data-embed-label]");
-  const demoLink = root.querySelector<HTMLAnchorElement>("[data-embed-demo-link]");
   const captionEl = root.querySelector<HTMLElement>("[data-embed-caption]");
   const toastEl = root.querySelector<HTMLElement>("[data-embed-toast]");
   const toastCloseBtn = root.querySelector<HTMLButtonElement>("[data-embed-toast-close]");
@@ -119,7 +114,6 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
   const applyMeta = (target: EmbedTarget) => {
     if (labelEl) labelEl.textContent = target.label;
     if (captionEl) captionEl.textContent = target.caption;
-    if (demoLink) demoLink.href = buildFullDemoUrl(origin, target.demoPath);
   };
 
   const bootIframe = () => {
@@ -200,7 +194,6 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
   }
 
   return {
-    origin,
     select(target: EmbedTarget) {
       if (target.key === current.key) return;
       current = target;
