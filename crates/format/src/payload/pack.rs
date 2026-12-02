@@ -2926,7 +2926,7 @@ impl TrigramSectionData {
     }
 }
 
-type PreparedFrameGroups = (
+pub(crate) type PreparedFrameGroups = (
     Vec<(u32, Vec<u32>)>,
     Vec<Range<u64>>,
     Option<Arc<PackDecoderDict>>,
@@ -2938,6 +2938,182 @@ pub(crate) type FetchedFrameGroups = (
     Vec<Bytes>,
     Option<Arc<PackDecoderDict>>,
 );
+
+/// Spans to fetch for one remote coalesced wave, and the input ranges each span serves.
+pub(crate) struct PackCoalescedPlan {
+    /// Spans in wire order (sorted by start).
+    pub(crate) spans: Vec<Range<u64>>,
+    /// For each span, the indices into the input `ranges` it serves.
+    pub(crate) members: Vec<Vec<usize>>,
+}
+
+/// Plans the coalesced spans for `ranges` (the pure part of `read_ranges_remote_coalesced`):
+/// rejects inverted ranges, skips empty ones, sorts by `(start, end)`, and merges under the
+/// `REMOTE_PACK_UNCONDITIONAL_GAP` / `REMOTE_PACK_COALESCE_MAX_GAP` / `REMOTE_PACK_COALESCE_MAX_SPAN`
+/// rules, never merging across `retained_tail_start`.
+pub(crate) fn plan_pack_coalesced_ranges(
+    ranges: &[Range<u64>],
+    retained_tail_start: Option<u64>,
+) -> Result<PackCoalescedPlan, FormatError> {
+    for r in ranges {
+        if r.start > r.end {
+            return Err(FormatError::Corrupt {
+                reason: "inverted pack read range",
+            });
+        }
+    }
+    let mut order: Vec<usize> = (0..ranges.len())
+        .filter(|&i| ranges[i].start < ranges[i].end)
+        .collect();
+    order.sort_by_key(|&i| (ranges[i].start, ranges[i].end));
+
+    let mut spans: Vec<(Range<u64>, u64, Vec<usize>)> = Vec::new();
+    for idx in order {
+        let r = &ranges[idx];
+        let can_merge = if let Some((last_span, span_useful, _)) = spans.last() {
+            let crosses_tail =
+                retained_tail_start.is_some_and(|ts| last_span.end <= ts && r.start >= ts);
+            let gap = r.start.saturating_sub(last_span.end);
+            let merged_end = last_span.end.max(r.end);
+            let new_span_len = merged_end.saturating_sub(last_span.start);
+            let added_useful = r.end.saturating_sub(r.start.max(last_span.end));
+            let new_useful = span_useful.saturating_add(added_useful);
+            let new_wasted = new_span_len.saturating_sub(new_useful);
+            let within_span =
+                r.end <= last_span.end || new_span_len <= REMOTE_PACK_COALESCE_MAX_SPAN;
+            let within_gap = gap <= REMOTE_PACK_UNCONDITIONAL_GAP
+                || (gap <= REMOTE_PACK_COALESCE_MAX_GAP
+                    && added_useful > 0
+                    && new_wasted <= new_useful);
+            !crosses_tail && within_span && within_gap
+        } else {
+            false
+        };
+        if can_merge {
+            if let Some((last_span, span_useful, members)) = spans.last_mut() {
+                let added_useful = r.end.saturating_sub(r.start.max(last_span.end));
+                last_span.end = last_span.end.max(r.end);
+                *span_useful = span_useful.saturating_add(added_useful);
+                members.push(idx);
+            }
+        } else {
+            spans.push((r.clone(), r.end - r.start, vec![idx]));
+        }
+    }
+
+    let mut plan = PackCoalescedPlan {
+        spans: Vec::with_capacity(spans.len()),
+        members: Vec::with_capacity(spans.len()),
+    };
+    for (span, _, members) in spans {
+        plan.spans.push(span);
+        plan.members.push(members);
+    }
+    Ok(plan)
+}
+
+/// Slices the fetched coalesced `spans` back into one `Bytes` per input range, in input order
+/// (`Bytes::new()` for empty ranges). `fetched` holds one buffer per `plan.spans` entry.
+pub(crate) fn unpack_pack_coalesced_ranges(
+    ranges: &[Range<u64>],
+    plan: &PackCoalescedPlan,
+    fetched: Vec<Bytes>,
+) -> Result<Vec<Bytes>, FormatError> {
+    if fetched.len() != plan.spans.len() {
+        return Err(FormatError::Corrupt {
+            reason: "read_ranges returned wrong coalesced span count",
+        });
+    }
+
+    let mut out = vec![Bytes::new(); ranges.len()];
+    for ((span, members), span_bytes) in plan.spans.iter().zip(&plan.members).zip(fetched) {
+        let expected = span.end - span.start;
+        if span_bytes.len() as u64 != expected {
+            return Err(FormatError::Corrupt {
+                reason: "short read on coalesced pack frame span",
+            });
+        }
+        for &idx in members {
+            let r = &ranges[idx];
+            let rel_start =
+                usize::try_from(r.start - span.start).map_err(|_| FormatError::BoundsExceeded {
+                    reason: "coalesced pack range start overflows usize",
+                })?;
+            let rel_end =
+                usize::try_from(r.end - span.start).map_err(|_| FormatError::BoundsExceeded {
+                    reason: "coalesced pack range end overflows usize",
+                })?;
+            if rel_start > rel_end || rel_end > span_bytes.len() {
+                return Err(FormatError::Corrupt {
+                    reason: "coalesced pack slice out of bounds",
+                });
+            }
+            out[idx] = span_bytes.slice(rel_start..rel_end);
+        }
+    }
+    Ok(out)
+}
+
+/// One missing `PB02` posting bucket: its id, absolute pack range, and posting-section-relative range.
+pub(crate) struct PostingBucketFetch {
+    pub(crate) bid: u16,
+    /// Absolute pack range `posting_off + b_start .. posting_off + b_end`.
+    pub(crate) range: Range<u64>,
+    /// Posting-section-relative `b_start .. b_end` (for `inline_posting` slicing; today's `u32` values).
+    pub(crate) rel: Range<u32>,
+}
+
+/// Output of [`ChunkPackReader::plan_posting_bucket_ranges`].
+pub(crate) struct PostingBucketPlan {
+    /// The input `bucket_ids`, copied (the installer fills slot `i` from the cache by `bucket_ids[i]`).
+    pub(crate) bucket_ids: Vec<u16>,
+    /// One slot per input `bucket_ids` entry, in input order; `Some` for cache hits and empty buckets.
+    pub(crate) out: Vec<Option<Arc<PostingBucket>>>,
+    /// Distinct missing buckets in first-seen order.
+    pub(crate) missing: Vec<PostingBucketFetch>,
+}
+
+/// One missing `EB01` edge posting bucket: its `(is_tail, bucket id)` key, absolute pack range, and
+/// posting-section-relative range.
+pub(crate) struct EdgePostingBucketFetch {
+    pub(crate) key: (bool, u16),
+    pub(crate) range: Range<u64>,
+    pub(crate) rel: Range<u32>,
+}
+
+/// Output of [`ChunkPackReader::plan_edge_posting_bucket_ranges`].
+pub(crate) struct EdgePostingBucketPlan {
+    /// The input tail and head id slices, copied (the installer fills slots by `(true, tail_bids[i])` /
+    /// `(false, head_bids[i])`).
+    pub(crate) tail_bids: Vec<u16>,
+    pub(crate) head_bids: Vec<u16>,
+    pub(crate) tail_out: Vec<Option<Arc<PostingBucket>>>,
+    pub(crate) head_out: Vec<Option<Arc<PostingBucket>>>,
+    /// Distinct missing buckets, tail first, then head, in first-seen order.
+    pub(crate) missing: Vec<EdgePostingBucketFetch>,
+}
+
+/// The empty `TS03` section: no blooms, no posting index, no edge posting index.
+fn empty_trigram_section() -> TrigramSectionData {
+    TrigramSectionData {
+        edge_blooms: None,
+        pack_bloom: None,
+        posting_meta: None,
+        unindexed_frames: Vec::new(),
+        edge_posting: None,
+    }
+}
+
+/// The empty edge table of a pack with `edge_table_len == 0`.
+fn empty_flat_edge_table() -> FlatEdgeTable {
+    FlatEdgeTable {
+        head_data: Vec::new(),
+        head_offs: vec![0],
+        tail_data: Vec::new(),
+        tail_offs: vec![0],
+        min_middle_chunk_raw_len: u32::MAX,
+    }
+}
 
 /// Range-based reader for an immutable `.ctpk` chunk pack.
 pub struct ChunkPackReader {
@@ -3062,7 +3238,7 @@ impl ChunkPackReader {
         })
     }
 
-    fn validated_dict_range(&self) -> Result<Option<Range<u64>>, FormatError> {
+    pub(crate) fn validated_dict_range(&self) -> Result<Option<Range<u64>>, FormatError> {
         let ps = &self.toc.postscript;
         if (ps.flags & PACK_FLAG_HAS_DICT) == 0 || ps.dict_len == 0 {
             return Ok(None);
@@ -3107,7 +3283,7 @@ impl ChunkPackReader {
         Ok(decoder_dict)
     }
 
-    fn install_decoder_dict_from_framed(
+    pub(crate) fn install_decoder_dict_from_framed(
         &self,
         framed: &[u8],
     ) -> Result<Arc<PackDecoderDict>, FormatError> {
@@ -3150,93 +3326,12 @@ impl ChunkPackReader {
         &self,
         ranges: &[Range<u64>],
     ) -> Result<Vec<Bytes>, FormatError> {
-        for r in ranges {
-            if r.start > r.end {
-                return Err(FormatError::Corrupt {
-                    reason: "inverted pack read range",
-                });
-            }
-        }
-        let mut order: Vec<usize> = (0..ranges.len())
-            .filter(|&i| ranges[i].start < ranges[i].end)
-            .collect();
-        if order.is_empty() {
+        let plan = plan_pack_coalesced_ranges(ranges, self.retained_tail_start)?;
+        if plan.spans.is_empty() {
             return Ok(vec![Bytes::new(); ranges.len()]);
         }
-        order.sort_by_key(|&i| (ranges[i].start, ranges[i].end));
-
-        let mut spans: Vec<(Range<u64>, u64, Vec<usize>)> = Vec::new();
-        for idx in order {
-            let r = &ranges[idx];
-            let can_merge = if let Some((last_span, span_useful, _)) = spans.last() {
-                let crosses_tail = self
-                    .retained_tail_start
-                    .is_some_and(|ts| last_span.end <= ts && r.start >= ts);
-                let gap = r.start.saturating_sub(last_span.end);
-                let merged_end = last_span.end.max(r.end);
-                let new_span_len = merged_end.saturating_sub(last_span.start);
-                let added_useful = r.end.saturating_sub(r.start.max(last_span.end));
-                let new_useful = span_useful.saturating_add(added_useful);
-                let new_wasted = new_span_len.saturating_sub(new_useful);
-                let within_span =
-                    r.end <= last_span.end || new_span_len <= REMOTE_PACK_COALESCE_MAX_SPAN;
-                let within_gap = gap <= REMOTE_PACK_UNCONDITIONAL_GAP
-                    || (gap <= REMOTE_PACK_COALESCE_MAX_GAP
-                        && added_useful > 0
-                        && new_wasted <= new_useful);
-                !crosses_tail && within_span && within_gap
-            } else {
-                false
-            };
-            if can_merge {
-                if let Some((last_span, span_useful, members)) = spans.last_mut() {
-                    let added_useful = r.end.saturating_sub(r.start.max(last_span.end));
-                    last_span.end = last_span.end.max(r.end);
-                    *span_useful = span_useful.saturating_add(added_useful);
-                    members.push(idx);
-                }
-            } else {
-                spans.push((r.clone(), r.end - r.start, vec![idx]));
-            }
-        }
-
-        let span_ranges: Vec<Range<u64>> = spans.iter().map(|(s, _, _)| s.clone()).collect();
-        let fetched_spans = self.reader.read_ranges(&span_ranges)?;
-        if fetched_spans.len() != spans.len() {
-            return Err(FormatError::Corrupt {
-                reason: "read_ranges returned wrong coalesced span count",
-            });
-        }
-
-        let mut out = vec![Bytes::new(); ranges.len()];
-        for ((span, _, members), span_bytes) in spans.into_iter().zip(fetched_spans) {
-            let expected = span.end - span.start;
-            if span_bytes.len() as u64 != expected {
-                return Err(FormatError::Corrupt {
-                    reason: "short read on coalesced pack frame span",
-                });
-            }
-            for idx in members {
-                let r = &ranges[idx];
-                let rel_start = usize::try_from(r.start - span.start).map_err(|_| {
-                    FormatError::BoundsExceeded {
-                        reason: "coalesced pack range start overflows usize",
-                    }
-                })?;
-                let rel_end = usize::try_from(r.end - span.start).map_err(|_| {
-                    FormatError::BoundsExceeded {
-                        reason: "coalesced pack range end overflows usize",
-                    }
-                })?;
-                if rel_start > rel_end || rel_end > span_bytes.len() {
-                    return Err(FormatError::Corrupt {
-                        reason: "coalesced pack slice out of bounds",
-                    });
-                }
-                out[idx] = span_bytes.slice(rel_start..rel_end);
-            }
-        }
-        Ok(out)
+        let fetched = self.reader.read_ranges(&plan.spans)?;
+        unpack_pack_coalesced_ranges(ranges, &plan, fetched)
     }
 
     fn fetch_frames_and_dict(
@@ -3505,7 +3600,7 @@ impl ChunkPackReader {
         Ok(out)
     }
 
-    fn prepare_frame_chunk_groups(
+    pub(crate) fn prepare_frame_chunk_groups(
         &self,
         chunk_ids: &[u32],
     ) -> Result<PreparedFrameGroups, FormatError> {
@@ -4374,15 +4469,14 @@ impl ChunkPackReader {
         Ok(self.trigram_section_cached()?.edge_blooms.clone())
     }
 
-    /// Loads and caches the requested `PB02` posting buckets in a single coalesced remote wave.
-    pub(crate) fn load_posting_buckets(
+    /// Steps 3–5 of `load_posting_buckets` given the loaded trigram section `ts`: validates the bucket ids
+    /// and `posting_off`, serves cache hits, inserts empty buckets into the cache, and lists the distinct
+    /// missing buckets with their absolute ranges.
+    pub(crate) fn plan_posting_bucket_ranges(
         &self,
+        ts: &TrigramSectionData,
         bucket_ids: &[u16],
-    ) -> Result<Vec<Arc<PostingBucket>>, FormatError> {
-        if bucket_ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        let ts = self.trigram_section_cached()?;
+    ) -> Result<PostingBucketPlan, FormatError> {
         let Some(ref meta) = ts.posting_meta else {
             return Err(FormatError::Corrupt {
                 reason: "posting index missing from pack",
@@ -4404,7 +4498,7 @@ impl ChunkPackReader {
             })?;
 
         let mut out: Vec<Option<Arc<PostingBucket>>> = vec![None; bucket_ids.len()];
-        let mut missing: Vec<(u16, Range<u64>, u32, u32)> = Vec::new();
+        let mut missing: Vec<PostingBucketFetch> = Vec::new();
         let mut seen_missing: Vec<u16> = Vec::new();
         {
             let mut cache = self
@@ -4437,49 +4531,48 @@ impl ChunkPackReader {
                             reason: "posting bucket end overflow",
                         },
                     )?;
-                    missing.push((bid, start..end, b_start, b_end));
+                    missing.push(PostingBucketFetch {
+                        bid,
+                        range: start..end,
+                        rel: b_start..b_end,
+                    });
                 }
             }
         }
 
-        if missing.is_empty() {
-            return Ok(out.into_iter().flatten().collect());
-        }
+        Ok(PostingBucketPlan {
+            bucket_ids: bucket_ids.to_vec(),
+            out,
+            missing,
+        })
+    }
 
+    /// Decodes the `fetched` buffers (one per `plan.missing` entry, in order) into posting buckets, caches
+    /// them, and returns the buckets in `bucket_ids` order.
+    pub(crate) fn install_posting_buckets(
+        &self,
+        plan: PostingBucketPlan,
+        fetched: Vec<Bytes>,
+    ) -> Result<Vec<Arc<PostingBucket>>, FormatError> {
+        let PostingBucketPlan {
+            bucket_ids,
+            mut out,
+            missing,
+        } = plan;
+        if fetched.len() != missing.len() {
+            return Err(FormatError::Corrupt {
+                reason: "posting bucket fetch count mismatch",
+            });
+        }
         let mut decoded_missing: Vec<(u16, Arc<PostingBucket>)> = Vec::with_capacity(missing.len());
-        if let Some(ref inline) = self.inline_posting {
-            for (bid, _, b_start, b_end) in missing {
-                let slice =
-                    inline
-                        .get(b_start as usize..b_end as usize)
-                        .ok_or(FormatError::Corrupt {
-                            reason: "inline posting bucket out of bounds",
-                        })?;
-                decoded_missing.push((bid, Arc::new(PostingBucket::decode(slice)?)));
+        for (m, raw) in missing.into_iter().zip(fetched) {
+            let expected = (m.range.end - m.range.start) as usize;
+            if raw.len() != expected {
+                return Err(FormatError::Corrupt {
+                    reason: "short read on pb02 posting bucket",
+                });
             }
-        } else if self.reader.is_remote() && missing.len() > 1 {
-            let ranges: Vec<Range<u64>> = missing.iter().map(|(_, r, _, _)| r.clone()).collect();
-            let raw_slices = self.read_ranges_remote_coalesced(&ranges)?;
-            for ((bid, range, _, _), raw) in missing.into_iter().zip(raw_slices) {
-                let expected = (range.end - range.start) as usize;
-                if raw.len() != expected {
-                    return Err(FormatError::Corrupt {
-                        reason: "short read on pb02 posting bucket",
-                    });
-                }
-                decoded_missing.push((bid, Arc::new(PostingBucket::decode(&raw)?)));
-            }
-        } else {
-            for (bid, range, _, _) in missing {
-                let expected = (range.end - range.start) as usize;
-                let raw = self.reader.read_range(range)?;
-                if raw.len() != expected {
-                    return Err(FormatError::Corrupt {
-                        reason: "short read on pb02 posting bucket",
-                    });
-                }
-                decoded_missing.push((bid, Arc::new(PostingBucket::decode(&raw)?)));
-            }
+            decoded_missing.push((m.bid, Arc::new(PostingBucket::decode(&raw)?)));
         }
 
         {
@@ -4504,22 +4597,58 @@ impl ChunkPackReader {
         Ok(out.into_iter().flatten().collect())
     }
 
+    /// Loads and caches the requested `PB02` posting buckets in a single coalesced remote wave.
+    pub(crate) fn load_posting_buckets(
+        &self,
+        bucket_ids: &[u16],
+    ) -> Result<Vec<Arc<PostingBucket>>, FormatError> {
+        if bucket_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ts = self.trigram_section_cached()?;
+        let plan = self.plan_posting_bucket_ranges(ts, bucket_ids)?;
+        if plan.missing.is_empty() {
+            return Ok(plan.out.into_iter().flatten().collect());
+        }
+        let fetched = if let Some(ref inline) = self.inline_posting {
+            let mut slices = Vec::with_capacity(plan.missing.len());
+            for m in &plan.missing {
+                let (s, e) = (m.rel.start as usize, m.rel.end as usize);
+                if inline.get(s..e).is_none() {
+                    return Err(FormatError::Corrupt {
+                        reason: "inline posting bucket out of bounds",
+                    });
+                }
+                slices.push(inline.slice(s..e));
+            }
+            slices
+        } else if self.reader.is_remote() && plan.missing.len() > 1 {
+            let ranges: Vec<Range<u64>> = plan.missing.iter().map(|m| m.range.clone()).collect();
+            self.read_ranges_remote_coalesced(&ranges)?
+        } else {
+            let mut raws = Vec::with_capacity(plan.missing.len());
+            for m in &plan.missing {
+                raws.push(self.reader.read_range(m.range.clone())?);
+            }
+            raws
+        };
+        self.install_posting_buckets(plan, fetched)
+    }
+
     /// Returns `true` if `FlatEdgeTable` is already decoded and cached on `PackToc`.
     pub(crate) fn edge_table_is_cached(&self) -> bool {
         self.toc.edge_table_cache.get().is_some()
     }
 
-    /// Loads and caches the requested `EB01` tail and head `PB02` edge posting buckets
-    /// in a single coalesced range-read wave.
-    pub(crate) fn load_edge_posting_buckets_both(
+    /// Steps 2–4 of `load_edge_posting_buckets_both` given the loaded trigram section `ts`: validates the
+    /// tail then head bucket ids, serves cache hits, inserts empty buckets, and lists the distinct missing
+    /// buckets (tail first, then head) with their absolute and relative ranges.
+    pub(crate) fn plan_edge_posting_bucket_ranges(
         &self,
+        ts: &TrigramSectionData,
         tail_bids: &[u16],
         head_bids: &[u16],
-    ) -> Result<EdgePostingBuckets, FormatError> {
-        if tail_bids.is_empty() && head_bids.is_empty() {
-            return Ok((Vec::new(), Vec::new()));
-        }
-        let ts = self.trigram_section_cached()?;
+    ) -> Result<EdgePostingBucketPlan, FormatError> {
         let Some(ref ep) = ts.edge_posting else {
             return Err(FormatError::Corrupt {
                 reason: "EB01 edge posting index missing from pack",
@@ -4547,16 +4676,9 @@ impl ChunkPackReader {
                 reason: "pack posting_off underflows trigram_off",
             })?;
 
-        struct MissingEdgeBucket {
-            key: (bool, u16),
-            range: Range<u64>,
-            rel_start: u32,
-            rel_end: u32,
-        }
-
         let mut tail_out: Vec<Option<Arc<PostingBucket>>> = vec![None; tail_bids.len()];
         let mut head_out: Vec<Option<Arc<PostingBucket>>> = vec![None; head_bids.len()];
-        let mut missing: Vec<MissingEdgeBucket> = Vec::new();
+        let mut missing: Vec<EdgePostingBucketFetch> = Vec::new();
         let mut seen_missing: Vec<(bool, u16)> = Vec::new();
         {
             let mut cache = self
@@ -4608,11 +4730,10 @@ impl ChunkPackReader {
                                 reason: "EB01 posting bucket file end overflow",
                             },
                         )?;
-                        missing.push(MissingEdgeBucket {
+                        missing.push(EdgePostingBucketFetch {
                             key,
                             range: start..end,
-                            rel_start,
-                            rel_end,
+                            rel: rel_start..rel_end,
                         });
                     }
                 }
@@ -4634,78 +4755,77 @@ impl ChunkPackReader {
             )?;
         }
 
-        if !missing.is_empty() {
-            let mut decoded_missing: Vec<((bool, u16), Arc<PostingBucket>)> =
-                Vec::with_capacity(missing.len());
-            if let Some(ref inline) = self.inline_posting {
-                for m in missing {
-                    let slice = inline.get(m.rel_start as usize..m.rel_end as usize).ok_or(
-                        FormatError::Corrupt {
-                            reason: "inline EB01 posting bucket out of bounds",
-                        },
-                    )?;
-                    let bucket = if slice.is_empty() {
-                        PostingBucket::empty()
-                    } else {
-                        PostingBucket::decode(slice)?
-                    };
-                    decoded_missing.push((m.key, Arc::new(bucket)));
-                }
-            } else {
-                let ranges: Vec<Range<u64>> = missing.iter().map(|m| m.range.clone()).collect();
-                let raw_slices = if self.reader.is_remote() && missing.len() > 1 {
-                    self.read_ranges_remote_coalesced(&ranges)?
-                } else {
-                    self.reader.read_ranges(&ranges)?
-                };
-                if raw_slices.len() != missing.len() {
-                    return Err(FormatError::Corrupt {
-                        reason: "read_ranges returned wrong EB01 posting bucket count",
-                    });
-                }
-                for (m, raw) in missing.into_iter().zip(raw_slices) {
-                    let expected = (m.range.end - m.range.start) as usize;
-                    if raw.len() != expected {
-                        return Err(FormatError::Corrupt {
-                            reason: "short read on EB01 posting bucket",
-                        });
-                    }
-                    let bucket = if raw.is_empty() {
-                        PostingBucket::empty()
-                    } else {
-                        PostingBucket::decode(&raw)?
-                    };
-                    decoded_missing.push((m.key, Arc::new(bucket)));
-                }
-            }
+        Ok(EdgePostingBucketPlan {
+            tail_bids: tail_bids.to_vec(),
+            head_bids: head_bids.to_vec(),
+            tail_out,
+            head_out,
+            missing,
+        })
+    }
 
-            let mut cache = self
-                .toc
-                .edge_posting_buckets
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            for (key, bucket) in decoded_missing {
-                cache.entry(key).or_insert(bucket);
+    /// Decodes the `fetched` buffers (one per `plan.missing` entry, in order; an empty buffer is an empty
+    /// bucket), caches them, and fills the tail and head slots of the plan.
+    pub(crate) fn install_edge_posting_buckets(
+        &self,
+        plan: EdgePostingBucketPlan,
+        fetched: Vec<Bytes>,
+    ) -> Result<EdgePostingBuckets, FormatError> {
+        let EdgePostingBucketPlan {
+            tail_bids,
+            head_bids,
+            mut tail_out,
+            mut head_out,
+            missing,
+        } = plan;
+        if fetched.len() != missing.len() {
+            return Err(FormatError::Corrupt {
+                reason: "read_ranges returned wrong EB01 posting bucket count",
+            });
+        }
+        let mut decoded_missing: Vec<((bool, u16), Arc<PostingBucket>)> =
+            Vec::with_capacity(missing.len());
+        for (m, raw) in missing.into_iter().zip(fetched) {
+            let expected = (m.range.end - m.range.start) as usize;
+            if raw.len() != expected {
+                return Err(FormatError::Corrupt {
+                    reason: "short read on EB01 posting bucket",
+                });
             }
-            for (i, slot) in tail_out.iter_mut().enumerate() {
-                if slot.is_none() {
-                    let cached = cache
-                        .get(&(true, tail_bids[i]))
-                        .ok_or(FormatError::Corrupt {
-                            reason: "EB01 tail posting bucket cache missing after decode",
-                        })?;
-                    *slot = Some(Arc::clone(cached));
-                }
+            let bucket = if raw.is_empty() {
+                PostingBucket::empty()
+            } else {
+                PostingBucket::decode(&raw)?
+            };
+            decoded_missing.push((m.key, Arc::new(bucket)));
+        }
+
+        let mut cache = self
+            .toc
+            .edge_posting_buckets
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        for (key, bucket) in decoded_missing {
+            cache.entry(key).or_insert(bucket);
+        }
+        for (i, slot) in tail_out.iter_mut().enumerate() {
+            if slot.is_none() {
+                let cached = cache
+                    .get(&(true, tail_bids[i]))
+                    .ok_or(FormatError::Corrupt {
+                        reason: "EB01 tail posting bucket cache missing after decode",
+                    })?;
+                *slot = Some(Arc::clone(cached));
             }
-            for (i, slot) in head_out.iter_mut().enumerate() {
-                if slot.is_none() {
-                    let cached = cache
-                        .get(&(false, head_bids[i]))
-                        .ok_or(FormatError::Corrupt {
-                            reason: "EB01 head posting bucket cache missing after decode",
-                        })?;
-                    *slot = Some(Arc::clone(cached));
-                }
+        }
+        for (i, slot) in head_out.iter_mut().enumerate() {
+            if slot.is_none() {
+                let cached = cache
+                    .get(&(false, head_bids[i]))
+                    .ok_or(FormatError::Corrupt {
+                        reason: "EB01 head posting bucket cache missing after decode",
+                    })?;
+                *slot = Some(Arc::clone(cached));
             }
         }
 
@@ -4715,39 +4835,53 @@ impl ChunkPackReader {
         ))
     }
 
-    pub(crate) fn trigram_section_cached(&self) -> Result<&TrigramSectionData, FormatError> {
-        if let Some(cached) = self.toc.trigram_cache.get() {
-            return Ok(cached);
+    /// Loads and caches the requested `EB01` tail and head `PB02` edge posting buckets
+    /// in a single coalesced range-read wave.
+    pub(crate) fn load_edge_posting_buckets_both(
+        &self,
+        tail_bids: &[u16],
+        head_bids: &[u16],
+    ) -> Result<EdgePostingBuckets, FormatError> {
+        if tail_bids.is_empty() && head_bids.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
         }
-        let _guard = self
-            .toc
-            .trigram_init
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        if let Some(cached) = self.toc.trigram_cache.get() {
-            return Ok(cached);
+        let ts = self.trigram_section_cached()?;
+        let plan = self.plan_edge_posting_bucket_ranges(ts, tail_bids, head_bids)?;
+        if plan.missing.is_empty() {
+            return Ok((
+                plan.tail_out.into_iter().flatten().collect(),
+                plan.head_out.into_iter().flatten().collect(),
+            ));
         }
-        let data = self.read_trigram_section_uncached(false)?;
-        let _ = self.toc.trigram_cache.set(data);
-        self.toc.trigram_cache.get().ok_or(FormatError::Corrupt {
-            reason: "trigram cache uninitialized",
-        })
+        let fetched = if let Some(ref inline) = self.inline_posting {
+            let mut slices = Vec::with_capacity(plan.missing.len());
+            for m in &plan.missing {
+                let (s, e) = (m.rel.start as usize, m.rel.end as usize);
+                if inline.get(s..e).is_none() {
+                    return Err(FormatError::Corrupt {
+                        reason: "inline EB01 posting bucket out of bounds",
+                    });
+                }
+                slices.push(inline.slice(s..e));
+            }
+            slices
+        } else {
+            let ranges: Vec<Range<u64>> = plan.missing.iter().map(|m| m.range.clone()).collect();
+            if self.reader.is_remote() && plan.missing.len() > 1 {
+                self.read_ranges_remote_coalesced(&ranges)?
+            } else {
+                self.reader.read_ranges(&ranges)?
+            }
+        };
+        self.install_edge_posting_buckets(plan, fetched)
     }
 
-    fn read_trigram_section_uncached(
-        &self,
-        bypass_inline: bool,
-    ) -> Result<TrigramSectionData, FormatError> {
+    /// Steps 1–4 of `read_trigram_section_uncached`: `Ok(None)` when `trigram_len == 0`, then the
+    /// length, overflow and bounds checks, returning the section's absolute range.
+    fn trigram_section_bounds(&self) -> Result<Option<Range<u64>>, FormatError> {
         let ps = &self.toc.postscript;
-        let frame_count = self.toc.frames.len();
         if ps.trigram_len == 0 {
-            return Ok(TrigramSectionData {
-                edge_blooms: None,
-                pack_bloom: None,
-                posting_meta: None,
-                unindexed_frames: Vec::new(),
-                edge_posting: None,
-            });
+            return Ok(None);
         }
         if (ps.trigram_len as usize) > MAX_BLOOM_BYTES {
             return Err(FormatError::BoundsExceeded {
@@ -4768,11 +4902,14 @@ impl ChunkPackReader {
                 reason: "trigram section out of pack bounds",
             });
         }
-        let section = if !bypass_inline && let Some(ref inline) = self.inline_trigram {
-            inline.clone()
-        } else {
-            self.reader.read_range(start..end)?
-        };
+        Ok(Some(start..end))
+    }
+
+    /// Step 6 of `read_trigram_section_uncached`: decodes a `TS03` section (`section` is exactly
+    /// the `trigram_len` bytes at `trigram_off`, read or inline) into [`TrigramSectionData`].
+    fn decode_trigram_section(&self, section: &[u8]) -> Result<TrigramSectionData, FormatError> {
+        let ps = &self.toc.postscript;
+        let frame_count = self.toc.frames.len();
         if section.len() != ps.trigram_len as usize {
             return Err(FormatError::Corrupt {
                 reason: "short read on pack trigram section",
@@ -4785,7 +4922,7 @@ impl ChunkPackReader {
             });
         }
         let crc_off = section.len() - 4;
-        let expected_crc = read_u32_le(&section, crc_off);
+        let expected_crc = read_u32_le(section, crc_off);
         let actual_crc = crc32c::crc32c(&section[..crc_off]);
         if actual_crc != expected_crc {
             return Err(FormatError::ChecksumMismatch {
@@ -4793,7 +4930,7 @@ impl ChunkPackReader {
             });
         }
 
-        let flags = read_u16_le(&section, 4);
+        let flags = read_u16_le(section, 4);
         if (flags & !TS03_KNOWN_FLAGS) != 0 {
             return Err(FormatError::Corrupt {
                 reason: "unknown TS03 trigram section flags",
@@ -4809,12 +4946,12 @@ impl ChunkPackReader {
                 reason: "non-zero reserved field in TS03 header",
             });
         }
-        let edge_bytes = read_u32_le(&section, 8) as usize;
-        let pack_bloom_bytes = read_u32_le(&section, 12) as usize;
-        let unit_count = read_u32_le(&section, 16);
-        let num_buckets = read_u16_le(&section, 20);
-        let reserved2 = read_u16_le(&section, 22);
-        let uncompressed_body_len = read_u32_le(&section, 24) as usize;
+        let edge_bytes = read_u32_le(section, 8) as usize;
+        let pack_bloom_bytes = read_u32_le(section, 12) as usize;
+        let unit_count = read_u32_le(section, 16);
+        let num_buckets = read_u16_le(section, 20);
+        let reserved2 = read_u16_le(section, 22);
+        let uncompressed_body_len = read_u32_le(section, 24) as usize;
 
         if reserved2 != 0 {
             return Err(FormatError::Corrupt {
@@ -5085,37 +5222,107 @@ impl ChunkPackReader {
         })
     }
 
+    /// Plans the `TS03` read: `Ok(None)` when the trigram section is cached, empty (`trigram_len == 0`),
+    /// or inline; otherwise its range. Bounds errors surface before the inline bytes are used.
+    pub(crate) fn plan_trigram_range(&self) -> Result<Option<Range<u64>>, FormatError> {
+        if self.toc.trigram_cache.get().is_some() {
+            return Ok(None);
+        }
+        let Some(range) = self.trigram_section_bounds()? else {
+            return Ok(None);
+        };
+        if self.inline_trigram.is_some() {
+            return Ok(None);
+        }
+        Ok(Some(range))
+    }
+
+    /// Installs the `TS03` section under `trigram_init` (`_guard`): returns the cached section if set,
+    /// otherwise decodes `fetched` (else the inline bytes) and caches it. Callers hold the lock across the read.
+    pub(crate) fn install_trigram_section_locked(
+        &self,
+        _guard: &std::sync::MutexGuard<'_, ()>,
+        fetched: Option<Bytes>,
+    ) -> Result<&TrigramSectionData, FormatError> {
+        if let Some(cached) = self.toc.trigram_cache.get() {
+            return Ok(cached);
+        }
+        let data = if self.toc.postscript.trigram_len == 0 {
+            empty_trigram_section()
+        } else {
+            let section = match fetched {
+                Some(bytes) => bytes,
+                None => match self.inline_trigram.clone() {
+                    Some(bytes) => bytes,
+                    None => {
+                        return Err(FormatError::Corrupt {
+                            reason: "pack trigram section not fetched",
+                        });
+                    }
+                },
+            };
+            self.decode_trigram_section(&section)?
+        };
+        let _ = self.toc.trigram_cache.set(data);
+        self.toc.trigram_cache.get().ok_or(FormatError::Corrupt {
+            reason: "trigram cache uninitialized",
+        })
+    }
+
+    fn read_trigram_section_uncached(
+        &self,
+        bypass_inline: bool,
+    ) -> Result<TrigramSectionData, FormatError> {
+        let Some(range) = self.trigram_section_bounds()? else {
+            return Ok(empty_trigram_section());
+        };
+        let section = if !bypass_inline && let Some(ref inline) = self.inline_trigram {
+            inline.clone()
+        } else {
+            self.reader.read_range(range)?
+        };
+        self.decode_trigram_section(&section)
+    }
+
+    pub(crate) fn trigram_section_cached(&self) -> Result<&TrigramSectionData, FormatError> {
+        if let Some(cached) = self.toc.trigram_cache.get() {
+            return Ok(cached);
+        }
+        let guard = self
+            .toc
+            .trigram_init
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let fetched = self
+            .plan_trigram_range()?
+            .map(|range| self.reader.read_range(range))
+            .transpose()?;
+        self.install_trigram_section_locked(&guard, fetched)
+    }
+
     /// Reads and decodes the `EdgeTable` into a compact [`FlatEdgeTable`], cached on [`PackToc`].
     pub fn read_edge_table_flat(&self) -> Result<Arc<FlatEdgeTable>, FormatError> {
         if let Some(cached) = self.toc.edge_table_cache.get() {
             return Ok(Arc::clone(cached));
         }
-        let _guard = self
+        let guard = self
             .toc
             .edge_table_init
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        if let Some(cached) = self.toc.edge_table_cache.get() {
-            return Ok(Arc::clone(cached));
-        }
-        let table = Arc::new(self.read_edge_table_flat_uncached(false)?);
-        let _ = self.toc.edge_table_cache.set(Arc::clone(&table));
-        Ok(self.toc.edge_table_cache.get().map_or(table, Arc::clone))
+        let fetched = self
+            .plan_edge_table_range()?
+            .map(|range| self.reader.read_range(range))
+            .transpose()?;
+        self.install_edge_table_locked(&guard, fetched)
     }
 
-    fn read_edge_table_flat_uncached(
-        &self,
-        bypass_inline: bool,
-    ) -> Result<FlatEdgeTable, FormatError> {
+    /// `edge_table_bounds` steps 1–5 of `read_edge_table_flat_uncached`: `Ok(None)` when
+    /// `edge_table_len == 0`, then the chunk-count, maximum-length, overflow and bounds checks.
+    fn edge_table_bounds(&self) -> Result<Option<Range<u64>>, FormatError> {
         let ps = &self.toc.postscript;
         if ps.edge_table_len == 0 {
-            return Ok(FlatEdgeTable {
-                head_data: Vec::new(),
-                head_offs: vec![0],
-                tail_data: Vec::new(),
-                tail_offs: vec![0],
-                min_middle_chunk_raw_len: u32::MAX,
-            });
+            return Ok(None);
         }
         if ps.chunk_count == 0 {
             return Err(FormatError::Corrupt {
@@ -5142,11 +5349,14 @@ impl ChunkPackReader {
                 reason: "edge table out of pack bounds",
             });
         }
-        let framed = if !bypass_inline && let Some(ref inline) = self.inline_edge_table {
-            inline.clone()
-        } else {
-            self.reader.read_range(start..end)?
-        };
+        Ok(Some(start..end))
+    }
+
+    /// Steps 7–8 of `read_edge_table_flat_uncached`: decodes the framed edge table (`framed` is exactly
+    /// `edge_table_len` bytes, read or inline) into a [`FlatEdgeTable`].
+    fn decode_edge_table_flat(&self, framed: &[u8]) -> Result<FlatEdgeTable, FormatError> {
+        let ps = &self.toc.postscript;
+        let chunk_count = ps.chunk_count as usize;
         if framed.len() != ps.edge_table_len as usize {
             return Err(FormatError::Corrupt {
                 reason: "short read on pack edge table",
@@ -5178,7 +5388,7 @@ impl ChunkPackReader {
                     reason: "truncated edge table frame header",
                 });
             }
-            let stored_len = read_u32_le(&framed, frame_pos + 8) as usize;
+            let stored_len = read_u32_le(framed, frame_pos + 8) as usize;
             let frame_total = PACK_FRAME_HEADER_LEN.checked_add(stored_len).ok_or(
                 FormatError::BoundsExceeded {
                     reason: "edge table frame total length overflow",
@@ -5319,6 +5529,66 @@ impl ChunkPackReader {
             tail_offs,
             min_middle_chunk_raw_len,
         })
+    }
+
+    /// Plans the edge table read: `Ok(None)` when cached, empty, or inline; otherwise its range.
+    pub(crate) fn plan_edge_table_range(&self) -> Result<Option<Range<u64>>, FormatError> {
+        if self.toc.edge_table_cache.get().is_some() {
+            return Ok(None);
+        }
+        let Some(range) = self.edge_table_bounds()? else {
+            return Ok(None);
+        };
+        if self.inline_edge_table.is_some() {
+            return Ok(None);
+        }
+        Ok(Some(range))
+    }
+
+    /// Installs the edge table under `edge_table_init` (`_guard`): returns the cached table if set, otherwise
+    /// decodes `fetched` (else the inline bytes; an empty table when `edge_table_len == 0`) and caches it.
+    pub(crate) fn install_edge_table_locked(
+        &self,
+        _guard: &std::sync::MutexGuard<'_, ()>,
+        fetched: Option<Bytes>,
+    ) -> Result<Arc<FlatEdgeTable>, FormatError> {
+        if let Some(cached) = self.toc.edge_table_cache.get() {
+            return Ok(Arc::clone(cached));
+        }
+        let table = if self.toc.postscript.edge_table_len == 0 {
+            empty_flat_edge_table()
+        } else {
+            let framed = match fetched {
+                Some(bytes) => bytes,
+                None => match self.inline_edge_table.clone() {
+                    Some(bytes) => bytes,
+                    None => {
+                        return Err(FormatError::Corrupt {
+                            reason: "pack edge table not fetched",
+                        });
+                    }
+                },
+            };
+            self.decode_edge_table_flat(&framed)?
+        };
+        let table = Arc::new(table);
+        let _ = self.toc.edge_table_cache.set(Arc::clone(&table));
+        Ok(self.toc.edge_table_cache.get().map_or(table, Arc::clone))
+    }
+
+    fn read_edge_table_flat_uncached(
+        &self,
+        bypass_inline: bool,
+    ) -> Result<FlatEdgeTable, FormatError> {
+        let Some(range) = self.edge_table_bounds()? else {
+            return Ok(empty_flat_edge_table());
+        };
+        let framed = if !bypass_inline && let Some(ref inline) = self.inline_edge_table {
+            inline.clone()
+        } else {
+            self.reader.read_range(range)?
+        };
+        self.decode_edge_table_flat(&framed)
     }
 
     /// Reads and decodes the `EdgeTable` returning `(head_63, tail_63)` per unique chunk, cached per reader.
@@ -7762,6 +8032,351 @@ pub(crate) mod tests {
         let reader = ChunkPackReader::open(Arc::new(SliceReader::new(out))).unwrap();
         assert!(reader.read_pack_trigram_bloom().unwrap().is_some());
         assert!(reader.read_posting_meta().unwrap().is_some());
+    }
+
+    /// The `pass13a` pack: a posting index, trigram skip section, EB01 and edge table all sit inside the
+    /// default tail hint, with boundary tracking so the EB01 section is present.
+    fn pass13a_style_pack_bytes() -> Vec<u8> {
+        let opts = PackWriteOptions {
+            codec: test_codec(),
+            zstd_level: 1,
+            target_frame_raw_bytes: 64 * 1024,
+            enable_trigram_skip: true,
+            posting_granularity: PackPostingGranularity::Frame,
+            max_frame_raw_bytes_cap: None,
+            compress_toc_lz4: true,
+            write_threads: 1,
+            emit_hash_table: true,
+        };
+        let mut pb = ChunkPackBuilder::new([0xA5u8; 16], opts);
+        pb.enable_boundary_tracking();
+        let mut cids = Vec::new();
+        let words = [
+            "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india",
+            "juliet", "kilo", "lima", "mike", "november", "oscar", "papa", "quebec", "romeo",
+            "sierra", "tango", "uniform", "victor", "whiskey", "xray", "yankee", "zulu",
+        ];
+        let mut rng = 0x1234_5678_9abc_def0u64;
+        for i in 0..48u32 {
+            let mut chunk = format!("doc_{i:04}:");
+            for _ in 0..240 {
+                rng = rng
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                chunk.push(' ');
+                chunk.push_str(words[((rng >> 56) as usize) % words.len()]);
+            }
+            cids.push(pb.intern_chunk(chunk.as_bytes()).unwrap());
+        }
+        pb.mark_boundary_chunks(&cids[0..4]);
+        let mut pack_bytes = Vec::new();
+        pb.finish(&mut pack_bytes).unwrap();
+        pack_bytes
+    }
+
+    /// A reader over `bytes` with a fresh, empty [`PackToc`] and no inline sections.
+    fn fresh_toc_reader(bytes: &[u8]) -> ChunkPackReader {
+        let opened = ChunkPackReader::open(Arc::new(SliceReader::new(bytes.to_vec()))).unwrap();
+        ChunkPackReader::open_with_toc(
+            Arc::new(SliceReader::new(bytes.to_vec())),
+            Arc::clone(opened.toc_arc()),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn plan_pack_coalesced_ranges_matches_pass19_spans() {
+        let cap = REMOTE_PACK_COALESCE_MAX_SPAN;
+        let mib = 1024 * 1024u64;
+
+        // Case 1: two ranges 16 KiB apart merge (under the unconditional gap); a far range stays alone.
+        let r_a = 1_000u64..2_000;
+        let r_b = 2_000 + 16 * 1024..2_000 + 16 * 1024 + 1_000;
+        let r_c = 10 * mib..10 * mib + 4096;
+        let plan =
+            plan_pack_coalesced_ranges(&[r_c.clone(), r_a.clone(), r_b.clone()], None).unwrap();
+        assert_eq!(plan.spans, vec![r_a.start..r_b.end, r_c]);
+        assert_eq!(plan.members, vec![vec![1, 2], vec![0]]);
+
+        // Case 2: ranges totalling more than the span cap split into spans of at most the cap.
+        let a = 0..3 * mib;
+        let b = 3 * mib..6 * mib;
+        let c = 6 * mib..7 * mib;
+        let plan = plan_pack_coalesced_ranges(&[a, b, c], None).unwrap();
+        assert_eq!(plan.spans, vec![0..3 * mib, 3 * mib..7 * mib]);
+        assert_eq!(plan.members, vec![vec![0], vec![1, 2]]);
+        assert!(plan.spans.iter().all(|s| s.end - s.start <= cap));
+
+        // Case 3: a range larger than the cap followed by a tiny one stays in two spans.
+        let huge = 64..(64 + cap + 64 * 1024);
+        let tiny = huge.end + 100..huge.end + 200;
+        let plan = plan_pack_coalesced_ranges(&[tiny.clone(), huge.clone()], None).unwrap();
+        assert_eq!(plan.spans, vec![huge, tiny]);
+        assert_eq!(plan.members, vec![vec![1], vec![0]]);
+
+        // Case 4: a range ending at the retained tail start and one starting in the tail never merge;
+        // without a retained tail the same 100-byte gap merges.
+        let pre_tail = 1_000u64..2_000;
+        let in_tail = 2_100u64..2_200;
+        let plan =
+            plan_pack_coalesced_ranges(&[pre_tail.clone(), in_tail.clone()], Some(2_000)).unwrap();
+        assert_eq!(plan.spans, vec![pre_tail.clone(), in_tail.clone()]);
+        let plan = plan_pack_coalesced_ranges(&[pre_tail.clone(), in_tail], None).unwrap();
+        assert_eq!(plan.spans, vec![1_000..2_200]);
+        assert_eq!(plan.members, vec![vec![0, 1]]);
+
+        // Empty ranges are skipped but keep their input index out of every member list.
+        let plan = plan_pack_coalesced_ranges(&[5..5, pre_tail.clone()], None).unwrap();
+        assert_eq!(plan.spans, vec![pre_tail]);
+        assert_eq!(plan.members, vec![vec![1]]);
+
+        // Unpacking fetched spans returns each input range in input order, equal to a direct slice.
+        let buf: Vec<u8> = (0..400_000u32).map(|i| (i % 251) as u8).collect();
+        let ranges = [0u64..100, 300_000..300_100, 50..50, 150..200];
+        let plan = plan_pack_coalesced_ranges(&ranges, None).unwrap();
+        assert_eq!(plan.spans, vec![0..200, 300_000..300_100]);
+        let fetched: Vec<Bytes> = plan
+            .spans
+            .iter()
+            .map(|s| Bytes::copy_from_slice(&buf[s.start as usize..s.end as usize]))
+            .collect();
+        let out = unpack_pack_coalesced_ranges(&ranges, &plan, fetched).unwrap();
+        assert_eq!(out.len(), ranges.len());
+        for (r, got) in ranges.iter().zip(&out) {
+            assert_eq!(&got[..], &buf[r.start as usize..r.end as usize]);
+        }
+        assert!(out[2].is_empty());
+
+        // Errors: inverted range, one span short, a short span buffer, and empty-only input.
+        let inverted = Range {
+            start: 5u64,
+            end: 4u64,
+        };
+        assert!(matches!(
+            plan_pack_coalesced_ranges(std::slice::from_ref(&inverted), None),
+            Err(FormatError::Corrupt {
+                reason: "inverted pack read range"
+            })
+        ));
+        assert!(matches!(
+            unpack_pack_coalesced_ranges(&ranges, &plan, vec![Bytes::new()]),
+            Err(FormatError::Corrupt {
+                reason: "read_ranges returned wrong coalesced span count"
+            })
+        ));
+        let short = vec![
+            Bytes::copy_from_slice(&buf[0..199]),
+            Bytes::copy_from_slice(&buf[300_000..300_100]),
+        ];
+        assert!(matches!(
+            unpack_pack_coalesced_ranges(&ranges, &plan, short),
+            Err(FormatError::Corrupt {
+                reason: "short read on coalesced pack frame span"
+            })
+        ));
+        let empty_only = plan_pack_coalesced_ranges(&[3..3, 7..7], None).unwrap();
+        assert!(empty_only.spans.is_empty());
+        let out = unpack_pack_coalesced_ranges(&[3..3, 7..7], &empty_only, vec![]).unwrap();
+        assert_eq!(out, vec![Bytes::new(), Bytes::new()]);
+    }
+
+    #[test]
+    fn pack_range_planners_skip_inline_cached_and_empty_sections() {
+        let bytes = pass13a_style_pack_bytes();
+        let a = ChunkPackReader::open(Arc::new(SliceReader::new(bytes.clone()))).unwrap();
+        let toc = Arc::clone(a.toc_arc());
+        let ps = *a.postscript();
+        let posting_off = ps.trigram_off - u64::from(ps.posting_len);
+
+        // Step 1–2: reader B shares A's caches and has no inline slices, so every section is planned.
+        let b = ChunkPackReader::open_with_toc(
+            Arc::new(SliceReader::new(bytes.clone())),
+            Arc::clone(&toc),
+        )
+        .unwrap();
+        assert!(b.inline_trigram.is_none());
+        assert!(b.inline_edge_table.is_none());
+        assert_eq!(
+            b.plan_trigram_range().unwrap(),
+            Some(ps.trigram_off..ps.trigram_off + u64::from(ps.trigram_len))
+        );
+        assert_eq!(
+            b.plan_edge_table_range().unwrap(),
+            Some(ps.edge_table_off..ps.edge_table_off + u64::from(ps.edge_table_len))
+        );
+
+        // Step 3: the planned PB02 and EB01 tail ranges match the bucket offsets.
+        let ts = b.trigram_section_cached().unwrap();
+        let posting = ts.posting_meta.as_ref().unwrap();
+        let bucket_bounds =
+            |offs: &[u32], bid: u16| (offs[usize::from(bid)], offs[usize::from(bid) + 1]);
+        let bid = (0..posting.num_buckets)
+            .find(|&i| {
+                let (s, e) = bucket_bounds(&posting.bucket_offsets, i);
+                s != e
+            })
+            .unwrap();
+        let (s, e) = bucket_bounds(&posting.bucket_offsets, bid);
+        let plan = b.plan_posting_bucket_ranges(ts, &[bid]).unwrap();
+        assert_eq!(
+            plan.missing[0].range,
+            posting_off + u64::from(s)..posting_off + u64::from(e)
+        );
+        let ep = ts.edge_posting.as_ref().unwrap();
+        let tbid = (0..ep.tail_meta.num_buckets)
+            .find(|&i| {
+                let (s, e) = bucket_bounds(&ep.tail_meta.bucket_offsets, i);
+                s != e
+            })
+            .unwrap();
+        let (s, e) = bucket_bounds(&ep.tail_meta.bucket_offsets, tbid);
+        let eplan = b.plan_edge_posting_bucket_ranges(ts, &[tbid], &[]).unwrap();
+        assert_eq!(
+            eplan.missing[0].range,
+            posting_off + u64::from(ep.tail_base_rel + s)
+                ..posting_off + u64::from(ep.tail_base_rel + e)
+        );
+
+        // Step 4: once loaded, both sections are cached and nothing is planned any more.
+        b.load_posting_buckets(&[bid]).unwrap();
+        b.read_edge_table_flat().unwrap();
+        assert_eq!(b.plan_trigram_range().unwrap(), None);
+        assert_eq!(b.plan_edge_table_range().unwrap(), None);
+        assert!(
+            b.plan_posting_bucket_ranges(ts, &[bid])
+                .unwrap()
+                .missing
+                .is_empty()
+        );
+
+        // Step 5: a reader with inline sections plans nothing and reads nothing more.
+        let s3 = Arc::new(SimulatedS3Reader::from_bytes(
+            bytes,
+            SimulatedS3Config {
+                cache_capacity_blocks: 0,
+                ..SimulatedS3Config::default()
+            },
+        ));
+        let c = ChunkPackReader::open(s3.clone()).unwrap();
+        assert_eq!(c.plan_trigram_range().unwrap(), None);
+        assert_eq!(c.plan_edge_table_range().unwrap(), None);
+        c.load_posting_buckets(&[bid]).unwrap();
+        c.read_edge_table_flat().unwrap();
+        assert_eq!(s3.counters().gets, 1);
+
+        // Step 6: a pack without a trigram section installs an empty section and reads nothing.
+        let no_skip = {
+            let mut pb = ChunkPackBuilder::new(
+                [0x6Bu8; 16],
+                PackWriteOptions {
+                    codec: Codec::None,
+                    enable_trigram_skip: false,
+                    ..PackWriteOptions::default()
+                },
+            );
+            pb.intern_chunk(b"no trigram skip section sentinel payload")
+                .unwrap();
+            let mut out = Vec::new();
+            pb.finish(&mut out).unwrap();
+            out
+        };
+        let d = fresh_toc_reader(&no_skip);
+        assert_eq!(d.postscript().trigram_len, 0);
+        assert_eq!(d.plan_trigram_range().unwrap(), None);
+        let guard = d.toc_arc().trigram_init.lock().unwrap();
+        let section = d.install_trigram_section_locked(&guard, None).unwrap();
+        assert!(section.edge_blooms.is_none());
+        assert!(section.pack_bloom.is_none());
+        assert!(section.posting_meta.is_none());
+        assert!(section.edge_posting.is_none());
+        assert!(section.unindexed_frames.is_empty());
+    }
+
+    #[test]
+    fn pack_installers_reject_wrong_counts_and_short_buffers() {
+        let bytes = pass13a_style_pack_bytes();
+        let b = fresh_toc_reader(&bytes);
+        let ts = b.trigram_section_cached().unwrap();
+        let posting = ts.posting_meta.as_ref().unwrap();
+        let bid = (0..posting.num_buckets)
+            .find(|&i| {
+                posting.bucket_offsets[usize::from(i)] != posting.bucket_offsets[usize::from(i) + 1]
+            })
+            .unwrap();
+        let ep = ts.edge_posting.as_ref().unwrap();
+        let tbid = (0..ep.tail_meta.num_buckets)
+            .find(|&i| {
+                ep.tail_meta.bucket_offsets[usize::from(i)]
+                    != ep.tail_meta.bucket_offsets[usize::from(i) + 1]
+            })
+            .unwrap();
+
+        // PB02: a missing buffer count, then a buffer one byte short of the planned range.
+        let pb_range = b.plan_posting_bucket_ranges(ts, &[bid]).unwrap().missing[0]
+            .range
+            .clone();
+        let pb_len = (pb_range.end - pb_range.start) as usize;
+        assert!(matches!(
+            b.install_posting_buckets(b.plan_posting_bucket_ranges(ts, &[bid]).unwrap(), vec![]),
+            Err(FormatError::Corrupt {
+                reason: "posting bucket fetch count mismatch"
+            })
+        ));
+        assert!(matches!(
+            b.install_posting_buckets(
+                b.plan_posting_bucket_ranges(ts, &[bid]).unwrap(),
+                vec![Bytes::from(vec![0u8; pb_len - 1])]
+            ),
+            Err(FormatError::Corrupt {
+                reason: "short read on pb02 posting bucket"
+            })
+        ));
+
+        // EB01 tail: the same two checks.
+        let eb_range = b
+            .plan_edge_posting_bucket_ranges(ts, &[tbid], &[])
+            .unwrap()
+            .missing[0]
+            .range
+            .clone();
+        let eb_len = (eb_range.end - eb_range.start) as usize;
+        assert!(matches!(
+            b.install_edge_posting_buckets(
+                b.plan_edge_posting_bucket_ranges(ts, &[tbid], &[]).unwrap(),
+                vec![]
+            ),
+            Err(FormatError::Corrupt {
+                reason: "read_ranges returned wrong EB01 posting bucket count"
+            })
+        ));
+        assert!(matches!(
+            b.install_edge_posting_buckets(
+                b.plan_edge_posting_bucket_ranges(ts, &[tbid], &[]).unwrap(),
+                vec![Bytes::from(vec![0u8; eb_len - 1])]
+            ),
+            Err(FormatError::Corrupt {
+                reason: "short read on EB01 posting bucket"
+            })
+        ));
+
+        // Uncached, non-inline sections with no fetched bytes cannot be installed.
+        let trigram_only = fresh_toc_reader(&bytes);
+        let guard = trigram_only.toc_arc().trigram_init.lock().unwrap();
+        assert!(matches!(
+            trigram_only.install_trigram_section_locked(&guard, None),
+            Err(FormatError::Corrupt {
+                reason: "pack trigram section not fetched"
+            })
+        ));
+        drop(guard);
+        let edge_only = fresh_toc_reader(&bytes);
+        let guard = edge_only.toc_arc().edge_table_init.lock().unwrap();
+        assert!(matches!(
+            edge_only.install_edge_table_locked(&guard, None),
+            Err(FormatError::Corrupt {
+                reason: "pack edge table not fetched"
+            })
+        ));
     }
 
     #[test]
