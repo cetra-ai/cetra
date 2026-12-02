@@ -13,6 +13,7 @@ with an `### Upgrade notes` section (https://cetra.sh/docs/self-hosting/upgrade/
 
 ### Changed
 
+- The control plane's `users/delete` call answers the deleted user's id as `user_id`, next to `sole_owner_of`; it is absent for an unknown user, as on a retry.
 - Opening cetra, or an organization's address, lands on the traces of the last project you opened in that organization, or its first project. The organization home still opens from the organization switcher and Home in the command palette.
 
 ### Removed
