@@ -5,6 +5,7 @@ import {
   DemoEventSource,
   installDemoOrg,
   isDemoApiPath,
+  isDemoProjectRef,
   withDemoOrg,
 } from "@/lib/demo-org";
 
@@ -40,6 +41,18 @@ const REAL_ORG: Schema<"OrgMembership"> = {
   name: "Beta",
   role: "member",
 } as unknown as Schema<"OrgMembership">;
+
+describe("isDemoProjectRef", () => {
+  it("is true for a ref in the Demo org", () => {
+    expect(isDemoProjectRef("demo/support-bot")).toBe(true);
+  });
+
+  it("is false for other refs", () => {
+    expect(isDemoProjectRef("acme/demo")).toBe(false);
+    expect(isDemoProjectRef("demox/p")).toBe(false);
+    expect(isDemoProjectRef(undefined)).toBe(false);
+  });
+});
 
 describe("isDemoApiPath", () => {
   it("is true for the Demo org's paths", () => {

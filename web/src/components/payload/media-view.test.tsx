@@ -1,6 +1,23 @@
-import { fireEvent, render, screen } from "@testing-library/react";
-import { expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { Schema } from "@/api/types";
 import { MediaView } from "@/components/payload/media-view";
+import { ProjectProvider } from "@/components/shell/project-context";
+import projectFixture from "../../../../fixtures/api/static/project.json";
+
+const originalCreate = URL.createObjectURL;
+const originalRevoke = URL.revokeObjectURL;
+
+beforeEach(() => {
+  URL.createObjectURL = vi.fn(() => "blob:demo-1");
+  URL.revokeObjectURL = vi.fn();
+});
+
+afterEach(() => {
+  URL.createObjectURL = originalCreate;
+  URL.revokeObjectURL = originalRevoke;
+  vi.unstubAllGlobals();
+});
 
 it("shows a dropped chip with the size in megabytes", () => {
   render(
@@ -185,4 +202,66 @@ it("shows the transcript of an image under it", () => {
   );
   expect(document.querySelector("img")).toHaveAttribute("src", "data:image/png;base64,AAAA");
   expect(screen.getByText("A caption")).toBeInTheDocument();
+});
+
+it("plays a Demo inline audio from a blob url", () => {
+  render(
+    <MediaView
+      part={{ type: "uri", uri: "data:audio/wav;base64,UklGRg==", modality: "audio" }}
+      projectRef="demo/voice-desk"
+    />,
+  );
+  expect(document.querySelector("audio")).toHaveAttribute("src", "blob:demo-1");
+});
+
+it("shows a Demo stored image from a blob url once the mocks answer", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn<typeof fetch>(async () => new Response(new Uint8Array([1, 2, 3]), { status: 200 })),
+  );
+  render(
+    <MediaView
+      part={{
+        type: "uri",
+        uri: "media://497790947d466676",
+        modality: "image",
+        mime_type: "image/png",
+      }}
+      projectRef="demo/support-bot"
+    />,
+  );
+  await waitFor(() => expect(document.querySelector("img")).toHaveAttribute("src", "blob:demo-1"));
+});
+
+it("uses the project of the context for a Demo part without a projectRef", () => {
+  render(
+    <ProjectProvider
+      value={{
+        org: "demo",
+        project: "voice-desk",
+        ref: "demo/voice-desk",
+        data: projectFixture as Schema<"Project">,
+      }}
+    >
+      <MediaView
+        part={{ type: "uri", uri: "data:audio/wav;base64,UklGRg==", modality: "audio" }}
+      />
+    </ProjectProvider>,
+  );
+  expect(document.querySelector("audio")).toHaveAttribute("src", "blob:demo-1");
+});
+
+it("keeps the direct src of an inline image outside the Demo org", () => {
+  render(
+    <MediaView
+      part={{
+        type: "uri",
+        uri: "data:image/png;base64,AAAA",
+        modality: "image",
+        mime_type: "image/png",
+      }}
+      projectRef="acme/support-bot"
+    />,
+  );
+  expect(document.querySelector("img")).toHaveAttribute("src", "data:image/png;base64,AAAA");
 });

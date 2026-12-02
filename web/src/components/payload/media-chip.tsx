@@ -1,6 +1,7 @@
 import { AudioLines, File, FileText, Image as ImageIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { useOptionalProject } from "@/components/shell/project-context";
+import { isDemoProjectRef } from "@/lib/demo-org";
 import { classifyMedia } from "@/lib/media";
 
 export function MediaChip({
@@ -15,7 +16,11 @@ export function MediaChip({
   const project = useOptionalProject();
   const ref = projectRef ?? project?.ref;
   const source = classifyMedia(ref, uri);
-  const href = source.kind === "stored" || source.kind === "external" ? source.url : undefined;
+  // A navigation is not a `fetch`, so a Demo link would reach the server (D-C-35).
+  const href =
+    !isDemoProjectRef(ref) && (source.kind === "stored" || source.kind === "external")
+      ? source.url
+      : undefined;
   const mime = mimeType || "file";
   const body = (
     <span className="inline-flex items-center gap-1 rounded bg-muted px-1 text-muted-foreground">
