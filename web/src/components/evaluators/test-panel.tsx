@@ -264,113 +264,119 @@ export function TestPanel({
   return (
     <section
       aria-labelledby="test-panel-title"
-      className="flex min-w-0 flex-col gap-4 border-t pt-6 @4xl:sticky @4xl:top-3 @4xl:self-start @4xl:border-t-0 @4xl:border-l @4xl:pt-0 @4xl:pl-8 @6xl:border-l"
+      className="min-w-0 border-t pt-6 @4xl:border-t-0 @4xl:border-l @4xl:pt-0 @4xl:pl-8"
     >
-      <h2 id="test-panel-title" className="text-ui font-medium">
-        Test
-      </h2>
-      <form noValidate className="flex flex-col gap-4" onSubmit={onSubmit}>
-        <Tabs
-          value={mode}
-          onValueChange={(value) => {
-            setMode(value === "variables" ? "variables" : "trace");
-          }}
-        >
-          <TabsList className="h-auto rounded-md border border-border/70 bg-foreground/[0.04] p-0.5">
-            <TabsTrigger value="trace">
-              <span className="text-body">Trace</span>
-            </TabsTrigger>
-            <TabsTrigger value="variables">
-              <span className="text-body">Variables</span>
-            </TabsTrigger>
-          </TabsList>
-          <TabsContent value="trace" className="flex flex-col gap-4">
-            <TextField
-              id="test-trace-id"
-              label="Trace ID"
-              value={traceId}
-              error={errors.traceId}
-              onChange={setTraceId}
-            />
-            <TextField
-              id="test-span-id"
-              label="Span ID"
-              value={spanId}
-              error={errors.spanId}
-              description="Optional. Targets one span of the trace."
-              onChange={setSpanId}
-            />
-            <MappingTable rows={mapping} onChange={editMapping} />
-          </TabsContent>
-          <TabsContent value="variables" className="flex flex-col gap-4">
-            <div className="flex flex-col gap-2">
-              <span className="text-body leading-none font-medium">Variables</span>
-              {variables.map((row, index) => (
-                <div key={row.id} className="flex items-center gap-2">
-                  <Input
-                    aria-label={`Variable name ${index + 1}`}
-                    placeholder="Name"
-                    value={row.name}
-                    onChange={(event) => {
-                      const name = event.target.value;
-                      setVariables(
-                        variables.map((item) => (item.id === row.id ? { ...item, name } : item)),
-                      );
-                    }}
-                  />
-                  <Input
-                    aria-label={`Variable value ${index + 1}`}
-                    placeholder="Value (JSON or text)"
-                    value={row.value}
-                    onChange={(event) => {
-                      const value = event.target.value;
-                      setVariables(
-                        variables.map((item) => (item.id === row.id ? { ...item, value } : item)),
-                      );
-                    }}
-                  />
+      <div className="flex flex-col gap-4 @4xl:sticky @4xl:top-3">
+        <h2 id="test-panel-title" className="text-ui font-medium">
+          Test
+        </h2>
+        <form noValidate className="flex flex-col gap-4" onSubmit={onSubmit}>
+          <Tabs
+            value={mode}
+            onValueChange={(value) => {
+              setMode(value === "variables" ? "variables" : "trace");
+            }}
+          >
+            <TabsList className="h-auto rounded-md border border-border/70 bg-foreground/[0.04] p-0.5">
+              <TabsTrigger value="trace">
+                <span className="text-body">Trace</span>
+              </TabsTrigger>
+              <TabsTrigger value="variables">
+                <span className="text-body">Variables</span>
+              </TabsTrigger>
+            </TabsList>
+            <TabsContent value="trace" className="flex flex-col gap-4">
+              <TextField
+                id="test-trace-id"
+                label="Trace ID"
+                placeholder="e.g. a1000000..."
+                inputClassName="font-mono"
+                value={traceId}
+                error={errors.traceId}
+                onChange={setTraceId}
+              />
+              <TextField
+                id="test-span-id"
+                label="Span ID"
+                placeholder="e.g. b2000000..."
+                inputClassName="font-mono"
+                value={spanId}
+                error={errors.spanId}
+                description="Optional. Targets one span of the trace."
+                onChange={setSpanId}
+              />
+              <MappingTable rows={mapping} onChange={editMapping} />
+            </TabsContent>
+            <TabsContent value="variables" className="flex flex-col gap-4">
+              <div className="flex flex-col gap-2">
+                <span className="text-body leading-none font-medium">Variables</span>
+                {variables.map((row, index) => (
+                  <div key={row.id} className="flex items-center gap-2">
+                    <Input
+                      aria-label={`Variable name ${index + 1}`}
+                      placeholder="Name"
+                      value={row.name}
+                      onChange={(event) => {
+                        const name = event.target.value;
+                        setVariables(
+                          variables.map((item) => (item.id === row.id ? { ...item, name } : item)),
+                        );
+                      }}
+                    />
+                    <Input
+                      aria-label={`Variable value ${index + 1}`}
+                      placeholder="Value (JSON or text)"
+                      value={row.value}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setVariables(
+                          variables.map((item) => (item.id === row.id ? { ...item, value } : item)),
+                        );
+                      }}
+                    />
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={`Remove variable ${index + 1}`}
+                      onClick={() => {
+                        setVariables(variables.filter((item) => item.id !== row.id));
+                      }}
+                    >
+                      <X />
+                    </Button>
+                  </div>
+                ))}
+                <div>
                   <Button
                     type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label={`Remove variable ${index + 1}`}
+                    variant="outline"
+                    size="sm"
                     onClick={() => {
-                      setVariables(variables.filter((item) => item.id !== row.id));
+                      setVariables([...variables, newVariableRow()]);
                     }}
                   >
-                    <X />
+                    Add variable
                   </Button>
                 </div>
-              ))}
-              <div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    setVariables([...variables, newVariableRow()]);
-                  }}
-                >
-                  Add variable
-                </Button>
               </div>
-            </div>
-          </TabsContent>
-        </Tabs>
-        {sectionError ? (
-          <p role="alert" className="text-caption text-destructive">
-            {sectionError}
-          </p>
-        ) : null}
-        <FormError message={test.error ? failureMessage(test.error) : undefined} />
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <p className="text-caption text-muted-foreground">{note}</p>
-          <SubmitButton pending={test.isPending} disabled={body === null}>
-            {test.isPending ? "Running…" : "Run test"}
-          </SubmitButton>
-        </div>
-      </form>
-      {result ? <TestResult org={org} project={project} result={result} /> : null}
+            </TabsContent>
+          </Tabs>
+          {sectionError ? (
+            <p role="alert" className="text-caption text-destructive">
+              {sectionError}
+            </p>
+          ) : null}
+          <FormError message={test.error ? failureMessage(test.error) : undefined} />
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-caption text-muted-foreground">{note}</p>
+            <SubmitButton pending={test.isPending} disabled={body === null}>
+              {test.isPending ? "Running…" : "Run test"}
+            </SubmitButton>
+          </div>
+        </form>
+        {result ? <TestResult org={org} project={project} result={result} /> : null}
+      </div>
     </section>
   );
 }
@@ -380,12 +386,14 @@ export function TestPanelLocked() {
   return (
     <section
       aria-labelledby="test-panel-title"
-      className="flex min-w-0 flex-col gap-2 border-t pt-6 @4xl:sticky @4xl:top-3 @4xl:self-start @4xl:border-t-0 @4xl:border-l @4xl:pt-0 @4xl:pl-8 @6xl:border-l"
+      className="min-w-0 border-t pt-6 @4xl:border-t-0 @4xl:border-l @4xl:pt-0 @4xl:pl-8"
     >
-      <h2 id="test-panel-title" className="text-ui font-medium">
-        Test
-      </h2>
-      <p className="text-body text-muted-foreground">Only members can run tests.</p>
+      <div className="flex flex-col gap-2 @4xl:sticky @4xl:top-3">
+        <h2 id="test-panel-title" className="text-ui font-medium">
+          Test
+        </h2>
+        <p className="text-body text-muted-foreground">Only members can run tests.</p>
+      </div>
     </section>
   );
 }

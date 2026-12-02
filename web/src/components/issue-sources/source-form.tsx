@@ -39,9 +39,13 @@ type Errors = Record<string, string>;
 const NO_PERMISSION = "Only members can manage issue sources";
 const PLAN_HINT =
   "A disabled source counts for no plan limit: disable or delete another source to free the slot.";
-const ERROR_FILTER_HELP =
-  "Error spans that match this filter become issues. `status = 'error'` is always added.";
 const TRACE_FILTER_HELP = "Traces that match this filter are read. Empty matches every trace.";
+const NAME_PLACEHOLDERS: Record<Kind, string> = {
+  error: "e.g. Production errors",
+  score: "e.g. Low helpfulness",
+  feedback: "e.g. Downvoted replies",
+  topic: "e.g. Support topics",
+};
 const FIXED_HINT = "Fixed after create. Create a new source to change them.";
 const NO_EMBEDDINGS = "No embeddings API";
 const MAX_SCORE_NAMES = 8;
@@ -517,6 +521,7 @@ export function SourceForm({
           <TextField
             id="source-name"
             label="Name"
+            placeholder={NAME_PLACEHOLDERS[values.kind]}
             value={values.name}
             maxLength={128}
             error={errors.name}
@@ -540,7 +545,7 @@ export function SourceForm({
                     set({ kind: kindOf(next) });
                   }}
                 >
-                  <SelectTrigger id="source-kind" className="w-fit">
+                  <SelectTrigger id="source-kind" className="w-fit min-w-36">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -559,6 +564,7 @@ export function SourceForm({
             <Label htmlFor="source-filter">Filter</Label>
             <Textarea
               id="source-filter"
+              placeholder="e.g. environment = 'production'"
               className="font-mono"
               rows={3}
               value={values.filter}
@@ -569,7 +575,17 @@ export function SourceForm({
               }}
             />
             <p id="source-filter-help" className="text-caption text-muted-foreground">
-              {llm ? TRACE_FILTER_HELP : ERROR_FILTER_HELP}
+              {llm ? (
+                TRACE_FILTER_HELP
+              ) : (
+                <>
+                  Error spans that match this filter become issues.{" "}
+                  <code className="rounded bg-muted px-1 py-0.5 font-mono text-caption">
+                    status = 'error'
+                  </code>{" "}
+                  is always added.
+                </>
+              )}
             </p>
             <SectionError message={errors.filter} />
           </div>
@@ -944,13 +960,11 @@ export function SourceForm({
           </div>
         ) : null}
         <div className="flex items-center justify-end gap-2">
-          {saved ? (
-            <Button asChild variant="outline">
-              <Link to="/$org/$project/issue-sources" params={{ org, project }}>
-                Cancel
-              </Link>
-            </Button>
-          ) : null}
+          <Button asChild variant="outline">
+            <Link to="/$org/$project/issue-sources" params={{ org, project }}>
+              Cancel
+            </Link>
+          </Button>
           <DisabledReason reason={canEdit ? undefined : NO_PERMISSION}>
             <SubmitButton pending={pending}>{saved ? "Save" : "Create source"}</SubmitButton>
           </DisabledReason>

@@ -108,10 +108,10 @@ export function BackfillsTable({
               <TableCell className="font-mono text-caption text-muted-foreground tabular-nums">
                 <div className="flex flex-col">
                   <span className="whitespace-nowrap">
-                    <TimeText value={backfill.from} style="datetime" />{" "}
-                    <span aria-hidden="true">–</span>
+                    <TimeText value={backfill.from} style="datetime" />
                   </span>
                   <span className="whitespace-nowrap">
+                    <span aria-hidden="true">→ </span>
                     <TimeText value={backfill.to} style="datetime" />
                   </span>
                 </div>

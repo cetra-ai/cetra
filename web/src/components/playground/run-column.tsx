@@ -188,14 +188,15 @@ export const RunColumn = memo(function RunColumn({
           variant="ghost"
           size="sm"
           aria-label={`Parameters of model ${number}`}
+          title={parametersSummary(column)}
           className={
             parameterError
-              ? `${versions !== undefined ? "ml-auto " : ""}font-mono text-destructive`
-              : `${versions !== undefined ? "ml-auto " : ""}font-normal font-mono text-muted-foreground hover:text-foreground`
+              ? `${versions !== undefined ? "ml-auto " : ""}min-w-0 max-w-full font-mono text-destructive`
+              : `${versions !== undefined ? "ml-auto " : ""}min-w-0 max-w-full font-normal font-mono text-muted-foreground hover:text-foreground`
           }
         >
-          <SlidersHorizontal aria-hidden="true" />
-          {parametersSummary(column)}
+          <SlidersHorizontal aria-hidden="true" className="shrink-0" />
+          <span className="min-w-0 truncate">{parametersSummary(column)}</span>
         </Button>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-60 gap-3">
@@ -228,7 +229,7 @@ export const RunColumn = memo(function RunColumn({
   return (
     <section
       aria-label={`Model ${number}`}
-      className="flex min-h-0 min-w-72 flex-1 flex-col overflow-hidden rounded-lg border border-border/75 bg-card card-elevated"
+      className="flex min-h-0 min-w-[260px] flex-1 flex-col overflow-hidden rounded-lg border border-border/75 bg-card card-elevated"
     >
       <div className="flex flex-col gap-1.5 border-b border-border/75 bg-surface/55 p-2.5">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -239,7 +240,7 @@ export const RunColumn = memo(function RunColumn({
               onChange(id, { connectionId });
             }}
           >
-            <SelectTrigger aria-label="Connection" className="w-32 min-w-0 shrink-0">
+            <SelectTrigger aria-label="Connection" className="w-28 min-w-0 shrink-0">
               <SelectValue placeholder="Connection" />
             </SelectTrigger>
             <SelectContent>
@@ -252,7 +253,7 @@ export const RunColumn = memo(function RunColumn({
           </Select>
           <Input
             aria-label="Model"
-            className="h-7 min-w-32 flex-1 border-border/50 bg-foreground/[0.04] font-mono text-body"
+            className="h-7 min-w-24 flex-1 border-border/50 bg-foreground/[0.04] font-mono text-body"
             placeholder={connection?.default_model ?? "Model"}
             value={column.model}
             onChange={(event) => {
@@ -304,7 +305,7 @@ export const RunColumn = memo(function RunColumn({
           ) : null}
         </div>
         {versions === undefined ? null : (
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex items-center gap-1.5">
             <Select
               value={column.version === undefined ? "draft" : String(column.version)}
               onValueChange={(value) => {
@@ -316,7 +317,7 @@ export const RunColumn = memo(function RunColumn({
               <SelectTrigger
                 aria-label="Prompt version"
                 title={versionTitle}
-                className="min-w-0 max-w-56 flex-1 *:data-[slot=select-value]:min-w-0"
+                className="min-w-[76px] max-w-56 flex-1 shrink-0 *:data-[slot=select-value]:min-w-0"
               >
                 <SelectValue>
                   <span className="truncate">{versionTitle}</span>

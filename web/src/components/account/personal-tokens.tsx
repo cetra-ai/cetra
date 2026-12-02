@@ -48,7 +48,7 @@ function tokenColumns(onRevoke: (token: Token) => void): DataTableColumn<Token>[
   return [
     {
       id: "name",
-      size: 96,
+      size: 64,
       header: "Name",
       enableSorting: true,
       meta: { grow: true },
@@ -57,21 +57,21 @@ function tokenColumns(onRevoke: (token: Token) => void): DataTableColumn<Token>[
     },
     {
       id: "prefix",
-      size: 144,
+      size: 164,
       header: "Prefix",
       enableSorting: false,
       cell: ({ row }) => <span className="font-mono">{row.original.prefix}</span>,
     },
     {
       id: "access",
-      size: 104,
+      size: 112,
       header: "Access",
       enableSorting: false,
       cell: ({ row }) => accessLabel(row.original.scopes),
     },
     {
       id: "status",
-      size: 100,
+      size: 88,
       header: "Status",
       enableSorting: false,
       cell: ({ row }) => {
@@ -81,7 +81,7 @@ function tokenColumns(onRevoke: (token: Token) => void): DataTableColumn<Token>[
     },
     {
       id: "created",
-      size: 84,
+      size: 72,
       header: "Created",
       enableSorting: true,
       accessorFn: (row) => Date.parse(row.created_at),
@@ -89,7 +89,7 @@ function tokenColumns(onRevoke: (token: Token) => void): DataTableColumn<Token>[
     },
     {
       id: "last-used",
-      size: 84,
+      size: 76,
       header: "Last used",
       enableSorting: true,
       accessorFn: (row) => (row.last_used_at ? Date.parse(row.last_used_at) : undefined),
@@ -98,7 +98,7 @@ function tokenColumns(onRevoke: (token: Token) => void): DataTableColumn<Token>[
     },
     {
       id: "expires",
-      size: 84,
+      size: 72,
       header: "Expires",
       enableSorting: true,
       accessorFn: (row) => (row.expires_at ? Date.parse(row.expires_at) : undefined),
@@ -107,7 +107,7 @@ function tokenColumns(onRevoke: (token: Token) => void): DataTableColumn<Token>[
     },
     {
       id: "actions",
-      size: 64,
+      size: 60,
       header: "Actions",
       enableSorting: false,
       meta: { align: "right" },

@@ -64,7 +64,7 @@ export function WidgetTable({
           : (PALETTE[index] ?? "var(--muted-foreground)");
 
     return (
-      <div className="mt-1 flex min-h-0 flex-1 flex-col gap-2.5 overflow-auto">
+      <div className="mt-1 flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto overflow-x-hidden">
         <div className="flex shrink-0 items-baseline justify-between gap-2 text-caption text-muted-foreground">
           <span className="truncate">{subtitle}</span>
           <span className="shrink-0 tabular-nums">

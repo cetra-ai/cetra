@@ -65,27 +65,27 @@ export function VersionsTab({
             data-selected={version.version === selected ? "true" : undefined}
             className="flex flex-col gap-2 rounded-lg border border-border/75 bg-card card-elevated p-3 transition-colors data-[selected=true]:border-primary/45 data-[selected=true]:bg-primary/[0.06]"
           >
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="num font-medium text-foreground">{`v${version.version}`}</span>
-              {version.labels.map((label) =>
-                label === "latest" ? (
-                  <Badge key={label} variant="outline">
-                    latest
-                  </Badge>
-                ) : (
-                  <LabelChip
-                    key={label}
-                    label={label}
-                    protectedLabel={protectedLabels.includes(label)}
-                  />
-                ),
-              )}
-              <span className="min-w-0 truncate text-body text-muted-foreground">
-                {version.commit_message ?? "No commit message"}
-              </span>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                <span className="font-mono font-medium text-foreground tabular-nums">{`v${version.version}`}</span>
+                {version.labels.map((label) =>
+                  label === "latest" ? (
+                    <Badge key={label} variant="outline">
+                      latest
+                    </Badge>
+                  ) : (
+                    <LabelChip
+                      key={label}
+                      label={label}
+                      protectedLabel={protectedLabels.includes(label)}
+                    />
+                  ),
+                )}
+                <span className="min-w-0 truncate text-body text-muted-foreground">
+                  {version.commit_message ?? "No commit message"}
+                </span>
+              </div>
+              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                 <Button
                   type="button"
                   variant="outline"
@@ -123,12 +123,16 @@ export function VersionsTab({
                   </Button>
                 </DisabledReason>
               </div>
-              <span className="ml-auto font-mono text-caption text-muted-foreground tabular-nums">
-                <CreatedBy createdBy={version.created_by} />
-                {" · "}
-                <RelativeTime value={version.created_at} />
-              </span>
             </div>
+            <span className="font-mono text-caption text-muted-foreground tabular-nums">
+              {version.created_by !== undefined ? (
+                <>
+                  <CreatedBy createdBy={version.created_by} />
+                  {" · "}
+                </>
+              ) : null}
+              <RelativeTime value={version.created_at} />
+            </span>
           </li>
         ))}
       </ol>
@@ -191,16 +195,22 @@ function VersionDiff({
   }
   return (
     <div className="flex flex-col gap-3">
-      <LineDiffView
-        before={templateText(previous.template, previous.type)}
-        after={templateText(current.template, current.type)}
-        label="Template diff"
-      />
-      <LineDiffView
-        before={prettyJson(previous.config)}
-        after={prettyJson(current.config)}
-        label="Config diff"
-      />
+      <div className="flex flex-col gap-1.5">
+        <h4 className="text-caption font-medium text-muted-foreground">Template</h4>
+        <LineDiffView
+          before={templateText(previous.template, previous.type)}
+          after={templateText(current.template, current.type)}
+          label="Template diff"
+        />
+      </div>
+      <div className="flex flex-col gap-1.5">
+        <h4 className="text-caption font-medium text-muted-foreground">Config</h4>
+        <LineDiffView
+          before={prettyJson(previous.config)}
+          after={prettyJson(current.config)}
+          label="Config diff"
+        />
+      </div>
     </div>
   );
 }

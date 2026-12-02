@@ -33,7 +33,7 @@ export function ScoreSummaryCards({ summary }: { summary: Schema<"ExperimentSumm
             key={score.name}
             title={score.name}
             text={headlineText(score)}
-            detail={scoreSummaryText(score)}
+            detail={score.data_type === "categorical" ? undefined : scoreSummaryText(score)}
             chart={<ScoreDistribution summary={score} />}
           />
         ))}
@@ -70,11 +70,10 @@ function Card({
         {text}
       </span>
       {detailParts === undefined ? null : (
-        <span className="flex flex-wrap gap-x-1 font-mono text-caption text-muted-foreground tabular-nums">
+        <span className="flex flex-wrap gap-x-2 gap-y-0.5 font-mono text-caption text-muted-foreground tabular-nums">
           {detailParts.map((part, index) => (
             // biome-ignore lint/suspicious/noArrayIndexKey: static summary segments in fixed order
             <span key={`${index}-${part}`} className="whitespace-nowrap">
-              {index > 0 ? " · " : null}
               {part}
             </span>
           ))}

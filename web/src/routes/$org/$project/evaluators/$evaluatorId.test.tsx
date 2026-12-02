@@ -86,7 +86,7 @@ it("puts the test panel after the form, in the layout grid", async () => {
   const heading = screen.getByRole("heading", { name: "Test" });
 
   expect(save.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  expect(heading.closest("section")).toHaveClass("@6xl:border-l");
+  expect(heading.closest("section")).toHaveClass("@4xl:border-l");
   expect(heading.closest("section")?.parentElement).toHaveClass("@6xl:grid-cols-2");
 });
 

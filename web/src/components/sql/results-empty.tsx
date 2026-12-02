@@ -27,8 +27,16 @@ export function ResultsEmpty({ onPick }: { onPick: (example: SqlExample) => void
               <span className="block w-full truncate font-medium text-body text-foreground">
                 {example.name}
               </span>
-              <span className="block h-12 w-full overflow-hidden whitespace-pre font-mono text-caption leading-4 text-muted-foreground">
-                {example.query.split("\n").slice(0, PREVIEW_LINES).join("\n")}
+              <span className="flex h-12 w-full min-w-0 flex-col overflow-hidden font-mono text-caption leading-4 text-muted-foreground">
+                {example.query
+                  .split("\n")
+                  .slice(0, PREVIEW_LINES)
+                  .map((line, index) => (
+                    // biome-ignore lint/suspicious/noArrayIndexKey: static preview lines in fixed order
+                    <span key={index} className="block w-full truncate">
+                      {line}
+                    </span>
+                  ))}
               </span>
             </button>
           </li>

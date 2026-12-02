@@ -54,9 +54,11 @@ it("opens the panel from the top bar and shows the connection notice", async () 
   const { user } = await renderApp("/acme/support-bot/traces");
 
   const region = await openPanelFromTopBar(user);
-  expect(await within(region).findByText(/Answers use/)).toHaveTextContent("OpenAI");
-  expect(within(region).getByText(/Answers use/)).toHaveTextContent("gpt-4o");
+  const disclosure = await within(region).findByText(/Answers use/);
+  expect(disclosure).toHaveTextContent("OpenAI (gpt-4o)");
+  expect(disclosure).not.toHaveTextContent("OpenAI (OpenAI");
   expect(within(region).getByText(/sent to that provider/)).toBeInTheDocument();
+  expect(within(region).getByRole("button", { name: "Send" })).toBeDisabled();
 });
 
 it("names an OpenAI-compatible server in the connection notice", async () => {

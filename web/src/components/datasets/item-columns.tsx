@@ -249,7 +249,7 @@ export function itemColumns(): DataTableColumn<Item>[] {
     },
     {
       id: "version",
-      size: 64,
+      size: 84,
       header: "Added in",
       enableSorting: false,
       meta: { align: "right", mono: true },

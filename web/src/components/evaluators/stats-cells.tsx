@@ -47,7 +47,7 @@ export function RunsCell({ stats, pending }: StatsState) {
   const { done, failed, skipped } = stats.jobs;
   const total = done + failed + skipped;
   return (
-    <div className="flex items-center gap-1.5">
+    <div className="flex items-center gap-1.5 whitespace-nowrap">
       <Sparkline
         values={stats.jobs.runs_daily.map((point) => point.value ?? 0)}
         label="Runs per day, last 7 days"

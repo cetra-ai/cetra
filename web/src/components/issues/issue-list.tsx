@@ -16,7 +16,7 @@ function activityText(issue: Issue): string {
 const COLUMNS: DataTableColumn<Issue>[] = [
   {
     id: "title",
-    size: 280,
+    size: 248,
     header: "Title",
     enableSorting: false,
     meta: { grow: true },
@@ -47,7 +47,7 @@ const COLUMNS: DataTableColumn<Issue>[] = [
   },
   {
     id: "activity",
-    size: 192,
+    size: 224,
     header: "Last 24 h",
     enableSorting: false,
     cell: ({ row }) => (

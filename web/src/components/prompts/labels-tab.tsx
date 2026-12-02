@@ -50,9 +50,11 @@ export function LabelsTab({ prompt }: { prompt: string }) {
           >
             <LabelChip label={event.label} />
             <span className="num text-foreground/90">{movement(event)}</span>
-            <span className="text-muted-foreground">
-              <CreatedBy createdBy={event.actor} />
-            </span>
+            {event.actor !== undefined ? (
+              <span className="text-muted-foreground">
+                <CreatedBy createdBy={event.actor} />
+              </span>
+            ) : null}
             <span className="ml-auto font-mono text-caption text-muted-foreground tabular-nums">
               <RelativeTime value={event.at} />
             </span>

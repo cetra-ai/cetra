@@ -465,7 +465,9 @@ function UsersPage() {
                           columns={tableColumns}
                           rows={rows}
                           getRowId={(row) => row.user_id}
-                          rowTone={(row) => (row.error_count > 0 ? "error" : undefined)}
+                          rowTone={(row) =>
+                            row.error_count > 0 || row.error_trace_count > 0 ? "error" : undefined
+                          }
                           selectedRowId={search.user}
                           onActivate={(row) => {
                             void navigate({

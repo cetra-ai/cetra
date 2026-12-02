@@ -153,6 +153,7 @@ it("shows the diff with the previous version", async () => {
   expect(removed.closest("[data-op]")).toHaveAttribute("data-op", "removed");
   const added = within(diff).getByText(/friendly support agent/);
   expect(added.closest("[data-op]")).toHaveAttribute("data-op", "added");
+  expect(screen.getByRole("heading", { name: "Config" })).toBeInTheDocument();
 });
 
 it("sets a label on a version and removes a label", async () => {

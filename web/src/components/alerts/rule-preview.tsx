@@ -192,12 +192,14 @@ function PreviewChart({ rows, values }: { rows: ChartRow[]; values: RuleFormValu
         initialDimension={{ width: 640, height: 160 }}
         className="aspect-auto h-40 w-full"
       >
-        <ComposedChart data={rows} margin={{ top: 12, right: 28, left: 0, bottom: 0 }}>
+        <ComposedChart data={rows} margin={{ top: 12, right: 28, left: 4, bottom: 2 }}>
           <CartesianGrid stroke="var(--border)" strokeOpacity={0.7} vertical={false} />
           <XAxis
             dataKey="time"
             tick={AXIS_TICK}
-            padding={{ left: 8, right: 12 }}
+            padding={{ left: 16, right: 12 }}
+            interval="preserveEnd"
+            tickMargin={4}
             tickFormatter={(value) => formatTick(value, zone, style)}
             minTickGap={28}
             axisLine={false}

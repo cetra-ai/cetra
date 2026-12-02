@@ -779,7 +779,11 @@ export function TreeGrid({
                         )}
                         <KindIcon kind={span.span_kind} />
                         <span className="min-w-0 truncate">{highlightName(span.name, query)}</span>
-                        {span.status === "error" ? <StatusDot status="error" /> : null}
+                        {span.status === "error" ? (
+                          <span className="ml-1.5 inline-flex shrink-0">
+                            <StatusDot status="error" />
+                          </span>
+                        ) : null}
                         {row.detached ? (
                           <Badge variant="secondary" className="h-4 px-1.5 text-caption">
                             detached

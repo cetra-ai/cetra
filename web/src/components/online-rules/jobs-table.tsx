@@ -63,8 +63,8 @@ export function JobsTable({
   }
   return (
     <div className="flex flex-col gap-3">
-      <div className="overflow-hidden rounded-lg border border-border/75 bg-card card-elevated">
-        <Table aria-label="Jobs">
+      <div className="overflow-x-auto rounded-lg border border-border/75 bg-card card-elevated">
+        <Table aria-label="Jobs" className="[&_th]:px-2 [&_td]:px-2">
           <TableHeader>
             <TableRow>
               <TableHead>Status</TableHead>
@@ -135,7 +135,7 @@ function JobRow({ org, project, job }: { org: string; project: string; job: Job 
       <TableCell className="font-mono tabular-nums">{job.attempts}</TableCell>
       <TableCell>
         {job.error ? (
-          <div className="flex max-w-64 flex-col gap-0.5">
+          <div className="flex max-w-44 flex-col gap-0.5">
             {job.error_class ? (
               <span className="text-caption text-muted-foreground">{job.error_class}</span>
             ) : null}
@@ -160,7 +160,7 @@ function JobRow({ org, project, job }: { org: string; project: string; job: Job 
         {job.latency_ms === undefined ? "—" : formatDuration(job.latency_ms * 1_000_000)}
       </TableCell>
       <TableCell className="font-mono text-caption text-muted-foreground tabular-nums">
-        <TimeText value={job.created_at} style="datetime" />
+        <TimeText value={job.created_at} style="smart" />
       </TableCell>
       <TableCell>
         {job.judge_trace_id ? (

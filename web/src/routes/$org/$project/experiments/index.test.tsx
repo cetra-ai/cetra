@@ -465,7 +465,9 @@ it("shows the summary", async () => {
   for (const score of resultsFixture.summary.scores) {
     const card = cards.find((candidate) => within(candidate).queryByText(score.name));
     expect(card).toBeDefined();
-    expect(card).toHaveTextContent(scoreSummaryText(score as Schema<"ScoreSummary">));
+    for (const part of scoreSummaryText(score as Schema<"ScoreSummary">).split(" · ")) {
+      expect(card).toHaveTextContent(part);
+    }
   }
   const results = cards.find((card) => within(card).queryByText("Results"));
   expect(results).toHaveTextContent(
@@ -508,6 +510,38 @@ it("shows the p50 alone when the p95 is absent", async () => {
   expect(latency).toHaveTextContent(/^Latencyp50 /);
   expect(latency).not.toHaveTextContent("p95");
   expect(latency).not.toHaveTextContent("mean");
+});
+
+it("shows categorical score legend below the bar without duplicating it above", async () => {
+  server.use(
+    http.get(RESULTS_PATH, () =>
+      HttpResponse.json({
+        ...resultsFixture,
+        summary: {
+          ...resultsFixture.summary,
+          scores: [
+            {
+              name: "tone",
+              data_type: "categorical",
+              count: 29,
+              labels: { neutral: 10, curt: 8, friendly: 7, formal: 4 },
+              histogram: [],
+            },
+          ],
+        },
+      }),
+    ),
+  );
+
+  await renderApp(PANEL_URL);
+
+  const panel = await screen.findByRole("region", { name: "Experiment" });
+  const list = await within(panel).findByRole("list", { name: "Summary" });
+  const tone = within(list)
+    .getAllByRole("listitem")
+    .find((card) => within(card).queryByText("tone"));
+  expect(tone).toBeDefined();
+  expect(within(tone as HTMLElement).getAllByText("neutral 10")).toHaveLength(1);
 });
 
 it("answers not found when the results are not found", async () => {

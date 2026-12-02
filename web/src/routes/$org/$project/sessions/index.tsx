@@ -95,6 +95,7 @@ function SessionsPage() {
   const search = Route.useSearch();
   const navigate = Route.useNavigate();
   const router = useRouter();
+  const location = useLocation();
   const applyView = useCallback(
     (next: Record<string, unknown>) => {
       void navigate({
@@ -117,12 +118,17 @@ function SessionsPage() {
     [navigate, org, project],
   );
   const { hold, carried } = useDefaultSavedView("sessions", search, applyDefault, "sessions");
+  const [dismissedCarryKey, setDismissedCarryKey] = useState<string | undefined>();
+  const carryKey = carried
+    ? `${location.state.__TSR_key ?? ""}:${carried.from}:${carried.dropped}:${carried.kept}`
+    : undefined;
   useEffect(() => {
     if (!hold) {
       writeListContext(org, project, "sessions", search);
     }
   }, [hold, org, project, search]);
   function clearCarried() {
+    setDismissedCarryKey(carryKey);
     void navigate({
       to: "/$org/$project/sessions",
       params: { org, project },
@@ -130,7 +136,7 @@ function SessionsPage() {
     });
   }
   const [facetsOpen, setFacetsOpen] = useFacetsOpen();
-  const listRestore = useLocation().state.listRestore;
+  const listRestore = location.state.listRestore;
   const restoreAnchor = useMemo(() => anchorOf(listRestore), [listRestore]);
   const restoredHighlight = useRestoredHighlight(listRestore?.openedId);
   const range = rangeFromSearch(search);
@@ -302,7 +308,7 @@ function SessionsPage() {
             });
           }}
           notice={
-            carried ? (
+            carried && dismissedCarryKey !== carryKey ? (
               <CarriedNotice
                 from={carried.from}
                 dropped={carried.dropped}

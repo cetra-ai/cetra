@@ -313,9 +313,9 @@ export function ItemPanel({
         )}
         <section aria-label="Source" className="flex flex-col gap-2">
           <h3 className="text-body font-medium">Source</h3>
-          <dl className="grid grid-cols-[8rem_1fr] gap-x-4 gap-y-2 text-body">
+          <dl className="grid grid-cols-[110px_minmax(0,1fr)] gap-x-4 gap-y-2 text-body">
             <dt className="text-muted-foreground">Added in</dt>
-            <dd className="num">{`v${item.version}`}</dd>
+            <dd className="font-mono tabular-nums">{`v${item.version}`}</dd>
             <dt className="text-muted-foreground">Revision</dt>
             <dd>
               <IdText

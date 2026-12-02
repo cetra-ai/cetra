@@ -292,7 +292,7 @@ function CompareView() {
   );
 }
 
-/** Replaces raw experiment UUIDs in a warning string with their display names when known. */
+/** Replaces raw experiment UUIDs in a warning string with their display names and fixes singular item grammar. */
 function formatWarning(
   warning: string,
   experiments: readonly Schema<"ExperimentSummary">[],
@@ -301,7 +301,10 @@ function formatWarning(
   for (const summary of experiments) {
     text = text.replaceAll(summary.experiment.id, summary.experiment.name);
   }
-  return text;
+  return text
+    .replace(/\b1 items are\b/g, "1 item is")
+    .replace(/\b1 items have\b/g, "1 item has")
+    .replace(/\b1 items\b/g, "1 item");
 }
 
 /** The draft as a threshold: a number in [0, 1000], or undefined when empty, not a number or out of range. */

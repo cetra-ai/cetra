@@ -16,7 +16,7 @@ import type { WidgetQuery } from "@/lib/dashboards/types";
 
 const WIDTH = 120;
 const HEIGHT = 28;
-const PAD = 2;
+const PAD = 4;
 
 /**
  * The rule's metric over the same range the rule preview uses, with the threshold as a dashed
@@ -173,7 +173,7 @@ function TrendLine({ rule, values }: { rule: Schema<"AlertRule">; values: (numbe
       width={WIDTH}
       height={HEIGHT}
       viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
-      className="block"
+      className="block py-0.5"
     >
       <line
         x1={0}

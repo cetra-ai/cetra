@@ -70,7 +70,7 @@ const COLUMNS: DataTableColumn<Invite>[] = [
     size: 160,
     header: "Expires",
     enableSorting: false,
-    cell: ({ row }) => <TimeText value={row.original.expires_at} style="datetime" />,
+    cell: ({ row }) => <TimeText value={row.original.expires_at} style="smart" />,
   },
 ];
 

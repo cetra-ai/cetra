@@ -201,7 +201,8 @@ it("shows the first experiments with their status and results, and the run butto
   );
   expect(within(panel).getByText("Completed")).toBeInTheDocument();
   expect(within(panel).getByText("Failed")).toBeInTheDocument();
-  expect(within(panel).getByText("14/7 results")).toBeInTheDocument();
+  expect(within(panel).getByText("14/14 results")).toBeInTheDocument();
+  expect(within(panel).getByText("3/7 results")).toBeInTheDocument();
   expect(within(panel).getByRole("button", { name: "Run experiment" })).toBeInTheDocument();
   expect(within(panel).getByRole("link", { name: "View all 2 experiments" })).toHaveAttribute(
     "href",
@@ -304,5 +305,5 @@ it("shows the score trend of the experiments, each point linking to its experime
   ).toBeInTheDocument();
   expect(
     within(panel).getByRole("img", { name: "Error rate over the last experiments" }),
-  ).toBeInTheDocument();
+  ).toHaveClass("text-status-error");
 });

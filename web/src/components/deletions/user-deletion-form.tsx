@@ -126,6 +126,7 @@ export function UserDeletionForm() {
         <TextField
           id="deletion-user-id"
           label="User ID"
+          placeholder="e.g. user-42"
           value={userId}
           required
           error={userIdError}

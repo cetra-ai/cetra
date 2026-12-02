@@ -97,15 +97,17 @@ export function MetricsTab({ prompt }: { prompt: string }) {
             <TableHeader>
               <TableRow>
                 <TableHead>Version</TableHead>
-                <TableHead>Spans</TableHead>
-                <TableHead>Traces</TableHead>
-                <TableHead>Error rate</TableHead>
-                <TableHead>Avg cost</TableHead>
-                <TableHead>p50</TableHead>
-                <TableHead>p95</TableHead>
-                <TableHead>Avg tokens in / out</TableHead>
+                <TableHead className="text-right">Spans</TableHead>
+                <TableHead className="text-right">Traces</TableHead>
+                <TableHead className="text-right">Error rate</TableHead>
+                <TableHead className="text-right">Avg cost</TableHead>
+                <TableHead className="text-right">p50</TableHead>
+                <TableHead className="text-right">p95</TableHead>
+                <TableHead className="text-right">Avg tokens in / out</TableHead>
                 {scoreNames.map((name) => (
-                  <TableHead key={name}>{name}</TableHead>
+                  <TableHead key={name} className="text-right">
+                    {name}
+                  </TableHead>
                 ))}
                 <TableHead>
                   <span className="sr-only">Links</span>
@@ -115,7 +117,7 @@ export function MetricsTab({ prompt }: { prompt: string }) {
             <TableBody>
               {rows.map((row) => (
                 <TableRow key={row.version}>
-                  <TableCell className="num font-medium">{`v${row.version}`}</TableCell>
+                  <TableCell className="font-mono font-medium tabular-nums">{`v${row.version}`}</TableCell>
                   <TableCell className="num">{formatCount(row.span_count)}</TableCell>
                   <TableCell className="num">{formatCount(row.trace_count)}</TableCell>
                   <TableCell className="num">

@@ -62,7 +62,7 @@ function AdminSettingsPage() {
       <SettingsCard title="Instance settings">
         <dl
           aria-label="Instance settings"
-          className="grid grid-cols-[minmax(11rem,max-content)_1fr] gap-x-6 text-body"
+          className="grid grid-cols-[minmax(14rem,max-content)_1fr] gap-x-8 text-body"
         >
           <dt className="border-b border-row-line py-2 text-muted-foreground">Public URL</dt>
           <dd className="border-b border-row-line py-2 font-mono">{data.public_url}</dd>

@@ -76,6 +76,7 @@ function EditIssueSourcePage() {
               type="button"
               variant="outline"
               size="sm"
+              className="border-destructive/30 text-destructive hover:bg-destructive/10 hover:text-destructive"
               disabled={!canManage}
               onClick={() => {
                 setDeleteError(undefined);

@@ -97,23 +97,26 @@ export function EvaluatorHistory({
           {rows.map((row) => {
             const isCurrent = row.version === current.version;
             return (
-              <li key={row.version} className="flex flex-col gap-0.5">
+              <li
+                key={row.version}
+                className={`flex flex-col gap-0.5 rounded-md border px-2.5 py-1.5 transition-colors hover:bg-row-hover ${
+                  isCurrent ? "border-primary/35 bg-primary/[0.08]" : "border-transparent"
+                }`}
+              >
                 <button
                   type="button"
                   aria-current={isCurrent ? "true" : undefined}
                   onClick={() => setSelected(row.version)}
-                  className={`flex flex-col items-start rounded-md border px-2.5 py-1.5 text-left text-ui transition-colors hover:bg-row-hover ${
-                    isCurrent ? "border-primary/35 bg-primary/[0.08]" : "border-transparent"
-                  }`}
+                  className="focus-ring flex w-full flex-col items-start gap-0.5 rounded-sm text-left text-ui"
                 >
                   <span className="font-mono text-body font-medium">v{row.version}</span>
                   <span className="font-mono text-caption text-muted-foreground tabular-nums">
                     <TimeText value={row.created_at} style="datetime" />
                   </span>
                 </button>
-                <div className="px-2 text-body text-muted-foreground">
+                <span className="max-w-full truncate text-caption text-muted-foreground">
                   <CreatedBy createdBy={row.created_by} />
-                </div>
+                </span>
               </li>
             );
           })}

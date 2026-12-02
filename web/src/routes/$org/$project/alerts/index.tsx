@@ -398,7 +398,7 @@ function AlertsPage() {
                                           ) : null}
                                         </div>
                                       </TableCell>
-                                      <TableCell className="max-w-[200px] font-mono text-muted-foreground">
+                                      <TableCell className="max-w-[260px] font-mono text-muted-foreground">
                                         <span
                                           className="block truncate text-caption"
                                           title={conditionSummary(rule.condition)}
@@ -433,7 +433,7 @@ function AlertsPage() {
                                       </TableCell>
                                       <TableCell
                                         onClick={stopRowClick}
-                                        className="max-w-[200px] text-muted-foreground"
+                                        className="max-w-[160px] text-muted-foreground"
                                       >
                                         <ChannelList
                                           ids={rule.channel_ids}

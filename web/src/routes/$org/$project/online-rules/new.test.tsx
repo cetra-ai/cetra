@@ -314,3 +314,12 @@ it("links a refused budget to the project's model prices", async () => {
     "/acme/support-bot/settings/models",
   );
 });
+
+it("cancels back to the online rules list", async () => {
+  const { user, router } = await renderApp("/acme/support-bot/online-rules/new");
+  await user.click(await screen.findByRole("link", { name: "Cancel" }));
+  await waitFor(() =>
+    expect(router.state.location.pathname).toBe("/acme/support-bot/online-rules"),
+  );
+  await waitFor(() => expect(router.state.status).toBe("idle"));
+});

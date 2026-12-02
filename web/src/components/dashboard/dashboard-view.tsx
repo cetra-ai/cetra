@@ -330,7 +330,7 @@ function GroupBy({
         >
           <SelectValue />
         </SelectTrigger>
-        <SelectContent align="end">
+        <SelectContent position="popper" sideOffset={4} align="end">
           <SelectItem value={GROUP_NONE}>None</SelectItem>
           <SelectItem value="model">Model</SelectItem>
           <SelectItem value="environment">Environment</SelectItem>

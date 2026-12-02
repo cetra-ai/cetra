@@ -234,12 +234,13 @@ it("shows the version warning with experiment names", async () => {
   ).toHaveAttribute("role", "status");
 });
 
-it("shows the item-set warnings with experiment names", async () => {
+it("shows the item-set warnings with experiment names and singular grammar", async () => {
   const left = `${CANDIDATE_ID}: 1 items are left out of the deltas (missing or failed in one of the two)`;
   const missing = "1 items have no result in the baseline";
+  const plural = `${CANDIDATE_ID}: 2 items are left out of the deltas`;
   server.use(
     http.get(COMPARE_PATH, () =>
-      HttpResponse.json({ ...comparisonFixture, warnings: [missing, left] }),
+      HttpResponse.json({ ...comparisonFixture, warnings: [missing, left, plural] }),
     ),
   );
 
@@ -247,10 +248,17 @@ it("shows the item-set warnings with experiment names", async () => {
 
   expect(
     await screen.findByText(
-      "candidate: 1 items are left out of the deltas (missing or failed in one of the two)",
+      "candidate: 1 item is left out of the deltas (missing or failed in one of the two)",
     ),
   ).toHaveAttribute("role", "status");
-  expect(screen.getByText(missing)).toHaveAttribute("role", "status");
+  expect(screen.getByText("1 item has no result in the baseline")).toHaveAttribute(
+    "role",
+    "status",
+  );
+  expect(screen.getByText("candidate: 2 items are left out of the deltas")).toHaveAttribute(
+    "role",
+    "status",
+  );
 });
 
 it("matches cells by experiment id", async () => {

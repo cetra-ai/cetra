@@ -124,23 +124,33 @@ export function DomainsSection({
     },
     {
       id: "txt",
-      size: 260,
+      size: 340,
       header: "DNS TXT record",
       enableSorting: false,
       meta: { grow: true },
       cell: ({ row }) =>
         row.original.status === "pending" ? (
-          <div className="flex min-w-0 flex-col gap-1 text-caption">
-            <span className="flex min-w-0 items-center gap-1">
-              <code className="min-w-0 break-all">{row.original.txt_name}</code>
-              <CopyButton value={row.original.txt_name} label="TXT name" />
+          <div className="flex min-w-0 flex-col gap-0.5 text-caption">
+            <span className="flex min-w-0 items-center gap-1.5">
+              <code className="min-w-0 flex-1 overflow-hidden break-all">
+                {row.original.txt_name}
+              </code>
+              <span className="shrink-0">
+                <CopyButton value={row.original.txt_name} label="TXT name" />
+              </span>
             </span>
-            <span className="flex min-w-0 items-center gap-1">
-              <code className="min-w-0 break-all">{row.original.txt_value}</code>
-              <CopyButton value={row.original.txt_value} label="TXT value" />
+            <span className="flex min-w-0 items-center gap-1.5">
+              <code className="min-w-0 flex-1 overflow-hidden break-all">
+                {row.original.txt_value}
+              </code>
+              <span className="shrink-0">
+                <CopyButton value={row.original.txt_value} label="TXT value" />
+              </span>
             </span>
           </div>
-        ) : null,
+        ) : (
+          <span className="text-muted-foreground">—</span>
+        ),
     },
     {
       id: "actions",

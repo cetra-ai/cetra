@@ -337,7 +337,9 @@ export function Reviewer({ queueId, itemId }: { queueId: string; itemId: string 
       className="flex h-full min-h-0 flex-col overflow-hidden bg-surface/30"
     >
       <div className="flex shrink-0 flex-col gap-2 border-b border-border/75 bg-surface/65 px-3.5 py-2.5">
-        <QueueProgress counts={q.counts} />
+        <div className="w-52 max-w-full">
+          <QueueProgress counts={q.counts} />
+        </div>
         {q.instructions ? (
           <details
             open

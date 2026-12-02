@@ -32,7 +32,7 @@ export function TreeToolbar({
 } & Partial<TreeControls>) {
   const controls = treeControls(tree);
   return (
-    <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-x-1.5 gap-y-1 border-b px-2.5 py-1">
+    <div className="flex min-h-9 shrink-0 flex-nowrap items-center gap-1 overflow-x-auto border-b px-2.5 py-1">
       <ModeToggle mode={mode} onMode={onMode} />
       {controls ? <TreeControls controls={controls} /> : null}
       {end ? (
@@ -47,7 +47,7 @@ export function TreeToolbar({
 
 function ModeToggle({ mode, onMode }: { mode: TraceMode; onMode: (mode: TraceMode) => void }) {
   const item = (active: boolean) =>
-    `h-6 rounded-[4px] px-2 ${
+    `h-6 rounded-[4px] px-1.5 ${
       active
         ? "bg-muted font-medium text-foreground hover:bg-muted"
         : "font-normal text-muted-foreground hover:bg-transparent hover:text-foreground"
@@ -112,7 +112,7 @@ function TreeControls({ controls }: { controls: TreeControls }) {
         type="search"
         aria-label="Search spans"
         placeholder="Search spans…"
-        className="h-6 min-w-[84px] max-w-[160px] flex-1 border-border/50 bg-foreground/[0.04] text-caption focus-visible:border-ring focus-visible:bg-background md:text-caption dark:bg-foreground/[0.04] dark:focus-visible:bg-background"
+        className="h-6 w-28 min-w-[72px] max-w-[160px] flex-1 border-border/50 bg-foreground/[0.04] text-caption focus-visible:border-ring focus-visible:bg-background md:text-caption dark:bg-foreground/[0.04] dark:focus-visible:bg-background"
         onChange={(event) => controls.onQuery(event.target.value)}
         onKeyDown={onSearchKey}
       />
@@ -148,8 +148,8 @@ function TreeControls({ controls }: { controls: TreeControls }) {
         aria-pressed={controls.errorsOnly}
         className={
           controls.errorsOnly
-            ? "shrink-0 font-medium"
-            : "shrink-0 font-normal text-foreground/75 hover:text-foreground"
+            ? "shrink-0 px-1.5 font-medium"
+            : "shrink-0 px-1.5 font-normal text-foreground/75 hover:text-foreground"
         }
         onClick={() => controls.onErrorsOnly(!controls.errorsOnly)}
       >
@@ -159,7 +159,7 @@ function TreeControls({ controls }: { controls: TreeControls }) {
         type="button"
         variant="ghost"
         size="xs"
-        className="shrink-0 font-normal text-foreground/75 hover:text-foreground"
+        className="shrink-0 px-1.5 font-normal text-foreground/75 hover:text-foreground"
         onClick={controls.onExpandAll}
       >
         <span className="text-caption">Expand all</span>
@@ -169,7 +169,7 @@ function TreeControls({ controls }: { controls: TreeControls }) {
         variant="ghost"
         size="xs"
         aria-label="Collapse to depth 1"
-        className="shrink-0 font-normal text-foreground/75 hover:text-foreground"
+        className="shrink-0 px-1.5 font-normal text-foreground/75 hover:text-foreground"
         onClick={controls.onCollapseDepth}
       >
         <span className="text-caption">Collapse</span>
@@ -184,7 +184,7 @@ function TreeControls({ controls }: { controls: TreeControls }) {
             type="button"
             variant="outline"
             size="xs"
-            className="font-normal text-foreground/85 hover:text-foreground"
+            className="shrink-0 px-1.5 font-normal text-foreground/85 hover:text-foreground"
             onClick={controls.onFit}
           >
             <span className="text-caption">Fit</span>

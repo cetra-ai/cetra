@@ -236,12 +236,13 @@ export function RuleForm(props: {
   const filterError = errors.filter ?? errors["condition.filter"];
 
   return (
-    <form noValidate onSubmit={onSubmit} className="grid gap-6 lg:grid-cols-2">
-      <div className="flex flex-col gap-5">
-        <div className="flex flex-col gap-4 rounded-lg border border-border/75 bg-foreground/[0.025] p-4">
+    <form noValidate onSubmit={onSubmit} className="grid gap-5 lg:grid-cols-2">
+      <div className="flex flex-col gap-3.5">
+        <div className="flex flex-col gap-3 rounded-lg border border-border/75 bg-foreground/[0.025] p-3.5">
           <TextField
             id="rule-name"
             label="Name"
+            placeholder="e.g. High error rate"
             value={form.name}
             maxLength={100}
             error={errors.name}
@@ -265,9 +266,9 @@ export function RuleForm(props: {
           ) : null}
         </div>
 
-        <div className="rounded-lg border border-border/75 bg-foreground/[0.025] p-4">
-          <fieldset className="flex flex-col gap-4">
-            <legend className="mb-3 text-body font-semibold text-foreground">
+        <div className="rounded-lg border border-border/75 bg-foreground/[0.025] p-3.5">
+          <fieldset className="flex flex-col gap-3">
+            <legend className="mb-2.5 text-body font-semibold text-foreground">
               What to measure
             </legend>
             <SelectField
@@ -343,6 +344,7 @@ export function RuleForm(props: {
                 <Textarea
                   id="rule-filter"
                   name="rule-filter"
+                  placeholder="e.g. environment = 'production'"
                   className="font-mono"
                   rows={2}
                   maxLength={4096}
@@ -371,9 +373,9 @@ export function RuleForm(props: {
           </fieldset>
         </div>
 
-        <div className="rounded-lg border border-border/75 bg-foreground/[0.025] p-4">
-          <fieldset className="flex flex-col gap-4">
-            <legend className="mb-3 text-body font-semibold text-foreground">Condition</legend>
+        <div className="rounded-lg border border-border/75 bg-foreground/[0.025] p-3.5">
+          <fieldset className="flex flex-col gap-3">
+            <legend className="mb-2.5 text-body font-semibold text-foreground">Condition</legend>
             <SelectField
               id="rule-comparator"
               label="Comparator"
@@ -411,12 +413,14 @@ export function RuleForm(props: {
           </fieldset>
         </div>
 
-        <div className="rounded-lg border border-border/75 bg-foreground/[0.025] p-4">
+        <div className="rounded-lg border border-border/75 bg-foreground/[0.025] p-3.5">
           <fieldset
-            className="flex flex-col gap-4"
+            className="flex flex-col gap-3"
             aria-describedby={errors.channel_ids ? "rule-channels-error" : undefined}
           >
-            <legend className="mb-3 text-body font-semibold text-foreground">Notifications</legend>
+            <legend className="mb-2.5 text-body font-semibold text-foreground">
+              Notifications
+            </legend>
             <ChannelCheckboxes
               org={org}
               project={project}
@@ -453,7 +457,7 @@ export function RuleForm(props: {
         </div>
       </div>
 
-      <div className="lg:self-start">
+      <div className="lg:sticky lg:top-4 lg:self-start">
         <RulePreview org={org} project={project} values={form} />
       </div>
 

@@ -309,6 +309,7 @@ function slideMs(fast: boolean): number {
 }
 
 const DRAWER_DEFAULT = 70;
+const SETTINGS_DRAWER_DEFAULT = 38;
 const DRAWER_MIN = 30;
 const DRAWER_MAX = 95;
 const DRAWER_KEY_STEP = 5;
@@ -417,7 +418,7 @@ function Drawer({
       ref={asideRef}
       aria-label={paneLabel(name)}
       style={{ width: `${width}%` }}
-      className={`${closing ? "drawer-out" : "drawer-in"} absolute inset-y-0 right-0 z-20 flex min-w-[480px] max-w-full flex-col border-l bg-background shadow-xl`}
+      className={`${closing ? "drawer-out" : "drawer-in"} absolute inset-y-0 right-0 z-20 flex ${name === "settings" ? "min-w-[400px]" : "min-w-[480px]"} max-w-full flex-col border-l bg-background shadow-xl`}
     >
       {/* biome-ignore lint/a11y/useSemanticElements: a focusable window splitter, not a thematic break */}
       <div
@@ -450,13 +451,14 @@ function drawerKey(name: SplitName): string {
 }
 
 function readDrawer(name: SplitName): number {
+  const defaultWidth = name === "settings" ? SETTINGS_DRAWER_DEFAULT : DRAWER_DEFAULT;
   try {
     const value = Number(localStorage.getItem(drawerKey(name)));
     return Number.isFinite(value) && value >= DRAWER_MIN && value <= DRAWER_MAX
       ? value
-      : DRAWER_DEFAULT;
+      : defaultWidth;
   } catch {
-    return DRAWER_DEFAULT;
+    return defaultWidth;
   }
 }
 

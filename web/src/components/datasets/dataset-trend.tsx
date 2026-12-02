@@ -256,7 +256,7 @@ export function ExperimentTrendChart({
             points={errors}
             label="Error rate over the last experiments"
             domain={[0, 1]}
-            className="h-8 w-full"
+            className="h-8 w-full text-status-error"
             renderPoint={renderPoint}
           />
         </div>

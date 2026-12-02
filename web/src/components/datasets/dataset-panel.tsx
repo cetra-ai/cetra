@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { previewFields } from "@/lib/datasets";
+import { expectedRuns } from "@/lib/experiments";
 import { useBackState } from "@/lib/list-return";
 
 const PREVIEW_ROWS = 5;
@@ -167,7 +168,7 @@ export function DatasetPanel({
                           </span>
                           <span className="num flex items-center gap-1.5 text-caption text-muted-foreground">
                             <span>
-                              {experiment.result_count}/{experiment.item_count} results
+                              {experiment.result_count}/{expectedRuns(experiment)} results
                             </span>
                             <span aria-hidden="true">·</span>
                             <RelativeTime value={experiment.created_at} />

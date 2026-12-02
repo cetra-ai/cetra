@@ -23,14 +23,15 @@ const STATUS_DOT: Record<string, string> = {
 export const DATASET_COLUMNS: DataTableColumn<Schema<"Dataset">>[] = [
   {
     id: "name",
-    size: 220,
+    size: 168,
     header: "Name",
     enableSorting: false,
     cell: ({ row }) => <NameCell dataset={row.original} />,
   },
   {
     id: "description",
-    size: 140,
+    size: 204,
+    minSize: 180,
     header: "Description",
     enableSorting: false,
     meta: { grow: true },
@@ -45,7 +46,7 @@ export const DATASET_COLUMNS: DataTableColumn<Schema<"Dataset">>[] = [
   },
   {
     id: "items",
-    size: 64,
+    size: 60,
     header: "Items",
     enableSorting: false,
     meta: { align: "right" },
@@ -64,7 +65,7 @@ export const DATASET_COLUMNS: DataTableColumn<Schema<"Dataset">>[] = [
   },
   {
     id: "experiments",
-    size: 108,
+    size: 96,
     header: "Experiments",
     enableSorting: false,
     meta: { align: "right" },
@@ -80,21 +81,21 @@ export const DATASET_COLUMNS: DataTableColumn<Schema<"Dataset">>[] = [
   },
   {
     id: "last-experiment",
-    size: 184,
+    size: 164,
     header: "Last experiment",
     enableSorting: false,
     cell: ({ row }) => <LastExperimentCell datasetId={row.original.id} />,
   },
   {
     id: "score",
-    size: 136,
+    size: 116,
     header: "Score",
     enableSorting: false,
     cell: ({ row }) => <ScoreCell datasetId={row.original.id} />,
   },
   {
     id: "created",
-    size: 88,
+    size: 76,
     header: "Created",
     enableSorting: false,
     cell: ({ row }) => (
@@ -105,7 +106,7 @@ export const DATASET_COLUMNS: DataTableColumn<Schema<"Dataset">>[] = [
   },
   {
     id: "updated",
-    size: 88,
+    size: 76,
     header: "Updated",
     enableSorting: false,
     cell: ({ row }) => (
@@ -160,7 +161,7 @@ function ScoreCell({ datasetId }: { datasetId: string }) {
       <TrendLine
         points={score.points}
         label={`${score.name} over the last experiments`}
-        className="h-4 w-20"
+        className="h-4 w-16"
       />
     </span>
   );

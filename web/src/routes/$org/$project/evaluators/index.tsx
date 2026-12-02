@@ -110,9 +110,9 @@ function UsedByCell({ rules, failed }: { rules?: Rule[]; failed: boolean }) {
     usage.disabled > 0 ? `${usage.disabled} disabled` : null,
   ].filter((part): part is string => part !== null);
   return (
-    <div className="flex max-w-[140px] flex-col whitespace-normal">
+    <div className="flex flex-col">
       <span className="text-ui">{usage.rules === 1 ? "1 rule" : `${usage.rules} rules`}</span>
-      <span className="text-body text-muted-foreground">
+      <span className="whitespace-nowrap text-body text-muted-foreground">
         {states.join(" · ")}
         {states.length > 0 ? " · " : ""}
         {`${usage.jobs} jobs / 24h`}
@@ -342,12 +342,12 @@ function EvaluatorsPage() {
                       <TableCell>
                         <span
                           title={detailOf(evaluator)}
-                          className="block max-w-[140px] truncate font-mono text-body text-muted-foreground"
+                          className="block max-w-[180px] truncate font-mono text-body text-muted-foreground"
                         >
                           {detailOf(evaluator)}
                         </span>
                       </TableCell>
-                      <TableCell className="whitespace-normal">
+                      <TableCell className="whitespace-nowrap">
                         <UsedByCell
                           rules={
                             rulesReady ? (rulesByEvaluator.get(evaluator.id) ?? []) : undefined
