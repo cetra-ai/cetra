@@ -13,7 +13,8 @@ const pngDir = new URL("../../assets/screenshots/", import.meta.url);
  * per story, or one string for a shared picture (M19 retake). */
 const EXPECTED = {
   hero: {
-    support: "See what each step of a support answer cost and how long it took.",
+    support:
+      "Spot the timed-out tool call that caused a wrong answer and a 0.25 correctness score.",
     coding: "Find the failed test run, and the fix that followed, in one trace.",
     voice: "Find the one slow tool call behind a voice turn that took 3.1 s.",
     extraction:
