@@ -17,7 +17,7 @@ Every signed-in user gets a **Demo** org in the org switcher, beside their own o
 When done:
 - `GET /api/auth/me`, as the web app sees it, ends with one more membership: `{ id: "01900000-0000-7000-8000-000000000010", slug: "demo", name: "Acme", role: "owner" }`. The org switcher lists it last, after a separator, with a "Demo" badge, and the switcher's trigger shows the badge while the Demo org is open. The org is named "Acme" because the mocks' org (GET `/api/v1/orgs/{org}`, settings pages) is "Acme".
 - `/demo` is the Demo org's home. `/demo/support-bot/traces` (and every other page) works as on demo.cetra.sh, with the story projects "Support bot", "Code agent", "Voice desk", "Invoice pipeline", data anchored to the moment the Demo org is first opened in the tab.
-- Every same-origin request whose path is `/api/v1/orgs/demo`, `/api/v1/orgs/demo/…` or `/api/v1/projects/demo%2F…/…` is answered in the browser and never reaches the server. A path no mock answers gets `404 not_found`. Live trace streams (`…/traces/stream`, `…/traces/{id}/stream`) work through a fetch-based stand-in for `EventSource`. Images and audio in Demo traces (stored `media://` and inline `data:`) load through the mocks as `blob:` URLs (DC6). In the binary, the audio waveform of a Demo trace does not draw: `loadPeaks` fetches the `blob:` URL and the CSP's `connect-src` (from `default-src 'self'`) refuses it; the player falls back to its plain bar.
+- Every same-origin request whose path is `/api/v1/orgs/demo`, `/api/v1/orgs/demo/…` or `/api/v1/projects/demo%2F…/…` is answered in the browser and never reaches the server. A path no mock answers gets `404 not_found`. Live trace streams (`…/traces/stream`, `…/traces/{id}/stream`) work through a fetch-based stand-in for `EventSource`. Images and audio in Demo traces (stored `media://` and inline `data:`) load through the mocks as `blob:` URLs (DC6). In the binary, Demo audio shows the plain progress bar without the waveform: drawing it would `fetch` the `blob:` URL, which the CSP's `connect-src` (from `default-src 'self'`) refuses, so `DemoMedia` asks for the waveform only on the dev server. Media chips of the Demo org show no link (a navigation would reach the server). Page-view analytics of Demo pages are still posted to `/api/v1/analytics/events` with `org = demo`; the server drops them, as for any org the user is not in.
 - The role is `owner`, so every button shows. Writes change only the tab's in-memory mock state.
 - No pill or banner in the Demo org (the user, 2026-12-02).
 - `/` still opens the user's first real org. A user with no org of their own keeps the "You are not a member of any organization yet." empty state; the Demo org does not open by itself (the user, 2026-12-02). The CLI device-approval page lists only real orgs.
@@ -56,7 +56,7 @@ Settled here from the code (not product questions):
 
 ## Versions
 
-No new dependency. `msw` (devDependency, `3.0.7`) is bundled into the lazy chunk by Vite; a devDependency is bundled like any import.
+No new dependency. `msw` `3.0.7` moves from `devDependencies` to `dependencies` in `web/package.json` (same exact version): the production build now ships it in the lazy chunk, and `tools/packaging/notices.sh` lists only `pnpm licenses list --prod`, so its notices (and its dependencies') must be in the shipped `THIRD-PARTY-NOTICES.md` (D-N-8). The coordinating session refreshes `pnpm-lock.yaml` after the merge (`pnpm install --lockfile-only`), as it does `Cargo.lock`.
 
 ## Conventions for every phase
 
@@ -80,9 +80,9 @@ DC1, DC2, DC3 and DC5 touch disjoint files and can be written in parallel from t
 |---|---|
 | DC1 | `crates/server/**` (not `crates/ui`), `fixtures/analytics/catalog.json`, `crates/cli/src/projects.rs`, `crates/server/openapi.json`, `web/src/api/schema.gen.ts`, `fixtures/api/static/*.json`, `website/src/content/docs/docs/self-hosting/configuration-reference.md` |
 | DC2 | `tools/demo/**`, `Cargo.toml`, `Cargo.lock`, `justfile` |
-| DC3 | `web/src/mocks/generated/handlers.ts` (+test), `web/src/lib/demo-org.ts` (+test), `web/src/mocks/demo-org.ts` (+test), `web/src/mocks/embed-fetch.ts` (+test), `web/src/mocks/projects.ts`, `web/src/lib/event-stream.ts` (+test), `web/src/lib/sse.ts` (+test), `web/src/main.tsx`, `web/scripts/check-dist.mjs` |
+| DC3 | `web/package.json`, `web/src/mocks/generated/handlers.ts`, `web/src/mocks/sse.test.ts`, `web/src/lib/demo-org.ts` (+test), `web/src/mocks/demo-org.ts` (+test), `web/src/mocks/embed-fetch.ts` (+test), `web/src/mocks/projects.ts`, `web/src/lib/event-stream.ts` (+test), `web/src/lib/sse.ts` (+test), `web/src/main.tsx`, `web/scripts/check-dist.mjs` |
 | DC4 | `web/src/**` (listed), `node-cli/src/local.ts` (+tests) |
-| DC6 | `web/src/lib/demo-org.ts` (+test), `web/src/lib/demo-media.ts` (+test), `web/src/components/payload/media-view.tsx` (+test), `crates/ui/src/lib.rs` |
+| DC6 | `web/src/lib/demo-org.ts` (+test), `web/src/lib/demo-media.ts` (+test), `web/src/components/payload/media-view.tsx` (+test), `media-chip.tsx` (+test), `crates/ui/src/lib.rs` |
 | DC5 | `docs/**`, `website/src/content/docs/docs/{platform/organizations.mdx,tracing/custom-dashboards.mdx,get-started/ui-tour.mdx}`, `CHANGELOG.md` |
 
 ---
@@ -172,7 +172,8 @@ DC1, DC2, DC3 and DC5 touch disjoint files and can be written in parallel from t
 - `web/src/lib/sse.ts`, `web/src/lib/sse.test.ts`
 - `web/src/main.tsx`
 - `web/scripts/check-dist.mjs`
-- `web/src/mocks/generated/handlers.ts`, `web/src/mocks/generated/handlers.test.ts`
+- `web/src/mocks/generated/handlers.ts`, `web/src/mocks/sse.test.ts`
+- `web/package.json` (move `"msw": "3.0.7"` from `devDependencies` to `dependencies`, keeping the keys sorted; do not touch `pnpm-lock.yaml`)
 
 **Steps:**
 
@@ -331,7 +332,7 @@ DC1, DC2, DC3 and DC5 touch disjoint files and can be written in parallel from t
    - the `mockServiceWorker.js` and `index.html` URL checks stay as they are.
    Update the comment of the needle list: "Allowed only in the lazy demo-org chunk (D-C-35)."
 
-9. `mocks/generated/handlers.ts` `liveTraceSource`: the trace stream sends no `ping`, so `openStream`'s 45 s watchdog restarts it every 45 s. Give each listener a ping like `liveSpanSource` does: inside the returned `(emit) => { … }`, start `const ping = setInterval(() => { emit.ping(); }, PING_INTERVAL_MS);` before adding the listener, and `clearInterval(ping);` first thing in the returned cleanup. Test in `handlers.test.ts`: "the live trace stream pings every 15 s" (fake timers; follow the file's existing live-stream tests).
+9. `mocks/generated/handlers.ts` `liveTraceSource`: the trace stream sends no `ping`, so `openStream`'s 45 s watchdog restarts it every 45 s. Give each listener a ping like `liveSpanSource` does: inside the returned `(emit) => { … }`, start `const ping = setInterval(() => { emit.ping(); }, PING_INTERVAL_MS);` before adding the listener, and `clearInterval(ping);` first thing in the returned cleanup. Test in `web/src/mocks/sse.test.ts` (where the live-source tests are): "the live trace stream pings every 15 s", following "adds a trace after 2s…" (`vi.useFakeTimers()`, `liveTraceSource(dataset)(emit({ ping }))`, `advanceTimersByTimeAsync(15_000)` sees one ping; after the cleanup, no more pings).
 
 **Tests** (vitest, jsdom; `vi.stubEnv("MODE", "production")` turns the Demo org on, `vi.unstubAllEnvs()` in `afterEach`):
 - `lib/demo-org.test.ts` (stub the base fetch with `const base = vi.fn<typeof fetch>(); vi.stubGlobal("fetch", base); const cleanup = installDemoOrg();`, and in `afterEach`: `cleanup(); vi.unstubAllGlobals(); vi.unstubAllEnvs();`):
@@ -342,7 +343,7 @@ DC1, DC2, DC3 and DC5 touch disjoint files and can be written in parallel from t
     - `api.GET("/api/v1/projects/{project}/traces", …)` with project `demo/support-bot` answers traces (through the openapi client, as the app does);
     - `/api/v1/projects/demo%2Fsupport-bot/no-such-route` answers 404 `not_found` without the base fetch;
     - `GET /api/auth/me` from the base fetch (returning the fixture me without the Demo org) comes back with `DEMO_MEMBERSHIP` last and the same status;
-    - a non-JSON 200 or a 401 on `/api/auth/me` passes through unchanged;
+    - a non-JSON 200 on `/api/auth/me`: same status, same `text()`, same `content-type`, no `content-length`; a 401: the base response itself (`toBe`);
     - `POST /api/auth/me`-like non-GET and other paths (`/api/v1/orgs/acme/projects`, a cross-origin URL) go to the base fetch untouched;
     - after `cleanup()`, `globalThis.fetch === base`.
   - `DemoEventSource` over a stubbed fetch answering a `text/event-stream` body with a `trace` block: dispatches `open`, then a `MessageEvent` named `trace` with the data, then `error` when the body ends; `close()` before the end dispatches no `error`; a 404 dispatches `error` without `open`.
@@ -393,12 +394,12 @@ DC1, DC2, DC3 and DC5 touch disjoint files and can be written in parallel from t
      - `dashboard-view.tsx` and each `useDashboardStore` call in `api/dashboards.ts`: the same `store` line. In `api/dashboards.ts`, the key calls use the new signatures and the doc text about "local" keys goes.
      - `use-layout-autosave.ts`: delete "(or a demo-org viewer on a browser dashboard)" from its doc.
    - Tests: delete `store.test.ts` and `demo-dashboards.test.tsx`. `api/dashboards.test.tsx`: drop `localStore` from the import; delete "local and API dashboards use different query keys" and "keeps the stored Overview's query key apart in the browser's store"; every `…Key(…, false)` loses the last argument. Any other test that passes `local` follows the new signatures.
-8. Tests in the edit list: drop `demo: false`/`demo: true` from membership fixtures; delete `org-switcher.test.tsx` "lists the demo org last, badged" and "puts no separator above the demo org when it is the user's only org", `home.test.tsx` "opens the first org that is not the demo org" and "opens the demo org when it is the user's only org" (and the `DEMO` constant), `layout.test.tsx` "shows the demo notice on the pages of a project in the demo org", `top-bar.test.tsx` "marks the demo org", "portals TopBarDemo into the top bar inside TopBarLayout" and "TopBarDemo renders inline without the layout"; in `embed/assistant.test.tsx` keep the embed test, rename it "does not render TopBar or ProjectSidebar in embed mode", and drop its demo membership and the `status` "Demo" assertion. `top-bar.test.tsx`: the import of `TopBarDemo` goes (keep the file's other imports from `top-bar-slot`, e.g. `TopBarCrumb`).
+8. Tests in the edit list: drop `demo: false`/`demo: true` from membership fixtures; delete `org-switcher.test.tsx` "lists the demo org last, badged" and "puts no separator above the demo org when it is the user's only org", `home.test.tsx` "opens the first org that is not the demo org" and "opens the demo org when it is the user's only org" (and the `DEMO` constant), `layout.test.tsx` "shows the demo notice on the pages of a project in the demo org", `top-bar.test.tsx` "marks the demo org", "portals TopBarDemo into the top bar inside TopBarLayout" and "TopBarDemo renders inline without the layout"; in `embed/assistant.test.tsx` keep the embed test, rename it "does not render TopBar or ProjectSidebar in embed mode", delete only the `demo: true` line of its `/api/auth/me` membership (keep the `viewer` override) and the `queryByRole("status", { name: "Demo" })` assertion. `top-bar.test.tsx`: the import of `TopBarDemo` goes (keep the file's other imports from `top-bar-slot`, e.g. `TopBarCrumb`).
 9. New tests. In vitest nothing installs the fetch wrapper, so a test that needs the Demo membership answers `/api/auth/me` itself with `server.use(http.get("/api/auth/me", () => HttpResponse.json({ user: meFixture.user, orgs: [...] })))`, listing `DEMO_MEMBERSHIP` where the case needs it; no `stubEnv`. `DEMO_MEMBERSHIP.id` equals the `acme` fixture org's id: never look a membership up by id in these tests.
    - `org-switcher.test.tsx`: "lists the Demo org last, badged" (me = fixture + `DEMO_MEMBERSHIP`: items Acme, separator, Acme with badge "Demo"); "badges the trigger in the Demo org" (current org `demo`); "puts no separator above the Demo org when it is the only org".
    - `home.test.tsx`: "opens the first real org, not the Demo org" (Demo first in the list on purpose); "shows the empty state when the Demo org is the only org".
    - `device.test.tsx`: "does not offer the Demo org" (me with Demo; the org picker lists only the real org).
-10. `node-cli/src/local.ts` `firstOrganization`: return the first org's slug (the server has no demo org any more); update its doc. Tests:
+10. `node-cli/src/local.ts` `firstOrganization`: keep the loop, the record/string checks and the `isSlug` check; only drop `org.demo === false &&` from the condition (the server has no demo org any more). Its doc becomes "The slug of the first organization. …" (keep the rest). Tests:
     - `local.test.ts` `signInAnswers()`: delete the `demo-org` entry (the one with `demo: true`), so `acme` is first; drop `demo: false` from the other org fixtures in `local.test.ts` and `init.test.ts`.
     - replace "refuses a server with no organization that is not the demo one" with "refuses a server with no organization": the sign-in answer's body is `{ user: {}, orgs: [] }` (keep the rest of that test's setup), with the same expected error.
     - add "uses the first organization": two orgs, the first one's slug is the one used (assert the same request path the sign-in test asserts, with that slug).
@@ -420,6 +421,7 @@ DC1, DC2, DC3 and DC5 touch disjoint files and can be written in parallel from t
 - `web/src/lib/demo-org.ts`, `web/src/lib/demo-org.test.ts`
 - create `web/src/lib/demo-media.ts`, `web/src/lib/demo-media.test.ts`
 - `web/src/components/payload/media-view.tsx`, `web/src/components/payload/media-view.test.tsx`
+- `web/src/components/payload/media-chip.tsx`, `web/src/components/payload/media-chip.test.tsx`
 - `crates/ui/src/lib.rs`
 
 **Steps:**
@@ -451,35 +453,48 @@ DC1, DC2, DC3 and DC5 touch disjoint files and can be written in parallel from t
    ```
    - `dataUrlToBlob`: match `/^data:([^;,]+);base64,(.*)$/s`; no match is `undefined`; `atob` the payload inside `try`/`catch` (`undefined` on throw); copy into a `Uint8Array` with `charCodeAt`; return `new Blob([bytes], { type: match[1] })`.
    - `useDemoObjectUrl`: `useState<DemoObjectUrl>({ state: "loading" })` and a `useEffect` on `[src]` that sets `loading`, creates an `AbortController` and a `let url: string | undefined`; for a `data:` src, `const blob = dataUrlToBlob(src)`, then `failed` or `url = URL.createObjectURL(blob)` and `ready`; else `fetch(src, { signal })` → `!response.ok` is `failed`, else `await response.blob()` → if not aborted, `url = URL.createObjectURL(blob)` and `ready`; a rejection that is not an abort is `failed`. The cleanup aborts the controller and revokes `url` when set.
-3. `components/payload/media-view.tsx`: `MediaBody` computes `const demo = isDemoProjectRef(projectRef);`. When `demo` is true, a blob part, a `stored` source or an `inline` source that is an image or audio renders `<DemoMedia src={…} mime={mime} audio={isAudio(modality, mime)} />` instead of `ImageMedia`/`AudioPlayer` (`src` is `blobUrl(part)` for a blob part, `source.url` otherwise). Everything else is unchanged, including the non-demo paths. Add in the same file:
+3. `components/payload/media-view.tsx`: at the top of `MediaBody` (before any early return), `const project = useOptionalProject();` (from `@/components/shell/project-context`), `const ref = projectRef ?? project?.ref;` and `const demo = isDemoProjectRef(ref);`. `MessageView` and `PayloadView` render `MediaView` without `projectRef` (the Input/Output tab, the trace summary, dataset items, session turns), so the context is what tells the Demo org there. When `demo` is false, everything is as today (`classifyMedia(projectRef, part.uri)`, unchanged). When `demo` is true: compute `const source = classifyMedia(ref, part.uri)` for a URI part; a blob part, or a `stored`/`inline` source, that is an image or audio renders `<DemoMedia key={src} src={src} uri={uri} mime={mime} audio={isAudio(modality, mime)} />`, where `src` is `blobUrl(part)` for a blob part and `source.url` otherwise, and `uri` is `part.uri` for a URI part and `src` for a blob part; every other Demo case renders what it renders today (the `MediaChip` of step 4 then shows no link). Add in the same file:
    ```tsx
    /** A Demo org image or audio, shown from a `blob:` URL once loaded (D-C-35). */
-   function DemoMedia({ src, mime, audio }: { src: string; mime: string | undefined; audio: boolean }) {
+   function DemoMedia({
+     src,
+     uri,
+     mime,
+     audio,
+   }: {
+     src: string;
+     uri: string;
+     mime: string | undefined;
+     audio: boolean;
+   }) {
      const media = useDemoObjectUrl(src);
      if (media.state === "loading") {
        return <span className="text-caption text-muted-foreground">Loading media…</span>;
      }
      if (media.state === "failed") {
-       return <MediaChip uri={src} mimeType={mime} />;
+       return <MediaChip uri={uri} mimeType={mime} />;
      }
+     // The binary's CSP refuses `fetch(blob:)` (`connect-src`), so the waveform is drawn only on the dev server.
      return audio ? (
-       <AudioPlayer key={media.url} src={media.url} mimeType={mime} waveform />
+       <AudioPlayer key={media.url} src={media.url} mimeType={mime} waveform={import.meta.env.DEV} />
      ) : (
        <ImageMedia src={media.url} />
      );
    }
    ```
-   (`MediaChip` without `projectRef` shows the chip without a link, so a failed Demo media never links to the server.)
+   `key={src}` gives a new `src` a fresh hook in `loading`, so a revoked URL is never rendered.
+3a. `components/payload/media-chip.tsx`: after `const ref = projectRef ?? project?.ref;`, the link is dropped in the Demo org: `const href = !isDemoProjectRef(ref) && (source.kind === "stored" || source.kind === "external") ? source.url : undefined;` (import `isDemoProjectRef` from `@/lib/demo-org`). A navigation is not a `fetch`, so a Demo link would reach the server.
 4. `crates/ui/src/lib.rs`: in `CONTENT_SECURITY_POLICY_VALUE` and in the test that asserts the header, `media-src 'self';` becomes `media-src 'self' blob:;`. Add a comment above the constant: "`blob:` media are the Demo org's images and audio, loaded through the in-browser mocks (D-C-35)."
 
 **Tests:**
 - `lib/demo-org.test.ts`: `isDemoProjectRef("demo/support-bot")` true; `"acme/demo"`, `"demox/p"`, `undefined` false.
-- `lib/demo-media.test.ts` (`renderHook` from `@testing-library/react`; stub `URL.createObjectURL`/`URL.revokeObjectURL` with `vi.fn` through `vi.stubGlobal` or `vi.spyOn`, whichever jsdom allows; `vi.stubGlobal("fetch", …)` for the fetch cases; `vi.unstubAllGlobals()` in `afterEach`):
+- `lib/demo-media.test.ts` (`renderHook` from `@testing-library/react`; stub the URL statics as `components/datasets/export-menu.test.tsx` does: save the originals, assign `URL.createObjectURL = vi.fn(() => "blob:demo-1")` and `URL.revokeObjectURL = vi.fn()` in `beforeEach`, restore them in `afterEach`; `vi.stubGlobal("fetch", …)` for the fetch cases only, with `vi.unstubAllGlobals()` in `afterEach`):
   - `dataUrlToBlob`: a `data:audio/wav;base64,UklGRg==` gives a 4-byte `audio/wav` Blob; `data:image/png,abc` (not base64), `data:;base64,AAAA`, `data:audio/wav;base64,@@@` are `undefined`.
   - the hook on a `data:` URL is `ready` with the created URL and does not call `fetch`;
   - on an API URL answered 200 with bytes, `ready`; answered 404, `failed`; a rejected fetch, `failed`;
-  - unmount revokes the created URL; changing `src` revokes the old one and aborts a running fetch.
-- `media-view.test.tsx`: with `projectRef="demo/voice-desk"` and an inline `data:audio/wav;base64,…` part, the player's `<audio>` gets the `blob:` URL (stub `URL.createObjectURL` to return `blob:demo-1`); with `projectRef="demo/support-bot"` and a stored `media://<sha>` image part, the `<img>` gets the `blob:` URL after the stubbed fetch answers; with `projectRef="acme/support-bot"`, the existing behaviour (direct `src`) is unchanged.
+  - unmount revokes the created URL; changing `src` revokes the old one and aborts a running fetch, and the hook's next state for the new `src` is `loading`, then `ready` with the new URL.
+- `media-view.test.tsx`: with `projectRef="demo/voice-desk"` and an inline `data:audio/wav;base64,…` part, the player's `<audio>` gets the `blob:` URL (stub `URL.createObjectURL` to return `blob:demo-1`); with `projectRef="demo/support-bot"` and a stored `media://<sha>` image part, the `<img>` gets the `blob:` URL after the stubbed fetch answers; with no `projectRef`, inside `<ProjectProvider value={{ org: "demo", project: "voice-desk", ref: "demo/voice-desk", data: projectFixture }}>` (read `project-context.tsx` for the value's exact shape), an inline `data:audio` part gets the `blob:` URL; with `projectRef="acme/support-bot"`, the existing behaviour (direct `src`) is unchanged.
+- `media-chip.test.tsx`: a stored `media://<sha>` PDF chip with `projectRef="demo/support-bot"` has no link; with `projectRef="acme/support-bot"` it keeps its link.
 - `crates/ui/src/lib.rs`: the existing CSP header test with the new value.
 
 **Done when:** committed.
@@ -543,6 +558,7 @@ DC1, DC2, DC3 and DC5 touch disjoint files and can be written in parallel from t
 
 After merging DC1–DC6 into the plan branch:
 1. On `macbook-m4-vm`, in this plan's own checkout: `cargo metadata --format-version 1 >/dev/null` to refresh `Cargo.lock` (DC1 drops `humantime-serde` from `cetra-server`), `just openapi` (commit any difference in `openapi.json`/`schema.gen.ts`), then `just check`.
+1a. `pnpm install --lockfile-only` for DC3's move of `msw` to `dependencies`; commit `pnpm-lock.yaml`. `pnpm --dir web licenses list --prod` lists `msw`.
 2. Measure: `pnpm --dir web build` main entry size (before: `index-*.js` 304,681 bytes on `375a1b4`) and the `demo-org-*.js` chunk; record both in the PR.
 3. By hand with `just web-dev-server` against a `cetra serve`: the switcher shows Demo; `/demo` lists the four projects; the traces list has data in the last 24 h; a trace opens; Live shows new traces; creating a dashboard works and is gone after reload; a real org still loads from the server; the network panel shows no request to the server for `demo` paths.
 4. A code review (Sonnet) of the whole branch, fixes, then the PR.
