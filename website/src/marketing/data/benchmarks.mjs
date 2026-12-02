@@ -179,6 +179,39 @@ export function lead(result) {
   return { id, value: bestValue, ratio };
 }
 
+/** The word after a competitor's ratio, by unit: "66× slower", "34× more". @param {Unit} unit */
+export function behindWords(unit) {
+  switch (unit) {
+    case "ms":
+    case "s":
+      return "slower";
+    case "MiB":
+    case "services":
+      return "more";
+    default:
+      return "less";
+  }
+}
+
+/**
+ * How far a competitor is behind cetra on a result, as the table's note says it ("66× slower");
+ * null when its value cannot be compared with cetra's or cetra's lead is under
+ * `MIN_HEADLINE_LEAD`.
+ * @param {Result} result @param {string} id
+ * @returns {string | null}
+ */
+export function behind(result, id) {
+  const own = result.values.cetra;
+  const other = result.values[id];
+  if (id === "cetra" || !own || !other || !comparable(own, other)) return null;
+  const ownValue = /** @type {number} */ (own.value);
+  const otherValue = /** @type {number} */ (other.value);
+  if (ownValue === 0 || otherValue === 0) return null;
+  const ratio = result.better === "higher" ? ownValue / otherValue : otherValue / ownValue;
+  if (ratio < MIN_HEADLINE_LEAD) return null;
+  return `${formatRatio(ratio)} ${behindWords(result.unit)}`;
+}
+
 /** @param {Benchmarks} b @param {string} id @returns {Result} */
 export function findResult(b, id) {
   const result = b.results.find((r) => r.id === id);
