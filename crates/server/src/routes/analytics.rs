@@ -231,6 +231,29 @@ mod tests {
             .collect()
     }
 
+    /// The events named `name` that reached the receiver.
+    fn named(receiver: &Receiver, name: &str) -> usize {
+        batch_events(&receiver.bodies())
+            .iter()
+            .filter(|event| event["event"] == name)
+            .count()
+    }
+
+    /// Waits up to `within` until at least `count` events named `name` reached the receiver,
+    /// then returns how many did. The sink may split them across several `/batch/` requests.
+    async fn wait_for_named(
+        receiver: &Receiver,
+        name: &str,
+        count: usize,
+        within: Duration,
+    ) -> usize {
+        let deadline = tokio::time::Instant::now() + within;
+        while named(receiver, name) < count && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        named(receiver, name)
+    }
+
     #[tokio::test]
     async fn a_handler_event_reaches_posthog() {
         // Server events are recorded by the handlers, not by the events endpoint: creating a
@@ -506,25 +529,28 @@ mod tests {
                 StatusCode::NO_CONTENT
             );
         }
-        let bodies = receiver.wait_for(1, Duration::from_secs(2)).await;
-        let events = batch_events(&bodies);
-        let sent = events
-            .iter()
-            .filter(|event| event["event"] == "command_palette.opened")
-            .count();
-        assert_eq!(sent, usize::try_from(EVENTS_PER_MINUTE).expect("fits"));
+        let limit = usize::try_from(EVENTS_PER_MINUTE).expect("fits");
+        let sent = wait_for_named(
+            &receiver,
+            "command_palette.opened",
+            limit,
+            Duration::from_secs(10),
+        )
+        .await;
+        assert_eq!(sent, limit);
         assert_eq!(
             post(&app, &seeded.cookie, &body).await,
             StatusCode::NO_CONTENT
         );
-        let events = batch_events(&receiver.wait_for(1, Duration::from_millis(300)).await);
-        assert_eq!(
-            events
-                .iter()
-                .filter(|event| event["event"] == "command_palette.opened")
-                .count(),
-            sent
-        );
+        // The 61st event is dropped: nothing more arrives within the wait.
+        let after = wait_for_named(
+            &receiver,
+            "command_palette.opened",
+            limit + 1,
+            Duration::from_millis(300),
+        )
+        .await;
+        assert_eq!(after, limit);
     }
 
     #[tokio::test]
