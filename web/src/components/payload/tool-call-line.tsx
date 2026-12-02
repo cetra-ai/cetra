@@ -52,29 +52,39 @@ export function ToolCallLine({
           <ChevronRight className="size-3 shrink-0 text-muted-foreground" aria-hidden />
         )}
         {icon}
-        <span className="min-w-0 truncate font-mono">
-          <span className="font-medium">{name}</span>
-          {args !== undefined ? `(${inlineArgs(args.value)})` : null}
+        <span className="min-w-0 flex-1 truncate font-mono">
+          <span className="font-medium text-foreground">{name}</span>
+          {args !== undefined ? (
+            <span className="text-muted-foreground">{`(${inlineArgs(args.value)})`}</span>
+          ) : null}
           {error !== undefined ? (
             <>
-              {" → "}
+              {" "}
+              <span className="text-destructive">→</span>{" "}
               <span className="text-destructive">
                 <CircleX className="inline size-3" role="img" aria-label="Failed" />
                 {error}
               </span>
             </>
           ) : resultText !== "" ? (
-            ` → ${resultText}`
+            <>
+              {" "}
+              <span className="text-primary">→</span>{" "}
+              <span className="text-muted-foreground/80">{resultText}</span>
+            </>
           ) : null}
         </span>
         {durationNs !== undefined ? (
           // A sibling of the truncated text, so a long line never hides the duration. The leading
           // space keeps the accessible name readable; the gap already spaces it visually.
-          <span className="num shrink-0 text-muted-foreground">{` · ${formatDuration(durationNs)}`}</span>
+          <span className="num shrink-0 rounded-full bg-foreground/[0.05] px-1.5 py-0.5 text-muted-foreground">{` · ${formatDuration(durationNs)}`}</span>
         ) : null}
       </button>
       {open ? (
-        <div id={bodyId} className="flex flex-col gap-1 pl-4">
+        <div
+          id={bodyId}
+          className="mt-1 flex flex-col gap-2 rounded-md border border-border/60 bg-surface/65 px-2.5 py-2"
+        >
           {id ? <IdText value={id} kind="call" /> : null}
           {args !== undefined && args.value !== undefined ? (
             <section aria-label="Arguments" className="flex flex-col gap-1">

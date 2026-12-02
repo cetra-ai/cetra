@@ -360,6 +360,48 @@ describe("transcript", () => {
     expect(await screen.findByRole("region", { name: "Trace summary" })).toBeInTheDocument();
     expect(localStorage.getItem(WIDE_KEY)).toBeNull();
   });
+
+  it("collapses system messages to a disclosure chip until expanded", async () => {
+    server.use(
+      http.get("/api/v1/projects/:project/traces/:trace_id/spans/:span_id", ({ params }) => {
+        if (params.span_id !== LLM_CALL) return undefined;
+        return HttpResponse.json({
+          ...bulkSpan(LLM_CALL, "llm"),
+          trace_id: TRACE_1,
+          name: "plan",
+          model: "claude-sonnet-4-5",
+          input: {
+            format: "messages",
+            value: [
+              {
+                role: "system",
+                parts: [{ type: "text", content: "You are a concise support agent." }],
+              },
+              {
+                role: "user",
+                parts: [{ type: "text", content: "My order 1234 hasn't arrived." }],
+              },
+            ],
+          },
+          output: { format: "messages", value: [] },
+        });
+      }),
+    );
+    const { user } = await renderApp(`/acme/support-bot/traces?trace=${TRACE_1}&mode=transcript`);
+    const transcript = await screen.findByRole("region", { name: "Transcript" });
+    const row = await turnRow(transcript, LLM_CALL);
+    const chip = await waitFor(() => within(row).getByRole("button", { name: /System/ }));
+    expect(chip).toHaveAttribute("aria-expanded", "false");
+    expect(chip.textContent).toContain("You are a concise support agent.");
+
+    await user.click(chip);
+    expect(chip).toHaveAttribute("aria-expanded", "true");
+    expect(chip.textContent).toBe("System");
+    expect(within(row).getByText("You are a concise support agent.")).toBeInTheDocument();
+
+    await user.click(chip);
+    expect(chip).toHaveAttribute("aria-expanded", "false");
+  });
 });
 
 /** The transcript row of one span, once it is on screen. */
