@@ -267,10 +267,10 @@ function ChartWidget({
   if (table.rows.every((row) => row.values.every((value) => value === null))) {
     return card(empty);
   }
+  const groups = table.rows.flatMap((row) => (row.group ? [row.group] : []));
+  const colors = groupColorIndex(context.ranking ?? groups, groups);
+  const byModel = isModelField(splitField(query, context.groupBy));
   if (chart.type === "bar_h") {
-    const groups = table.rows.flatMap((row) => (row.group ? [row.group] : []));
-    const colors = groupColorIndex(context.ranking ?? groups, groups);
-    const byModel = isModelField(splitField(query, context.groupBy));
     const first = query.measures[0];
     return card(
       <WidgetBarH
@@ -288,6 +288,11 @@ function ChartWidget({
     <WidgetTable
       plot={table}
       breakdownField={query.breakdown?.field}
+      colorOf={(group, other, index) => {
+        if (other) return "var(--muted-foreground)";
+        const slot = group && byModel ? (colors.get(group) ?? index) : index;
+        return PALETTE[slot] ?? "var(--muted-foreground)";
+      }}
       onModel={
         onModel && (query.source === "traces" || query.source === "spans") ? onModel : undefined
       }
