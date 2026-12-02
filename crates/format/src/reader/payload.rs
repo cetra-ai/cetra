@@ -57,7 +57,7 @@ use super::plan::{
 };
 use super::{CetraReader, MapReadMode, ReaderCaches, effective_read_threads};
 
-pub(super) type CollectedChunkRefs = (BTreeMap<u16, BTreeSet<u32>>, BTreeSet<u32>);
+pub(crate) type CollectedChunkRefs = (BTreeMap<u16, BTreeSet<u32>>, BTreeSet<u32>);
 
 /// Computes `(unweighted_raw_bytes, lpt_work_len)` for a `.ctpk` `PackFrame` task.
 #[inline]
@@ -71,7 +71,7 @@ fn pack_frame_work_bytes(codec: Codec, raw_len: u32) -> (usize, usize) {
 }
 
 /// Maximum projected `ExternalPayload` bytes resolved in a single Phase-2 wave (`128 MiB`).
-pub(super) const PHASE2_PAYLOAD_WAVE_TARGET_BYTES: usize = MAX_BATCH_DECODED_BYTES / 2;
+pub(crate) const PHASE2_PAYLOAD_WAVE_TARGET_BYTES: usize = MAX_BATCH_DECODED_BYTES / 2;
 
 /// Maximum number of external `.ctpk` packs allowed on the dense hash-free single-wave fast path.
 const MAX_FAST_PATH_PACKS: usize = 1024;
@@ -81,7 +81,7 @@ const MAX_BITSET_IDS: usize = 2 * 1024 * 1024;
 const MAX_TOTAL_BITSET_BYTES: usize = 2 * 1024 * 1024;
 
 /// Output of hash-free single-pass payload wave planning.
-pub(super) enum PayloadWavePlan {
+pub(crate) enum PayloadWavePlan {
     SingleWave {
         /// Ascending `pack_idx` (`0..pack_ids.len()`, then `L0_LOCAL_PACK_IDX`),
         /// each with sorted unique `chunk_id`s (exact `BTreeMap<u16, BTreeSet<u32>>` order).
@@ -239,7 +239,7 @@ impl PackChunkStore {
 
 /// Hash-free, overflow-safe resolved chunk lookup table with dedicated per-RG L0 storage.
 #[derive(Clone)]
-pub(super) struct ResolvedChunks {
+pub(crate) struct ResolvedChunks {
     ext_packs: Arc<Vec<(u16, PackChunkStore)>>,
     l0: Option<Arc<(PackChunkStore, usize)>>,
     ext_chunk_bytes: usize,
@@ -256,7 +256,7 @@ impl std::fmt::Debug for ResolvedChunks {
 }
 
 impl ResolvedChunks {
-    pub(super) fn empty() -> Self {
+    pub(crate) fn empty() -> Self {
         Self {
             ext_packs: Arc::new(Vec::new()),
             l0: None,
@@ -264,7 +264,7 @@ impl ResolvedChunks {
         }
     }
 
-    pub(super) fn from_pack_entries(entries_by_pack: Vec<(u16, Vec<(u32, Bytes)>)>) -> Self {
+    pub(crate) fn from_pack_entries(entries_by_pack: Vec<(u16, Vec<(u32, Bytes)>)>) -> Self {
         let mut grouped: BTreeMap<u16, Vec<(u32, Bytes)>> = BTreeMap::new();
         for (pidx, mut entries) in entries_by_pack {
             if entries.is_empty() {
@@ -299,7 +299,7 @@ impl ResolvedChunks {
         }
     }
 
-    pub(super) fn set_l0(&mut self, entries: Vec<(u32, Bytes)>) {
+    pub(crate) fn set_l0(&mut self, entries: Vec<(u32, Bytes)>) {
         if entries.is_empty() {
             self.l0 = None;
         } else {
@@ -307,12 +307,12 @@ impl ResolvedChunks {
         }
     }
 
-    pub(super) fn clear_l0(&mut self) {
+    pub(crate) fn clear_l0(&mut self) {
         self.l0 = None;
     }
 
     #[inline]
-    pub(super) fn get(&self, pack_idx: u16, cid: u32) -> Option<&Bytes> {
+    pub(crate) fn get(&self, pack_idx: u16, cid: u32) -> Option<&Bytes> {
         if pack_idx == L0_LOCAL_PACK_IDX {
             return self.l0.as_deref()?.0.get(cid);
         }
@@ -4725,22 +4725,22 @@ fn slice_l0_chunks_from_frames(
     Ok(out)
 }
 
-pub(super) struct L0HeaderInfo {
-    pub(super) frame_count: usize,
-    pub(super) chunk_count: usize,
-    pub(super) frame_bloom_bytes: usize,
-    pub(super) frame_blooms_off: usize,
-    pub(super) dir_bytes: usize,
+pub(crate) struct L0HeaderInfo {
+    pub(crate) frame_count: usize,
+    pub(crate) chunk_count: usize,
+    pub(crate) frame_bloom_bytes: usize,
+    pub(crate) frame_blooms_off: usize,
+    pub(crate) dir_bytes: usize,
 }
 
 #[derive(Clone)]
-pub(super) struct L0PayloadDir {
-    pub(super) frames: Arc<[(u64, u32, u32)]>,
-    pub(super) chunks: Arc<[ChunkLoc]>,
+pub(crate) struct L0PayloadDir {
+    pub(crate) frames: Arc<[(u64, u32, u32)]>,
+    pub(crate) chunks: Arc<[ChunkLoc]>,
 }
 
 impl L0PayloadDir {
-    pub(super) fn parse_header(hdr: &[u8], region_len: u64) -> Result<L0HeaderInfo, FormatError> {
+    pub(crate) fn parse_header(hdr: &[u8], region_len: u64) -> Result<L0HeaderInfo, FormatError> {
         if hdr.len() < 16 || hdr[0..4] != L0_PAYLOAD_DIR_MAGIC {
             return Err(FormatError::Corrupt {
                 reason: "invalid L0 payload directory header",
@@ -4799,7 +4799,7 @@ impl L0PayloadDir {
         })
     }
 
-    pub(super) fn parse_tables(
+    pub(crate) fn parse_tables(
         buf: &[u8],
         info: &L0HeaderInfo,
         region_len: u64,
@@ -4865,23 +4865,23 @@ impl L0PayloadDir {
     }
 
     #[inline]
-    pub(super) fn chunks(&self) -> &[ChunkLoc] {
+    pub(crate) fn chunks(&self) -> &[ChunkLoc] {
         &self.chunks
     }
 
     #[inline]
-    pub(super) fn frames(&self) -> &[(u64, u32, u32)] {
+    pub(crate) fn frames(&self) -> &[(u64, u32, u32)] {
         &self.frames
     }
 
-    pub(super) fn measure_chunks_bytes(
+    pub(crate) fn measure_chunks_bytes(
         &self,
         cids: &BTreeSet<u32>,
     ) -> Result<(usize, usize), FormatError> {
         measure_l0_chunks_bytes(&self.chunks, &self.frames, cids)
     }
 
-    pub(super) fn check_chunks_budget(
+    pub(crate) fn check_chunks_budget(
         &self,
         cids: &[u32],
         total_chunk_bytes: &mut usize,
@@ -4898,7 +4898,7 @@ impl L0PayloadDir {
 
     /// Steps 2–4 of the L0 frame read: plans the chunk reads, takes cached frames from `caches.l0_frames`, and
     /// computes the byte range of each missing frame. Callers handle empty `cids` first.
-    pub(super) fn plan_missing_frame_ranges(
+    pub(crate) fn plan_missing_frame_ranges(
         &self,
         caches: &Mutex<ReaderCaches>,
         rg_idx: usize,
@@ -4953,7 +4953,7 @@ impl L0PayloadDir {
 
     /// Steps 6–8 of the L0 frame read: decodes each missing frame from `fetched`, caches the new frames, and
     /// slices the requested chunks out of the decompressed frames.
-    pub(super) fn install_fetched_frames(
+    pub(crate) fn install_fetched_frames(
         &self,
         caches: &Mutex<ReaderCaches>,
         rg_idx: usize,
@@ -4994,7 +4994,7 @@ impl L0PayloadDir {
     /// Reads the L0 chunks `cids` of one RG. Missing frames are read with one `fetch_coalesced_blocks` call when
     /// `coalesce`, else with one `fetch_exact_blocks` call.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn read_chunks_from_reader(
+    pub(crate) fn read_chunks_from_reader(
         &self,
         reader: &dyn RangeReader,
         caches: &Mutex<ReaderCaches>,
@@ -5027,13 +5027,13 @@ impl L0PayloadDir {
 }
 
 /// Owned plan of the missing `L0P2` frames of one call.
-pub(super) struct L0FramePlan {
+pub(crate) struct L0FramePlan {
     /// `plan_l0_chunk_reads`'s unique chunk ids.
-    pub(super) unique_cids: BTreeSet<u32>,
+    pub(crate) unique_cids: BTreeSet<u32>,
     /// Frames served from `caches.l0_frames` (fid -> decompressed bytes).
-    pub(super) cached: HashMap<u32, Bytes>,
+    pub(crate) cached: HashMap<u32, Bytes>,
     /// Frames to read: `(fid, abs_start, abs_end, raw_len)`.
-    pub(super) missing: Vec<(u32, u64, u64, u32)>,
+    pub(crate) missing: Vec<(u32, u64, u64, u32)>,
 }
 
 /// Maximum number of decompressed L0P2 payload frames cached per [`CetraReader`].
@@ -5044,7 +5044,7 @@ pub(super) const MAX_CACHED_L0_FRAME_BYTES: usize = 8 * 1024 * 1024;
 
 /// Bounded per-reader LRU cache of decompressed L0P2 payload frames keyed by `(rg_idx, frame_id)`.
 #[derive(Default)]
-pub(super) struct L0FrameCache {
+pub(crate) struct L0FrameCache {
     entries: HashMap<(usize, u32), Bytes>,
     lru: VecDeque<(usize, u32)>,
     total_bytes: usize,
@@ -5061,7 +5061,7 @@ impl L0FrameCache {
         self.total_bytes
     }
 
-    pub(super) fn get(&mut self, rg_idx: usize, fid: u32) -> Option<Bytes> {
+    pub(crate) fn get(&mut self, rg_idx: usize, fid: u32) -> Option<Bytes> {
         let key = (rg_idx, fid);
         let bytes = self.entries.get(&key)?.clone();
         if let Some(pos) = self.lru.iter().position(|k| *k == key) {
@@ -5099,7 +5099,7 @@ impl L0FrameCache {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum L0PayloadSource<'a> {
+pub(crate) enum L0PayloadSource<'a> {
     Full(&'a ParsedL0Payload),
     DirOnly {
         dir: &'a L0PayloadDir,
@@ -5110,7 +5110,7 @@ pub(super) enum L0PayloadSource<'a> {
 
 impl<'a> L0PayloadSource<'a> {
     #[inline]
-    pub(super) fn chunks(&self) -> &[ChunkLoc] {
+    pub(crate) fn chunks(&self) -> &[ChunkLoc] {
         match self {
             Self::Full(p) => &p.chunks,
             Self::DirOnly { dir, .. } => dir.chunks(),
@@ -5118,14 +5118,14 @@ impl<'a> L0PayloadSource<'a> {
     }
 
     #[inline]
-    pub(super) fn frames(&self) -> &[(u64, u32, u32)] {
+    pub(crate) fn frames(&self) -> &[(u64, u32, u32)] {
         match self {
             Self::Full(p) => &p.frames,
             Self::DirOnly { dir, .. } => dir.frames(),
         }
     }
 
-    pub(super) fn measure_chunks_bytes(
+    pub(crate) fn measure_chunks_bytes(
         &self,
         cids: &BTreeSet<u32>,
     ) -> Result<(usize, usize), FormatError> {
@@ -5135,7 +5135,7 @@ impl<'a> L0PayloadSource<'a> {
         }
     }
 
-    pub(super) fn check_chunks_budget(
+    pub(crate) fn check_chunks_budget(
         &self,
         cids: &[u32],
         total_chunk_bytes: &mut usize,
@@ -5149,7 +5149,7 @@ impl<'a> L0PayloadSource<'a> {
         }
     }
 
-    pub(super) fn read_chunks_vec(
+    pub(crate) fn read_chunks_vec(
         &self,
         reader: &dyn RangeReader,
         caches: &Mutex<ReaderCaches>,
@@ -5177,7 +5177,7 @@ impl<'a> L0PayloadSource<'a> {
 }
 
 #[derive(Clone)]
-pub(super) struct ParsedL0Payload {
+pub(crate) struct ParsedL0Payload {
     buf: Bytes,
     frames: Arc<[(u64, u32, u32)]>,
     chunks: Arc<[ChunkLoc]>,
@@ -5186,7 +5186,7 @@ pub(super) struct ParsedL0Payload {
 }
 
 impl ParsedL0Payload {
-    pub(super) fn parse(buf: Bytes) -> Result<Self, FormatError> {
+    pub(crate) fn parse(buf: Bytes) -> Result<Self, FormatError> {
         let region_len = buf.len() as u64;
         let info = L0PayloadDir::parse_header(&buf, region_len)?;
         let dir = L0PayloadDir::parse_tables(&buf, &info, region_len)?;
@@ -5285,14 +5285,14 @@ impl ParsedL0Payload {
         Ok(decoded)
     }
 
-    pub(super) fn measure_chunks_bytes(
+    pub(crate) fn measure_chunks_bytes(
         &self,
         cids: &BTreeSet<u32>,
     ) -> Result<(usize, usize), FormatError> {
         measure_l0_chunks_bytes(&self.chunks, &self.frames, cids)
     }
 
-    pub(super) fn check_chunks_budget(
+    pub(crate) fn check_chunks_budget(
         &self,
         cids: &[u32],
         total_chunk_bytes: &mut usize,
@@ -5326,7 +5326,7 @@ impl ParsedL0Payload {
         total
     }
 
-    pub(super) fn read_chunks_vec(&self, cids: &[u32]) -> Result<Vec<(u32, Bytes)>, FormatError> {
+    pub(crate) fn read_chunks_vec(&self, cids: &[u32]) -> Result<Vec<(u32, Bytes)>, FormatError> {
         if cids.is_empty() {
             return Ok(Vec::new());
         }

@@ -35,48 +35,48 @@ use super::{
 };
 
 #[derive(Clone, Debug)]
-pub(super) struct ResolvedSubTarget {
-    pub(super) phys_col: usize,
-    pub(super) query: SubstringQuery,
-    pub(super) ancestor_headers: Vec<usize>,
-    pub(super) is_varlen_child: bool,
+pub(crate) struct ResolvedSubTarget {
+    pub(crate) phys_col: usize,
+    pub(crate) query: SubstringQuery,
+    pub(crate) ancestor_headers: Vec<usize>,
+    pub(crate) is_varlen_child: bool,
 }
 
 #[derive(Clone)]
-pub(super) enum ResolvedFilterExpr {
+pub(crate) enum ResolvedFilterExpr {
     Pred { cidx: usize, pred: Predicate },
     And(Vec<ResolvedFilterExpr>),
     Or(Vec<ResolvedFilterExpr>),
     Not(Box<ResolvedFilterExpr>),
 }
 
-pub(super) struct RgIoPlan {
-    pub(super) phase1_phys_cols: Vec<usize>,
-    pub(super) phase2_only_phys_cols: Vec<usize>,
-    pub(super) phase2_phys_cols: HashSet<usize>,
-    pub(super) phase1_map_fast_path: HashSet<(usize, usize)>,
-    pub(super) phase2_map_fast_path: HashSet<(usize, usize)>,
-    pub(super) phase2_skip_subcols: HashSet<(usize, usize)>,
+pub(crate) struct RgIoPlan {
+    pub(crate) phase1_phys_cols: Vec<usize>,
+    pub(crate) phase2_only_phys_cols: Vec<usize>,
+    pub(crate) phase2_phys_cols: HashSet<usize>,
+    pub(crate) phase1_map_fast_path: HashSet<(usize, usize)>,
+    pub(crate) phase2_map_fast_path: HashSet<(usize, usize)>,
+    pub(crate) phase2_skip_subcols: HashSet<(usize, usize)>,
 }
 
 impl RgIoPlan {
-    pub(super) fn all_phys_cols(&self) -> impl Iterator<Item = &usize> {
+    pub(crate) fn all_phys_cols(&self) -> impl Iterator<Item = &usize> {
         self.phase1_phys_cols
             .iter()
             .chain(self.phase2_only_phys_cols.iter())
     }
 }
 
-pub(super) type ActiveMiniBlock = (usize, Bitmap, HashMap<usize, DecodedPhase1>);
-pub(super) type TouchedMbRows = (usize, Vec<usize>);
-pub(super) type TakeMiniBlock = (
+pub(crate) type ActiveMiniBlock = (usize, Bitmap, HashMap<usize, DecodedPhase1>);
+pub(crate) type TouchedMbRows = (usize, Vec<usize>);
+pub(crate) type TakeMiniBlock = (
     usize,
     Vec<usize>,
     Option<Bitmap>,
     HashMap<usize, DecodedPhase1>,
 );
 #[derive(Clone)]
-pub(super) enum BlockCacheReader {
+pub(crate) enum BlockCacheReader {
     Map {
         primary: Arc<HashMap<(u64, u64), Bytes>>,
         fallback: Option<Arc<HashMap<(u64, u64), Bytes>>>,
@@ -90,7 +90,7 @@ pub(super) enum BlockCacheReader {
 }
 
 impl BlockCacheReader {
-    pub(super) fn read_block(&self, blk: &BlockEntry) -> Result<Cow<'_, [u8]>, FormatError> {
+    pub(crate) fn read_block(&self, blk: &BlockEntry) -> Result<Cow<'_, [u8]>, FormatError> {
         if blk.stored_len == 0 {
             return Ok(Cow::Borrowed(&[]));
         }
@@ -207,7 +207,7 @@ impl BlockCacheReader {
     }
 }
 
-pub(super) enum DecodedPhase1 {
+pub(crate) enum DecodedPhase1 {
     Col(DecodedColumn),
     ShreddedSub(ShreddedSubCol),
     FlatPayloadRefs(Arc<FlatPayloadRefs>),
@@ -219,7 +219,7 @@ impl CetraReader {
     /// Verifies that `sort_cols[0]` (`Int64` or `Timestamp`) is non-decreasing across every
     /// consecutive `(rg_idx, mb_idx)` mini-block in the file, with valid non-null inline bounds
     /// and non-`Dict` encoding. Covers all `num_rgs >= 1` (never skips small RG counts).
-    pub(super) fn is_sort_col0_mb_monotonic(&self) -> bool {
+    pub(crate) fn is_sort_col0_mb_monotonic(&self) -> bool {
         let num_rgs = self.meta.rg_dir.len();
         if num_rgs == 0 {
             return false;
@@ -287,7 +287,7 @@ impl CetraReader {
         prev_bmax.is_some()
     }
 
-    pub(super) fn resolve_filter_expr(
+    pub(crate) fn resolve_filter_expr(
         &self,
         expr: &FilterExpr,
     ) -> Result<ResolvedFilterExpr, FormatError> {
@@ -336,7 +336,7 @@ impl CetraReader {
         }
     }
 
-    pub(super) fn collect_filter_expr_dict_cols(
+    pub(crate) fn collect_filter_expr_dict_cols(
         &self,
         expr: &ResolvedFilterExpr,
         out: &mut Vec<usize>,
@@ -359,7 +359,7 @@ impl CetraReader {
         }
     }
 
-    pub(super) fn candidate_rg_range(
+    pub(crate) fn candidate_rg_range(
         &self,
         time_col_idx: Option<usize>,
         time_range: &TimeRange,
@@ -514,7 +514,7 @@ impl CetraReader {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn prune_rg_mini_blocks(
+    pub(crate) fn prune_rg_mini_blocks(
         &self,
         rg_idx: usize,
         mb_count: usize,
@@ -894,7 +894,7 @@ impl CetraReader {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn build_rg_io_plan(
+    pub(crate) fn build_rg_io_plan(
         &self,
         rg_idx: usize,
         surviving_mbs: &[usize],
@@ -1123,7 +1123,7 @@ impl CetraReader {
         }
     }
 
-    pub(super) fn find_shredded_subcol(
+    pub(crate) fn find_shredded_subcol(
         &self,
         logical_col: usize,
         key: &str,
@@ -1272,7 +1272,7 @@ type CoalescedPlan = (Vec<Range<u64>>, Vec<Vec<(u64, u64)>>);
 /// Planning loop of `fetch_coalesced_blocks`: copy, sort, dedup, reject `start > end`, then merge members into
 /// spans with the `crosses_tail` / `within_span` / `within_gap` rule. `is_remote` is passed in, not read from a reader.
 /// Empty input yields empty spans and groups. Returns `(coalesced spans, per-span member (s, e) lists)`.
-pub(super) fn plan_coalesced_blocks(
+pub(crate) fn plan_coalesced_blocks(
     raw_ranges: &[(u64, u64)],
     is_remote: bool,
     retained_tail_start: Option<u64>,
@@ -1321,7 +1321,7 @@ pub(super) fn plan_coalesced_blocks(
 }
 
 /// Unpack loop of `fetch_coalesced_blocks`: checks the span count, then slices each member out of its span.
-pub(super) fn unpack_coalesced_blocks(
+pub(crate) fn unpack_coalesced_blocks(
     coalesced: &[Range<u64>],
     groups: &[Vec<(u64, u64)>],
     fetched: Vec<Bytes>,
@@ -1369,7 +1369,7 @@ pub(super) fn unpack_coalesced_blocks(
     Ok(map)
 }
 
-pub(super) fn fetch_coalesced_blocks(
+pub(crate) fn fetch_coalesced_blocks(
     reader: &dyn RangeReader,
     raw_ranges: &[(u64, u64)],
     retained_tail_start: Option<u64>,
@@ -1385,7 +1385,7 @@ pub(super) fn fetch_coalesced_blocks(
 
 /// Exact-range reads (used when `staged_exact_reads == true`): one `read_ranges` call over the sorted, deduped
 /// ranges, with no gap-coalescing. Empty input performs no read.
-pub(super) fn fetch_exact_blocks(
+pub(crate) fn fetch_exact_blocks(
     reader: &dyn RangeReader,
     raw_ranges: &[(u64, u64)],
 ) -> Result<HashMap<(u64, u64), Bytes>, FormatError> {
@@ -1419,7 +1419,7 @@ pub(super) fn fetch_exact_blocks(
     Ok(map)
 }
 
-pub(super) fn resolve_time_column(
+pub(crate) fn resolve_time_column(
     schema: &FormatSchema,
     time_range: &TimeRange,
 ) -> Result<Option<usize>, FormatError> {

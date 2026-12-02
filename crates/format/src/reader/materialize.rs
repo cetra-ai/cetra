@@ -81,7 +81,7 @@ impl CetraReader {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn materialize_phase2_mbs(
+    pub(crate) fn materialize_phase2_mbs(
         &self,
         rg_idx: usize,
         active_mbs: Vec<(usize, Bitmap, HashMap<usize, DecodedPhase1>)>,
@@ -178,7 +178,7 @@ impl CetraReader {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn materialize_take_mbs(
+    pub(crate) fn materialize_take_mbs(
         &self,
         rg_idx: usize,
         take_mbs: Vec<TakeMiniBlock>,
@@ -1989,7 +1989,7 @@ pub(super) fn build_shredded_map_col_with_meta(
     Ok(DecodedColumn::Flat(flat_map))
 }
 
-pub(super) fn mask_from_indices(row_count: usize, indices: &[usize]) -> Bitmap {
+pub(crate) fn mask_from_indices(row_count: usize, indices: &[usize]) -> Bitmap {
     let mut mask = Bitmap::new_zeroed(row_count);
     for &r in indices {
         let _ = mask.set(r, true);

@@ -287,7 +287,7 @@ impl CetraReader {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn eval_phase1_mbs(
+    pub(crate) fn eval_phase1_mbs(
         &self,
         rg_idx: usize,
         surviving_mbs: &[usize],
@@ -480,7 +480,7 @@ impl CetraReader {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn eval_phase1_mbs_batched_payload(
+    pub(crate) fn eval_phase1_mbs_batched_payload(
         &self,
         rg_idx: usize,
         surviving_mbs: &[usize],
@@ -1002,7 +1002,7 @@ impl CetraReader {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn eval_phase1_mb(
+    pub(crate) fn eval_phase1_mb(
         &self,
         rg_idx: usize,
         mb_idx: usize,
@@ -1300,7 +1300,7 @@ impl CetraReader {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn eval_phase1_mb_narrow(
+    pub(crate) fn eval_phase1_mb_narrow(
         &self,
         rg_idx: usize,
         mb_idx: usize,
@@ -1333,7 +1333,7 @@ impl CetraReader {
         )
     }
 
-    fn ensure_p1_col(
+    pub(crate) fn ensure_p1_col(
         &self,
         pidx: usize,
         rg_idx: usize,
@@ -1354,7 +1354,7 @@ impl CetraReader {
         )
     }
 
-    fn compute_inline_fast_path_meta(
+    pub(crate) fn compute_inline_fast_path_meta(
         &self,
         subs: &[Vec<ResolvedSubTarget>],
         ci: usize,
@@ -1429,7 +1429,7 @@ impl CetraReader {
     }
 
     /// Coalesce-reads any `blocks` missing from `read_block` in one batch.
-    pub(super) fn load_blocks_on_demand(
+    pub(crate) fn load_blocks_on_demand(
         &self,
         blocks: &[BlockEntry],
         read_block: &BlockCacheReader,
@@ -1505,7 +1505,7 @@ impl CetraReader {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn eval_cr01_col_in_rg(
+    pub(crate) fn eval_cr01_col_in_rg(
         &self,
         rg_idx: usize,
         cidx: usize,
@@ -1954,7 +1954,7 @@ impl CetraReader {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn eval_inline_fast_path_blocks(
+    pub(crate) fn eval_inline_fast_path_blocks(
         &self,
         rg_idx: usize,
         needle: &[u8],
@@ -2267,24 +2267,24 @@ impl CetraReader {
 }
 
 #[inline]
-fn is_payload_blk_all_null(blk: &BlockEntry) -> bool {
+pub(crate) fn is_payload_blk_all_null(blk: &BlockEntry) -> bool {
     blk.encoding == Encoding::ConstNull || (blk.block_flags & BLOCK_FLAG_ALL_NULL) != 0
 }
 
-struct PayloadOrGroup<'a> {
-    needle: &'a [u8],
-    case_insensitive: bool,
-    targets: Vec<&'a ResolvedSubTarget>,
+pub(crate) struct PayloadOrGroup<'a> {
+    pub(crate) needle: &'a [u8],
+    pub(crate) case_insensitive: bool,
+    pub(crate) targets: Vec<&'a ResolvedSubTarget>,
 }
 
 #[derive(Default)]
-struct InlineFastPathMeta {
-    col_inline_ok: HashMap<usize, bool>,
-    pack_chunk_counts: Vec<usize>,
-    pack_has_edges: Vec<bool>,
+pub(crate) struct InlineFastPathMeta {
+    pub(crate) col_inline_ok: HashMap<usize, bool>,
+    pub(crate) pack_chunk_counts: Vec<usize>,
+    pub(crate) pack_has_edges: Vec<bool>,
 }
 
-fn group_payload_or_disjuncts<'a>(
+pub(crate) fn group_payload_or_disjuncts<'a>(
     meta: &CetraFileMeta,
     clause: &'a [ResolvedSubTarget],
 ) -> Vec<PayloadOrGroup<'a>> {
@@ -2351,7 +2351,7 @@ fn eval_phase1_mb_narrow_static(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn eval_narrow_sub_disjunct(
+pub(crate) fn eval_narrow_sub_disjunct(
     meta: &CetraFileMeta,
     rg_idx: usize,
     mb_idx: usize,
@@ -3266,7 +3266,7 @@ fn filter_f64_total_cmp(vals: &[f64], op: FilterOp, rhs: f64) -> Bitmap {
     out
 }
 
-pub(super) fn is_always_false_pred(pred: &ZonePred) -> bool {
+pub(crate) fn is_always_false_pred(pred: &ZonePred) -> bool {
     match pred {
         ZonePred::In(vs) => vs.is_empty(),
         ZonePred::Between(a, b) => match (a, b) {
@@ -3285,7 +3285,7 @@ pub(super) fn is_always_false_pred(pred: &ZonePred) -> bool {
     }
 }
 
-pub(super) fn is_supported_id_lookup_type(dt: &PhysicalType) -> bool {
+pub(crate) fn is_supported_id_lookup_type(dt: &PhysicalType) -> bool {
     matches!(
         dt,
         PhysicalType::Utf8
@@ -4645,7 +4645,7 @@ pub(super) fn eval_utf8_substring(
     }
 }
 
-pub(super) fn trim_bitmap_mask(mask: &mut Bitmap, keep: usize, trim_tail: bool) {
+pub(crate) fn trim_bitmap_mask(mask: &mut Bitmap, keep: usize, trim_tail: bool) {
     let mut trimmed = Bitmap::new_zeroed(mask.len());
     if trim_tail {
         let skip = mask.count_ones().saturating_sub(keep);

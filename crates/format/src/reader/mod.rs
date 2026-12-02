@@ -2,17 +2,17 @@
 //! two-phase late materialization, `map_keys` shredded projection, and exact substring search.
 
 pub(crate) mod eval;
-mod materialize;
-mod meta;
+pub(crate) mod materialize;
+pub(crate) mod meta;
 pub(crate) use meta::{
     CetraOpenPrefix, cetra_open_finish, cetra_open_prefix, cetra_open_tail_range,
 };
-mod payload;
-mod plan;
+pub(crate) mod payload;
+pub(crate) mod plan;
 mod stream;
 #[cfg(test)]
 mod tests;
-mod top_k;
+pub(crate) mod top_k;
 mod verify;
 
 pub use top_k::TopKSpec;
@@ -93,13 +93,13 @@ const REMOTE_SCAN_COALESCE_MAX_GAP: u64 = 192 * 1024;
 /// Maximum total span (4 MiB) of a single coalesced `Scan` range read.
 const SCAN_COALESCE_MAX_SPAN: u64 = 4 * 1024 * 1024;
 /// Maximum cumulative `.cetra` byte range volume fetched in a single cross-RG I/O wave (`64 MiB`).
-const IO_WAVE_MAX_BYTES: u64 = 64 * 1024 * 1024;
+pub(crate) const IO_WAVE_MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// Maximum cumulative uncompressed Phase-1 block bytes decoded in a single filtered wave (`128 MiB`).
 const P1_WAVE_MAX_RAW_BYTES: u64 = 128 * 1024 * 1024;
 /// Maximum candidate Phase-2 `.cetra` bytes (blocks + L0 payload + uncached non-inline lazy
 /// dicts) folded into Wave 1 on remote readers (when `!has_payload_sub`) to eliminate the
 /// Phase-2 round-trip (`1.5 MiB`).
-const REMOTE_SINGLE_WAVE_P2_MAX_BYTES: u64 = 1536 * 1024;
+pub(crate) const REMOTE_SINGLE_WAVE_P2_MAX_BYTES: u64 = 1536 * 1024;
 /// Minimum total estimated decode work bytes required before spawning reader worker threads
 /// (48 KiB), avoiding OS thread-spawn overhead on sub-millisecond narrow queries.
 #[cfg(not(target_arch = "wasm32"))]
@@ -492,20 +492,20 @@ impl ScanRequest {
 }
 
 #[derive(Default)]
-pub(super) struct ReaderCaches {
-    pub(super) blooms: HashMap<usize, BloomIndex>,
-    pub(super) dicts: HashMap<usize, Arc<FileDict>>,
-    pub(super) narrow_trigrams: HashMap<usize, Vec<Option<TrigramBloom>>>,
-    pub(super) packs: HashMap<[u8; 16], Arc<ChunkPackReader>>,
-    l0_dirs: HashMap<usize, Arc<L0PayloadDir>>,
-    l0_frames: L0FrameCache,
+pub(crate) struct ReaderCaches {
+    pub(crate) blooms: HashMap<usize, BloomIndex>,
+    pub(crate) dicts: HashMap<usize, Arc<FileDict>>,
+    pub(crate) narrow_trigrams: HashMap<usize, Vec<Option<TrigramBloom>>>,
+    pub(crate) packs: HashMap<[u8; 16], Arc<ChunkPackReader>>,
+    pub(crate) l0_dirs: HashMap<usize, Arc<L0PayloadDir>>,
+    pub(crate) l0_frames: L0FrameCache,
 }
 
-struct P2CandidateFetch {
-    ranges: Vec<(u64, u64)>,
-    bytes: u64,
-    dict_cols: Vec<usize>,
-    l0_needed: bool,
+pub(crate) struct P2CandidateFetch {
+    pub(crate) ranges: Vec<(u64, u64)>,
+    pub(crate) bytes: u64,
+    pub(crate) dict_cols: Vec<usize>,
+    pub(crate) l0_needed: bool,
 }
 
 /// Range-based reader for `.cetra` files.
@@ -518,7 +518,7 @@ pub struct CetraReader {
     /// When `true`, `.cetra` block, lazy, CR01 and L0 reads fetch exactly the ranges they planned (no
     /// gap-coalescing) and pre-Wave-1 pack opens are suppressed. Always `false` from the public `open*`.
     staged_exact_reads: bool,
-    caches: Mutex<ReaderCaches>,
+    pub(crate) caches: Mutex<ReaderCaches>,
     pack_init_lock: Mutex<()>,
     #[cfg(test)]
     pack_prefetch_spawns: std::sync::atomic::AtomicUsize,
@@ -608,7 +608,7 @@ impl CetraReader {
         })
     }
 
-    fn load_l0_dir(&self, rg_idx: usize) -> Result<Arc<L0PayloadDir>, FormatError> {
+    pub(crate) fn load_l0_dir(&self, rg_idx: usize) -> Result<Arc<L0PayloadDir>, FormatError> {
         {
             let caches = self.caches.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(dir) = caches.l0_dirs.get(&rg_idx) {
@@ -686,7 +686,7 @@ impl CetraReader {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    pub(super) fn has_pack_source(&self) -> bool {
+    pub(crate) fn has_pack_source(&self) -> bool {
         self.packs.is_some() || self.meta.has_embedded_pack()
     }
 
@@ -728,7 +728,7 @@ impl CetraReader {
     ///    without opening `.ctpk`), only already-cached packs are consulted.
     /// 6. If `resolve_pack` returns `Err(FormatError::MissingPack { .. })`, fall through to normal
     ///    Wave 1 instead of failing early.
-    pub(in crate::reader) fn rg_pruned_by_external_packs(
+    pub(crate) fn rg_pruned_by_external_packs(
         &self,
         rg_idx: usize,
         surviving_mbs: &[usize],
@@ -896,7 +896,7 @@ impl CetraReader {
     /// Returns `true` when Wave 1 can safely defer fetching `pidx`'s `PayloadRefs` blocks
     /// because `eval_phase1_mbs_batched_payload` can resolve `pidx` lazily via `CR01`.
     #[allow(clippy::too_many_arguments)]
-    pub(in crate::reader) fn can_defer_payload_p1_via_cr01(
+    pub(crate) fn can_defer_payload_p1_via_cr01(
         &self,
         rg_idx: usize,
         surviving_mbs: &[usize],
@@ -922,7 +922,7 @@ impl CetraReader {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(in crate::reader) fn collect_deferred_p1_cols(
+    pub(crate) fn collect_deferred_p1_cols(
         &self,
         rg_idx: usize,
         surviving_mbs: &[usize],
@@ -1040,7 +1040,7 @@ impl CetraReader {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn collect_p2_candidate_ranges_and_dicts(
+    pub(crate) fn collect_p2_candidate_ranges_and_dicts(
         &self,
         rg_idx: usize,
         mbs: &[usize],
@@ -1748,7 +1748,7 @@ impl CetraReader {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn take_rows_with_limits_and_map_proj<'b>(
+    pub(crate) fn take_rows_with_limits_and_map_proj<'b>(
         &self,
         row_indices: &[u64],
         projection: Option<&[usize]>,
@@ -1780,7 +1780,7 @@ impl CetraReader {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn take_rows_inner<'b>(
+    pub(crate) fn take_rows_inner<'b>(
         &self,
         row_indices: &[u64],
         projection: Option<&[usize]>,
@@ -2526,7 +2526,7 @@ impl CetraReader {
         Ok(out_batches)
     }
 
-    pub(in crate::reader) fn build_dict_sub_bitmaps(
+    pub(crate) fn build_dict_sub_bitmaps(
         &self,
         resolved_subs: &[Vec<ResolvedSubTarget>],
     ) -> Vec<Vec<Option<Bitmap>>> {
@@ -2563,7 +2563,7 @@ impl CetraReader {
             .collect()
     }
 
-    pub(in crate::reader) fn refresh_dict_sub_bitmaps(
+    pub(crate) fn refresh_dict_sub_bitmaps(
         &self,
         resolved_subs: &[Vec<ResolvedSubTarget>],
         dict_sub_bitmaps: &mut Vec<Vec<Option<Bitmap>>>,
@@ -2586,7 +2586,11 @@ impl CetraReader {
         }
     }
 
-    fn rg_blooms_may_match(&self, rg_idx: usize, lookup_hashes: &[(usize, Vec<u64>)]) -> bool {
+    pub(crate) fn rg_blooms_may_match(
+        &self,
+        rg_idx: usize,
+        lookup_hashes: &[(usize, Vec<u64>)],
+    ) -> bool {
         let guard = self.caches.lock().unwrap_or_else(|p| p.into_inner());
         for (cidx, hashes) in lookup_hashes {
             if let Some(bloom) = guard.blooms.get(cidx)
@@ -3945,7 +3949,7 @@ impl CetraReader {
     }
 }
 
-fn truncate_batch_selection(
+pub(crate) fn truncate_batch_selection(
     batch: &DecodedBatch,
     keep: usize,
 ) -> Result<DecodedBatch, FormatError> {
@@ -3970,7 +3974,7 @@ fn truncate_batch_selection(
     batch.with_selection(new_sel)
 }
 
-fn truncate_batch_selection_tail(
+pub(crate) fn truncate_batch_selection_tail(
     batch: &DecodedBatch,
     keep: usize,
 ) -> Result<DecodedBatch, FormatError> {
@@ -4002,13 +4006,13 @@ fn truncate_batch_selection_tail(
 }
 
 /// Maximum rows coalesced into a single output [`DecodedBatch`] by [`CetraReader::take_rows`].
-const TAKE_COALESCE_MAX_ROWS: usize = 65_536;
+pub(crate) const TAKE_COALESCE_MAX_ROWS: usize = 65_536;
 /// Maximum estimated decoded bytes coalesced into a single output [`DecodedBatch`] by
 /// [`CetraReader::take_rows`] (`64 MiB`, keeping large-blob takes well below
 /// `MAX_BATCH_DECODED_BYTES` and `u32::MAX` offsets).
-const TAKE_COALESCE_MAX_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const TAKE_COALESCE_MAX_BYTES: usize = 64 * 1024 * 1024;
 
-fn estimate_batch_bytes(batch: &DecodedBatch) -> usize {
+pub(crate) fn estimate_batch_bytes(batch: &DecodedBatch) -> usize {
     batch
         .columns()
         .iter()
@@ -4016,7 +4020,7 @@ fn estimate_batch_bytes(batch: &DecodedBatch) -> usize {
         .fold(0usize, usize::saturating_add)
 }
 
-fn flush_take_run(
+pub(crate) fn flush_take_run(
     proj_schema: &Arc<FormatSchema>,
     run: &mut Vec<DecodedBatch>,
     run_rows: usize,
@@ -4054,7 +4058,7 @@ fn flush_take_run(
     Ok(())
 }
 
-fn coalesce_take_batches(
+pub(crate) fn coalesce_take_batches(
     proj_schema: &Arc<FormatSchema>,
     batches: Vec<DecodedBatch>,
 ) -> Result<Vec<DecodedBatch>, FormatError> {

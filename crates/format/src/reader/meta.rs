@@ -2291,7 +2291,7 @@ impl CetraReader {
 
     /// Populates `self.caches` from any matching `inline_lazy` slices with 0 I/O, and returns
     /// the remaining uncached [`LazyIndexEntry`] items that still require remote reads.
-    fn collect_missing_lazy_entries(
+    pub(crate) fn collect_missing_lazy_entries(
         &self,
         bloom_cols: &[usize],
         trigram_cols: &[usize],
@@ -2361,7 +2361,7 @@ impl CetraReader {
     }
 
     /// Decodes any requested lazy indexes that were already prefetched in `inline_lazy` (0 I/O).
-    pub(super) fn load_inline_lazy_indexes(
+    pub(crate) fn load_inline_lazy_indexes(
         &self,
         bloom_cols: &[usize],
         trigram_cols: &[usize],
@@ -2373,7 +2373,7 @@ impl CetraReader {
 
     /// Sums the byte lengths of all unique uncached, non-inline lazy dictionaries required by
     /// `dict_cols` (deduping `dict_cols` first so shared dicts across RGs are counted once).
-    pub(super) fn uncached_non_inline_lazy_dict_bytes(&self, dict_cols: &[usize]) -> u64 {
+    pub(crate) fn uncached_non_inline_lazy_dict_bytes(&self, dict_cols: &[usize]) -> u64 {
         if dict_cols.is_empty() {
             return 0;
         }
@@ -2404,7 +2404,7 @@ impl CetraReader {
     /// Fetches `block_ranges` AND any remaining uncached lazy indexes (`bloom_cols`,
     /// `trigram_cols`, `dict_cols`) together in **ONE** coalesced `reader.read_ranges(...)` wave,
     /// consuming any `inline_lazy` slices first with 0 I/O.
-    pub(super) fn fetch_blocks_and_lazy(
+    pub(crate) fn fetch_blocks_and_lazy(
         &self,
         block_ranges: &[(u64, u64)],
         bloom_cols: &[usize],
@@ -2451,7 +2451,7 @@ impl CetraReader {
 
     /// Ensures all requested blooms, narrow trigrams, and lazy dictionaries are cached,
     /// using `inline_lazy` first and fetching any remaining entries in **ONE** `read_ranges` wave.
-    pub(super) fn ensure_lazy_indexes_loaded(
+    pub(crate) fn ensure_lazy_indexes_loaded(
         &self,
         bloom_cols: &[usize],
         trigram_cols: &[usize],
@@ -2462,7 +2462,7 @@ impl CetraReader {
     }
 
     /// Checks already-loaded file-level SBBF blooms against `lookups_with_hashes` (0 I/O).
-    pub(super) fn blooms_may_match(&self, lookups_with_hashes: &[(usize, Vec<u64>)]) -> bool {
+    pub(crate) fn blooms_may_match(&self, lookups_with_hashes: &[(usize, Vec<u64>)]) -> bool {
         let guard = self.caches.lock().unwrap_or_else(|p| p.into_inner());
         for (cidx, hashes) in lookups_with_hashes {
             if let Some(bloom) = guard.blooms.get(cidx)
@@ -2478,7 +2478,7 @@ impl CetraReader {
         self.ensure_lazy_indexes_loaded(&[], &[], phys_cols)
     }
 
-    pub(super) fn get_cached_dict(&self, pidx: usize) -> Option<Arc<FileDict>> {
+    pub(crate) fn get_cached_dict(&self, pidx: usize) -> Option<Arc<FileDict>> {
         self.caches
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -2487,7 +2487,7 @@ impl CetraReader {
             .map(Arc::clone)
     }
 
-    pub(super) fn resolve_pack(
+    pub(crate) fn resolve_pack(
         &self,
         pack_id: [u8; 16],
     ) -> Result<Arc<ChunkPackReader>, FormatError> {
