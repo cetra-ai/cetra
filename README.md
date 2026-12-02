@@ -16,7 +16,6 @@
 
 <img src="website/src/assets/screenshots/marketing-trace-view.png" alt="The cetra trace view: a support bot's span tree with durations and costs, and the root span's input and output." width="900">
 
-<sub>Click the screenshot to open the live demo: the real UI on sample data, no sign-up.</sub>
 
 </div>
 
