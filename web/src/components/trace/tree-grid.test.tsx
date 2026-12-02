@@ -297,3 +297,41 @@ it("adds spacing before the error status dot", () => {
   const srOnly = screen.getByText("error");
   expect(srOnly.parentElement?.parentElement).toHaveClass("ml-1.5");
 });
+
+function renderErrorSpan(statusMessage: string | undefined) {
+  const errorSpans = [
+    { ...SPANS[0], span: { ...SPANS[0]?.span, status: "error", status_message: statusMessage } },
+  ] as unknown as Schema<"TreeSpan">[];
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ProjectProvider
+        value={{ org: "acme", project: "support-bot", ref: "p1", data: {} as Schema<"Project"> }}
+      >
+        <TreeGrid
+          spans={errorSpans}
+          trace={TRACE}
+          selectedSpanId="s1"
+          onSelectSpan={() => {}}
+          mode="tree"
+          onMode={() => {}}
+          timeline={false}
+        />
+      </ProjectProvider>
+    </QueryClientProvider>,
+  );
+  return screen.getByText("error").parentElement?.parentElement as HTMLElement;
+}
+
+it("shows the span's error message in a tooltip on the error dot", async () => {
+  const dot = renderErrorSpan("429 Too Many Requests: rate limit exceeded");
+  fireEvent.focus(dot);
+  expect(await screen.findByRole("tooltip")).toHaveTextContent(
+    "429 Too Many Requests: rate limit exceeded",
+  );
+});
+
+it("says Error in the dot's tooltip when the span has no message", async () => {
+  const dot = renderErrorSpan(undefined);
+  fireEvent.focus(dot);
+  expect(await screen.findByRole("tooltip")).toHaveTextContent("Error");
+});
