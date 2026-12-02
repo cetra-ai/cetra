@@ -447,3 +447,19 @@ it("hides value search for <= 6 values without more, and shows it for > 6 or mor
     }),
   ).toBeInTheDocument();
 });
+
+it("resizes the filter sidebar with keyboard and persists width in localStorage", async () => {
+  answerField("status", STATUS);
+  const { user } = await renderApp(TRACES);
+  const separator = await screen.findByRole("separator", { name: "Resize filter sidebar" });
+  expect(separator).toHaveAttribute("aria-valuenow", "248");
+
+  separator.focus();
+  await user.keyboard("{ArrowRight}");
+  expect(separator).toHaveAttribute("aria-valuenow", "264");
+  expect(window.localStorage.getItem("cetra.facets.width")).toBe("264");
+
+  await user.dblClick(separator);
+  expect(separator).toHaveAttribute("aria-valuenow", "248");
+  expect(window.localStorage.getItem("cetra.facets.width")).toBe("248");
+});

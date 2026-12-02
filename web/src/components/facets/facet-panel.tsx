@@ -1,5 +1,5 @@
 import { ListFilter } from "lucide-react";
-import { useState } from "react";
+import { type PointerEvent as ReactPointerEvent, useState } from "react";
 import { FacetSection } from "@/components/facets/facet-section";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -25,6 +25,26 @@ export type FacetBodyProps = {
 };
 
 const OPEN_KEY = "cetra.facets.open";
+const WIDTH_KEY = "cetra.facets.width";
+const WIDTH_DEFAULT = 248;
+const WIDTH_MIN = 180;
+const WIDTH_MAX = 420;
+const WIDTH_KEY_STEP = 16;
+
+function clampWidth(value: number): number {
+  return Math.min(WIDTH_MAX, Math.max(WIDTH_MIN, Math.round(value)));
+}
+
+function readStoredWidth(): number {
+  const raw = readStored(WIDTH_KEY);
+  if (raw === null) {
+    return WIDTH_DEFAULT;
+  }
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= WIDTH_MIN && value <= WIDTH_MAX
+    ? Math.round(value)
+    : WIDTH_DEFAULT;
+}
 
 function expandedKey(view: FacetView): string {
   return `cetra.facets.${view}.expanded`;
@@ -133,6 +153,7 @@ export function FacetPanel({
 }) {
   const [search, setSearch] = useState("");
   const [expanded, setExpanded] = useState(() => readExpanded(view));
+  const [width, setWidth] = useState(readStoredWidth);
   const needle = search.trim().toLowerCase();
   const defs = FACETS[view].filter((def) => def.label.toLowerCase().includes(needle));
 
@@ -142,35 +163,91 @@ export function FacetPanel({
     writeStored(expandedKey(view), JSON.stringify(next));
   }
 
+  function commitWidth(next: number) {
+    const clamped = clampWidth(next);
+    setWidth(clamped);
+    writeStored(WIDTH_KEY, String(clamped));
+  }
+
+  function onResizePointerDown(event: ReactPointerEvent<HTMLDivElement>) {
+    event.preventDefault();
+    const handle = event.currentTarget;
+    handle.setPointerCapture?.(event.pointerId);
+    const startX = event.clientX;
+    const startWidth = width;
+    const move = (moveEvent: PointerEvent) => {
+      setWidth(clampWidth(startWidth + (moveEvent.clientX - startX)));
+    };
+    const stop = (upEvent: PointerEvent) => {
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", stop);
+      handle.removeEventListener("pointercancel", stop);
+      commitWidth(startWidth + (upEvent.clientX - startX));
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", stop);
+    handle.addEventListener("pointercancel", stop);
+  }
+
   return (
-    <aside
-      aria-label="Filter facets"
-      className="flex min-h-0 w-56 shrink-0 flex-col gap-1 overflow-y-auto border-r p-2"
-    >
-      {note ? <p className="text-caption text-muted-foreground">{note}</p> : null}
-      <Input
-        type="search"
-        aria-label="Search filters"
-        placeholder="Search filters"
-        value={search}
-        onChange={(event) => setSearch(event.target.value)}
-        className="h-7 shrink-0 border-border/40 bg-foreground/[0.04] text-caption focus-visible:border-ring focus-visible:bg-background md:text-caption dark:bg-foreground/[0.04] dark:focus-visible:bg-background"
-      />
-      {defs.length === 0 ? (
-        <p className="px-1 py-2 text-caption text-muted-foreground">No matching filters</p>
-      ) : null}
-      {defs.map((def) => (
-        <FacetSection
-          key={def.id}
-          view={view}
-          def={def}
-          filter={filter}
-          onFilter={onFilter}
-          scope={scope}
-          expanded={expanded.includes(def.id)}
-          onToggle={() => toggle(def.id)}
+    <div className="relative flex min-h-0 shrink-0" style={{ width }}>
+      <aside
+        aria-label="Filter facets"
+        className="flex min-h-0 w-full flex-col gap-1 overflow-y-auto border-r p-2.5"
+      >
+        {note ? <p className="text-caption text-muted-foreground">{note}</p> : null}
+        <Input
+          type="search"
+          aria-label="Search filters"
+          placeholder="Search filters"
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+          className="h-7 shrink-0 border-border/40 bg-foreground/[0.04] text-caption focus-visible:border-ring focus-visible:bg-background md:text-caption dark:bg-foreground/[0.04] dark:focus-visible:bg-background"
         />
-      ))}
-    </aside>
+        {defs.length === 0 ? (
+          <p className="px-1 py-2 text-caption text-muted-foreground">No matching filters</p>
+        ) : null}
+        {defs.map((def) => (
+          <FacetSection
+            key={def.id}
+            view={view}
+            def={def}
+            filter={filter}
+            onFilter={onFilter}
+            scope={scope}
+            expanded={expanded.includes(def.id)}
+            onToggle={() => toggle(def.id)}
+          />
+        ))}
+      </aside>
+      {/* biome-ignore lint/a11y/useSemanticElements: a focusable window splitter, not a thematic break */}
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize filter sidebar"
+        aria-valuemin={WIDTH_MIN}
+        aria-valuemax={WIDTH_MAX}
+        aria-valuenow={width}
+        tabIndex={0}
+        onPointerDown={onResizePointerDown}
+        onDoubleClick={() => commitWidth(WIDTH_DEFAULT)}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowRight") {
+            event.preventDefault();
+            commitWidth(width + WIDTH_KEY_STEP);
+          } else if (event.key === "ArrowLeft") {
+            event.preventDefault();
+            commitWidth(width - WIDTH_KEY_STEP);
+          } else if (event.key === "Home") {
+            event.preventDefault();
+            commitWidth(WIDTH_MIN);
+          } else if (event.key === "End") {
+            event.preventDefault();
+            commitWidth(WIDTH_MAX);
+          }
+        }}
+        className="absolute inset-y-0 -right-1 z-20 w-2 cursor-col-resize touch-none after:absolute after:inset-y-0 after:left-1/2 after:w-px after:-translate-x-1/2 after:bg-transparent hover:after:bg-primary/70 focus-visible:outline-hidden focus-visible:after:bg-primary"
+      />
+    </div>
   );
 }
