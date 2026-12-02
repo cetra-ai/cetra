@@ -258,7 +258,6 @@ mod tests {
         let project_access = ProjectAccess {
             project: seeded.project,
             role: None,
-            implicit: false,
         };
         let project_actor = Actor::project(&principal, &project_access);
         assert_eq!(project_actor.org_id, Some(org_id));

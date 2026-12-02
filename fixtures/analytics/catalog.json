@@ -107,7 +107,6 @@
     "/admin/audit-log",
     "/admin/settings",
     "/admin/users",
-    "/demo",
     "/device",
     "/setup/workspace",
     "/sso/no-seat"
