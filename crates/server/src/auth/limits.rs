@@ -12,8 +12,6 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
-use crate::config::DemoConfig;
-
 /// Keys each in-memory map keeps at most (D143).
 const MAX_KEYS: usize = 100_000;
 
@@ -266,59 +264,6 @@ impl McpLimits {
     }
 }
 
-/// Limits on the implicit visitors of the demo org (D187, spec 08 § Demo org). An admission
-/// takes one slot across all visitors, one of the visitor's own, and one rate token.
-pub(crate) struct DemoLimits {
-    /// Requests a minute per visitor.
-    rate: KeyedLimiter<Uuid>,
-    /// Requests in progress per visitor.
-    users: InFlight<Uuid>,
-    /// Requests in progress across all visitors.
-    org: InFlight<()>,
-}
-
-impl DemoLimits {
-    fn new(config: &DemoConfig) -> Self {
-        Self {
-            rate: KeyedLimiter::new(
-                Bucket {
-                    capacity: config.requests_per_minute,
-                    per: Duration::from_secs(60),
-                },
-                MAX_KEYS,
-            ),
-            users: InFlight::new(config.user_in_flight),
-            org: InFlight::new(config.org_in_flight),
-        }
-    }
-
-    /// Admits one request of the visitor `user`. The slots are held until the guard drops.
-    ///
-    /// # Errors
-    ///
-    /// [`RetryAfter`] of 1 s when the org or the visitor has no free slot, or the rate
-    /// limiter's [`RetryAfter`]. A refusal spends no rate token and holds no slot.
-    pub(crate) fn admit(&self, user: Uuid, now: i64) -> Result<DemoGuard, RetryAfter> {
-        let org = self.org.admit(())?;
-        let visitor = self.users.admit(user)?;
-        self.rate.check(&user, now)?;
-        Ok(DemoGuard {
-            _org: org,
-            _visitor: visitor,
-        })
-    }
-
-    fn prune(&self, now: i64) {
-        self.rate.prune(now);
-    }
-}
-
-/// One admitted request of an implicit visitor. Dropping it frees both slots.
-pub(crate) struct DemoGuard {
-    _org: InFlightGuard<()>,
-    _visitor: InFlightGuard<Uuid>,
-}
-
 /// Playground runs one user may make per minute (D-V-24).
 pub(crate) const PLAYGROUND_PER_MINUTE: u32 = 60;
 /// Playground runs one user may have in progress at once (D-V-24).
@@ -509,8 +454,6 @@ pub(crate) struct Limits {
     pub(crate) scim: KeyedLimiter<Uuid>,
     /// 20 failures lock password login for 15 minutes.
     pub(crate) lockout: Lockout,
-    /// Implicit visitors of the demo org (D187, spec 08 § Demo org).
-    pub(crate) demo: DemoLimits,
     /// Playground runs per user and per org (D-V-24).
     pub(crate) playground: PlaygroundLimits,
     /// Assistant turns per user, per org and per conversation (D-AS-15).
@@ -518,8 +461,8 @@ pub(crate) struct Limits {
 }
 
 impl Limits {
-    /// The D143 limits, and the demo limits of `demo`. Each map keeps at most 100 000 keys.
-    pub(crate) fn new(demo: &DemoConfig) -> Self {
+    /// The D143 limits. Each map keeps at most 100 000 keys.
+    pub(crate) fn new() -> Self {
         Self {
             login: KeyedLimiter::new(
                 Bucket {
@@ -614,7 +557,6 @@ impl Limits {
                 MAX_KEYS,
             ),
             lockout: Lockout::new(20, Duration::from_secs(15 * 60), MAX_KEYS),
-            demo: DemoLimits::new(demo),
             playground: PlaygroundLimits::new(MAX_KEYS),
             assistant: AssistantLimits::new(),
         }
@@ -636,7 +578,6 @@ impl Limits {
         self.alert_tests_by_channel.prune(now);
         self.mcp.prune(now);
         self.scim.prune(now);
-        self.demo.prune(now);
         self.playground.prune(now);
         self.assistant.prune(now);
         self.lockout.prune(now);
@@ -824,7 +765,7 @@ mod tests {
 
     #[test]
     fn device_codes_allow_ten_a_minute_per_network() {
-        let limits = Limits::new(&DemoConfig::default());
+        let limits = Limits::new();
         let ip: IpAddr = "198.51.100.7".parse().unwrap();
         for _ in 0..10 {
             limits.device_code.check(&network_key(ip), 0).unwrap();
@@ -845,7 +786,7 @@ mod tests {
 
     #[test]
     fn device_lookups_allow_thirty_a_minute_per_user() {
-        let limits = Limits::new(&DemoConfig::default());
+        let limits = Limits::new();
         let user = Uuid::now_v7();
         for _ in 0..30 {
             limits.device_lookup.check(&user, 0).unwrap();
@@ -856,7 +797,7 @@ mod tests {
 
     #[test]
     fn scim_bucket_allows_600_then_refuses() {
-        let limits = Limits::new(&DemoConfig::default());
+        let limits = Limits::new();
         let token = Uuid::now_v7();
         for _ in 0..600 {
             limits.scim.check(&token, 0).unwrap();
@@ -869,7 +810,7 @@ mod tests {
 
     #[test]
     fn limits_use_the_d143_windows() {
-        let limits = Limits::new(&DemoConfig::default());
+        let limits = Limits::new();
         let ip: IpAddr = "127.0.0.1".parse().unwrap();
         limits
             .login
@@ -930,63 +871,6 @@ mod tests {
         drop(second);
         drop(third);
         assert!(lock(&slots.counts).is_empty());
-    }
-
-    fn demo_limits(
-        requests_per_minute: u32,
-        user_in_flight: u32,
-        org_in_flight: u32,
-    ) -> DemoLimits {
-        DemoLimits::new(&DemoConfig {
-            requests_per_minute,
-            user_in_flight,
-            org_in_flight,
-            ..DemoConfig::default()
-        })
-    }
-
-    #[test]
-    fn the_demo_caps_count_the_org_and_each_visitor() {
-        let (ada, bob) = (Uuid::now_v7(), Uuid::now_v7());
-        // One slot for the org: a second visitor waits for the first.
-        let limits = demo_limits(120, 1, 1);
-        let held = limits.admit(ada, 0).unwrap();
-        assert_eq!(
-            limits.admit(bob, 0).err(),
-            Some(RetryAfter(Duration::from_secs(1)))
-        );
-        drop(held);
-        assert!(limits.admit(bob, 0).is_ok());
-
-        // One slot per visitor: the same visitor waits for their first request, the other
-        // visitor does not.
-        let limits = demo_limits(120, 1, 16);
-        let held = limits.admit(ada, 0).unwrap();
-        assert_eq!(
-            limits.admit(ada, 0).err(),
-            Some(RetryAfter(Duration::from_secs(1)))
-        );
-        assert!(limits.admit(bob, 0).is_ok());
-        drop(held);
-        assert!(limits.admit(ada, 0).is_ok());
-    }
-
-    #[test]
-    fn a_refusal_spends_no_rate_token_and_the_rate_says_when_to_retry() {
-        let ada = Uuid::now_v7();
-        // Two a minute, one slot per visitor.
-        let limits = demo_limits(2, 1, 16);
-        let held = limits.admit(ada, 0).unwrap();
-        // Refused by the visitor's slot: this spends no rate token.
-        assert!(limits.admit(ada, 0).is_err());
-        drop(held);
-        assert!(limits.admit(ada, 0).is_ok());
-        // Both tokens are spent: the next one is 30 s away at two a minute.
-        assert_eq!(
-            limits.admit(ada, 0).err(),
-            Some(RetryAfter(Duration::from_secs(30)))
-        );
-        assert!(limits.admit(ada, 30_000_000_000).is_ok());
     }
 
     #[test]

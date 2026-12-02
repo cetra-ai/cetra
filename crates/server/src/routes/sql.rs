@@ -29,8 +29,6 @@ use crate::audit::catalog::SqlAction;
 use crate::audit::{self, Event};
 use crate::auth::principal::Principal;
 use crate::auth::roles::{ProjectPerm, Role};
-use crate::config::DemoConfig;
-use crate::demo::DemoVisitor;
 use crate::http::AppState;
 use crate::http::access::{Access, ProjectAccess, RouteDef};
 use crate::http::error::{self, ApiError, field_error};
@@ -218,23 +216,19 @@ async fn run_sql(
     Extension(principal): Extension<Principal>,
     Extension(access): Extension<ProjectAccess>,
     ctx: audit::Ctx,
-    visitor: Option<Extension<DemoVisitor>>,
     headers: HeaderMap,
     error::Json(body): error::Json<SqlQueryRequest>,
 ) -> Result<Response, ApiError> {
     let started = Instant::now();
     let query_len = body.query.len();
     let format = negotiate(&headers);
-    // Demo visitors are not recorded (D-EA-23): they get no context.
-    let audit_ctx = visitor.is_none().then_some(&ctx);
     let Some(export) = format.export() else {
         let span = spans::query(&tracing::Span::current(), spans::QUERY_SQL);
         span.record(
             spans::PROJECT_ID,
             tracing::field::display(access.project.id),
         );
-        let demo = visitor.map(|_| &state.config.demo);
-        let result = run_json(&state, &access, body, demo, audit_ctx)
+        let result = run_json(&state, &access, body, &ctx)
             .instrument(span.clone())
             .await;
         match &result {
@@ -261,7 +255,7 @@ async fn run_sql(
         spans::PROJECT_ID,
         tracing::field::display(access.project.id),
     );
-    match start_export(&state, &access, body, format, export, started, audit_ctx)
+    match start_export(&state, &access, body, format, export, started, &ctx)
         .instrument(span.clone())
         .await
     {
@@ -288,29 +282,21 @@ async fn run_sql(
     }
 }
 
-/// Checks the request and runs it as JSON. For an implicit visitor of the demo org (`demo`), the
-/// row count and the time limit are lowered to the demo limits, not refused (spec 08 § Demo org).
+/// Checks the request and runs it as JSON.
 async fn run_json(
     state: &AppState,
     access: &ProjectAccess,
     body: SqlQueryRequest,
-    demo: Option<&DemoConfig>,
-    audit_ctx: Option<&audit::Ctx>,
+    audit_ctx: &audit::Ctx,
 ) -> Result<SqlQueryResult, ApiError> {
-    let mut checked = check_request(body)?;
+    let checked = check_request(body)?;
     // The record comes before any data is read; the query does not run if it cannot be written.
-    if let Some(ctx) = audit_ctx {
-        let event = Event::new(SqlAction::Run {
-            query_sha256: audit::sha256_hex(&checked.query),
-        })
-        .org(access.project.org_id)
-        .project(access.project.id);
-        audit::record_alone(&state.meta, ctx, event, state.clock.now_ns()).await?;
-    }
-    if let Some(demo) = demo {
-        checked.limit = checked.limit.min(demo.sql_max_rows);
-        checked.timeout = checked.timeout.min(demo.sql_timeout);
-    }
+    let event = Event::new(SqlAction::Run {
+        query_sha256: audit::sha256_hex(&checked.query),
+    })
+    .org(access.project.org_id)
+    .project(access.project.id);
+    audit::record_alone(&state.meta, audit_ctx, event, state.clock.now_ns()).await?;
     let ctx = open_query_windowed(
         state,
         access.project.org_id,
@@ -358,7 +344,7 @@ async fn start_export(
     format: SqlFormat,
     export: ExportFormat,
     started: Instant,
-    audit_ctx: Option<&audit::Ctx>,
+    audit_ctx: &audit::Ctx,
 ) -> Result<Response, ApiError> {
     // D-H-5: sessions and PATs need role member. An `sk` key has no role; the access layer
     // already required its `read` scope.
@@ -370,15 +356,13 @@ async fn start_export(
     let checked = check_request(body)?;
     // The record comes before the export reads any data; it does not start if it cannot be
     // written.
-    if let Some(ctx) = audit_ctx {
-        let event = Event::new(SqlAction::ExportStarted {
-            query_sha256: audit::sha256_hex(&checked.query),
-            format: format.label(),
-        })
-        .org(access.project.org_id)
-        .project(access.project.id);
-        audit::record_alone(&state.meta, ctx, event, state.clock.now_ns()).await?;
-    }
+    let event = Event::new(SqlAction::ExportStarted {
+        query_sha256: audit::sha256_hex(&checked.query),
+        format: format.label(),
+    })
+    .org(access.project.org_id)
+    .project(access.project.id);
+    audit::record_alone(&state.meta, audit_ctx, event, state.clock.now_ns()).await?;
     let ctx = open_query_windowed(
         state,
         access.project.org_id,
@@ -775,7 +759,6 @@ mod tests {
 
     use super::*;
     use crate::auth::roles::{OrgRole, ProjectOverride};
-    use crate::demo::tests::{signed_in, world_with};
     use crate::meta::members::set_project_override;
     use crate::observability::otlp::receiver::{Captured, int_attribute, string_attribute};
     use crate::observability::subscriber::capture_spans;
@@ -1216,67 +1199,6 @@ mod tests {
         assert_eq!(response.problem().code, ProblemCode::QueryTimeout);
     }
 
-    /// An implicit visitor's console answer is capped at the demo limits (spec 08 § Demo org):
-    /// the row count and the time limit are lowered; a member's answer is not.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn an_implicit_visitor_is_capped_at_the_demo_limits() {
-        let w = world_with(|demo| {
-            demo.sql_max_rows = 3;
-            demo.sql_timeout = Duration::from_secs(1);
-        })
-        .await;
-        w.app.load_example_dataset(w.project).await;
-        let visitor = signed_in(&w.app, "visitor@example.com", false).await;
-        let path = format!("/api/v1/projects/{}/sql", w.project);
-        let rows = json!({"query": "SELECT span_id FROM spans ORDER BY span_id", "limit": 5000});
-
-        let response = w
-            .app
-            .request(Method::POST, &path)
-            .header("cookie", &visitor.cookie)
-            .json(&rows)
-            .send()
-            .await;
-        assert_eq!(response.status, StatusCode::OK);
-        let body: Value = response.json();
-        assert_eq!(body["rows"].as_array().unwrap().len(), 3, "{body}");
-        assert_eq!(body["truncated"], true);
-
-        let response = w
-            .app
-            .request(Method::POST, &path)
-            .header("cookie", &w.member.cookie)
-            .json(&rows)
-            .send()
-            .await;
-        assert_eq!(response.status, StatusCode::OK);
-        let body: Value = response.json();
-        assert_eq!(body["rows"].as_array().unwrap().len(), 14, "{body}");
-        assert_eq!(body["truncated"], false);
-
-        // The slow query of the test above, asked for 60 s: the visitor's 1 s limit applies.
-        let slow = json!({
-            "query": "SELECT sum(length(a.span_kind)) FROM spans AS a CROSS JOIN spans AS b \
-                      CROSS JOIN spans AS c CROSS JOIN spans AS d CROSS JOIN spans AS e \
-                      CROSS JOIN spans AS f CROSS JOIN spans AS g CROSS JOIN spans AS h",
-            "timeout_ms": 60000,
-        });
-        let response = w
-            .app
-            .request(Method::POST, &path)
-            .header("cookie", &visitor.cookie)
-            .json(&slow)
-            .send()
-            .await;
-        assert_eq!(
-            response.status,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "{}",
-            String::from_utf8_lossy(&response.body)
-        );
-        assert_eq!(response.problem().code, ProblemCode::QueryTimeout);
-    }
-
     #[tokio::test(flavor = "multi_thread")]
     async fn a_query_over_the_memory_pool_is_422_query_too_large() {
         let app = TestApp::with_config(|config| {
@@ -1456,28 +1378,6 @@ mod tests {
         assert_eq!(response.status, StatusCode::INTERNAL_SERVER_ERROR);
         let body = String::from_utf8_lossy(&response.body);
         assert!(!body.contains("canary-row"), "{body}");
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn demo_visitor_sql_is_not_recorded() {
-        let w = world_with(|_demo| {}).await;
-        let visitor = signed_in(&w.app, "visitor@example.com", false).await;
-        let path = format!("/api/v1/projects/{}/sql", w.project);
-        let response = w
-            .app
-            .request(Method::POST, &path)
-            .header("cookie", &visitor.cookie)
-            .json(&json!({"query": "SELECT 1 AS one"}))
-            .send()
-            .await;
-        assert_eq!(response.status, StatusCode::OK);
-
-        let count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM audit_events WHERE action LIKE 'sql.%'")
-                .fetch_one(w.app.state.meta.reader())
-                .await
-                .unwrap();
-        assert_eq!(count, 0);
     }
 
     /// The example request with `limit` set.

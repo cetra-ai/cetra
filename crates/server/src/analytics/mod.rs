@@ -186,7 +186,6 @@ mod tests {
         let access = ProjectAccess {
             project: seeded.project,
             role: Some(Role::Admin),
-            implicit: false,
         };
         let mut actor = Actor::project(&principal, &access);
         actor.opted_out = false;
@@ -239,7 +238,6 @@ mod tests {
         let access = ProjectAccess {
             project: seeded.project,
             role: Some(Role::Admin),
-            implicit: false,
         };
         let mut actor = Actor::project(&principal, &access);
         actor.opted_out = false;

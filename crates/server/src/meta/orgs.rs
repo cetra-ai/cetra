@@ -36,7 +36,8 @@ pub(crate) struct OrgRow {
     pub(crate) updated_at: i64,
 }
 
-/// UI routes an org slug must not take. Project slugs use [`PROJECT_RESERVED`] instead.
+/// UI routes, and the Demo org's slug `demo` (D-C-35), that an org slug must not take. Project
+/// slugs use [`PROJECT_RESERVED`] instead.
 const RESERVED: &[&str] = &[
     "account", "admin", "api", "assets", "demo", "device", "healthz", "invite", "login", "logout",
     "mcp", "readyz", "reset", "settings", "setup", "signup", "sso", "static", "v1", "verify",
