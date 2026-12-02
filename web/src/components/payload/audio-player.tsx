@@ -23,8 +23,12 @@ export function AudioPlayer({
 }: {
   src: string;
   mimeType?: string;
-  /** Decode for the waveform. False for external URLs not on this origin. */
-  waveform: boolean;
+  /**
+   * Decode for the waveform: true fetches `src`, a Blob is the file already in memory (a Demo
+   * org `blob:` URL, which the binary's CSP does not let `fetch` read), false draws none
+   * (external URLs not on this origin).
+   */
+  waveform: boolean | Blob;
 }) {
   const audioRef = useRef<HTMLAudioElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
@@ -45,9 +49,11 @@ export function AudioPlayer({
       if (requested || !entries.some((entry) => entry.isIntersecting)) return;
       requested = true;
       observer.disconnect();
-      loadPeaks(src, controller.signal).then((result) => {
-        if (!controller.signal.aborted && result) setPeaks(result);
-      });
+      loadPeaks(src, controller.signal, waveform instanceof Blob ? waveform : undefined).then(
+        (result) => {
+          if (!controller.signal.aborted && result) setPeaks(result);
+        },
+      );
     });
     observer.observe(track);
     return () => {

@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { ChevronDown, MoreHorizontal } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { dashboardsQuery } from "@/api/dashboards";
 import { projectRef } from "@/api/project-ref";
 import { useProject } from "@/components/shell/project-context";
@@ -16,7 +16,6 @@ import {
 import { peekDraft, subscribeDrafts, takeDraft } from "@/lib/assistant/handoff";
 import type { DashboardDraft } from "@/lib/assistant/types";
 import { OVERVIEW } from "@/lib/dashboards/overview";
-import { apiStore } from "@/lib/dashboards/store";
 import type { Dashboard } from "@/lib/dashboards/types";
 import { canManageDashboards } from "@/lib/roles";
 import type { DashboardTarget } from "./dashboard-body";
@@ -59,8 +58,7 @@ function useOpenDashboard() {
 export function DashboardSwitcher({ dashboard }: { dashboard: Dashboard | undefined }) {
   const { org, project, data } = useProject();
   const open = useOpenDashboard();
-  const store = useMemo(() => apiStore(org, project), [org, project]);
-  const list = useQuery(dashboardsQuery(org, project, store));
+  const list = useQuery(dashboardsQuery(org, project));
   const [creating, setCreating] = useState(false);
   // The new dashboard's prefill: an assistant's draft handed over (D-AS-28).
   const [initial, setInitial] = useState<DashboardDraft | undefined>();

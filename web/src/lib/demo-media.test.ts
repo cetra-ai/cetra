@@ -45,8 +45,19 @@ describe("useDemoObjectUrl", () => {
     const fetchSpy = vi.fn<typeof fetch>();
     vi.stubGlobal("fetch", fetchSpy);
     const { result } = renderHook(() => useDemoObjectUrl("data:audio/wav;base64,UklGRg=="));
-    expect(result.current).toEqual({ state: "ready", url: "blob:demo-1" });
+    expect(result.current).toEqual({ state: "ready", url: "blob:demo-1", blob: expect.any(Blob) });
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("keeps the decoded bytes of a data URL in the Blob", async () => {
+    const { result } = renderHook(() => useDemoObjectUrl("data:audio/wav;base64,UklGRg=="));
+    const media = result.current;
+    expect(media.state).toBe("ready");
+    if (media.state !== "ready") return;
+    expect(media.blob.type).toBe("audio/wav");
+    expect(new Uint8Array(await media.blob.arrayBuffer())).toEqual(
+      new Uint8Array([0x52, 0x49, 0x46, 0x46]),
+    );
   });
 
   it("is failed for an undecodable data URL", () => {
@@ -60,7 +71,13 @@ describe("useDemoObjectUrl", () => {
       vi.fn<typeof fetch>(async () => new Response(new Uint8Array([1, 2, 3]), { status: 200 })),
     );
     const { result } = renderHook(() => useDemoObjectUrl(API_URL));
-    await waitFor(() => expect(result.current).toEqual({ state: "ready", url: "blob:demo-1" }));
+    await waitFor(() =>
+      expect(result.current).toEqual({
+        state: "ready",
+        url: "blob:demo-1",
+        blob: expect.any(Blob),
+      }),
+    );
   });
 
   it("is failed for an API URL answered 404", async () => {
@@ -97,11 +114,11 @@ describe("useDemoObjectUrl", () => {
     const { result, rerender } = renderHook(({ src }: { src: string }) => useDemoObjectUrl(src), {
       initialProps: { src: "data:audio/wav;base64,UklGRg==" },
     });
-    expect(result.current).toEqual({ state: "ready", url: "blob:demo-1" });
+    expect(result.current).toEqual({ state: "ready", url: "blob:demo-1", blob: expect.any(Blob) });
 
     rerender({ src: "data:audio/wav;base64,AAAA" });
     expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:demo-1");
-    expect(result.current).toEqual({ state: "ready", url: "blob:demo-2" });
+    expect(result.current).toEqual({ state: "ready", url: "blob:demo-2", blob: expect.any(Blob) });
   });
 
   it("aborts a running fetch when src changes, and drops its result", async () => {
@@ -123,6 +140,6 @@ describe("useDemoObjectUrl", () => {
 
     rerender({ src: "data:audio/wav;base64,UklGRg==" });
     expect(signals[0]?.aborted).toBe(true);
-    expect(result.current).toEqual({ state: "ready", url: "blob:demo-1" });
+    expect(result.current).toEqual({ state: "ready", url: "blob:demo-1", blob: expect.any(Blob) });
   });
 });

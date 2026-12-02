@@ -102,9 +102,9 @@ function DemoMedia({
   if (media.state === "failed") {
     return <MediaChip uri={uri} mimeType={mime} />;
   }
-  // The binary's CSP refuses `fetch(blob:)` (`connect-src`), so the waveform is drawn only on the dev server.
+  // The waveform decodes the Blob itself: the binary's CSP refuses `fetch(blob:)` (`connect-src`).
   return audio ? (
-    <AudioPlayer key={media.url} src={media.url} mimeType={mime} waveform={import.meta.env.DEV} />
+    <AudioPlayer key={media.url} src={media.url} mimeType={mime} waveform={media.blob} />
   ) : (
     <ImageMedia src={media.url} />
   );

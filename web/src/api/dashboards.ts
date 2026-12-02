@@ -1,39 +1,44 @@
 import { keepPreviousData, queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
-import { useMemo } from "react";
 import {
-  apiStore,
-  type DashboardStore,
+  createDashboard,
   dashboardKey,
   dashboardsKey,
+  deleteDashboard,
+  getDashboard,
+  getOverview,
+  listDashboards,
   overviewKey,
+  resetOverview,
+  saveOverview,
+  updateDashboard,
 } from "@/lib/dashboards/store";
-import type { SaveOverview } from "@/lib/dashboards/types";
+import type { CreateDashboard, SaveOverview, UpdateDashboard } from "@/lib/dashboards/types";
 import { $api } from "./client";
 import { problemOf } from "./problem";
 import { projectRef } from "./project-ref";
 import type { Schema } from "./types";
 
 /** Every dashboard of the project, without definitions. */
-export function dashboardsQuery(org: string, project: string, store: DashboardStore) {
+export function dashboardsQuery(org: string, project: string) {
   return queryOptions({
     queryKey: dashboardsKey(org, project),
-    queryFn: () => store.list(),
+    queryFn: () => listDashboards(org, project),
   });
 }
 
 /** One dashboard with its definition. */
-export function dashboardQuery(org: string, project: string, id: string, store: DashboardStore) {
+export function dashboardQuery(org: string, project: string, id: string) {
   return queryOptions({
     queryKey: dashboardKey(org, project, id),
-    queryFn: () => store.get(id),
+    queryFn: () => getDashboard(org, project, id),
   });
 }
 
 /** The project's stored Overview, or null while it shows the built-in preset. */
-export function overviewQuery(org: string, project: string, store: DashboardStore) {
+export function overviewQuery(org: string, project: string) {
   return queryOptions({
     queryKey: overviewKey(org, project),
-    queryFn: () => store.getOverview(),
+    queryFn: () => getOverview(org, project),
   });
 }
 
@@ -85,30 +90,27 @@ function useInvalidateOverview(org: string, project: string) {
 
 /** Saves the project's Overview: the first save creates it, a later one names the version read. */
 export function useSaveOverview(org: string, project: string) {
-  const store = useMemo(() => apiStore(org, project), [org, project]);
   const invalidate = useInvalidateOverview(org, project);
   return useMutation({
-    mutationFn: (body: SaveOverview) => store.saveOverview(body),
+    mutationFn: (body: SaveOverview) => saveOverview(org, project, body),
     onSuccess: invalidate,
   });
 }
 
 /** Deletes the project's stored Overview, so the built-in preset shows again. */
 export function useResetOverview(org: string, project: string) {
-  const store = useMemo(() => apiStore(org, project), [org, project]);
   const invalidate = useInvalidateOverview(org, project);
   return useMutation({
-    mutationFn: () => store.resetOverview(),
+    mutationFn: () => resetOverview(org, project),
     onSuccess: invalidate,
   });
 }
 
 /** Creates a dashboard. Its body is `{name, description?, definition}`. */
 export function useCreateDashboard(org: string, project: string) {
-  const store = useMemo(() => apiStore(org, project), [org, project]);
   const invalidate = useInvalidateDashboards(org, project);
   return useMutation({
-    mutationFn: (body: Parameters<DashboardStore["create"]>[0]) => store.create(body),
+    mutationFn: (body: CreateDashboard) => createDashboard(org, project, body),
     onSuccess: invalidate,
   });
 }
@@ -118,20 +120,18 @@ export function useCreateDashboard(org: string, project: string) {
  * with a `409`, which `isStaleDashboard` detects.
  */
 export function useUpdateDashboard(org: string, project: string, id: string) {
-  const store = useMemo(() => apiStore(org, project), [org, project]);
   const invalidate = useInvalidateDashboards(org, project, id);
   return useMutation({
-    mutationFn: (body: Parameters<DashboardStore["update"]>[1]) => store.update(id, body),
+    mutationFn: (body: UpdateDashboard) => updateDashboard(org, project, id, body),
     onSuccess: invalidate,
   });
 }
 
 /** Deletes a dashboard. */
 export function useDeleteDashboard(org: string, project: string, id: string) {
-  const store = useMemo(() => apiStore(org, project), [org, project]);
   const invalidate = useInvalidateDashboards(org, project, id);
   return useMutation({
-    mutationFn: () => store.remove(id),
+    mutationFn: () => deleteDashboard(org, project, id),
     onSuccess: invalidate,
   });
 }

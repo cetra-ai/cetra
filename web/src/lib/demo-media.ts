@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 
 export type DemoObjectUrl =
   | { state: "loading" }
-  | { state: "ready"; url: string }
+  | { state: "ready"; url: string; blob: Blob }
   | { state: "failed" };
 
 /** `data:<mime>[;<param>…];base64,<payload>`; parameters such as `codecs=…` are allowed. */
@@ -30,7 +30,7 @@ export function dataUrlToBlob(src: string): Blob | undefined {
 }
 
 /**
- * `src` (a Demo org media API URL or a `data:` URL) as a `blob:` object URL (D-C-35): a `data:` URL
+ * `src` (a Demo org media API URL or a `data:` URL) as a `blob:` object URL and its Blob (D-C-35): a `data:` URL
  * is decoded with `dataUrlToBlob`, anything else is fetched with the global (wrapped) `fetch`.
  * A non-ok answer, a fetch error or an undecodable `data:` URL is `failed`. The URL is revoked
  * when `src` changes or the component unmounts; a load still running then is aborted and its
@@ -52,7 +52,7 @@ export function useDemoObjectUrl(src: string): DemoObjectUrl {
           return;
         }
         url = URL.createObjectURL(blob);
-        setMedia({ state: "ready", url });
+        setMedia({ state: "ready", url, blob });
         return;
       }
       try {
@@ -69,7 +69,7 @@ export function useDemoObjectUrl(src: string): DemoObjectUrl {
           return;
         }
         url = URL.createObjectURL(blob);
-        setMedia({ state: "ready", url });
+        setMedia({ state: "ready", url, blob });
       } catch {
         if (!controller.signal.aborted) {
           setMedia({ state: "failed" });

@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { MoreHorizontal } from "lucide-react";
-import { type ComponentProps, type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ComponentProps, type ReactNode, useEffect, useState } from "react";
 import type { Layout as GridLayout } from "react-grid-layout";
 import {
   dashboardQuery,
@@ -45,7 +45,7 @@ import {
   withLayouts,
 } from "@/lib/dashboards/draft";
 import { OVERVIEW } from "@/lib/dashboards/overview";
-import { apiStore, overviewKey } from "@/lib/dashboards/store";
+import { overviewKey } from "@/lib/dashboards/store";
 import type { Dashboard, Definition, Layout, Widget } from "@/lib/dashboards/types";
 import { type FieldIssue, validateDefinition } from "@/lib/dashboards/validate";
 import { canManageDashboards } from "@/lib/roles";
@@ -134,7 +134,6 @@ function DashboardGrid({
   const ref = projectRef(org, project);
   const queryClient = useQueryClient();
   const narrow = useIsMobile();
-  const store = useMemo(() => apiStore(org, project), [org, project]);
   const custom = target.kind === "custom" ? target.dashboard : undefined;
   const update = useUpdateDashboard(org, project, custom?.id ?? "");
   const saveOverview = useSaveOverview(org, project);
@@ -376,7 +375,7 @@ function DashboardGrid({
     setOpen(null);
     if (custom !== undefined) {
       void queryClient.invalidateQueries({
-        queryKey: dashboardQuery(org, project, custom.id, store).queryKey,
+        queryKey: dashboardQuery(org, project, custom.id).queryKey,
       });
     } else {
       void queryClient.invalidateQueries({ queryKey: overviewKey(org, project) });
