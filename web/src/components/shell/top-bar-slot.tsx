@@ -7,22 +7,19 @@ type SlotContextValue = {
   setSlot: (slot: HTMLElement | null) => void;
   start: HTMLElement | null;
   setStart: (start: HTMLElement | null) => void;
-  demo: HTMLElement | null;
-  setDemo: (demo: HTMLElement | null) => void;
 };
 
 const SlotContext = createContext<SlotContextValue | null>(null);
 
 /**
- * Holds the top bar's slots: the item slot pages portal their crumb into, the start slot at the
- * bar's far left (the project sidebar's toggle), and the demo slot for the demo-org pill.
+ * Holds the top bar's slots: the item slot pages portal their crumb into, and the start slot at
+ * the bar's far left (the project sidebar's toggle).
  */
 export function TopBarSlotProvider({ children }: { children: ReactNode }) {
   const [slot, setSlot] = useState<HTMLElement | null>(null);
   const [start, setStart] = useState<HTMLElement | null>(null);
-  const [demo, setDemo] = useState<HTMLElement | null>(null);
   return (
-    <SlotContext.Provider value={{ slot, setSlot, start, setStart, demo, setDemo }}>
+    <SlotContext.Provider value={{ slot, setSlot, start, setStart }}>
       {children}
     </SlotContext.Provider>
   );
@@ -68,27 +65,4 @@ export function TopBarCrumb({ children }: { children: ReactNode }) {
     </>,
     context.slot,
   );
-}
-
-/** The demo slot, rendered by the top bar on the right before the action controls. */
-export function TopBarDemoTarget() {
-  const context = useContext(SlotContext);
-  return <div ref={context?.setDemo} className="flex shrink-0 items-center empty:hidden" />;
-}
-
-/**
- * Content for the top bar's demo pill slot. Renders inline outside TopBarLayout (e.g. isolated
- * unit tests), suppresses the pre-ref pass inside TopBarLayout, and portals into TopBarDemoTarget.
- */
-export function TopBarDemo({ children }: { children: ReactNode }) {
-  const context = useContext(SlotContext);
-  if (context === null) {
-    // Outside TopBarLayout (e.g. isolated unit tests): render inline.
-    return <>{children}</>;
-  }
-  if (!context.demo) {
-    // Inside TopBarLayout on initial pass before target ref attaches: avoid inline flash.
-    return null;
-  }
-  return createPortal(children, context.demo);
 }

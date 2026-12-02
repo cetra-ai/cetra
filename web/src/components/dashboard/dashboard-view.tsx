@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import { dashboardQuery, overviewQuery, WIDGET_QUERY_PATH } from "@/api/dashboards";
 import { problemMessage, problemOf } from "@/api/problem";
 import { FilterBar } from "@/components/filter-bar/filter-bar";
@@ -16,7 +16,7 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { useDashboardStore } from "@/lib/dashboards/store";
+import { apiStore } from "@/lib/dashboards/store";
 import type { Widget as WidgetModel } from "@/lib/dashboards/types";
 import { hasTopLevelOr, serializeChip } from "@/lib/dsl/dsl";
 import { isEmbedMode } from "@/lib/embed";
@@ -48,7 +48,7 @@ export function DashboardView({
   const { org, project } = useProject();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { store } = useDashboardStore(org, project);
+  const store = useMemo(() => apiStore(org, project), [org, project]);
   const dashboard = useQuery({
     ...dashboardQuery(org, project, dashboardId ?? "", store),
     enabled: dashboardId !== undefined,

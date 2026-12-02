@@ -50,7 +50,7 @@ it('renders AssistantPanel with layout="embed", hides the Close button, selects 
   ).toBeNull();
 });
 
-it("does not render TopBar, DemoBanner, or ProjectSidebar in embed mode", async () => {
+it("does not render TopBar or ProjectSidebar in embed mode", async () => {
   resetEmbedModeForTests(true);
   server.use(
     ...assistantHandlers(0),
@@ -68,7 +68,6 @@ it("does not render TopBar, DemoBanner, or ProjectSidebar in embed mode", async 
             slug: "acme",
             name: "Acme",
             role: "viewer",
-            demo: true,
           },
         ],
       }),
@@ -79,7 +78,6 @@ it("does not render TopBar, DemoBanner, or ProjectSidebar in embed mode", async 
 
   await screen.findByRole("region", { name: "Assistant" });
   expect(screen.queryByRole("navigation", { name: "Breadcrumb" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("status", { name: "Demo" })).not.toBeInTheDocument();
   expect(document.querySelector("[data-slot='sidebar']")).not.toBeInTheDocument();
   expect(screen.queryByRole("link", { name: "Traces" })).not.toBeInTheDocument();
 });

@@ -1,6 +1,7 @@
 import { screen, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { expect, it } from "vitest";
+import { DEMO_MEMBERSHIP } from "@/lib/demo-org";
 import { server } from "@/mocks/node";
 import { ORG_ID, PROJECT_ID } from "@/test/fixtures";
 import { problemResponse } from "@/test/problem";
@@ -16,7 +17,7 @@ const NEW_PROJECT_ID = "01900000-0000-7000-8000-000000000020";
 type Role = "owner" | "admin" | "member" | "viewer";
 
 function org(id: string, slug: string, name: string, role: Role) {
-  return { id, slug, name, role, demo: false };
+  return { id, slug, name, role };
 }
 
 function project(id: string, orgId: string, slug: string, name: string, role: Role) {
@@ -89,6 +90,20 @@ function stubTwoOrgs() {
     ],
   });
 }
+
+it("does not offer the Demo org", async () => {
+  stubMe([org(ORG_ID, "acme", "Acme", "owner"), DEMO_MEMBERSHIP]);
+  stubProjects({
+    acme: [project(PROJECT_ID, ORG_ID, "support-bot", "Support bot", "admin")],
+    demo: [project(DOCS_ID, DEMO_MEMBERSHIP.id, "story", "Story project", "owner")],
+  });
+  stubCode("init", "laptop");
+
+  await renderApp("/device?code=1234");
+
+  expect(await screen.findByRole("radio", { name: "Acme / Support bot" })).toBeInTheDocument();
+  expect(screen.queryByRole("radio", { name: "Acme / Story project" })).toBeNull();
+});
 
 it("reads the code and the project from the raw query string", async () => {
   stubTwoOrgs();

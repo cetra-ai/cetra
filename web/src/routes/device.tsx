@@ -20,6 +20,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { isDemoOrg } from "@/lib/demo-org";
 import { PRODUCT_NAME } from "@/product";
 
 export const Route = createFileRoute("/device")({
@@ -78,7 +79,7 @@ function DevicePage() {
       key={code}
       code={code}
       project={project}
-      orgs={me.orgs.filter((org) => !org.demo)}
+      orgs={me.orgs.filter((org) => !isDemoOrg(org.slug))}
     />
   );
 }

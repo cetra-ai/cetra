@@ -14,6 +14,7 @@ import { OrDivider, ProviderButtons } from "@/components/auth/provider-buttons";
 import { FormError } from "@/components/form/form-error";
 import { SubmitButton } from "@/components/form/submit-button";
 import { TextField } from "@/components/form/text-field";
+import { withDemoOrg } from "@/lib/demo-org";
 
 export const Route = createFileRoute("/signup")({
   loader: ({ context }) => context.queryClient.ensureQueryData(authConfigQuery),
@@ -144,7 +145,7 @@ function SignupForm({ onCheckEmail }: { onCheckEmail: (email: string) => void })
           }
           if (data.me !== undefined) {
             clearUserData(queryClient);
-            queryClient.setQueryData(meQuery.queryKey, data.me);
+            queryClient.setQueryData(meQuery.queryKey, withDemoOrg(data.me));
             void navigate({ to: "/" });
             return;
           }

@@ -8,16 +8,13 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { act, render, screen, within } from "@testing-library/react";
-import { HttpResponse, http } from "msw";
 import { type ReactNode, Suspense } from "react";
 import { expect, it } from "vitest";
 import { pageOf } from "@/components/shell/page-crumb";
 import { TopBarLayout } from "@/components/shell/top-bar-layout";
-import { TopBarCrumb, TopBarDemo } from "@/components/shell/top-bar-slot";
+import { TopBarCrumb } from "@/components/shell/top-bar-slot";
 import { ThemeProvider } from "@/components/theme-provider";
-import { server } from "@/mocks/node";
 import { renderApp } from "@/test/render";
-import me from "../../../../fixtures/api/static/me.json";
 
 it("finds the page a project path is on", () => {
   expect(pageOf("/acme/support-bot/traces", "acme", "support-bot")?.label).toBe("Traces");
@@ -48,21 +45,6 @@ it("shows no page heading on org pages", async () => {
   expect(await screen.findByRole("list", { name: "Projects" })).toBeInTheDocument();
   const crumb = screen.getByRole("navigation", { name: "Breadcrumb" });
   expect(within(crumb).queryByRole("heading")).not.toBeInTheDocument();
-});
-
-it("marks the demo org", async () => {
-  server.use(
-    http.get("/api/auth/me", () =>
-      HttpResponse.json({
-        ...me,
-        orgs: me.orgs.map((org) => ({ ...org, demo: true })),
-      }),
-    ),
-  );
-  await renderApp("/acme/support-bot/traces");
-
-  const trigger = await screen.findByRole("button", { name: "Acme" });
-  expect(trigger).toHaveTextContent("Demo");
 });
 
 /** A project route whose traces page renders `child` inside the top bar layout. */
@@ -114,18 +96,4 @@ it("renders a page's crumb after the page", async () => {
 it("TopBarCrumb renders nothing without the layout", () => {
   render(<TopBarCrumb>Item</TopBarCrumb>);
   expect(screen.queryByText("Item")).not.toBeInTheDocument();
-});
-
-it("portals TopBarDemo into the top bar inside TopBarLayout", async () => {
-  await renderCrumb(<TopBarDemo>Demo pill</TopBarDemo>);
-
-  const pill = await screen.findByText("Demo pill");
-  expect(pill.closest("header")).not.toBeNull();
-});
-
-it("TopBarDemo renders inline without the layout", () => {
-  render(<TopBarDemo>Demo pill</TopBarDemo>);
-  const pill = screen.getByText("Demo pill");
-  expect(pill).toBeInTheDocument();
-  expect(pill.closest("header")).toBeNull();
 });
