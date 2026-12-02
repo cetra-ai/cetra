@@ -115,15 +115,21 @@ export function TemplateTab({
   if (!editing) {
     return (
       <div className="flex flex-col gap-4">
-        <div className="flex justify-end gap-2">
-          <Link
-            to="/$org/$project/traces"
-            params={{ org, project }}
-            search={tracesSearchFor(prompt.name, version.version, "7d")}
-            className="self-center text-body text-foreground/80 underline-offset-4 hover:text-foreground hover:underline"
+        <div className="flex items-center justify-end gap-2">
+          <Button
+            asChild
+            variant="outline"
+            size="sm"
+            className="font-normal text-foreground/80 hover:text-foreground"
           >
-            Traces
-          </Link>
+            <Link
+              to="/$org/$project/traces"
+              params={{ org, project }}
+              search={tracesSearchFor(prompt.name, version.version, "7d")}
+            >
+              Traces
+            </Link>
+          </Button>
           <DisabledReason reason={canManage ? undefined : VIEWER_REASON}>
             <Button
               type="button"

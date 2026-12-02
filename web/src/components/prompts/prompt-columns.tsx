@@ -1,10 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
+import { cn } from "cn";
 import { promptSettingsQuery } from "@/api/queries-prompts";
 import type { Schema } from "@/api/types";
 import type { DataTableColumn } from "@/components/data-table/data-table";
 import { LabelChip } from "@/components/prompts/label-chip";
 import { RelativeTime } from "@/components/relative-time";
 import { useProject } from "@/components/shell/project-context";
+import { categoryClasses } from "@/lib/colors";
 
 type Prompt = Schema<"Prompt">;
 
@@ -77,14 +79,37 @@ export const PROMPT_COLUMNS: DataTableColumn<Prompt>[] = [
     enableSorting: false,
     cell: ({ row }) =>
       row.original.tags.length > 0 ? (
-        <span className="block truncate text-muted-foreground">{row.original.tags.join(", ")}</span>
-      ) : null,
+        <span className="flex min-w-0 items-center gap-1">
+          {row.original.tags.slice(0, 3).map((tag) => (
+            <span
+              key={tag}
+              className={`text-caption ${cn(
+                "inline-flex max-w-24 truncate rounded-full border px-2 py-0.5 leading-none",
+                categoryClasses(tag).pill,
+              )}`}
+            >
+              {tag}
+            </span>
+          ))}
+          {row.original.tags.length > 3 ? (
+            <span className="text-caption text-muted-foreground">
+              +{row.original.tags.length - 3}
+            </span>
+          ) : null}
+        </span>
+      ) : (
+        <span className="text-muted-foreground">—</span>
+      ),
   },
   {
     id: "updated",
-    size: 120,
+    size: 112,
     header: "Updated",
     enableSorting: false,
-    cell: ({ row }) => <RelativeTime value={row.original.updated_at} />,
+    cell: ({ row }) => (
+      <span className="font-mono text-caption text-muted-foreground tabular-nums">
+        <RelativeTime value={row.original.updated_at} />
+      </span>
+    ),
   },
 ];

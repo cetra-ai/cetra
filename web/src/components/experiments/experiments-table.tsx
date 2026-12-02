@@ -141,21 +141,21 @@ export function ExperimentsTable(props: {
     <>
       <div className="overflow-hidden rounded-lg border border-border/75 bg-card card-elevated">
         <Table aria-label="Experiments">
-          <TableHeader>
+          <TableHeader className="sticky top-0 z-10 bg-surface">
             <TableRow>
-              <TableHead>
+              <TableHead className="w-9">
                 <span className="sr-only">Select</span>
               </TableHead>
               <TableHead>Name</TableHead>
               {hideDataset ? null : <TableHead>Dataset</TableHead>}
               <TableHead>Status</TableHead>
               <TableHead>Scores</TableHead>
-              <TableHead>Errors</TableHead>
-              <TableHead>Latency</TableHead>
-              <TableHead>Cost</TableHead>
-              <TableHead>Results</TableHead>
-              <TableHead>Created</TableHead>
-              <TableHead>
+              <TableHead className="text-right">Errors</TableHead>
+              <TableHead className="text-right">Latency</TableHead>
+              <TableHead className="text-right">Cost</TableHead>
+              <TableHead className="text-right">Results</TableHead>
+              <TableHead className="text-right">Created</TableHead>
+              <TableHead className="w-10">
                 <span className="sr-only">Actions</span>
               </TableHead>
             </TableRow>
@@ -176,7 +176,7 @@ export function ExperimentsTable(props: {
                   data-experiment-id={row.id}
                   tabIndex={onOpen ? 0 : undefined}
                   aria-selected={openId === row.id}
-                  className={onOpen ? "cursor-pointer" : undefined}
+                  className={onOpen ? "cursor-pointer [&>td]:py-2.5" : "[&>td]:py-2.5"}
                   onKeyDown={
                     onOpen
                       ? (event) => {
@@ -228,18 +228,22 @@ export function ExperimentsTable(props: {
                     </div>
                   </TableCell>
                   {hideDataset ? null : (
-                    <TableCell>
+                    <TableCell className="max-w-44 truncate">
                       {row.dataset_id !== undefined ? (
                         <Link
                           to="/$org/$project/datasets/$datasetId"
                           params={{ org, project, datasetId: row.dataset_id }}
                           state={backState}
-                          className="rounded-sm underline-offset-4 outline-none hover:underline focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 focus-visible:outline-solid"
+                          title={`${row.dataset_name} v${row.dataset_version}`}
+                          className="block truncate rounded-sm text-foreground/85 underline-offset-4 outline-none hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 focus-visible:outline-solid"
                         >
                           {`${row.dataset_name} v${row.dataset_version}`}
                         </Link>
                       ) : (
-                        <span>
+                        <span
+                          className="block truncate"
+                          title={`${row.dataset_name} v${row.dataset_version} (deleted)`}
+                        >
                           {`${row.dataset_name} v${row.dataset_version} `}
                           <span className="text-muted-foreground">(deleted)</span>
                         </span>
@@ -258,14 +262,14 @@ export function ExperimentsTable(props: {
                       beforeName={previousExperiment?.name}
                     />
                   </TableCell>
-                  <TableCell>
+                  <TableCell className="text-right">
                     <SummaryCell
                       state={summary}
                       render={(value) => (
                         <span
                           className={
                             value.error_count > 0
-                              ? "font-mono tabular-nums text-status-error"
+                              ? "font-mono font-medium tabular-nums text-status-error"
                               : "font-mono tabular-nums text-muted-foreground"
                           }
                         >
@@ -274,11 +278,11 @@ export function ExperimentsTable(props: {
                       )}
                     />
                   </TableCell>
-                  <TableCell>
+                  <TableCell className="text-right">
                     <SummaryCell
                       state={summary}
                       render={(value) => (
-                        <span className="font-mono text-muted-foreground tabular-nums">
+                        <span className="font-mono text-caption text-muted-foreground tabular-nums">
                           {value.latency_p50_ns === undefined
                             ? "—"
                             : `${formatDuration(value.latency_p50_ns)} · p95 ${
@@ -290,20 +294,20 @@ export function ExperimentsTable(props: {
                       )}
                     />
                   </TableCell>
-                  <TableCell>
+                  <TableCell className="text-right">
                     <SummaryCell
                       state={summary}
                       render={(value) => (
-                        <span className="font-mono tabular-nums">
+                        <span className="font-mono text-caption text-muted-foreground tabular-nums">
                           {formatCost(value.cost_total)}
                         </span>
                       )}
                     />
                   </TableCell>
-                  <TableCell className="font-mono text-muted-foreground tabular-nums">
+                  <TableCell className="text-right font-mono text-caption text-muted-foreground tabular-nums">
                     {`${row.result_count} / ${expectedRuns(row)}`}
                   </TableCell>
-                  <TableCell className="font-mono text-caption text-muted-foreground tabular-nums">
+                  <TableCell className="text-right font-mono text-caption text-muted-foreground tabular-nums">
                     <Tooltip>
                       <TooltipTrigger asChild>
                         <span>{formatRelative(row.created_at, now)}</span>
@@ -583,7 +587,11 @@ export function StatusBadge({ experiment }: { experiment: Schema<"Experiment"> }
       const started = Date.parse(experiment.created_at);
       const stale = !Number.isNaN(started) && Date.now() - started > STALE_RUNNING_MS;
       return (
-        <Badge variant="outline" className="border-primary/25 bg-primary/10 text-primary">
+        <Badge
+          variant="outline"
+          className="border-status-info/30 bg-status-info/12 text-status-info"
+        >
+          <span aria-hidden="true" className="size-1.5 rounded-full bg-status-info" />
           {stale
             ? `Running · started ${formatRelative(experiment.created_at, Date.now())}`
             : "Running"}

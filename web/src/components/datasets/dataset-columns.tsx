@@ -23,14 +23,14 @@ const STATUS_DOT: Record<string, string> = {
 export const DATASET_COLUMNS: DataTableColumn<Schema<"Dataset">>[] = [
   {
     id: "name",
-    size: 240,
+    size: 176,
     header: "Name",
     enableSorting: false,
     cell: ({ row }) => <NameCell dataset={row.original} />,
   },
   {
     id: "description",
-    size: 280,
+    size: 168,
     header: "Description",
     enableSorting: false,
     meta: { grow: true },
@@ -39,19 +39,23 @@ export const DATASET_COLUMNS: DataTableColumn<Schema<"Dataset">>[] = [
         <span className="block truncate text-muted-foreground" title={row.original.description}>
           {row.original.description}
         </span>
-      ) : null,
+      ) : (
+        <span className="text-muted-foreground">—</span>
+      ),
   },
   {
     id: "items",
-    size: 80,
+    size: 64,
     header: "Items",
     enableSorting: false,
     meta: { align: "right" },
-    cell: ({ row }) => <span className="num">{row.original.item_count}</span>,
+    cell: ({ row }) => (
+      <span className="num text-foreground/90">{row.original.item_count.toLocaleString()}</span>
+    ),
   },
   {
     id: "version",
-    size: 72,
+    size: 64,
     header: "Version",
     enableSorting: false,
     cell: ({ row }) => (
@@ -60,22 +64,30 @@ export const DATASET_COLUMNS: DataTableColumn<Schema<"Dataset">>[] = [
   },
   {
     id: "experiments",
-    size: 104,
+    size: 84,
     header: "Experiments",
     enableSorting: false,
     meta: { align: "right" },
-    cell: ({ row }) => <span className="num">{row.original.experiment_count}</span>,
+    cell: ({ row }) => (
+      <span
+        className={
+          row.original.experiment_count > 0 ? "num text-foreground/90" : "num text-muted-foreground"
+        }
+      >
+        {row.original.experiment_count.toLocaleString()}
+      </span>
+    ),
   },
   {
     id: "last-experiment",
-    size: 232,
+    size: 184,
     header: "Last experiment",
     enableSorting: false,
     cell: ({ row }) => <LastExperimentCell datasetId={row.original.id} />,
   },
   {
     id: "score",
-    size: 152,
+    size: 128,
     header: "Score",
     enableSorting: false,
     meta: { align: "right" },
@@ -83,17 +95,25 @@ export const DATASET_COLUMNS: DataTableColumn<Schema<"Dataset">>[] = [
   },
   {
     id: "created",
-    size: 104,
+    size: 80,
     header: "Created",
     enableSorting: false,
-    cell: ({ row }) => <RelativeTime value={row.original.created_at} />,
+    cell: ({ row }) => (
+      <span className="font-mono text-caption text-muted-foreground tabular-nums">
+        <RelativeTime value={row.original.created_at} />
+      </span>
+    ),
   },
   {
     id: "updated",
-    size: 104,
+    size: 80,
     header: "Updated",
     enableSorting: false,
-    cell: ({ row }) => <RelativeTime value={row.original.updated_at} />,
+    cell: ({ row }) => (
+      <span className="font-mono text-caption text-muted-foreground tabular-nums">
+        <RelativeTime value={row.original.updated_at} />
+      </span>
+    ),
   },
 ];
 

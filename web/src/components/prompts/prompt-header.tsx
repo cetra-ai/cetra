@@ -203,7 +203,7 @@ export function PromptHeader({
             type="button"
             variant="outline"
             size="sm"
-            className="font-normal text-foreground/80 hover:text-foreground"
+            className="border-status-error/25 font-normal text-status-error/85 hover:border-status-error/45 hover:bg-status-error/10 hover:text-status-error"
             disabled={!canManage}
             onClick={() => {
               setDeleting(true);
@@ -222,7 +222,11 @@ export function PromptHeader({
       >
         {labels.map((label) =>
           label === "latest" ? (
-            <Badge key={label} variant="outline">
+            <Badge
+              key={label}
+              variant="outline"
+              className="border-border/75 bg-muted/60 font-normal text-foreground/85"
+            >
               latest
             </Badge>
           ) : (

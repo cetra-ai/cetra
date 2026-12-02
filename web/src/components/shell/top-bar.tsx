@@ -70,7 +70,7 @@ export function TopBar() {
             <span aria-hidden="true" className={SEPARATOR_CLASS}>
               /
             </span>
-            <h1 className="truncate text-body font-medium">{page.label}</h1>
+            <h1 className="shrink-0 text-body font-medium">{page.label}</h1>
             <TopBarSlotTarget />
           </>
         ) : null}

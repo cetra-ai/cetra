@@ -42,10 +42,10 @@ const ALL = "all";
 /** The newest runs the trend plots. */
 const TREND_RUNS = 25;
 
-const STATUS_COUNTS: { status: ExperimentStatus; label: string }[] = [
-  { status: "running", label: "Running" },
-  { status: "completed", label: "Completed" },
-  { status: "failed", label: "Failed" },
+const STATUS_COUNTS: { status: ExperimentStatus; label: string; dot: string }[] = [
+  { status: "running", label: "Running", dot: "bg-status-info" },
+  { status: "completed", label: "Completed", dot: "bg-status-ok" },
+  { status: "failed", label: "Failed", dot: "bg-status-error" },
 ];
 
 const STATUS_LABEL: Record<ExperimentStatus, string> = {
@@ -222,6 +222,7 @@ function ExperimentsPage() {
           chips={STATUS_COUNTS.map((entry) => ({
             value: entry.status,
             label: entry.label,
+            dot: entry.dot,
             count: rows.filter((row) => row.status === entry.status).length,
           }))}
           active={status}
