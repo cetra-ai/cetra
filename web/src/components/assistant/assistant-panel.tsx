@@ -422,11 +422,10 @@ function adapterLabel(adapter: string, baseUrl: string | undefined): string {
 type Connection = { name: string; detail: string };
 
 /** "Answers use <connection> (<provider>, <model>). What the assistant reads is sent …". */
-function Disclosure({ name, detail, inTooltip = false }: Connection & { inTooltip?: boolean }) {
+function Disclosure({ name, detail }: Connection) {
   return (
     <>
-      Answers use{" "}
-      <span className={inTooltip ? "font-semibold" : "font-medium text-foreground"}>{name}</span>
+      Answers use <span className="font-medium text-foreground">{name}</span>
       {detail === "" ? "" : ` (${detail})`}. What the assistant reads is sent to that provider.
     </>
   );
@@ -449,7 +448,7 @@ function ConnectionLine({ name, detail }: Connection) {
       </TooltipTrigger>
       <TooltipContent className="z-[60] max-w-64">
         <span className="block">
-          <Disclosure name={name} detail={detail} inTooltip />
+          <Disclosure name={name} detail={detail} />
         </span>
       </TooltipContent>
     </Tooltip>
