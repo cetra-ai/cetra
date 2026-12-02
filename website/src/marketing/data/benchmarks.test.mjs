@@ -4,6 +4,8 @@ import {
   barPercent,
   competitorNames,
   findResult,
+  formatEntry,
+  formatRange,
   formatRatio,
   formatValue,
   lead,
@@ -13,7 +15,7 @@ import {
 } from "./benchmarks.mjs";
 
 const data = () => structuredClone(loadBenchmarks());
-const today = () => new Date("2026-12-01T00:00:00Z");
+const today = () => new Date("2026-12-02T00:00:00Z");
 const find = (d, id) => d.results.find((r) => r.id === id);
 
 test("the file is valid", () => {
@@ -90,11 +92,11 @@ test("competitorNames lists the competitors, or the one there is", () => {
 test("lead picks the best comparable competitor", () => {
   const d = loadBenchmarks();
   const cases = [
-    ["ingest-rate", "langfuse", "27.4×"],
-    ["visibility-lag", "laminar", "233×"],
-    ["search-rare", "laminar", "13.5×"],
-    ["disk", "langfuse", "11×"],
-    ["idle-memory", "phoenix", "8.2×"],
+    ["ingest-rate", "langfuse", "40.3×"],
+    ["visibility-lag", "phoenix", "19.5×"],
+    ["search-rare", "laminar", "11.2×"],
+    ["disk", "phoenix", "10.2×"],
+    ["idle-memory", "phoenix", "6.1×"],
   ];
   for (const [id, who, ratio] of cases) {
     const best = lead(findResult(d, id));
@@ -107,12 +109,15 @@ test("lead ignores values with another hit count, and returns null when none is 
   const d = data();
   assert.equal(lead(findResult(d, "search-chinese")), null);
   assert.equal(lead(findResult(d, "search-long")).id, "laminar");
-  findResult(d, "search-long").values.langfuse.value = 1;
+  const lf = findResult(d, "search-long").values.langfuse;
+  lf.value = 1;
+  delete lf.min;
+  delete lf.max;
   assert.deepEqual(validate(d, today()), []);
 });
 
 test("lead ignores values with a note", () => {
-  assert.equal(lead(findResult(loadBenchmarks(), "load-visibility")).id, "laminar");
+  assert.equal(lead(findResult(loadBenchmarks(), "load-visibility")).id, "langfuse");
 });
 
 test("findResult throws on an unknown id", () => {
@@ -121,19 +126,32 @@ test("findResult throws on an unknown id", () => {
 
 test("a result where a comparable competitor is better is rejected", () => {
   const d = data();
-  find(d, "trace-list").values.langfuse.value = 1;
+  const lf = find(d, "trace-list").values.langfuse;
+  lf.value = 1;
+  delete lf.min;
+  delete lf.max;
+  delete lf.p95;
   assert.ok(validate(d, today()).includes("trace-list: cetra does not lead (langfuse is better)"));
 });
 
 test("a tie is accepted", () => {
   const d = data();
-  find(d, "trace-list").values.langfuse.value = find(d, "trace-list").values.cetra.value;
+  const row = find(d, "trace-list");
+  row.values.langfuse.value = row.values.cetra.value;
+  delete row.values.langfuse.min;
+  delete row.values.langfuse.max;
+  delete row.values.langfuse.p95;
   assert.deepEqual(validate(d, today()), []);
 });
 
 test("a better competitor value with a note is accepted", () => {
   const d = data();
-  find(d, "trace-list").values.phoenix.value = 1;
+  const ph = find(d, "trace-list").values.phoenix;
+  ph.value = 1;
+  ph.note = "on 100k spans";
+  delete ph.min;
+  delete ph.max;
+  delete ph.p95;
   assert.deepEqual(validate(d, today()), []);
 });
 
@@ -252,7 +270,7 @@ test("the date", () => {
   assert.ok(validate(d2, today()).includes("date is in the future"));
 
   const d3 = data();
-  d3.date = "2026-12-02";
+  d3.date = "2026-12-03";
   assert.deepEqual(validate(d3, today()), []);
 });
 
@@ -294,8 +312,112 @@ test("formatValue rounds before picking the unit and decimals", () => {
 test("a headline lead that rounds to 1× is rejected", () => {
   const b = data();
   const r = b.results.find((x) => x.id === "idle-memory");
-  r.values.phoenix.value = 103; // 1.03× cetra's 100.3
-  r.values.laminar.value = 103;
-  r.values.langfuse.value = 103;
+  for (const id of ["phoenix", "laminar", "langfuse"]) {
+    r.values[id].value = 89; // 1.03× cetra's 86.7
+    delete r.values[id].min;
+    delete r.values[id].max;
+  }
   assert.ok(validate(b, today()).includes("headline idle-memory: no comparable value cetra beats"));
+});
+
+test("formatEntry formats numeric values and timeouts", () => {
+  assert.equal(formatEntry({ value: 40281.3 }, "spans/s"), "40,281 spans/s");
+  assert.equal(formatEntry({ timeoutSecs: 120 }, "ms"), "Timed out (> 120 s)");
+  assert.throws(() => formatEntry({}, "ms"), /neither value nor timeoutSecs/);
+});
+
+test("formatRange formats same-unit, mixed-unit, and omits equal rounded bounds", () => {
+  assert.equal(formatRange(16.0, 17.4, "ms"), "16.0–17.4 ms");
+  assert.equal(formatRange(39496.5, 40752.8, "spans/s"), "39,497–40,753 spans/s");
+  assert.equal(formatRange(949.9, 1919.7, "ms"), "950 ms–1.9 s");
+  assert.equal(formatRange(869.0, 1047.0, "MiB"), "869 MiB–1.0 GiB");
+  assert.equal(formatRange(1000.0, 1000.1, "spans/s"), null);
+});
+
+test("timeoutSecs validation rules", () => {
+  const d1 = data();
+  find(d1, "search-rare").values.cetra = { timeoutSecs: 120 };
+  assert.ok(validate(d1, today()).includes("search-rare.cetra: cetra cannot time out"));
+
+  const d2 = data();
+  find(d2, "search-rare").values.phoenix = { timeoutSecs: 120, value: 100 };
+  assert.ok(
+    validate(d2, today()).includes(
+      "search-rare.phoenix: timeoutSecs cannot be combined with value, min, max, or p95",
+    ),
+  );
+
+  const d3 = data();
+  find(d3, "search-rare").values.phoenix = { timeoutSecs: 0 };
+  assert.ok(
+    validate(d3, today()).includes("search-rare.phoenix: timeoutSecs must be a number above 0"),
+  );
+
+  // timeoutSecs entries on search rows do not require hits
+  const d4 = data();
+  assert.equal(find(d4, "search-rare").values.phoenix.hits, undefined);
+  assert.deepEqual(validate(d4, today()), []);
+});
+
+test("min, max, and p95 bounds validation", () => {
+  const d1 = data();
+  find(d1, "trace-list").values.cetra.min = 10;
+  assert.ok(
+    validate(d1, today()).includes("trace-list.cetra: min and max must bound value above 0"),
+  );
+
+  const d2 = data();
+  find(d2, "trace-list").values.cetra.max = 5;
+  assert.ok(
+    validate(d2, today()).includes("trace-list.cetra: min and max must bound value above 0"),
+  );
+
+  const d3 = data();
+  delete find(d3, "trace-list").values.cetra.max;
+  assert.ok(
+    validate(d3, today()).includes("trace-list.cetra: min and max must bound value above 0"),
+  );
+
+  const d4 = data();
+  find(d4, "trace-list").values.cetra.p95 = 5;
+  assert.ok(validate(d4, today()).includes("trace-list.cetra: p95 must be at least value"));
+});
+
+test("context does not disqualify comparison and is validated as text", () => {
+  const d = data();
+  assert.equal(lead(find(d, "visibility-lag")).id, "phoenix");
+  find(d, "visibility-lag").values.cetra.context = "blazing fast";
+  assert.ok(validate(d, today()).includes("visibility-lag.cetra.context: banned word blazing"));
+
+  const d2 = data();
+  find(d2, "visibility-lag").values.cetra.context = "x".repeat(61);
+  assert.ok(
+    validate(d2, today()).includes("visibility-lag.cetra: context must be 1 to 60 characters"),
+  );
+});
+
+test("runs and whereOthersLead validation", () => {
+  const d1 = data();
+  d1.runs = 0;
+  assert.ok(validate(d1, today()).includes("runs must be a positive integer"));
+
+  const d2 = data();
+  d2.whereOthersLead = [];
+  assert.ok(validate(d2, today()).includes("whereOthersLead must have 1 to 5 items"));
+
+  const d3 = data();
+  d3.whereOthersLead.push(
+    { title: "A", detail: "B" },
+    { title: "C", detail: "D" },
+    { title: "E", detail: "F" },
+  );
+  assert.ok(validate(d3, today()).includes("whereOthersLead must have 1 to 5 items"));
+
+  const d4 = data();
+  d4.whereOthersLead[0].title = "x".repeat(81);
+  assert.ok(validate(d4, today()).includes("whereOthersLead[0].title: must be 1 to 80 characters"));
+
+  const d5 = data();
+  d5.whereOthersLead[0].detail = "Cetra uses less disk";
+  assert.ok(validate(d5, today()).includes("whereOthersLead[0].detail: write cetra in lower case"));
 });

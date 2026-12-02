@@ -1,6 +1,7 @@
 ---
 import {
   barPercent,
+  formatEntry,
   formatRatio,
   formatValue,
   lead,
@@ -18,7 +19,10 @@ const { result, products } = Astro.props;
 
 const cetra = result.values.cetra;
 const best = lead(result);
-const max = Math.max(...Object.values(result.values).map((v) => v.value));
+const numericValues = Object.values(result.values).flatMap((v) =>
+  v.value !== undefined ? [v.value] : [],
+);
+const max = numericValues.length > 0 ? Math.max(...numericValues) : 1;
 const rows = products.flatMap((product) => {
   const v = result.values[product.id];
   return v ? [{ product, v }] : [];
@@ -27,7 +31,7 @@ const rows = products.flatMap((product) => {
 
 <article class="bench-card">
   <h3 class="label">{result.label}</h3>
-  <p class="figure"><span class="visually-hidden">cetra: </span>{formatValue(cetra.value, result.unit)}</p>
+  <p class="figure"><span class="visually-hidden">cetra: </span>{formatEntry(cetra, result.unit)}</p>
   {
     best && (
       <p class="lead">
@@ -39,16 +43,23 @@ const rows = products.flatMap((product) => {
   }
   <ul class="bars" role="list">
     {
-      rows.map(({ product, v }) => (
-        <li class:list={["bar-row", product.id === "cetra" && "bar-row--ours"]}>
-          <span class="name">{product.name}</span>
-          <span class="track" aria-hidden="true">
-            <span class="fill" style={`width: ${barPercent(v.value, max)}%`} />
-          </span>
-          <span class="value">{formatValue(v.value, result.unit)}</span>
-          {v.note !== undefined && <span class="note">{v.note}</span>}
-        </li>
-      ))
+      rows.map(({ product, v }) => {
+        const sub = [v.context, v.note].filter(Boolean).join(" · ");
+        return (
+          <li class:list={["bar-row", product.id === "cetra" && "bar-row--ours"]}>
+            <span class="name">{product.name}</span>
+            <span class="track" aria-hidden="true">
+              {v.value === undefined ? (
+                <span class="fill fill--timeout" style="width: 100%" />
+              ) : (
+                <span class="fill" style={`width: ${barPercent(v.value, max)}%`} />
+              )}
+            </span>
+            <span class="value">{formatEntry(v, result.unit)}</span>
+            {sub !== "" && <span class="note">{sub}</span>}
+          </li>
+        );
+      })
     }
   </ul>
   <p class="muted direction">
@@ -106,6 +117,16 @@ const rows = products.flatMap((product) => {
     display: block;
     height: 100%;
     background: var(--fg-muted);
+  }
+  .fill--timeout {
+    opacity: 0.45;
+    background: repeating-linear-gradient(
+      -45deg,
+      var(--fg-muted),
+      var(--fg-muted) 4px,
+      transparent 4px,
+      transparent 8px
+    );
   }
   .bar-row--ours .fill {
     background: var(--accent);
