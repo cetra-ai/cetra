@@ -116,6 +116,7 @@ const setupTone = tones[(b.groups.length + 1) % 2];
     </div>
     <p>The load generator, the setups and the exact commands are in the repository.</p>
     <div class="actions">
+      <Button href="/benchmarks/methodology/" variant="secondary">Methodology & full tables</Button>
       <Button href={b.reproduce} variant="secondary" external>The scripts on GitHub</Button>
     </div>
   </Section>
@@ -173,6 +174,9 @@ const setupTone = tones[(b.groups.length + 1) % 2];
     min-width: 560px;
   }
   .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-3);
     margin-top: var(--space-5);
   }
   @media (max-width: 1200px) {
