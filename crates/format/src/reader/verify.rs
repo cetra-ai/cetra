@@ -3,11 +3,11 @@
 use std::borrow::Cow;
 
 use crate::FormatError;
+use crate::format::L0_LOCAL_PACK_IDX;
 use crate::format::{COL_FLAG_IS_VARLEN_CHILD, Encoding, LocalityGroup, MAX_BATCH_DECODED_BYTES};
 use crate::payload::pack::ChunkPackReader;
 use crate::payload::{FLAT_REF_CHUNKS, decode_payload_refs_flat, parse_varlen_payload_refs_body};
 use crate::types::FormatSchema;
-use crate::writer::L0_LOCAL_PACK_IDX;
 
 use super::CetraReader;
 use super::eval::decode_ancestor_chain_map;

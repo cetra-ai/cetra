@@ -3,20 +3,33 @@
 
 use std::cmp::Ordering;
 use std::fmt;
+#[cfg(feature = "write")]
 use std::sync::Arc;
 
 use crate::FormatError;
-#[cfg(not(miri))]
+#[cfg(feature = "write")]
+use crate::format::MAX_POSTING_BUCKETS;
+#[cfg(feature = "write")]
+use crate::format::MAX_POSTING_INDEX_BYTES;
+#[cfg(feature = "write")]
 use crate::format::compress_guarded;
 use crate::format::{
-    Codec, MAX_POSTING_BUCKET_RAW_BYTES, MAX_POSTING_BUCKET_STORED_BYTES, MAX_POSTING_BUCKETS,
-    MAX_POSTING_INDEX_BYTES, POSTING_BUCKET_MAGIC, decompress_checked,
+    Codec, MAX_POSTING_BUCKET_RAW_BYTES, MAX_POSTING_BUCKET_STORED_BYTES, POSTING_BUCKET_MAGIC,
+    decompress_checked,
 };
+#[cfg(feature = "write")]
 use crate::parallel::parallel_map_in_order_static;
-use crate::simd::trigram::{
-    TrigramBloom, ascii_lowercase_fold_ks_into, ascii_lowercase_into, contains_kelvin_or_long_s,
-    trigram_hash_key, trigram_key_u24,
-};
+#[cfg(feature = "write")]
+use crate::simd::trigram::TrigramBloom;
+#[cfg(feature = "write")]
+use crate::simd::trigram::ascii_lowercase_fold_ks_into;
+#[cfg(feature = "write")]
+use crate::simd::trigram::ascii_lowercase_into;
+#[cfg(feature = "write")]
+use crate::simd::trigram::contains_kelvin_or_long_s;
+use crate::simd::trigram::trigram_hash_key;
+#[cfg(feature = "write")]
+use crate::simd::trigram::trigram_key_u24;
 
 pub(crate) const PB02_HEADER_LEN: usize = 12;
 pub(crate) const PB02_FLAG_ZSTD: u16 = 0x0001;
@@ -25,11 +38,13 @@ pub(crate) const PB02_TAG_UNIT_DELTA: u8 = 1;
 pub(crate) const PB02_TAG_UNIT_BITSET: u8 = 2;
 pub(crate) const PB02_TAG_FRAME_DELTA: u8 = 3;
 pub(crate) const PB02_TAG_FRAME_BITSET: u8 = 4;
+#[cfg(feature = "write")]
 pub(crate) const PB02_ZSTD_LEVEL: i32 = 1;
 pub(crate) const MAX_PB02_ENTRY_COUNT: usize = 1_048_576;
 pub(crate) const BLOCK16_SHIFT: u32 = 4;
 pub(crate) const FRAME16_CAP_BYTES: usize = 16 * 1024;
 pub(crate) const FRAME64_CAP_BYTES: usize = 64 * 1024;
+#[cfg(feature = "write")]
 pub(crate) const HIGH_DENSITY_FRAME_TRIGRAMS: usize = 4_200;
 /// Minimum matching ID count before promoting a posting ID list to a bitset.
 pub(crate) const BITSET_PROMOTE_MIN_IDS: usize = 16;
@@ -460,6 +475,7 @@ pub(crate) fn posting_bucket_for_key(key: u32, num_buckets: u16) -> u16 {
 }
 
 #[inline]
+#[cfg(feature = "write")]
 fn write_leb128_u32(mut v: u32, out: &mut Vec<u8>) {
     loop {
         let byte = (v & 0x7F) as u8;
@@ -1255,6 +1271,7 @@ where
 }
 
 // Do NOT derive `Debug` on `FramePostingInput` or `PostingBuilder` (they hold raw 24-bit trigram keys).
+#[cfg(feature = "write")]
 pub(crate) enum FramePostingInput {
     /// Deduplicated 24-bit trigram keys for the entire frame (`Frame` mode).
     Frame(Vec<u32>),
@@ -1266,8 +1283,10 @@ pub(crate) enum FramePostingInput {
     },
 }
 
+#[cfg(feature = "write")]
 impl FramePostingInput {
     /// Number of distinct frame-level trigrams (matching `Frame` mode regardless of granularity).
+    #[cfg(feature = "write")]
     pub(crate) fn frame_distinct_keys(&self) -> usize {
         match self {
             Self::Frame(keys) => keys.len(),
@@ -1280,6 +1299,7 @@ impl FramePostingInput {
 }
 
 /// Linear-probing open-addressed `u32` hash set for 24-bit trigram keys (`< 1 << 24`).
+#[cfg(feature = "write")]
 struct U24Set {
     slots: Vec<u32>,
     len: usize,
@@ -1288,9 +1308,12 @@ struct U24Set {
     shift: u32,
 }
 
+#[cfg(feature = "write")]
 impl U24Set {
+    #[cfg(feature = "write")]
     const EMPTY: u32 = u32::MAX;
 
+    #[cfg(feature = "write")]
     fn with_estimated_keys(est_keys: usize) -> Self {
         let cap = est_keys
             .saturating_mul(2)
@@ -1307,6 +1330,7 @@ impl U24Set {
     }
 
     #[inline]
+    #[cfg(feature = "write")]
     fn insert(&mut self, key: u32) {
         if self.len >= self.grow_at {
             self.grow();
@@ -1327,6 +1351,7 @@ impl U24Set {
     }
 
     #[inline]
+    #[cfg(feature = "write")]
     fn insert_trigrams(&mut self, bytes: &[u8]) {
         for w in bytes.windows(3) {
             self.insert(trigram_key_u24(w[0], w[1], w[2]));
@@ -1334,6 +1359,7 @@ impl U24Set {
     }
 
     #[cold]
+    #[cfg(feature = "write")]
     fn grow(&mut self) {
         let new_cap = self.slots.len() * 2;
         let bits = new_cap.trailing_zeros();
@@ -1356,10 +1382,12 @@ impl U24Set {
     }
 
     #[inline]
+    #[cfg(feature = "write")]
     fn len(&self) -> usize {
         self.len
     }
 
+    #[cfg(feature = "write")]
     fn into_keys(self) -> Vec<u32> {
         let mut out = Vec::with_capacity(self.len);
         for k in self.slots {
@@ -1372,6 +1400,7 @@ impl U24Set {
 }
 
 #[inline]
+#[cfg(feature = "write")]
 fn push_trigram_keys(bytes: &[u8], out: &mut Vec<u32>) {
     if bytes.len() < 3 {
         return;
@@ -1384,6 +1413,7 @@ fn push_trigram_keys(bytes: &[u8], out: &mut Vec<u32>) {
 
 /// Extracts 24-bit trigram keys from a pack frame's chunk slices without crossing chunk
 /// boundaries, using SIMD ASCII lowercasing and folding `K`/`ſ` only when present.
+#[cfg(feature = "write")]
 pub(crate) fn extract_frame_trigram_keys(
     raw: &[u8],
     chunks: &[(u32, u32)],
@@ -1493,11 +1523,13 @@ pub(crate) fn extract_frame_trigram_keys(
 }
 
 /// Lock-free 1024-shard flat `Vec<u64>` posting builder (`(key << 32) | unit_id`).
+#[cfg(feature = "write")]
 pub(crate) struct PostingBuilder {
     granularity: PackPostingGranularity,
     shards: Vec<Vec<u64>>,
 }
 
+#[cfg(feature = "write")]
 struct BucketEncodeParams {
     granularity: PackPostingGranularity,
     unit_count: u32,
@@ -1509,6 +1541,7 @@ struct BucketEncodeParams {
     collect_hashes: bool,
 }
 
+#[cfg(feature = "write")]
 fn encode_delta_payload(sorted_ids: &[u32], tag: u8, out: &mut Vec<u8>) -> Result<(), FormatError> {
     out.clear();
     out.push(tag);
@@ -1533,6 +1566,7 @@ fn encode_delta_payload(sorted_ids: &[u32], tag: u8, out: &mut Vec<u8>) -> Resul
     Ok(())
 }
 
+#[cfg(feature = "write")]
 fn encode_bitset_payload(sorted_ids: &[u32], max_id: u32, tag: u8, out: &mut Vec<u8>) {
     let nbytes = (max_id as usize).div_ceil(8);
     out.clear();
@@ -1544,6 +1578,7 @@ fn encode_bitset_payload(sorted_ids: &[u32], max_id: u32, tag: u8, out: &mut Vec
     }
 }
 
+#[cfg(feature = "write")]
 fn encode_pb02_bucket(
     mut pairs: Vec<u64>,
     params: &BucketEncodeParams,
@@ -1752,8 +1787,10 @@ fn encode_pb02_bucket(
     Ok((out, bucket_hashes))
 }
 
+#[cfg(feature = "write")]
 impl PostingBuilder {
     /// Creates an empty 1024-shard builder for the given posting granularity.
+    #[cfg(feature = "write")]
     pub(crate) fn new(granularity: PackPostingGranularity) -> Self {
         Self {
             granularity,
@@ -1764,6 +1801,7 @@ impl PostingBuilder {
     }
 
     /// Appends one frame's extracted trigram keys into the 1024 shards.
+    #[cfg(feature = "write")]
     pub(crate) fn push_frame(
         &mut self,
         frame_id: u32,
@@ -1803,6 +1841,7 @@ impl PostingBuilder {
     /// Appends one chunk-edge byte slice for `unit_id`, applying SIMD ASCII lowercasing plus
     /// conditional `K`/`ſ` folding (matching [`extract_frame_trigram_keys`] and
     /// [`TrigramBloom::insert_bytes_ilike_folded`]).
+    #[cfg(feature = "write")]
     pub(crate) fn push_bytes_ilike_folded(&mut self, unit_id: u32, bytes: &[u8]) {
         if bytes.len() < 3 {
             return;
@@ -1834,6 +1873,7 @@ impl PostingBuilder {
     }
 
     /// Sorts, deduplicates, hybrid-downgrades, and encodes all buckets in parallel across `write_threads`.
+    #[cfg(feature = "write")]
     pub(crate) fn finish(
         self,
         unit_count: u32,
@@ -1854,6 +1894,7 @@ impl PostingBuilder {
 
     /// Sorts, deduplicates, hybrid-downgrades, and encodes all buckets in parallel across
     /// `write_threads`, optionally forcing an exact power-of-two `forced_buckets` count.
+    #[cfg(feature = "write")]
     pub(crate) fn finish_with_buckets(
         self,
         unit_count: u32,

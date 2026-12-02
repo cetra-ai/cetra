@@ -23,10 +23,8 @@ const L0_SMALL_FRAME_BLOOM_BYTES: usize = 2048;
 const L0_SMALL_FRAME_THRESHOLD_BYTES: usize = 64 * 1024;
 /// Total raw payload threshold below which `L0P2` omits per-frame blooms (`frame_bloom_bytes = 0`).
 const L0_TINY_FLUSH_THRESHOLD_BYTES: usize = 1024;
-/// Magic bytes for the local L0 payload directory inside `l0_payload_offset`.
-pub(crate) const L0_PAYLOAD_DIR_MAGIC: [u8; 4] = *b"L0P2";
-/// Pack index sentinel indicating local L0 payload frames inside the Row Group.
-pub const L0_LOCAL_PACK_IDX: u16 = 0xFFFF;
+pub use crate::format::L0_LOCAL_PACK_IDX;
+pub(crate) use crate::format::L0_PAYLOAD_DIR_MAGIC;
 
 type PendingL0Frame = (Vec<u8>, Vec<(u32, u32)>, u8);
 

@@ -4,6 +4,7 @@
 pub mod alp;
 pub mod dict;
 pub mod fsst;
+#[cfg(feature = "write")]
 pub(crate) mod lz4;
 pub mod nested;
 pub mod numeric;
@@ -16,29 +17,43 @@ use bytes::Bytes;
 
 use crate::FormatError;
 use crate::bitmap::Bitmap;
-use crate::codec::dict::{FileDict, decode_dict_column, decode_dict_take, encode_dict_codes_body};
-use crate::codec::nested::{
-    decode_nested_column, decode_nested_column_with_len, encode_nested_column,
-};
+#[cfg(feature = "write")]
+use crate::codec::dict::encode_dict_codes_body;
+use crate::codec::dict::{FileDict, decode_dict_column, decode_dict_take};
+#[cfg(feature = "write")]
+use crate::codec::nested::encode_nested_column;
+use crate::codec::nested::{decode_nested_column, decode_nested_column_with_len};
+#[cfg(feature = "write")]
+use crate::codec::numeric::encode_narrow_column_with_locality;
+#[cfg(feature = "write")]
+use crate::codec::numeric::try_encode_const_or_null;
+#[cfg(feature = "write")]
+use crate::codec::numeric::write_optional_nulls;
 use crate::codec::numeric::{
     PlainSubchunkedView, check_block_row_bytes, decode_const_block, decode_const_block_with_len,
     decode_inner_flat, decode_inner_flat_selected, decode_inner_take, decode_narrow_column,
     decode_narrow_column_selected, decode_narrow_column_take, decode_narrow_column_with_len,
-    decode_plain_varlen_selected, encode_narrow_column_with_locality, parse_rle_header,
-    read_optional_nulls, split_optional_null_bytes, try_encode_const_or_null,
-    validate_inner_take_body, write_optional_nulls,
+    decode_plain_varlen_selected, parse_rle_header, read_optional_nulls, split_optional_null_bytes,
+    validate_inner_take_body,
 };
-use crate::codec::zonemap::{compute_zone_map, count_col_nulls};
+#[cfg(feature = "write")]
+use crate::codec::zonemap::compute_zone_map;
+#[cfg(feature = "write")]
+use crate::codec::zonemap::count_col_nulls;
 use crate::column::{
     BinaryBuffer, DecodedColumn, DecodedFlat, DecodedFlatColumn, DecodedRleColumn, RawUtf8Buffer,
     Utf8Buffer,
 };
+#[cfg(feature = "write")]
+use crate::format::BLOCK_FLAG_ALL_NULL;
+#[cfg(feature = "write")]
+use crate::format::BLOCK_FLAG_MIN_MAX_VALID;
 use crate::format::{
-    BLOCK_FLAG_ALL_NULL, BLOCK_FLAG_FSST_SUBCHUNKED, BLOCK_FLAG_HAS_NULLS,
-    BLOCK_FLAG_MIN_MAX_VALID, BLOCK_FLAG_NO_INLINE_PAYLOADS, BLOCK_FLAG_PLAIN_SUBCHUNKED,
-    BlockEntry, Codec, Encoding, MAX_NESTING_DEPTH, write_framed_block_adaptive,
-    write_framed_block_with_min_savings,
+    BLOCK_FLAG_FSST_SUBCHUNKED, BLOCK_FLAG_HAS_NULLS, BLOCK_FLAG_NO_INLINE_PAYLOADS,
+    BLOCK_FLAG_PLAIN_SUBCHUNKED, BlockEntry, Codec, Encoding, MAX_NESTING_DEPTH,
 };
+#[cfg(feature = "write")]
+use crate::format::{write_framed_block_adaptive, write_framed_block_with_min_savings};
 use crate::types::{PhysicalType, ScalarValue};
 
 pub use alp::{
@@ -49,18 +64,23 @@ pub use dict::{
     FileDict as CodecFileDict, L0_DICT_MAX_ENTRIES, decode_dict_codes_body, decode_dict_selected,
     encode_dict_codes_body as encode_dict_codes,
 };
+#[cfg(feature = "write")]
+pub use fsst::encode_fsst_body;
 pub use fsst::{
     FSST_ESCAPE, FSST_MAX_SYM_LEN, FSST_MAX_SYMBOLS, FSST_SUBCHUNK_ROWS, FsstBlockView, FsstTable,
     decode_fsst_binary, decode_fsst_binary_selected, decode_fsst_utf8, decode_fsst_utf8_selected,
-    encode_fsst_body,
 };
+#[cfg(feature = "write")]
+pub use nested::encode_shredded_residual_block;
+#[cfg(feature = "write")]
+pub use nested::encode_shredded_subcol;
 pub use nested::{
     ShreddedMapBlocks, ShreddedSubCol, decode_nested_column_selected,
     decode_shredded_residual_block, decode_shredded_residual_block_keys_only,
     decode_shredded_residual_block_selected, decode_shredded_subcol,
     decode_shredded_subcol_in_map_only, decode_shredded_subcol_selected, decode_single_map_key,
-    encode_shredded_residual_block, encode_shredded_subcol, select_shredded_keys, shred_map,
-    unshred_map, unshred_map_keys_only_selected, unshred_map_selected,
+    select_shredded_keys, shred_map, unshred_map, unshred_map_keys_only_selected,
+    unshred_map_selected,
 };
 pub use zonemap::{
     ZoneMapSummary, ZonePred, ZoneValue, compute_zone_map as block_zone_map,
@@ -78,6 +98,7 @@ pub(crate) fn utf8_bytes_at<'a>(offsets: &[u32], bytes: &'a [u8], row: usize) ->
 
 /// Returns the byte length of `row` in `offsets` in `O(1)` without UTF-8 re-validation.
 #[inline]
+#[cfg(feature = "write")]
 pub(crate) fn utf8_len_at(offsets: &[u32], row: usize) -> usize {
     let Some(&start) = offsets.get(row) else {
         return 0;
@@ -137,6 +158,7 @@ pub enum WriteProfile {
 
 #[cfg(not(miri))]
 #[inline]
+#[cfg(feature = "write")]
 pub(crate) fn zstd_or_lz4_codec() -> Codec {
     Codec::Zstd
 }
@@ -148,6 +170,7 @@ pub(crate) fn zstd_or_lz4_codec() -> Codec {
 }
 
 #[inline]
+#[cfg(feature = "write")]
 pub(crate) fn preferred_block_codec(
     profile: WriteProfile,
     raw_len: usize,
@@ -205,6 +228,7 @@ impl fmt::Debug for EncodedMiniBlock {
 impl EncodedMiniBlock {
     /// Frames this mini-block into `out` (unless inline `ConstNull`/`Const`) and
     /// returns the completed [`BlockEntry`].
+    #[cfg(feature = "write")]
     pub fn write_framed_entry(
         &self,
         first_row: u32,
@@ -226,6 +250,7 @@ impl EncodedMiniBlock {
     /// Frames this mini-block into `out` (unless inline `ConstNull`/`Const`) using single-pass
     /// adaptive LZ4-vs-Zstd selection when `preferred_codec == Codec::Zstd && lz4_pct_cap > 0`.
     #[allow(clippy::too_many_arguments)]
+    #[cfg(feature = "write")]
     pub fn write_framed_entry_adaptive(
         &self,
         first_row: u32,
@@ -292,6 +317,7 @@ impl EncodedMiniBlock {
 
     /// Frames this mini-block into `out` (unless inline `ConstNull`/`Const`), requiring at
     /// least `min_savings_pct` compression savings when `min_savings_pct > 0 && raw_body.len() >= 1024`.
+    #[cfg(feature = "write")]
     pub fn write_framed_entry_with_min_savings(
         &self,
         first_row: u32,
@@ -359,6 +385,7 @@ impl EncodedMiniBlock {
 ///
 /// If `file_dict` is `Some`, attempts dictionary encoding using `file_dict` first
 /// (falling back cleanly to FSST/Plain if any value in `col` is absent from `file_dict`).
+#[cfg(feature = "write")]
 pub fn encode_mini_block(
     col: &DecodedColumn,
     dt: &PhysicalType,
@@ -368,6 +395,7 @@ pub fn encode_mini_block(
     encode_mini_block_with_locality(col, dt, profile, file_dict, false)
 }
 
+#[cfg(feature = "write")]
 pub(crate) fn encode_mini_block_with_locality(
     col: &DecodedColumn,
     dt: &PhysicalType,
@@ -444,6 +472,7 @@ pub(crate) fn encode_mini_block_with_locality(
     encode_narrow_column_with_locality(col, dt, profile, Some(&zm), is_wide_row)
 }
 
+#[cfg(feature = "write")]
 fn try_encode_with_file_dict(
     col: &DecodedColumn,
     dict: &FileDict,
@@ -453,6 +482,7 @@ fn try_encode_with_file_dict(
     try_encode_with_file_dict_inner(col, dict, profile, zm, false)
 }
 
+#[cfg(feature = "write")]
 fn try_encode_with_file_dict_inner(
     col: &DecodedColumn,
     dict: &FileDict,
@@ -493,6 +523,7 @@ fn try_encode_with_file_dict_inner(
     )?))
 }
 
+#[cfg(feature = "write")]
 pub(crate) fn encode_dict_codes_precomputed(
     codes: &[u32],
     nulls_opt: Option<&Bitmap>,
@@ -502,6 +533,7 @@ pub(crate) fn encode_dict_codes_precomputed(
     encode_dict_codes_precomputed_inner(codes, nulls_opt, profile, base_block_flags, false)
 }
 
+#[cfg(feature = "write")]
 fn encode_dict_codes_precomputed_inner(
     codes: &[u32],
     nulls_opt: Option<&Bitmap>,
@@ -581,6 +613,7 @@ fn encode_dict_codes_precomputed_inner(
 ///
 /// Returns `(enc, exact_null_count_u32)` where `enc.null_count` is ALWAYS `0` (zeroed ONLY on
 /// the final returned `EncodedMiniBlock`, never before `try_encode_const_or_null`).
+#[cfg(feature = "write")]
 pub(crate) fn encode_varlen_child_block(
     col: &DecodedColumn,
     dt: &PhysicalType,

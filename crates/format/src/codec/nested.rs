@@ -8,36 +8,70 @@ use std::hash::BuildHasherDefault;
 use std::sync::Arc;
 
 use crate::bitmap::Bitmap;
+#[cfg(feature = "write")]
+use crate::codec::EncodedMiniBlock;
+#[cfg(feature = "write")]
+use crate::codec::WriteProfile;
+#[cfg(feature = "write")]
+#[cfg(feature = "write")]
+use crate::codec::dict::DictBuilder;
+#[cfg(feature = "write")]
+#[cfg(feature = "write")]
+use crate::codec::dict::DictValueKind;
+#[cfg(feature = "write")]
+#[cfg(feature = "write")]
+use crate::codec::dict::encode_dict_codes_body;
 use crate::codec::dict::{
-    DICT_PASSTHROUGH_MAX_BYTES, DictBuilder, DictValueKind, FastSliceHasher, FileDict,
-    decode_dict_codes_body, decode_dict_column, decode_dict_selected,
-    dict_logical_materialized_bytes, encode_dict_codes_body, materialize_from_dict,
-    sum_varlen_take_bytes,
+    DICT_PASSTHROUGH_MAX_BYTES, FastSliceHasher, FileDict, decode_dict_codes_body,
+    decode_dict_column, decode_dict_selected, dict_logical_materialized_bytes,
+    materialize_from_dict, sum_varlen_take_bytes,
 };
+#[cfg(feature = "write")]
+use crate::codec::fsst::encode_fsst_body;
 use crate::codec::fsst::{
     FsstBlockView, FsstSubchunkedView, decode_fsst_binary_subchunked, decode_fsst_utf8,
-    decode_fsst_utf8_selected_with_flag, decode_fsst_utf8_subchunked, encode_fsst_body,
+    decode_fsst_utf8_selected_with_flag, decode_fsst_utf8_subchunked,
 };
+#[cfg(feature = "write")]
+#[cfg(feature = "write")]
+use crate::codec::numeric::encode_plain_body;
+#[cfg(feature = "write")]
+use crate::codec::numeric::encode_plain_utf8;
+#[cfg(feature = "write")]
+use crate::codec::numeric::try_encode_const_or_null;
+#[cfg(feature = "write")]
+use crate::codec::numeric::write_optional_nulls;
 use crate::codec::numeric::{
     PlainSubchunkedView, decode_const_block, decode_const_block_with_len, decode_inner_data,
     decode_plain_map_keys_only, decode_plain_map_selected, decode_plain_varlen_selected,
-    decode_rle_block, encode_plain_body, encode_plain_utf8, read_optional_nulls, read_u32_le_at,
-    try_encode_const_or_null, validate_plain_offsets_raw, write_optional_nulls,
+    decode_rle_block, read_optional_nulls, read_u32_le_at, validate_plain_offsets_raw,
 };
-use crate::codec::zonemap::{ZoneMapSummary, compute_zone_map, count_col_nulls};
-use crate::codec::{
-    EncodedMiniBlock, FastUtf8Ref, WriteProfile, preferred_block_codec, utf8_bytes_at,
-};
+#[cfg(feature = "write")]
+use crate::codec::preferred_block_codec;
+#[cfg(feature = "write")]
+use crate::codec::zonemap::ZoneMapSummary;
+#[cfg(feature = "write")]
+use crate::codec::zonemap::compute_zone_map;
+#[cfg(feature = "write")]
+#[cfg(feature = "write")]
+use crate::codec::zonemap::count_col_nulls;
+use crate::codec::{FastUtf8Ref, utf8_bytes_at};
 use crate::column::{
     BinaryBuffer, DecodedColumn, DecodedDictColumn, DecodedFlat, DecodedFlatColumn, MapUtf8Buffer,
     RawUtf8Buffer,
 };
+#[cfg(feature = "write")]
+use crate::format::BLOCK_FLAG_ALL_NULL;
 use crate::format::{
-    BLOCK_FLAG_ALL_NULL, BLOCK_FLAG_CONST_EMPTY_COLLECTION, BLOCK_FLAG_FSST_SUBCHUNKED,
-    BLOCK_FLAG_HAS_NULLS, BLOCK_FLAG_NO_INLINE_PAYLOADS, BLOCK_FLAG_PLAIN_SUBCHUNKED, BlockEntry,
-    Codec, Encoding, MAX_NESTING_DEPTH, MAX_SHREDDED_KEYS,
+    BLOCK_FLAG_CONST_EMPTY_COLLECTION, BLOCK_FLAG_FSST_SUBCHUNKED, BLOCK_FLAG_HAS_NULLS,
+    BLOCK_FLAG_NO_INLINE_PAYLOADS, BLOCK_FLAG_PLAIN_SUBCHUNKED, BlockEntry, Codec, Encoding,
+    MAX_NESTING_DEPTH, MAX_SHREDDED_KEYS,
 };
-use crate::simd::bitpack::{min_bits_u32, pack_u32, packed_bytes_len, unpack_u32, unpack_u32_at};
+#[cfg(feature = "write")]
+use crate::simd::bitpack::min_bits_u32;
+#[cfg(feature = "write")]
+use crate::simd::bitpack::pack_u32;
+use crate::simd::bitpack::{packed_bytes_len, unpack_u32, unpack_u32_at};
 use crate::types::{FormatField, MAX_FIXED_BINARY_WIDTH, PhysicalType, ScalarValue};
 use crate::{FormatError, MAX_BLOCK_RAW_BYTES, MAX_DICT_BYTES};
 
@@ -1112,6 +1146,7 @@ pub fn decode_single_map_key(
     out.finish(out_offsets, out_nulls)
 }
 
+#[cfg(feature = "write")]
 fn encode_bitmap_mode(bm: &Bitmap, out: &mut Vec<u8>) {
     if bm.all_ones() {
         out.push(1);
@@ -1150,6 +1185,7 @@ fn decode_bitmap_mode(src: &[u8], len: usize) -> Result<(Bitmap, &[u8]), FormatE
 }
 
 /// Encodes one [`ShreddedSubCol`] into raw bytes (`in_map` + `value_null` + typed `Utf8` values).
+#[cfg(feature = "write")]
 pub fn encode_shredded_subcol(
     sub: &ShreddedSubCol,
     profile: WriteProfile,
@@ -1160,6 +1196,7 @@ pub fn encode_shredded_subcol(
 
 /// Encodes one [`ShreddedSubCol`] and returns its preferred outer compression codec
 /// (`Lz4` in `L0Fast` when `raw_len >= 64`, `Zstd`/`Lz4` in `L1Compact`, else `Codec::None`).
+#[cfg(feature = "write")]
 pub(crate) fn encode_shredded_subcol_with_codec(
     sub: &ShreddedSubCol,
     profile: WriteProfile,
@@ -1445,6 +1482,7 @@ pub fn decode_shredded_subcol_selected(
 }
 
 /// Encodes a residual `MapUtf8` [`DecodedFlatColumn`] using `Encoding::ShreddedMap` (compact key-dict).
+#[cfg(feature = "write")]
 pub fn encode_shredded_residual_block(
     col: &DecodedFlatColumn,
     profile: WriteProfile,
@@ -1452,6 +1490,7 @@ pub fn encode_shredded_residual_block(
     encode_shredded_residual_block_with_zm(col, profile, None)
 }
 
+#[cfg(feature = "write")]
 fn encode_shredded_residual_block_with_zm(
     col: &DecodedFlatColumn,
     profile: WriteProfile,
@@ -2763,6 +2802,7 @@ fn decode_shredded_residual_with_count_selected(
 }
 
 /// Encodes `List(T)`, `FixedSizeList`, or `Map` into [`EncodedMiniBlock`].
+#[cfg(feature = "write")]
 pub(crate) fn encode_nested_column(
     col: &DecodedColumn,
     dt: &PhysicalType,
@@ -2774,6 +2814,7 @@ pub(crate) fn encode_nested_column(
         .map(|(block, _)| block)
 }
 
+#[cfg(feature = "write")]
 fn append_child_envelope(
     raw: &mut Vec<u8>,
     values: &DecodedColumn,
@@ -2809,6 +2850,7 @@ fn append_child_envelope(
     Ok(child_payload.has_subchunked)
 }
 
+#[cfg(feature = "write")]
 fn encode_nested_column_inner(
     col: &DecodedColumn,
     dt: &PhysicalType,
@@ -4472,6 +4514,7 @@ fn decode_inline_struct_body(
 }
 
 /// Encodes a shredded `Struct` parent (top-level or `COL_FLAG_IS_VARLEN_CHILD` with `list_depth == 0`).
+#[cfg(feature = "write")]
 pub(crate) fn encode_shredded_struct_header(
     col_nulls: Option<&Bitmap>,
     len: usize,
@@ -4692,6 +4735,7 @@ pub(crate) struct DecodedShreddedListHeader {
 /// for `d + 1 < list_depth`, `child_nulls_d` is the validity of the inner `List` items;
 /// for `d + 1 == list_depth`, `child_nulls_d` is the validity of the innermost `Struct` elements.
 /// Callers must compact out placeholder items under NULL list rows so `counts_d[r] == 0` when NULL.
+#[cfg(feature = "write")]
 pub(crate) fn encode_shredded_list_header(
     outer_len: usize,
     outer_nulls: Option<&Bitmap>,
@@ -5344,6 +5388,7 @@ fn decode_child_column(
     }
 }
 
+#[cfg(feature = "write")]
 struct ChildEncodedPayload {
     encoding: Encoding,
     block_flags: u8,
@@ -5354,6 +5399,7 @@ struct ChildEncodedPayload {
     has_subchunked: bool,
 }
 
+#[cfg(feature = "write")]
 fn encode_child_column_payload(
     col: &DecodedColumn,
     dt: &PhysicalType,
@@ -5549,6 +5595,7 @@ fn read_flag_bitmap(src: &[u8], len: usize) -> Result<(Option<Bitmap>, &[u8]), F
     }
 }
 
+#[cfg(feature = "write")]
 fn encode_utf8_fsst_or_plain(
     u: &RawUtf8Buffer,
     profile: WriteProfile,

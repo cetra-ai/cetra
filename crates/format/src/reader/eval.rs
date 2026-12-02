@@ -62,6 +62,7 @@ pub(crate) struct AncestorChainMap {
     pub(crate) expected_item_count: usize,
     pub(crate) top_offsets: Option<Vec<u32>>,
     pub(crate) item_active: Option<Bitmap>,
+    #[cfg(feature = "write")]
     pub(crate) item_kept_on_take: Option<Bitmap>,
 }
 
@@ -105,6 +106,7 @@ impl AncestorChainMap {
         Ok(out)
     }
 
+    #[cfg(feature = "write")]
     pub(crate) fn expand_top_mask_for_gdpr(
         &self,
         top_mask: &Bitmap,
@@ -175,6 +177,7 @@ pub(crate) fn decode_ancestor_chain_map<'a>(
     let mut cur_len = mb_row_count;
     let mut cur_active: Option<Bitmap> = None;
     let mut top_offsets: Option<Vec<u32>> = None;
+    #[cfg(feature = "write")]
     let mut item_kept_on_take: Option<Bitmap> = None;
 
     for &h_pidx in ancestor_headers {
@@ -234,7 +237,10 @@ pub(crate) fn decode_ancestor_chain_map<'a>(
             } else {
                 None
             };
-            item_kept_on_take = next_active.clone();
+            #[cfg(feature = "write")]
+            {
+                item_kept_on_take = next_active.clone();
+            }
             if let Some((_, Some(elem_nulls))) = hdr.layers.last() {
                 next_active = Some(match next_active {
                     Some(prev) => prev.and(elem_nulls)?,
@@ -261,6 +267,7 @@ pub(crate) fn decode_ancestor_chain_map<'a>(
         expected_item_count: cur_len,
         top_offsets,
         item_active: cur_active,
+        #[cfg(feature = "write")]
         item_kept_on_take,
     })
 }

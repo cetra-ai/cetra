@@ -1,6 +1,5 @@
 //! Row Group and mini-block column encoding, shredded maps, blooms, and RG0 initialization.
 
-use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::sync::Arc;
@@ -16,6 +15,7 @@ use crate::codec::{
     EncodedMiniBlock, WriteProfile, encode_dict_codes_precomputed, encode_mini_block_with_locality,
     encode_varlen_child_block,
 };
+use crate::column::as_flat_cow;
 use crate::column::{DecodedColumn, DecodedFlat, DecodedFlatColumn};
 use crate::format::{
     BLOCK_FLAG_ALL_NULL, BLOCK_FLAG_HAS_NULLS, BLOCK_FLAG_NO_INLINE_PAYLOADS, BlockEntry, Codec,
@@ -2363,13 +2363,6 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
         }
         let fits_hot = bytes.len() <= avail_bytes;
         Ok(Some((bytes, fits_hot)))
-    }
-}
-
-pub(super) fn as_flat_cow(col: &DecodedColumn) -> Result<Cow<'_, DecodedFlatColumn>, FormatError> {
-    match col {
-        DecodedColumn::Flat(fc) => Ok(Cow::Borrowed(fc)),
-        other => Ok(Cow::Owned(other.materialize()?)),
     }
 }
 

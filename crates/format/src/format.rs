@@ -29,6 +29,12 @@ pub const BLOOM_MAGIC: [u8; 4] = *b"BF01";
 pub const BLOOM_RG_MAGIC: [u8; 4] = *b"BF02";
 /// Magic bytes at offset 0 of a file-level Dictionary section.
 pub const DICT_MAGIC: [u8; 4] = *b"DT01";
+/// Magic bytes for the local L0 payload directory inside `l0_payload_offset`.
+pub const L0_PAYLOAD_DIR_MAGIC: [u8; 4] = *b"L0P2";
+/// Pack index sentinel indicating local L0 payload frames inside the Row Group.
+pub const L0_LOCAL_PACK_IDX: u16 = 0xFFFF;
+/// Magic bytes for a per-block narrow-column trigram section.
+pub const NARROW_TRIGRAM_MAGIC: [u8; 4] = *b"NT01";
 /// Magic bytes at offset 0 of a `.ctpk` v3 trigram skip section (`TS03`).
 pub const PACK_TRIGRAM_V3_MAGIC: [u8; 4] = *b"TS03";
 /// Magic bytes at offset 0 of a `.ctpk` `PB02` posting bucket.
@@ -3028,6 +3034,7 @@ fn decode_data_type(
 /// least `min_savings_pct` percent of `raw.len()`.
 ///
 /// Otherwise falls back to `(Codec::None, raw.to_vec())`.
+#[cfg(feature = "write")]
 pub fn compress_guarded_min_savings(
     raw: &[u8],
     codec: Codec,
@@ -3063,6 +3070,7 @@ pub fn compress_guarded_min_savings(
 /// the expansion ratio fits within `MAX_DECOMPRESS_RATIO * stored + MAX_DECOMPRESS_SLACK`.
 ///
 /// Otherwise falls back to `(Codec::None, raw.to_vec())`.
+#[cfg(feature = "write")]
 pub fn compress_guarded(
     raw: &[u8],
     codec: Codec,
@@ -3187,7 +3195,7 @@ pub fn check_decompress_bounds(
     Ok(())
 }
 
-#[cfg(not(miri))]
+#[cfg(all(feature = "write", not(miri)))]
 fn compress_zstd(raw: &[u8], level: i32) -> Result<Vec<u8>, FormatError> {
     use std::cell::RefCell;
     thread_local! {
@@ -3215,12 +3223,12 @@ fn compress_zstd(raw: &[u8], level: i32) -> Result<Vec<u8>, FormatError> {
     })
 }
 
-#[cfg(miri)]
+#[cfg(all(feature = "write", miri))]
 fn compress_zstd(_raw: &[u8], _level: i32) -> Result<Vec<u8>, FormatError> {
     Err(FormatError::UnsupportedFeature { mask: 0x02 })
 }
 
-#[cfg(not(miri))]
+#[cfg(all(not(miri), not(target_arch = "wasm32")))]
 fn decompress_zstd_into(
     stored: &[u8],
     raw_len: usize,
@@ -3289,6 +3297,220 @@ fn decompress_zstd_into(
     })
 }
 
+/// Zstd frame header fields that must be checked before any decoder allocation.
+///
+/// Parsed by [`parse_zstd_frame_header`] (RFC 8878 section 3.1.1.1); the decoder does not expose
+/// the dictionary ID or the window size of a frame it has not yet initialised.
+#[cfg(any(target_arch = "wasm32", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ZstdFrameHeaderMeta {
+    window_size: u64,
+    content_size: Option<u64>,
+    dict_id: Option<u32>,
+}
+
+/// Reads an `n`-byte little-endian integer at `*pos` (`n <= 8`) and advances `*pos`.
+#[cfg(any(target_arch = "wasm32", test))]
+fn read_zstd_header_le(stored: &[u8], pos: &mut usize, n: usize) -> Result<u64, FormatError> {
+    let end = pos.checked_add(n).ok_or(FormatError::Corrupt {
+        reason: "invalid zstd frame header",
+    })?;
+    let bytes = stored.get(*pos..end).ok_or(FormatError::Corrupt {
+        reason: "zstd frame header truncated",
+    })?;
+    *pos = end;
+    let mut value = 0u64;
+    for (i, b) in bytes.iter().enumerate() {
+        value |= u64::from(*b) << (8 * i);
+    }
+    Ok(value)
+}
+
+/// Parses the Zstd frame header of `stored` without initialising a decoder.
+///
+/// Rejects skippable frames, the reserved header bit and window descriptors whose
+/// exponent would overflow `u64` (`BoundsExceeded`), so untrusted input never reaches an
+/// allocation sized by the header.
+#[cfg(any(target_arch = "wasm32", test))]
+fn parse_zstd_frame_header(stored: &[u8]) -> Result<ZstdFrameHeaderMeta, FormatError> {
+    let mut pos = 0usize;
+    let magic = read_zstd_header_le(stored, &mut pos, 4)?;
+    if magic != 0xFD2F_B528 {
+        return Err(FormatError::Corrupt {
+            reason: "invalid zstd frame magic",
+        });
+    }
+    let fhd = read_zstd_header_le(stored, &mut pos, 1)? as u8;
+    if (fhd & 0x08) != 0 {
+        return Err(FormatError::Corrupt {
+            reason: "reserved zstd frame header bit set",
+        });
+    }
+    let fcs_flag = fhd >> 6;
+    let single_segment = (fhd & 0x20) != 0;
+    let did_flag = fhd & 0x03;
+
+    let mut window_size = 0u64;
+    if !single_segment {
+        let window_desc = read_zstd_header_le(stored, &mut pos, 1)? as u8;
+        let exp = u32::from(window_desc >> 3);
+        let mantissa = u64::from(window_desc & 0x07);
+        if 10 + exp > 62 {
+            return Err(FormatError::BoundsExceeded {
+                reason: "zstd window descriptor exceeds 2^62",
+            });
+        }
+        let base = 1u64 << (10 + exp);
+        window_size = base + (base >> 3) * mantissa;
+    }
+
+    let dict_id_len = match did_flag {
+        0 => 0,
+        1 => 1,
+        2 => 2,
+        _ => 4,
+    };
+    let dict_id = match read_zstd_header_le(stored, &mut pos, dict_id_len)? {
+        0 => None,
+        id => Some(id as u32),
+    };
+
+    let fcs_len = match fcs_flag {
+        0 if single_segment => 1,
+        0 => 0,
+        1 => 2,
+        2 => 4,
+        _ => 8,
+    };
+    let content_size = if fcs_len == 0 {
+        None
+    } else {
+        let raw = read_zstd_header_le(stored, &mut pos, fcs_len)?;
+        Some(if fcs_flag == 1 { raw + 256 } else { raw })
+    };
+
+    if single_segment {
+        window_size = content_size.ok_or(FormatError::Corrupt {
+            reason: "zstd single-segment frame without content size",
+        })?;
+    }
+    Ok(ZstdFrameHeaderMeta {
+        window_size,
+        content_size,
+        dict_id,
+    })
+}
+
+/// Pure-Rust Zstd frame decoder (`ruzstd`) used on `wasm32`; the native build tests it against C `zstd`.
+///
+/// Checks the header bounds before the decoder allocates, binds a trained dictionary when given,
+/// refuses output longer than `raw_len`, rejects trailing input and verifies the XXH64 content
+/// checksum whenever the frame carries one.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn decompress_zstd_pure_rust_into(
+    stored: &[u8],
+    raw_len: usize,
+    dict_bytes: Option<&[u8]>,
+    out: &mut Vec<u8>,
+) -> Result<(), FormatError> {
+    use ruzstd::decoding::{BlockDecodingStrategy, Dictionary, FrameDecoder};
+
+    let corrupt = |reason: &'static str| FormatError::Corrupt { reason };
+    let hdr = parse_zstd_frame_header(stored)?;
+    if raw_len > MAX_BLOCK_RAW_BYTES {
+        return Err(FormatError::BoundsExceeded {
+            reason: "decompressed length exceeds maximum allowed",
+        });
+    }
+    if hdr.window_size > MAX_BLOCK_RAW_BYTES as u64 {
+        return Err(FormatError::BoundsExceeded {
+            reason: "zstd window exceeds maximum allowed",
+        });
+    }
+    if let Some(fcs) = hdr.content_size
+        && fcs != raw_len as u64
+    {
+        return Err(corrupt("zstd content size mismatch"));
+    }
+
+    let mut decoder = FrameDecoder::new();
+    let mut src = stored;
+    let mut dict_id = None;
+    if let Some(db) = dict_bytes {
+        if db.len() < 8 {
+            return Err(corrupt("invalid zstd pack dictionary"));
+        }
+        let dict: Dictionary =
+            Dictionary::decode_dict(db).map_err(|_| corrupt("invalid zstd pack dictionary"))?;
+        dict_id = Some(dict.id);
+        decoder
+            .add_dict(dict)
+            .map_err(|_| corrupt("invalid zstd pack dictionary"))?;
+    }
+    decoder
+        .init(&mut src)
+        .map_err(|_| corrupt("zstd frame header decode failed"))?;
+    if let (None, Some(id)) = (hdr.dict_id, dict_id) {
+        // The frame omits its dictionary ID; bind the supplied dictionary explicitly (as C zstd's
+        // `decompress_using_ddict` does).
+        decoder
+            .force_dict(id)
+            .map_err(|_| corrupt("zstd dictionary binding failed"))?;
+    }
+
+    out.clear();
+    out.reserve_exact(raw_len);
+    let drain = |decoder: &mut FrameDecoder, out: &mut Vec<u8>| -> Result<(), FormatError> {
+        if let Some(chunk) = decoder.collect() {
+            if out
+                .len()
+                .checked_add(chunk.len())
+                .is_none_or(|n| n > raw_len)
+            {
+                return Err(corrupt("zstd frame decodes past declared length"));
+            }
+            out.extend_from_slice(&chunk);
+        }
+        Ok(())
+    };
+    while !decoder.is_finished() {
+        let before = decoder.blocks_decoded();
+        decoder
+            .decode_blocks(&mut src, BlockDecodingStrategy::UptoBytes(64 * 1024))
+            .map_err(|_| corrupt("zstd frame decode failed"))?;
+        drain(&mut decoder, out)?;
+        if !decoder.is_finished() && decoder.blocks_decoded() == before {
+            return Err(corrupt("zstd frame made no progress"));
+        }
+    }
+    drain(&mut decoder, out)?;
+
+    if !src.is_empty() {
+        return Err(corrupt("trailing bytes after zstd frame"));
+    }
+    if out.len() != raw_len {
+        return Err(corrupt("zstd decompressed length mismatch"));
+    }
+    if let Some(expected) = decoder.get_checksum_from_data()
+        && decoder.get_calculated_checksum() != Some(expected)
+    {
+        return Err(FormatError::ChecksumMismatch {
+            context: "zstd frame content checksum",
+        });
+    }
+    Ok(())
+}
+
+#[cfg(all(not(miri), target_arch = "wasm32"))]
+fn decompress_zstd_into(
+    stored: &[u8],
+    raw_len: usize,
+    dict: Option<&PackDecoderDict>,
+    out: &mut Vec<u8>,
+) -> Result<(), FormatError> {
+    decompress_zstd_pure_rust_into(stored, raw_len, dict.map(|d| &*d.raw_bytes), out)
+}
+
 #[cfg(not(miri))]
 fn decompress_zstd(stored: &[u8], raw_len: usize) -> Result<Vec<u8>, FormatError> {
     let mut out = Vec::with_capacity(raw_len);
@@ -3306,12 +3528,14 @@ fn decompress_zstd(_stored: &[u8], _raw_len: usize) -> Result<Vec<u8>, FormatErr
 /// Digests trained dictionary bytes once into a reusable `ZSTD_CDict` that can be shared
 /// across worker threads via `Arc<PackEncoderDict>` and bound to per-worker
 /// [`PackDictCompressor`] instances in O(1) without re-digesting the dictionary.
+#[cfg(feature = "write")]
 pub struct PackEncoderDict {
     #[cfg(not(miri))]
     inner: zstd::dict::EncoderDictionary<'static>,
     dict_len: usize,
 }
 
+#[cfg(feature = "write")]
 impl fmt::Debug for PackEncoderDict {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PackEncoderDict")
@@ -3320,6 +3544,7 @@ impl fmt::Debug for PackEncoderDict {
     }
 }
 
+#[cfg(feature = "write")]
 impl PackEncoderDict {
     /// Prepares a Zstd encoder dictionary from raw trained dictionary bytes at `zstd_level`.
     #[cfg(not(miri))]
@@ -3354,6 +3579,7 @@ impl PackEncoderDict {
 }
 
 /// Prepared Zstd bulk compressor bound to a trained `.ctpk` dictionary.
+#[cfg(feature = "write")]
 pub struct PackDictCompressor {
     #[cfg(not(miri))]
     inner: zstd::bulk::Compressor<'static>,
@@ -3362,6 +3588,7 @@ pub struct PackDictCompressor {
     dict_len: usize,
 }
 
+#[cfg(feature = "write")]
 impl fmt::Debug for PackDictCompressor {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PackDictCompressor")
@@ -3370,6 +3597,7 @@ impl fmt::Debug for PackDictCompressor {
     }
 }
 
+#[cfg(feature = "write")]
 impl PackDictCompressor {
     /// Creates a Zstd bulk compressor initialized with a trained `.ctpk` dictionary.
     #[cfg(not(miri))]
@@ -3419,8 +3647,11 @@ impl PackDictCompressor {
 
 /// Prepared Zstd decoder dictionary for `.ctpk` pack frames.
 pub struct PackDecoderDict {
-    #[cfg(not(miri))]
+    #[cfg(all(not(miri), not(target_arch = "wasm32")))]
     inner: zstd::dict::DecoderDictionary<'static>,
+    /// Trained dictionary bytes, validated by `ruzstd` in [`PackDecoderDict::new`] on `wasm32`.
+    #[cfg(all(not(miri), target_arch = "wasm32"))]
+    raw_bytes: Arc<[u8]>,
     dict_len: usize,
 }
 
@@ -3434,7 +3665,36 @@ impl fmt::Debug for PackDecoderDict {
 
 impl PackDecoderDict {
     /// Prepares a Zstd decoder dictionary from raw trained dictionary bytes.
-    #[cfg(not(miri))]
+    #[cfg(all(not(miri), target_arch = "wasm32"))]
+    pub fn new(dict_bytes: &[u8]) -> Result<Self, FormatError> {
+        if dict_bytes.is_empty() {
+            return Err(FormatError::Corrupt {
+                reason: "empty pack dictionary",
+            });
+        }
+        if dict_bytes.len() > MAX_PACK_DICT_BYTES {
+            return Err(FormatError::BoundsExceeded {
+                reason: "pack dictionary exceeds MAX_PACK_DICT_BYTES",
+            });
+        }
+        // Header bytes 0..8 are read unguarded by `ruzstd`'s `Dictionary::decode_dict`.
+        if dict_bytes.len() < 8 {
+            return Err(FormatError::Corrupt {
+                reason: "invalid zstd pack dictionary",
+            });
+        }
+        ruzstd::decoding::Dictionary::decode_dict(dict_bytes).map_err(|_| {
+            FormatError::Corrupt {
+                reason: "invalid zstd pack dictionary",
+            }
+        })?;
+        Ok(Self {
+            raw_bytes: Arc::from(dict_bytes),
+            dict_len: dict_bytes.len(),
+        })
+    }
+
+    #[cfg(all(not(miri), not(target_arch = "wasm32")))]
     pub fn new(dict_bytes: &[u8]) -> Result<Self, FormatError> {
         if dict_bytes.is_empty() {
             return Err(FormatError::Corrupt {
@@ -3583,6 +3843,7 @@ impl<'a> PackFrameDecompressor<'a> {
 
 /// Metadata returned when writing a framed block or pack frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(feature = "write")]
 pub struct FramedWriteInfo {
     /// Actual codec chosen after the incompressibility guard.
     pub codec: Codec,
@@ -3608,6 +3869,7 @@ pub(crate) fn pack_frame_crc(header_prefix_12: &[u8], stored: &[u8]) -> u32 {
 
 /// Writes a 16-byte `SB` block header followed by the guarded compressed payload,
 /// requiring at least `min_savings_pct` compression savings when `min_savings_pct > 0 && raw.len() >= 1024`.
+#[cfg(feature = "write")]
 pub fn write_framed_block_with_min_savings(
     encoding: Encoding,
     raw: &[u8],
@@ -3651,6 +3913,7 @@ pub fn write_framed_block_with_min_savings(
 }
 
 /// Writes a 16-byte `SB` block header followed by the guarded compressed payload.
+#[cfg(feature = "write")]
 pub fn write_framed_block(
     encoding: Encoding,
     raw: &[u8],
@@ -3667,6 +3930,7 @@ pub fn write_framed_block(
 /// Chooses `Codec::Lz4` when eligible and `lz4_len * 100 <= zstd_len * lz4_pct_cap` (or within
 /// a `64 B` tiny-block tie-breaker), while still strictly enforcing `min_savings_pct`,
 /// `compressed.len() + 16 < raw.len()`, and `MAX_DECOMPRESS_RATIO`.
+#[cfg(feature = "write")]
 pub fn write_framed_block_adaptive(
     encoding: Encoding,
     raw: &[u8],
@@ -3845,6 +4109,7 @@ pub fn read_framed_block(
 /// Writes a 16-byte `PF` pack frame header followed by the guarded compressed payload,
 /// enforcing `max_raw` as the upper bound on `raw.len()` and requiring at least
 /// `min_savings_pct` compression savings when `min_savings_pct > 0 && raw.len() >= 1024`.
+#[cfg(feature = "write")]
 pub fn write_framed_pack_frame_with_limit_min_savings(
     raw: &[u8],
     codec: Codec,
@@ -3874,6 +4139,7 @@ pub fn write_framed_pack_frame_with_limit_min_savings(
 
 /// Writes a 16-byte `PF` pack frame header followed by the guarded compressed payload,
 /// enforcing `max_raw` as the upper bound on `raw.len()`.
+#[cfg(feature = "write")]
 pub fn write_framed_pack_frame_with_limit(
     raw: &[u8],
     codec: Codec,
@@ -3887,6 +4153,7 @@ pub fn write_framed_pack_frame_with_limit(
 
 /// Writes a 16-byte `PF` pack frame header followed by the guarded compressed payload,
 /// requiring at least `min_savings_pct` compression savings when `min_savings_pct > 0 && raw.len() >= 1024`.
+#[cfg(feature = "write")]
 pub fn write_framed_pack_frame_with_min_savings(
     raw: &[u8],
     codec: Codec,
@@ -3907,6 +4174,7 @@ pub fn write_framed_pack_frame_with_min_savings(
 }
 
 /// Writes a 16-byte `PF` pack frame header followed by the guarded compressed payload.
+#[cfg(feature = "write")]
 pub fn write_framed_pack_frame(
     raw: &[u8],
     codec: Codec,
@@ -3918,10 +4186,12 @@ pub fn write_framed_pack_frame(
 }
 
 /// Acceleration level for `crate::codec::lz4` raw-block compression (`1` = default LZ4 ratio).
+#[cfg(feature = "write")]
 pub(crate) const LZ4_FAST_ACCEL: i32 = crate::codec::lz4::ACCEL_DEFAULT;
 
 /// Compresses `raw` as a raw LZ4 block into `buf` using [`LZ4_FAST_ACCEL`],
 /// resizing `buf` as needed and returning the compressed prefix slice.
+#[cfg(feature = "write")]
 pub(crate) fn compress_lz4_block_into<'a>(
     raw: &[u8],
     buf: &'a mut Vec<u8>,
@@ -3946,6 +4216,7 @@ pub(crate) fn compress_lz4_block_into<'a>(
 }
 
 /// Compresses `raw` as a raw LZ4 block into a freshly allocated `Vec<u8>` using [`LZ4_FAST_ACCEL`].
+#[cfg(feature = "write")]
 pub(crate) fn compress_lz4_block(raw: &[u8]) -> Result<Vec<u8>, FormatError> {
     if raw.is_empty() {
         return Ok(Vec::new());
@@ -3967,10 +4238,12 @@ pub(crate) fn compress_lz4_block(raw: &[u8]) -> Result<Vec<u8>, FormatError> {
 
 /// Reusable scratch buffer for LZ4 pack-frame encoding.
 #[derive(Default)]
+#[cfg(feature = "write")]
 pub(crate) struct Lz4FrameScratch {
     buf: Vec<u8>,
 }
 
+#[cfg(feature = "write")]
 impl Lz4FrameScratch {
     pub(crate) fn compress_into(&mut self, raw: &[u8]) -> Result<&[u8], FormatError> {
         compress_lz4_block_into(raw, &mut self.buf)
@@ -3980,6 +4253,7 @@ impl Lz4FrameScratch {
 /// Writes a 16-byte `PF` pack frame header followed by the guarded compressed payload,
 /// reusing `lz4_scratch` when `codec == Codec::Lz4 && !raw.is_empty()` to avoid
 /// per-frame allocation and zero-initialization.
+#[cfg(feature = "write")]
 pub(crate) fn write_framed_pack_frame_with_scratch(
     raw: &[u8],
     codec: Codec,
@@ -4035,6 +4309,7 @@ pub(crate) fn write_framed_pack_frame_with_scratch(
 
 /// Writes a 16-byte `PF` pack frame header, optionally compressing with `dict_compressor`
 /// and requiring at least `min_savings_pct` compression savings when `min_savings_pct > 0 && raw.len() >= 1024`.
+#[cfg(feature = "write")]
 pub fn write_framed_pack_frame_with_compressor_min_savings(
     raw: &[u8],
     codec: Codec,
@@ -4110,6 +4385,7 @@ pub fn write_framed_pack_frame_with_compressor_min_savings(
 /// using the dictionary and sets `PACK_FRAME_FLAG_USES_DICT` if smaller than raw (and within
 /// the decompression ratio guard); otherwise falls back to `Codec::None` with
 /// `PACK_FRAME_FLAG_USES_DICT` cleared.
+#[cfg(feature = "write")]
 pub fn write_framed_pack_frame_with_compressor(
     raw: &[u8],
     codec: Codec,
@@ -4129,6 +4405,7 @@ pub fn write_framed_pack_frame_with_compressor(
     )
 }
 
+#[cfg(feature = "write")]
 fn emit_pack_frame_bytes(
     raw_len: u32,
     actual_codec: Codec,
@@ -6781,5 +7058,301 @@ mod tests {
         let mut cur = Cursor::new(&[18u8, TimeUnit::Second as u8]);
         let err = decode_data_type(&mut cur, MAX_NESTING_DEPTH, &mut budget).unwrap_err();
         assert!(err.is_corrupt(), "expected corrupt error, got {err:?}");
+    }
+
+    /// Deterministic JSON-like payload (compressible, with varying ids) for Zstd frame tests.
+    fn zstd_test_payload(len: usize, seed: u32) -> Vec<u8> {
+        let mut out = Vec::with_capacity(len + 128);
+        let mut x = seed;
+        while out.len() < len {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            out.extend_from_slice(
+                format!(
+                    "{{\"trace_id\":\"{x:08x}\",\"op\":\"chat.completion\",\"tokens\":{}}}\n",
+                    x % 997
+                )
+                .as_bytes(),
+            );
+        }
+        out.truncate(len);
+        out
+    }
+
+    /// Compresses with C `zstd`, optionally with a dictionary, XXH64 checksum and dictionary ID.
+    fn zstd_c_compress(
+        raw: &[u8],
+        dict: Option<&[u8]>,
+        checksum: bool,
+        dict_id_flag: bool,
+    ) -> Vec<u8> {
+        use zstd::zstd_safe::CParameter;
+        let mut comp = match dict {
+            Some(d) => zstd::bulk::Compressor::with_dictionary(3, d).unwrap(),
+            None => zstd::bulk::Compressor::new(3).unwrap(),
+        };
+        comp.set_parameter(CParameter::ChecksumFlag(checksum))
+            .unwrap();
+        comp.set_parameter(CParameter::DictIdFlag(dict_id_flag))
+            .unwrap();
+        comp.compress(raw).unwrap()
+    }
+
+    fn pure_rust_decode(
+        frame: &[u8],
+        raw_len: usize,
+        dict: Option<&[u8]>,
+    ) -> Result<Vec<u8>, FormatError> {
+        let mut out = Vec::new();
+        decompress_zstd_pure_rust_into(frame, raw_len, dict, &mut out)?;
+        Ok(out)
+    }
+
+    #[test]
+    fn pure_rust_zstd_matches_c_zstd_plain_and_trained_dict_frames() {
+        // Plain frames: 16 KiB (the `frame16` size), a small frame and a 64 KiB frame, with and
+        // without the XXH64 content checksum.
+        for &(len, checksum) in &[
+            (16 * 1024, false),
+            (16 * 1024, true),
+            (1024, true),
+            (64 * 1024, false),
+        ] {
+            let raw = zstd_test_payload(len, len as u32);
+            let frame = zstd_c_compress(&raw, None, checksum, true);
+            assert_eq!(pure_rust_decode(&frame, raw.len(), None).unwrap(), raw);
+        }
+
+        use crate::codec::WriteProfile;
+        use crate::column::{
+            DecodedBatch, DecodedColumn, DecodedFlat, DecodedFlatColumn, Utf8Buffer,
+        };
+        use crate::io::SliceReader;
+        use crate::payload::pack::{ChunkPackBuilder, ChunkPackReader, PackWriteOptions};
+        use crate::reader::CetraReader;
+        use crate::types::{FormatField, FormatSchema, PhysicalType};
+        use crate::writer::{CetraWriter, WriteOptions};
+
+        // Real `.cetra` data: every Zstd-coded `SB` block written by the L1Compact writer must
+        // decode byte-exact on the pure-Rust path, as on the C path.
+        // 200 rows of pseudo-random base-36 text: the writer keeps the block Plain-encoded and
+        // Zstd-coded (larger row counts fall back to uncompressed blocks).
+        let schema =
+            FormatSchema::try_new_arc(vec![FormatField::new("payload", PhysicalType::Utf8, false)])
+                .unwrap();
+        let n = 200usize;
+        let vals: Vec<String> = (0..n)
+            .map(|i| {
+                let mut x = (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+                (0..80)
+                    .map(|_| {
+                        x ^= x << 13;
+                        x ^= x >> 7;
+                        x ^= x << 17;
+                        char::from(b"0123456789abcdefghijklmnopqrstuvwxyz"[(x % 36) as usize])
+                    })
+                    .collect()
+            })
+            .collect();
+        let refs: Vec<&str> = vals.iter().map(String::as_str).collect();
+        let col = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Utf8(Utf8Buffer::try_from_slices(refs.iter().copied()).unwrap()),
+                None,
+            )
+            .unwrap(),
+        );
+        let batch = DecodedBatch::try_new_all(Arc::clone(&schema), vec![col], n).unwrap();
+        let mut file = Vec::new();
+        let mut writer = CetraWriter::new(
+            std::io::Cursor::new(&mut file),
+            Arc::clone(&schema),
+            WriteOptions::new(WriteProfile::L1Compact),
+            None,
+        )
+        .unwrap();
+        writer.write_batch(&batch).unwrap();
+        writer.finish().unwrap();
+        let file_reader =
+            CetraReader::open(Arc::new(SliceReader::new(file.clone())), None).unwrap();
+        let mut zstd_blocks = 0usize;
+        for blk in &file_reader.meta().block_dir {
+            if blk.codec != Codec::Zstd || blk.stored_len == 0 {
+                continue;
+            }
+            let off = blk.offset as usize;
+            let hdr = &file[off..off + BLOCK_FRAME_HEADER_LEN];
+            assert_eq!(
+                &hdr[0..2],
+                &BLOCK_MAGIC,
+                "block offset must point at an SB frame"
+            );
+            let raw_len = read_u32_le(hdr, 4) as usize;
+            let stored_len = read_u32_le(hdr, 8) as usize;
+            let frame = &file[off..off + BLOCK_FRAME_HEADER_LEN + stored_len];
+            let stored = &frame[BLOCK_FRAME_HEADER_LEN..];
+            let c_body =
+                decompress_checked(stored, Codec::Zstd, raw_len, MAX_BLOCK_RAW_BYTES).unwrap();
+            let mut pure = Vec::new();
+            decompress_zstd_pure_rust_into(stored, raw_len, None, &mut pure).unwrap();
+            assert_eq!(pure, c_body, "cetra Zstd block at {off}");
+            let (_, _, framed_body) = read_framed_block(frame, MAX_BLOCK_RAW_BYTES).unwrap();
+            assert_eq!(pure, framed_body.as_slice());
+            zstd_blocks += 1;
+        }
+        assert!(
+            zstd_blocks > 0,
+            "L1Compact must write at least one Zstd block"
+        );
+
+        // Real `.ctpk` pack with a trained Zstd dictionary: every dictionary frame must decode
+        // byte-exact on the pure-Rust path with the pack's dictionary, as on the C path.
+        let mut pack_builder =
+            ChunkPackBuilder::new_with_dict([0x33u8; 16], PackWriteOptions::default());
+        for i in 0..1_200u32 {
+            let chunk = format!(
+                "{{\"role\":\"assistant\",\"span\":\"{i:06}\",\"payload\":\"{}\"}}",
+                "structured_observability_json_segment_".repeat(52)
+            )
+            .into_bytes();
+            pack_builder.intern_chunk(&chunk).unwrap();
+        }
+        let mut pack = Vec::new();
+        pack_builder.finish(&mut pack).unwrap();
+        let pack_reader = ChunkPackReader::open(Arc::new(SliceReader::new(pack.clone()))).unwrap();
+        let ps = pack_reader.postscript();
+        assert_ne!(
+            ps.flags & PACK_FLAG_HAS_DICT,
+            0,
+            "pack must carry a trained dictionary"
+        );
+        // The dictionary section is itself a `PF` frame (Zstd, no dictionary): its raw body is the
+        // trained dictionary. Check it on both paths, then use it for the dictionary frames.
+        let dict_off = ps.dict_off as usize;
+        let dict_section = &pack[dict_off..dict_off + ps.dict_len as usize];
+        let (dict_codec, _, dict_bytes) =
+            read_framed_pack_frame(dict_section, MAX_PACK_DICT_BYTES).unwrap();
+        assert_eq!(dict_codec, Codec::Zstd);
+        let mut dict_pure = Vec::new();
+        decompress_zstd_pure_rust_into(
+            &dict_section[PACK_FRAME_HEADER_LEN..],
+            dict_bytes.len(),
+            None,
+            &mut dict_pure,
+        )
+        .unwrap();
+        assert_eq!(dict_pure, dict_bytes);
+        let ddict = PackDecoderDict::new(&dict_bytes).unwrap();
+        let mut dict_frames = 0usize;
+        for f in &pack_reader.toc().frames {
+            if f.flags & PACK_FRAME_FLAG_USES_DICT == 0 {
+                continue;
+            }
+            assert_eq!(f.codec, Codec::Zstd);
+            let start = f.offset as usize + PACK_FRAME_HEADER_LEN;
+            let stored = &pack[start..start + f.stored_len as usize];
+            let raw_len = f.raw_len as usize;
+            let mut c = Vec::new();
+            decompress_zstd_into(stored, raw_len, Some(&ddict), &mut c).unwrap();
+            let mut pure = Vec::new();
+            decompress_zstd_pure_rust_into(stored, raw_len, Some(&dict_bytes), &mut pure).unwrap();
+            assert_eq!(pure, c, "dictionary frame at {}", f.offset);
+            dict_frames += 1;
+        }
+        assert!(
+            dict_frames > 0,
+            "pack must contain at least one dictionary frame"
+        );
+
+        // Trained dictionary frames whose header carries the dictionary ID.
+        let samples: Vec<Vec<u8>> = (0..200u32).map(|i| zstd_test_payload(512, i)).collect();
+        let dict = zstd::dict::from_samples(&samples, 8 * 1024).unwrap();
+        let dict_id = ruzstd::decoding::Dictionary::decode_dict(&dict).unwrap().id;
+        let raw = zstd_test_payload(16 * 1024, 4242);
+        let frame = zstd_c_compress(&raw, Some(&dict), true, true);
+        let hdr = parse_zstd_frame_header(&frame).unwrap();
+        assert_eq!(hdr.dict_id, Some(dict_id));
+        assert_eq!(hdr.content_size, Some(raw.len() as u64));
+        assert_eq!(
+            pure_rust_decode(&frame, raw.len(), Some(&dict)).unwrap(),
+            raw
+        );
+        // A trained-dictionary frame cannot decode without its dictionary.
+        assert!(pure_rust_decode(&frame, raw.len(), None).is_err());
+
+        // Trained dictionary frame whose header omits the dictionary ID: the caller's dictionary
+        // is bound explicitly.
+        let frame_no_id = zstd_c_compress(&raw, Some(&dict), false, false);
+        assert_eq!(parse_zstd_frame_header(&frame_no_id).unwrap().dict_id, None);
+        assert_eq!(
+            pure_rust_decode(&frame_no_id, raw.len(), Some(&dict)).unwrap(),
+            raw
+        );
+    }
+
+    #[test]
+    fn pure_rust_zstd_rejects_malformed_frames_without_panicking() {
+        let raw = zstd_test_payload(16 * 1024, 7);
+        let frame = zstd_c_compress(&raw, None, true, true);
+
+        // Truncated input, trailing garbage, and a wrong declared raw length.
+        for cut in [1, 4, 5, frame.len() / 2, frame.len() - 1] {
+            assert!(pure_rust_decode(&frame[..frame.len() - cut], raw.len(), None).is_err());
+        }
+        let mut trailing = frame.clone();
+        trailing.push(0);
+        assert!(pure_rust_decode(&trailing, raw.len(), None).is_err());
+        assert!(pure_rust_decode(&frame, raw.len() - 1, None).is_err());
+        assert!(pure_rust_decode(&frame, raw.len() + 1, None).is_err());
+
+        // A flipped bit in the 4-byte XXH64 content checksum.
+        let mut bad_checksum = frame.clone();
+        let last = bad_checksum.len() - 1;
+        bad_checksum[last] ^= 0x01;
+        assert!(matches!(
+            pure_rust_decode(&bad_checksum, raw.len(), None),
+            Err(FormatError::ChecksumMismatch { .. })
+        ));
+
+        // Window descriptor above the decode bound (exponent 31: a 2^41-byte window) is refused
+        // before the decoder allocates, and so is a skippable frame magic.
+        let huge_window = [0x28, 0xB5, 0x2F, 0xFD, 0x00, 31 << 3, 0x01, 0x00, 0x00];
+        assert!(matches!(
+            pure_rust_decode(&huge_window, 16, None),
+            Err(FormatError::BoundsExceeded { .. })
+        ));
+        let skippable = [0x50, 0x2A, 0x4D, 0x18, 0x00, 0x00, 0x00, 0x00];
+        assert!(pure_rust_decode(&skippable, 0, None).is_err());
+        // Oversized declared raw length is refused before allocation.
+        assert!(matches!(
+            pure_rust_decode(&frame, MAX_BLOCK_RAW_BYTES + 1, None),
+            Err(FormatError::BoundsExceeded { .. })
+        ));
+        // Empty and tiny inputs.
+        for n in 0..5 {
+            assert!(pure_rust_decode(&frame[..n], raw.len(), None).is_err());
+        }
+    }
+
+    #[test]
+    fn pure_rust_zstd_rejects_short_and_truncated_dictionaries_without_panicking() {
+        let samples: Vec<Vec<u8>> = (0..200u32).map(|i| zstd_test_payload(512, i)).collect();
+        let dict = zstd::dict::from_samples(&samples, 8 * 1024).unwrap();
+        let raw = zstd_test_payload(16 * 1024, 99);
+        let frame = zstd_c_compress(&raw, Some(&dict), true, true);
+
+        // Dictionaries shorter than the 8-byte header prefix are refused.
+        for n in 0..8 {
+            assert!(pure_rust_decode(&frame, raw.len(), Some(&dict[..n])).is_err());
+        }
+        // Truncated post-header dictionaries (inside the FSE tables, just before the 12 offset
+        // bytes, and later in the content) return an error or the correct bytes, never a panic
+        // and never wrong bytes.
+        let mut lengths: Vec<usize> = (8..64).collect();
+        lengths.extend((64..dict.len()).step_by(29));
+        for n in lengths {
+            if let Ok(out) = pure_rust_decode(&frame, raw.len(), Some(&dict[..n])) {
+                assert_eq!(out, raw, "truncated dictionary of {n} bytes");
+            }
+        }
     }
 }

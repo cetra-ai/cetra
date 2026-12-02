@@ -3,12 +3,15 @@
 use std::fmt;
 
 use crate::FormatError;
-#[cfg(not(miri))]
+#[cfg(feature = "write")]
 use crate::format::compress_guarded;
 use crate::format::{
     Codec, MAX_CHUNK_ROW_INDEX_BYTES, MAX_CR01_BUCKET_RAW_BYTES, decompress_checked,
 };
-use crate::parallel::{MAX_PARALLEL_THREADS, parallel_map_in_order_static};
+#[cfg(feature = "write")]
+use crate::parallel::MAX_PARALLEL_THREADS;
+#[cfg(feature = "write")]
+use crate::parallel::parallel_map_in_order_static;
 
 /// Magic bytes at offset 0 of a `CR01` inverted chunk->row index section.
 pub(crate) const CR01_MAGIC: [u8; 4] = *b"CR01";
@@ -25,6 +28,7 @@ pub(crate) const CR01_MAX_HEADER_BYTES: usize = CR01_HEADER_LEN + (CR01_MAX_BUCK
 /// Fixed per-non-empty-bucket prefix length (`codec(1) + raw_len(4) + bucket_crc32c(4)`).
 pub(crate) const CR01_BUCKET_HEADER_LEN: usize = 9;
 #[cfg(not(miri))]
+#[cfg(feature = "write")]
 const CR01_ZSTD_LEVEL: i32 = 1;
 
 /// Computes the deterministic `CR01` bucket index for `(pack_idx, cid)`.
@@ -36,6 +40,7 @@ pub(crate) fn cr01_bucket_for_chunk(pack_idx: u16, cid: u32, num_buckets: usize)
 
 /// Chooses a power-of-two `CR01` bucket count in `16..=64` from the estimated entry count.
 #[inline]
+#[cfg(feature = "write")]
 pub(crate) fn choose_cr01_num_buckets(entry_hint: usize) -> usize {
     (entry_hint / 256)
         .max(1)
@@ -44,6 +49,7 @@ pub(crate) fn choose_cr01_num_buckets(entry_hint: usize) -> usize {
 }
 
 #[inline]
+#[cfg(feature = "write")]
 fn write_leb128_u32(mut v: u32, out: &mut Vec<u8>) {
     loop {
         let byte = (v & 0x7F) as u8;
@@ -421,8 +427,10 @@ impl ChunkRowIndexBucket {
 }
 
 /// Parallel builder for `CR01` inverted `chunk_id -> file-global row_ids` index sections.
+#[cfg(feature = "write")]
 pub(crate) struct ChunkRowIndexBuilder;
 
+#[cfg(feature = "write")]
 impl ChunkRowIndexBuilder {
     /// Builds a serialized `CR01` section from `(pack_idx, cid, global_row_id)` tuples.
     pub(crate) fn build(
@@ -522,6 +530,7 @@ impl ChunkRowIndexBuilder {
     }
 }
 
+#[cfg(feature = "write")]
 fn encode_cr01_bucket(
     mut items: Vec<(u16, u32, u32)>,
 ) -> Result<(u32, bool, Vec<u8>), FormatError> {

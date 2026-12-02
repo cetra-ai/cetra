@@ -25,6 +25,7 @@ use crate::format::{
     MAX_FRAME_RAW_BYTES, MAX_ROW_PAYLOAD_BYTES, PackDecoderDict, PackFrameDecompressor,
     read_framed_pack_frame,
 };
+use crate::format::{L0_LOCAL_PACK_IDX, L0_PAYLOAD_DIR_MAGIC};
 use crate::hooks::CancelFlag;
 use crate::io::RangeReader;
 use crate::parallel::{
@@ -42,7 +43,6 @@ use crate::payload::{
     decode_payload_refs_flat, decode_payload_refs_selected, parse_varlen_payload_refs_body,
 };
 use crate::simd::trigram::{MAX_TRIGRAM_BLOOM_BYTES, MIN_TRIGRAM_BLOOM_BYTES};
-use crate::writer::{L0_LOCAL_PACK_IDX, L0_PAYLOAD_DIR_MAGIC};
 
 use super::eval::{AncestorChainMap, decode_ancestor_chain_map};
 use super::materialize::{
@@ -5282,6 +5282,7 @@ impl ParsedL0Payload {
 
 /// On-demand streaming reader over an RG's local L0 payload region holding at most one
 /// decompressed frame in memory (`<= MAX_FRAME_RAW_BYTES`), used by GDPR rewrites.
+#[cfg(feature = "write")]
 pub(crate) struct StreamingL0Payload {
     buf: Bytes,
     frames: Arc<[(u64, u32, u32)]>,
@@ -5289,7 +5290,9 @@ pub(crate) struct StreamingL0Payload {
     cached_frame: Option<(u32, Vec<u8>)>,
 }
 
+#[cfg(feature = "write")]
 impl StreamingL0Payload {
+    #[cfg(feature = "write")]
     pub(super) fn from_bytes(buf: Bytes) -> Result<Self, FormatError> {
         let parsed = ParsedL0Payload::parse(buf)?;
         Ok(Self {
@@ -5300,6 +5303,7 @@ impl StreamingL0Payload {
         })
     }
 
+    #[cfg(feature = "write")]
     pub(crate) fn read_chunk(&mut self, cid: u32) -> Result<&[u8], FormatError> {
         let loc = *self.chunks.get(cid as usize).ok_or(FormatError::Corrupt {
             reason: "L0 chunk_id out of bounds",

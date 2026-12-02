@@ -15,11 +15,20 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use bytes::Bytes;
 
 use crate::bitmap::Bitmap;
+#[cfg(feature = "write")]
 use crate::codec::WriteProfile;
 use crate::column::{BinaryBuffer, RawUtf8Buffer};
-use crate::format::{Codec, MAX_DECOMPRESS_RATIO, MAX_DECOMPRESS_SLACK, check_decompress_bounds};
+#[cfg(feature = "write")]
+use crate::format::MAX_DECOMPRESS_RATIO;
+#[cfg(feature = "write")]
+use crate::format::MAX_DECOMPRESS_SLACK;
+use crate::format::{Codec, check_decompress_bounds};
 use crate::parallel::{in_parallel_scope, parallel_map_in_order_static_with_ctx};
-use crate::simd::bitpack::{min_bits_u32, pack_u32, packed_bytes_len, unpack_u32};
+#[cfg(feature = "write")]
+use crate::simd::bitpack::min_bits_u32;
+#[cfg(feature = "write")]
+use crate::simd::bitpack::pack_u32;
+use crate::simd::bitpack::{packed_bytes_len, unpack_u32};
 use crate::{FormatError, MAX_BLOCK_RAW_BYTES};
 
 /// Literal escape byte (`255`); valid symbol codes are `0..sym_count` with `sym_count <= 255`.
@@ -37,12 +46,15 @@ pub const FSST_SUBCHUNK_ROWS: u16 = 512;
 
 /// Target row count per adaptive `LZ4`/`Zstd`/`None` sub-chunk inside `Encoding::Fsst`
 /// when `BLOCK_FLAG_FSST_SUBCHUNKED` is set on `WideRow` columns.
+#[cfg(feature = "write")]
 pub(crate) const FSST_WIDE_SUBCHUNK_ROWS: u16 = 256;
 
 /// Minimum row count (`> 512`) required to trigger sub-chunked FSST encoding.
+#[cfg(feature = "write")]
 pub(crate) const FSST_SUBCHUNK_MIN_ROWS: usize = 512;
 
 /// Minimum FSST-coded payload byte length (`>= 16 KiB`) required to trigger sub-chunked encoding.
+#[cfg(feature = "write")]
 const FSST_SUBCHUNK_MIN_CODED_BYTES: usize = 16 * 1024;
 
 /// Hard wire upper bound on `subchunk_rows` in a sub-chunked FSST header.
@@ -374,6 +386,7 @@ impl FsstTable {
         }
     }
 
+    #[cfg(feature = "write")]
     fn write_header(&self, out: &mut Vec<u8>) {
         out.push(self.sym_count() as u8);
         out.extend_from_slice(&self.sym_lens);
@@ -709,6 +722,7 @@ fn finalize_table(table: &FsstTable, samples: &[&[u8]]) -> FsstTable {
 ///
 /// Returns `Ok(None)` if `values` is empty, has zero raw bytes, or achieves a
 /// compression ratio `< 1.15x` against plain offsets+bytes representation.
+#[cfg(feature = "write")]
 pub fn encode_fsst_body(values: &[&[u8]]) -> Result<Option<Vec<u8>>, FormatError> {
     encode_fsst_body_impl(values, None).map(|opt| opt.map(|(buf, _)| buf))
 }
@@ -720,6 +734,7 @@ pub fn encode_fsst_body(values: &[&[u8]]) -> Result<Option<Vec<u8>>, FormatError
 ///
 /// The existing `>= 1.15x` FSST gain threshold is checked BEFORE sub-chunk
 /// compression so strings that do not benefit from FSST still fall back to `Plain`.
+#[cfg(feature = "write")]
 pub(crate) fn encode_fsst_body_adaptive(
     values: &[&[u8]],
     profile: WriteProfile,
@@ -727,6 +742,7 @@ pub(crate) fn encode_fsst_body_adaptive(
     encode_fsst_body_impl(values, Some(profile))
 }
 
+#[cfg(feature = "write")]
 struct EncodedFsstRows {
     table: FsstTable,
     row_lens: Vec<u32>,
@@ -735,6 +751,7 @@ struct EncodedFsstRows {
     coded_bytes: Vec<u8>,
 }
 
+#[cfg(feature = "write")]
 fn train_and_encode_fsst_rows(values: &[&[u8]]) -> Result<Option<EncodedFsstRows>, FormatError> {
     if values.is_empty() {
         return Ok(None);
@@ -801,6 +818,7 @@ fn train_and_encode_fsst_rows(values: &[&[u8]]) -> Result<Option<EncodedFsstRows
     }))
 }
 
+#[cfg(feature = "write")]
 fn encode_fsst_body_impl(
     values: &[&[u8]],
     subchunk_profile: Option<WriteProfile>,
@@ -845,6 +863,7 @@ fn encode_fsst_body_impl(
 /// Returns `Ok(None)` if `values.len() <= FSST_SUBCHUNK_MIN_ROWS`, FSST achieves `< 1.15x`
 /// gain, `coded_bytes.len() < FSST_SUBCHUNK_MIN_CODED_BYTES`, or (outside Miri) the
 /// sub-chunked output plus `nulls_prefix_len` exceeds the bounded Zstd(3) overhead cap.
+#[cfg(feature = "write")]
 pub(crate) fn encode_fsst_subchunked_only(
     values: &[&[u8]],
     profile: WriteProfile,
@@ -934,6 +953,7 @@ pub(crate) fn encode_fsst_subchunked_only(
     )))
 }
 
+#[cfg(feature = "write")]
 struct CompressedSubchunks {
     entries: Vec<(Codec, u32, u32)>,
     payloads: Vec<u8>,
@@ -941,6 +961,7 @@ struct CompressedSubchunks {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(feature = "write")]
 fn compress_fsst_subchunks(
     table: &FsstTable,
     row_lens: &[u32],
@@ -1075,6 +1096,7 @@ fn compress_fsst_subchunks(
     })
 }
 
+#[cfg(feature = "write")]
 fn assemble_fsst_subchunked(
     table: &FsstTable,
     subchunk_rows: u16,
@@ -1095,6 +1117,7 @@ fn assemble_fsst_subchunked(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(feature = "write")]
 fn encode_fsst_subchunked(
     table: &FsstTable,
     row_lens: &[u32],

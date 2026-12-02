@@ -1,23 +1,32 @@
 //! Wide payload chunking, `.ctpk` chunk packs, tail-sharing `PayloadRefs`, and exact substring search.
 
 pub(crate) mod chunk_row_index;
+#[cfg(feature = "write")]
 pub mod chunker;
 pub mod pack;
 pub(crate) mod posting;
 pub mod search;
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, VecDeque};
+#[cfg(feature = "write")]
+use std::collections::BTreeMap;
+use std::collections::VecDeque;
 use std::fmt;
 
 use crate::FormatError;
 use crate::bitmap::Bitmap;
+#[cfg(feature = "write")]
 use crate::codec::WriteProfile;
+#[cfg(feature = "write")]
+use crate::format::MAX_DECOMPRESS_RATIO;
+#[cfg(feature = "write")]
+use crate::format::MAX_DECOMPRESS_SLACK;
+#[cfg(feature = "write")]
+use crate::format::MAX_ROW_PAYLOAD_BYTES;
 use crate::format::{
     BLOCK_FRAME_HEADER_LEN, BLOCK_MAGIC, BlockEntry, Codec, Encoding, MAX_BATCH_DECODED_BYTES,
-    MAX_BLOCK_RAW_BYTES, MAX_CHUNKS_PER_ROW, MAX_DECOMPRESS_RATIO, MAX_DECOMPRESS_SLACK,
-    MAX_REF_CHAIN_DEPTH, MAX_ROW_PAYLOAD_BYTES, MAX_ROWS_PER_FILE, check_decompress_bounds,
-    decompress_checked, decompress_checked_into,
+    MAX_BLOCK_RAW_BYTES, MAX_CHUNKS_PER_ROW, MAX_REF_CHAIN_DEPTH, MAX_ROWS_PER_FILE,
+    check_decompress_bounds, decompress_checked, decompress_checked_into,
 };
 use crate::simd::bitpack::{zigzag_decode_i64, zigzag_encode_i64};
 
@@ -40,10 +49,13 @@ pub(crate) const SPLIT_INLINE_REFS_RAW_LEN_BYTES: usize = 4;
 /// `refs_codec` sentinel meaning `refs_stream_stored` is a `PAYLOAD_REFS_MODE_SUBCHUNKED` container.
 const SPLIT_INLINE_REFS_CODEC_SUBCHUNKED: u8 = 0xFF;
 /// Target row count per independent sub-chunk inside a sub-chunked `PayloadRefs` mini-block.
+#[cfg(feature = "write")]
 const PAYLOAD_REFS_SUBCHUNK_ROWS: u16 = 1024;
 /// Minimum monolithic raw byte size (`64 KiB`) required to attempt sub-chunked `PayloadRefs`.
+#[cfg(feature = "write")]
 const PAYLOAD_REFS_SUBCHUNK_MIN_RAW: usize = 64 * 1024;
 /// Hard per-block overhead ceiling (`16 KiB`) over monolithic Zstd for sub-chunked `PayloadRefs`.
+#[cfg(feature = "write")]
 const PAYLOAD_REFS_SUBCHUNK_MAX_EXTRA_BYTES: usize = 16 * 1024;
 /// Fixed header length (`mode(1) + chunk_count(4) + rows_per_chunk(2)`) of a sub-chunked body.
 const PAYLOAD_REFS_SUBCHUNK_HEADER_LEN: usize = 7;
@@ -294,6 +306,7 @@ pub fn encode_payload_refs_l0_direct(
 ///
 /// Returns the mini-block's `null_count`. When all `mb_len` rows are null, `out` is left empty.
 #[allow(clippy::too_many_arguments)]
+#[cfg(feature = "write")]
 pub(crate) fn encode_payload_refs_l0_from_bytes<F>(
     offsets: &[u32],
     all_bytes: &[u8],
@@ -396,6 +409,7 @@ pub(crate) fn payload_refs_is_subchunked(raw_body: &[u8]) -> bool {
 }
 
 /// Result of adaptive `PayloadRefs` mini-block encoding.
+#[cfg(feature = "write")]
 pub(crate) enum EncodedPayloadRefs {
     /// Uncompressed monolithic `PayloadRefs` body (outer codec chosen by writer).
     Raw(Vec<u8>),
@@ -411,11 +425,14 @@ pub(crate) enum EncodedPayloadRefs {
     },
 }
 
+#[cfg(feature = "write")]
 impl EncodedPayloadRefs {
+    #[cfg(feature = "write")]
     pub(crate) fn empty() -> Self {
         Self::Raw(Vec::new())
     }
 
+    #[cfg(feature = "write")]
     pub(crate) fn byte_len(&self) -> usize {
         match self {
             Self::Raw(b) | Self::Subchunked(b) | Self::SplitInline { body: b, .. } => b.len(),
@@ -424,6 +441,7 @@ impl EncodedPayloadRefs {
 }
 
 #[inline]
+#[cfg(feature = "write")]
 fn split_inline_ratio_ok(raw_len: usize, stored_len: usize) -> bool {
     (raw_len as u64)
         <= (stored_len as u64)
@@ -431,6 +449,7 @@ fn split_inline_ratio_ok(raw_len: usize, stored_len: usize) -> bool {
             .saturating_add(MAX_DECOMPRESS_SLACK)
 }
 
+#[cfg(feature = "write")]
 fn try_encode_payload_refs_split_inline(
     rows: &[PayloadRefRow],
 ) -> Result<Option<EncodedPayloadRefs>, FormatError> {
@@ -651,6 +670,7 @@ fn try_encode_payload_refs_split_inline(
 /// independently LZ4-compressed sub-chunks (`PAYLOAD_REFS_MODE_SUBCHUNKED`) for large `L1Compact`
 /// blocks (`> 1024` rows and `>= 64 KiB` raw) when the sub-chunked representation stays within
 /// `115%` and `+16 KiB` of monolithic LZ4.
+#[cfg(feature = "write")]
 pub(crate) fn encode_payload_refs_adaptive(
     rows: &[PayloadRefRow],
     profile: WriteProfile,
@@ -704,6 +724,7 @@ pub(crate) fn parse_varlen_payload_refs_body(
     Ok((null_count, inner))
 }
 
+#[cfg(feature = "write")]
 fn try_encode_payload_refs_subchunked(
     rows: &[PayloadRefRow],
     plain_raw: Vec<u8>,

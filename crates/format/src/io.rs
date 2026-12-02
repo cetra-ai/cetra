@@ -2,8 +2,10 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs::File;
 use std::ops::Range;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -373,6 +375,7 @@ impl RangeReader for SliceReader {
 
 /// Local file [`RangeReader`] using positional `pread` (`read_exact_at`) on Unix.
 #[derive(Debug)]
+#[cfg(not(target_arch = "wasm32"))]
 pub struct FileReader {
     #[cfg(unix)]
     file: File,
@@ -381,6 +384,7 @@ pub struct FileReader {
     len: u64,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl FileReader {
     /// Opens a file at `path` for range reads.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, FormatError> {
@@ -401,6 +405,7 @@ impl FileReader {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl RangeReader for FileReader {
     fn file_len(&self) -> u64 {
         self.len

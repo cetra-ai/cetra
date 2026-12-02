@@ -2,9 +2,13 @@
 //! with deterministic ordering.
 
 use std::cell::{Cell, RefCell};
+#[cfg(not(target_arch = "wasm32"))]
 use std::collections::VecDeque;
+use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::{Condvar, Mutex, OnceLock};
 
 use crate::FormatError;
 
@@ -25,10 +29,12 @@ pub(crate) const MAX_PARALLEL_THREADS: usize = 32;
 
 /// Maximum persistent background worker threads kept in the global [`WorkerPool`]
 /// (caller thread always participates as worker #0).
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_POOL_WORKERS: usize = MAX_PARALLEL_THREADS - 1;
 
 /// Brief spin iterations after finishing a job before sleeping on the pool condvar,
 /// amortizing back-to-back parallel barriers (e.g. Phase 1 -> Stage 1 -> Stage B).
+#[cfg(not(target_arch = "wasm32"))]
 const WORKER_SPIN_ITERS: usize = 256;
 
 thread_local! {
@@ -62,6 +68,7 @@ pub fn enter_executor_scope(exec: Option<&Arc<dyn TaskExecutor>>) -> ExecutorSco
 }
 
 #[inline]
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn active_executor() -> Option<Arc<dyn TaskExecutor>> {
     ACTIVE_EXECUTOR.with(|cell| cell.borrow().clone())
 }
@@ -72,8 +79,10 @@ pub(crate) fn in_parallel_scope() -> bool {
     IN_PARALLEL_SCOPE.with(Cell::get)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct ParallelScopeGuard(bool);
 
+#[cfg(not(target_arch = "wasm32"))]
 impl ParallelScopeGuard {
     fn enter() -> Self {
         let prev = IN_PARALLEL_SCOPE.with(|flag| flag.replace(true));
@@ -81,14 +90,17 @@ impl ParallelScopeGuard {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for ParallelScopeGuard {
     fn drop(&mut self) {
         IN_PARALLEL_SCOPE.with(|flag| flag.set(self.0));
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 type PoolJobFn = Arc<dyn Fn() + Send + Sync + 'static>;
 
+#[cfg(not(target_arch = "wasm32"))]
 struct PoolJob {
     remaining_helpers: usize,
     stopped: Arc<AtomicBool>,
@@ -96,6 +108,7 @@ struct PoolJob {
     run: PoolJobFn,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct PoolInner {
     queue: VecDeque<PoolJob>,
     spawned: usize,
@@ -103,14 +116,17 @@ struct PoolInner {
     idle_workers: usize,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct WorkerPool {
     mu: Mutex<PoolInner>,
     cv: Condvar,
     has_work: AtomicBool,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 static POOL: OnceLock<WorkerPool> = OnceLock::new();
 
+#[cfg(not(target_arch = "wasm32"))]
 fn global_pool() -> &'static WorkerPool {
     POOL.get_or_init(|| WorkerPool {
         mu: Mutex::new(PoolInner {
@@ -123,6 +139,7 @@ fn global_pool() -> &'static WorkerPool {
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl WorkerPool {
     fn prune_front_dead(inner: &mut PoolInner, has_work: &AtomicBool) -> Vec<PoolJob> {
         let mut dead_jobs = Vec::new();
@@ -328,12 +345,14 @@ impl WorkerPool {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct PoolPruneGuard {
     pool: &'static WorkerPool,
     stopped: Arc<AtomicBool>,
     in_queue: Arc<AtomicBool>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for PoolPruneGuard {
     fn drop(&mut self) {
         self.stopped.store(true, Ordering::Release);
@@ -343,6 +362,7 @@ impl Drop for PoolPruneGuard {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct BatchShared<T, R> {
     queue: Mutex<std::iter::Enumerate<std::vec::IntoIter<T>>>,
     slots: Mutex<Vec<Option<Result<R, FormatError>>>>,
@@ -353,6 +373,7 @@ struct BatchShared<T, R> {
     done_cv: Condvar,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct BatchState<C, T, R> {
     ctx: C,
     shared: BatchShared<T, R>,
@@ -368,9 +389,8 @@ enum BatchWorkerInner<'a, T, R> {
         items: &'a mut Vec<T>,
         result: &'a mut Option<Result<Vec<R>, FormatError>>,
     },
-    Parallel {
-        shared: &'a BatchShared<T, R>,
-    },
+    #[cfg(not(target_arch = "wasm32"))]
+    Parallel { shared: &'a BatchShared<T, R> },
 }
 
 /// Per-worker handle passed to [`parallel_map_in_order_static_with_ctx`] closures so
@@ -379,12 +399,14 @@ pub(crate) struct BatchWorker<'a, T, R> {
     inner: BatchWorkerInner<'a, T, R>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct WorkerFlushGuard<'a, T, R> {
     shared: &'a BatchShared<T, R>,
     local: Vec<(usize, Result<R, FormatError>)>,
     joined_active: bool,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl<T, R> Drop for WorkerFlushGuard<'_, T, R> {
     fn drop(&mut self) {
         if std::thread::panicking() {
@@ -459,6 +481,7 @@ impl<T, R> BatchWorker<'_, T, R> {
                 *result = Some(Ok(out));
                 BatchWorkerDone { _private: () }
             }
+            #[cfg(not(target_arch = "wasm32"))]
             BatchWorkerInner::Parallel { shared } => {
                 // Exact drop order (reverse of declaration):
                 //   1. `state` drops FIRST (if `drop(state)` panics, `flush_guard` observes it!)
@@ -577,22 +600,60 @@ where
         threads.clamp(1, MAX_PARALLEL_THREADS)
     };
     if threads <= 1 || len <= 1 {
-        let mut items = items;
-        let mut result = None;
-        let _done = run_worker(
-            &ctx,
-            BatchWorker {
-                inner: BatchWorkerInner::Sequential {
-                    items: &mut items,
-                    result: &mut result,
-                },
-            },
-        );
-        return result.unwrap_or(Err(FormatError::Corrupt {
-            reason: "parallel worker missing sequential result",
-        }));
+        return run_batch_sequential(ctx, items, run_worker);
     }
+    #[cfg(target_arch = "wasm32")]
+    {
+        return run_batch_sequential(ctx, items, run_worker);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        parallel_map_threaded_with_ctx(ctx, items, threads, run_worker)
+    }
+}
 
+/// Runs a batch on the calling thread with one `BatchWorker` in sequential mode.
+fn run_batch_sequential<C, T, R, W>(
+    ctx: C,
+    items: Vec<T>,
+    run_worker: W,
+) -> Result<Vec<R>, FormatError>
+where
+    C: Send + Sync + 'static,
+    T: Send + 'static,
+    R: Send + 'static,
+    W: Fn(&C, BatchWorker<'_, T, R>) -> BatchWorkerDone + Send + Sync + 'static,
+{
+    let mut items = items;
+    let mut result = None;
+    let _done = run_worker(
+        &ctx,
+        BatchWorker {
+            inner: BatchWorkerInner::Sequential {
+                items: &mut items,
+                result: &mut result,
+            },
+        },
+    );
+    result.unwrap_or(Err(FormatError::Corrupt {
+        reason: "parallel worker missing sequential result",
+    }))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn parallel_map_threaded_with_ctx<C, T, R, W>(
+    ctx: C,
+    items: Vec<T>,
+    threads: usize,
+    run_worker: W,
+) -> Result<Vec<R>, FormatError>
+where
+    C: Send + Sync + 'static,
+    T: Send + 'static,
+    R: Send + 'static,
+    W: Fn(&C, BatchWorker<'_, T, R>) -> BatchWorkerDone + Send + Sync + 'static,
+{
+    let len = items.len();
     let custom_exec = active_executor();
     let workers = if let Some(ref exec) = custom_exec {
         threads.min(exec.max_threads().max(1)).min(len)
@@ -792,6 +853,7 @@ where
 
 /// Applies `f` with lazy per-worker state initialized once by `init` on the persistent
 /// [`WorkerPool`], returning outputs or the first error in input order.
+#[cfg(feature = "write")]
 pub(crate) fn parallel_map_in_order_static_with_init<T, S, R, Init, F>(
     items: Vec<T>,
     threads: usize,
@@ -850,18 +912,57 @@ where
         return Ok(Vec::new());
     }
     if threads <= 1 || len <= 1 {
-        let mut state: Option<S> = None;
-        let mut out = Vec::with_capacity(len);
-        for item in items {
-            let st = match state.as_mut() {
-                Some(st) => st,
-                None => state.insert(init()?),
-            };
-            out.push(f(st, item)?);
-        }
-        return Ok(out);
+        return map_with_init_sequential(items, init, f);
     }
+    #[cfg(target_arch = "wasm32")]
+    {
+        return map_with_init_sequential(items, init, f);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        parallel_map_with_init_threaded(items, threads, init, f)
+    }
+}
 
+/// Maps `items` sequentially on the calling thread with one lazily initialised state.
+fn map_with_init_sequential<T, S, R, Init, F>(
+    items: Vec<T>,
+    init: Init,
+    f: F,
+) -> Result<Vec<R>, FormatError>
+where
+    T: Send,
+    R: Send,
+    Init: Fn() -> Result<S, FormatError> + Sync,
+    F: Fn(&mut S, T) -> Result<R, FormatError> + Sync,
+{
+    let len = items.len();
+    let mut state: Option<S> = None;
+    let mut out = Vec::with_capacity(len);
+    for item in items {
+        let st = match state.as_mut() {
+            Some(st) => st,
+            None => state.insert(init()?),
+        };
+        out.push(f(st, item)?);
+    }
+    Ok(out)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn parallel_map_with_init_threaded<T, S, R, Init, F>(
+    items: Vec<T>,
+    threads: usize,
+    init: Init,
+    f: F,
+) -> Result<Vec<R>, FormatError>
+where
+    T: Send,
+    R: Send,
+    Init: Fn() -> Result<S, FormatError> + Sync,
+    F: Fn(&mut S, T) -> Result<R, FormatError> + Sync,
+{
+    let len = items.len();
     let workers = threads.min(len);
     let queue = Mutex::new(items.into_iter().enumerate());
     let first_err_idx = AtomicUsize::new(usize::MAX);

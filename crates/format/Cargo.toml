@@ -31,20 +31,28 @@ redundant_clone = "warn"
 semicolon_if_nothing_returned = "warn"
 inefficient_to_string = "warn"
 
+[features]
+default = ["write"]
+write = []
+
 [dependencies]
 crc32c.workspace = true
 lz4_flex.workspace = true
-zstd = { workspace = true, features = ["zdict_builder"] }
 blake3.workspace = true
 memchr.workspace = true
 bytes.workspace = true
 thiserror.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+zstd = { workspace = true, features = ["zdict_builder"] }
 tempfile.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+ruzstd = { workspace = true }
 
 [dev-dependencies]
 arrow = { workspace = true, features = ["prettyprint"] }
+ruzstd = { workspace = true }
 flate2.workspace = true
 parquet = { workspace = true, features = ["arrow", "zstd", "lz4", "snap", "flate2-zlib-rs"] }
 proptest.workspace = true

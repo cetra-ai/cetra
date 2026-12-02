@@ -7,32 +7,65 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use bytes::Bytes;
 
 use crate::bitmap::Bitmap;
-use crate::codec::alp::{
-    decode_alp_body, decode_alp_selected, decode_alp_take, encode_alp_body, validate_alp_body,
-};
+#[cfg(feature = "write")]
+use crate::codec::EncodedMiniBlock;
+#[cfg(feature = "write")]
+use crate::codec::WriteProfile;
+#[cfg(feature = "write")]
+use crate::codec::alp::encode_alp_body;
+use crate::codec::alp::{decode_alp_body, decode_alp_selected, decode_alp_take, validate_alp_body};
+#[cfg(feature = "write")]
+use crate::codec::fsst::FSST_SUBCHUNK_MIN_ROWS;
+#[cfg(feature = "write")]
+use crate::codec::fsst::encode_fsst_body;
+#[cfg(feature = "write")]
+use crate::codec::fsst::encode_fsst_body_adaptive;
+#[cfg(feature = "write")]
+use crate::codec::fsst::encode_fsst_subchunked_only;
 use crate::codec::fsst::{
-    FSST_SUBCHUNK_MIN_ROWS, FsstBlockView, FsstSubchunkedView, decode_fsst_binary,
-    decode_fsst_binary_selected_with_flag, decode_fsst_binary_subchunked, decode_fsst_binary_take,
-    decode_fsst_utf8, decode_fsst_utf8_selected_with_flag, decode_fsst_utf8_subchunked,
-    decode_fsst_utf8_take, encode_fsst_body, encode_fsst_body_adaptive,
-    encode_fsst_subchunked_only,
+    FsstBlockView, FsstSubchunkedView, decode_fsst_binary, decode_fsst_binary_selected_with_flag,
+    decode_fsst_binary_subchunked, decode_fsst_binary_take, decode_fsst_utf8,
+    decode_fsst_utf8_selected_with_flag, decode_fsst_utf8_subchunked, decode_fsst_utf8_take,
 };
-use crate::codec::zonemap::{ZoneMapSummary, compute_zone_map};
-use crate::codec::{EncodedMiniBlock, WriteProfile, preferred_block_codec};
+#[cfg(feature = "write")]
+use crate::codec::preferred_block_codec;
+#[cfg(feature = "write")]
+use crate::codec::zonemap::ZoneMapSummary;
+#[cfg(feature = "write")]
+use crate::codec::zonemap::compute_zone_map;
+#[cfg(feature = "write")]
+use crate::column::logical_rle_parts_bytes;
 use crate::column::{
     BinaryBuffer, DecodedColumn, DecodedFlat, DecodedFlatColumn, DecodedRleColumn,
-    FixedBinaryBuffer, MapUtf8Buffer, RawUtf8Buffer, logical_rle_parts_bytes,
+    FixedBinaryBuffer, MapUtf8Buffer, RawUtf8Buffer,
 };
+#[cfg(feature = "write")]
+use crate::format::BLOCK_FLAG_ALL_NULL;
+#[cfg(feature = "write")]
+use crate::format::MAX_DECOMPRESS_RATIO;
+#[cfg(feature = "write")]
+use crate::format::MAX_DECOMPRESS_SLACK;
 use crate::format::{
-    BLOCK_FLAG_ALL_NULL, BLOCK_FLAG_CONST_EMPTY_COLLECTION, BLOCK_FLAG_FSST_SUBCHUNKED,
-    BLOCK_FLAG_HAS_NULLS, BLOCK_FLAG_PLAIN_SUBCHUNKED, BlockEntry, Codec, Encoding,
-    MAX_DECOMPRESS_RATIO, MAX_DECOMPRESS_SLACK, check_decompress_bounds, decompress_checked_into,
+    BLOCK_FLAG_CONST_EMPTY_COLLECTION, BLOCK_FLAG_FSST_SUBCHUNKED, BLOCK_FLAG_HAS_NULLS,
+    BLOCK_FLAG_PLAIN_SUBCHUNKED, BlockEntry, Codec, Encoding, check_decompress_bounds,
+    decompress_checked_into,
 };
 use crate::parallel::{in_parallel_scope, parallel_map_in_order_static_with_ctx};
+#[cfg(feature = "write")]
+use crate::simd::bitpack::delta_encode_i64;
+#[cfg(feature = "write")]
+use crate::simd::bitpack::min_bits_u32;
+#[cfg(feature = "write")]
+use crate::simd::bitpack::min_bits_u64;
+#[cfg(feature = "write")]
+use crate::simd::bitpack::pack_u32;
+#[cfg(feature = "write")]
+use crate::simd::bitpack::pack_u64;
+#[cfg(feature = "write")]
+use crate::simd::bitpack::zigzag_encode_i64;
 use crate::simd::bitpack::{
-    delta_bases_len, delta_decode_i64, delta_decode_i64_indices, delta_encode_i64, min_bits_u32,
-    min_bits_u64, pack_u32, pack_u64, packed_bytes_len, unpack_u32, unpack_u32_at, unpack_u64,
-    unpack_u64_at, zigzag_decode_i64, zigzag_encode_i64,
+    delta_bases_len, delta_decode_i64, delta_decode_i64_indices, packed_bytes_len, unpack_u32,
+    unpack_u32_at, unpack_u64, unpack_u64_at, zigzag_decode_i64,
 };
 use crate::types::{Interval, MAX_FIXED_BINARY_WIDTH, PhysicalType, ScalarValue};
 use crate::{FormatError, MAX_BLOCK_RAW_BYTES};
@@ -64,11 +97,13 @@ pub(crate) fn check_block_row_bytes(
 
 /// Target row count per adaptive `LZ4`/`Zstd-1`/`None` sub-chunk inside `Encoding::Plain`
 /// (`Utf8` / `Binary`) when `BLOCK_FLAG_PLAIN_SUBCHUNKED` is set.
+#[cfg(feature = "write")]
 pub(crate) const PLAIN_SUBCHUNK_ROWS: u16 = 64;
 /// Byte length of one plain sub-chunk directory entry (`codec: u8` + `raw_len: u32` + `stored_len: u32`).
 const PLAIN_SUBCHUNK_ENTRY_LEN: usize = 9;
 
 /// Appends `nulls` bitmap bytes (`len.div_ceil(8)`) when `nulls` is `Some`.
+#[cfg(feature = "write")]
 pub(crate) fn write_optional_nulls(nulls: Option<&Bitmap>, out: &mut Vec<u8>) {
     if let Some(bm) = nulls {
         out.extend_from_slice(&bm.to_bytes());
@@ -113,6 +148,7 @@ pub(crate) fn read_optional_nulls(
 }
 
 /// Attempts to encode `col` as `ConstNull` or `Const` (0 data bytes).
+#[cfg(feature = "write")]
 pub(crate) fn try_encode_const_or_null(
     col: &DecodedColumn,
     dt: &PhysicalType,
@@ -269,6 +305,7 @@ pub(crate) fn try_encode_const_or_null(
     })
 }
 
+#[cfg(feature = "write")]
 fn flat_all_equal_scalar(flat: &DecodedFlatColumn) -> Option<ScalarValue> {
     let n = flat.len();
     if n == 0 || flat.has_nulls() {
@@ -820,6 +857,7 @@ pub(crate) fn decode_const_block_with_len(
 }
 
 /// Encodes a narrow scalar [`DecodedColumn`] (not `Dict`, not nested) into [`EncodedMiniBlock`].
+#[cfg(feature = "write")]
 pub(crate) fn encode_narrow_column(
     col: &DecodedColumn,
     dt: &PhysicalType,
@@ -830,6 +868,7 @@ pub(crate) fn encode_narrow_column(
 }
 
 /// Encodes a narrow scalar [`DecodedColumn`] with `is_wide_row` hint to skip FSST on `WideRow` strings.
+#[cfg(feature = "write")]
 pub(crate) fn encode_narrow_column_with_locality(
     col: &DecodedColumn,
     dt: &PhysicalType,
@@ -1150,6 +1189,7 @@ pub(crate) fn encode_narrow_column_with_locality(
 }
 
 #[inline]
+#[cfg(feature = "write")]
 pub(crate) fn prepend_optional_nulls(nulls: Option<&Bitmap>, inner_body: Vec<u8>) -> Vec<u8> {
     let Some(bm) = nulls else {
         return inner_body;
@@ -1161,6 +1201,7 @@ pub(crate) fn prepend_optional_nulls(nulls: Option<&Bitmap>, inner_body: Vec<u8>
     raw
 }
 
+#[cfg(feature = "write")]
 fn is_monotonic_ord<T: Ord + Copy>(vals: &[T], nulls: Option<&Bitmap>) -> bool {
     let mut prev: Option<T> = None;
     let mut dir: i8 = 0;
@@ -1191,6 +1232,7 @@ fn is_monotonic_ord<T: Ord + Copy>(vals: &[T], nulls: Option<&Bitmap>) -> bool {
     sampled >= 2
 }
 
+#[cfg(feature = "write")]
 fn is_monotonic_sample_32(flat: &DecodedFlatColumn) -> bool {
     let nulls = flat.nulls();
     match flat.data() {
@@ -1212,6 +1254,7 @@ fn is_monotonic_sample_32(flat: &DecodedFlatColumn) -> bool {
     }
 }
 
+#[cfg(feature = "write")]
 fn extract_varlen_slices(flat: &DecodedFlatColumn) -> Result<Vec<&[u8]>, FormatError> {
     let n = flat.len();
     let nulls = flat.nulls();
@@ -1246,6 +1289,7 @@ fn extract_varlen_slices(flat: &DecodedFlatColumn) -> Result<Vec<&[u8]>, FormatE
     Ok(out)
 }
 
+#[cfg(feature = "write")]
 fn try_encode_rle(
     col: &DecodedColumn,
     dt: &PhysicalType,
@@ -1356,6 +1400,7 @@ fn try_encode_rle(
     }))
 }
 
+#[cfg(feature = "write")]
 fn encode_rle_inner(
     run_values: &DecodedFlatColumn,
     dt: &PhysicalType,
@@ -1423,6 +1468,7 @@ fn encode_rle_inner(
 }
 
 #[inline]
+#[cfg(feature = "write")]
 fn count_transitions_with<F: FnMut(usize, usize) -> bool>(
     sample_n: usize,
     nulls: Option<&Bitmap>,
@@ -1458,6 +1504,7 @@ fn count_transitions_with<F: FnMut(usize, usize) -> bool>(
 }
 
 #[inline]
+#[cfg(feature = "write")]
 fn collect_runs_with<F: FnMut(usize, usize) -> bool>(
     n: usize,
     max_runs: usize,
@@ -1504,6 +1551,7 @@ fn collect_runs_with<F: FnMut(usize, usize) -> bool>(
     Some((rep_indices, run_ends))
 }
 
+#[cfg(feature = "write")]
 fn has_runs_sample_64(flat: &DecodedFlatColumn) -> bool {
     let sample_n = flat.len().min(64);
     if sample_n < 4 {
@@ -1570,6 +1618,7 @@ fn has_runs_sample_64(flat: &DecodedFlatColumn) -> bool {
     transitions * 4 <= sample_n
 }
 
+#[cfg(feature = "write")]
 fn compute_flat_runs(
     flat: &DecodedFlatColumn,
 ) -> Result<Option<(DecodedFlatColumn, Vec<u32>)>, FormatError> {
@@ -1650,6 +1699,7 @@ fn compute_flat_runs(
     Ok(Some((run_values, run_ends)))
 }
 
+#[cfg(feature = "write")]
 fn encode_for_i64_slice(vals: &[i64], nulls: Option<&Bitmap>) -> Result<Vec<u8>, FormatError> {
     let n = vals.len();
     let mut min_v = i64::MAX;
@@ -1679,6 +1729,7 @@ fn encode_for_i64_slice(vals: &[i64], nulls: Option<&Bitmap>) -> Result<Vec<u8>,
     Ok(out)
 }
 
+#[cfg(feature = "write")]
 fn encode_for_u64_slice(vals: &[u64], nulls: Option<&Bitmap>) -> Result<Vec<u8>, FormatError> {
     let n = vals.len();
     let mut min_v = u64::MAX;
@@ -1708,6 +1759,7 @@ fn encode_for_u64_slice(vals: &[u64], nulls: Option<&Bitmap>) -> Result<Vec<u8>,
     Ok(out)
 }
 
+#[cfg(feature = "write")]
 fn encode_for_u32_with<T: Ord + Copy>(
     vals: &[T],
     nulls: Option<&Bitmap>,
@@ -1746,6 +1798,7 @@ fn encode_for_u32_with<T: Ord + Copy>(
 }
 
 /// Encodes `ForBitpack` body (without leading row null bitmap).
+#[cfg(feature = "write")]
 pub(crate) fn encode_for_bitpack_body(
     flat: &DecodedFlatColumn,
 ) -> Result<Option<Vec<u8>>, FormatError> {
@@ -1856,6 +1909,7 @@ pub(crate) fn encode_for_bitpack_body(
     }
 }
 
+#[cfg(feature = "write")]
 fn fill_delta_norm<T: Copy>(
     vals: &[T],
     nulls: Option<&Bitmap>,
@@ -1879,6 +1933,7 @@ fn fill_delta_norm<T: Copy>(
 }
 
 /// Encodes `DeltaBitpack` body (without leading row null bitmap) for integer and temporal types.
+#[cfg(feature = "write")]
 pub(crate) fn encode_delta_bitpack_body(
     flat: &DecodedFlatColumn,
 ) -> Result<Option<Vec<u8>>, FormatError> {
@@ -1940,6 +1995,7 @@ pub(crate) fn encode_delta_bitpack_body(
 }
 
 /// Encodes `Plain` body (without leading row null bitmap).
+#[cfg(feature = "write")]
 pub(crate) fn encode_plain_body(flat: &DecodedFlatColumn) -> Result<Vec<u8>, FormatError> {
     let mut out = Vec::new();
     match flat.data() {
@@ -2097,6 +2153,7 @@ pub(crate) fn encode_plain_body(flat: &DecodedFlatColumn) -> Result<Vec<u8>, For
 }
 
 /// Encodes raw UTF-8 offsets and bytes directly as `Plain` without cloning into a `DecodedFlatColumn`.
+#[cfg(feature = "write")]
 pub(crate) fn encode_plain_utf8(offsets: &[u32], bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(offsets.len() * 4 + bytes.len());
     for &off in offsets {
@@ -4057,6 +4114,7 @@ struct PlainSubchunkMeta {
     stored_end: u32,
 }
 
+#[cfg(feature = "write")]
 fn encode_plain_subchunked(
     flat: &DecodedFlatColumn,
     plain_raw_with_nulls: &[u8],
@@ -4146,6 +4204,7 @@ fn encode_plain_subchunked(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(feature = "write")]
 fn encode_plain_subchunked_with_rows(
     flat: &DecodedFlatColumn,
     plain_raw_with_nulls: &[u8],

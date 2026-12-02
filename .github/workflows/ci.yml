@@ -104,6 +104,8 @@ jobs:
       - run: just fetch-main
       # cargo deny's bans, licences and sources; advisories run nightly (D196).
       - run: just check-ee check-format-boundary check-golden deny-policy
+      # cetra-format's read-only wasm32 build and native no-write build, warnings denied (D-CF-8).
+      - run: just format-wasm-toolchain check-format-wasm
       - run: just assert-clean
 
   rust-format-msrv:

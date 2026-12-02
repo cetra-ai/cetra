@@ -14,23 +14,35 @@ mod verify;
 
 pub use top_k::TopKSpec;
 
+#[cfg(feature = "write")]
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
-use crate::column::{DecodedBatch, DecodedColumn, DecodedFlatColumn, Selection};
+#[cfg(feature = "write")]
+use crate::column::DecodedFlatColumn;
+use crate::column::{DecodedBatch, DecodedColumn, Selection};
+#[cfg(feature = "write")]
 use crate::types::ScalarValue;
 use crate::types::{FormatSchema, PhysicalType};
 use bytes::Bytes;
 
 use crate::FormatError;
 use crate::bitmap::Bitmap;
+use crate::codec::ZonePred;
+#[cfg(feature = "write")]
+use crate::codec::decode_mini_block;
 use crate::codec::dict::FileDict;
-use crate::codec::nested::{
-    ShreddedSubCol, decode_shredded_residual_block, decode_shredded_subcol, unshred_map,
-};
-use crate::codec::{ZonePred, decode_mini_block};
+#[cfg(feature = "write")]
+use crate::codec::nested::ShreddedSubCol;
+#[cfg(feature = "write")]
+use crate::codec::nested::decode_shredded_residual_block;
+#[cfg(feature = "write")]
+use crate::codec::nested::decode_shredded_subcol;
+#[cfg(feature = "write")]
+use crate::codec::nested::unshred_map;
+use crate::column::{concat_column_refs, estimate_column_bytes};
 use crate::format::{
     BLOCK_FLAG_ALL_NULL, BLOCK_FLAG_NO_INLINE_PAYLOADS, BLOCK_FRAME_HEADER_LEN, BlockEntry,
     CHECKSUM_ALG_CRC32C, COL_FLAG_HAS_FILE_DICT, COL_FLAG_HAS_TRIGRAM_INDEX,
@@ -49,7 +61,6 @@ use crate::payload::search::{
 };
 use crate::simd::bloom::{BloomIndex, cetra_bloom_hash};
 use crate::simd::trigram::TrigramBloom;
-use crate::writer::{concat_column_refs, estimate_column_bytes};
 
 #[cfg(test)]
 use eval::{eval_utf8_block_substring_raw, eval_utf8_substring};
@@ -59,6 +70,7 @@ pub use meta::CetraFileMeta;
 use meta::ProjectedStructNode;
 #[cfg(test)]
 use payload::PayloadWavePlan;
+#[cfg(feature = "write")]
 pub(crate) use payload::StreamingL0Payload;
 use payload::{
     L0FrameCache, L0PayloadDir, L0PayloadSource, PHASE2_PAYLOAD_WAVE_TARGET_BYTES, ParsedL0Payload,
@@ -87,9 +99,11 @@ const P1_WAVE_MAX_RAW_BYTES: u64 = 128 * 1024 * 1024;
 const REMOTE_SINGLE_WAVE_P2_MAX_BYTES: u64 = 1536 * 1024;
 /// Minimum total estimated decode work bytes required before spawning reader worker threads
 /// (48 KiB), avoiding OS thread-spawn overhead on sub-millisecond narrow queries.
+#[cfg(not(target_arch = "wasm32"))]
 const MIN_PARALLEL_WORK_BYTES: usize = 48 * 1024;
 
 /// Computes the bounded worker count for reader parallel scopes based on `work_bytes`.
+#[cfg(not(target_arch = "wasm32"))]
 #[inline]
 pub(super) fn effective_read_threads(work_bytes: usize, max_threads: usize) -> usize {
     let cap = max_threads.clamp(1, MAX_PARALLEL_THREADS);
@@ -97,6 +111,13 @@ pub(super) fn effective_read_threads(work_bytes: usize, max_threads: usize) -> u
         return 1;
     }
     cap
+}
+
+/// `wasm32` has no OS threads: every reader scope runs on the caller.
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub(super) fn effective_read_threads(_work_bytes: usize, _max_threads: usize) -> usize {
+    1
 }
 
 /// Resolves external `.ctpk` pack IDs to opened [`ChunkPackReader`] instances.
@@ -646,6 +667,7 @@ impl CetraReader {
         self.packs.is_some() || self.meta.has_embedded_pack()
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn has_uncached_packs(&self) -> bool {
         let guard = self.caches.lock().unwrap_or_else(|p| p.into_inner());
         self.meta
@@ -655,6 +677,7 @@ impl CetraReader {
             .any(|id| !guard.packs.contains_key(id))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn should_prefetch_packs(&self, eligible_query: bool) -> bool {
         eligible_query
             && self.reader.is_remote()
@@ -945,6 +968,7 @@ impl CetraReader {
     /// Speculatively opens uncached `.ctpk` packs (`ChunkPackReader::open` ONLY — never
     /// loading Zstd dicts or trigram sections, preserving single-wave dict+frames coalescing).
     /// Errors are ignored so 0-match queries never fail on missing packs.
+    #[cfg(not(target_arch = "wasm32"))]
     fn prefetch_packs(&self) {
         for &pack_id in &self.meta.schema_meta.pack_ids {
             let _ = self.resolve_pack(pack_id);
@@ -959,21 +983,35 @@ impl CetraReader {
         dict_cols: &[usize],
         eligible_for_pack_prefetch: bool,
     ) -> Result<HashMap<(u64, u64), Bytes>, FormatError> {
-        if !self.should_prefetch_packs(eligible_for_pack_prefetch)
-            || (block_ranges.is_empty()
-                && bloom_cols.is_empty()
-                && trigram_cols.is_empty()
-                && dict_cols.is_empty())
+        #[cfg(target_arch = "wasm32")]
         {
-            return self.fetch_blocks_and_lazy(block_ranges, bloom_cols, trigram_cols, dict_cols);
-        }
-        #[cfg(test)]
-        self.pack_prefetch_spawns
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        std::thread::scope(|s| {
-            s.spawn(|| self.prefetch_packs());
+            // `wasm32` has no OS threads and never speculatively opens packs.
+            let _ = eligible_for_pack_prefetch;
             self.fetch_blocks_and_lazy(block_ranges, bloom_cols, trigram_cols, dict_cols)
-        })
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if !self.should_prefetch_packs(eligible_for_pack_prefetch)
+                || (block_ranges.is_empty()
+                    && bloom_cols.is_empty()
+                    && trigram_cols.is_empty()
+                    && dict_cols.is_empty())
+            {
+                return self.fetch_blocks_and_lazy(
+                    block_ranges,
+                    bloom_cols,
+                    trigram_cols,
+                    dict_cols,
+                );
+            }
+            #[cfg(test)]
+            self.pack_prefetch_spawns
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            std::thread::scope(|s| {
+                s.spawn(|| self.prefetch_packs());
+                self.fetch_blocks_and_lazy(block_ranges, bloom_cols, trigram_cols, dict_cols)
+            })
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3651,6 +3689,7 @@ impl CetraReader {
         Ok(read_framed_block_checked_cow(&frame, blk, MAX_BLOCK_RAW_BYTES)?.into_owned())
     }
 
+    #[cfg(feature = "write")]
     pub(crate) fn open_l0_payload_for_rg(
         &self,
         rg_idx: usize,
@@ -3674,6 +3713,7 @@ impl CetraReader {
         Ok(Some(StreamingL0Payload::from_bytes(bytes)?))
     }
 
+    #[cfg(feature = "write")]
     pub(crate) fn read_non_payload_rg_batch(
         &self,
         rg_idx: usize,
@@ -3829,7 +3869,7 @@ impl CetraReader {
                     flat_parts.push(unshred);
                 }
                 let refs: Vec<&DecodedFlatColumn> = flat_parts.iter().collect();
-                let merged = crate::writer::concat_flat_columns(&field.data_type, &refs, rg_rows)?;
+                let merged = crate::column::concat_flat_columns(&field.data_type, &refs, rg_rows)?;
                 cols.push(DecodedColumn::Flat(merged));
             } else if let Some(dir) = self
                 .meta

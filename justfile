@@ -457,14 +457,31 @@ check-format-boundary:
       echo "cetra-cli default features must not pull arrow crates (D-ST-1): $cli_arrow" >&2
       exit 1
     fi
+    native_ruzstd=$(cargo tree --locked -p cetra-format --edges normal --prefix none | awk '{print $1}' | grep -x 'ruzstd' || true)
+    if [ -n "$native_ruzstd" ]; then
+      echo "cetra-format must not pull ruzstd on native targets (wasm32-only decoder)" >&2
+      exit 1
+    fi
 
-# Install the Rust 1.88.0 MSRV toolchain for cetra-format checks.
+# Install the Rust 1.88.0 MSRV toolchain (and its wasm32 target) for cetra-format checks.
 format-msrv-toolchain:
     rustup toolchain install 1.88.0 --profile minimal --no-self-update
+    rustup target add --toolchain 1.88.0 wasm32-unknown-unknown
 
-# Check cetra-format compiles cleanly on its published MSRV (Rust 1.88.0).
+# Install the wasm32 target used by the read-only cetra-format build.
+format-wasm-toolchain:
+    rustup target add wasm32-unknown-unknown
+
+# Check cetra-format compiles cleanly on its published MSRV (Rust 1.88.0), native and wasm32 read-only.
 check-format-msrv:
     RUSTFLAGS="" cargo +1.88.0 check --locked -p cetra-format --lib --tests
+    RUSTFLAGS="" cargo +1.88.0 check --locked -p cetra-format --no-default-features --lib
+    RUSTFLAGS="" cargo +1.88.0 check --locked --target wasm32-unknown-unknown -p cetra-format --no-default-features --lib
+
+# Check cetra-format's read-only wasm32 build and its native no-write build with warnings denied.
+check-format-wasm:
+    RUSTFLAGS="-D warnings" cargo check --locked --target wasm32-unknown-unknown -p cetra-format --no-default-features --lib
+    RUSTFLAGS="-D warnings" cargo check --locked -p cetra-format --no-default-features --lib
 
 # Re-sign fixtures/license/payloads with the dev key (D-P-6)
 license-fixtures:

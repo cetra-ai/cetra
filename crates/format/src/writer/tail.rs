@@ -15,8 +15,7 @@ pub(super) const HOT_TAIL_SOFT_BUDGET_BYTES: usize = 120 * 1024;
 pub(super) const HOT_TAIL_HARD_BUDGET_BYTES: usize = 1 << 20;
 /// Maximum size of a single FileDict kept inside the Hot Tail (8 KiB).
 pub(super) const HOT_DICT_MAX_BYTES: usize = 8 * 1024;
-/// Magic bytes for a per-block narrow-column trigram section.
-pub(crate) const NARROW_TRIGRAM_MAGIC: [u8; 4] = *b"NT01";
+pub(crate) use crate::format::NARROW_TRIGRAM_MAGIC;
 
 pub(super) struct AssembledHotTail {
     pub(super) hot_tail_raw_len: u32,

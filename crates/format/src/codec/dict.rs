@@ -50,7 +50,9 @@ use crate::column::{
     BinaryBuffer, DecodedColumn, DecodedDictColumn, DecodedFlat, DecodedFlatColumn,
     FixedBinaryBuffer, RawUtf8Buffer,
 };
-use crate::format::{Codec, DICT_MAGIC, compress_guarded, decompress_checked};
+#[cfg(feature = "write")]
+use crate::format::compress_guarded;
+use crate::format::{Codec, DICT_MAGIC, decompress_checked};
 use crate::simd::bitpack::{min_bits_u32, pack_u32, packed_bytes_len, unpack_u32, unpack_u32_at};
 use crate::types::{MAX_FIXED_BINARY_WIDTH, PhysicalType, ScalarValue};
 use crate::{FormatError, MAX_BLOCK_RAW_BYTES, MAX_DICT_BYTES};
@@ -293,6 +295,7 @@ impl FileDict {
     }
 
     /// Encodes the dictionary using the `DT01` 20-byte header + guarded compressed body.
+    #[cfg(feature = "write")]
     pub fn encode(&self, codec: Codec, zstd_level: i32) -> Result<Vec<u8>, FormatError> {
         let entry_count = u32::try_from(self.len()).map_err(|_| FormatError::BoundsExceeded {
             reason: "dictionary entry_count exceeds u32::MAX",

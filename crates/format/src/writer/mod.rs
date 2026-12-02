@@ -42,21 +42,23 @@ use crate::payload::{
 use crate::simd::bloom::Sbbf;
 use crate::types::{FormatField, FormatSchema, PhysicalType};
 
+use crate::column::as_flat_cow;
 #[cfg(test)]
-use concat::estimate_column_slice_materialized_bytes;
+pub(crate) use crate::column::{
+    concat_column_refs, concat_flat_columns, estimate_column_bytes,
+    estimate_column_slice_materialized_bytes,
+};
 use concat::{
     NestedPayloadTree, StoredProbeScratch, concat_rg_column,
     estimate_column_slice_non_payload_bytes, estimate_column_slice_non_payload_stored_bytes,
     estimate_nested_payload_slice_raw_bytes,
 };
-pub(crate) use concat::{concat_column_refs, concat_flat_columns, estimate_column_bytes};
 pub use l0_payload::L0_LOCAL_PACK_IDX;
+#[cfg(test)]
 pub(crate) use l0_payload::L0_PAYLOAD_DIR_MAGIC;
 use l0_payload::LocalL0PayloadBuilder;
-use rg_encode::as_flat_cow;
 pub use spill::DEFAULT_EMBEDDED_PACK_SPILL_BYTES;
 pub(crate) use spill::SpillBuffer;
-pub(crate) use tail::NARROW_TRIGRAM_MAGIC;
 use tail::{
     HOT_TAIL_HARD_BUDGET_BYTES, assemble_hot_tail_and_lazy, decide_hot_tail_placement,
     encode_narrow_trigram_section,

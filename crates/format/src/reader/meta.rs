@@ -9,6 +9,7 @@ use bytes::Bytes;
 
 use crate::FormatError;
 use crate::codec::dict::FileDict;
+use crate::format::NARROW_TRIGRAM_MAGIC;
 use crate::format::{
     BLOCK_ENTRY_LEN, BLOCK_FLAG_HAS_NULLS, BLOCK_FRAME_HEADER_LEN, BlockEntry, CHECKSUM_ALG_CRC32C,
     COL_FLAG_BLOOM_IN_HOT_TAIL, COL_FLAG_DICT_IN_HOT_TAIL, COL_FLAG_DICT_SORTED,
@@ -29,7 +30,6 @@ use crate::payload::chunk_row_index::{
 use crate::payload::pack::ChunkPackReader;
 use crate::simd::bloom::BloomIndex;
 use crate::simd::trigram::TrigramBloom;
-use crate::writer::NARROW_TRIGRAM_MAGIC;
 
 use super::plan::fetch_coalesced_blocks;
 use super::{CetraReader, ReaderCaches};
@@ -1307,6 +1307,7 @@ impl CetraFileMeta {
     }
 
     /// Reconstructs the dotted path (e.g. `"messages.content"`) for physical column `pidx`.
+    #[cfg(feature = "write")]
     pub(crate) fn phys_col_path(&self, pidx: usize) -> Option<String> {
         let fields = self.schema_meta.schema.fields();
         if pidx < fields.len() {
@@ -1754,6 +1755,7 @@ fn resolve_in_shredded_children(
     None
 }
 
+#[cfg(feature = "write")]
 fn find_phys_col_path_in_children(
     fields: &[FormatField],
     children: &[ShreddedStructField],

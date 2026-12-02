@@ -2,29 +2,56 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
+#[cfg(feature = "write")]
 use std::hash::BuildHasherDefault;
-use std::io::{Cursor, Write};
+#[cfg(feature = "write")]
+use std::io::Cursor;
+#[cfg(feature = "write")]
+use std::io::Write;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use bytes::Bytes;
 
 use crate::FormatError;
+#[cfg(feature = "write")]
+use crate::format::BLOB_DEDICATED_FRAME_BYTES;
+#[cfg(feature = "write")]
+use crate::format::BLOB_MAX_CHUNK_BYTES;
+#[cfg(feature = "write")]
+use crate::format::BLOB_SMALL_FRAME_TARGET_BYTES;
+#[cfg(feature = "write")]
+use crate::format::FORMAT_VERSION;
+#[cfg(feature = "write")]
+use crate::format::MAX_PACK_CHUNKS;
+#[cfg(feature = "write")]
+use crate::format::MAX_PACK_FRAMES;
+#[cfg(feature = "write")]
+use crate::format::MAX_ROW_PAYLOAD_BYTES;
+#[cfg(feature = "write")]
+use crate::format::PACK_FLAG_HAS_POSTING;
+#[cfg(feature = "write")]
+use crate::format::PACK_FLAG_HAS_TRIGRAM;
+#[cfg(feature = "write")]
+use crate::format::PACK_FRAME_MAGIC;
+#[cfg(feature = "write")]
+use crate::format::pack_frame_crc;
 use crate::format::{
-    BLOB_DEDICATED_FRAME_BYTES, BLOB_MAX_CHUNK_BYTES, BLOB_SMALL_FRAME_TARGET_BYTES, CHUNK_LOC_LEN,
-    ChunkLoc, Codec, FORMAT_VERSION, FRAME_ENTRY_LEN, FrameEntry, FramedWriteInfo,
-    MAX_BATCH_DECODED_BYTES, MAX_BLOCK_RAW_BYTES, MAX_BLOOM_BYTES, MAX_EDGE_ENTRY_RAW_BYTES,
-    MAX_FRAME_RAW_BYTES, MAX_HOT_TAIL_BYTES, MAX_PACK_CHUNKS, MAX_PACK_DICT_BYTES, MAX_PACK_FRAMES,
-    MAX_POSTING_BUCKET_STORED_BYTES, MAX_POSTING_BUCKETS, MAX_POSTING_INDEX_BYTES,
-    MAX_ROW_PAYLOAD_BYTES, PACK_EDGE_LEN, PACK_FLAG_HAS_DICT, PACK_FLAG_HAS_POSTING,
-    PACK_FLAG_HAS_TRIGRAM, PACK_FLAG_TOC_LZ4, PACK_FLAG_TOC_ZSTD, PACK_FRAME_FLAG_USES_DICT,
-    PACK_FRAME_HEADER_LEN, PACK_FRAME_MAGIC, PACK_HEADER_LEN, PACK_POSTSCRIPT_LEN,
-    PACK_TRIGRAM_V3_MAGIC, PackDecoderDict, PackDictCompressor, PackEncoderDict,
-    PackFrameDecompressor, PackHeader, PackPostscript, STATIC_PACK_FLAGS, compress_guarded,
-    decompress_checked, decompress_verified_pack_frame_with_decompressor, max_edge_table_frames,
-    max_edge_table_stored_bytes, pack_frame_crc, read_framed_pack_frame,
-    verify_pack_frame_matches_entry, write_framed_pack_frame,
-    write_framed_pack_frame_with_compressor_min_savings, write_framed_pack_frame_with_limit,
+    CHUNK_LOC_LEN, ChunkLoc, Codec, FRAME_ENTRY_LEN, FrameEntry, MAX_BATCH_DECODED_BYTES,
+    MAX_BLOCK_RAW_BYTES, MAX_BLOOM_BYTES, MAX_EDGE_ENTRY_RAW_BYTES, MAX_FRAME_RAW_BYTES,
+    MAX_HOT_TAIL_BYTES, MAX_PACK_DICT_BYTES, MAX_POSTING_BUCKET_STORED_BYTES, MAX_POSTING_BUCKETS,
+    MAX_POSTING_INDEX_BYTES, PACK_EDGE_LEN, PACK_FLAG_HAS_DICT, PACK_FLAG_TOC_LZ4,
+    PACK_FLAG_TOC_ZSTD, PACK_FRAME_FLAG_USES_DICT, PACK_FRAME_HEADER_LEN, PACK_HEADER_LEN,
+    PACK_POSTSCRIPT_LEN, PACK_TRIGRAM_V3_MAGIC, PackDecoderDict, PackFrameDecompressor, PackHeader,
+    PackPostscript, STATIC_PACK_FLAGS, decompress_checked,
+    decompress_verified_pack_frame_with_decompressor, max_edge_table_frames,
+    max_edge_table_stored_bytes, read_framed_pack_frame, verify_pack_frame_matches_entry,
+};
+#[cfg(feature = "write")]
+use crate::format::{
+    FramedWriteInfo, PackDictCompressor, PackEncoderDict, compress_guarded,
+    write_framed_pack_frame, write_framed_pack_frame_with_compressor_min_savings,
+    write_framed_pack_frame_with_limit,
 };
 #[cfg(test)]
 use crate::format::{read_framed_pack_frame_with_decompressor, read_framed_pack_frame_with_dict};
@@ -33,16 +60,23 @@ use crate::io::{RangeReader, S3_CACHE_BLOCK_BYTES};
 use crate::parallel::{
     MAX_PARALLEL_THREADS, parallel_map_in_order_static_with_ctx, parallel_map_in_order_with_init,
 };
-use crate::payload::posting::{
-    FramePostingInput, HIGH_DENSITY_FRAME_TRIGRAMS, PackPostingGranularity, PostingBucket,
-    PostingBuilder, PostingIndexMeta, extract_frame_trigram_keys,
-};
+#[cfg(feature = "write")]
+use crate::payload::posting::FramePostingInput;
+#[cfg(feature = "write")]
+use crate::payload::posting::HIGH_DENSITY_FRAME_TRIGRAMS;
+#[cfg(feature = "write")]
+use crate::payload::posting::PostingBuilder;
+#[cfg(feature = "write")]
+use crate::payload::posting::extract_frame_trigram_keys;
+use crate::payload::posting::{PackPostingGranularity, PostingBucket, PostingIndexMeta};
 use crate::simd::trigram::{MAX_TRIGRAM_BLOOM_BYTES, MIN_TRIGRAM_BLOOM_BYTES, TrigramBloom};
 
 /// Maximum head/tail edge bytes stored per chunk in `EdgeTable`.
 pub const EDGE_LEN: usize = PACK_EDGE_LEN;
 
+#[cfg(feature = "write")]
 const EDGE_HEAD: u8 = 1;
+#[cfg(feature = "write")]
 const EDGE_TAIL: u8 = 2;
 
 /// `(head_63, tail_63)` edge bytes for one chunk.
@@ -122,12 +156,16 @@ const TS03_FLAG_HAS_EDGE_POSTING: u16 = 0x0002;
 /// Bitmask of all known `TS03` header flags.
 const TS03_KNOWN_FLAGS: u16 = TS03_FLAG_ZSTD | TS03_FLAG_HAS_EDGE_POSTING;
 /// Fixed bucket count for `EB01` tail and head boundary posting indexes.
+#[cfg(feature = "write")]
 const EB01_NUM_BUCKETS: u16 = 16;
 /// Minimum compressed frame length required to count a frame toward adaptive prose density (`>= 1`).
+#[cfg(feature = "write")]
 const MIN_FRAME_FOR_TRIGRAM: usize = 1;
 /// Adapted target raw bytes per `.ctpk` frame for unique high-entropy prose streams (16 KiB).
+#[cfg(feature = "write")]
 const ADAPTIVE_PROSE_FRAME_RAW_BYTES: usize = 16 * 1024;
 /// Minimum compression savings required for binary blob frames before falling back to `Codec::None`.
+#[cfg(feature = "write")]
 const BLOB_MIN_SAVINGS_PCT: u8 = 12;
 /// Unconditional remote `.ctpk` coalescing gap (`32 KiB`) bridged regardless of waste ratio.
 const REMOTE_PACK_UNCONDITIONAL_GAP: u64 = 32 * 1024;
@@ -136,20 +174,28 @@ const REMOTE_PACK_COALESCE_MAX_GAP: u64 = 192 * 1024;
 /// Maximum total span (`4 MiB`) of a single coalesced remote `.ctpk` range read.
 const REMOTE_PACK_COALESCE_MAX_SPAN: u64 = 4 * 1024 * 1024;
 /// 1 MiB `ReadCache` boundary guard threshold: pad if `< 8 KiB` left in current 1 MiB block.
+#[cfg(feature = "write")]
 const BOUNDARY_GUARD_THRESHOLD: usize = 8_192;
 /// 1 MiB `ReadCache` boundary guard max frame size (`< 32 KiB`).
+#[cfg(feature = "write")]
 const BOUNDARY_GUARD_MAX_FRAME: usize = 32_768;
 /// Default target raw bytes per `.ctpk` frame (256 KiB).
+#[cfg(feature = "write")]
 pub(crate) const DEFAULT_TARGET_FRAME_RAW_BYTES: usize = 256 * 1024;
 /// Minimum unique raw frame bytes buffered before triggering streaming Zstd dict training (2 MiB).
+#[cfg(feature = "write")]
 const DICT_TRAIN_MIN_RAW: usize = 2 * 1024 * 1024;
 /// Target trained Zstd dictionary size (64 KiB).
+#[cfg(feature = "write")]
 const DICT_TARGET_BYTES: usize = 64 * 1024;
 /// Maximum chunk samples fed into Zstd dictionary training.
+#[cfg(feature = "write")]
 const DICT_MAX_SAMPLES: usize = 1_024;
 /// Maximum prefix bytes taken from each sampled chunk during dictionary training.
+#[cfg(feature = "write")]
 const DICT_MAX_SAMPLE_SLICE: usize = 2_048;
 /// Maximum total raw bytes queued in `pending_frames` before flushing a parallel batch (32 MiB).
+#[cfg(feature = "write")]
 const MAX_PENDING_RAW_BYTES: usize = 32 * 1024 * 1024;
 /// Default tail prefetch size for `.ctpk` chunk packs (256 KiB), capturing TOC + dict + edge table + trigram section in 1 GET.
 const PACK_DEFAULT_TAIL_HINT: u32 = 256 * 1024;
@@ -163,6 +209,7 @@ const FLAT_FRAME_GROUP_MIN_CHUNKS: usize = 128;
 
 /// Configuration options for [`ChunkPackBuilder`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(feature = "write")]
 pub struct PackWriteOptions {
     /// Compression codec for pack frames (default: `Codec::Zstd`, or `Codec::Lz4` under Miri).
     pub codec: Codec,
@@ -184,6 +231,7 @@ pub struct PackWriteOptions {
     pub emit_hash_table: bool,
 }
 
+#[cfg(feature = "write")]
 impl Default for PackWriteOptions {
     fn default() -> Self {
         let (posting_granularity, max_frame_raw_bytes_cap) =
@@ -204,6 +252,7 @@ impl Default for PackWriteOptions {
 
 /// Summary statistics emitted by [`ChunkPackBuilder::finish`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg(feature = "write")]
 pub struct PackWriteStats {
     /// 128-bit pack identifier.
     pub pack_id: [u8; 16],
@@ -228,8 +277,10 @@ pub struct PackWriteStats {
 }
 
 #[derive(Default)]
+#[cfg(feature = "write")]
 struct Hash16IdentityHasher(u64);
 
+#[cfg(feature = "write")]
 impl std::hash::Hasher for Hash16IdentityHasher {
     #[inline]
     fn write(&mut self, bytes: &[u8]) {
@@ -253,11 +304,13 @@ impl std::hash::Hasher for Hash16IdentityHasher {
 }
 
 #[derive(Clone, Copy)]
+#[cfg(feature = "write")]
 struct InlineEdge {
     len: u8,
     bytes: [u8; EDGE_LEN],
 }
 
+#[cfg(feature = "write")]
 impl InlineEdge {
     #[inline]
     fn empty() -> Self {
@@ -285,6 +338,7 @@ impl InlineEdge {
 }
 
 #[derive(Clone)]
+#[cfg(feature = "write")]
 struct PendingChunk {
     hash16: [u8; 16],
     offset_in_frame: u32,
@@ -293,6 +347,7 @@ struct PendingChunk {
     tail: InlineEdge,
 }
 
+#[cfg(feature = "write")]
 impl fmt::Debug for PendingChunk {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PendingChunk")
@@ -306,6 +361,7 @@ impl fmt::Debug for PendingChunk {
 
 /// Streaming builder for an immutable `.ctpk` chunk pack.
 #[derive(Clone)]
+#[cfg(feature = "write")]
 struct PackPrefixEntry {
     head_hash: u64,
     prefix_len: u32,
@@ -314,6 +370,7 @@ struct PackPrefixEntry {
 }
 
 #[inline]
+#[cfg(feature = "write")]
 fn fast_head_hash_128(bytes: &[u8]) -> u64 {
     let mut h = 0x517c_c1b7_2722_0a95u64;
     for &chunk in bytes[..128].as_chunks::<8>().0 {
@@ -324,6 +381,7 @@ fn fast_head_hash_128(bytes: &[u8]) -> u64 {
     h
 }
 
+#[cfg(feature = "write")]
 fn static_pack_header(pack_id: [u8; 16]) -> [u8; PACK_HEADER_LEN] {
     PackHeader {
         format_version: FORMAT_VERSION,
@@ -337,6 +395,7 @@ fn static_pack_header(pack_id: [u8; 16]) -> [u8; PACK_HEADER_LEN] {
     .encode()
 }
 
+#[cfg(feature = "write")]
 pub struct ChunkPackBuilder<W: Write = Cursor<Vec<u8>>> {
     pack_id: [u8; 16],
     options: PackWriteOptions,
@@ -383,6 +442,7 @@ pub struct ChunkPackBuilder<W: Write = Cursor<Vec<u8>>> {
     boundary_edges: Vec<u8>,
 }
 
+#[cfg(feature = "write")]
 impl<W: Write> fmt::Debug for ChunkPackBuilder<W> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ChunkPackBuilder")
@@ -412,6 +472,7 @@ impl<W: Write> fmt::Debug for ChunkPackBuilder<W> {
     }
 }
 
+#[cfg(feature = "write")]
 impl ChunkPackBuilder<Cursor<Vec<u8>>> {
     /// Creates a new in-memory `.ctpk` pack builder for `pack_id` (Zstd dictionary training disabled by default).
     pub fn new(pack_id: [u8; 16], options: PackWriteOptions) -> Self {
@@ -437,6 +498,7 @@ impl ChunkPackBuilder<Cursor<Vec<u8>>> {
     }
 }
 
+#[cfg(feature = "write")]
 impl<W: Write> ChunkPackBuilder<W> {
     /// Creates a new streaming `.ctpk` pack builder writing the static 48-byte `PackHeader`
     /// and each finished frame directly to `out` without seeking.
@@ -2211,6 +2273,7 @@ impl<W: Write> ChunkPackBuilder<W> {
     }
 }
 
+#[cfg(feature = "write")]
 fn extract_posting_for_frame(
     raw: &[u8],
     chunks: &[PendingChunk],
@@ -2247,41 +2310,49 @@ fn extract_posting_for_frame(
 }
 
 #[cfg(not(miri))]
+#[cfg(feature = "write")]
 fn default_dict_enabled(codec: Codec) -> bool {
     codec == Codec::Zstd
 }
 
 #[cfg(miri)]
+#[cfg(feature = "write")]
 fn default_dict_enabled(_codec: Codec) -> bool {
     false
 }
 
 #[cfg(not(miri))]
+#[cfg(feature = "write")]
 fn default_bypass_codec() -> Codec {
     Codec::Zstd
 }
 
 #[cfg(miri)]
+#[cfg(feature = "write")]
 fn default_bypass_codec() -> Codec {
     Codec::Lz4
 }
 
 #[cfg(not(miri))]
+#[cfg(feature = "write")]
 fn default_pack_codec() -> Codec {
     Codec::Zstd
 }
 
 #[cfg(miri)]
+#[cfg(feature = "write")]
 fn default_pack_codec() -> Codec {
     Codec::Lz4
 }
 
 #[cfg(not(miri))]
+#[cfg(feature = "write")]
 fn default_edge_codec() -> Codec {
     Codec::Zstd
 }
 
 #[cfg(miri)]
+#[cfg(feature = "write")]
 fn default_edge_codec() -> Codec {
     Codec::Lz4
 }
@@ -4174,6 +4245,7 @@ impl ChunkPackReader {
     }
 
     /// Reads and validates the `TS03` `PB02` posting index metadata, cached per reader.
+    #[cfg(feature = "write")]
     pub(crate) fn read_posting_meta(&self) -> Result<Option<PostingIndexMeta>, FormatError> {
         Ok(self.trigram_section_cached()?.posting_meta.clone())
     }
