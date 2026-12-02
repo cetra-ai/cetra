@@ -22,6 +22,7 @@ import { TextField } from "@/components/form/text-field";
 import { TimeText } from "@/components/time-text";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { withDemoOrg } from "@/lib/demo-org";
 import { replaceExternal } from "@/lib/external-navigation";
 import { onlyProvider } from "@/lib/only-provider";
 import { authorizeHref } from "@/lib/redirect";
@@ -417,7 +418,7 @@ function SignupToJoin({
           // Both calls in this one synchronous callback: `setQueryData` makes InvitePage
           // switch to case A and unmount this component, so nothing may come after an
           // `await`.
-          queryClient.setQueryData(meQuery.queryKey, data.me);
+          queryClient.setQueryData(meQuery.queryKey, withDemoOrg(data.me));
           void navigate({ to: "/$org", params: { org: preview.org.slug } });
         },
       },

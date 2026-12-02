@@ -9,11 +9,7 @@ import { DemoBar } from "@/components/shell/demo-bar";
 import { IngestDot } from "@/components/shell/ingest-dot";
 import { pageOf } from "@/components/shell/page-crumb";
 import { ProjectSwitcher } from "@/components/shell/project-switcher";
-import {
-  TopBarDemoTarget,
-  TopBarSlotTarget,
-  TopBarStartTarget,
-} from "@/components/shell/top-bar-slot";
+import { TopBarSlotTarget, TopBarStartTarget } from "@/components/shell/top-bar-slot";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { UserMenu } from "@/components/user-menu";
 import { cn } from "@/lib/cn";
@@ -77,7 +73,6 @@ export function TopBar() {
       </nav>
       <div className="flex-1" />
       {import.meta.env.MODE === "demo" ? <DemoBar /> : null}
-      <TopBarDemoTarget />
       {project ? (
         <>
           <AssistantButton org={project.params.org} project={project.params.project} />

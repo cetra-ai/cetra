@@ -514,12 +514,12 @@ function sessionCookie(headers: Headers): string | undefined {
   return undefined;
 }
 
-/** The slug of the first organization that is not the demo one. A slug the server's rule refuses
+/** The slug of the first organization. A slug the server's rule refuses
  *  is an invalid grant: the slug is written into the prompt and the env file. */
 function firstOrganization(body: unknown): string | undefined {
   if (!isRecord(body) || !Array.isArray(body.orgs)) return undefined;
   for (const org of body.orgs) {
-    if (isRecord(org) && org.demo === false && typeof org.slug === "string") {
+    if (isRecord(org) && typeof org.slug === "string") {
       if (!isSlug(org.slug)) throw new CliError(INVALID_GRANT, Exit.SignIn);
       return org.slug;
     }

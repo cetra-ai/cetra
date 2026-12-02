@@ -1,10 +1,11 @@
 import { keepPreviousData, queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMemo } from "react";
 import {
+  apiStore,
   type DashboardStore,
   dashboardKey,
   dashboardsKey,
   overviewKey,
-  useDashboardStore,
 } from "@/lib/dashboards/store";
 import type { SaveOverview } from "@/lib/dashboards/types";
 import { $api } from "./client";
@@ -15,7 +16,7 @@ import type { Schema } from "./types";
 /** Every dashboard of the project, without definitions. */
 export function dashboardsQuery(org: string, project: string, store: DashboardStore) {
   return queryOptions({
-    queryKey: dashboardsKey(org, project, store.local),
+    queryKey: dashboardsKey(org, project),
     queryFn: () => store.list(),
   });
 }
@@ -23,7 +24,7 @@ export function dashboardsQuery(org: string, project: string, store: DashboardSt
 /** One dashboard with its definition. */
 export function dashboardQuery(org: string, project: string, id: string, store: DashboardStore) {
   return queryOptions({
-    queryKey: dashboardKey(org, project, id, store.local),
+    queryKey: dashboardKey(org, project, id),
     queryFn: () => store.get(id),
   });
 }
@@ -31,7 +32,7 @@ export function dashboardQuery(org: string, project: string, id: string, store: 
 /** The project's stored Overview, or null while it shows the built-in preset. */
 export function overviewQuery(org: string, project: string, store: DashboardStore) {
   return queryOptions({
-    queryKey: overviewKey(org, project, store.local),
+    queryKey: overviewKey(org, project),
     queryFn: () => store.getOverview(),
   });
 }
@@ -62,33 +63,29 @@ export function isStaleDashboard(error: unknown): boolean {
 }
 
 /**
- * Refreshes the list and, when given, one dashboard. The keys without "local" are prefixes of the
- * browser's keys too, so both stores are refreshed.
+ * Refreshes the list and, when given, one dashboard.
  */
 function useInvalidateDashboards(org: string, project: string, id?: string) {
   const queryClient = useQueryClient();
   return async (): Promise<void> => {
-    await queryClient.invalidateQueries({ queryKey: dashboardsKey(org, project, false) });
+    await queryClient.invalidateQueries({ queryKey: dashboardsKey(org, project) });
     if (id !== undefined) {
-      await queryClient.invalidateQueries({ queryKey: dashboardKey(org, project, id, false) });
+      await queryClient.invalidateQueries({ queryKey: dashboardKey(org, project, id) });
     }
   };
 }
 
-/**
- * Refreshes the stored Overview. The key without "local" is a prefix of the browser's key too, so
- * both stores are refreshed.
- */
+/** Refreshes the stored Overview. */
 function useInvalidateOverview(org: string, project: string) {
   const queryClient = useQueryClient();
   return async (): Promise<void> => {
-    await queryClient.invalidateQueries({ queryKey: overviewKey(org, project, false) });
+    await queryClient.invalidateQueries({ queryKey: overviewKey(org, project) });
   };
 }
 
 /** Saves the project's Overview: the first save creates it, a later one names the version read. */
 export function useSaveOverview(org: string, project: string) {
-  const { store } = useDashboardStore(org, project);
+  const store = useMemo(() => apiStore(org, project), [org, project]);
   const invalidate = useInvalidateOverview(org, project);
   return useMutation({
     mutationFn: (body: SaveOverview) => store.saveOverview(body),
@@ -98,7 +95,7 @@ export function useSaveOverview(org: string, project: string) {
 
 /** Deletes the project's stored Overview, so the built-in preset shows again. */
 export function useResetOverview(org: string, project: string) {
-  const { store } = useDashboardStore(org, project);
+  const store = useMemo(() => apiStore(org, project), [org, project]);
   const invalidate = useInvalidateOverview(org, project);
   return useMutation({
     mutationFn: () => store.resetOverview(),
@@ -108,7 +105,7 @@ export function useResetOverview(org: string, project: string) {
 
 /** Creates a dashboard. Its body is `{name, description?, definition}`. */
 export function useCreateDashboard(org: string, project: string) {
-  const { store } = useDashboardStore(org, project);
+  const store = useMemo(() => apiStore(org, project), [org, project]);
   const invalidate = useInvalidateDashboards(org, project);
   return useMutation({
     mutationFn: (body: Parameters<DashboardStore["create"]>[0]) => store.create(body),
@@ -121,7 +118,7 @@ export function useCreateDashboard(org: string, project: string) {
  * with a `409`, which `isStaleDashboard` detects.
  */
 export function useUpdateDashboard(org: string, project: string, id: string) {
-  const { store } = useDashboardStore(org, project);
+  const store = useMemo(() => apiStore(org, project), [org, project]);
   const invalidate = useInvalidateDashboards(org, project, id);
   return useMutation({
     mutationFn: (body: Parameters<DashboardStore["update"]>[1]) => store.update(id, body),
@@ -131,7 +128,7 @@ export function useUpdateDashboard(org: string, project: string, id: string) {
 
 /** Deletes a dashboard. */
 export function useDeleteDashboard(org: string, project: string, id: string) {
-  const { store } = useDashboardStore(org, project);
+  const store = useMemo(() => apiStore(org, project), [org, project]);
   const invalidate = useInvalidateDashboards(org, project, id);
   return useMutation({
     mutationFn: () => store.remove(id),

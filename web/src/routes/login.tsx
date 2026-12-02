@@ -19,6 +19,7 @@ import { FormSuccess } from "@/components/form/form-success";
 import { SubmitButton } from "@/components/form/submit-button";
 import { TextField } from "@/components/form/text-field";
 import { Button } from "@/components/ui/button";
+import { withDemoOrg } from "@/lib/demo-org";
 import { navigateExternal, replaceExternal } from "@/lib/external-navigation";
 import { onlyProvider } from "@/lib/only-provider";
 import { authorizeHref, ssoAuthorizeHref } from "@/lib/redirect";
@@ -135,7 +136,7 @@ function LoginPage() {
       {
         onSuccess: (me) => {
           clearUserData(queryClient);
-          queryClient.setQueryData(meQuery.queryKey, me);
+          queryClient.setQueryData(meQuery.queryKey, withDemoOrg(me));
           void navigate({ href: search.redirect ?? "/" });
         },
       },
