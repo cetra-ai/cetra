@@ -1,0 +1,62 @@
+import { DEMO_ORG_SLUG } from "@/lib/demo-org";
+import { createEmbedDispatcher, type EmbedDispatch } from "./embed-fetch";
+import { MOCK_ORG } from "./projects";
+
+const ORG_PATH = `/api/v1/orgs/${DEMO_ORG_SLUG}`;
+const PROJECT_PREFIX = "/api/v1/projects/";
+
+/**
+ * The mocks' path for a Demo org path: the org `demo` becomes the mocks' org (`/api/v1/orgs/acme…`,
+ * `/api/v1/projects/acme%2F<project>…`). Any other path is returned unchanged.
+ */
+export function mockPathOf(pathname: string): string {
+  if (pathname === ORG_PATH || pathname.startsWith(`${ORG_PATH}/`)) {
+    return `/api/v1/orgs/${MOCK_ORG}${pathname.slice(ORG_PATH.length)}`;
+  }
+  if (!pathname.startsWith(PROJECT_PREFIX)) {
+    return pathname;
+  }
+  const rest = pathname.slice(PROJECT_PREFIX.length);
+  const slashIndex = rest.indexOf("/");
+  const segment = slashIndex === -1 ? rest : rest.slice(0, slashIndex);
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(segment);
+  } catch {
+    return pathname;
+  }
+  if (!decoded.startsWith(`${DEMO_ORG_SLUG}/`)) {
+    return pathname;
+  }
+  const project = decoded.slice(DEMO_ORG_SLUG.length + 1);
+  const mapped = encodeURIComponent(`${MOCK_ORG}/${project}`);
+  return `${PROJECT_PREFIX}${mapped}${slashIndex === -1 ? "" : rest.slice(slashIndex)}`;
+}
+
+let dispatch: EmbedDispatch | undefined;
+
+/**
+ * Answers a Demo org request from the demo.cetra.sh mock layer (D-C-35). The datasets are anchored
+ * at the first call. A path no mock answers gets `404 not_found`: nothing reaches the server.
+ */
+export async function demoFetch(request: Request): Promise<Response> {
+  const dispatcher = (dispatch ??= createEmbedDispatcher(Date.now()));
+  const url = new URL(request.url);
+  url.pathname = mockPathOf(url.pathname);
+  const body =
+    request.method === "GET" || request.method === "HEAD" ? undefined : await request.arrayBuffer();
+  const mocked = new Request(url.href, {
+    method: request.method,
+    headers: request.headers,
+    body,
+    signal: request.signal,
+  });
+  const response = await dispatcher(mocked);
+  return (
+    response ??
+    Response.json(
+      { type: "about:blank", title: "Not Found", status: 404, code: "not_found" },
+      { status: 404 },
+    )
+  );
+}

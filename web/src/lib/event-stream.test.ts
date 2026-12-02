@@ -4,7 +4,12 @@ import { setUnauthorizedHandler } from "@/api/session";
 import { server } from "@/mocks/node";
 import { problemResponse } from "@/test/problem";
 import { turnStream } from "@/test/turn-stream";
-import { postEventStream, type StreamBlock, StreamRequestError } from "./event-stream";
+import {
+  postEventStream,
+  readEventStream,
+  type StreamBlock,
+  StreamRequestError,
+} from "./event-stream";
 
 const URL =
   "/api/v1/projects/acme%2Fsupport-bot/assistant/conversations/01900000-0000-7000-8000-000000001a01/turns";
@@ -161,5 +166,46 @@ describe("postEventStream", () => {
     await expect(outcome).rejects.toMatchObject({ name: "AbortError" });
     expect(blocks).toHaveLength(1);
     release();
+  });
+});
+
+describe("readEventStream", () => {
+  it("reads blocks split across chunks, with CRLF line ends, in order", async () => {
+    const response = chunked([
+      "event: trace\r\ndata: {\"a\"",
+      ":1}\r\n\r\n: ping\n\nevent: span\ndata: one\ndata: two\n\n",
+    ]);
+    const blocks: StreamBlock[] = [];
+    await readEventStream(response, {
+      signal: new AbortController().signal,
+      onBlock: (block) => {
+        blocks.push(block);
+      },
+    });
+    expect(blocks).toEqual([
+      { event: "trace", data: '{"a":1}' },
+      { event: "span", data: "one\ntwo" },
+    ]);
+  });
+
+  it("ignores a block without data", async () => {
+    const response = chunked(["event: ping\n\n"]);
+    const blocks: StreamBlock[] = [];
+    await readEventStream(response, {
+      signal: new AbortController().signal,
+      onBlock: (block) => {
+        blocks.push(block);
+      },
+    });
+    expect(blocks).toEqual([]);
+  });
+
+  it("resolves at once for a response without a body", async () => {
+    const onBlock = vi.fn();
+    await readEventStream(new Response(null), {
+      signal: new AbortController().signal,
+      onBlock,
+    });
+    expect(onBlock).not.toHaveBeenCalled();
   });
 });

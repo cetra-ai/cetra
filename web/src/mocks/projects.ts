@@ -52,8 +52,8 @@ export const STORY_PROJECTS: readonly [StoryProject, StoryProject, StoryProject,
   },
 ];
 
-/** The org of the large mock. */
-const ORG = "acme";
+/** The org of the large mock: the API's `{org}` of its routes and the prefix of its project refs. */
+export const MOCK_ORG = "acme";
 
 /** The story's project. */
 export function storyProject(story: StoryId): StoryProject {
@@ -114,7 +114,7 @@ function activityOf(base: Activity, story: (typeof NEW_ACTIVITY)[number], id: st
 }
 
 const projectsHandler = http.get("/api/v1/orgs/:org/projects", ({ params }) => {
-  if (params.org !== ORG) {
+  if (params.org !== MOCK_ORG) {
     return undefined;
   }
   return HttpResponse.json({
@@ -146,7 +146,7 @@ const projectHandler = http.get("/api/v1/projects/:project", ({ params }) => {
 
 const activityHandler = http.get("/api/v1/orgs/:org/projects/activity", ({ params }) => {
   const [base] = activityFixture.data;
-  if (params.org !== ORG || !base) {
+  if (params.org !== MOCK_ORG || !base) {
     return undefined;
   }
   return HttpResponse.json({
