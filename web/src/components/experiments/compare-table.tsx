@@ -1,5 +1,4 @@
 import { Link } from "@tanstack/react-router";
-import { cn } from "cn";
 import { memo } from "react";
 import type { Schema } from "@/api/types";
 import { useProject } from "@/components/shell/project-context";
@@ -13,6 +12,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { cn } from "@/lib/cn";
 import { previewJson } from "@/lib/datasets";
 import { deltaDirection, deltaText, itemShortId } from "@/lib/experiments";
 

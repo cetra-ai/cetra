@@ -1,4 +1,3 @@
-import { cn } from "cn";
 import type { Schema } from "@/api/types";
 import type { DataTableColumn } from "@/components/data-table/data-table";
 import {
@@ -9,6 +8,7 @@ import {
 } from "@/components/datasets/dataset-trend";
 import { RelativeTime } from "@/components/relative-time";
 import { Skeleton } from "@/components/ui/skeleton";
+import { cn } from "@/lib/cn";
 
 const STATUS_DOT: Record<string, string> = {
   completed: "bg-primary",

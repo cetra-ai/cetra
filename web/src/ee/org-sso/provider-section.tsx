@@ -272,13 +272,13 @@ function OidcSection({
         title="Callback URL"
         description="Register this redirect URI at your identity provider."
       >
-        <div className="flex items-center gap-1">
-          <Label htmlFor="sso-callback-url" className="sr-only">
+        <div className="flex min-w-0 items-center gap-1">
+          <span id="sso-callback-url-label" className="sr-only">
             Callback URL
-          </Label>
+          </span>
           <code
             id="sso-callback-url"
-            className="rounded-md border border-border/50 bg-foreground/[0.04] px-2.5 py-1 font-mono text-body"
+            className="min-w-0 break-all rounded-md border border-border/50 bg-foreground/[0.04] px-2.5 py-1 font-mono text-body"
           >
             {sso.callback_url}
           </code>

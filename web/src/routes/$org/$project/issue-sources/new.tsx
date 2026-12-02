@@ -1,10 +1,10 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { cn } from "cn";
 import { ChevronLeft } from "lucide-react";
 import { BACK_LINK_CLASS, BackLink } from "@/components/back-link";
 import { SourceForm } from "@/components/issue-sources/source-form";
 import { ITEM_TITLE_CLASS, PageToolbar, PageToolbarTitle } from "@/components/page-toolbar";
 import { useProject } from "@/components/shell/project-context";
+import { cn } from "@/lib/cn";
 
 export const Route = createFileRoute("/$org/$project/issue-sources/new")({
   component: NewIssueSourcePage,

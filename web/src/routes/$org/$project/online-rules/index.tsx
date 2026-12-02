@@ -1,6 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { cn } from "cn";
 import { ArrowDown, ArrowUp, Info, ListChecks, Loader2, Plus } from "lucide-react";
 import { type KeyboardEvent, useLayoutEffect, useRef, useState } from "react";
 import { $api } from "@/api/client";
@@ -58,6 +57,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { cn } from "@/lib/cn";
 import { formatCost } from "@/lib/format";
 import { getTraceMaximized, setTraceMaximized, useListLayout } from "@/lib/list-layout";
 import { useBackState } from "@/lib/list-return";
@@ -306,7 +306,7 @@ function OnlineRulesPage() {
                       aria-label="Search rules"
                       placeholder="Search rules"
                       value={text}
-                      className="h-7 w-56 border-border/50 bg-foreground/[0.04] text-caption"
+                      className="h-7 w-56 border-border/50 bg-foreground/[0.04] text-caption md:text-caption"
                       onChange={(event) => {
                         const value = event.target.value;
                         setText(value);

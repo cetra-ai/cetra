@@ -28,12 +28,12 @@ export function spendToday(rules: readonly Rule[]): number | undefined {
   return daily.reduce((sum, rule) => sum + (rule.spend?.spent_usd ?? 0), 0);
 }
 
-/** The left border of a row: red when paused for errors or the connection, amber for the budget. */
+/** The left border of a row: red when paused for the connection, amber for errors or the budget. */
 export function borderTone(rule: Rule): string {
-  if (rule.paused_reason === "errors" || rule.paused_reason === "connection") {
+  if (rule.paused_reason === "connection") {
     return "border-l-status-error";
   }
-  if (rule.paused_reason === "budget") {
+  if (rule.paused_reason === "errors" || rule.paused_reason === "budget") {
     return "border-l-status-warn";
   }
   return "border-l-transparent";

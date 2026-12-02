@@ -359,7 +359,7 @@ function ThresholdInput({ threshold }: { threshold: number }) {
         aria-label="Regression threshold"
         aria-invalid={invalid || undefined}
         aria-describedby={invalid ? "regression-threshold-range" : undefined}
-        className="h-7 w-20 border-border/50 bg-foreground/[0.04] font-mono text-caption tabular-nums"
+        className="h-7 w-20 border-border/50 bg-foreground/[0.04] font-mono text-caption md:text-caption tabular-nums"
         step={0.05}
         min={0}
         max={MAX_THRESHOLD}

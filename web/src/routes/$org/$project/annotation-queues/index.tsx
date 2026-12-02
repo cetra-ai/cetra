@@ -175,7 +175,7 @@ function QueuesPage() {
             onChange={(event) => {
               setText(event.target.value);
             }}
-            className="h-7 w-56 border-border/50 bg-foreground/[0.04] pl-8 text-caption"
+            className="h-7 w-56 border-border/50 bg-foreground/[0.04] pl-8 text-caption md:text-caption"
           />
         </div>
       </PageToolbar>

@@ -1,6 +1,5 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { cn } from "cn";
 import { useState } from "react";
 import { problemMessage } from "@/api/problem";
 import { projectRef } from "@/api/project-ref";
@@ -17,6 +16,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { cn } from "@/lib/cn";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 

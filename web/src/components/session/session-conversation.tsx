@@ -1,5 +1,4 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { cn } from "cn";
 import { ChevronRight, MoreHorizontal, Wrench } from "lucide-react";
 import {
   type KeyboardEvent,
@@ -31,6 +30,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { cn } from "@/lib/cn";
 import { formatCost, formatDuration, formatTokens } from "@/lib/format";
 import {
   type Bubble,
@@ -544,7 +544,8 @@ function Turn({
     // biome-ignore lint/a11y/useKeyWithClickEvents: the meta-line button is the keyboard equivalent.
     <div
       className={cn(
-        "group flex cursor-pointer flex-col gap-3 rounded-lg border bg-card px-4 py-3 card-elevated transition-colors",
+        "group flex cursor-pointer flex-col gap-3 rounded-lg border bg-card px-4 py-3 transition-colors",
+        !selected && !failed && "card-elevated",
         selected
           ? "border-primary/45 bg-selection/35 shadow-[inset_2.5px_0_0_var(--primary)]"
           : cn(

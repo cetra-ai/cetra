@@ -6,7 +6,6 @@
 
 import { useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { cn } from "cn";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -27,6 +26,7 @@ import { SpanBar } from "@/components/trace/span-bar";
 import { TreeToolbar } from "@/components/trace/tree-toolbar";
 import { Badge } from "@/components/ui/badge";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { cn } from "@/lib/cn";
 import { formatCost, formatDuration, formatTokens } from "@/lib/format";
 import type { TraceMode } from "@/lib/search/traces";
 import { matchesBinding } from "@/lib/shortcuts";

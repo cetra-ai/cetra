@@ -1,5 +1,4 @@
 import { useQuery } from "@tanstack/react-query";
-import { cn } from "cn";
 import { memo, type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
 import { widgetQuery } from "@/api/dashboards";
 import { problemMessage } from "@/api/problem";
@@ -8,6 +7,7 @@ import type { KpiTone } from "@/components/charts/kpi-tiles";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { type ChartBucket, chooseBucket } from "@/lib/chart-scale";
+import { cn } from "@/lib/cn";
 import { formatValue, measureKind } from "@/lib/dashboards/format";
 import {
   groupClause,

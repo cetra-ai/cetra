@@ -158,7 +158,7 @@ function SelectValues({
                 aria-label={excluded ? `Excluded ${row.value}` : row.value}
                 checked={isSelected}
                 disabled={mixed}
-                className="size-3.5 border-border/80"
+                className="size-3.5"
                 onCheckedChange={(checked) => setValue(row.value, checked === true)}
               />
               <span
@@ -201,7 +201,7 @@ function SelectValues({
               aria-label="(none)"
               checked={selection.none}
               disabled={mixed}
-              className="size-3.5 border-border/80"
+              className="size-3.5"
               onCheckedChange={(checked) => setNone(checked === true)}
             />
             <span className="min-w-0 flex-1 truncate text-body font-normal text-muted-foreground">

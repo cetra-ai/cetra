@@ -117,18 +117,19 @@ function SessionsPage() {
     },
     [navigate, org, project],
   );
-  const { hold, carried } = useDefaultSavedView("sessions", search, applyDefault, "sessions");
-  const [dismissedCarryKey, setDismissedCarryKey] = useState<string | undefined>();
-  const carryKey = carried
-    ? `${location.state.__TSR_key ?? ""}:${carried.from}:${carried.dropped}:${carried.kept}`
-    : undefined;
+  const { hold, carried, dismissNotice } = useDefaultSavedView(
+    "sessions",
+    search,
+    applyDefault,
+    "sessions",
+  );
   useEffect(() => {
     if (!hold) {
       writeListContext(org, project, "sessions", search);
     }
   }, [hold, org, project, search]);
   function clearCarried() {
-    setDismissedCarryKey(carryKey);
+    dismissNotice();
     void navigate({
       to: "/$org/$project/sessions",
       params: { org, project },
@@ -308,7 +309,7 @@ function SessionsPage() {
             });
           }}
           notice={
-            carried && dismissedCarryKey !== carryKey ? (
+            carried ? (
               <CarriedNotice
                 from={carried.from}
                 dropped={carried.dropped}

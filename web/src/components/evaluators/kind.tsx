@@ -1,6 +1,6 @@
-import { cn } from "cn";
 import { ListChecks, type LucideIcon, Sparkles, Webhook } from "lucide-react";
 import type { Schema } from "@/api/types";
+import { cn } from "@/lib/cn";
 
 type Kind = Schema<"EvaluatorKind">;
 

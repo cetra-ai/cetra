@@ -1,6 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { cn } from "cn";
 import { ChevronDown, ChevronRight, Maximize2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { spanDetailQuery } from "@/api/queries";
@@ -12,6 +11,7 @@ import { useProject } from "@/components/shell/project-context";
 import { TreeToolbar } from "@/components/trace/tree-toolbar";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { cn } from "@/lib/cn";
 import { formatCost, formatDuration, formatTokens } from "@/lib/format";
 import type { TraceMode } from "@/lib/search/traces";
 import { foldedMessage, matchToolSpans, toolArguments, toolLinks } from "@/lib/tool-calls";

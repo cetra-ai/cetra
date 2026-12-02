@@ -1,10 +1,10 @@
-import { cn } from "cn";
 import { Coins, DollarSign, ListTree, MessagesSquare, TriangleAlert } from "lucide-react";
 import type { Schema } from "@/api/types";
 import { LazyTooltip } from "@/components/lazy-tooltip";
 import { ScoreAverageBadge, useAverageGoodness } from "@/components/score-badge";
 import { MetricChip } from "@/components/trace/metric-chip";
 import { Badge } from "@/components/ui/badge";
+import { cn } from "@/lib/cn";
 import { categoryClasses } from "@/lib/colors";
 import { formatCost, formatTokens } from "@/lib/format";
 import { formatPercent } from "@/lib/metrics";

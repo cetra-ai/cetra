@@ -1,4 +1,4 @@
-import { cn } from "cn";
+import { cn } from "@/lib/cn";
 
 export type FilterChip<T extends string> = {
   value: T;

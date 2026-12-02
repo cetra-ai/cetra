@@ -150,13 +150,19 @@ function TracesPage() {
     },
     [navigate, org, project],
   );
-  const { hold, carried } = useDefaultSavedView("traces", search, applyDefault, "traces");
+  const { hold, carried, dismissNotice } = useDefaultSavedView(
+    "traces",
+    search,
+    applyDefault,
+    "traces",
+  );
   useEffect(() => {
     if (!hold) {
       writeListContext(org, project, "traces", search);
     }
   }, [hold, org, project, search]);
   function clearCarried() {
+    dismissNotice();
     void navigate({
       to: "/$org/$project/traces",
       params: { org, project },

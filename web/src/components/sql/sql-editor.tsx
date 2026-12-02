@@ -62,7 +62,7 @@ const sqlHighlightStyle = HighlightStyle.define([
 const editorTheme = EditorView.theme({
   "&": {
     height: "100%",
-    fontSize: "13px",
+    fontSize: "var(--text-ui)",
     backgroundColor: "var(--card)",
     color: "var(--foreground)",
   },
@@ -96,7 +96,7 @@ const editorTheme = EditorView.theme({
     borderRadius: "var(--radius-md)",
     boxShadow: "var(--card-elevation)",
   },
-  ".cm-tooltip.cm-tooltip-autocomplete": { fontSize: "12.5px", overflow: "hidden" },
+  ".cm-tooltip.cm-tooltip-autocomplete": { fontSize: "var(--text-body)", overflow: "hidden" },
   ".cm-tooltip-autocomplete > ul": { fontFamily: "var(--font-mono), ui-monospace, monospace" },
   ".cm-tooltip-autocomplete > ul > li[aria-selected]": {
     backgroundColor: "var(--selection)",

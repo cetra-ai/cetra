@@ -1,5 +1,4 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { cn } from "cn";
 import { useState } from "react";
 import { problemOf } from "@/api/problem";
 import { spanDetailQuery } from "@/api/queries";
@@ -14,6 +13,7 @@ import { type HeaderSpan, SpanHeader } from "@/components/trace/span-header";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { cn } from "@/lib/cn";
 import { useDelayedFlag } from "@/lib/use-delayed-flag";
 import { STORAGE_PREFIX } from "@/product";
 

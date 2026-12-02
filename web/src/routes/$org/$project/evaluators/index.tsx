@@ -213,7 +213,7 @@ function EvaluatorsPage() {
               type="search"
               aria-label="Search evaluators"
               placeholder="Search evaluators"
-              className="h-7 w-56 border-border/50 bg-foreground/[0.04] text-caption"
+              className="h-7 w-56 border-border/50 bg-foreground/[0.04] text-caption md:text-caption"
               value={q}
               maxLength={QUERY_MAX}
               onChange={(event) => updateSearch({ q: event.target.value || undefined })}

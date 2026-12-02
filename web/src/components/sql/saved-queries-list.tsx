@@ -1,11 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
-import { cn } from "cn";
 import { Users } from "lucide-react";
 import { useState } from "react";
 import { meQuery, savedQueriesQuery } from "@/api/queries";
 import type { Schema } from "@/api/types";
 import { useProject } from "@/components/shell/project-context";
 import { Input } from "@/components/ui/input";
+import { cn } from "@/lib/cn";
 
 /** The project's saved SQL queries, split into the user's own and the shared ones. */
 export function SavedQueriesList({

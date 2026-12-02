@@ -1,6 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
-import { CartesianGrid, ComposedChart, Line, ReferenceLine, XAxis, YAxis } from "recharts";
+import {
+  CartesianGrid,
+  ComposedChart,
+  Line,
+  ReferenceLine,
+  usePlotArea,
+  XAxis,
+  YAxis,
+} from "recharts";
 import { widgetQuery } from "@/api/dashboards";
 import { problemOf } from "@/api/problem";
 import { type IssueAlertScope, issueAlertPreviewQuery } from "@/api/queries-alerts";
@@ -245,9 +253,11 @@ function ThresholdLabel({
   viewBox?: { x?: number; y?: number; width?: number; height?: number };
   above: boolean;
 }) {
+  const plot = usePlotArea();
   const x = (viewBox?.x ?? 0) + (viewBox?.width ?? 0);
   const y = viewBox?.y ?? 0;
-  const labelY = above ? Math.max(12, y - 6) : y + 14;
+  const maxY = plot ? plot.y + plot.height - 6 : y + 14;
+  const labelY = above ? Math.max(12, y - 6) : Math.min(maxY, y + 14);
   return (
     <g>
       <rect

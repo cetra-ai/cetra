@@ -1,6 +1,6 @@
-import { cn } from "cn";
 import { Lock, X } from "lucide-react";
 import { DisabledReason } from "@/components/disabled-reason";
+import { cn } from "@/lib/cn";
 import { categoryClasses } from "@/lib/colors";
 import { PROTECTED_REASON, VIEWER_REASON } from "@/lib/prompts";
 

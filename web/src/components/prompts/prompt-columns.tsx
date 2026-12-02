@@ -1,11 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
-import { cn } from "cn";
 import { promptSettingsQuery } from "@/api/queries-prompts";
 import type { Schema } from "@/api/types";
 import type { DataTableColumn } from "@/components/data-table/data-table";
 import { LabelChip } from "@/components/prompts/label-chip";
 import { RelativeTime } from "@/components/relative-time";
 import { useProject } from "@/components/shell/project-context";
+import { cn } from "@/lib/cn";
 import { categoryClasses } from "@/lib/colors";
 
 type Prompt = Schema<"Prompt">;

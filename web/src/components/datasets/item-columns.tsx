@@ -1,6 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { cn } from "cn";
 import { createContext, type ReactNode, type SyntheticEvent, useContext, useState } from "react";
 import { problemOf } from "@/api/problem";
 import { traceDetailQuery } from "@/api/queries";
@@ -14,6 +13,7 @@ import { TimeText } from "@/components/time-text";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Skeleton } from "@/components/ui/skeleton";
+import { cn } from "@/lib/cn";
 import { itemShortId, parseJsonField, prettyJson, previewFields } from "@/lib/datasets";
 import { formatDuration } from "@/lib/format";
 

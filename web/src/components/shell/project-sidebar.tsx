@@ -1,5 +1,4 @@
 import { Link, useMatchRoute } from "@tanstack/react-router";
-import { cn } from "cn";
 import {
   FlaskConical,
   Gauge,
@@ -37,6 +36,7 @@ import {
 } from "@/components/ui/sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
+import { cn } from "@/lib/cn";
 import { goKeyOf } from "@/lib/shortcuts";
 import { STORAGE_PREFIX } from "@/product";
 

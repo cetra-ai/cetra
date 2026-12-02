@@ -50,6 +50,33 @@ it("opens the split at its default ratio and restores a stored one", () => {
   expect(size("traces-list")).toBe("30");
 });
 
+it("opens the annotation-review split at 62% and restores a stored ratio", () => {
+  render(
+    <SplitPane
+      name="annotation-review"
+      open
+      start={<div>target body</div>}
+      end={<div>review body</div>}
+    />,
+  );
+  expect(size("annotation-review-target")).toBe("62");
+  cleanup();
+  localStorage.setItem(
+    "cetra.split.annotation-review",
+    JSON.stringify({ "annotation-review-target": 55, "annotation-review-form": 45 }),
+  );
+  render(
+    <SplitPane
+      name="annotation-review"
+      open
+      start={<div>target body</div>}
+      end={<div>review body</div>}
+    />,
+  );
+  expect(size("annotation-review-target")).toBe("55");
+  localStorage.clear();
+});
+
 it.each([
   ["not json", "{"],
   ["out of range", JSON.stringify({ "traces-list": 0, "traces-detail": 100 })],

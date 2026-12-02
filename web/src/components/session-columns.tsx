@@ -1,4 +1,3 @@
-import { cn } from "cn";
 import type { Schema } from "@/api/types";
 import type { ColumnSpec } from "@/components/data-table/column-layout";
 import type { DataTableColumn } from "@/components/data-table/data-table";
@@ -10,6 +9,7 @@ import { TimeText } from "@/components/time-text";
 import { formatScore, Preview } from "@/components/trace-columns";
 import { Badge } from "@/components/ui/badge";
 import { BarCell } from "@/components/user/bar-cell";
+import { cn } from "@/lib/cn";
 import { formatCost, formatDuration, formatTokens } from "@/lib/format";
 import { SESSION_COLUMN_IDS, type SessionColumnId } from "@/lib/search/sessions";
 

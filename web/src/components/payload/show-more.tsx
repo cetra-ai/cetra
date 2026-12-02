@@ -1,5 +1,5 @@
-import { cn } from "cn";
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import { cn } from "@/lib/cn";
 
 /** Clips content taller than `maxHeight` behind a fade, with a button that expands it. */
 export function ShowMore({

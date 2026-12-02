@@ -1,6 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { cn } from "cn";
 import type { LucideIcon } from "lucide-react";
 import { BellRing, Info, Mail, MessageSquare, Plus, TriangleAlert, Webhook } from "lucide-react";
 import { type KeyboardEvent, useLayoutEffect, useRef } from "react";
@@ -52,6 +51,7 @@ import {
   conditionSummary,
   formatAlertValue,
 } from "@/lib/alerts";
+import { cn } from "@/lib/cn";
 import { formatDuration } from "@/lib/format";
 import { getTraceMaximized, setTraceMaximized, useListLayout } from "@/lib/list-layout";
 import { canManageAlerts } from "@/lib/roles";
@@ -608,7 +608,7 @@ function RecentEvents({
                       <TableCell>
                         <span
                           className={`text-caption font-mono tabular-nums ${
-                            deliveries.failed ? "text-destructive" : "text-muted-foreground"
+                            deliveries.failed ? "text-status-error" : "text-muted-foreground"
                           }`}
                           title={deliveries.failedTitle}
                         >

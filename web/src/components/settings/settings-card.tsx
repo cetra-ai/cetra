@@ -4,6 +4,7 @@ import { FormError } from "@/components/form/form-error";
 import { FormSuccess } from "@/components/form/form-success";
 import { SubmitButton } from "@/components/form/submit-button";
 import { UnsavedChangesGuard } from "@/components/settings/unsaved-changes";
+import { cn } from "@/lib/cn";
 
 const CARD_CLASSES =
   "overflow-hidden rounded-lg border border-border/75 bg-card text-card-foreground card-elevated";
@@ -33,7 +34,11 @@ export function SettingsCard({
   return (
     <section
       aria-labelledby={title === undefined ? undefined : titleId}
-      className={`${CARD_CLASSES} ${danger ? "border-status-error/30 bg-status-error/[0.03]" : ""} ${className ?? ""}`}
+      className={cn(
+        CARD_CLASSES,
+        danger && "border-status-error/30 bg-status-error/[0.03]",
+        className,
+      )}
     >
       {hasHeader ? (
         <div className="flex items-start justify-between gap-4 px-5 pt-4">

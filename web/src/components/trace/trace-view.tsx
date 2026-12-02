@@ -1,6 +1,5 @@
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useRouterState } from "@tanstack/react-router";
-import { cn } from "cn";
 import { ArrowLeft } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { problemOf } from "@/api/problem";
@@ -20,6 +19,7 @@ import { TranscriptView } from "@/components/trace/transcript-view";
 import { TreeGrid } from "@/components/trace/tree-grid";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { cn } from "@/lib/cn";
 import { instantNs, nsBetween } from "@/lib/format";
 import type { ListReturn } from "@/lib/list-return";
 import type { TraceMode } from "@/lib/search/traces";

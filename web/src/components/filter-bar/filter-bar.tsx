@@ -1,5 +1,4 @@
 import { useQuery } from "@tanstack/react-query";
-import { cn } from "cn";
 import { X } from "lucide-react";
 import { type FormEvent, type ReactNode, useState } from "react";
 import type { Problem } from "@/api/problem";
@@ -30,6 +29,7 @@ import { type Suggest, ValueInput } from "@/components/filter-bar/value-input";
 import { useProject } from "@/components/shell/project-context";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { cn } from "@/lib/cn";
 import {
   appendFilter,
   type Chip,

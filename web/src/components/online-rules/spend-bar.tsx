@@ -1,5 +1,5 @@
-import { cn } from "cn";
 import type { Schema } from "@/api/types";
+import { cn } from "@/lib/cn";
 import { formatCost } from "@/lib/format";
 
 type Rule = Schema<"OnlineRule">;

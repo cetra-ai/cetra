@@ -1,5 +1,5 @@
 import { ListFilter } from "lucide-react";
-import { type PointerEvent as ReactPointerEvent, useEffect, useState } from "react";
+import { type PointerEvent as ReactPointerEvent, useEffect, useRef, useState } from "react";
 import { FacetSection } from "@/components/facets/facet-section";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -168,9 +168,23 @@ export function FacetPanel({
   const [width, setWidth] = useState(readStoredWidth);
   const [resizing, setResizing] = useState(false);
   const [mounted, setMounted] = useState(open);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
   if (open && !mounted) {
     setMounted(true);
   }
+  useEffect(() => {
+    if (!open) {
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+      setResizing(false);
+    }
+  }, [open]);
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+    };
+  }, []);
   useEffect(() => {
     if (open || !mounted) {
       return;
@@ -200,6 +214,7 @@ export function FacetPanel({
 
   function onResizePointerDown(event: ReactPointerEvent<HTMLDivElement>) {
     event.preventDefault();
+    dragCleanupRef.current?.();
     const handle = event.currentTarget;
     handle.setPointerCapture?.(event.pointerId);
     setResizing(true);
@@ -208,13 +223,18 @@ export function FacetPanel({
     const move = (moveEvent: PointerEvent) => {
       setWidth(clampWidth(startWidth + (moveEvent.clientX - startX)));
     };
-    const stop = (upEvent: PointerEvent) => {
+    const cleanup = () => {
       handle.removeEventListener("pointermove", move);
       handle.removeEventListener("pointerup", stop);
       handle.removeEventListener("pointercancel", stop);
+      dragCleanupRef.current = null;
+    };
+    const stop = (upEvent: PointerEvent) => {
+      cleanup();
       setResizing(false);
       commitWidth(startWidth + (upEvent.clientX - startX));
     };
+    dragCleanupRef.current = cleanup;
     handle.addEventListener("pointermove", move);
     handle.addEventListener("pointerup", stop);
     handle.addEventListener("pointercancel", stop);
@@ -236,6 +256,7 @@ export function FacetPanel({
           <aside
             aria-label="Filter facets"
             aria-hidden={!open || undefined}
+            inert={!open || undefined}
             style={{ width }}
             className={`flex min-h-0 shrink-0 flex-col gap-1 overflow-y-auto border-r p-2.5 transition-[opacity,transform] duration-[180ms] ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none ${
               open ? "translate-x-0 opacity-100" : "pointer-events-none -translate-x-1.5 opacity-0"

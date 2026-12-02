@@ -1,6 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { cn } from "cn";
 import {
   ChevronDown,
   ChevronUp,
@@ -32,6 +31,7 @@ import { MetricChip } from "@/components/trace/metric-chip";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { cn } from "@/lib/cn";
 import { categoryClasses, environmentClasses } from "@/lib/colors";
 import { invalidateProjectReads } from "@/lib/deletions";
 import { formatCost, formatDuration, formatTokens } from "@/lib/format";

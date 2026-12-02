@@ -1,9 +1,9 @@
-import { cn } from "cn";
 import { ChevronRight } from "lucide-react";
 import { useState } from "react";
 import type { Schema } from "@/api/types";
 import { JsonView } from "@/components/payload/json-view";
 import { PayloadView } from "@/components/payload/payload-view";
+import { cn } from "@/lib/cn";
 
 export function IoTab({ span }: { span: Schema<"SpanDetail"> }) {
   return (

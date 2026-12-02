@@ -68,13 +68,3 @@ export function clearHistory(projectRef: string): void {
     // Nothing to clear.
   }
 }
-
-/** The first non-empty line, cut to 60 characters with an ellipsis. */
-export function historyLabel(query: string): string {
-  const line =
-    query
-      .split("\n")
-      .find((item) => item.trim().length > 0)
-      ?.trim() ?? "";
-  return line.length > 60 ? `${line.slice(0, 59)}…` : line;
-}

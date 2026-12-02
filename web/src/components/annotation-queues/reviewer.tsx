@@ -18,8 +18,8 @@ import { FormError } from "@/components/form/form-error";
 import { Markdown } from "@/components/payload/markdown";
 import { RelativeTime } from "@/components/relative-time";
 import { useProject } from "@/components/shell/project-context";
+import { SplitPane } from "@/components/trace/split-pane";
 import { Button } from "@/components/ui/button";
-import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { AnnotationSaveHandle, AnnotationTarget } from "@/lib/annotation";
 import { QUEUE_POLL_MS } from "@/lib/annotation-queues";
@@ -462,40 +462,20 @@ export function Reviewer({ queueId, itemId }: { queueId: string; itemId: string 
   return (
     <div className="relative h-full min-h-0 flex-1">
       <div className="absolute inset-0">
-        <ResizablePanelGroup
-          id="split-annotation-review"
-          orientation="horizontal"
-          className="relative h-full min-h-0"
-        >
-          <ResizablePanel
-            id="annotation-review-target"
-            defaultSize="62%"
-            minSize="40%"
-            className="relative"
-            style={{ overflow: "hidden" }}
-          >
-            <div className="absolute inset-0 flex min-h-0 flex-col">
-              <ReviewerTarget
-                queueId={queueId}
-                item={it}
-                kind={kind}
-                detail={detail}
-                canManage={canManageQueues(data.role)}
-              />
-            </div>
-          </ResizablePanel>
-          <ResizableHandle />
-          <ResizablePanel
-            id="annotation-review-form"
-            defaultSize="38%"
-            minSize="28%"
-            maxSize="52%"
-            className="relative"
-            style={{ overflow: "hidden" }}
-          >
-            <div className="absolute inset-0 flex min-h-0 flex-col">{panel}</div>
-          </ResizablePanel>
-        </ResizablePanelGroup>
+        <SplitPane
+          name="annotation-review"
+          open
+          start={
+            <ReviewerTarget
+              queueId={queueId}
+              item={it}
+              kind={kind}
+              detail={detail}
+              canManage={canManageQueues(data.role)}
+            />
+          }
+          end={panel}
+        />
       </div>
     </div>
   );

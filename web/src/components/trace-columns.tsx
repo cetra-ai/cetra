@@ -1,4 +1,3 @@
-import { cn } from "cn";
 import { Plus } from "lucide-react";
 import type { ReactNode } from "react";
 import type { Schema } from "@/api/types";
@@ -11,6 +10,7 @@ import { ScoreBadge } from "@/components/score-badge";
 import { StatusDot } from "@/components/status-dot";
 import { TimeText } from "@/components/time-text";
 import { Badge } from "@/components/ui/badge";
+import { cn } from "@/lib/cn";
 import { categoryClasses, environmentClasses, providerClasses } from "@/lib/colors";
 import { formatCost, formatDuration, formatTokens } from "@/lib/format";
 import { TRACE_COLUMN_IDS, type TraceColumnId } from "@/lib/search/traces";

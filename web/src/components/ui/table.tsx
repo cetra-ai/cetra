@@ -1,5 +1,5 @@
-import { cn } from "cn";
 import * as React from "react";
+import { cn } from "@/lib/cn";
 
 function Table({ className, ...props }: React.ComponentProps<"table">) {
   return (
@@ -86,7 +86,7 @@ function TableCaption({ className, ...props }: React.ComponentProps<"caption">) 
   return (
     <caption
       data-slot="table-caption"
-      className={`text-body ${cn("mt-4 text-muted-foreground", className)}`}
+      className={cn("mt-4 text-body text-muted-foreground", className)}
       {...props}
     />
   );

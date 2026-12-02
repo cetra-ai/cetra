@@ -158,7 +158,7 @@ function IssuesPage() {
           <SelectTrigger
             aria-label="Source"
             size="sm"
-            className="h-7 w-44 border-border/60 bg-foreground/[0.03] text-body"
+            className="w-44 border-border/60 bg-foreground/[0.03] text-body data-[size=sm]:h-7"
           >
             <SelectValue />
           </SelectTrigger>
@@ -183,7 +183,7 @@ function IssuesPage() {
           <SelectTrigger
             aria-label="Kind"
             size="sm"
-            className="h-7 w-36 border-border/60 bg-foreground/[0.03] text-body"
+            className="w-36 border-border/60 bg-foreground/[0.03] text-body data-[size=sm]:h-7"
           >
             <SelectValue />
           </SelectTrigger>
@@ -207,7 +207,7 @@ function IssuesPage() {
           <SelectTrigger
             aria-label="Sort"
             size="sm"
-            className="h-7 w-36 border-border/60 bg-foreground/[0.03] text-body"
+            className="w-36 border-border/60 bg-foreground/[0.03] text-body data-[size=sm]:h-7"
           >
             <SelectValue />
           </SelectTrigger>

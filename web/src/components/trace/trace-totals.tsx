@@ -64,7 +64,7 @@ function Parts({ first, totals }: { first: string; totals: Totals }) {
     <>
       <span className="text-foreground/80">{first}</span>
       <Sep />
-      <span className={totals.errorTraceCount > 0 ? "text-destructive" : undefined}>
+      <span className={totals.errorTraceCount > 0 ? "text-status-error" : undefined}>
         {countText(totals.errorTraceCount, "error", "errors")}
       </span>
       <Sep />

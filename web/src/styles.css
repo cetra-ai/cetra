@@ -987,6 +987,8 @@
     transform: none;
   }
 
+  .drawer-in,
+  .drawer-out,
   .slide-up-in,
   .slide-down-out,
   .live-row,

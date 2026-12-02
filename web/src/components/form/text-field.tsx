@@ -1,4 +1,3 @@
-import { cn } from "cn";
 import { Input } from "@/components/ui/input";
 import {
   InputGroup,
@@ -7,6 +6,7 @@ import {
   InputGroupText,
 } from "@/components/ui/input-group";
 import { Label } from "@/components/ui/label";
+import { cn } from "@/lib/cn";
 
 export function TextField({
   id,

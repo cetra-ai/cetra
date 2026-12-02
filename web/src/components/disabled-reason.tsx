@@ -1,6 +1,6 @@
-import { cn } from "cn";
 import { type ReactElement, useId } from "react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { cn } from "@/lib/cn";
 
 /** Wraps a disabled control so keyboard and screen-reader users still learn why (D-L-4). */
 export function DisabledReason({

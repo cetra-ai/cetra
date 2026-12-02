@@ -1,4 +1,3 @@
-import { cn } from "cn";
 import type { Schema } from "@/api/types";
 import type { ColumnSpec } from "@/components/data-table/column-layout";
 import type { DataTableColumn } from "@/components/data-table/data-table";
@@ -9,6 +8,7 @@ import { StatusDot } from "@/components/status-dot";
 import { TimeText } from "@/components/time-text";
 import { Preview } from "@/components/trace-columns";
 import { Badge } from "@/components/ui/badge";
+import { cn } from "@/lib/cn";
 import { categoryClasses, environmentClasses, providerClasses } from "@/lib/colors";
 import { formatCost, formatDuration, formatTokens } from "@/lib/format";
 import { SPAN_COLUMN_IDS, type SpanColumnId } from "@/lib/search/spans";

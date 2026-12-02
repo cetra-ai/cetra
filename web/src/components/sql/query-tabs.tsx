@@ -1,8 +1,8 @@
-import { cn } from "cn";
 import { Loader2, Plus, X } from "lucide-react";
 import { type KeyboardEvent, useRef } from "react";
 import type { Schema } from "@/api/types";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/cn";
 import { MAX_TABS, type SqlTab, tabTitle } from "@/lib/sql/tabs";
 
 /** The strip of query tabs: select, close (button or middle click), and add. */

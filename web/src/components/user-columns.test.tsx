@@ -86,7 +86,7 @@ it("shows error rate, traces per session, score rates, activity and metadata", (
     ],
   );
   const grid = screen.getByRole("grid", { name: "Users" });
-  expect(within(grid).getByText("25%")).toHaveClass("text-destructive");
+  expect(within(grid).getByText("25%")).toHaveClass("text-status-error");
   expect(within(grid).getByText("2.0")).toBeInTheDocument();
   expect(within(grid).getByText("75%")).toBeInTheDocument();
   expect(within(grid).getByText("0.70")).toBeInTheDocument();

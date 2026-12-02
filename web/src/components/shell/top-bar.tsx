@@ -1,5 +1,4 @@
 import { Link, useMatch, useRouterState } from "@tanstack/react-router";
-import { cn } from "cn";
 import { AssistantButton } from "@/components/assistant/assistant-button";
 import { CetraMark } from "@/components/brand/cetra-mark";
 import { CommandPalette } from "@/components/command/palette";
@@ -17,6 +16,7 @@ import {
 } from "@/components/shell/top-bar-slot";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { UserMenu } from "@/components/user-menu";
+import { cn } from "@/lib/cn";
 import { PRODUCT_NAME } from "@/product";
 
 const SEPARATOR_CLASS = "text-muted-foreground/60";

@@ -46,7 +46,7 @@ const PANES = {
   "annotation-review": {
     start: "annotation-review-target",
     end: "annotation-review-form",
-    startSize: 40,
+    startSize: 62,
   },
 } as const;
 

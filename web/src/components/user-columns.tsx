@@ -1,4 +1,3 @@
-import { cn } from "cn";
 import type { Schema } from "@/api/types";
 import type { ColumnSpec } from "@/components/data-table/column-layout";
 import type { DataTableColumn } from "@/components/data-table/data-table";
@@ -9,6 +8,7 @@ import { ScoreAverageBadge } from "@/components/score-badge";
 import { BarCell } from "@/components/user/bar-cell";
 import { Sparkline } from "@/components/user/sparkline";
 import { PlanPill } from "@/components/user/user-chips";
+import { cn } from "@/lib/cn";
 import { formatCost, formatTokens } from "@/lib/format";
 import { USER_COLUMN_IDS, type UserColumnId } from "@/lib/search/users";
 import { decodeValue, scoreText, userIdentity } from "@/lib/user-identity";
@@ -178,7 +178,9 @@ function userColumnDefs(
         <span
           className={cn(
             "num",
-            row.original.error_count > 0 ? "font-medium text-destructive" : "text-muted-foreground",
+            row.original.error_count > 0
+              ? "font-medium text-status-error"
+              : "text-muted-foreground",
           )}
         >
           {row.original.error_count}
@@ -198,7 +200,7 @@ function userColumnDefs(
           <span
             className={cn(
               "num",
-              errors > 0 ? "font-medium text-destructive" : "text-muted-foreground",
+              errors > 0 ? "font-medium text-status-error" : "text-muted-foreground",
             )}
           >
             {traces > 0 ? `${Math.round((errors / traces) * 100)}%` : "—"}

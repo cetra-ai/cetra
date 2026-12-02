@@ -1,4 +1,3 @@
-import { cn } from "cn";
 import { ArrowDown, ArrowUp, Trash2 } from "lucide-react";
 import { memo, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
@@ -12,6 +11,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/cn";
 import { parseJsonField, prettyJson } from "@/lib/datasets";
 import type { Entry, Message, Part, Role } from "@/lib/playground";
 import { uuidv7 } from "@/lib/uuid";

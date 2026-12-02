@@ -1,6 +1,6 @@
-import { cn } from "cn";
 import type { Schema } from "@/api/types";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { cn } from "@/lib/cn";
 import { formatCost, formatDuration, formatTimestamp, instantNs } from "@/lib/format";
 import { useTimeZone } from "@/lib/settings";
 import { type BarGeometry, barClipPath, labelPlacement } from "@/lib/timeline";

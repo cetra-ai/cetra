@@ -126,7 +126,7 @@ it("renders the user fixture sorted by last seen", async () => {
       "aria-sort",
       "descending",
     );
-    expect(within(grid).getByText("2")).toHaveClass("text-destructive");
+    expect(within(grid).getByText("2")).toHaveClass("text-status-error");
     expect(screen.getByRole("button", { name: "Edit filter" })).toHaveTextContent(
       "Filter traces, e.g. environment = 'production'",
     );

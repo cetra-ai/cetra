@@ -1,6 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { cn } from "cn";
 import { ChevronLeft, Clock, Coins, DollarSign, MessagesSquare, TriangleAlert } from "lucide-react";
 import { useState } from "react";
 import { problemOf } from "@/api/problem";
@@ -28,6 +27,7 @@ import {
 } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { targetKey } from "@/lib/annotation";
+import { cn } from "@/lib/cn";
 import { categoryClasses } from "@/lib/colors";
 import { formatCost, formatTokens } from "@/lib/format";
 import { useListReturn } from "@/lib/list-return";

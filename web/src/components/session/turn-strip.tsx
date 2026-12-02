@@ -1,6 +1,6 @@
-import { cn } from "cn";
 import { memo } from "react";
 import type { Schema } from "@/api/types";
+import { cn } from "@/lib/cn";
 import { formatDuration } from "@/lib/format";
 import { stripWeight } from "@/lib/session-turns";
 

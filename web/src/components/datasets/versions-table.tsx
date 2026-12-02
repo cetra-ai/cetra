@@ -148,7 +148,7 @@ export function VersionsTable({ datasetId, editable }: { datasetId: string; edit
                     type="button"
                     variant="ghost"
                     size="sm"
-                    className="shrink-0 font-normal text-foreground/80 hover:text-foreground text-body"
+                    className="shrink-0 font-normal text-foreground/80 hover:text-foreground"
                     aria-expanded={expanded}
                     aria-controls={`version-changes-${version.version}`}
                     onClick={() => {
@@ -169,7 +169,7 @@ export function VersionsTable({ datasetId, editable }: { datasetId: string; edit
                         type="button"
                         variant="ghost"
                         size="sm"
-                        className="shrink-0 font-normal text-foreground/80 hover:text-foreground text-body"
+                        className="shrink-0 font-normal text-foreground/80 hover:text-foreground"
                         onClick={() => {
                           restore.reset();
                           setRestoring(version.version);
@@ -182,7 +182,7 @@ export function VersionsTable({ datasetId, editable }: { datasetId: string; edit
                       asChild
                       variant="ghost"
                       size="sm"
-                      className="shrink-0 font-normal text-foreground/80 hover:text-foreground text-body"
+                      className="shrink-0 font-normal text-foreground/80 hover:text-foreground"
                     >
                       <Link
                         to="/$org/$project/datasets/$datasetId"

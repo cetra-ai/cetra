@@ -1,6 +1,5 @@
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute, Link, notFound, useNavigate } from "@tanstack/react-router";
-import { cn } from "cn";
 import { ChevronLeft } from "lucide-react";
 import { problemOf } from "@/api/problem";
 import { alertRuleQuery } from "@/api/queries-alerts";
@@ -9,6 +8,7 @@ import { BACK_LINK_CLASS, BackLink } from "@/components/back-link";
 import { Forbidden } from "@/components/forbidden";
 import { ITEM_TITLE_CLASS, PageToolbar, PageToolbarTitle } from "@/components/page-toolbar";
 import { useProject } from "@/components/shell/project-context";
+import { cn } from "@/lib/cn";
 import { canManageAlerts } from "@/lib/roles";
 
 export const Route = createFileRoute("/$org/$project/alerts/$ruleId/edit")({

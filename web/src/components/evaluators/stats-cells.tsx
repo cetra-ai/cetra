@@ -1,7 +1,7 @@
-import { cn } from "cn";
 import type { Schema } from "@/api/types";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Sparkline } from "@/components/user/sparkline";
+import { cn } from "@/lib/cn";
 import { formatCost, formatDuration } from "@/lib/format";
 
 type EvaluatorStats = Schema<"EvaluatorStats">;

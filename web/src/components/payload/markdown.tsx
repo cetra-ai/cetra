@@ -1,9 +1,9 @@
-import { cn } from "cn";
 import { isValidElement, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
 import { CopyButton } from "@/components/copy-button";
+import { cn } from "@/lib/cn";
 
 /**
  * GitHub-flavoured Markdown with highlighted code. Raw HTML is never parsed: there is no

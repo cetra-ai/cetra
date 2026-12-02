@@ -216,7 +216,9 @@ export function EvaluatorOverview({
                             statusLabel === "Active"
                               ? "border-status-ok/30 bg-status-ok/10 text-status-ok"
                               : rule.enabled
-                                ? "border-status-warn/30 bg-status-warn/10 text-status-warn"
+                                ? rule.paused_reason === "connection"
+                                  ? "border-status-error/30 bg-status-error/10 text-status-error"
+                                  : "border-status-warn/30 bg-status-warn/10 text-status-warn"
                                 : "border-border/75 bg-foreground/[0.04] text-muted-foreground"
                           }
                         >

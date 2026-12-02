@@ -116,13 +116,19 @@ function SpansPage() {
     },
     [navigate, org, project],
   );
-  const { hold, carried } = useDefaultSavedView("spans", search, applyDefault, "spans");
+  const { hold, carried, dismissNotice } = useDefaultSavedView(
+    "spans",
+    search,
+    applyDefault,
+    "spans",
+  );
   useEffect(() => {
     if (!hold) {
       writeListContext(org, project, "spans", search);
     }
   }, [hold, org, project, search]);
   function clearCarried() {
+    dismissNotice();
     void navigate({
       to: "/$org/$project/spans",
       params: { org, project },

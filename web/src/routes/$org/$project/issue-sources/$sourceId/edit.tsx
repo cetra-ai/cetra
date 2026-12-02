@@ -1,6 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link, notFound, useNavigate } from "@tanstack/react-router";
-import { cn } from "cn";
 import { ChevronLeft } from "lucide-react";
 import { useState } from "react";
 import { problemMessage, problemOf } from "@/api/problem";
@@ -14,6 +13,7 @@ import { openIssuesText } from "@/components/issue-sources/source-list";
 import { ITEM_TITLE_CLASS, PageToolbar, PageToolbarTitle } from "@/components/page-toolbar";
 import { useProject } from "@/components/shell/project-context";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/cn";
 import { canManageEvaluation } from "@/lib/roles";
 
 export const Route = createFileRoute("/$org/$project/issue-sources/$sourceId/edit")({

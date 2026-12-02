@@ -1,9 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
-import { cn } from "cn";
 import { type ComponentProps, createContext, type ReactNode, useContext, useMemo } from "react";
 import { liveScoreDefinitionsQuery } from "@/api/queries-evaluation";
 import type { Schema } from "@/api/types";
 import { useProject } from "@/components/shell/project-context";
+import { cn } from "@/lib/cn";
 import { averageGoodness, goodness, type ScoreTone, toneOf } from "@/lib/score-tone";
 
 const TONE_CLASSES: Record<ScoreTone, string> = {

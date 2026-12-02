@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { delay, HttpResponse, http } from "msw";
 import { afterEach, expect, it, vi } from "vitest";
 import { FACET_BATCH_MS } from "@/api/facet-batch";
@@ -484,4 +484,24 @@ it("animates open/close state and unmounts the facet body after closing", async 
   expect(shell).toHaveAttribute("data-state", "open");
   expect(shell).toHaveStyle({ width: "248px" });
   expect(await screen.findByRole("complementary", { name: "Filter facets" })).toBeInTheDocument();
+});
+
+it("marks the closing aside inert and resets mid-drag resizing state when closed", async () => {
+  answerField("status", STATUS);
+  const { user } = await renderApp(TRACES);
+  const toggle = await screen.findByRole("button", { name: /^Filters/ });
+  const shell = document.querySelector("[data-slot='facet-panel-shell']");
+  const aside = await screen.findByRole("complementary", { name: "Filter facets" });
+  expect(aside).not.toHaveAttribute("inert");
+
+  const separator = screen.getByRole("separator", { name: "Resize filter sidebar" });
+  fireEvent.pointerDown(separator, { clientX: 248, pointerId: 1 });
+  expect(shell).toHaveClass("transition-none");
+
+  await user.click(toggle);
+  expect(shell?.querySelector("aside")).toHaveAttribute("inert");
+  expect(shell).not.toHaveClass("transition-none");
+  await waitFor(() => {
+    expect(shell?.querySelector("aside")).toBeNull();
+  });
 });

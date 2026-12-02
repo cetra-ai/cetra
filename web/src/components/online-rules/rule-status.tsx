@@ -1,7 +1,7 @@
-import { cn } from "cn";
 import type { Schema } from "@/api/types";
 import { TimeText } from "@/components/time-text";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { cn } from "@/lib/cn";
 import { pausedMessage } from "./rule-banner";
 import { ruleStatusLabel } from "./rule-form";
 

@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useLocation } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { meQuery, savedViewsQuery } from "@/api/queries";
 import type { Schema } from "@/api/types";
 import { useProject } from "@/components/shell/project-context";
@@ -46,7 +46,7 @@ export function useDefaultSavedView(
   search: object,
   onApply: (search: Record<string, unknown>) => void,
   listKind: ListKind,
-): { hold: boolean; carried: CarriedList | undefined } {
+): { hold: boolean; carried: CarriedList | undefined; dismissNotice: () => void } {
   const { org, project } = useProject();
   const location = useLocation();
   const entryKey = location.state.__TSR_key;
@@ -128,6 +128,10 @@ export function useDefaultSavedView(
     }
   }, [applying, searchKey]);
 
+  const dismissNotice = useCallback(() => {
+    setNotice(undefined);
+  }, []);
+
   const awaiting = (notice !== undefined && notice.landed === undefined) || applying === searchKey;
   const visible =
     notice !== undefined &&
@@ -139,5 +143,6 @@ export function useDefaultSavedView(
       visible && notice
         ? { from: notice.from, dropped: notice.dropped, kept: notice.kept }
         : undefined,
+    dismissNotice,
   };
 }

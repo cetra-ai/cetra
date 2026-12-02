@@ -111,13 +111,19 @@ function UsersPage() {
     },
     [navigate, org, project],
   );
-  const { hold, carried } = useDefaultSavedView("users", search, applyDefault, "users");
+  const { hold, carried, dismissNotice } = useDefaultSavedView(
+    "users",
+    search,
+    applyDefault,
+    "users",
+  );
   useEffect(() => {
     if (!hold) {
       writeListContext(org, project, "users", search);
     }
   }, [hold, org, project, search]);
   function clearCarried() {
+    dismissNotice();
     void navigate({
       to: "/$org/$project/users",
       params: { org, project },

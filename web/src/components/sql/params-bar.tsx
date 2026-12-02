@@ -53,7 +53,7 @@ export function ParamsBar({
                 id={id}
                 {...described}
                 value={value}
-                className="h-7 w-48 border-border/50 bg-foreground/[0.04] font-mono text-caption"
+                className="h-7 w-48 border-border/50 bg-foreground/[0.04] font-mono text-caption md:text-caption"
                 placeholder={PLACEHOLDERS[param.type] ?? ""}
                 onChange={(event) => onChange(param.name, event.target.value)}
               />

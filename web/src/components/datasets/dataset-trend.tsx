@@ -1,9 +1,9 @@
 import { Link } from "@tanstack/react-router";
-import { cn } from "cn";
 import { createContext, type ReactNode, useContext } from "react";
 import type { Schema } from "@/api/types";
 import { useProject } from "@/components/shell/project-context";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { cn } from "@/lib/cn";
 
 export type ExperimentTrend = Schema<"ExperimentTrend">;
 type ScoreMean = Schema<"ExperimentScoreMean">;

@@ -1,15 +1,13 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { cn } from "cn";
 import { ChevronLeft } from "lucide-react";
 import { useEffect, useState } from "react";
-
 import { projectRef } from "@/api/project-ref";
 import { BACK_LINK_CLASS, BackLink } from "@/components/back-link";
 import { RuleForm } from "@/components/online-rules/rule-form";
 import { ITEM_TITLE_CLASS, PageToolbar, PageToolbarTitle } from "@/components/page-toolbar";
-
 import { useProject } from "@/components/shell/project-context";
 import { subscribeDrafts, takeDraft } from "@/lib/assistant/handoff";
+import { cn } from "@/lib/cn";
 
 export const Route = createFileRoute("/$org/$project/online-rules/new")({
   component: NewOnlineRulePage,

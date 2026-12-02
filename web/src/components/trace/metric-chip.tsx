@@ -1,6 +1,6 @@
-import { cn } from "cn";
 import type { LucideIcon } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
+import { cn } from "@/lib/cn";
 
 /** An icon and a value. `label` is read by screen readers and not shown. Spreads its props, so it can be a `TooltipTrigger asChild` child. */
 export function MetricChip({

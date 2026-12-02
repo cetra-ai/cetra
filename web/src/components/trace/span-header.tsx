@@ -1,5 +1,4 @@
 import { Link } from "@tanstack/react-router";
-import { cn } from "cn";
 import { Clock, Coins, DollarSign, Sparkles, Timer, Zap } from "lucide-react";
 import type { ReactNode } from "react";
 import type { Schema } from "@/api/types";
@@ -10,6 +9,7 @@ import { TimeText } from "@/components/time-text";
 import { MetricChip } from "@/components/trace/metric-chip";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { cn } from "@/lib/cn";
 import { environmentClasses } from "@/lib/colors";
 import { formatCost, formatDuration, formatTokens } from "@/lib/format";
 import { useBackState, useOnSessionPage } from "@/lib/list-return";

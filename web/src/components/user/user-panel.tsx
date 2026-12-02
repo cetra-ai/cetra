@@ -1,6 +1,5 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { cn } from "cn";
 import { Activity, Gauge, type LucideIcon, MessagesSquare, Tags, X } from "lucide-react";
 import type { ReactNode } from "react";
 import { problemOf } from "@/api/problem";
@@ -14,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ActivityChart } from "@/components/user/activity-chart";
 import { PlanPill, UserChips, UserMetadata, UserScores } from "@/components/user/user-chips";
+import { cn } from "@/lib/cn";
 import { formatCost, formatDuration } from "@/lib/format";
 import { useBackState } from "@/lib/list-return";
 import type { Preset } from "@/lib/time-range";

@@ -16,7 +16,6 @@ import {
   useTable,
 } from "@tanstack/react-table";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { cn } from "cn";
 import { ArrowDown, ArrowUp, Loader2, type LucideIcon } from "lucide-react";
 import {
   type KeyboardEvent,
@@ -37,6 +36,7 @@ import {
 } from "@/components/data-table/column-size";
 import { ROW_HEIGHTS, useRowHeight } from "@/components/theme-provider";
 import { Checkbox } from "@/components/ui/checkbox";
+import { cn } from "@/lib/cn";
 import type { RowAnchor } from "@/lib/list-return";
 import { matchesBinding } from "@/lib/shortcuts";
 

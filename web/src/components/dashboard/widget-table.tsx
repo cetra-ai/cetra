@@ -83,7 +83,7 @@ export function WidgetTable({
               return (
                 <tr
                   key={row.group ?? `total-${index}`}
-                  className="-mx-1.5 block rounded-md px-1.5 py-1 transition-colors hover:bg-row-hover"
+                  className="block rounded-md px-1.5 py-1 transition-colors hover:bg-row-hover"
                 >
                   <td className="flex flex-col gap-1.5 p-0">
                     <div className="flex items-center justify-between gap-3">
