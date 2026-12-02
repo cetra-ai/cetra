@@ -66,12 +66,12 @@ const NAME_FLEX_COLUMN = "minmax(160px, 1fr)";
 const TIMELINE_MIN_PX = 160;
 // Timeline rows are 4px shorter than the density's, so the bars sit close together.
 const TIMELINE_ROW_INSET_PX = 4;
-// Tree layout: a 4px margin, then 16px per depth. Each row starts with a 16px toggle slot
+// Tree layout: a 4px margin, then 12px per depth. Each row starts with a 16px toggle slot
 // holding an 11px −/+ box 2px from its left; the tree lines run from a box's edges, never
 // through it. An odd box leaves a 9px inside, so the 1px strokes of − and + sit dead centre,
 // and the 1px tree line at x 7 meets the box's centre (7.5).
 const INDENT_BASE_PX = 4;
-const INDENT_PX = 16;
+const INDENT_PX = 12;
 const TOGGLE_SLOT_PX = 16;
 const TOGGLE_BOX_PX = 11;
 const TOGGLE_BOX_LEFT_PX = 2;

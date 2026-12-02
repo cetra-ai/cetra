@@ -212,6 +212,7 @@ function RetentionCard() {
         max={RETENTION_MAX_DAYS}
         step={1}
         value={days}
+        inputClassName="max-w-[200px]"
         error={(touched ? clientError : undefined) ?? serverError}
         description={description}
         disabled={forever || locked || !canEdit || mutation.isPending}
@@ -320,6 +321,7 @@ function TimeoutCard() {
         max={COMPLETION_TIMEOUT_MAX_S}
         step={1}
         value={timeout}
+        inputClassName="max-w-[200px]"
         error={(touched ? clientError : undefined) ?? serverError}
         description={`Wait this long without new spans before evaluating a trace (${COMPLETION_TIMEOUT_MIN_S}–${COMPLETION_TIMEOUT_MAX_S}, default 60).`}
         disabled={!canEdit || mutation.isPending}

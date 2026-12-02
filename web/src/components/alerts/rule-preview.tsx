@@ -20,7 +20,6 @@ import {
   previewQuery,
   previewRows,
   type RuleFormValues,
-  thresholdLabelPosition,
 } from "@/lib/alerts";
 import type { WidgetQuery } from "@/lib/dashboards/types";
 import type { ChartRow } from "@/lib/metrics";
@@ -183,6 +182,7 @@ function PreviewChart({ rows, values }: { rows: ChartRow[]; values: RuleFormValu
   const threshold = built.ok ? built.condition.threshold : undefined;
   const condition = previewCondition(values);
   const style = axisStyle(rows);
+  const above = values.comparator === "gt" || values.comparator === "gte";
 
   return (
     <figure aria-label={`Preview of the metric over the last ${RANGE_LABEL[values.window]}`}>
@@ -192,12 +192,12 @@ function PreviewChart({ rows, values }: { rows: ChartRow[]; values: RuleFormValu
         initialDimension={{ width: 640, height: 160 }}
         className="aspect-auto h-40 w-full"
       >
-        <ComposedChart data={rows} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+        <ComposedChart data={rows} margin={{ top: 12, right: 28, left: 0, bottom: 0 }}>
           <CartesianGrid stroke="var(--border)" strokeOpacity={0.7} vertical={false} />
           <XAxis
             dataKey="time"
             tick={AXIS_TICK}
-            padding={{ left: 8, right: 24 }}
+            padding={{ left: 8, right: 12 }}
             tickFormatter={(value) => formatTick(value, zone, style)}
             minTickGap={28}
             axisLine={false}
@@ -227,17 +227,39 @@ function PreviewChart({ rows, values }: { rows: ChartRow[]; values: RuleFormValu
               stroke="var(--destructive)"
               strokeDasharray="4 4"
               ifOverflow="extendDomain"
-              label={{
-                value: "Threshold",
-                position: thresholdLabelPosition(values.comparator),
-                offset: 6,
-                fontSize: 11,
-                fill: "var(--muted-foreground)",
-              }}
+              label={<ThresholdLabel above={above} />}
             />
           )}
         </ComposedChart>
       </ChartContainer>
     </figure>
+  );
+}
+
+function ThresholdLabel({
+  viewBox,
+  above,
+}: {
+  viewBox?: { x?: number; y?: number; width?: number; height?: number };
+  above: boolean;
+}) {
+  const x = (viewBox?.x ?? 0) + (viewBox?.width ?? 0);
+  const y = viewBox?.y ?? 0;
+  const labelY = above ? Math.max(12, y - 6) : y + 14;
+  return (
+    <g>
+      <rect
+        x={x - 64}
+        y={labelY - 11}
+        width={62}
+        height={15}
+        rx={3}
+        fill="var(--card)"
+        fillOpacity={0.9}
+      />
+      <text x={x - 6} y={labelY} textAnchor="end" fontSize={11} fill="var(--muted-foreground)">
+        Threshold
+      </text>
+    </g>
   );
 }

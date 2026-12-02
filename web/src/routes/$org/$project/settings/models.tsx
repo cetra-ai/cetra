@@ -1,6 +1,6 @@
 import { keepPreviousData } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { Coins } from "lucide-react";
+import { Coins, Plus } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { $api } from "@/api/client";
 import { projectPricesInit } from "@/api/queries-prices";
@@ -173,6 +173,7 @@ function ProjectPricesPage() {
                 setOpen(NEW);
               }}
             >
+              <Plus aria-hidden="true" />
               Add price
             </Button>
           </DisabledReason>

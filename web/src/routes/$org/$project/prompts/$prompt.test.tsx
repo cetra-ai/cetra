@@ -42,6 +42,9 @@ it("shows the latest version", async () => {
   expect(within(labels).getByText("staging")).toBeInTheDocument();
   expect(screen.getByText("language")).toBeInTheDocument();
   expect(screen.getByText("Placeholder: history")).toBeInTheDocument();
+  expect(
+    screen.getByText((_, node) => node?.tagName === "P" && /^Saved /.test(node.textContent ?? "")),
+  ).not.toHaveTextContent(/by —/);
 });
 
 it("shows an older version, and goes back to the latest", async () => {

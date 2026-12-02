@@ -364,8 +364,11 @@ function DefinitionRow({
 
   return (
     <fieldset className="flex flex-col gap-2 rounded-lg border border-border/75 bg-foreground/[0.025] p-3">
+      <legend className="sr-only">{name}</legend>
       <div className="flex items-center justify-between gap-2">
-        <legend className="text-body font-medium text-foreground">{name}</legend>
+        <span aria-hidden="true" className="text-body font-medium text-foreground">
+          {name}
+        </span>
         <div className="flex items-center gap-1.5">
           {range ? (
             <span
@@ -445,7 +448,7 @@ function renderControl(
   const fieldClass =
     "h-7 border-border/50 bg-background/60 text-caption aria-[disabled=true]:opacity-50 md:text-caption dark:bg-background/40";
   const radioPillClass =
-    "flex items-center gap-1.5 rounded-md border border-border/60 bg-background/40 px-2.5 py-1 text-muted-foreground transition-colors hover:border-border hover:text-foreground has-[[data-state=checked]]:border-primary/50 has-[[data-state=checked]]:bg-primary/10 has-[[data-state=checked]]:text-foreground";
+    "flex items-center gap-1.5 rounded-md border border-border/80 bg-background/50 px-2.5 py-1 text-foreground/80 transition-colors hover:border-foreground/30 hover:text-foreground has-[[data-state=checked]]:border-primary/50 has-[[data-state=checked]]:bg-primary/10 has-[[data-state=checked]]:text-foreground";
   switch (definition.data_type) {
     case "numeric":
       return (

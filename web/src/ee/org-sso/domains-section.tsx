@@ -105,14 +105,14 @@ export function DomainsSection({
   const columns: DataTableColumn<Domain>[] = [
     {
       id: "domain",
-      size: 200,
+      size: 140,
       header: "Domain",
       enableSorting: false,
-      cell: ({ row }) => <span className="font-medium">{row.original.domain}</span>,
+      cell: ({ row }) => <span className="truncate font-medium">{row.original.domain}</span>,
     },
     {
       id: "status",
-      size: 120,
+      size: 96,
       header: "Status",
       enableSorting: false,
       cell: ({ row }) =>
@@ -124,19 +124,19 @@ export function DomainsSection({
     },
     {
       id: "txt",
-      size: 380,
+      size: 260,
       header: "DNS TXT record",
       enableSorting: false,
       meta: { grow: true },
       cell: ({ row }) =>
         row.original.status === "pending" ? (
-          <div className="flex flex-col gap-1 text-caption">
-            <span className="flex items-center gap-1">
-              <code className="break-all">{row.original.txt_name}</code>
+          <div className="flex min-w-0 flex-col gap-1 text-caption">
+            <span className="flex min-w-0 items-center gap-1">
+              <code className="min-w-0 break-all">{row.original.txt_name}</code>
               <CopyButton value={row.original.txt_name} label="TXT name" />
             </span>
-            <span className="flex items-center gap-1">
-              <code className="break-all">{row.original.txt_value}</code>
+            <span className="flex min-w-0 items-center gap-1">
+              <code className="min-w-0 break-all">{row.original.txt_value}</code>
               <CopyButton value={row.original.txt_value} label="TXT value" />
             </span>
           </div>
@@ -144,12 +144,12 @@ export function DomainsSection({
     },
     {
       id: "actions",
-      size: 168,
+      size: 176,
       header: "Actions",
       enableSorting: false,
       meta: { align: "right" },
       cell: ({ row }) => (
-        <div className="flex justify-end gap-2">
+        <div className="flex shrink-0 justify-end gap-2">
           {row.original.status === "pending" ? (
             <Button
               type="button"
@@ -187,31 +187,35 @@ export function DomainsSection({
       <form
         noValidate
         aria-label="Add domain"
-        className="flex max-w-md flex-col gap-4"
+        className="flex max-w-md flex-col gap-3"
         onSubmit={onAdd}
       >
-        <TextField
-          id="sso-domain"
-          label="Domain"
-          value={domain}
-          placeholder="example.com"
-          disabled={locked || add.isPending}
-          error={domainError}
-          onChange={(value) => {
-            setDomain(value);
-            setDomainTouched(true);
-          }}
-        />
+        <div className="flex items-end gap-2">
+          <div className="min-w-0 flex-1">
+            <TextField
+              id="sso-domain"
+              label="Domain"
+              value={domain}
+              placeholder="example.com"
+              disabled={locked || add.isPending}
+              error={domainError}
+              onChange={(value) => {
+                setDomain(value);
+                setDomainTouched(true);
+              }}
+            />
+          </div>
+          <DisabledReason reason={locked ? LOCKED_REASON : undefined}>
+            <Button
+              type="submit"
+              variant="outline"
+              disabled={locked || add.isPending || domainRequired !== undefined}
+            >
+              Add domain
+            </Button>
+          </DisabledReason>
+        </div>
         <FormError message={addError} />
-        <DisabledReason reason={locked ? LOCKED_REASON : undefined}>
-          <Button
-            type="submit"
-            variant="outline"
-            disabled={locked || add.isPending || domainRequired !== undefined}
-          >
-            Add domain
-          </Button>
-        </DisabledReason>
       </form>
       <SettingsTableFrame rowCount={sso.domains.length}>
         {sso.domains.length === 0 ? (

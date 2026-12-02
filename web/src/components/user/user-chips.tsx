@@ -38,7 +38,7 @@ export function UserChips({
     </MetricChip>
   );
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
       <MetricChip icon={ListTree} label="Traces">
         {count(user.trace_count, "trace")}
       </MetricChip>

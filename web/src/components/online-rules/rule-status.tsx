@@ -37,7 +37,7 @@ function pillTone(rule: Rule): keyof typeof PILL {
     case "disabled":
       return "unset";
     case "paused":
-      return rule.paused_reason === "budget" ? "warn" : "error";
+      return rule.paused_reason === "connection" ? "error" : "warn";
   }
 }
 

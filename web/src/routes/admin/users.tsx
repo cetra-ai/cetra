@@ -161,7 +161,9 @@ function AdminUsersPage() {
                         {!user.email_verified ? <Badge variant="outline">Unverified</Badge> : null}
                         {!user.has_password ? <Badge variant="outline">SSO only</Badge> : null}
                       </div>
-                    ) : null}
+                    ) : (
+                      <span className="text-muted-foreground">—</span>
+                    )}
                   </TableCell>
                   <TableCell>
                     {user.providers.length > 0 ? (

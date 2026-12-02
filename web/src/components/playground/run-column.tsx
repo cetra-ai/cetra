@@ -180,6 +180,51 @@ export const RunColumn = memo(function RunColumn({
   const picked = versions?.find((option) => option.version === column.version);
   const versionTitle =
     column.version === undefined ? "Draft" : picked ? versionLabel(picked) : `v${column.version}`;
+  const parametersPopover = (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          aria-label={`Parameters of model ${number}`}
+          className={
+            parameterError
+              ? `${versions !== undefined ? "ml-auto " : ""}font-mono text-destructive`
+              : `${versions !== undefined ? "ml-auto " : ""}font-normal font-mono text-muted-foreground hover:text-foreground`
+          }
+        >
+          <SlidersHorizontal aria-hidden="true" />
+          {parametersSummary(column)}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-60 gap-3">
+        <ParameterField
+          id={`${id}-temperature`}
+          label="Temperature"
+          inputMode="decimal"
+          value={column.temperature}
+          error={errors.temperature}
+          onChange={(temperature) => {
+            onChange(id, { temperature });
+          }}
+        />
+        <ParameterField
+          id={`${id}-max-tokens`}
+          label="Max tokens"
+          inputMode="numeric"
+          value={column.maxTokens}
+          error={errors.maxTokens ?? errors.max_tokens}
+          onChange={(maxTokens) => {
+            onChange(id, { maxTokens });
+          }}
+        />
+        <p className="text-caption text-muted-foreground">
+          Empty fields use the provider&apos;s default.
+        </p>
+      </PopoverContent>
+    </Popover>
+  );
   return (
     <section
       aria-label={`Model ${number}`}
@@ -214,6 +259,7 @@ export const RunColumn = memo(function RunColumn({
               onChange(id, { model: event.target.value });
             }}
           />
+          {versions === undefined ? parametersPopover : null}
           <DisabledReason reason={running ? undefined : runReason}>
             {running ? (
               <Button
@@ -230,7 +276,9 @@ export const RunColumn = memo(function RunColumn({
             ) : (
               <Button
                 type="button"
+                variant="outline"
                 size="sm"
+                className="font-normal text-foreground/85 hover:text-foreground"
                 disabled={runReason !== undefined}
                 onClick={() => {
                   onRun(id);
@@ -255,8 +303,8 @@ export const RunColumn = memo(function RunColumn({
             </Button>
           ) : null}
         </div>
-        <div className="flex flex-wrap items-center gap-1.5">
-          {versions === undefined ? null : (
+        {versions === undefined ? null : (
+          <div className="flex flex-wrap items-center gap-1.5">
             <Select
               value={column.version === undefined ? "draft" : String(column.version)}
               onValueChange={(value) => {
@@ -288,51 +336,9 @@ export const RunColumn = memo(function RunColumn({
                 )}
               </SelectContent>
             </Select>
-          )}
-          <Popover>
-            <PopoverTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                aria-label={`Parameters of model ${number}`}
-                className={
-                  parameterError
-                    ? "ml-auto font-mono text-destructive"
-                    : "ml-auto font-normal font-mono text-muted-foreground hover:text-foreground"
-                }
-              >
-                <SlidersHorizontal aria-hidden="true" />
-                {parametersSummary(column)}
-              </Button>
-            </PopoverTrigger>
-            <PopoverContent align="end" className="w-60 gap-3">
-              <ParameterField
-                id={`${id}-temperature`}
-                label="Temperature"
-                inputMode="decimal"
-                value={column.temperature}
-                error={errors.temperature}
-                onChange={(temperature) => {
-                  onChange(id, { temperature });
-                }}
-              />
-              <ParameterField
-                id={`${id}-max-tokens`}
-                label="Max tokens"
-                inputMode="numeric"
-                value={column.maxTokens}
-                error={errors.maxTokens ?? errors.max_tokens}
-                onChange={(maxTokens) => {
-                  onChange(id, { maxTokens });
-                }}
-              />
-              <p className="text-caption text-muted-foreground">
-                Empty fields use the provider&apos;s default.
-              </p>
-            </PopoverContent>
-          </Popover>
-        </div>
+            {parametersPopover}
+          </div>
+        )}
       </div>
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
         {template !== undefined && column.version !== undefined ? (

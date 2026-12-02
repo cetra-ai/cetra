@@ -209,7 +209,7 @@ const CellView = memo(function CellView({
           {cell.output === undefined ? (
             <p className="text-body text-muted-foreground">No output</p>
           ) : (
-            <p className="line-clamp-3 font-mono text-body whitespace-pre-wrap">
+            <p className="line-clamp-3 font-mono text-body whitespace-normal break-words">
               {previewJson(cell.output, OUTPUT_PREVIEW_CHARS)}
             </p>
           )}

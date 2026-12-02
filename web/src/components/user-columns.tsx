@@ -127,7 +127,7 @@ function userColumnDefs(
     {
       id: "traces_per_session",
       accessorFn: (row) => (row.session_count > 0 ? row.trace_count / row.session_count : null),
-      size: 104,
+      size: 140,
       header: "Traces / session",
       enableSorting: true,
       meta: { align: "right" },

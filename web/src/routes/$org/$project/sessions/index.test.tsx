@@ -104,7 +104,7 @@ it("renders the session fixture", async () => {
     "descending",
   );
   const row = within(grid).getByRole("row", { name: /sess-002/ });
-  expect(within(row).getByText("2")).toHaveClass("text-destructive");
+  expect(within(row).getByText("2")).toHaveClass("text-status-error");
   expect(screen.queryByRole("searchbox", { name: "Search" })).not.toBeInTheDocument();
 });
 

@@ -18,8 +18,8 @@ import { FormError } from "@/components/form/form-error";
 import { Markdown } from "@/components/payload/markdown";
 import { RelativeTime } from "@/components/relative-time";
 import { useProject } from "@/components/shell/project-context";
-import { SplitPane } from "@/components/trace/split-pane";
 import { Button } from "@/components/ui/button";
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { AnnotationSaveHandle, AnnotationTarget } from "@/lib/annotation";
 import { QUEUE_POLL_MS } from "@/lib/annotation-queues";
@@ -358,73 +358,84 @@ export function Reviewer({ queueId, itemId }: { queueId: string; itemId: string 
         {form}
         <FormError message={actionError} />
       </div>
-      <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border/75 bg-surface/75 px-3.5 py-2.5">
-        {member && pending ? (
-          <Button
-            disabled={busy || blocked || !formReady}
-            onClick={() => {
-              void completeAndNext();
-            }}
-          >
-            <Check />
-            Complete and next
-          </Button>
-        ) : null}
-        <Button
-          variant="outline"
-          className="font-normal text-foreground/80 hover:text-foreground"
-          disabled={busy}
-          onClick={next}
-        >
-          Next
-        </Button>
-        {member && pending ? (
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border/75 bg-surface/75 px-3.5 py-2.5">
+        <div className="flex items-center gap-1.5">
           <Button
             variant="outline"
-            className="font-normal text-foreground/80 hover:text-foreground"
-            disabled={busy || blocked}
-            onClick={() => {
-              setSkipOpen(true);
-            }}
-          >
-            <SkipForward />
-            Skip…
-          </Button>
-        ) : null}
-        <Button
-          variant="outline"
-          className="font-normal text-foreground/80 hover:text-foreground"
-          disabled={busy}
-          onClick={() => {
-            router.history.back();
-          }}
-        >
-          Previous
-        </Button>
-        {member && !pending ? (
-          <Button
-            variant="outline"
-            className="font-normal text-foreground/80 hover:text-foreground"
-            disabled={busy || !formReady}
-            onClick={() => {
-              void saveEdits();
-            }}
-          >
-            Save
-          </Button>
-        ) : null}
-        {member && !pending ? (
-          <Button
-            variant="outline"
+            size="sm"
             className="font-normal text-foreground/80 hover:text-foreground"
             disabled={busy}
             onClick={() => {
-              void reopenItem();
+              router.history.back();
             }}
           >
-            <RotateCcw />
-            Reopen
+            Previous
           </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="font-normal text-foreground/80 hover:text-foreground"
+            disabled={busy}
+            onClick={next}
+          >
+            Next
+          </Button>
+        </div>
+        {member ? (
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            {pending ? (
+              <>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="font-normal text-foreground/80 hover:text-foreground"
+                  disabled={busy || blocked}
+                  onClick={() => {
+                    setSkipOpen(true);
+                  }}
+                >
+                  <SkipForward />
+                  Skip…
+                </Button>
+                <Button
+                  size="sm"
+                  disabled={busy || blocked || !formReady}
+                  onClick={() => {
+                    void completeAndNext();
+                  }}
+                >
+                  <Check />
+                  Complete and next
+                </Button>
+              </>
+            ) : (
+              <>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="font-normal text-foreground/80 hover:text-foreground"
+                  disabled={busy}
+                  onClick={() => {
+                    void reopenItem();
+                  }}
+                >
+                  <RotateCcw />
+                  Reopen
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="font-normal text-foreground/80 hover:text-foreground"
+                  disabled={busy || !formReady}
+                  onClick={() => {
+                    void saveEdits();
+                  }}
+                >
+                  Save
+                </Button>
+              </>
+            )}
+          </div>
         ) : null}
       </div>
       {member ? (
@@ -449,19 +460,40 @@ export function Reviewer({ queueId, itemId }: { queueId: string; itemId: string 
   return (
     <div className="relative h-full min-h-0 flex-1">
       <div className="absolute inset-0">
-        <SplitPane
-          name="annotation-review"
-          start={
-            <ReviewerTarget
-              queueId={queueId}
-              item={it}
-              kind={kind}
-              detail={detail}
-              canManage={canManageQueues(data.role)}
-            />
-          }
-          end={panel}
-        />
+        <ResizablePanelGroup
+          id="split-annotation-review"
+          orientation="horizontal"
+          className="relative h-full min-h-0"
+        >
+          <ResizablePanel
+            id="annotation-review-target"
+            defaultSize="62%"
+            minSize="40%"
+            className="relative"
+            style={{ overflow: "hidden" }}
+          >
+            <div className="absolute inset-0 flex min-h-0 flex-col">
+              <ReviewerTarget
+                queueId={queueId}
+                item={it}
+                kind={kind}
+                detail={detail}
+                canManage={canManageQueues(data.role)}
+              />
+            </div>
+          </ResizablePanel>
+          <ResizableHandle />
+          <ResizablePanel
+            id="annotation-review-form"
+            defaultSize="38%"
+            minSize="28%"
+            maxSize="52%"
+            className="relative"
+            style={{ overflow: "hidden" }}
+          >
+            <div className="absolute inset-0 flex min-h-0 flex-col">{panel}</div>
+          </ResizablePanel>
+        </ResizablePanelGroup>
       </div>
     </div>
   );

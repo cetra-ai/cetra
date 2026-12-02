@@ -38,12 +38,13 @@ export function CountBarChart({
           data={[...rows]}
           barCategoryGap="20%"
           maxBarSize={maxBarSize}
-          margin={{ top: 2, right: 0, bottom: 0, left: 0 }}
+          margin={{ top: 2, right: 28, bottom: 0, left: 0 }}
           accessibilityLayer={false}
         >
           <XAxis
             dataKey="time"
             tick={{ ...AXIS_TICK, fontSize: 10 }}
+            padding={{ left: 8, right: 8 }}
             tickFormatter={(value) => formatTick(value, zone, style)}
             minTickGap={40}
             height={20}

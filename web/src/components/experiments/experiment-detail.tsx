@@ -147,7 +147,7 @@ export function ExperimentDetail({
               {datasetLabel} <span className="text-muted-foreground">(deleted)</span>
             </span>
           )}
-          <StatusBadge experiment={experiment} />
+          {compact ? null : <StatusBadge experiment={experiment} />}
           <span className="text-muted-foreground">
             Created <TimeText value={experiment.created_at} style="datetime" />
           </span>

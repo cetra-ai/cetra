@@ -189,7 +189,9 @@ export function DatasetPanel({
                       state={backState}
                       className="text-body text-muted-foreground hover:text-foreground"
                     >
-                      View all {dataset.experiment_count} experiments
+                      {dataset.experiment_count === 1
+                        ? "View 1 experiment"
+                        : `View all ${dataset.experiment_count} experiments`}
                     </Link>
                   ) : null}
                 </div>

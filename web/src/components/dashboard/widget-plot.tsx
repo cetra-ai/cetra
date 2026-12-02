@@ -47,9 +47,14 @@ export type PlotKind = "line" | "bar" | "area";
 /**
  * The value axis's width and the chart's right margin: the plot is narrower than the chart by these. The margin holds
  * half of the last time label (`11-19 00:00`, about 77 px), which is centred on the plot's right edge.
+ * Narrow mini-charts (e.g. 3-column split scores) use compact margins so the plot area isn't squished.
  */
 const Y_AXIS_WIDTH = 72;
 const PLOT_RIGHT_MARGIN = 32;
+const COMPACT_WIDTH_THRESHOLD = 260;
+const COMPACT_Y_AXIS_WIDTH = 34;
+const COMPACT_RIGHT_MARGIN = 8;
+const COMPACT_BOTTOM_MARGIN = 6;
 /** The width assumed before the chart is measured: the chart's initial dimension. */
 const UNMEASURED_WIDTH = 640;
 
@@ -126,7 +131,11 @@ export function WidgetPlot({
     const measured = root.current?.clientWidth ?? 0;
     if (measured > 0) setWidth(measured);
   }, [layoutKey]);
-  const plotWidth = (width ?? UNMEASURED_WIDTH) - Y_AXIS_WIDTH - PLOT_RIGHT_MARGIN;
+  const compact = width !== undefined && width < COMPACT_WIDTH_THRESHOLD;
+  const yAxisWidth = compact ? COMPACT_Y_AXIS_WIDTH : Y_AXIS_WIDTH;
+  const rightMargin = compact ? COMPACT_RIGHT_MARGIN : PLOT_RIGHT_MARGIN;
+  const bottomMargin = compact ? COMPACT_BOTTOM_MARGIN : 0;
+  const plotWidth = (width ?? UNMEASURED_WIDTH) - yAxisWidth - rightMargin;
   const drag = useDragZoom({ rows, bucketNs, onZoom });
   // A bucket opens with its group only when the chart has one group (and is not an area): with
   // several groups, the bucket is opened without a group, so it lists every group's rows.
@@ -185,7 +194,7 @@ export function WidgetPlot({
       >
         <ComposedChart
           data={rows}
-          margin={{ top: 8, right: PLOT_RIGHT_MARGIN, left: 0, bottom: 0 }}
+          margin={{ top: 8, right: rightMargin, left: 0, bottom: bottomMargin }}
           accessibilityLayer={false}
           syncId="dashboard"
           syncMethod="value"
@@ -225,7 +234,7 @@ export function WidgetPlot({
             ticks={axis.ticks}
             domain={axis.domain}
             tickFormatter={(value) => (typeof value === "number" ? axis.format(value) : "—")}
-            width={Y_AXIS_WIDTH}
+            width={yAxisWidth}
             axisLine={false}
             tickLine={false}
           />

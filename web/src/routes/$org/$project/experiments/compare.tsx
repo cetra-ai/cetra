@@ -232,7 +232,7 @@ function CompareView() {
             role="status"
             className="rounded-lg border border-status-warn/30 bg-status-warn/10 px-3 py-2 text-body text-status-warn"
           >
-            {warning}
+            {formatWarning(warning, experiments)}
           </p>
         ))}
 
@@ -290,6 +290,18 @@ function CompareView() {
       />
     </div>
   );
+}
+
+/** Replaces raw experiment UUIDs in a warning string with their display names when known. */
+function formatWarning(
+  warning: string,
+  experiments: readonly Schema<"ExperimentSummary">[],
+): string {
+  let text = warning;
+  for (const summary of experiments) {
+    text = text.replaceAll(summary.experiment.id, summary.experiment.name);
+  }
+  return text;
 }
 
 /** The draft as a threshold: a number in [0, 1000], or undefined when empty, not a number or out of range. */

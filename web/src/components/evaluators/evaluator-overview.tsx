@@ -305,18 +305,23 @@ function ExperimentsWithScore({
   }
   return (
     <>
-      <ul className="flex flex-col gap-1">
+      <ul className="flex flex-col divide-y divide-row-line overflow-hidden rounded-lg border border-border/75 bg-card card-elevated">
         {experiments.recent.map((row) => (
-          <li key={row.id} className="flex items-center gap-3 text-ui">
+          <li
+            key={row.id}
+            className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-ui transition-colors hover:bg-row-hover"
+          >
             <Link
               to="/$org/$project/experiments"
               params={{ org, project }}
               search={{ experiment: row.id }}
-              className="underline-offset-4 hover:underline"
+              className="min-w-0 truncate font-medium text-foreground underline-offset-4 hover:underline"
             >
               {row.name}
             </Link>
-            <TimeText value={row.last_scored_at} style="datetime" />
+            <span className="shrink-0 font-mono text-caption text-muted-foreground tabular-nums">
+              <TimeText value={row.last_scored_at} style="datetime" />
+            </span>
           </li>
         ))}
       </ul>

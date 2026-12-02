@@ -402,8 +402,13 @@ function TemplateView({ version }: { version: PromptVersion }) {
       <div className="flex flex-col gap-1 text-caption text-muted-foreground">
         {version.commit_message ? <p>{`Commit message: ${version.commit_message}`}</p> : null}
         <p>
-          Saved <RelativeTime value={version.created_at} /> by{" "}
-          <CreatedBy createdBy={version.created_by} />
+          Saved <RelativeTime value={version.created_at} />
+          {version.created_by?.trim() ? (
+            <>
+              {" "}
+              by <CreatedBy createdBy={version.created_by} />
+            </>
+          ) : null}
         </p>
       </div>
     </div>

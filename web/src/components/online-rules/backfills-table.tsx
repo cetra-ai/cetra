@@ -88,15 +88,15 @@ export function BackfillsTable({
     return <p className="text-caption text-muted-foreground">No backfills yet.</p>;
   }
   return (
-    <div className="overflow-hidden rounded-lg border border-border/75 bg-card card-elevated">
+    <div className="overflow-x-auto rounded-lg border border-border/75 bg-card card-elevated">
       <Table aria-label="Backfills">
         <TableHeader>
           <TableRow>
             <TableHead>Started</TableHead>
             <TableHead>Window</TableHead>
             <TableHead>Status</TableHead>
-            <TableHead>Matched</TableHead>
-            <TableHead>Queued</TableHead>
+            <TableHead className="text-right">Matched</TableHead>
+            <TableHead className="text-right">Queued</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -106,14 +106,18 @@ export function BackfillsTable({
                 <TimeText value={backfill.created_at} style="datetime" />
               </TableCell>
               <TableCell className="font-mono text-caption text-muted-foreground tabular-nums">
-                <span className="inline-flex flex-wrap items-center gap-1">
-                  <TimeText value={backfill.from} style="datetime" />
-                  <span aria-hidden="true">–</span>
-                  <TimeText value={backfill.to} style="datetime" />
-                </span>
+                <div className="flex flex-col">
+                  <span className="whitespace-nowrap">
+                    <TimeText value={backfill.from} style="datetime" />{" "}
+                    <span aria-hidden="true">–</span>
+                  </span>
+                  <span className="whitespace-nowrap">
+                    <TimeText value={backfill.to} style="datetime" />
+                  </span>
+                </div>
               </TableCell>
-              <TableCell>
-                <div className="flex max-w-64 flex-col gap-0.5">
+              <TableCell className="whitespace-normal">
+                <div className="flex max-w-[200px] flex-col gap-0.5 whitespace-normal">
                   <Badge
                     variant="outline"
                     className={`w-fit ${
@@ -130,16 +134,16 @@ export function BackfillsTable({
                     {STATUS_LABELS[backfill.status]}
                   </Badge>
                   {backfill.status === "failed" && backfill.error ? (
-                    <span className="text-caption text-muted-foreground">
+                    <span className="break-words whitespace-normal text-caption text-muted-foreground">
                       {ERROR_TEXT[backfill.error] ?? backfill.error}
                     </span>
                   ) : null}
                 </div>
               </TableCell>
-              <TableCell className="font-mono tabular-nums">
+              <TableCell className="text-right font-mono tabular-nums">
                 {backfill.matched.toLocaleString("en-US")}
               </TableCell>
-              <TableCell className="font-mono tabular-nums">
+              <TableCell className="text-right font-mono tabular-nums">
                 {backfill.enqueued.toLocaleString("en-US")}
               </TableCell>
             </TableRow>

@@ -603,7 +603,7 @@ export function EvaluatorForm({
 
   return (
     <div className="@container">
-      <div className="grid gap-6 @6xl:grid-cols-2 @6xl:gap-8">
+      <div className="grid gap-6 @4xl:grid-cols-[minmax(0,1fr)_minmax(360px,460px)] @4xl:gap-8 @6xl:grid-cols-2">
         <form noValidate className="flex min-w-0 flex-col gap-6" onSubmit={onSubmit}>
           <fieldset disabled={locked} className="flex min-w-0 flex-col gap-6">
             {!saved && values.kind === "llm_judge" ? (

@@ -169,7 +169,7 @@ export function TracesHistogram({
           data={rows}
           barCategoryGap="20%"
           maxBarSize={28}
-          margin={{ top: 2, right: 0, bottom: 0, left: 0 }}
+          margin={{ top: 2, right: 28, bottom: 0, left: 0 }}
           accessibilityLayer={false}
           onMouseDown={(state) => {
             const index = indexOf(state);
@@ -196,6 +196,7 @@ export function TracesHistogram({
           <XAxis
             dataKey="time"
             tick={{ ...AXIS_TICK, fontSize: 10 }}
+            padding={{ left: 8, right: 8 }}
             tickFormatter={(value) => formatTick(value, zone, tickStyle)}
             minTickGap={40}
             height={20}

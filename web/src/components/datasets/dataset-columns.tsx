@@ -23,14 +23,14 @@ const STATUS_DOT: Record<string, string> = {
 export const DATASET_COLUMNS: DataTableColumn<Schema<"Dataset">>[] = [
   {
     id: "name",
-    size: 176,
+    size: 220,
     header: "Name",
     enableSorting: false,
     cell: ({ row }) => <NameCell dataset={row.original} />,
   },
   {
     id: "description",
-    size: 168,
+    size: 140,
     header: "Description",
     enableSorting: false,
     meta: { grow: true },
@@ -64,7 +64,7 @@ export const DATASET_COLUMNS: DataTableColumn<Schema<"Dataset">>[] = [
   },
   {
     id: "experiments",
-    size: 84,
+    size: 108,
     header: "Experiments",
     enableSorting: false,
     meta: { align: "right" },
@@ -87,15 +87,14 @@ export const DATASET_COLUMNS: DataTableColumn<Schema<"Dataset">>[] = [
   },
   {
     id: "score",
-    size: 128,
+    size: 136,
     header: "Score",
     enableSorting: false,
-    meta: { align: "right" },
     cell: ({ row }) => <ScoreCell datasetId={row.original.id} />,
   },
   {
     id: "created",
-    size: 80,
+    size: 88,
     header: "Created",
     enableSorting: false,
     cell: ({ row }) => (
@@ -106,7 +105,7 @@ export const DATASET_COLUMNS: DataTableColumn<Schema<"Dataset">>[] = [
   },
   {
     id: "updated",
-    size: 80,
+    size: 88,
     header: "Updated",
     enableSorting: false,
     cell: ({ row }) => (
@@ -156,7 +155,7 @@ function ScoreCell({ datasetId }: { datasetId: string }) {
     return <UnavailableScore unavailable={false} />;
   }
   return (
-    <span className="flex items-center justify-end gap-2" title={score.name}>
+    <span className="flex items-center justify-start gap-2" title={score.name}>
       <span className="num">{score.latest}</span>
       <TrendLine
         points={score.points}

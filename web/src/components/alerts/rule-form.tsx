@@ -267,7 +267,9 @@ export function RuleForm(props: {
 
         <div className="rounded-lg border border-border/75 bg-foreground/[0.025] p-4">
           <fieldset className="flex flex-col gap-4">
-            <legend className="text-body font-semibold text-foreground">What to measure</legend>
+            <legend className="mb-3 text-body font-semibold text-foreground">
+              What to measure
+            </legend>
             <SelectField
               id="rule-metric"
               label="Metric"
@@ -371,7 +373,7 @@ export function RuleForm(props: {
 
         <div className="rounded-lg border border-border/75 bg-foreground/[0.025] p-4">
           <fieldset className="flex flex-col gap-4">
-            <legend className="text-body font-semibold text-foreground">Condition</legend>
+            <legend className="mb-3 text-body font-semibold text-foreground">Condition</legend>
             <SelectField
               id="rule-comparator"
               label="Comparator"
@@ -414,7 +416,7 @@ export function RuleForm(props: {
             className="flex flex-col gap-4"
             aria-describedby={errors.channel_ids ? "rule-channels-error" : undefined}
           >
-            <legend className="text-body font-semibold text-foreground">Notifications</legend>
+            <legend className="mb-3 text-body font-semibold text-foreground">Notifications</legend>
             <ChannelCheckboxes
               org={org}
               project={project}

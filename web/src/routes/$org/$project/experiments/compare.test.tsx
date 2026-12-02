@@ -219,7 +219,7 @@ it("keeps the rows and shows the error when Load more fails", async () => {
   expect(screen.getByRole("table", { name: "Items" })).toBeInTheDocument();
 });
 
-it("shows the version warning", async () => {
+it("shows the version warning with experiment names", async () => {
   const warning = `experiments use different dataset versions: ${BASELINE_ID} at version 1, ${CANDIDATE_ID} at version 2`;
   server.use(
     http.get(COMPARE_PATH, () => HttpResponse.json({ ...comparisonFixture, warnings: [warning] })),
@@ -227,10 +227,14 @@ it("shows the version warning", async () => {
 
   await renderApp(COMPARE_URL);
 
-  expect(await screen.findByText(warning)).toHaveAttribute("role", "status");
+  expect(
+    await screen.findByText(
+      "experiments use different dataset versions: baseline at version 1, candidate at version 2",
+    ),
+  ).toHaveAttribute("role", "status");
 });
 
-it("shows the item-set warnings", async () => {
+it("shows the item-set warnings with experiment names", async () => {
   const left = `${CANDIDATE_ID}: 1 items are left out of the deltas (missing or failed in one of the two)`;
   const missing = "1 items have no result in the baseline";
   server.use(
@@ -241,7 +245,11 @@ it("shows the item-set warnings", async () => {
 
   await renderApp(COMPARE_URL);
 
-  expect(await screen.findByText(left)).toHaveAttribute("role", "status");
+  expect(
+    await screen.findByText(
+      "candidate: 1 items are left out of the deltas (missing or failed in one of the two)",
+    ),
+  ).toHaveAttribute("role", "status");
   expect(screen.getByText(missing)).toHaveAttribute("role", "status");
 });
 

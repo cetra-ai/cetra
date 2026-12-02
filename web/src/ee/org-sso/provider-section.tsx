@@ -4,10 +4,10 @@ import { useState } from "react";
 import { $api } from "@/api/client";
 import { fieldErrors, problemMessage } from "@/api/problem";
 import type { Schema } from "@/api/types";
+import { CopyButton } from "@/components/copy-button";
 import { DangerZone } from "@/components/deletions/danger-zone";
 import { TextField } from "@/components/form/text-field";
 import { LockedFeature } from "@/components/plan/locked-feature";
-import { ReadOnlyCodeField } from "@/components/settings/read-only-code-field";
 import { SettingsCard, SettingsFormCard } from "@/components/settings/settings-card";
 import { TypeToConfirmDialog } from "@/components/type-to-confirm-dialog";
 import { Label } from "@/components/ui/label";
@@ -272,7 +272,18 @@ function OidcSection({
         title="Callback URL"
         description="Register this redirect URI at your identity provider."
       >
-        <ReadOnlyCodeField id="sso-callback-url" label="Callback URL" value={sso.callback_url} />
+        <div className="flex items-center gap-1">
+          <Label htmlFor="sso-callback-url" className="sr-only">
+            Callback URL
+          </Label>
+          <code
+            id="sso-callback-url"
+            className="rounded-md border border-border/50 bg-foreground/[0.04] px-2.5 py-1 font-mono text-body"
+          >
+            {sso.callback_url}
+          </code>
+          <CopyButton value={sso.callback_url} label="callback url" />
+        </div>
       </SettingsCard>
     </>
   );

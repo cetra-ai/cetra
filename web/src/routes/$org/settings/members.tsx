@@ -82,7 +82,7 @@ function OrgMembersPage() {
                 setInviting(true);
               }}
             >
-              <UserPlus />
+              <UserPlus aria-hidden="true" />
               Invite member
             </Button>
           ) : undefined

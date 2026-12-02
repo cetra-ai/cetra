@@ -12,7 +12,7 @@ it("shows the value with its icon hidden from assistive tech", () => {
   expect(screen.getByText("Start time")).toBeInTheDocument();
   expect(screen.getByText("12:00:01")).toBeInTheDocument();
   expect(container.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
-  expect(container.querySelector("svg")).toHaveClass("size-3.5", "text-muted-foreground");
+  expect(container.querySelector("svg")).toHaveClass("size-3", "text-muted-foreground/75");
 });
 
 it("forwards props and a ref to the chip element", () => {

@@ -152,14 +152,12 @@ export function SettingsListToolbar({
   );
 }
 
-const MIN_VISIBLE_ROWS = 3;
-const MAX_VISIBLE_ROWS = 12;
-/** Room for the horizontal scrollbar a narrow window shows, so it never hides the last row. */
-const SCROLLBAR_ALLOWANCE_PX = 12;
+const MIN_VISIBLE_ROWS = 1;
+const MAX_VISIBLE_ROWS = 18;
 
 /**
- * Bordered box for a DataTable. It is as tall as the rows (3 to 12, plus the header), so short
- * lists show no empty space and long ones scroll inside the table.
+ * Bordered box for a DataTable. It is as tall as the rows (1 to 18, plus the header), so short
+ * lists show no empty space and long ones scroll cleanly inside the table.
  */
 export function SettingsTableFrame({
   rowCount,
@@ -173,7 +171,7 @@ export function SettingsTableFrame({
   return (
     <div
       className="flex flex-col overflow-hidden rounded-lg border border-border/75 bg-card card-elevated"
-      style={{ height: `${(visible + 1) * rowHeight + 2 + SCROLLBAR_ALLOWANCE_PX}px` }}
+      style={{ height: `${(visible + 1) * rowHeight + 2}px` }}
     >
       {children}
     </div>

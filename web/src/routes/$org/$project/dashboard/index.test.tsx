@@ -1,4 +1,5 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { expect, it } from "vitest";
 import type { Schema } from "@/api/types";
@@ -104,9 +105,9 @@ it("sends group_by with the charts when grouping by model, but not with the numb
   try {
     const { router } = await renderApp(DASHBOARD);
     await screen.findByRole("region", { name: "Traces & errors" });
-    fireEvent.change(screen.getByRole("combobox", { name: "Group by" }), {
-      target: { value: "model" },
-    });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("combobox", { name: "Group by" }));
+    await user.click(await screen.findByRole("option", { name: "Model" }));
     await waitFor(() => {
       expect(queries.bodies.some((body) => body.group_by === "model")).toBe(true);
     });

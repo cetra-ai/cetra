@@ -47,7 +47,7 @@ export function SqlSidebar({
   return (
     <aside
       aria-label="SQL sidebar"
-      className="flex min-h-0 w-64 shrink-0 flex-col border-r bg-surface/35"
+      className="flex min-h-0 w-72 shrink-0 flex-col border-r bg-surface/35"
     >
       <Tabs
         value={tab}

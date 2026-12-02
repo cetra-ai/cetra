@@ -556,7 +556,7 @@ function Turn({
         onTurnClick(event, onSelect);
       }}
     >
-      <div className="flex flex-wrap items-center gap-2 text-body text-muted-foreground">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-body text-muted-foreground">
         {turnSteps !== undefined && turnSteps.length > 0 ? (
           <Button
             type="button"
@@ -596,7 +596,7 @@ function Turn({
             .map((score) => (
               <span
                 key={score.score_id}
-                className="inline-flex items-center gap-1 rounded-full bg-muted/50 px-2 py-0.5 text-caption text-muted-foreground"
+                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-muted/50 px-2 py-0.5 text-caption leading-none text-muted-foreground"
               >
                 <span>{score.name}</span>{" "}
                 <ScoreBadge name={score.name} value={score.value} text={badgeValue(score.value)} />
@@ -817,7 +817,7 @@ function BubbleBox({ speaker, bubble }: { speaker: "user" | "assistant"; bubble:
   return (
     <div
       className={`text-body ${cn(
-        "max-w-[85%] rounded-lg border px-3.5 py-2.5 text-foreground",
+        "max-w-[85%] min-w-0 rounded-lg border px-3.5 py-2.5 text-foreground",
         speaker === "user"
           ? "ml-auto border-primary/25 bg-primary/8"
           : "mr-auto border-border/75 bg-foreground/[0.025]",

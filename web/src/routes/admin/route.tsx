@@ -43,7 +43,10 @@ function AdminTab({
   return (
     <Link
       to={to}
-      className="focus-ring -mb-px rounded-t-sm border-b-2 border-transparent px-1 py-2 text-body font-normal text-muted-foreground transition-colors hover:text-foreground"
+      className="focus-ring -mb-px rounded-t-sm border-b-2 px-1 py-2 text-body transition-colors hover:text-foreground"
+      inactiveProps={{
+        className: "border-transparent font-normal text-muted-foreground",
+      }}
       activeProps={{
         "aria-current": "page",
         className: "border-primary font-medium text-foreground",

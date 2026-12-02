@@ -128,10 +128,18 @@ it("takes the first pick as the baseline and enables Compare for two of one data
   await screen.findByRole("table", { name: "Experiments" });
 
   await user.click(screen.getByRole("checkbox", { name: "Select candidate" }));
-  expect(screen.getByText("Baseline: candidate")).toBeInTheDocument();
+  expect(
+    screen.getByText(
+      (_, node) => node?.tagName === "P" && node.textContent === "Baseline: candidate",
+    ),
+  ).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Compare" })).toBeDisabled();
   await user.click(screen.getByRole("checkbox", { name: "Select baseline" }));
-  expect(screen.getByText("Baseline: candidate")).toBeInTheDocument();
+  expect(
+    screen.getByText(
+      (_, node) => node?.tagName === "P" && node.textContent === "Baseline: candidate",
+    ),
+  ).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Compare" })).toBeEnabled();
 });
 

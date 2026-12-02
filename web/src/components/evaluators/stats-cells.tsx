@@ -47,10 +47,11 @@ export function RunsCell({ stats, pending }: StatsState) {
   const { done, failed, skipped } = stats.jobs;
   const total = done + failed + skipped;
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex items-center gap-1.5">
       <Sparkline
         values={stats.jobs.runs_daily.map((point) => point.value ?? 0)}
         label="Runs per day, last 7 days"
+        className="w-10"
       />
       <span
         className={`text-ui ${cn("font-mono tabular-nums", total === 0 ? "text-muted-foreground" : undefined)}`}
@@ -143,12 +144,13 @@ export function ResultCell({ stats, pending }: StatsState) {
   const text = resultText(stats.scores);
   const trend = stats.scores.data_type === "numeric" || stats.scores.data_type === "boolean";
   return (
-    <div className="flex items-center gap-2 whitespace-nowrap">
+    <div className="flex items-center gap-1.5 whitespace-nowrap">
       <span className="font-mono text-ui tabular-nums">{text}</span>
       {trend ? (
         <Sparkline
           values={stats.scores.daily.map((point) => point.value ?? 0)}
           label="Daily result, last 7 days"
+          className="w-10"
         />
       ) : null}
     </div>

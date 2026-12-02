@@ -117,8 +117,8 @@ it("frames text and JSON payloads in a card, and leaves message cards unframed",
     </>,
   );
   const text = screen.getByText("How do I reset it?");
-  expect(text.closest(".rounded-lg.border.bg-card")).not.toBeNull();
+  expect(text.closest(".rounded-lg.border")).not.toBeNull();
   const reply = screen.getByText("Use the link.");
-  expect(reply.closest("article")?.parentElement?.closest(".rounded-lg.border.bg-card")).toBeNull();
+  expect(reply.closest("article")?.parentElement?.closest(".rounded-lg.border")).toBeNull();
   view.unmount();
 });

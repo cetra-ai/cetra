@@ -110,7 +110,7 @@ function UsedByCell({ rules, failed }: { rules?: Rule[]; failed: boolean }) {
     usage.disabled > 0 ? `${usage.disabled} disabled` : null,
   ].filter((part): part is string => part !== null);
   return (
-    <div className="flex flex-col">
+    <div className="flex max-w-[140px] flex-col whitespace-normal">
       <span className="text-ui">{usage.rules === 1 ? "1 rule" : `${usage.rules} rules`}</span>
       <span className="text-body text-muted-foreground">
         {states.join(" · ")}
@@ -271,7 +271,7 @@ function EvaluatorsPage() {
             </div>
           ) : (
             <div className="overflow-hidden rounded-lg border border-border/75 bg-card card-elevated">
-              <Table aria-label="Evaluators">
+              <Table aria-label="Evaluators" className="[&_th]:px-1.5 [&_td]:px-1.5">
                 <TableHeader>
                   <TableRow>
                     <TableHead>Name</TableHead>
@@ -312,13 +312,13 @@ function EvaluatorsPage() {
                       }}
                     >
                       <TableCell>
-                        <div className="flex items-center gap-2">
+                        <div className="flex max-w-[145px] items-center gap-1.5">
                           <KindIcon kind={evaluator.kind} />
                           <Link
                             to="/$org/$project/evaluators/$evaluatorId"
                             params={{ org, project, evaluatorId: evaluator.id }}
                             state={backState}
-                            className="rounded-sm font-medium text-foreground underline-offset-4 outline-none hover:underline focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 focus-visible:outline-solid"
+                            className="truncate rounded-sm font-medium text-foreground underline-offset-4 outline-none hover:underline focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 focus-visible:outline-solid"
                           >
                             {evaluator.name}
                           </Link>
@@ -340,11 +340,14 @@ function EvaluatorsPage() {
                         </div>
                       </TableCell>
                       <TableCell>
-                        <span className="font-mono text-body text-muted-foreground">
+                        <span
+                          title={detailOf(evaluator)}
+                          className="block max-w-[140px] truncate font-mono text-body text-muted-foreground"
+                        >
                           {detailOf(evaluator)}
                         </span>
                       </TableCell>
-                      <TableCell>
+                      <TableCell className="whitespace-normal">
                         <UsedByCell
                           rules={
                             rulesReady ? (rulesByEvaluator.get(evaluator.id) ?? []) : undefined
@@ -383,7 +386,7 @@ function EvaluatorsPage() {
                         {evaluator.version}
                       </TableCell>
                       <TableCell className="font-mono text-caption text-muted-foreground tabular-nums">
-                        <TimeText value={evaluator.updated_at} style="datetime" />
+                        <TimeText value={evaluator.updated_at} style="smart" />
                       </TableCell>
                     </TableRow>
                   ))}

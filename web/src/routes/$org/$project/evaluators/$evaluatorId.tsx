@@ -124,7 +124,7 @@ function EvaluatorPage() {
               type="button"
               variant="outline"
               size="sm"
-              className="font-normal text-foreground/80 hover:text-foreground"
+              className="border-destructive/30 font-normal text-destructive hover:bg-destructive/10 hover:text-destructive"
               disabled={!canManage}
               onClick={() => {
                 setDeleteFailure(undefined);

@@ -94,7 +94,7 @@ it("shows the first message, error rate, last answer and relative last activity"
   const grid = screen.getByRole("grid", { name: "Sessions" });
   expect(within(grid).getByText("How do I reset my password?")).toBeInTheDocument();
   expect(within(grid).getByText("Done, check your inbox.")).toBeInTheDocument();
-  expect(within(grid).getByText("25%")).toHaveClass("text-destructive");
+  expect(within(grid).getByText("25%")).toHaveClass("text-status-error");
   const time = within(grid).getByText("2h ago");
   expect(time.tagName).toBe("TIME");
   expect(time.getAttribute("title")).toBeTruthy();
@@ -117,7 +117,7 @@ it("draws inline bars on traces, tokens and cost", () => {
 
 it("gives the first message the remaining width, and keeps other columns fixed", () => {
   renderColumns([session()], ["session", "first_message", "traces"]);
-  expect(headerRow("Sessions").style.gridTemplateColumns).toBe("160px minmax(360px, 1fr) 72px");
+  expect(headerRow("Sessions").style.gridTemplateColumns).toBe("160px minmax(240px, 1fr) 72px");
 });
 
 it("shows first message by default and keeps last answer hidden", () => {
@@ -189,6 +189,6 @@ it("renders accessible headers without decorative icons and smart start timestam
     const header = screen.getByRole("columnheader", { name: label });
     expect(header.querySelector("svg")).toBeNull();
   }
-  expect(headerRow("Sessions").style.gridTemplateColumns).toBe("132px 160px 72px 88px");
+  expect(headerRow("Sessions").style.gridTemplateColumns).toBe("132px 160px 72px 92px");
   expect(screen.getByText("Jan 1, 10:00").tagName).toBe("TIME");
 });

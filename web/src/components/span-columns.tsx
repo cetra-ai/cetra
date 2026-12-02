@@ -138,7 +138,7 @@ function spanColumnDefs(
     },
     {
       id: "kind",
-      size: 116,
+      size: 140,
       header: "Kind",
       cell: ({ row }) => (
         <FilterHit
@@ -176,7 +176,7 @@ function spanColumnDefs(
     },
     {
       id: "model",
-      size: 164,
+      size: 188,
       header: "Model",
       cell: ({ row }) => {
         const model = row.original.model;

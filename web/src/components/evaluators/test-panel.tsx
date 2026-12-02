@@ -264,7 +264,7 @@ export function TestPanel({
   return (
     <section
       aria-labelledby="test-panel-title"
-      className="flex min-w-0 flex-col gap-4 border-t pt-6 @6xl:border-t-0 @6xl:border-l @6xl:pt-0 @6xl:pl-8"
+      className="flex min-w-0 flex-col gap-4 border-t pt-6 @4xl:sticky @4xl:top-3 @4xl:self-start @4xl:border-t-0 @4xl:border-l @4xl:pt-0 @4xl:pl-8 @6xl:border-l"
     >
       <h2 id="test-panel-title" className="text-ui font-medium">
         Test
@@ -380,7 +380,7 @@ export function TestPanelLocked() {
   return (
     <section
       aria-labelledby="test-panel-title"
-      className="flex min-w-0 flex-col gap-2 border-t pt-6 @6xl:border-t-0 @6xl:border-l @6xl:pt-0 @6xl:pl-8"
+      className="flex min-w-0 flex-col gap-2 border-t pt-6 @4xl:sticky @4xl:top-3 @4xl:self-start @4xl:border-t-0 @4xl:border-l @4xl:pt-0 @4xl:pl-8 @6xl:border-l"
     >
       <h2 id="test-panel-title" className="text-ui font-medium">
         Test

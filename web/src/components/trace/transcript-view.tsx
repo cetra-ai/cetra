@@ -140,7 +140,7 @@ export function TranscriptView({
                   key={row.key}
                   data-index={item.index}
                   ref={virtualizer.measureElement}
-                  className="absolute top-0 left-0 w-full"
+                  className="absolute top-0 left-0 w-full min-w-0"
                   style={{ transform: `translateY(${item.start}px)` }}
                 >
                   {row.kind === "section" ? (
@@ -244,7 +244,7 @@ function TurnRow({
       data-turn={span.span_id}
       aria-current={selected ? "true" : undefined}
       className={cn(
-        "flex cursor-pointer flex-col gap-1 border-b px-2 py-1",
+        "flex min-w-0 cursor-pointer flex-col gap-1 border-b px-2 py-1",
         selected ? "bg-selection shadow-[inset_2px_0_0_var(--primary)]" : "hover:bg-row-hover",
       )}
       onClick={(event) => {
@@ -360,7 +360,7 @@ function LlmTurn({
     return { input, output, links };
   }, [detail, previous, llm, spans]);
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex min-w-0 flex-col gap-2">
       {input
         .filter((message) => !foldedMessage(message, links))
         .map((message) => (

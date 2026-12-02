@@ -11,7 +11,7 @@ import { CopyButton } from "@/components/copy-button";
  */
 export function Markdown({ text }: { text: string }) {
   return (
-    <div className="min-w-0 break-words">
+    <div className="min-w-0 max-w-full break-words">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         rehypePlugins={[rehypeHighlight]}
@@ -82,12 +82,14 @@ function CodeBlock({ children }: { children: ReactNode }) {
   const language = /language-([\w-]+)/.exec(code?.props.className ?? "")?.[1] ?? "text";
   const text = reactText(code ? code.props.children : children).replace(/\n$/, "");
   return (
-    <div className="my-2 overflow-hidden rounded-md border bg-surface">
+    <div className="my-2 min-w-0 max-w-full overflow-hidden rounded-md border bg-surface">
       <div className="flex items-center justify-between border-b px-3 py-1 text-caption text-muted-foreground">
         <span>{language}</span>
         <CopyButton value={text} label="code" />
       </div>
-      <pre className="overflow-auto p-3 font-mono text-body leading-relaxed">{children}</pre>
+      <pre className="max-w-full overflow-x-auto p-3 font-mono text-body leading-relaxed">
+        {children}
+      </pre>
     </div>
   );
 }

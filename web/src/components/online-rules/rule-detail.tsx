@@ -76,7 +76,9 @@ export function ResumeButton({
     <div className="flex flex-col items-end gap-1">
       <Button
         type="button"
+        variant="outline"
         size={size}
+        className="font-normal text-foreground/85 hover:text-foreground"
         disabled={resume.isPending}
         onClick={() => {
           resume.mutate(

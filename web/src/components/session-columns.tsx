@@ -104,7 +104,7 @@ function sessionColumnDefs(
     },
     {
       id: "first_message",
-      size: 360,
+      size: 240,
       header: "First message",
       enableSorting: false,
       meta: { grow: true },
@@ -125,7 +125,7 @@ function sessionColumnDefs(
     {
       id: "last",
       accessorFn: (row) => row.end_time,
-      size: 144,
+      size: 124,
       header: "Last activity",
       enableSorting: true,
       cell: ({ row }) => (
@@ -149,7 +149,7 @@ function sessionColumnDefs(
     },
     {
       id: "user",
-      size: 132,
+      size: 140,
       header: "User",
       enableSorting: false,
       meta: { mono: true },

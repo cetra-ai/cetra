@@ -336,7 +336,7 @@ function UserHeader({
       {loading ? (
         <Skeleton className="h-6 w-64" />
       ) : user ? (
-        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-caption text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-caption text-muted-foreground">
           <MetricChip icon={Clock} label="Time span">
             <TimeText value={user.first_seen} style="datetime" />
             <span aria-hidden="true"> → </span>

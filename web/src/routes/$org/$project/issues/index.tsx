@@ -49,7 +49,7 @@ const SORT_LABEL: Record<IssueSort, string> = {
 /** The kinds the list can show: every kind of source, or all of them. The filter is client-side. */
 type KindFilter = "all" | Schema<"IssueSourceKind">;
 const KIND_FILTERS: readonly KindFilter[] = ["all", "error", "score", "feedback", "topic"];
-const KIND_FILTER_LABEL: Record<KindFilter, string> = { all: "All", ...KIND_LABELS };
+const KIND_FILTER_LABEL: Record<KindFilter, string> = { all: "All kinds", ...KIND_LABELS };
 
 export const Route = createFileRoute("/$org/$project/issues/")({
   validateSearch: (search) => parseIssuesSearch(search),

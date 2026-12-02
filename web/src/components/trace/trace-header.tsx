@@ -297,7 +297,7 @@ export function TraceHeader({
               key={score.score_id}
               className="inline-flex items-center gap-1 rounded-full bg-muted/50 px-2 py-0.5 text-caption text-muted-foreground"
             >
-              <span>{score.name}</span>
+              <span>{score.name}</span>{" "}
               <ScoreBadge name={score.name} value={score.value} text={badgeValue(score.value)} />
             </span>
           ))}

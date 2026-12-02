@@ -16,9 +16,10 @@ function activityText(issue: Issue): string {
 const COLUMNS: DataTableColumn<Issue>[] = [
   {
     id: "title",
-    size: 360,
+    size: 280,
     header: "Title",
     enableSorting: false,
+    meta: { grow: true },
     cell: ({ row }) => (
       <span className="flex min-w-0 items-center gap-2">
         <span className="truncate font-medium text-foreground">{row.original.title}</span>
@@ -32,21 +33,21 @@ const COLUMNS: DataTableColumn<Issue>[] = [
   },
   {
     id: "source",
-    size: 140,
+    size: 132,
     header: "Source",
     enableSorting: false,
     cell: ({ row }) => <span className="text-muted-foreground">{row.original.source_name}</span>,
   },
   {
     id: "state",
-    size: 128,
+    size: 112,
     header: "State",
     enableSorting: false,
     cell: ({ row }) => <IssueStateBadge state={row.original.state} />,
   },
   {
     id: "activity",
-    size: 224,
+    size: 192,
     header: "Last 24 h",
     enableSorting: false,
     cell: ({ row }) => (
@@ -57,7 +58,7 @@ const COLUMNS: DataTableColumn<Issue>[] = [
   },
   {
     id: "last_seen",
-    size: 176,
+    size: 120,
     header: "Last seen",
     enableSorting: false,
     cell: ({ row }) => (
@@ -68,7 +69,7 @@ const COLUMNS: DataTableColumn<Issue>[] = [
   },
   {
     id: "first_seen",
-    size: 176,
+    size: 120,
     header: "First seen",
     enableSorting: false,
     cell: ({ row }) => (

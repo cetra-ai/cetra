@@ -70,7 +70,10 @@ function TabsContent({ className, ...props }: React.ComponentProps<typeof TabsPr
   return (
     <TabsPrimitive.Content
       data-slot="tabs-content"
-      className={cn("flex-1 text-body outline-none", className)}
+      className={cn(
+        "flex-1 text-body outline-none data-[state=inactive]:hidden [&[hidden]]:hidden",
+        className,
+      )}
       {...props}
     />
   );

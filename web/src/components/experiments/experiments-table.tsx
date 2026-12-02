@@ -140,10 +140,10 @@ export function ExperimentsTable(props: {
   return (
     <>
       <div className="overflow-hidden rounded-lg border border-border/75 bg-card card-elevated">
-        <Table aria-label="Experiments">
+        <Table aria-label="Experiments" className="[&_th]:px-2 [&_td]:px-2">
           <TableHeader className="sticky top-0 z-10 bg-surface">
             <TableRow>
-              <TableHead className="w-9">
+              <TableHead className="w-8">
                 <span className="sr-only">Select</span>
               </TableHead>
               <TableHead>Name</TableHead>
@@ -155,7 +155,7 @@ export function ExperimentsTable(props: {
               <TableHead className="text-right">Cost</TableHead>
               <TableHead className="text-right">Results</TableHead>
               <TableHead className="text-right">Created</TableHead>
-              <TableHead className="w-10">
+              <TableHead className="w-9">
                 <span className="sr-only">Actions</span>
               </TableHead>
             </TableRow>
@@ -214,13 +214,13 @@ export function ExperimentsTable(props: {
                       }}
                     />
                   </TableCell>
-                  <TableCell>
+                  <TableCell className="max-w-[180px] whitespace-normal">
                     <div className="flex flex-col gap-1">
                       <Link
                         to="/$org/$project/experiments"
                         params={{ org, project }}
                         search={{ experiment: row.id }}
-                        className="w-fit rounded-sm font-medium text-foreground underline-offset-4 outline-none hover:underline focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 focus-visible:outline-solid"
+                        className="w-fit max-w-full truncate rounded-sm font-medium text-foreground underline-offset-4 outline-none hover:underline focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 focus-visible:outline-solid"
                       >
                         {row.name}
                       </Link>
@@ -228,7 +228,7 @@ export function ExperimentsTable(props: {
                     </div>
                   </TableCell>
                   {hideDataset ? null : (
-                    <TableCell className="max-w-44 truncate">
+                    <TableCell className="max-w-36 truncate">
                       {row.dataset_id !== undefined ? (
                         <Link
                           to="/$org/$project/datasets/$datasetId"
@@ -253,7 +253,7 @@ export function ExperimentsTable(props: {
                   <TableCell>
                     <StatusBadge experiment={row} />
                   </TableCell>
-                  <TableCell>
+                  <TableCell className="whitespace-normal">
                     <ScoresCell
                       state={summary}
                       before={
@@ -281,17 +281,20 @@ export function ExperimentsTable(props: {
                   <TableCell className="text-right">
                     <SummaryCell
                       state={summary}
-                      render={(value) => (
-                        <span className="font-mono text-caption text-muted-foreground tabular-nums">
-                          {value.latency_p50_ns === undefined
-                            ? "—"
-                            : `${formatDuration(value.latency_p50_ns)} · p95 ${
-                                value.latency_p95_ns === undefined
-                                  ? "—"
-                                  : formatDuration(value.latency_p95_ns)
-                              }`}
-                        </span>
-                      )}
+                      render={(value) =>
+                        value.latency_p50_ns === undefined ? (
+                          <span className="font-mono text-caption text-muted-foreground">—</span>
+                        ) : (
+                          <div className="flex flex-col items-end font-mono text-caption text-muted-foreground tabular-nums leading-tight">
+                            <span>{formatDuration(value.latency_p50_ns)}</span>
+                            {value.latency_p95_ns !== undefined ? (
+                              <span className="text-muted-foreground/80">
+                                {`p95 ${formatDuration(value.latency_p95_ns)}`}
+                              </span>
+                            ) : null}
+                          </div>
+                        )
+                      }
                     />
                   </TableCell>
                   <TableCell className="text-right">
@@ -434,7 +437,7 @@ function ScoresCell({
       const { scores } = state.summary;
       const extra = scores.length - MAX_SCORE_BADGES;
       return (
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-body">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-body">
           {scores.slice(0, MAX_SCORE_BADGES).map((score) => (
             <ScoreChip
               key={score.name}
@@ -589,9 +592,9 @@ export function StatusBadge({ experiment }: { experiment: Schema<"Experiment"> }
       return (
         <Badge
           variant="outline"
-          className="border-status-info/30 bg-status-info/12 text-status-info"
+          className="border-status-info/30 bg-status-info/12 whitespace-nowrap text-status-info"
         >
-          <span aria-hidden="true" className="size-1.5 rounded-full bg-status-info" />
+          <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-status-info" />
           {stale
             ? `Running · started ${formatRelative(experiment.created_at, Date.now())}`
             : "Running"}

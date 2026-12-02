@@ -67,10 +67,11 @@ function memberColumns(me: string): DataTableColumn<Member>[] {
   return [
     {
       id: "name",
-      size: 200,
+      size: 180,
       header: "Name",
       accessorFn: (member) => member.user.name ?? member.user.email,
       enableSorting: true,
+      meta: { grow: true },
       cell: ({ row }) => (
         <div className="flex min-w-0 items-center gap-2">
           <span className="truncate">{row.original.user.name ?? "—"}</span>
@@ -80,7 +81,7 @@ function memberColumns(me: string): DataTableColumn<Member>[] {
     },
     {
       id: "email",
-      size: 240,
+      size: 220,
       header: "Email",
       enableSorting: false,
       meta: { grow: true },
@@ -94,11 +95,12 @@ function memberColumns(me: string): DataTableColumn<Member>[] {
       header: "Role",
       accessorFn: (member) => roleRank(member.role),
       enableSorting: true,
+      meta: { grow: true },
       cell: ({ row }) => roleLabel(row.original.role),
     },
     {
       id: "joined",
-      size: 120,
+      size: 140,
       header: "Joined",
       accessorFn: (member) => member.joined_at,
       enableSorting: true,

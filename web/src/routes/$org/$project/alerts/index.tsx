@@ -314,7 +314,7 @@ function AlertsPage() {
                     ) : (
                       <>
                         <div className="overflow-hidden rounded-lg border bg-card card-elevated">
-                          <Table aria-label="Alert rules">
+                          <Table aria-label="Alert rules" className="[&_td]:px-2 [&_th]:px-2">
                             <TableHeader>
                               <TableRow>
                                 <TableHead>Name</TableHead>
@@ -361,13 +361,14 @@ function AlertsPage() {
                                         onRowKeyDown(event, rule.id);
                                       }}
                                     >
-                                      <TableCell>
+                                      <TableCell className="max-w-[180px]">
                                         <Link
                                           from="/$org/$project/alerts/"
                                           to="/$org/$project/alerts"
                                           params={{ org, project }}
                                           search={(prev) => withRule(prev, rule.id)}
-                                          className="font-medium text-foreground underline-offset-4 hover:underline"
+                                          title={rule.name}
+                                          className="block truncate font-medium text-foreground underline-offset-4 hover:underline"
                                           onClick={stopRowClick}
                                         >
                                           {rule.name}
@@ -397,8 +398,11 @@ function AlertsPage() {
                                           ) : null}
                                         </div>
                                       </TableCell>
-                                      <TableCell className="font-mono text-muted-foreground">
-                                        <span className="text-caption">
+                                      <TableCell className="max-w-[200px] font-mono text-muted-foreground">
+                                        <span
+                                          className="block truncate text-caption"
+                                          title={conditionSummary(rule.condition)}
+                                        >
                                           {conditionSummary(rule.condition)}
                                         </span>
                                       </TableCell>
@@ -429,7 +433,7 @@ function AlertsPage() {
                                       </TableCell>
                                       <TableCell
                                         onClick={stopRowClick}
-                                        className="text-muted-foreground"
+                                        className="max-w-[200px] text-muted-foreground"
                                       >
                                         <ChannelList
                                           ids={rule.channel_ids}
@@ -718,12 +722,12 @@ function ChannelList({
   const shown = found.slice(0, CHANNELS_SHOWN);
   const rest = found.slice(CHANNELS_SHOWN);
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
       {shown.map((channel, index) =>
         channel ? (
-          <span key={channel.id} className="inline-flex items-center gap-1.5">
+          <span key={channel.id} className="inline-flex min-w-0 items-center gap-1">
             <KindIcon kind={channel.kind} />
-            {channel.name}
+            <span className="truncate">{channel.name}</span>
           </span>
         ) : (
           <span key={`deleted-${ids[index]}`} className="text-muted-foreground">

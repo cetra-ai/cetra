@@ -36,7 +36,7 @@ function LabelsCell({ prompt }: { prompt: Prompt }) {
 export const PROMPT_COLUMNS: DataTableColumn<Prompt>[] = [
   {
     id: "name",
-    size: 240,
+    size: 224,
     header: "Name",
     enableSorting: false,
     meta: { grow: true },
@@ -57,24 +57,23 @@ export const PROMPT_COLUMNS: DataTableColumn<Prompt>[] = [
   },
   {
     id: "labels",
-    size: 320,
+    size: 312,
     header: "Labels",
     enableSorting: false,
     cell: ({ row }) => <LabelsCell prompt={row.original} />,
   },
   {
     id: "latest",
-    size: 80,
+    size: 88,
     header: "Latest",
     enableSorting: false,
-    meta: { align: "right" },
     cell: ({ row }) => (
       <span className="num text-muted-foreground">v{row.original.latest_version}</span>
     ),
   },
   {
     id: "tags",
-    size: 192,
+    size: 208,
     header: "Tags",
     enableSorting: false,
     cell: ({ row }) =>

@@ -20,7 +20,9 @@ export function SettingsPage({
 }) {
   return (
     <div className="flex min-h-0 w-full flex-1 flex-col overflow-auto">
-      <div className={`mx-auto flex w-full ${SETTINGS_MAX_WIDTH[width]} flex-col gap-6 px-6 py-6`}>
+      <div
+        className={`mx-auto flex w-full ${SETTINGS_MAX_WIDTH[width]} shrink-0 flex-col gap-6 px-6 pt-6 pb-10`}
+      >
         <div className="flex items-start justify-between gap-4">
           <div className="flex flex-col gap-1">
             <h1 className="text-heading font-semibold tracking-tight">{title}</h1>

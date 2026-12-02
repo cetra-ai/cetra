@@ -83,7 +83,7 @@ function columnsOf(org: string, project: string, canManage: boolean): DataTableC
   return [
     {
       id: "name",
-      size: 240,
+      size: 220,
       header: "Name",
       enableSorting: false,
       cell: ({ row }) => (
@@ -103,9 +103,10 @@ function columnsOf(org: string, project: string, canManage: boolean): DataTableC
     },
     {
       id: "filter",
-      size: 280,
+      size: 260,
       header: "Filter",
       enableSorting: false,
+      meta: { grow: true },
       cell: ({ row }) =>
         row.original.filter ? (
           <code
@@ -120,7 +121,7 @@ function columnsOf(org: string, project: string, canManage: boolean): DataTableC
     },
     {
       id: "enabled",
-      size: 176,
+      size: 112,
       header: "Enabled",
       enableSorting: false,
       cell: ({ row }) => (
@@ -134,7 +135,7 @@ function columnsOf(org: string, project: string, canManage: boolean): DataTableC
     },
     {
       id: "open_issues",
-      size: 152,
+      size: 136,
       header: "Open issues",
       enableSorting: false,
       cell: ({ row }) => (
@@ -153,7 +154,7 @@ function columnsOf(org: string, project: string, canManage: boolean): DataTableC
     },
     {
       id: "updated",
-      size: 176,
+      size: 136,
       header: "Updated",
       enableSorting: false,
       cell: ({ row }) => (

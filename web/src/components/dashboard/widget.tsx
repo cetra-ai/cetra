@@ -230,7 +230,11 @@ function ChartWidget({
   if (!data) {
     return card(<Skeleton className="mt-2 flex-1" />, true);
   }
-  const empty = <p className="mt-2 text-muted-foreground text-body">{emptyReason(query)}</p>;
+  const empty = (
+    <div className="flex flex-1 items-center justify-center p-2">
+      <p className="text-center text-caption text-muted-foreground">{emptyReason(query)}</p>
+    </div>
+  );
   if (data.shape === "series") {
     return card(
       <SeriesBody

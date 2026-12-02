@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
-import { PlugZap } from "lucide-react";
+import { PlugZap, Plus } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { $api } from "@/api/client";
 import { problemMessage } from "@/api/problem";
@@ -198,6 +198,7 @@ function LlmConnectionsPage() {
             reason={canManage ? undefined : "Only admins and owners can add connections"}
           >
             <Button type="button" disabled={!canManage} onClick={() => openRow("new")}>
+              <Plus aria-hidden="true" />
               Add connection
             </Button>
           </DisabledReason>
