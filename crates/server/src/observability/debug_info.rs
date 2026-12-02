@@ -62,7 +62,7 @@ pub struct PerTable {
 }
 
 /// `StorageStats`, with named tables.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatsView {
     pub wal_bytes: PerTable,
     pub flushes_ok: PerTable,
@@ -74,6 +74,8 @@ pub struct StatsView {
     pub compactions_conflict: u64,
     pub compaction_bytes_written: u64,
     pub gc_objects_deleted: u64,
+    /// Restarts after a panic, in the order of `cetra_storage::STORAGE_TASKS`.
+    pub task_restarts: Vec<u64>,
 }
 
 /// `StorageHealth`.
@@ -81,6 +83,8 @@ pub struct StatsView {
 pub struct HealthView {
     pub spans_wal_failed: bool,
     pub scores_wal_failed: bool,
+    pub spans_flush_failed: bool,
+    pub scores_flush_failed: bool,
     pub objects_sync_failed: bool,
     pub catalog_failed: bool,
     pub memtable_bytes: u64,
@@ -193,6 +197,7 @@ impl From<StorageStats> for StatsView {
             compactions_conflict,
             compaction_bytes_written,
             gc_objects_deleted,
+            task_restarts,
         } = stats;
         Self {
             wal_bytes: wal_bytes.into(),
@@ -205,6 +210,7 @@ impl From<StorageStats> for StatsView {
             compactions_conflict,
             compaction_bytes_written,
             gc_objects_deleted,
+            task_restarts: task_restarts.into(),
         }
     }
 }
@@ -214,6 +220,8 @@ impl From<StorageHealth> for HealthView {
         let StorageHealth {
             spans_wal_failed,
             scores_wal_failed,
+            spans_flush_failed,
+            scores_flush_failed,
             objects_sync_failed,
             catalog_failed,
             memtable_bytes,
@@ -225,6 +233,8 @@ impl From<StorageHealth> for HealthView {
         Self {
             spans_wal_failed,
             scores_wal_failed,
+            spans_flush_failed,
+            scores_flush_failed,
             objects_sync_failed,
             catalog_failed,
             memtable_bytes,
@@ -432,10 +442,13 @@ pub(crate) fn sample() -> DebugInfo {
                 compactions_conflict: 0,
                 compaction_bytes_written: 0,
                 gc_objects_deleted: 0,
+                task_restarts: vec![0; 3],
             },
             health: HealthView {
                 spans_wal_failed: false,
                 scores_wal_failed: false,
+                spans_flush_failed: false,
+                scores_flush_failed: false,
                 objects_sync_failed: false,
                 catalog_failed: false,
                 memtable_bytes: 0,

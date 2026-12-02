@@ -3,7 +3,7 @@
 //! `/readyz` checks, in this order: `meta.db`, the spans and scores WALs, the local
 //! object fsync, the catalog, free disk, and the object store (D-N-30). The object-store
 //! probe is cached for [`PROBE_TTL`] (D-N-36). `/healthz` fails only on the sticky storage
-//! failures that a restart clears (D-N-35).
+//! failures that a restart clears (D-N-35). The process also exits on them (D198).
 
 use std::future::Future;
 use std::sync::Arc;
@@ -60,15 +60,21 @@ impl ReadyCache {
 }
 
 /// The sticky storage failures, in the order `/readyz` lists them (D-N-35). A restart
-/// clears them (D-R-6), so only these fail `/healthz`. Free disk and the object store are
-/// not sticky.
-fn sticky_failures(health: &StorageHealth) -> Vec<&'static str> {
+/// clears them (D-R-6), so only these fail `/healthz`, and `cetra serve` exits on them (D198).
+/// Free disk and the object store are not sticky.
+pub(crate) fn sticky_failures(health: &StorageHealth) -> Vec<&'static str> {
     let mut failed = Vec::new();
     if health.spans_wal_failed {
         failed.push("spans WAL");
     }
     if health.scores_wal_failed {
         failed.push("scores WAL");
+    }
+    if health.spans_flush_failed {
+        failed.push("spans flush");
+    }
+    if health.scores_flush_failed {
+        failed.push("scores flush");
     }
     if health.objects_sync_failed {
         failed.push("object fsync");
@@ -158,6 +164,8 @@ mod tests {
         StorageHealth {
             spans_wal_failed: false,
             scores_wal_failed: false,
+            spans_flush_failed: false,
+            scores_flush_failed: false,
             objects_sync_failed: false,
             catalog_failed: false,
             memtable_bytes: 0,
@@ -186,6 +194,21 @@ mod tests {
         };
         // Disk is readiness-only (D-N-35), so it is not sticky.
         assert_eq!(sticky_failures(&two), vec!["scores WAL", "object fsync"]);
+    }
+
+    #[test]
+    fn healthz_names_a_failed_flush() {
+        let spans = StorageHealth {
+            spans_flush_failed: true,
+            ..clear()
+        };
+        assert_eq!(sticky_failures(&spans), vec!["spans flush"]);
+
+        let scores = StorageHealth {
+            scores_flush_failed: true,
+            ..clear()
+        };
+        assert_eq!(sticky_failures(&scores), vec!["scores flush"]);
     }
 
     #[tokio::test(flavor = "current_thread")]

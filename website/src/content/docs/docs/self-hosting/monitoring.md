@@ -18,10 +18,17 @@ Both answer 503 with a `busy` problem when they fail. The detail names the faile
 key, a path or an error text. `/healthz` never does I/O, so it stays fast.
 
 **`/healthz` (liveness).** It fails only on the sticky storage failures: `spans WAL`, `scores WAL`,
-`object fsync` and `catalog`. Each of them stays set until the process restarts, so the detail reads
-`restart needed: <checks>`. A restart is the remedy: the WAL is replayed and the catalog reconnects.
+`spans flush`, `scores flush`, `object fsync` and `catalog`. Each of them stays set until the process
+restarts, so the detail reads `restart needed: <checks>`. A restart is the remedy: the WAL is replayed
+and the catalog reconnects. A writer panic shows as both the WAL and the flush failure.
 Under Kubernetes a failing `/healthz` restarts the pod. Under Docker, the `cetra health` healthcheck
 reads `/readyz`, not `/healthz`, so a failing liveness check does not restart a container by itself.
+
+**Exit on a fatal failure.** cetra also exits on these failures, and when one of its four listeners
+(HTTP, OTLP/HTTP, OTLP/gRPC or metrics) stops. It shuts down as it does on SIGTERM and exits with code 1,
+and the error on stderr names the failed component. Something must start cetra again. Compose's
+`restart: unless-stopped` does that, as does systemd's `Restart=on-failure`. Kubernetes restarts the
+pod in either case. A stopped listener shows only in the exit, not in `/healthz`.
 
 **`/readyz` (readiness).** The checks run in this order. Each failure adds its name to the detail:
 
@@ -29,6 +36,7 @@ reads `/readyz`, not `/healthz`, so a failing liveness check does not restart a 
 |---|---|
 | `meta.db` | the metadata database does not answer |
 | `spans WAL`, `scores WAL` | a WAL write failed (sticky) |
+| `spans flush`, `scores flush` | a flush task panicked, or a writer panic left the memtable half-updated (sticky) |
 | `object fsync` | a local object fsync failed (sticky) |
 | `catalog` | a catalog commit failed with an I/O error (sticky) |
 | `free disk` | free space is below `storage.min_free_bytes`, so ingestion is refused |
@@ -97,7 +105,7 @@ Counter names end in `_total`. Durations are histograms in seconds.
 | `cetra_ingest_bytes_total` | counter | `protocol` | body bytes of accepted OTLP requests |
 | `cetra_storage_memtable_bytes` | gauge | | accounted bytes of the memtables |
 | `cetra_storage_memtable_hard_limit_bytes` | gauge | | the memtable hard limit; ingestion stops at it |
-| `cetra_storage_failed` | gauge (0/1) | `check` (`spans_wal`, `scores_wal`, `objects_sync`, `catalog`) | a sticky storage failure is set (a restart clears it) |
+| `cetra_storage_failed` | gauge (0/1) | `check` (`spans_wal`, `scores_wal`, `spans_flush`, `scores_flush`, `objects_sync`, `catalog`) | a sticky storage failure is set (a restart clears it) |
 | `cetra_storage_disk_free_bytes` | gauge | | least free bytes of the data directory and the local object root, at the last measurement |
 | `cetra_storage_disk_min_free_bytes` | gauge | | the free-space floor below which ingestion is refused |
 | `cetra_storage_wal_bytes` | gauge | `table` (`spans`, `scores`) | WAL segment bytes on disk |
@@ -114,6 +122,7 @@ Counter names end in `_total`. Durations are histograms in seconds.
 | `cetra_alert_evaluations_total` | counter | `outcome` (`ok`, `failed`) | alert rules evaluated in each pass |
 | `cetra_alert_deliveries_total` | counter | `channel` (`email`, `webhook`, `slack`), `outcome` (`sent`, `failed`) | alert delivery attempts |
 | `cetra_emails_total` | counter | `outcome` (`sent`, `failed`, `refused`) | emails by the mailer; `refused` is restore mode |
+| `cetra_task_restarts_total` | counter | `task` | a background loop restarted after a panic. `task` is one of `prune`, `session_purge`, `last_used`, `deletions`, `retention`, `usage`, `usage_prune`, `notices`, `org_sso`, `org_sso_recheck`, `org_sso_saml_refresh`, `audit_purge`, `audit_stream`, `assistant_expiry`, `agent_context_sweep`, `alert_evaluation`, `alert_delivery`, `alert_history_prune`, `eval_dispatcher`, `eval_janitor`, `eval_prune`, `eval_flusher`, `eval_sweeper`, `eval_backfills`, `issue_workers`, `issue_refits`, `eval_budget`, `compaction`, `gc` or `disk_monitor`. The storage tasks (`compaction`, `gc`, `disk_monitor`) have their series from the first scrape, at 0. The others appear after their first restart. |
 | `process_resident_memory_bytes`, `process_open_fds`, `process_start_time_seconds` | gauge | | the server process (Linux; no `cetra_` prefix) |
 
 Two things to know when reading them:
@@ -285,6 +294,9 @@ cetra_storage_disk_free_bytes < 2 * cetra_storage_disk_min_free_bytes
 
 # Flushes are failing
 rate(cetra_storage_flushes_total{outcome="failed"}[10m]) > 0
+
+# A background loop panicked and was restarted
+increase(cetra_task_restarts_total[15m]) > 0
 
 # The evaluation queue is backing up
 cetra_eval_jobs{status="queued"} > 1000

@@ -9,7 +9,9 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::io::BufWriter;
+use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -17,6 +19,7 @@ use bytes::Bytes;
 use cetra_column::{Batch, CancelToken, Column, DataType, FlatData, ScalarValue, Selection};
 use cetra_core::ids::ProjectId;
 use cetra_statam::TaskExecutor;
+use futures::FutureExt as _;
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 use tracing::Instrument as _;
@@ -184,10 +187,17 @@ pub(crate) struct FlushStart {
 pub(crate) struct FlushHandle {
     stop: watch::Sender<bool>,
     notify: Arc<Notify>,
+    /// Set when the task panicked (D198). Nothing flushes until a restart.
+    failed: Arc<AtomicBool>,
     task: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl FlushHandle {
+    /// The task panicked, so nothing more will flush (D198).
+    pub(crate) fn failed(&self) -> bool {
+        self.failed.load(Ordering::Acquire)
+    }
+
     /// Wakes the task and tells it to flush once more, then exit.
     pub(crate) fn request_stop(&self) {
         let _ = self.stop.send(true);
@@ -235,13 +245,23 @@ pub(crate) fn spawn(start: FlushStart) -> FlushHandle {
         stop,
         notify: Arc::clone(&notify),
     };
+    let failed = Arc::new(AtomicBool::new(false));
+    let task_failed = Arc::clone(&failed);
+    let start_table = params.table;
     let task = tokio::spawn(async move {
         let work: std::pin::Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(run(params));
-        work.await;
+        if AssertUnwindSafe(work).catch_unwind().await.is_err() {
+            task_failed.store(true, Ordering::Release);
+            tracing::error!(
+                table = start_table.name(),
+                "flush task panicked; nothing is flushed until a restart"
+            );
+        }
     });
     FlushHandle {
         stop: stop_tx,
         notify,
+        failed,
         task: Mutex::new(Some(task)),
     }
 }
@@ -346,6 +366,15 @@ async fn run(mut params: FlushParams) {
         hooks,
     };
     loop {
+        // After a panic with the memtable half-updated, no flush starts (D198). Wait for the
+        // stop. Without this check an `Ok(None)` from `flush_once` sends the loop to
+        // `wait_until_due`, which returns at once while the memtable is due, so the task would
+        // spin without yielding.
+        // The break drops `pre_prepared` with the function's locals.
+        if params.shared.panicked() {
+            let _ = params.stop.wait_for(|stopped| *stopped).await;
+            break;
+        }
         let top_truncate_failed = reap_finished_truncate(
             params.table,
             &mut truncate_in_flight,
@@ -539,6 +568,10 @@ async fn flush_once(
             .memtable()
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        // Under the lock, so a panic that poisoned it is seen with no window (D198).
+        if params.shared.panicked() {
+            return Ok(None);
+        }
         let triggered = flush_due(&memtable, params);
         triggered.then(|| memtable.take_front_for_flush()).flatten()
     };
