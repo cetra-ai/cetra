@@ -91,7 +91,7 @@ const raceLanes = b.products
       }
     </ul>
     <p class="race-note muted" data-race-status aria-live="polite">
-      Measured while ingesting at half each tool's top sustained rate (21,000/s, 500/s, 250/s, 75/s). Lower is better.
+      Measured while ingesting at half each tool's top sustained rate (21,000/s for cetra, 500/s for Langfuse, 250/s for Laminar, 75/s for Phoenix). Lower is better.
     </p>
   </div>
 
@@ -468,7 +468,7 @@ const raceLanes = b.products
         settle();
         if (status) {
           status.textContent =
-            "Measured while ingesting at half each tool's top sustained rate (21,000/s, 500/s, 250/s, 75/s). Lower is better.";
+            "Measured while ingesting at half each tool's top sustained rate (21,000/s for cetra, 500/s for Langfuse, 250/s for Laminar, 75/s for Phoenix). Lower is better.";
         }
       } else {
         startRace();

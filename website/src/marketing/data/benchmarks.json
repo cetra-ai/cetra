@@ -124,7 +124,7 @@
       "id": "post-hold-visibility",
       "group": "ingest",
       "label": "Visibility after the 600 s hold",
-      "method": "Time until a probe span appears in the trace list immediately after the 600 s hold finishes.",
+      "method": "Time polling until the final trace sent during the 600 s hold appears in the trace list.",
       "unit": "ms",
       "better": "lower",
       "values": {
@@ -179,8 +179,8 @@
     {
       "id": "filter-errors",
       "group": "browse",
-      "label": "Traces with errors",
-      "method": "The trace list with an error filter, first page.",
+      "label": "Spans with errors",
+      "method": "The span list with an error filter, first page.",
       "unit": "ms",
       "better": "lower",
       "values": {
@@ -192,8 +192,8 @@
     {
       "id": "filter-model",
       "group": "browse",
-      "label": "Traces of one model",
-      "method": "The trace list filtered by model, first page.",
+      "label": "Spans of one model",
+      "method": "The span list filtered by model, first page.",
       "unit": "ms",
       "better": "lower",
       "values": {
@@ -205,8 +205,8 @@
     {
       "id": "filter-slow",
       "group": "browse",
-      "label": "Traces slower than 2 s",
-      "method": "The trace list filtered by latency, first page.",
+      "label": "Spans slower than 2 s",
+      "method": "The span list filtered by duration (> 2 s), first page.",
       "unit": "ms",
       "better": "lower",
       "values": {
@@ -244,8 +244,8 @@
     {
       "id": "dashboard-timeseries",
       "group": "browse",
-      "label": "Dashboard time series, last hour",
-      "method": "The dashboard's time-series query.",
+      "label": "Dashboard time series, 24 h by hour",
+      "method": "The dashboard's 24-hour time-series query grouped into 1-hour buckets.",
       "unit": "ms",
       "better": "lower",
       "values": {

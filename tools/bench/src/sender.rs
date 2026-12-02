@@ -431,9 +431,6 @@ async fn run_load_unique(workload: &Workload, cfg: &LoadConfig) -> Result<LoadRe
             resource_spans: batch_rs,
         };
         let body = encode_request(&req, cfg.gzip)?;
-        last_trace_sent_epoch_ms = now_ms();
-        sent_traces += batch_traces;
-        sent_spans += batch_spans;
 
         let permit = tokio::select! {
             res = Arc::clone(&sem).acquire_owned() => match res {
@@ -447,6 +444,10 @@ async fn run_load_unique(workload: &Workload, cfg: &LoadConfig) -> Result<LoadRe
                 continue;
             }
         };
+
+        last_trace_sent_epoch_ms = now_ms();
+        sent_traces += batch_traces;
+        sent_spans += batch_spans;
 
         let client = client.clone();
         let endpoint = Arc::clone(&endpoint);
