@@ -1,9 +1,9 @@
-import { cn } from "cn";
 import { ChevronLeft, ChevronRight, List } from "lucide-react";
 import { useEffect, useRef } from "react";
 import type { Schema } from "@/api/types";
 import { StatusDot } from "@/components/status-dot";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/cn";
 
 export type FilmstripItem = {
   id: string;

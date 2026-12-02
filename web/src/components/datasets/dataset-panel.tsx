@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { previewFields } from "@/lib/datasets";
+import { expectedRuns } from "@/lib/experiments";
 import { useBackState } from "@/lib/list-return";
 
 const PREVIEW_ROWS = 5;
@@ -65,11 +66,16 @@ export function DatasetPanel({
 
   return (
     <section aria-label="Dataset" className="flex h-full min-h-0 flex-col">
-      <header className="flex shrink-0 items-center gap-2 border-b px-3 py-1.5 text-body">
+      <header className="flex shrink-0 items-center gap-2 border-b border-border/75 bg-surface/45 px-3 py-1.5 text-body">
         {dataset ? <span className="truncate text-ui font-semibold">{dataset.name}</span> : null}
         <div className="ml-auto flex shrink-0 items-center gap-1">
           {layout}
-          <Button variant="ghost" size="xs" asChild>
+          <Button
+            variant="ghost"
+            size="xs"
+            className="font-normal text-foreground/80 hover:text-foreground"
+            asChild
+          >
             <Link
               to="/$org/$project/datasets/$datasetId"
               params={{ org, project, datasetId }}
@@ -162,7 +168,7 @@ export function DatasetPanel({
                           </span>
                           <span className="num flex items-center gap-1.5 text-caption text-muted-foreground">
                             <span>
-                              {experiment.result_count}/{experiment.item_count} results
+                              {experiment.result_count}/{expectedRuns(experiment)} results
                             </span>
                             <span aria-hidden="true">·</span>
                             <RelativeTime value={experiment.created_at} />
@@ -184,7 +190,9 @@ export function DatasetPanel({
                       state={backState}
                       className="text-body text-muted-foreground hover:text-foreground"
                     >
-                      View all {dataset.experiment_count} experiments
+                      {dataset.experiment_count === 1
+                        ? "View 1 experiment"
+                        : `View all ${dataset.experiment_count} experiments`}
                     </Link>
                   ) : null}
                 </div>
@@ -253,7 +261,7 @@ function Fact({ label, value }: { label: string; value: ReactNode }) {
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <section className="flex flex-col gap-2 rounded-md border bg-surface p-3">
+    <section className="flex flex-col gap-2 rounded-lg border border-border/75 bg-foreground/[0.025] p-3">
       <h3 className="text-caption font-medium tracking-wide text-muted-foreground uppercase">
         {title}
       </h3>

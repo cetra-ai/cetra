@@ -393,6 +393,13 @@ export function CommandPalette() {
               </CommandItem>
             </CommandGroup>
           </CommandList>
+          <div className="-mx-1 -mb-1 flex items-center gap-2 border-t border-row-line bg-surface/35 px-3 py-1.5 text-caption text-muted-foreground">
+            <span>↑↓ Navigate</span>
+            <span aria-hidden="true">·</span>
+            <span>↵ Open</span>
+            <span aria-hidden="true">·</span>
+            <span>Esc Close</span>
+          </div>
         </Command>
       </CommandDialog>
       <ShortcutsHelp open={help} onOpenChange={setHelp} />

@@ -15,10 +15,10 @@ export function BarCell({
       <span
         aria-hidden="true"
         data-bar
-        className="absolute inset-y-1 right-0 rounded-sm bg-primary/15"
+        className="absolute inset-y-1.5 right-0 rounded-sm bg-foreground/[0.055]"
         style={{ width: `${pct}%` }}
       />
-      <span className="relative">{children}</span>
+      <span className="relative px-1">{children}</span>
     </div>
   );
 }

@@ -116,6 +116,8 @@ it("renders the danger tone and footer", async () => {
     </SettingsCard>,
   );
 
+  expect(screen.getByRole("region", { name: "Danger zone" })).toHaveClass("border-status-error/30");
+  expect(screen.getByRole("region", { name: "Danger zone" })).not.toHaveClass("border-border/75");
   expect(screen.getByRole("heading", { name: "Danger zone" })).toHaveClass("text-destructive");
   expect(screen.getByRole("button", { name: "Delete" })).toBeInTheDocument();
 });

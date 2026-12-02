@@ -1,4 +1,4 @@
-import { cn } from "cn";
+import { cn } from "@/lib/cn";
 
 /**
  * The cetra mark, the Caetra c (D189, `assets/brand/`), drawn in `currentColor`: teal on light

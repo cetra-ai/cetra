@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { Coins } from "lucide-react";
+import { Coins, Plus } from "lucide-react";
 import type { ReactNode } from "react";
 import { $api } from "@/api/client";
 import { orgPricesInit } from "@/api/queries-prices";
@@ -130,6 +130,7 @@ function OrgPricesPage() {
                 setOpen(NEW);
               }}
             >
+              <Plus aria-hidden="true" />
               Add price
             </Button>
           </DisabledReason>

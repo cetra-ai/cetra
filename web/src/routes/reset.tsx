@@ -103,7 +103,7 @@ function ForgotPassword({ smtpEnabled }: { smtpEnabled: boolean }) {
             <>
               Email is not configured on this server, so we can't send you a reset link. Ask an
               instance admin for a reset link (Admin → Users), or have them run{" "}
-              <code className="font-mono text-caption">
+              <code className="rounded border border-border/60 bg-foreground/[0.04] px-1.5 py-0.5 font-mono text-caption">
                 {"cetra admin reset-password --email <your email>"}
               </code>{" "}
               on the server.

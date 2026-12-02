@@ -5,6 +5,8 @@ import type { DataTableColumn } from "@/components/data-table/data-table";
 import { LabelChip } from "@/components/prompts/label-chip";
 import { RelativeTime } from "@/components/relative-time";
 import { useProject } from "@/components/shell/project-context";
+import { cn } from "@/lib/cn";
+import { categoryClasses } from "@/lib/colors";
 
 type Prompt = Schema<"Prompt">;
 
@@ -34,11 +36,13 @@ function LabelsCell({ prompt }: { prompt: Prompt }) {
 export const PROMPT_COLUMNS: DataTableColumn<Prompt>[] = [
   {
     id: "name",
-    size: 240,
+    size: 224,
     header: "Name",
     enableSorting: false,
     meta: { grow: true },
-    cell: ({ row }) => <span className="block truncate font-medium">{row.original.name}</span>,
+    cell: ({ row }) => (
+      <span className="block truncate font-medium text-foreground">{row.original.name}</span>
+    ),
   },
   {
     id: "type",
@@ -46,41 +50,65 @@ export const PROMPT_COLUMNS: DataTableColumn<Prompt>[] = [
     header: "Type",
     enableSorting: false,
     cell: ({ row }) => (
-      <span className="text-muted-foreground">
+      <span className="inline-flex items-center rounded-full border border-border/75 bg-foreground/[0.04] px-2 py-0.5 leading-none text-caption text-muted-foreground">
         {row.original.type === "chat" ? "Chat" : "Text"}
       </span>
     ),
   },
   {
     id: "labels",
-    size: 320,
+    size: 312,
     header: "Labels",
     enableSorting: false,
     cell: ({ row }) => <LabelsCell prompt={row.original} />,
   },
   {
     id: "latest",
-    size: 80,
+    size: 88,
     header: "Latest",
     enableSorting: false,
-    meta: { align: "right" },
-    cell: ({ row }) => <span className="num">v{row.original.latest_version}</span>,
+    cell: ({ row }) => (
+      <span className="num text-muted-foreground">v{row.original.latest_version}</span>
+    ),
   },
   {
     id: "tags",
-    size: 192,
+    size: 208,
     header: "Tags",
     enableSorting: false,
     cell: ({ row }) =>
       row.original.tags.length > 0 ? (
-        <span className="block truncate text-muted-foreground">{row.original.tags.join(", ")}</span>
-      ) : null,
+        <span className="flex min-w-0 items-center gap-1">
+          {row.original.tags.slice(0, 3).map((tag) => (
+            <span
+              key={tag}
+              className={`text-caption ${cn(
+                "inline-flex max-w-24 truncate rounded-full border px-2 py-0.5 leading-none",
+                categoryClasses(tag).pill,
+              )}`}
+            >
+              {tag}
+            </span>
+          ))}
+          {row.original.tags.length > 3 ? (
+            <span className="text-caption text-muted-foreground">
+              +{row.original.tags.length - 3}
+            </span>
+          ) : null}
+        </span>
+      ) : (
+        <span className="text-muted-foreground">—</span>
+      ),
   },
   {
     id: "updated",
-    size: 120,
+    size: 112,
     header: "Updated",
     enableSorting: false,
-    cell: ({ row }) => <RelativeTime value={row.original.updated_at} />,
+    cell: ({ row }) => (
+      <span className="font-mono text-caption text-muted-foreground tabular-nums">
+        <RelativeTime value={row.original.updated_at} />
+      </span>
+    ),
   },
 ];

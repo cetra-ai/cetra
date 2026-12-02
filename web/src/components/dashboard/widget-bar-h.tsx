@@ -60,7 +60,12 @@ export function WidgetBarH({
         layout="vertical"
         margin={{ top: 4, right: RIGHT_MARGIN_PX, left: 0, bottom: 0 }}
       >
-        <CartesianGrid stroke="var(--border)" strokeOpacity={0.7} horizontal={false} />
+        <CartesianGrid
+          stroke="var(--border)"
+          strokeDasharray="2 3"
+          strokeOpacity={0.65}
+          horizontal={false}
+        />
         <XAxis
           type="number"
           tick={AXIS_TICK}
@@ -113,7 +118,7 @@ function BarTooltip({
     return null;
   }
   return (
-    <div className="grid min-w-32 gap-1 rounded-md border bg-popover px-2.5 py-1.5 text-caption shadow-md">
+    <div className="grid min-w-32 gap-1 rounded-lg border bg-popover px-2.5 py-1.5 text-caption card-elevated">
       <div className="font-mono text-muted-foreground">{row.name}</div>
       {columns.map((column, index) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: measures are positional; labels can repeat

@@ -1,16 +1,3 @@
-import { cn } from "cn";
-import {
-  Activity,
-  Braces,
-  Clock,
-  Coins,
-  DollarSign,
-  Gauge,
-  ListTree,
-  MessagesSquare,
-  TriangleAlert,
-  User,
-} from "lucide-react";
 import type { Schema } from "@/api/types";
 import type { ColumnSpec } from "@/components/data-table/column-layout";
 import type { DataTableColumn } from "@/components/data-table/data-table";
@@ -21,6 +8,7 @@ import { ScoreAverageBadge } from "@/components/score-badge";
 import { BarCell } from "@/components/user/bar-cell";
 import { Sparkline } from "@/components/user/sparkline";
 import { PlanPill } from "@/components/user/user-chips";
+import { cn } from "@/lib/cn";
 import { formatCost, formatTokens } from "@/lib/format";
 import { USER_COLUMN_IDS, type UserColumnId } from "@/lib/search/users";
 import { decodeValue, scoreText, userIdentity } from "@/lib/user-identity";
@@ -98,7 +86,6 @@ function userColumnDefs(
       size: 220,
       header: "User",
       enableSorting: false,
-      meta: { icon: User },
       cell: ({ row }) => <UserCell user={row.original} onFilter={onFilter} />,
     },
     {
@@ -106,7 +93,6 @@ function userColumnDefs(
       size: 96,
       header: "Activity",
       enableSorting: false,
-      meta: { icon: Activity },
       cell: ({ row }) => (
         <Sparkline
           values={row.original.activity}
@@ -120,10 +106,10 @@ function userColumnDefs(
       size: 72,
       header: "Traces",
       enableSorting: true,
-      meta: { align: "right", icon: ListTree },
+      meta: { align: "right" },
       cell: ({ row }) => (
         <BarCell value={row.original.trace_count} max={maxTraces}>
-          <span className="num">{row.original.trace_count}</span>
+          <span className="num text-foreground/90">{row.original.trace_count}</span>
         </BarCell>
       ),
     },
@@ -133,18 +119,20 @@ function userColumnDefs(
       size: 88,
       header: "Sessions",
       enableSorting: true,
-      meta: { align: "right", icon: MessagesSquare },
-      cell: ({ row }) => <span className="num">{row.original.session_count}</span>,
+      meta: { align: "right" },
+      cell: ({ row }) => (
+        <span className="num text-foreground/85">{row.original.session_count}</span>
+      ),
     },
     {
       id: "traces_per_session",
       accessorFn: (row) => (row.session_count > 0 ? row.trace_count / row.session_count : null),
-      size: 104,
+      size: 140,
       header: "Traces / session",
       enableSorting: true,
       meta: { align: "right" },
       cell: ({ row }) => (
-        <span className="num">
+        <span className="num text-muted-foreground">
           {row.original.session_count > 0
             ? (row.original.trace_count / row.original.session_count).toFixed(1)
             : "—"}
@@ -157,10 +145,12 @@ function userColumnDefs(
       size: 80,
       header: "Tokens",
       enableSorting: true,
-      meta: { align: "right", icon: Coins },
+      meta: { align: "right" },
       cell: ({ row }) => (
         <BarCell value={row.original.total_tokens} max={maxTokens}>
-          <span className="num">{formatTokens(row.original.total_tokens)}</span>
+          <span className="num text-muted-foreground">
+            {formatTokens(row.original.total_tokens)}
+          </span>
         </BarCell>
       ),
     },
@@ -170,10 +160,10 @@ function userColumnDefs(
       size: 88,
       header: "Cost",
       enableSorting: true,
-      meta: { align: "right", icon: DollarSign },
+      meta: { align: "right" },
       cell: ({ row }) => (
         <BarCell value={row.original.cost_total} max={maxCost}>
-          <span className="num">{formatCost(row.original.cost_total)}</span>
+          <span className="num text-muted-foreground">{formatCost(row.original.cost_total)}</span>
         </BarCell>
       ),
     },
@@ -183,9 +173,16 @@ function userColumnDefs(
       size: 72,
       header: "Errors",
       enableSorting: true,
-      meta: { align: "right", icon: TriangleAlert },
+      meta: { align: "right" },
       cell: ({ row }) => (
-        <span className={cn("num", row.original.error_count > 0 && "text-destructive")}>
+        <span
+          className={cn(
+            "num",
+            row.original.error_count > 0
+              ? "font-medium text-status-error"
+              : "text-muted-foreground",
+          )}
+        >
           {row.original.error_count}
         </span>
       ),
@@ -196,11 +193,16 @@ function userColumnDefs(
       size: 88,
       header: "Error rate",
       enableSorting: true,
-      meta: { align: "right", icon: TriangleAlert },
+      meta: { align: "right" },
       cell: ({ row }) => {
         const { trace_count: traces, error_trace_count: errors } = row.original;
         return (
-          <span className={cn("num", errors > 0 && "text-destructive")}>
+          <span
+            className={cn(
+              "num",
+              errors > 0 ? "font-medium text-status-error" : "text-muted-foreground",
+            )}
+          >
             {traces > 0 ? `${Math.round((errors / traces) * 100)}%` : "—"}
           </span>
         );
@@ -211,7 +213,6 @@ function userColumnDefs(
       size: 220,
       header: "Metadata",
       enableSorting: false,
-      meta: { icon: Braces },
       cell: ({ row }) => <MetadataCell metadata={row.original.metadata} />,
     },
     {
@@ -220,8 +221,11 @@ function userColumnDefs(
       size: 104,
       header: "First seen",
       enableSorting: true,
-      meta: { icon: Clock },
-      cell: ({ row }) => <RelativeTime value={row.original.first_seen} />,
+      cell: ({ row }) => (
+        <span className="text-muted-foreground">
+          <RelativeTime value={row.original.first_seen} />
+        </span>
+      ),
     },
     {
       id: "last_seen",
@@ -229,8 +233,11 @@ function userColumnDefs(
       size: 104,
       header: "Last seen",
       enableSorting: true,
-      meta: { icon: Clock },
-      cell: ({ row }) => <RelativeTime value={row.original.last_seen} />,
+      cell: ({ row }) => (
+        <span className="text-muted-foreground">
+          <RelativeTime value={row.original.last_seen} />
+        </span>
+      ),
     },
   ];
   const names = userScoreNames(rows);
@@ -245,7 +252,7 @@ function scoreColumn(name: string): DataTableColumn<Schema<"EndUserSummary">> {
     size: 96,
     header: name,
     enableSorting: false,
-    meta: { align: "right", icon: Gauge },
+    meta: { align: "right" },
     cell: ({ row }) => <ScoreCell user={row.original} name={name} />,
   };
 }
@@ -269,7 +276,9 @@ function UserCell({
     >
       <span
         className={
-          name ? "truncate font-mono text-caption text-muted-foreground" : "truncate font-mono"
+          name
+            ? "text-caption truncate font-mono text-muted-foreground"
+            : "truncate font-mono font-medium text-foreground"
         }
       >
         {user.user_id}
@@ -283,7 +292,7 @@ function UserCell({
     >
       {name ? (
         <>
-          <span className="truncate font-medium">{name}</span>
+          <span className="truncate font-medium text-foreground">{name}</span>
           {id}
         </>
       ) : (
@@ -320,7 +329,7 @@ function MetadataCell({ metadata }: { metadata?: Record<string, string> }) {
   }
   const text = entries.map(([key, value]) => `${key}: ${decodeValue(value)}`).join(" · ");
   return (
-    <span className="block truncate" title={text}>
+    <span className="block truncate text-muted-foreground" title={text}>
       {text}
     </span>
   );

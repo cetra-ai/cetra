@@ -41,13 +41,17 @@ export function EvaluateSnippet({ datasetName }: { datasetName?: string }) {
 
   return (
     <Tabs defaultValue="python">
-      <TabsList>
-        <TabsTrigger value="python">Python</TabsTrigger>
-        <TabsTrigger value="typescript">TypeScript</TabsTrigger>
+      <TabsList className="h-auto rounded-md border border-border/70 bg-foreground/[0.04] p-0.5">
+        <TabsTrigger value="python">
+          <span className="text-body">Python</span>
+        </TabsTrigger>
+        <TabsTrigger value="typescript">
+          <span className="text-body">TypeScript</span>
+        </TabsTrigger>
       </TabsList>
       <TabsContent value="python">
         <div className="relative">
-          <pre className="overflow-x-auto rounded-md border bg-muted p-3 text-body">
+          <pre className="overflow-x-auto rounded-lg border border-border/75 bg-foreground/[0.025] p-3 text-body">
             <code>{snippets.python}</code>
           </pre>
           <div className="absolute top-2 right-2">
@@ -57,7 +61,7 @@ export function EvaluateSnippet({ datasetName }: { datasetName?: string }) {
       </TabsContent>
       <TabsContent value="typescript">
         <div className="relative">
-          <pre className="overflow-x-auto rounded-md border bg-muted p-3 text-body">
+          <pre className="overflow-x-auto rounded-lg border border-border/75 bg-foreground/[0.025] p-3 text-body">
             <code>{snippets.typescript}</code>
           </pre>
           <div className="absolute top-2 right-2">

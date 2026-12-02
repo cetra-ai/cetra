@@ -58,7 +58,7 @@ function paletteTokens(
   theme: "light" | "dark",
 ): Map<string, Oklch> {
   const tokens = themeTokens(source, theme);
-  if (palette === "github") {
+  if (palette === "obsidian") {
     return tokens;
   }
   const headers = [`:root[data-palette="${palette}"]`];

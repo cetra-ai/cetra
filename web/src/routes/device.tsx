@@ -230,17 +230,40 @@ function DeviceApproval({
       title={TITLE}
       description={
         <>
-          Code <code>{code}</code>
+          Code{" "}
+          <code className="rounded border border-border/60 bg-foreground/[0.04] px-1.5 py-0.5 font-mono text-caption text-foreground">
+            {code}
+          </code>
         </>
       }
     >
-      <p role="note" className="rounded-md border p-3 text-body font-medium">
-        Only continue if you just ran <code>cetra-cli init</code>, <code>cetra-cli login</code> or{" "}
-        <code>cetra login</code> on this computer. Approving gives that command access to your
-        account.
+      <p
+        role="note"
+        className="rounded-lg border border-border/75 bg-foreground/[0.03] p-3 text-body font-medium text-foreground/90"
+      >
+        Only continue if you just ran{" "}
+        <code className="rounded bg-foreground/[0.06] px-1 py-0.5 font-mono text-caption">
+          cetra-cli init
+        </code>
+        ,{" "}
+        <code className="rounded bg-foreground/[0.06] px-1 py-0.5 font-mono text-caption">
+          cetra-cli login
+        </code>{" "}
+        or{" "}
+        <code className="rounded bg-foreground/[0.06] px-1 py-0.5 font-mono text-caption">
+          cetra login
+        </code>{" "}
+        on this computer. Approving gives that command access to your account.
       </p>
       <p className="text-body">
-        Computer: {details.host ? <code>{details.host}</code> : "not reported"}
+        Computer:{" "}
+        {details.host ? (
+          <code className="rounded border border-border/60 bg-foreground/[0.04] px-1.5 py-0.5 font-mono text-caption">
+            {details.host}
+          </code>
+        ) : (
+          "not reported"
+        )}
       </p>
       <p className="text-body">{isInit ? INIT_TEXT : LOGIN_TEXT}</p>
       {isInit ? (

@@ -53,7 +53,7 @@ export function DatasetsListEmpty({
           <TracesLink />
         </HowToCard>
         <HowToCard icon={Code} title="From code">
-          <pre className="overflow-x-auto rounded-md border bg-muted p-2 text-left font-mono text-caption">
+          <pre className="overflow-x-auto rounded-md border border-border/75 bg-foreground/[0.025] p-2.5 text-left font-mono text-caption">
             <code>{CODE_SNIPPET}</code>
           </pre>
         </HowToCard>
@@ -108,7 +108,7 @@ function HowToCard({
   children: ReactNode;
 }) {
   return (
-    <section className="flex min-w-0 flex-1 basis-56 flex-col gap-2 rounded-md border p-3 text-body">
+    <section className="flex min-w-0 flex-1 basis-56 flex-col gap-2 rounded-lg border border-border/75 bg-card card-elevated p-3.5 text-body">
       <h3 className="flex items-center gap-1.5 text-ui font-medium">
         <Icon className="size-3.5 text-muted-foreground" aria-hidden />
         {title}

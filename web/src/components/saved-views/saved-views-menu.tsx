@@ -128,8 +128,13 @@ export function SavedViewsMenu({
     <>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button type="button" variant="outline" size="xs" className="gap-1.5">
-            {label}
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            className="gap-1.5 bg-muted/70 font-normal text-muted-foreground hover:bg-muted hover:text-foreground"
+          >
+            <span className="text-caption">{label}</span>
             {modified ? (
               <span
                 role="status"

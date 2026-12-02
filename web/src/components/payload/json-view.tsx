@@ -1,11 +1,11 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { cn } from "cn";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { type ReactNode, useMemo, useRef, useState } from "react";
 import { CopyButton } from "@/components/copy-button";
 import { MediaChip } from "@/components/payload/media-chip";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { cn } from "@/lib/cn";
 import {
   ancestorPaths,
   defaultCollapsedPaths,
@@ -208,7 +208,7 @@ function JsonRowView({
   return (
     <div
       className={cn(
-        "flex min-h-[22px] min-w-0 gap-1 font-mono text-body",
+        "flex min-h-[22px] min-w-0 gap-1.5 font-mono text-body",
         stringOpen ? "items-start" : "items-center",
       )}
       style={{ paddingLeft: row.depth * 12 }}
@@ -229,6 +229,9 @@ function JsonRowView({
       {row.key ? (
         <span className="shrink-0 text-muted-foreground">
           <Highlight text={row.key} query={query} />
+          <span aria-hidden="true" className="text-muted-foreground/50">
+            :
+          </span>
         </span>
       ) : null}
       {container && !expanded ? <span className="text-muted-foreground">{row.preview}</span> : null}

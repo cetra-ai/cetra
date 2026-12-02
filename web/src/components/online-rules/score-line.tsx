@@ -1,4 +1,4 @@
-import { cn } from "cn";
+import { cn } from "@/lib/cn";
 
 /** The y range of a score line: 0 to 1 for pass rates, the values' own range otherwise. */
 export function scoreLineDomain(

@@ -59,6 +59,28 @@ describe("ThemeToggle palettes", () => {
     delete document.documentElement.dataset.palette;
   });
 
+  it("lists all 6 palettes with an Accessibility group", async () => {
+    const user = userEvent.setup();
+    render(
+      <ThemeProvider>
+        <ThemeToggle />
+      </ThemeProvider>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Theme" }));
+    expect(screen.getByText("Accessibility")).toBeInTheDocument();
+    for (const label of [
+      "Obsidian Teal",
+      "Linear Mono",
+      "Warm Graphite",
+      "Deep Slate",
+      "Colour-blind",
+      "High contrast",
+    ]) {
+      expect(screen.getByRole("menuitemradio", { name: label })).toBeInTheDocument();
+    }
+  });
+
   it("picks a palette, marks it on the page, and remembers it", async () => {
     const user = userEvent.setup();
     render(
@@ -68,13 +90,13 @@ describe("ThemeToggle palettes", () => {
     );
 
     await user.click(screen.getByRole("button", { name: "Theme" }));
-    await user.click(screen.getByRole("menuitemradio", { name: "Nord" }));
+    await user.click(screen.getByRole("menuitemradio", { name: "Deep Slate" }));
 
-    expect(document.documentElement.dataset.palette).toBe("nord");
-    expect(localStorage.getItem(PALETTE_STORAGE_KEY)).toBe("nord");
+    expect(document.documentElement.dataset.palette).toBe("slate");
+    expect(localStorage.getItem(PALETTE_STORAGE_KEY)).toBe("slate");
 
     await user.click(screen.getByRole("button", { name: "Theme" }));
-    await user.click(screen.getByRole("menuitemradio", { name: "GitHub" }));
+    await user.click(screen.getByRole("menuitemradio", { name: "Obsidian Teal" }));
     expect(document.documentElement.dataset.palette).toBeUndefined();
   });
 
@@ -87,9 +109,9 @@ describe("ThemeToggle palettes", () => {
     );
 
     await user.click(screen.getByRole("button", { name: "Theme" }));
-    await user.hover(screen.getByRole("menuitemradio", { name: "Tokyo Night" }));
+    await user.hover(screen.getByRole("menuitemradio", { name: "Warm Graphite" }));
 
-    expect(document.documentElement.dataset.palette).toBe("tokyo");
+    expect(document.documentElement.dataset.palette).toBe("warm");
     expect(localStorage.getItem(PALETTE_STORAGE_KEY)).toBeNull();
 
     await user.keyboard("{Escape}");
@@ -107,12 +129,12 @@ describe("ThemeToggle palettes", () => {
     );
 
     await user.click(screen.getByRole("button", { name: "Theme" }));
-    await user.hover(screen.getByRole("menuitemradio", { name: "Nord" }));
-    await user.click(screen.getByRole("menuitemradio", { name: "Nord" }));
+    await user.hover(screen.getByRole("menuitemradio", { name: "Linear Mono" }));
+    await user.click(screen.getByRole("menuitemradio", { name: "Linear Mono" }));
 
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
-    expect(document.documentElement.dataset.palette).toBe("nord");
-    expect(localStorage.getItem(PALETTE_STORAGE_KEY)).toBe("nord");
+    expect(document.documentElement.dataset.palette).toBe("linear");
+    expect(localStorage.getItem(PALETTE_STORAGE_KEY)).toBe("linear");
   });
 });
 
@@ -121,7 +143,7 @@ describe("ThemeToggle density", () => {
     delete document.documentElement.dataset.density;
   });
 
-  it("picks Comfortable, marks it on the page, and remembers it", async () => {
+  it("picks Compact, Comfortable, and Default, marks the page, and remembers it", async () => {
     const user = userEvent.setup();
     render(
       <ThemeProvider>
@@ -141,6 +163,12 @@ describe("ThemeToggle density", () => {
       "true",
     );
     await user.click(screen.getByRole("menuitemradio", { name: "Compact" }));
+    expect(document.documentElement.dataset.density).toBe("compact");
+    expect(localStorage.getItem(DENSITY_STORAGE_KEY)).toBe("compact");
+
+    await user.click(screen.getByRole("button", { name: "Theme" }));
+    await user.click(screen.getByRole("menuitemradio", { name: "Default" }));
     expect(document.documentElement.dataset.density).toBeUndefined();
+    expect(localStorage.getItem(DENSITY_STORAGE_KEY)).toBe("default");
   });
 });

@@ -43,7 +43,7 @@ export function ExperimentPanel({
 
   return (
     <section aria-label="Experiment" className="flex h-full min-h-0 flex-col">
-      <header className="flex shrink-0 items-center gap-2 border-b px-3 py-1.5 text-body">
+      <header className="flex shrink-0 items-center gap-2 border-b border-border/75 bg-surface/45 px-3 py-1.5 text-body">
         {experiment ? (
           <span className="flex min-w-0 items-center gap-2">
             <span className="truncate text-ui font-semibold">{experiment.name}</span>

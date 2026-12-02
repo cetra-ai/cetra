@@ -76,7 +76,7 @@ export function DefinitionsPicker({
 
   return (
     <div className="flex flex-col gap-2">
-      <ul className="flex flex-col gap-1.5">
+      <ul className="flex max-h-60 flex-col gap-1.5 overflow-y-auto rounded-md border border-border/75 bg-foreground/[0.02] p-2">
         {checked.map((definition, index) => (
           <DefinitionItem
             key={definition.id}

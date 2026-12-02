@@ -1,19 +1,15 @@
-import { cn } from "cn";
 import { Minus } from "lucide-react";
 import { type ReactNode, useEffect, useId, useState } from "react";
 import { useFacetQuery } from "@/api/queries";
 import type { FacetBodyProps } from "@/components/facets/facet-panel";
 import { TextFacet } from "@/components/facets/text-facet";
 import { useProject } from "@/components/shell/project-context";
-import { useRowHeight } from "@/components/theme-provider";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   fieldText,
-  readText,
   readValues,
   type Selection,
   type SelectKind,
@@ -34,30 +30,17 @@ function selectKindOf(kind: FacetBodyProps["def"]["kind"]): SelectKind {
   return kind === "bool" ? "bool" : "values";
 }
 
-/** A values facet (D3): a Select tab (checkboxes) and, for scalar fields, a Text tab. */
-export function ValuesFacet(props: FacetBodyProps) {
-  const { def, filter } = props;
+/** A values facet (D3): checkboxes by default, or `TextFacet` when `mode === "text"` for scalar fields. */
+export function ValuesFacet({
+  mode = "select",
+  ...props
+}: FacetBodyProps & { mode?: "select" | "text" }) {
+  const { def } = props;
   const canText = def.kind === "values";
-  const [tab, setTab] = useState<"select" | "text">(() =>
-    canText && readText(filter, def.field, "values") !== undefined ? "text" : "select",
-  );
-  return (
-    <div className="flex flex-col gap-1.5">
-      {canText ? (
-        <Tabs value={tab} onValueChange={(value) => setTab(value === "text" ? "text" : "select")}>
-          <TabsList className="h-7 w-full">
-            <TabsTrigger value="select">Select</TabsTrigger>
-            <TabsTrigger value="text">Text</TabsTrigger>
-          </TabsList>
-        </Tabs>
-      ) : null}
-      {canText && tab === "text" ? (
-        <TextFacet {...props} />
-      ) : (
-        <SelectValues {...props} selectKind={selectKindOf(def.kind)} />
-      )}
-    </div>
-  );
+  if (canText && mode === "text") {
+    return <TextFacet {...props} />;
+  }
+  return <SelectValues {...props} selectKind={selectKindOf(def.kind)} />;
 }
 
 type Row = { value: string; count?: number };
@@ -72,7 +55,6 @@ function SelectValues({
   selectKind,
 }: FacetBodyProps & { selectKind: SelectKind }) {
   const { org, project } = useProject();
-  const rowHeight = useRowHeight();
   const [draft, setDraft] = useState("");
   const [q, setQ] = useState("");
   const [showMore, setShowMore] = useState(false);
@@ -150,33 +132,48 @@ function SelectValues({
       </div>
     );
   } else {
+    const maxCount = Math.max(1, ...rows.map((r) => r.count ?? 0));
     body = (
       <>
         {rows.map((row, index) => {
           const id = `${idBase}-${index}`;
           const isSelected = selection.values.includes(row.value);
           const excluded = isSelected && selection.mode === "exclude";
+          const count = row.count ?? 0;
           return (
             <label
               key={row.value}
               htmlFor={id}
-              className="group flex shrink-0 items-center gap-2"
-              style={{ height: rowHeight }}
+              className="group relative isolate flex h-6 shrink-0 items-center gap-1.5 overflow-hidden rounded-sm px-1 hover:bg-row-hover"
             >
+              {count > 0 ? (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-y-0.5 left-0 -z-10 rounded-sm bg-foreground/[0.045]"
+                  style={{ width: `${Math.max(8, Math.round((count / maxCount) * 70))}%` }}
+                />
+              ) : null}
               <Checkbox
                 id={id}
                 aria-label={excluded ? `Excluded ${row.value}` : row.value}
                 checked={isSelected}
                 disabled={mixed}
+                className="size-3.5"
                 onCheckedChange={(checked) => setValue(row.value, checked === true)}
               />
               <span
                 title={row.value}
-                className={cn("min-w-0 flex-1 truncate text-body", excluded && "line-through")}
+                className={`min-w-0 flex-1 truncate text-body font-normal text-foreground/80 group-hover:text-foreground ${
+                  excluded ? "line-through" : ""
+                }`}
               >
                 {row.value}
               </span>
-              <span className="shrink-0 text-caption tabular-nums text-muted-foreground">
+              <span
+                className={`shrink-0 font-mono text-caption tabular-nums text-muted-foreground ${
+                  !isList && !mixed ? "group-hover:opacity-0" : ""
+                }`}
+              >
                 {row.count === undefined ? "–" : formatTokens(row.count)}
               </span>
               {!isList && !mixed ? (
@@ -185,7 +182,7 @@ function SelectValues({
                   variant="ghost"
                   size="icon-xs"
                   aria-label={`Exclude ${row.value}`}
-                  className="shrink-0 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                  className="absolute right-0.5 shrink-0 bg-background/90 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
                   onClick={() => exclude(row.value)}
                 >
                   <Minus />
@@ -197,18 +194,20 @@ function SelectValues({
         {data.missing > 0 && !isList ? (
           <label
             htmlFor={`${idBase}-none`}
-            className="flex shrink-0 items-center gap-2"
-            style={{ height: rowHeight }}
+            className="flex h-6 shrink-0 items-center gap-1.5 rounded-sm px-1 hover:bg-row-hover"
           >
             <Checkbox
               id={`${idBase}-none`}
               aria-label="(none)"
               checked={selection.none}
               disabled={mixed}
+              className="size-3.5"
               onCheckedChange={(checked) => setNone(checked === true)}
             />
-            <span className="min-w-0 flex-1 truncate text-body text-muted-foreground">(none)</span>
-            <span className="shrink-0 text-caption tabular-nums text-muted-foreground">
+            <span className="min-w-0 flex-1 truncate text-body font-normal text-muted-foreground">
+              (none)
+            </span>
+            <span className="shrink-0 font-mono text-caption tabular-nums text-muted-foreground">
               {formatTokens(data.missing)}
             </span>
           </label>
@@ -221,7 +220,7 @@ function SelectValues({
             type="button"
             variant="ghost"
             size="xs"
-            className="shrink-0 self-start"
+            className="shrink-0 self-start font-normal text-muted-foreground hover:text-foreground"
             onClick={() => {
               setShowMore(true);
               if (data.more) {
@@ -229,7 +228,7 @@ function SelectValues({
               }
             }}
           >
-            Show more
+            <span className="text-caption">Show more</span>
           </Button>
         ) : null}
         {showMore && data.more ? (
@@ -239,17 +238,21 @@ function SelectValues({
     );
   }
 
+  const showSearch = draft.length > 0 || all.length > 6 || data?.more === true;
+
   return (
     <div className="flex flex-col gap-1.5">
-      <Input
-        type="search"
-        aria-label={`Search ${def.label} values`}
-        placeholder="Search values"
-        value={draft}
-        maxLength={200}
-        onChange={(event) => setDraft(event.target.value)}
-        className="h-7 shrink-0 text-caption"
-      />
+      {showSearch ? (
+        <Input
+          type="search"
+          aria-label={`Search ${def.label} values`}
+          placeholder="Search values"
+          value={draft}
+          maxLength={200}
+          onChange={(event) => setDraft(event.target.value)}
+          className="h-7 shrink-0 border-border/40 bg-foreground/[0.04] text-caption focus-visible:border-ring focus-visible:bg-background md:text-caption dark:bg-foreground/[0.04] dark:focus-visible:bg-background"
+        />
+      ) : null}
       {mixed ? <p className="text-caption text-muted-foreground">Edited as text</p> : null}
       {body}
     </div>

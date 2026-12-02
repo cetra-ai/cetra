@@ -113,7 +113,11 @@ function UserPage() {
     return (
       <div className="flex h-full min-h-0 flex-1 flex-col">
         <UserHeader userId={userId} range={range} search={search} onRangeChange={changeRange} />
-        <EmptyState icon={Users} title="No traces from this user in this range" />
+        <div className="flex flex-1 items-center justify-center p-6">
+          <div className="w-full max-w-md rounded-lg border border-dashed border-border/75 bg-foreground/[0.015]">
+            <EmptyState icon={Users} title="No traces from this user in this range" />
+          </div>
+        </div>
       </div>
     );
   }
@@ -153,15 +157,19 @@ function UserPage() {
               return value === "sessions" || value === "traces" ? { ...rest, tab: value } : rest;
             }, true);
           }}
-          className="flex min-h-0 flex-1 flex-col"
+          className="flex min-h-0 flex-1 flex-col gap-0"
         >
-          <div className="shrink-0 px-4 pt-2">
-            <TabsList>
-              <TabsTrigger value="overview">Overview</TabsTrigger>
-              <TabsTrigger value="sessions">
+          <div className="shrink-0 border-b px-4">
+            <TabsList variant="line" className="h-9">
+              <TabsTrigger value="overview" className="text-body">
+                Overview
+              </TabsTrigger>
+              <TabsTrigger value="sessions" className="text-body">
                 Sessions ({sessions.length === 100 ? "100+" : sessions.length})
               </TabsTrigger>
-              <TabsTrigger value="traces">Traces</TabsTrigger>
+              <TabsTrigger value="traces" className="text-body">
+                Traces
+              </TabsTrigger>
             </TabsList>
           </div>
           <TabsContent value="overview" className="mt-0 flex min-h-0 flex-1 flex-col">
@@ -244,7 +252,7 @@ function UserHeader({
   }
 
   return (
-    <header className="flex shrink-0 flex-col gap-2 border-b px-4 py-3">
+    <header className="flex shrink-0 flex-col gap-1.5 border-b bg-background px-4 py-2.5">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <Link
           to="/$org/$project/users"
@@ -267,7 +275,9 @@ function UserHeader({
             <span className="font-mono text-body text-muted-foreground select-text">{userId}</span>
           </>
         ) : (
-          <span className="min-w-0 truncate text-title font-semibold select-text">{userId}</span>
+          <span className="min-w-0 truncate font-mono text-title font-semibold select-text">
+            {userId}
+          </span>
         )}
         <CopyButton value={userId} label="user ID" />
         <TopBarCrumb>
@@ -279,7 +289,12 @@ function UserHeader({
         ) : null}
         <div className="ml-auto flex shrink-0 items-center gap-2">
           <TimeRangePicker state={range} onChange={onRangeChange} />
-          <Button variant="ghost" size="xs" asChild>
+          <Button
+            variant="ghost"
+            size="xs"
+            asChild
+            className="font-normal text-foreground/80 hover:text-foreground"
+          >
             <Link
               to="/$org/$project/dashboard"
               params={{ org, project }}
@@ -298,6 +313,7 @@ function UserHeader({
               type="button"
               variant="outline"
               size="xs"
+              className="font-normal text-status-error/85 hover:border-status-error/40 hover:bg-status-error/10 hover:text-status-error"
               disabled={!canDelete}
               onClick={() => {
                 setDeleteOpen(true);
@@ -320,7 +336,7 @@ function UserHeader({
       {loading ? (
         <Skeleton className="h-6 w-64" />
       ) : user ? (
-        <div className="flex flex-wrap items-center gap-2 text-body text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-caption text-muted-foreground">
           <MetricChip icon={Clock} label="Time span">
             <TimeText value={user.first_seen} style="datetime" />
             <span aria-hidden="true"> → </span>

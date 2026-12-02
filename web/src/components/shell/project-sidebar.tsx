@@ -1,5 +1,4 @@
 import { Link, useMatchRoute } from "@tanstack/react-router";
-import { cn } from "cn";
 import {
   FlaskConical,
   Gauge,
@@ -37,6 +36,7 @@ import {
 } from "@/components/ui/sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
+import { cn } from "@/lib/cn";
 import { goKeyOf } from "@/lib/shortcuts";
 import { STORAGE_PREFIX } from "@/product";
 
@@ -282,7 +282,7 @@ export function ProjectSidebar({ children }: { children: ReactNode }) {
           setStoredOpen(next);
           writeSidebarOpen(next);
         }}
-        className="min-h-0 flex-1 overflow-hidden"
+        className="min-h-0 flex-1 overflow-hidden bg-sidebar text-sidebar-foreground"
       >
         {/* The toggle sits at the top bar's far left, in the same place open or collapsed. */}
         <TopBarStart>
@@ -290,7 +290,7 @@ export function ProjectSidebar({ children }: { children: ReactNode }) {
         </TopBarStart>
         <Sidebar collapsible="icon">
           <NavSections org={org} project={project} />
-          <SidebarFooter>
+          <SidebarFooter className="border-t border-sidebar-border pt-2">
             <SidebarMenu>
               <SidebarTheme />
               <SidebarMenuItem>

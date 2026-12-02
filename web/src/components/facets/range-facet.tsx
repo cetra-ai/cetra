@@ -257,7 +257,13 @@ function RangeInputs({
         <p className="text-caption text-muted-foreground">Too small; use 0 or a larger value</p>
       ) : null}
       {crossed ? <p className="text-caption text-muted-foreground">Min must be below max</p> : null}
-      <Button type="submit" size="xs" className="self-start" disabled={!canApply}>
+      <Button
+        type="submit"
+        variant="secondary"
+        size="xs"
+        className="self-start"
+        disabled={!canApply}
+      >
         Apply
       </Button>
     </form>

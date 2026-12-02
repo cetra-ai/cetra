@@ -1,6 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { cn } from "cn";
 import { ChevronDown, ChevronRight, Maximize2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { spanDetailQuery } from "@/api/queries";
@@ -12,6 +11,7 @@ import { useProject } from "@/components/shell/project-context";
 import { TreeToolbar } from "@/components/trace/tree-toolbar";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { cn } from "@/lib/cn";
 import { formatCost, formatDuration, formatTokens } from "@/lib/format";
 import type { TraceMode } from "@/lib/search/traces";
 import { foldedMessage, matchToolSpans, toolArguments, toolLinks } from "@/lib/tool-calls";
@@ -140,7 +140,7 @@ export function TranscriptView({
                   key={row.key}
                   data-index={item.index}
                   ref={virtualizer.measureElement}
-                  className="absolute top-0 left-0 w-full"
+                  className="absolute top-0 left-0 w-full min-w-0"
                   style={{ transform: `translateY(${item.start}px)` }}
                 >
                   {row.kind === "section" ? (
@@ -244,8 +244,8 @@ function TurnRow({
       data-turn={span.span_id}
       aria-current={selected ? "true" : undefined}
       className={cn(
-        "flex cursor-pointer flex-col gap-1 border-b px-2 py-1",
-        selected ? "bg-selection shadow-[inset_2px_0_0_var(--primary)]" : "hover:bg-muted",
+        "flex min-w-0 cursor-pointer flex-col gap-1 border-b px-2 py-1",
+        selected ? "bg-selection shadow-[inset_2px_0_0_var(--primary)]" : "hover:bg-row-hover",
       )}
       onClick={(event) => {
         const target = event.target as HTMLElement;
@@ -360,7 +360,7 @@ function LlmTurn({
     return { input, output, links };
   }, [detail, previous, llm, spans]);
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex min-w-0 flex-col gap-2">
       {input
         .filter((message) => !foldedMessage(message, links))
         .map((message) => (

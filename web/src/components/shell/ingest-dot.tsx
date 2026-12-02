@@ -1,9 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { cn } from "cn";
 import { useEffect, useState } from "react";
 import { projectQuery } from "@/api/queries";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { cn } from "@/lib/cn";
 import { formatRelative } from "@/lib/format";
 
 const RECEIVING_WINDOW_MS = 5 * 60_000;

@@ -14,6 +14,7 @@ import {
   fieldText,
   keysInFilter,
   ownedConjuncts,
+  readText,
   withoutField,
 } from "@/lib/facets";
 import { formatTokens } from "@/lib/format";
@@ -31,6 +32,14 @@ export function KeysFacet({ view, def, filter, onFilter, scope }: FacetBodyProps
   const rowHeight = useRowHeight();
   const column = def.field.column;
   const [open, setOpen] = useState<string[]>(() => keysInFilter(filter, column));
+  const [textKeys, setTextKeys] = useState<ReadonlySet<string>>(
+    () =>
+      new Set(
+        keysInFilter(filter, column).filter(
+          (key) => readText(filter, { column, key } as Field, "values") !== undefined,
+        ),
+      ),
+  );
   const [draft, setDraft] = useState("");
   const [q, setQ] = useState("");
   useEffect(() => {
@@ -52,9 +61,30 @@ export function KeysFacet({ view, def, filter, onFilter, scope }: FacetBodyProps
   });
 
   function toggle(key: string) {
-    setOpen((current) =>
-      current.includes(key) ? current.filter((item) => item !== key) : [...current, key],
-    );
+    const opening = !open.includes(key);
+    setOpen((current) => (opening ? [...current, key] : current.filter((item) => item !== key)));
+    if (opening && readText(filter, { column, key } as Field, "values") !== undefined) {
+      setTextKeys((current) => {
+        if (current.has(key)) {
+          return current;
+        }
+        const next = new Set(current);
+        next.add(key);
+        return next;
+      });
+    }
+  }
+
+  function toggleTextKey(key: string) {
+    setTextKeys((current) => {
+      const next = new Set(current);
+      if (next.has(key)) {
+        next.delete(key);
+      } else {
+        next.add(key);
+      }
+      return next;
+    });
   }
 
   const searchBox = (
@@ -65,7 +95,7 @@ export function KeysFacet({ view, def, filter, onFilter, scope }: FacetBodyProps
       value={draft}
       maxLength={200}
       onChange={(event) => setDraft(event.target.value)}
-      className="h-7 shrink-0 text-caption"
+      className="h-7 shrink-0 border-border/40 bg-foreground/[0.04] text-caption focus-visible:border-ring focus-visible:bg-background md:text-caption dark:bg-foreground/[0.04] dark:focus-visible:bg-background"
     />
   );
 
@@ -107,6 +137,7 @@ export function KeysFacet({ view, def, filter, onFilter, scope }: FacetBodyProps
           kind: "values",
         };
         const owned = ownedConjuncts(filter, field, "values").length;
+        const isText = textKeys.has(row.value);
         const Chevron = isOpen ? ChevronDown : ChevronRight;
         return (
           <div key={row.value} className="flex shrink-0 flex-col">
@@ -118,7 +149,10 @@ export function KeysFacet({ view, def, filter, onFilter, scope }: FacetBodyProps
               style={{ height: rowHeight }}
             >
               <Chevron className="size-3.5 shrink-0 text-muted-foreground" />
-              <span title={row.value} className="min-w-0 flex-1 truncate text-body">
+              <span
+                title={row.value}
+                className="min-w-0 flex-1 truncate text-body font-normal text-foreground/80"
+              >
                 {row.value}
               </span>
               {owned > 0 ? (
@@ -127,30 +161,48 @@ export function KeysFacet({ view, def, filter, onFilter, scope }: FacetBodyProps
                 </span>
               ) : null}
               {row.count === undefined ? null : (
-                <span className="shrink-0 text-caption tabular-nums text-muted-foreground">
+                <span className="shrink-0 font-mono text-caption tabular-nums text-muted-foreground">
                   {formatTokens(row.count)}
                 </span>
               )}
             </button>
             {isOpen ? (
               <div className="ml-4 flex flex-col gap-1.5 border-l pl-2 pb-1">
-                {owned > 0 ? (
+                <div className="flex items-center justify-end gap-1">
+                  {owned > 0 ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => onFilter(clearField(filter, field))}
+                    >
+                      Clear {row.value}
+                    </Button>
+                  ) : null}
                   <Button
                     type="button"
-                    variant="ghost"
-                    size="xs"
-                    className="shrink-0 self-start"
-                    onClick={() => onFilter(clearField(filter, field))}
+                    variant={isText ? "secondary" : "ghost"}
+                    size="icon-xs"
+                    aria-label={`Text filter for ${row.value}`}
+                    aria-pressed={isText}
+                    title={isText ? "Switch to value picker" : "Switch to text pattern filter"}
+                    onClick={() => toggleTextKey(row.value)}
+                    className={
+                      isText
+                        ? "font-mono text-secondary-foreground"
+                        : "font-mono text-muted-foreground"
+                    }
                   >
-                    Clear {row.value}
+                    <span className="text-caption">Aa</span>
                   </Button>
-                ) : null}
+                </div>
                 <ValuesFacet
                   view={view}
                   def={nested}
                   filter={filter}
                   onFilter={onFilter}
                   scope={scope}
+                  mode={isText ? "text" : "select"}
                 />
               </div>
             ) : null}

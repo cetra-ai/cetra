@@ -1,17 +1,17 @@
 import type { Schema } from "@/api/types";
-import { Badge } from "@/components/ui/badge";
+import { StatusPill } from "@/components/settings/status-pill";
 
 /** The rule's state; a disabled rule shows "Disabled" whatever its state. */
 export function StateBadge({ state, enabled }: { state: Schema<"AlertState">; enabled: boolean }) {
   if (!enabled) {
-    return <Badge variant="ghost">Disabled</Badge>;
+    return <StatusPill tone="unset">Disabled</StatusPill>;
   }
   switch (state) {
     case "firing":
-      return <Badge variant="destructive">Firing</Badge>;
+      return <StatusPill tone="error">Firing</StatusPill>;
     case "ok":
-      return <Badge variant="secondary">OK</Badge>;
+      return <StatusPill tone="ok">OK</StatusPill>;
     case "no_data":
-      return <Badge variant="outline">No data</Badge>;
+      return <StatusPill tone="unset">No data</StatusPill>;
   }
 }

@@ -1,8 +1,8 @@
-import { cn } from "cn";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { track } from "@/lib/analytics";
+import { cn } from "@/lib/cn";
 import type { StreamStatus } from "@/lib/sse";
 
 const DOT: Record<Exclude<StreamStatus, "closed">, string> = {

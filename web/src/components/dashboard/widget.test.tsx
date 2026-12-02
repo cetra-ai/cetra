@@ -432,6 +432,13 @@ describe("other widgets", () => {
     );
     expect(await screen.findByText("100%")).toBeInTheDocument();
     expect(screen.getByRole("figure", { name: "Test: 10" })).toBeInTheDocument();
+    const card = screen.getByRole("region", { name: "Test" });
+    expect(card).toHaveClass("rounded-lg", "bg-card", "card-elevated");
+    const gradient = container.querySelector("defs linearGradient");
+    const polygon = container.querySelector("polygon");
+    expect(gradient).not.toBeNull();
+    expect(polygon).not.toBeNull();
+    expect(polygon?.getAttribute("fill")).toBe(`url(#${gradient?.getAttribute("id")})`);
     expect(container.querySelector("polyline")).not.toBeNull();
     await user.hover(screen.getByRole("button", { name: /100%/ }));
     expect(await screen.findByText("Previous period: 5")).toBeInTheDocument();

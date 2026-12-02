@@ -87,21 +87,22 @@ function StatusCell({ keyRow }: { keyRow: ApiKey }) {
 const COLUMNS: DataTableColumn<ApiKey>[] = [
   {
     id: "name",
-    size: 200,
+    size: 140,
     header: "Name",
     enableSorting: true,
-    cell: ({ row }) => row.original.name ?? "—",
+    meta: { grow: true },
+    cell: ({ row }) => <span className="truncate">{row.original.name ?? "—"}</span>,
   },
   {
     id: "key",
-    size: 180,
+    size: 156,
     header: "Key",
     enableSorting: false,
     cell: ({ row }) => <span className="font-mono">{row.original.prefix}…</span>,
   },
   {
     id: "kind",
-    size: 96,
+    size: 80,
     header: "Kind",
     enableSorting: false,
     cell: ({ row }) => (
@@ -110,21 +111,22 @@ const COLUMNS: DataTableColumn<ApiKey>[] = [
   },
   {
     id: "scopes",
-    size: 200,
+    size: 140,
     header: "Scopes",
     enableSorting: false,
-    cell: ({ row }) => row.original.scopes.join(", "),
+    meta: { grow: true },
+    cell: ({ row }) => <span className="truncate">{row.original.scopes.join(", ")}</span>,
   },
   {
     id: "status",
-    size: 120,
+    size: 112,
     header: "Status",
     enableSorting: false,
     cell: ({ row }) => <StatusCell keyRow={row.original} />,
   },
   {
     id: "last_used",
-    size: 120,
+    size: 100,
     header: "Last used",
     enableSorting: true,
     cell: ({ row }) =>
@@ -132,14 +134,14 @@ const COLUMNS: DataTableColumn<ApiKey>[] = [
   },
   {
     id: "created",
-    size: 120,
+    size: 100,
     header: "Created",
     enableSorting: true,
     cell: ({ row }) => <RelativeTime value={row.original.created_at} />,
   },
   {
     id: "expires",
-    size: 120,
+    size: 100,
     header: "Expires",
     enableSorting: true,
     cell: ({ row }) =>
@@ -249,7 +251,7 @@ function ApiKeysList({
         description="Keys let SDKs and OpenTelemetry exporters send data to this project."
         actions={
           <Button type="button" size="sm" onClick={onCreate}>
-            <Plus />
+            <Plus aria-hidden="true" />
             Create key
           </Button>
         }

@@ -1,5 +1,4 @@
 import { useQuery } from "@tanstack/react-query";
-import { cn } from "cn";
 import { memo, type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
 import { widgetQuery } from "@/api/dashboards";
 import { problemMessage } from "@/api/problem";
@@ -8,6 +7,7 @@ import type { KpiTone } from "@/components/charts/kpi-tiles";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { type ChartBucket, chooseBucket } from "@/lib/chart-scale";
+import { cn } from "@/lib/cn";
 import { formatValue, measureKind } from "@/lib/dashboards/format";
 import {
   groupClause,
@@ -203,10 +203,14 @@ function ChartWidget({
     <section
       aria-label={title}
       aria-busy={busy || undefined}
-      className="flex min-h-[220px] min-w-0 flex-col overflow-hidden rounded-md border p-3 md:h-full md:min-h-0"
+      className="flex min-h-[220px] min-w-0 flex-col overflow-hidden rounded-lg border bg-card text-card-foreground card-elevated p-4 md:h-full md:min-h-0"
     >
       <TitleBar actions={actions}>
-        <h3 className="min-w-0 flex-1 text-body font-medium">{title}</h3>
+        <h3
+          className={`min-w-0 flex-1 text-body font-medium${isNumber ? " text-muted-foreground" : ""}`}
+        >
+          {title}
+        </h3>
       </TitleBar>
       {children}
     </section>
@@ -226,7 +230,11 @@ function ChartWidget({
   if (!data) {
     return card(<Skeleton className="mt-2 flex-1" />, true);
   }
-  const empty = <p className="mt-2 text-muted-foreground text-body">{emptyReason(query)}</p>;
+  const empty = (
+    <div className="flex flex-1 items-center justify-center p-2">
+      <p className="text-center text-caption text-muted-foreground">{emptyReason(query)}</p>
+    </div>
+  );
   if (data.shape === "series") {
     return card(
       <SeriesBody
@@ -263,10 +271,10 @@ function ChartWidget({
   if (table.rows.every((row) => row.values.every((value) => value === null))) {
     return card(empty);
   }
+  const groups = table.rows.flatMap((row) => (row.group ? [row.group] : []));
+  const colors = groupColorIndex(context.ranking ?? groups, groups);
+  const byModel = isModelField(splitField(query, context.groupBy));
   if (chart.type === "bar_h") {
-    const groups = table.rows.flatMap((row) => (row.group ? [row.group] : []));
-    const colors = groupColorIndex(context.ranking ?? groups, groups);
-    const byModel = isModelField(splitField(query, context.groupBy));
     const first = query.measures[0];
     return card(
       <WidgetBarH
@@ -284,6 +292,11 @@ function ChartWidget({
     <WidgetTable
       plot={table}
       breakdownField={query.breakdown?.field}
+      colorOf={(group, other, index) => {
+        if (other) return "var(--muted-foreground)";
+        const slot = group && byModel ? (colors.get(group) ?? index) : index;
+        return PALETTE[slot] ?? "var(--muted-foreground)";
+      }}
       onModel={
         onModel && (query.source === "traces" || query.source === "spans") ? onModel : undefined
       }

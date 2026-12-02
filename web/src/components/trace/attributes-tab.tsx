@@ -1,4 +1,4 @@
-import { Plus } from "lucide-react";
+import { ChevronDown, ChevronRight, Plus, Search } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import type { Schema } from "@/api/types";
 import { CopyButton } from "@/components/copy-button";
@@ -26,13 +26,19 @@ export function AttributesTab({
   const needle = query.trim().toLowerCase();
   return (
     <div className="flex flex-col gap-3">
-      <Input
-        value={query}
-        aria-label="Search attributes"
-        placeholder="Search"
-        className="h-7 text-caption"
-        onChange={(event) => setQuery(event.target.value)}
-      />
+      <div className="relative">
+        <Search
+          aria-hidden="true"
+          className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+        />
+        <Input
+          value={query}
+          aria-label="Search attributes"
+          placeholder="Search attributes…"
+          className="h-7 border-border/50 bg-foreground/[0.04] pl-8 text-caption focus-visible:border-ring focus-visible:bg-background md:text-caption dark:bg-foreground/[0.04] dark:focus-visible:bg-background"
+          onChange={(event) => setQuery(event.target.value)}
+        />
+      </div>
       <MapSection
         title="Metadata"
         values={span.metadata}
@@ -115,18 +121,26 @@ function Section({
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(true);
+  const Chevron = open ? ChevronDown : ChevronRight;
   return (
-    <section className="flex flex-col">
+    <section
+      className={`flex flex-col overflow-hidden rounded-lg border border-border/75 bg-foreground/[0.02] ${
+        count === 0 ? "opacity-65" : ""
+      }`}
+    >
       <button
         type="button"
-        className="flex h-6 items-center gap-1 text-left text-caption font-medium"
+        className="focus-ring flex h-8 items-center gap-1.5 bg-foreground/[0.02] px-3 text-left text-body font-medium transition-colors hover:bg-row-hover"
         aria-expanded={open}
         onClick={() => setOpen((current) => !current)}
       >
-        {title}
-        <span className="text-muted-foreground">{count}</span>
+        <Chevron aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+        <span>{title}</span>
+        <span className="rounded-full bg-muted/70 px-1.5 font-mono text-caption font-normal tabular-nums text-muted-foreground">
+          {count}
+        </span>
       </button>
-      {open ? children : null}
+      {open && count > 0 ? children : null}
     </section>
   );
 }
@@ -149,19 +163,23 @@ function KvRow({
   const text = valueText(value);
   const json = jsonContainer(value);
   return (
-    <li className="grid min-h-6 grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_auto] items-center gap-2 border-b">
-      <span className="truncate font-mono text-caption">{name}</span>
+    <li className="group grid min-h-8 grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_auto] items-center gap-3 border-t border-row-line px-3 py-1.5 transition-colors hover:bg-row-hover">
+      <span className="truncate font-mono text-caption text-muted-foreground" title={name}>
+        {name}
+      </span>
       {json === undefined ? (
-        <span className="truncate font-mono text-caption">{text}</span>
+        <span className="truncate font-mono text-caption text-foreground/90" title={text}>
+          {text}
+        </span>
       ) : (
         <JsonView value={json} />
       )}
-      <span className="flex items-center">
+      <span className="flex items-center gap-1 opacity-55 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
         {conjunct && onAddFilter ? (
           <button
             type="button"
             aria-label={`Filter by ${conjunct}`}
-            className="inline-flex size-4 items-center justify-center text-muted-foreground"
+            className="focus-ring inline-flex size-5 items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground"
             onClick={() => onAddFilter(conjunct)}
           >
             <Plus className="size-3" />

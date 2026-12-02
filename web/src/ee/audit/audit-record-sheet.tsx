@@ -90,9 +90,13 @@ export function AuditRecordSheet({
             </dl>
             <div className="flex flex-col gap-1.5 px-4 pb-4">
               <span className="text-body text-muted-foreground">Details</span>
-              <pre className="overflow-x-auto rounded-md border bg-muted p-3 font-mono text-caption">
-                {JSON.stringify(record.details, null, 2)}
-              </pre>
+              {isEmptyDetails(record.details) ? (
+                <p className="text-body text-muted-foreground">No additional details.</p>
+              ) : (
+                <pre className="overflow-x-auto rounded-md border bg-muted p-3 font-mono text-caption">
+                  {JSON.stringify(record.details, null, 2)}
+                </pre>
+              )}
             </div>
           </>
         ) : null}
@@ -101,11 +105,21 @@ export function AuditRecordSheet({
   );
 }
 
+function isEmptyDetails(details: unknown): boolean {
+  if (details === null || details === undefined) {
+    return true;
+  }
+  if (Array.isArray(details)) {
+    return details.length === 0;
+  }
+  return typeof details === "object" && Object.keys(details).length === 0;
+}
+
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
     <>
       <dt className="text-muted-foreground">{label}</dt>
-      <dd className="min-w-0 break-words">{children}</dd>
+      <dd className="min-w-0 break-words [&>span]:gap-1.5">{children}</dd>
     </>
   );
 }

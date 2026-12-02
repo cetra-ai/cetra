@@ -35,7 +35,7 @@ export function useOrgInvites(org: string) {
 const COLUMNS: DataTableColumn<Invite>[] = [
   {
     id: "email",
-    size: 240,
+    size: 220,
     header: "Email",
     enableSorting: false,
     meta: { grow: true },
@@ -53,6 +53,7 @@ const COLUMNS: DataTableColumn<Invite>[] = [
     size: 180,
     header: "Invited by",
     enableSorting: false,
+    meta: { grow: true },
     cell: ({ row }) =>
       row.original.invited_by?.name ??
       row.original.invited_by?.email ?? <span className="text-muted-foreground">—</span>,
@@ -69,7 +70,7 @@ const COLUMNS: DataTableColumn<Invite>[] = [
     size: 160,
     header: "Expires",
     enableSorting: false,
-    cell: ({ row }) => <TimeText value={row.original.expires_at} style="datetime" />,
+    cell: ({ row }) => <TimeText value={row.original.expires_at} style="smart" />,
   },
 ];
 

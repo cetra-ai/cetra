@@ -1,5 +1,4 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { cn } from "cn";
 import { ChevronLeft } from "lucide-react";
 import { RuleForm } from "@/components/alerts/rule-form";
 import { BACK_LINK_CLASS, BackLink } from "@/components/back-link";
@@ -7,6 +6,7 @@ import { Forbidden } from "@/components/forbidden";
 import { ITEM_TITLE_CLASS, PageToolbar, PageToolbarTitle } from "@/components/page-toolbar";
 import { useProject } from "@/components/shell/project-context";
 import type { RuleFormValues } from "@/lib/alerts";
+import { cn } from "@/lib/cn";
 import { canManageAlerts } from "@/lib/roles";
 import { parseNewRuleSearch } from "@/lib/search/alerts";
 
@@ -63,7 +63,7 @@ function NewRulePage() {
         </PageToolbarTitle>
       </PageToolbar>
       <div className="min-h-0 flex-1 overflow-auto">
-        <div className={cn("flex flex-col gap-6 px-3 py-3", "max-w-5xl")}>
+        <div className={cn("flex flex-col gap-6 px-4 py-4", "max-w-5xl")}>
           <RuleForm
             org={org}
             project={project}

@@ -272,17 +272,20 @@ export function AssistantPanel({ layout }: { layout: PanelLayout }) {
 
   const connection =
     usable && status.data
-      ? {
-          name: status.data.connection_name ?? "an LLM connection",
-          detail: [
-            status.data.adapter
-              ? adapterLabel(status.data.adapter, status.data.base_url)
-              : undefined,
-            status.data.model,
-          ]
-            .filter((part): part is string => part !== undefined && part !== "")
-            .join(", "),
-        }
+      ? (() => {
+          const name = status.data.connection_name ?? "an LLM connection";
+          const provider = status.data.adapter
+            ? adapterLabel(status.data.adapter, status.data.base_url)
+            : undefined;
+          const showProvider =
+            provider !== undefined && provider.toLowerCase() !== name.toLowerCase();
+          return {
+            name,
+            detail: [showProvider ? provider : undefined, status.data.model]
+              .filter((part): part is string => part !== undefined && part !== "")
+              .join(", "),
+          };
+        })()
       : undefined;
 
   const stored = detail.data !== undefined ? bubblesOf(detail.data.messages) : [];
@@ -443,8 +446,10 @@ function ConnectionLine({ name, detail }: Connection) {
           </span>
         </button>
       </TooltipTrigger>
-      <TooltipContent className="max-w-64">
-        <Disclosure name={name} detail={detail} />
+      <TooltipContent className="z-[60] max-w-64">
+        <span className="block">
+          <Disclosure name={name} detail={detail} />
+        </span>
       </TooltipContent>
     </Tooltip>
   );
@@ -463,7 +468,7 @@ function EmptyChat({
   onPick: (question: string) => void;
 }) {
   return (
-    <div className="mx-auto flex max-w-sm flex-col items-center gap-4 px-2 py-6 text-center">
+    <div className="mx-auto flex max-w-md flex-col items-center gap-4 px-1 py-6 text-center">
       <span className="flex size-9 items-center justify-center rounded-full bg-muted">
         <Sparkles aria-hidden="true" className="size-4 text-muted-foreground" />
       </span>
@@ -479,7 +484,7 @@ function EmptyChat({
           <li key={question}>
             <button
               type="button"
-              className="w-full rounded-md border px-3 py-2 text-left hover:bg-accent focus-visible:outline-hidden focus-visible:ring-3 focus-visible:ring-ring/50"
+              className="w-full rounded-md border px-2.5 py-2 text-left hover:bg-accent focus-visible:outline-hidden focus-visible:ring-3 focus-visible:ring-ring/50"
               onClick={() => {
                 onPick(question);
               }}

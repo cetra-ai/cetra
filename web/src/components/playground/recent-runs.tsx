@@ -1,5 +1,6 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
+import { History } from "lucide-react";
 import { useState } from "react";
 import { $api, api } from "@/api/client";
 import { projectRef } from "@/api/project-ref";
@@ -44,22 +45,26 @@ export function RecentRuns({
   const openRun = useOpenRun();
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent className="w-full overflow-y-auto sm:max-w-md">
-        <SheetHeader>
+      <SheetContent className="flex w-full flex-col gap-0 overflow-hidden sm:max-w-md">
+        <SheetHeader className="border-b border-border/75">
           <SheetTitle>Recent runs</SheetTitle>
           <SheetDescription>Your playground runs in this project, newest first.</SheetDescription>
         </SheetHeader>
-        {me.isError ? <FormError message="Could not load your runs." /> : null}
-        {open && me.data !== undefined ? (
-          <RunList
-            userId={me.data.user.id}
-            onOpen={(traceId) => {
-              onOpenChange(false);
-              openRun(traceId);
-            }}
-          />
-        ) : null}
-        {open && me.data === undefined && !me.isError ? <Skeleton className="h-40 w-full" /> : null}
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4">
+          {me.isError ? <FormError message="Could not load your runs." /> : null}
+          {open && me.data !== undefined ? (
+            <RunList
+              userId={me.data.user.id}
+              onOpen={(traceId) => {
+                onOpenChange(false);
+                openRun(traceId);
+              }}
+            />
+          ) : null}
+          {open && me.data === undefined && !me.isError ? (
+            <Skeleton className="h-40 w-full" />
+          ) : null}
+        </div>
       </SheetContent>
     </Sheet>
   );
@@ -127,16 +132,29 @@ function RunList({ userId, onOpen }: { userId: string; onOpen: (traceId: string)
   }
   const rows: TraceRow[] = runs.data.pages.flatMap((page) => page.data);
   if (rows.length === 0) {
-    return <p className="text-body text-muted-foreground">No playground runs yet.</p>;
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center gap-2 py-12 text-center">
+        <History aria-hidden="true" className="size-7 text-muted-foreground/60" />
+        <p className="text-body font-medium text-foreground">No playground runs yet.</p>
+        <p className="text-caption text-muted-foreground">
+          Runs you execute here will appear in this list.
+        </p>
+      </div>
+    );
   }
   return (
     <div className="flex flex-col gap-3">
-      <ul className="flex flex-col divide-y">
+      <ul className="flex flex-col divide-y divide-row-line overflow-hidden rounded-lg border border-border/75 bg-card card-elevated">
         {rows.map((row) => (
-          <li key={row.trace_id} className="flex items-center gap-3 py-2">
+          <li
+            key={row.trace_id}
+            className="flex items-center gap-3 px-3 py-2.5 transition-colors hover:bg-row-hover"
+          >
             <div className="flex min-w-0 flex-1 flex-col">
-              <span className="truncate text-body">{row.models[0] ?? "No model"}</span>
-              <span className="text-caption text-muted-foreground">
+              <span className="truncate font-mono text-body font-medium text-foreground">
+                {row.models[0] ?? "No model"}
+              </span>
+              <span className="font-mono text-caption text-muted-foreground tabular-nums">
                 <RelativeTime value={row.start_time} /> · {formatCost(row.cost_total)}
               </span>
             </div>
@@ -145,6 +163,7 @@ function RunList({ userId, onOpen }: { userId: string; onOpen: (traceId: string)
               type="button"
               variant="outline"
               size="sm"
+              className="font-normal text-foreground/80 hover:text-foreground"
               onClick={() => {
                 onOpen(row.trace_id);
               }}

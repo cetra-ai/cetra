@@ -79,11 +79,11 @@ function FixedPreset({
   return (
     <Toggle
       size="sm"
-      className="h-6 px-2"
+      className="h-6 px-2 font-normal text-foreground/75 hover:text-foreground aria-pressed:font-medium aria-pressed:text-foreground"
       pressed={presetActive(filter, preset)}
       onPressedChange={() => onFilter(togglePreset(filter, preset))}
     >
-      {preset.label}
+      <span className="text-body">{preset.label}</span>
     </Toggle>
   );
 }
@@ -139,12 +139,12 @@ function BoundPreset({
         <span className="inline-flex">
           <Toggle
             size="sm"
-            className="h-6 px-2"
+            className="h-6 px-2 font-normal text-foreground/75 hover:text-foreground aria-pressed:font-medium aria-pressed:text-foreground"
             pressed={pressed}
             disabled={disabled}
             onPressedChange={() => onFilter(togglePreset(filter, preset, bound))}
           >
-            {preset.label}
+            <span className="text-body">{preset.label}</span>
           </Toggle>
         </span>
       </TooltipTrigger>
@@ -207,8 +207,12 @@ function HasScorePreset({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Toggle size="sm" className="h-6 px-2" pressed={hasScoreNames(active).length > 0}>
-          Has score
+        <Toggle
+          size="sm"
+          className="h-6 px-2 font-normal text-foreground/75 hover:text-foreground aria-pressed:font-medium aria-pressed:text-foreground"
+          pressed={hasScoreNames(active).length > 0}
+        >
+          <span className="text-body">Has score</span>
         </Toggle>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start">
@@ -245,10 +249,10 @@ function HasIssuePreset({
       <DropdownMenuTrigger asChild>
         <Toggle
           size="sm"
-          className="h-6 px-2"
+          className="h-6 px-2 font-normal text-foreground/75 hover:text-foreground aria-pressed:font-medium aria-pressed:text-foreground"
           pressed={[...active].some((name) => issueIdFromScoreName(name) !== undefined)}
         >
-          Has issue
+          <span className="text-body">Has issue</span>
         </Toggle>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start">

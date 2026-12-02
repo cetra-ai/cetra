@@ -251,3 +251,33 @@ it("shows a dash in the tiles when the stats fail or leave the evaluator out", a
   expect(within(tileOf("Error rate")).getByText("—")).toBeInTheDocument();
   expect(within(tileOf("Result")).getByText("—")).toBeInTheDocument();
 });
+
+it("styles connection-paused rules as error and error-paused rules as warn", async () => {
+  const base = onlineRulesFixture.data[0];
+  if (base === undefined) {
+    throw new Error("the fixture has no rules");
+  }
+  server.use(
+    http.get("/api/v1/projects/:project/online-rules", () =>
+      HttpResponse.json({
+        data: [
+          { ...base, id: "r-conn", name: "ConnRule", enabled: true, paused_reason: "connection" },
+          { ...base, id: "r-err", name: "ErrRule", enabled: true, paused_reason: "errors" },
+        ],
+        next_cursor: null,
+        org_enabled_rules: 2,
+      }),
+    ),
+  );
+  await renderApp(EVALUATOR_URL);
+
+  const table = await screen.findByRole("table", { name: "Rules using this evaluator" });
+  const connRow = within(table).getByRole("link", { name: "ConnRule" }).closest("tr");
+  const errRow = within(table).getByRole("link", { name: "ErrRule" }).closest("tr");
+  expect(connRow).not.toBeNull();
+  expect(errRow).not.toBeNull();
+  expect(within(connRow as HTMLElement).getByText("Paused: connection")).toHaveClass(
+    "text-status-error",
+  );
+  expect(within(errRow as HTMLElement).getByText("Paused: errors")).toHaveClass("text-status-warn");
+});

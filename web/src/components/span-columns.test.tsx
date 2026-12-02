@@ -6,13 +6,18 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type { Schema } from "@/api/types";
 import { DataTable } from "@/components/data-table/data-table";
 import { ProjectProvider } from "@/components/shell/project-context";
 import { orderedSpanColumns, spanColumnSpecs } from "@/components/span-columns";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { TIME_ZONE_STORAGE_KEY } from "@/lib/settings";
 import projectFixture from "../../../fixtures/api/static/project.json";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 function span(overrides: Partial<Schema<"SpanSummary">> = {}): Schema<"SpanSummary"> {
   return {
@@ -108,4 +113,19 @@ it("filters the provider with equals and excludes it from the menu", async () =>
   fireEvent.contextMenu(screen.getByText("openai"));
   fireEvent.click(await screen.findByRole("menuitem", { name: "Exclude: provider != 'openai'" }));
   expect(onFilter).toHaveBeenCalledWith("provider != 'openai'");
+});
+
+it("renders accessible headers without decorative icons and smart start timestamps", async () => {
+  localStorage.setItem(TIME_ZONE_STORAGE_KEY, "utc");
+  vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-11-20T18:00:00.000Z"));
+  await renderSpans(
+    [span({ start_time: "2026-11-20T09:05:07.123000000Z" })],
+    ["start", "name", "duration", "tokens", "cost"],
+    vi.fn(),
+  );
+  for (const label of ["Start", "Name", "Duration", "Tokens", "Cost"]) {
+    const header = screen.getByRole("columnheader", { name: label });
+    expect(header.querySelector("svg")).toBeNull();
+  }
+  expect(screen.getByText("09:05:07").tagName).toBe("TIME");
 });

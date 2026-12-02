@@ -42,6 +42,9 @@ it("shows the latest version", async () => {
   expect(within(labels).getByText("staging")).toBeInTheDocument();
   expect(screen.getByText("language")).toBeInTheDocument();
   expect(screen.getByText("Placeholder: history")).toBeInTheDocument();
+  expect(
+    screen.getByText((_, node) => node?.tagName === "P" && /^Saved /.test(node.textContent ?? "")),
+  ).not.toHaveTextContent(/by —/);
 });
 
 it("shows an older version, and goes back to the latest", async () => {
@@ -150,6 +153,7 @@ it("shows the diff with the previous version", async () => {
   expect(removed.closest("[data-op]")).toHaveAttribute("data-op", "removed");
   const added = within(diff).getByText(/friendly support agent/);
   expect(added.closest("[data-op]")).toHaveAttribute("data-op", "added");
+  expect(screen.getByRole("heading", { name: "Config" })).toBeInTheDocument();
 });
 
 it("sets a label on a version and removes a label", async () => {

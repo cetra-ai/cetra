@@ -40,6 +40,11 @@ const STATUS_LABEL: Record<Status, string> = {
   completed: "Completed",
   skipped: "Skipped",
 };
+const STATUS_PILL: Record<Status, string> = {
+  pending: "border-border/80 bg-muted/60 text-foreground/80",
+  completed: "border-status-ok/25 bg-status-ok/12 text-status-ok",
+  skipped: "border-status-warn/25 bg-status-warn/12 text-status-warn",
+};
 const FALLBACK_REOPEN = "The item could not be reopened";
 const FALLBACK_REMOVE = "The item could not be removed";
 
@@ -125,35 +130,41 @@ export function ItemsTable({
   const columns: DataTableColumn<Item>[] = [
     {
       id: "target",
-      size: 240,
+      size: 196,
       header: "Target",
       enableSorting: false,
       cell: ({ row }) => <TargetCell item={row.original} />,
     },
     {
       id: "status",
-      size: 112,
+      size: 100,
       header: "Status",
       enableSorting: false,
-      cell: ({ row }) => STATUS_LABEL[row.original.status],
+      cell: ({ row }) => (
+        <span
+          className={`inline-flex items-center rounded-full border px-2 py-0.5 leading-none text-caption font-medium ${STATUS_PILL[row.original.status]}`}
+        >
+          {STATUS_LABEL[row.original.status]}
+        </span>
+      ),
     },
     {
       id: "reviewing",
-      size: 144,
+      size: 120,
       header: "Reviewing",
       enableSorting: false,
       cell: ({ row }) => <CreatedBy createdBy={row.original.leased_by_user_id} />,
     },
     {
       id: "done-by",
-      size: 144,
+      size: 120,
       header: "Done by",
       enableSorting: false,
       cell: ({ row }) => <CreatedBy createdBy={row.original.done_by_user_id} />,
     },
     {
       id: "done-at",
-      size: 120,
+      size: 100,
       header: "Done",
       enableSorting: false,
       cell: ({ row }) =>
@@ -161,7 +172,7 @@ export function ItemsTable({
     },
     {
       id: "skip-reason",
-      size: 200,
+      size: 140,
       header: "Skip reason",
       enableSorting: false,
       meta: { grow: true },
@@ -169,14 +180,14 @@ export function ItemsTable({
     },
     {
       id: "added",
-      size: 120,
+      size: 100,
       header: "Added",
       enableSorting: false,
       cell: ({ row }) => <RelativeTime value={row.original.created_at} />,
     },
     {
       id: "actions",
-      size: 232,
+      size: 200,
       header: "",
       enableSorting: false,
       meta: { align: "right" },
@@ -207,7 +218,11 @@ export function ItemsTable({
             onStatusChange(parseQueueSearch({ status: value }).status);
           }}
         >
-          <SelectTrigger aria-label="Status" size="sm" className="w-fit text-body">
+          <SelectTrigger
+            aria-label="Status"
+            size="sm"
+            className="w-fit border-border/50 bg-foreground/[0.04] text-body"
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>

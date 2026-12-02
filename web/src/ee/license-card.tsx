@@ -35,9 +35,9 @@ export function LicenseCard() {
   return (
     <>
       <SettingsCard title="Licence">
-        <dl className="grid grid-cols-[minmax(10rem,max-content)_1fr] gap-x-6 gap-y-2 text-body">
-          <dt className="text-muted-foreground">Status</dt>
-          <dd>
+        <dl className="grid grid-cols-[minmax(14rem,max-content)_1fr] gap-x-8 text-body">
+          <dt className="border-b border-row-line py-2 text-muted-foreground">Status</dt>
+          <dd className="border-b border-row-line py-2">
             {data.status === "grace" ? (
               <TriangleAlert
                 className="mr-1 inline size-4 align-text-bottom text-destructive"
@@ -48,18 +48,18 @@ export function LicenseCard() {
           </dd>
           {data.customer ? (
             <>
-              <dt className="text-muted-foreground">Customer</dt>
-              <dd>{data.customer}</dd>
+              <dt className="border-b border-row-line py-2 text-muted-foreground">Customer</dt>
+              <dd className="border-b border-row-line py-2">{data.customer}</dd>
             </>
           ) : null}
           {data.id ? (
             <>
-              <dt className="text-muted-foreground">Licence id</dt>
-              <dd className="font-mono">{data.id}</dd>
+              <dt className="border-b border-row-line py-2 text-muted-foreground">Licence ID</dt>
+              <dd className="border-b border-row-line py-2 font-mono">{data.id}</dd>
             </>
           ) : null}
-          <dt className="text-muted-foreground">Features</dt>
-          <dd>
+          <dt className="py-2 text-muted-foreground">Features</dt>
+          <dd className="py-2">
             {data.features.length > 0
               ? data.features.map((feature) => FEATURE_NAMES[feature]).join(", ")
               : "None"}

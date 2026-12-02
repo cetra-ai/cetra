@@ -147,10 +147,11 @@ export function AuditLogView({
   return (
     <div className="flex flex-col gap-4">
       {managesStream ? <AuditStreamCard scope={scope} /> : null}
-      <AuditFilters search={search} onUpdate={update} />
-      <div className="flex justify-end">
-        <AuditExportMenu scope={scope} query={query} />
-      </div>
+      <AuditFilters
+        search={search}
+        onUpdate={update}
+        actions={<AuditExportMenu scope={scope} query={query} />}
+      />
 
       {problem?.code === "plan_required" && scope === "instance" ? (
         <p role="note" className="text-body text-muted-foreground">
@@ -170,52 +171,56 @@ export function AuditLogView({
         <p className="text-body text-muted-foreground">No records match these filters.</p>
       ) : (
         <>
-          <Table aria-label="Audit records">
-            <TableHeader>
-              <TableRow>
-                <TableHead>Time</TableHead>
-                <TableHead>Actor</TableHead>
-                <TableHead>Action</TableHead>
-                <TableHead>Target</TableHead>
-                <TableHead>IP</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {records.map((record) => (
-                <TableRow
-                  key={record.id}
-                  className="cursor-pointer"
-                  onClick={() => {
-                    update({ open: record.id });
-                  }}
-                >
-                  <TableCell>
-                    <TimeText value={record.at} style="datetime" />
-                  </TableCell>
-                  <TableCell>
-                    <ActorLabel actor={record.actor} />
-                  </TableCell>
-                  <TableCell>
-                    <button
-                      type="button"
-                      className="font-mono text-left underline-offset-2 hover:underline focus-ring rounded-sm"
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        update({ open: record.id });
-                      }}
-                    >
-                      {record.action}
-                    </button>
-                    {record.outcome === "failure" ? (
-                      <span className="block text-caption text-destructive">failure</span>
-                    ) : null}
-                  </TableCell>
-                  <TableCell>{record.target ? <RefLabel object={record.target} /> : "—"}</TableCell>
-                  <TableCell className="font-mono">{record.ip ?? "—"}</TableCell>
+          <div className="overflow-hidden rounded-lg border border-border/75 bg-card card-elevated">
+            <Table aria-label="Audit records">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Time</TableHead>
+                  <TableHead>Actor</TableHead>
+                  <TableHead>Action</TableHead>
+                  <TableHead>Target</TableHead>
+                  <TableHead>IP</TableHead>
                 </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+              </TableHeader>
+              <TableBody>
+                {records.map((record) => (
+                  <TableRow
+                    key={record.id}
+                    className="cursor-pointer"
+                    onClick={() => {
+                      update({ open: record.id });
+                    }}
+                  >
+                    <TableCell>
+                      <TimeText value={record.at} style="datetime" />
+                    </TableCell>
+                    <TableCell>
+                      <ActorLabel actor={record.actor} />
+                    </TableCell>
+                    <TableCell>
+                      <button
+                        type="button"
+                        className="font-mono text-left underline-offset-2 hover:underline focus-ring rounded-sm"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          update({ open: record.id });
+                        }}
+                      >
+                        {record.action}
+                      </button>
+                      {record.outcome === "failure" ? (
+                        <span className="block text-caption text-destructive">failure</span>
+                      ) : null}
+                    </TableCell>
+                    <TableCell>
+                      {record.target ? <RefLabel object={record.target} /> : "—"}
+                    </TableCell>
+                    <TableCell className="font-mono">{record.ip ?? "—"}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
           {pages.hasNextPage ? (
             <div className="flex justify-center">
               <Button
@@ -246,57 +251,72 @@ export function AuditLogView({
 function AuditFilters({
   search,
   onUpdate,
+  actions,
 }: {
   search: AuditSearch;
   onUpdate: (patch: Partial<AuditSearch>) => void;
+  actions: ReactNode;
 }) {
   return (
-    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-      <SelectField
-        id="audit-period"
-        label="Time"
-        value={search.period}
-        options={RANGE_OPTIONS}
-        disabled={false}
-        onChange={(period) => {
-          onUpdate({ period });
-        }}
-      />
-      <TextFilter
-        id="audit-action"
-        label="Action"
-        placeholder="member., auth.login"
-        value={search.action}
-        onCommit={(next) => {
-          onUpdate({ action: next });
-        }}
-      />
-      <TextFilter
-        id="audit-actor"
-        label="Actor ID"
-        value={search.actor}
-        onCommit={(next) => {
-          onUpdate({ actor: next });
-        }}
-      />
-      <TextFilter
-        id="audit-target"
-        label="Target ID"
-        value={search.target}
-        onCommit={(next) => {
-          onUpdate({ target: next });
-        }}
-      />
-      <SelectField
-        id="audit-outcome"
-        label="Outcome"
-        value={search.outcome ?? "all"}
-        options={OUTCOME_OPTIONS}
-        disabled={false}
-        onChange={(choice) => {
-          onUpdate({ outcome: choice === "all" ? undefined : choice });
-        }}
-      />
+    <div className="flex flex-wrap items-end gap-3">
+      <div className="min-w-[120px] flex-1">
+        <SelectField
+          id="audit-period"
+          label="Time"
+          value={search.period}
+          options={RANGE_OPTIONS}
+          disabled={false}
+          onChange={(period) => {
+            onUpdate({ period });
+          }}
+        />
+      </div>
+      <div className="min-w-[120px] flex-1">
+        <TextFilter
+          id="audit-action"
+          label="Action"
+          placeholder="member., auth.login"
+          value={search.action}
+          onCommit={(next) => {
+            onUpdate({ action: next });
+          }}
+        />
+      </div>
+      <div className="min-w-[120px] flex-1">
+        <TextFilter
+          id="audit-actor"
+          label="Actor ID"
+          placeholder="01900000-…"
+          value={search.actor}
+          onCommit={(next) => {
+            onUpdate({ actor: next });
+          }}
+        />
+      </div>
+      <div className="min-w-[120px] flex-1">
+        <TextFilter
+          id="audit-target"
+          label="Target ID"
+          placeholder="01900000-…"
+          value={search.target}
+          onCommit={(next) => {
+            onUpdate({ target: next });
+          }}
+        />
+      </div>
+      <div className="min-w-[120px] flex-1">
+        <SelectField
+          id="audit-outcome"
+          label="Outcome"
+          value={search.outcome ?? "all"}
+          options={OUTCOME_OPTIONS}
+          disabled={false}
+          onChange={(choice) => {
+            onUpdate({ outcome: choice === "all" ? undefined : choice });
+          }}
+        />
+      </div>
+      <div className="shrink-0">{actions}</div>
     </div>
   );
 }

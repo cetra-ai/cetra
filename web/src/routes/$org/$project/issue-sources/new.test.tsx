@@ -197,3 +197,12 @@ it("names the Starter plan and its limit", async () => {
     "/acme/settings/plan",
   );
 });
+
+it("links Cancel back to the issue sources list and renders inline code in filter help", async () => {
+  await renderApp(NEW_URL);
+
+  const cancel = await screen.findByRole("link", { name: "Cancel" });
+  expect(cancel).toHaveAttribute("href", LIST_URL);
+  const code = screen.getByText("status = 'error'", { selector: "code" });
+  expect(code).toBeInTheDocument();
+});

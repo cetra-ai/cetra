@@ -147,7 +147,7 @@ export function ExperimentDetail({
               {datasetLabel} <span className="text-muted-foreground">(deleted)</span>
             </span>
           )}
-          <StatusBadge experiment={experiment} />
+          {compact ? null : <StatusBadge experiment={experiment} />}
           <span className="text-muted-foreground">
             Created <TimeText value={experiment.created_at} style="datetime" />
           </span>
@@ -160,7 +160,12 @@ export function ExperimentDetail({
             <span className="text-muted-foreground">{`${experiment.repetitions} repetitions`}</span>
           ) : null}
           {previousId === undefined ? null : (
-            <Button variant="outline" size="xs" asChild>
+            <Button
+              variant="outline"
+              size="xs"
+              className="font-normal text-foreground/80 hover:text-foreground"
+              asChild
+            >
               <Link
                 to="/$org/$project/experiments/compare"
                 params={{ org, project }}
@@ -172,7 +177,10 @@ export function ExperimentDetail({
           )}
         </div>
         {experiment.status === "failed" ? (
-          <div role="alert" className="rounded-md border border-status-error px-3 py-2 text-ui">
+          <div
+            role="alert"
+            className="rounded-lg border border-status-error/30 bg-status-error/10 px-3 py-2 text-body"
+          >
             {`The run failed: ${experiment.error ?? "no error was recorded"}`}
           </div>
         ) : null}

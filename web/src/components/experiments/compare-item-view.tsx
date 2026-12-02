@@ -11,13 +11,19 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
-import { DIRECTION_CLASS, deltaDirection, deltaText, itemShortId } from "@/lib/experiments";
+import { deltaDirection, deltaText, itemShortId } from "@/lib/experiments";
 import { formatDuration } from "@/lib/format";
 import { ExperimentColumnHeader, scoreDataTypes } from "./compare-table";
 import { useArrowStep, ValueView } from "./item-view";
 import { OutputDiff } from "./output-diff";
 
 type Cell = Schema<"CompareCell">;
+
+const DELTA_PILL_CLASS = {
+  better: "border-status-ok/25 bg-status-ok/12 text-status-ok",
+  worse: "border-status-error/25 bg-status-error/12 text-status-error",
+  same: "border-border/75 bg-foreground/[0.04] text-muted-foreground",
+} as const;
 
 /**
  * One item of a comparison in a right-hand sheet: its input and expected output, then one column
@@ -182,7 +188,7 @@ function CellColumn({
                   {showDelta ? (
                     <Badge
                       variant="outline"
-                      className={DIRECTION_CLASS[deltaDirection(value - baseValue, dataType)]}
+                      className={`font-mono ${DELTA_PILL_CLASS[deltaDirection(value - baseValue, dataType)]}`}
                     >
                       {deltaText(value - baseValue, dataType)}
                     </Badge>

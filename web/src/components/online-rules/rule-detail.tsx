@@ -76,7 +76,9 @@ export function ResumeButton({
     <div className="flex flex-col items-end gap-1">
       <Button
         type="button"
+        variant="outline"
         size={size}
+        className="font-normal text-foreground/85 hover:text-foreground"
         disabled={resume.isPending}
         onClick={() => {
           resume.mutate(
@@ -199,11 +201,16 @@ export function RuleDetail({ rule }: { rule: Rule }) {
 
       <section aria-label="Last 24 hours" className="flex flex-col gap-2">
         <h2 className="text-body font-medium">Last 24 hours</h2>
-        <dl className="flex flex-wrap gap-6 text-body">
+        <dl className="grid grid-cols-2 gap-2 text-body sm:grid-cols-5">
           {COUNT_LABELS.map(([key, label]) => (
-            <div key={key} className="flex flex-col">
+            <div
+              key={key}
+              className="flex flex-col gap-0.5 rounded-lg border border-border/75 bg-card card-elevated px-3 py-2"
+            >
               <dt className="text-caption text-muted-foreground">{label}</dt>
-              <dd className="text-title tabular-nums">{rule.jobs_last_24h[key]}</dd>
+              <dd className="font-mono text-title font-semibold tabular-nums">
+                {rule.jobs_last_24h[key]}
+              </dd>
             </div>
           ))}
         </dl>
@@ -229,6 +236,7 @@ export function RuleDetail({ rule }: { rule: Rule }) {
               <Button
                 type="button"
                 variant="outline"
+                className="font-normal text-foreground/80 hover:text-foreground"
                 disabled={reason !== undefined}
                 onClick={() => {
                   setBackfillOpen(true);

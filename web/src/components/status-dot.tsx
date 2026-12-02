@@ -1,5 +1,5 @@
-import { cn } from "cn";
 import type { Schema } from "@/api/types";
+import { cn } from "@/lib/cn";
 
 const STYLES = {
   ok: "bg-status-ok",

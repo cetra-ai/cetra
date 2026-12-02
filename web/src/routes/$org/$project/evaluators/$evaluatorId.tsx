@@ -124,6 +124,7 @@ function EvaluatorPage() {
               type="button"
               variant="outline"
               size="sm"
+              className="border-destructive/30 font-normal text-destructive hover:bg-destructive/10 hover:text-destructive"
               disabled={!canManage}
               onClick={() => {
                 setDeleteFailure(undefined);
@@ -166,10 +167,16 @@ function EvaluatorPage() {
             <span className="max-w-64 truncate text-body font-medium">{evaluator.name}</span>
           </TopBarCrumb>
           <Tabs value={tab} onValueChange={chooseTab} className="flex flex-col gap-4">
-            <TabsList>
-              <TabsTrigger value="overview">Overview</TabsTrigger>
-              <TabsTrigger value="config">Configuration</TabsTrigger>
-              <TabsTrigger value="history">History</TabsTrigger>
+            <TabsList variant="line" className="h-8 w-full justify-start border-b border-border/75">
+              <TabsTrigger value="overview">
+                <span className="text-body">Overview</span>
+              </TabsTrigger>
+              <TabsTrigger value="config">
+                <span className="text-body">Configuration</span>
+              </TabsTrigger>
+              <TabsTrigger value="history">
+                <span className="text-body">History</span>
+              </TabsTrigger>
             </TabsList>
             <TabsContent value="overview">
               <EvaluatorOverview org={org} project={project} evaluator={evaluator} />

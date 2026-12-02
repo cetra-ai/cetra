@@ -1,9 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
-import { cn } from "cn";
 import { type ComponentProps, createContext, type ReactNode, useContext, useMemo } from "react";
 import { liveScoreDefinitionsQuery } from "@/api/queries-evaluation";
 import type { Schema } from "@/api/types";
 import { useProject } from "@/components/shell/project-context";
+import { cn } from "@/lib/cn";
 import { averageGoodness, goodness, type ScoreTone, toneOf } from "@/lib/score-tone";
 
 const TONE_CLASSES: Record<ScoreTone, string> = {
@@ -55,8 +55,21 @@ function Toned({
   ...rest
 }: { g: number | undefined; text: string } & ComponentProps<"span">) {
   const tone = g === undefined ? undefined : toneOf(g);
+  const isGlyph = text === "✓" || text === "✗";
+  const pillClass =
+    tone === undefined
+      ? undefined
+      : isGlyph
+        ? [
+            "inline-flex size-5 shrink-0 items-center justify-center rounded-full border text-caption font-semibold",
+            TONE_CLASSES[tone],
+          ]
+        : [
+            "inline-block max-w-full truncate align-middle rounded-full border px-2 py-[3px] text-caption leading-none font-medium",
+            TONE_CLASSES[tone],
+          ];
   return (
-    <span {...rest} className={cn(className, tone && ["rounded-sm px-1", TONE_CLASSES[tone]])}>
+    <span {...rest} className={cn(className, pillClass)}>
       {text}
     </span>
   );

@@ -38,15 +38,20 @@ export function PayloadView({
   const serialized = serializedPayload(payload);
   const capped = serialized.chars > RENDER_CAP && mode === "pretty" && !force;
   return (
-    <section className="flex min-w-0 flex-col gap-1">
+    <section className="flex min-w-0 flex-col gap-1.5">
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="text-body font-medium">{label}</h3>
-        <Badge variant="outline" className="h-4 px-1.5 text-caption text-muted-foreground">
+        <Badge
+          variant="secondary"
+          className="h-4 rounded-full bg-muted/60 px-2 text-caption font-normal text-muted-foreground"
+        >
           {payload.format}
         </Badge>
         <span className="text-caption text-muted-foreground">{serialized.chars} chars</span>
-        <CopyButton value={serialized.raw} label={label} />
-        <FormatSwitch value={mode} onChange={setMode} />
+        <div className="ml-auto flex items-center gap-2">
+          <CopyButton value={serialized.raw} label={label} />
+          <FormatSwitch value={mode} onChange={setMode} />
+        </div>
       </div>
       {capped ? (
         <div className="flex flex-wrap items-center gap-2 text-body">
@@ -59,8 +64,8 @@ export function PayloadView({
         // Messages bring their own cards, one per role.
         <PayloadBody payload={payload} mode={mode} serialized={serialized} />
       ) : (
-        // Text and JSON sit in the same card as a message, without a role header.
-        <div className="rounded-md border border-l-2 border-l-muted-foreground/40 bg-card px-3 py-2">
+        // Text and JSON sit in a subtle recessed surface card.
+        <div className="rounded-lg border border-border/80 bg-foreground/[0.025] px-3.5 py-2.5">
           <PayloadBody payload={payload} mode={mode} serialized={serialized} />
         </div>
       )}

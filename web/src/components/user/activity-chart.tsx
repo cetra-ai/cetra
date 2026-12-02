@@ -32,7 +32,11 @@ export function ActivityChart({
 }) {
   const rows = activityBuckets(values, from, to);
   if (rows.every((row) => row.count === null)) {
-    return <p className="text-muted-foreground">No activity</p>;
+    return (
+      <div className="rounded-md border border-dashed border-border/75 bg-foreground/[0.015] px-3 py-4 text-center">
+        <p className="text-caption text-muted-foreground">No activity</p>
+      </div>
+    );
   }
   return <CountBarChart rows={rows} label="Activity" seriesLabel="Traces" maxBarSize={12} />;
 }

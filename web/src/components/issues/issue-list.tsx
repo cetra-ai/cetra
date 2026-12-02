@@ -3,7 +3,6 @@ import type { Schema } from "@/api/types";
 import { DataTable, type DataTableColumn } from "@/components/data-table/data-table";
 import { IssueStateBadge } from "@/components/issues/issue-state-badge";
 import { RelativeTime } from "@/components/relative-time";
-import { Badge } from "@/components/ui/badge";
 
 type Issue = Schema<"Issue">;
 
@@ -17,26 +16,31 @@ function activityText(issue: Issue): string {
 const COLUMNS: DataTableColumn<Issue>[] = [
   {
     id: "title",
-    size: 360,
+    size: 248,
     header: "Title",
     enableSorting: false,
+    meta: { grow: true },
     cell: ({ row }) => (
       <span className="flex min-w-0 items-center gap-2">
-        <span className="truncate font-medium">{row.original.title}</span>
-        {row.original.regressed ? <Badge variant="destructive">Regressed</Badge> : null}
+        <span className="truncate font-medium text-foreground">{row.original.title}</span>
+        {row.original.regressed ? (
+          <span className="inline-flex shrink-0 items-center rounded-full border border-status-error/30 bg-status-error/15 px-2 py-0.5 text-caption font-medium text-status-error">
+            Regressed
+          </span>
+        ) : null}
       </span>
     ),
   },
   {
     id: "source",
-    size: 140,
+    size: 132,
     header: "Source",
     enableSorting: false,
-    cell: ({ row }) => row.original.source_name,
+    cell: ({ row }) => <span className="text-muted-foreground">{row.original.source_name}</span>,
   },
   {
     id: "state",
-    size: 128,
+    size: 112,
     header: "State",
     enableSorting: false,
     cell: ({ row }) => <IssueStateBadge state={row.original.state} />,
@@ -46,21 +50,33 @@ const COLUMNS: DataTableColumn<Issue>[] = [
     size: 224,
     header: "Last 24 h",
     enableSorting: false,
-    cell: ({ row }) => activityText(row.original),
+    cell: ({ row }) => (
+      <span className="font-mono text-caption text-muted-foreground tabular-nums">
+        {activityText(row.original)}
+      </span>
+    ),
   },
   {
     id: "last_seen",
-    size: 176,
+    size: 120,
     header: "Last seen",
     enableSorting: false,
-    cell: ({ row }) => <RelativeTime value={row.original.last_seen} />,
+    cell: ({ row }) => (
+      <span className="font-mono text-caption text-muted-foreground tabular-nums">
+        <RelativeTime value={row.original.last_seen} />
+      </span>
+    ),
   },
   {
     id: "first_seen",
-    size: 176,
+    size: 120,
     header: "First seen",
     enableSorting: false,
-    cell: ({ row }) => <RelativeTime value={row.original.first_seen} />,
+    cell: ({ row }) => (
+      <span className="font-mono text-caption text-muted-foreground tabular-nums">
+        <RelativeTime value={row.original.first_seen} />
+      </span>
+    ),
   },
 ];
 
@@ -87,6 +103,7 @@ export function IssueList({
       columns={COLUMNS}
       rows={rows}
       getRowId={(row) => row.id}
+      rowTone={(row) => (row.state === "open" ? "error" : undefined)}
       onActivate={(row) => {
         onOpen(row.id);
       }}

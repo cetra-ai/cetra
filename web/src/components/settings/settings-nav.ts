@@ -76,7 +76,7 @@ export const orgSettingsNav = [
     to: "/$org/settings/assistant",
     label: "Assistant",
     icon: Bot,
-    description: "Turn on the in-app assistant and pick its model.",
+    description: "Turn on the in-app assistant and pick its model",
     keywords: ["assistant", "ai", "chat", "copilot"],
     ownerOnly: false,
     adminOnly: false,

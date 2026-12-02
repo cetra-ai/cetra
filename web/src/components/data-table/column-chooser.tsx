@@ -41,8 +41,13 @@ export function ColumnChooser({
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <Button type="button" variant="outline" size="xs">
-          Columns
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          className="font-normal text-foreground/85 hover:text-foreground"
+        >
+          <span className="text-body">Columns</span>
         </Button>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-56 gap-2 p-2">

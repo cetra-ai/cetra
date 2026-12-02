@@ -37,6 +37,9 @@ it("opens the palette with Ctrl/Cmd+K and shows the platform's key", async () =>
   expect(screen.getByText("Ctrl+K")).toBeInTheDocument();
   const dialog = await openPalette(user);
   expect(within(dialog).getByRole("combobox")).toBeInTheDocument();
+  expect(within(dialog).getByText("↑↓ Navigate")).toBeInTheDocument();
+  expect(within(dialog).getByText("↵ Open")).toBeInTheDocument();
+  expect(within(dialog).getByText("Esc Close")).toBeInTheDocument();
 });
 
 it("navigates to a project by name", async () => {

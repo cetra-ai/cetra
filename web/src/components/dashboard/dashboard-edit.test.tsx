@@ -391,7 +391,8 @@ it("keeps the draft when only the search changes, and asks when the dashboard ch
   await user.click(screen.getByRole("button", { name: `Actions for ${ERROR_RATE}` }));
   await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
 
-  await user.selectOptions(screen.getByRole("combobox", { name: "Group by" }), "model");
+  await user.click(screen.getByRole("combobox", { name: "Group by" }));
+  await user.click(await screen.findByRole("option", { name: "Model" }));
   expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   expect(router.state.location.search).toMatchObject({ group: "model" });
   expect(screen.getByRole("button", { name: "Save" })).toBeInTheDocument();

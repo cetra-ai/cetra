@@ -12,7 +12,12 @@ export function ExamplesMenu({ onPick }: { onPick: (example: SqlExample) => void
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button type="button" variant="outline" size="xs">
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          className="font-normal text-foreground/80 hover:text-foreground"
+        >
           <BookOpen />
           Examples
         </Button>

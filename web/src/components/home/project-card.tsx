@@ -34,14 +34,14 @@ export function ProjectCard({
     <article
       aria-label={project.name}
       onClick={openOnBodyClick}
-      className="relative flex cursor-pointer flex-col gap-3 rounded-md border bg-card p-3 transition-colors hover:border-foreground/20 focus-within:border-foreground/20"
+      className="relative flex cursor-pointer flex-col gap-3 rounded-lg border bg-card card-elevated p-4 transition-colors hover:border-primary/35 focus-within:border-primary/35"
     >
       <div className="flex items-start justify-between gap-2">
         <div className="flex min-w-0 flex-col">
           <Link
             to="/$org/$project/traces"
             params={{ org, project: project.slug }}
-            className="focus-ring truncate rounded-sm text-ui font-medium hover:underline after:absolute after:inset-0 after:rounded-md after:content-['']"
+            className="focus-ring truncate rounded-sm text-ui font-medium hover:underline after:absolute after:inset-0 after:rounded-lg after:content-['']"
           >
             {project.name}
           </Link>

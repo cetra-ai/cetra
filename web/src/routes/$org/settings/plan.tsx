@@ -277,7 +277,7 @@ function PlanDetails({
       {selling === undefined ? null : (
         <>
           <PlanCards offers={selling} entitlements={entitlements} />
-          <div className="grid items-start gap-4 lg:grid-cols-2">
+          <div className="grid items-stretch gap-4 lg:grid-cols-2">
             <AddOnCards offers={selling} entitlements={entitlements} />
             <CreditsCard offers={selling} entitlements={entitlements} />
           </div>
@@ -288,11 +288,11 @@ function PlanDetails({
       {offers.status === "error" ? (
         <>
           <SettingsCard title="Features">
-            <ul className="flex flex-col divide-y rounded-md border">
+            <ul className="flex flex-col divide-y divide-row-line rounded-lg border border-border/75 bg-foreground/[0.025]">
               {FEATURES.map((feature) => (
                 <li
                   key={feature}
-                  className="flex items-center justify-between gap-4 px-3 py-2 text-body"
+                  className="flex items-center justify-between gap-4 px-3.5 py-2.5 text-body transition-colors hover:bg-row-hover"
                 >
                   <span>{FEATURE_NAMES[feature]}</span>
                   {allows(feature) ? (
@@ -359,17 +359,28 @@ function KeyLimits({ limits }: { limits: Entitlements["limits"] }) {
     ["Seats", statLimit(limits.max_seats)],
     ["Projects", statLimit(limits.max_projects)],
   ];
-  return <Stats label="Plan limits" stats={stats} />;
+  return <Stats label="Plan limits" stats={stats} mono={false} />;
 }
 
 /** A row of small labelled figures. */
-function Stats({ label, stats }: { label: string; stats: [string, string][] }) {
+function Stats({
+  label,
+  stats,
+  mono = true,
+}: {
+  label: string;
+  stats: [string, string][];
+  mono?: boolean;
+}) {
   return (
     <dl aria-label={label} className="grid grid-cols-[repeat(auto-fit,minmax(7rem,1fr))] gap-2">
       {stats.map(([name, value]) => (
-        <div key={name} className="flex flex-col gap-0.5 rounded-md bg-muted/60 px-3 py-2">
+        <div
+          key={name}
+          className="flex flex-col gap-0.5 rounded-md border border-border/60 bg-foreground/[0.025] px-3 py-2"
+        >
           <dt className="text-caption text-muted-foreground">{name}</dt>
-          <dd className="text-body tabular-nums">{value}</dd>
+          <dd className={`${mono ? "font-mono " : ""}text-body tabular-nums`}>{value}</dd>
         </div>
       ))}
     </dl>

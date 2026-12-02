@@ -7,6 +7,13 @@ import { FilterBar } from "@/components/filter-bar/filter-bar";
 import { filterMessage } from "@/components/filter-bar/logic";
 import { ListToolbar } from "@/components/list-toolbar";
 import { useProject } from "@/components/shell/project-context";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useDashboardStore } from "@/lib/dashboards/store";
@@ -296,6 +303,8 @@ function andAll(parts: readonly (string | undefined)[]): string | undefined {
   return kept.length > 0 ? kept.join(" AND ") : undefined;
 }
 
+const GROUP_NONE = "__none__";
+
 function GroupBy({
   value,
   onChange,
@@ -304,25 +313,31 @@ function GroupBy({
   onChange: (group: DashboardSearch["group"]) => void;
 }) {
   return (
-    <label className="flex shrink-0 items-center gap-1.5 text-muted-foreground text-caption">
+    <div className="flex shrink-0 items-center gap-1.5 text-caption text-muted-foreground">
       <span id="dashboard-group-label">Group by</span>
-      <select
-        aria-labelledby="dashboard-group-label"
-        className="focus-ring h-6 rounded-md border border-border bg-background px-1.5 text-foreground text-caption"
-        value={value ?? ""}
-        onChange={(event) => {
-          const next = event.target.value;
+      <Select
+        value={value ?? GROUP_NONE}
+        onValueChange={(next) => {
           onChange(
             next === "model" || next === "environment" || next === "release" ? next : undefined,
           );
         }}
       >
-        <option value="">None</option>
-        <option value="model">Model</option>
-        <option value="environment">Environment</option>
-        <option value="release">Release</option>
-      </select>
-    </label>
+        <SelectTrigger
+          size="sm"
+          aria-labelledby="dashboard-group-label"
+          className="min-w-20 gap-1 border-border/75 bg-background px-2 text-foreground data-[size=sm]:h-6 [&_svg]:size-3.5"
+        >
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent position="popper" sideOffset={4} align="end">
+          <SelectItem value={GROUP_NONE}>None</SelectItem>
+          <SelectItem value="model">Model</SelectItem>
+          <SelectItem value="environment">Environment</SelectItem>
+          <SelectItem value="release">Release</SelectItem>
+        </SelectContent>
+      </Select>
+    </div>
   );
 }
 

@@ -8,7 +8,17 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { clearHistory, type HistoryEntry, historyLabel, readHistory } from "@/lib/sql/history";
+import { clearHistory, type HistoryEntry, readHistory } from "@/lib/sql/history";
+
+/** The first non-empty line of a query, left whole so CSS `truncate` handles the ellipsis. */
+function firstLine(query: string): string {
+  return (
+    query
+      .split("\n")
+      .find((item) => item.trim().length > 0)
+      ?.trim() ?? ""
+  );
+}
 
 export function HistoryMenu({
   projectRef,
@@ -27,12 +37,17 @@ export function HistoryMenu({
       }}
     >
       <DropdownMenuTrigger asChild>
-        <Button type="button" variant="outline" size="xs">
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          className="font-normal text-foreground/80 hover:text-foreground"
+        >
           <Clock />
           History
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="min-w-72">
+      <DropdownMenuContent align="end" className="w-96 max-w-[calc(100vw-2rem)]">
         {entries.length === 0 ? <DropdownMenuItem disabled>No runs yet</DropdownMenuItem> : null}
         {entries.map((entry) => (
           <DropdownMenuItem
@@ -40,8 +55,10 @@ export function HistoryMenu({
             title={entry.query}
             onSelect={() => onPick(entry)}
           >
-            <span className="min-w-0 flex-1 truncate font-mono">{historyLabel(entry.query)}</span>
-            <span className="text-muted-foreground">
+            <span className="min-w-0 flex-1 truncate font-mono text-caption">
+              {firstLine(entry.query)}
+            </span>
+            <span className="shrink-0 font-mono text-caption text-muted-foreground tabular-nums">
               {entry.rows === undefined
                 ? "failed"
                 : `${entry.rows} ${entry.rows === 1 ? "row" : "rows"}`}

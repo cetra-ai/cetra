@@ -6,7 +6,7 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type { Schema } from "@/api/types";
 import { DataTable } from "@/components/data-table/data-table";
 import { ScoreDefinitionsProvider } from "@/components/score-badge";
@@ -18,7 +18,12 @@ import {
 import { ProjectProvider } from "@/components/shell/project-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { SESSION_COLUMN_IDS } from "@/lib/search/sessions";
+import { TIME_ZONE_STORAGE_KEY } from "@/lib/settings";
 import projectFixture from "../../../fixtures/api/static/project.json";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 const TWO_HOURS_AGO = new Date(Date.now() - 2 * 3_600_000).toISOString();
 
@@ -89,7 +94,7 @@ it("shows the first message, error rate, last answer and relative last activity"
   const grid = screen.getByRole("grid", { name: "Sessions" });
   expect(within(grid).getByText("How do I reset my password?")).toBeInTheDocument();
   expect(within(grid).getByText("Done, check your inbox.")).toBeInTheDocument();
-  expect(within(grid).getByText("25%")).toHaveClass("text-destructive");
+  expect(within(grid).getByText("25%")).toHaveClass("text-status-error");
   const time = within(grid).getByText("2h ago");
   expect(time.tagName).toBe("TIME");
   expect(time.getAttribute("title")).toBeTruthy();
@@ -112,7 +117,7 @@ it("draws inline bars on traces, tokens and cost", () => {
 
 it("gives the first message the remaining width, and keeps other columns fixed", () => {
   renderColumns([session()], ["session", "first_message", "traces"]);
-  expect(headerRow("Sessions").style.gridTemplateColumns).toBe("160px minmax(360px, 1fr) 72px");
+  expect(headerRow("Sessions").style.gridTemplateColumns).toBe("160px minmax(240px, 1fr) 72px");
 });
 
 it("shows first message by default and keeps last answer hidden", () => {
@@ -174,4 +179,16 @@ it("filters the user from the right-click menu", async () => {
   fireEvent.contextMenu(screen.getByText("user-42"));
   fireEvent.click(await screen.findByRole("menuitem", { name: "Filter: user_id = 'user-42'" }));
   expect(onFilter).toHaveBeenCalledWith("user_id = 'user-42'");
+});
+
+it("renders accessible headers without decorative icons and smart start timestamps at 132px", () => {
+  localStorage.setItem(TIME_ZONE_STORAGE_KEY, "utc");
+  vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-11-20T18:00:00.000Z"));
+  renderColumns([session()], ["start", "session", "traces", "cost"]);
+  for (const label of ["Start", "Session", "Traces", "Cost"]) {
+    const header = screen.getByRole("columnheader", { name: label });
+    expect(header.querySelector("svg")).toBeNull();
+  }
+  expect(headerRow("Sessions").style.gridTemplateColumns).toBe("132px 160px 72px 92px");
+  expect(screen.getByText("Jan 1, 10:00").tagName).toBe("TIME");
 });

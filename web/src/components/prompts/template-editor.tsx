@@ -91,7 +91,7 @@ function TextTemplate({
     <div className="flex flex-col gap-1.5">
       <Textarea
         aria-label="Template"
-        className="font-mono text-body"
+        className="border-border/75 bg-foreground/[0.025] font-mono text-body"
         spellCheck={false}
         rows={10}
         value={value}
@@ -194,13 +194,13 @@ function ChatTemplate({
               <li
                 // biome-ignore lint/suspicious/noArrayIndexKey: the rows are edited in place and have no id
                 key={index}
-                className="flex flex-col gap-1.5 rounded-md border p-3"
+                className="flex flex-col gap-1.5 rounded-lg border border-dashed border-border/75 bg-foreground/[0.025] p-3"
               >
                 <div className="flex items-center gap-2">
                   <span className="text-caption text-muted-foreground">Placeholder</span>
                   <Input
                     aria-label={`Name of placeholder ${number}`}
-                    className="h-7 w-48 text-body"
+                    className="h-7 w-48 border-border/50 bg-foreground/[0.04] font-mono text-body"
                     value={entry.name}
                     disabled={disabled}
                     aria-invalid={entryMessage ? true : undefined}
@@ -220,9 +220,9 @@ function ChatTemplate({
             <li
               // biome-ignore lint/suspicious/noArrayIndexKey: the rows are edited in place and have no id
               key={index}
-              className="flex flex-col gap-1.5 rounded-md border p-3"
+              className="flex flex-col overflow-hidden rounded-lg border border-border/75 bg-card card-elevated"
             >
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 border-b border-row-line bg-surface/50 px-3 py-1.5">
                 <Select
                   value={entry.role}
                   disabled={disabled}
@@ -243,21 +243,23 @@ function ChatTemplate({
                 </Select>
                 <div className="ml-auto">{controls}</div>
               </div>
-              <Textarea
-                aria-label={`Content of message ${number}`}
-                className="font-mono text-body"
-                spellCheck={false}
-                rows={3}
-                value={entry.content}
-                disabled={disabled}
-                aria-invalid={entryMessage ? true : undefined}
-                onChange={(event) => {
-                  replaceAt(index, { role: entry.role, content: event.target.value });
-                }}
-              />
-              {entryMessage ? (
-                <p className="text-caption text-destructive">{entryMessage}</p>
-              ) : null}
+              <div className="flex flex-col gap-1.5 p-3">
+                <Textarea
+                  aria-label={`Content of message ${number}`}
+                  className="border-border/60 bg-foreground/[0.025] font-mono text-body"
+                  spellCheck={false}
+                  rows={3}
+                  value={entry.content}
+                  disabled={disabled}
+                  aria-invalid={entryMessage ? true : undefined}
+                  onChange={(event) => {
+                    replaceAt(index, { role: entry.role, content: event.target.value });
+                  }}
+                />
+                {entryMessage ? (
+                  <p className="text-caption text-destructive">{entryMessage}</p>
+                ) : null}
+              </div>
             </li>
           );
         })}

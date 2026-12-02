@@ -272,3 +272,28 @@ it("stops the hover line at the last row and hides it below the rows", () => {
     HTMLElement.prototype.getBoundingClientRect = original;
   }
 });
+
+it("adds spacing before the error status dot", () => {
+  const errorSpans = [
+    { ...SPANS[0], span: { ...SPANS[0]?.span, status: "error" } },
+  ] as unknown as Schema<"TreeSpan">[];
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ProjectProvider
+        value={{ org: "acme", project: "support-bot", ref: "p1", data: {} as Schema<"Project"> }}
+      >
+        <TreeGrid
+          spans={errorSpans}
+          trace={TRACE}
+          selectedSpanId="s1"
+          onSelectSpan={() => {}}
+          mode="tree"
+          onMode={() => {}}
+          timeline={false}
+        />
+      </ProjectProvider>
+    </QueryClientProvider>,
+  );
+  const srOnly = screen.getByText("error");
+  expect(srOnly.parentElement?.parentElement).toHaveClass("ml-1.5");
+});

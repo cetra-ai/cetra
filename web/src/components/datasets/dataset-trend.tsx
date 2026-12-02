@@ -1,9 +1,9 @@
 import { Link } from "@tanstack/react-router";
-import { cn } from "cn";
 import { createContext, type ReactNode, useContext } from "react";
 import type { Schema } from "@/api/types";
 import { useProject } from "@/components/shell/project-context";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { cn } from "@/lib/cn";
 
 export type ExperimentTrend = Schema<"ExperimentTrend">;
 type ScoreMean = Schema<"ExperimentScoreMean">;
@@ -256,7 +256,7 @@ export function ExperimentTrendChart({
             points={errors}
             label="Error rate over the last experiments"
             domain={[0, 1]}
-            className="h-8 w-full"
+            className="h-8 w-full text-status-error"
             renderPoint={renderPoint}
           />
         </div>

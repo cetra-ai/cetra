@@ -67,14 +67,14 @@ export function FormatSwitch({
   onChange: (mode: PayloadMode) => void;
 }) {
   return (
-    <fieldset className="inline-flex items-center gap-1 border-0 p-0">
+    <fieldset className="inline-flex items-center rounded-md border border-border/70 bg-foreground/[0.04] p-0.5">
       <legend className="sr-only">Payload format</legend>
       {MODES.map((item) => (
         <button
           key={item.mode}
           type="button"
           aria-pressed={value === item.mode}
-          className="h-5 rounded px-1.5 text-body text-muted-foreground aria-pressed:bg-muted aria-pressed:text-foreground"
+          className="h-5 rounded-[4px] px-2 text-caption font-normal text-muted-foreground transition-colors hover:text-foreground aria-pressed:bg-muted aria-pressed:font-medium aria-pressed:text-foreground"
           onClick={() => onChange(item.mode)}
         >
           {item.label}

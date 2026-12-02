@@ -11,6 +11,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/cn";
 import { parseJsonField, prettyJson } from "@/lib/datasets";
 import type { Entry, Message, Part, Role } from "@/lib/playground";
 import { uuidv7 } from "@/lib/uuid";
@@ -23,6 +24,14 @@ const TEXT_PLACEHOLDER: Record<Role, string> = {
   user: "User message…",
   assistant: "Assistant reply…",
   tool: "",
+};
+
+/** Subtle left border accent by message role. */
+const ROLE_BORDER: Record<Role, string> = {
+  system: "border-l-2 border-l-cat-4",
+  user: "border-l-2 border-l-primary",
+  assistant: "border-l-2 border-l-cat-2",
+  tool: "border-l-2 border-l-cat-3",
 };
 
 type MessageEditorProps = {
@@ -163,14 +172,22 @@ export const MessageEditor = memo(function MessageEditor({
           const noun = isPlaceholder(entry) ? "placeholder" : "message";
           const error = errors[index];
           return (
-            <li key={rowIds.current[index]} className="flex flex-col gap-1.5 rounded-md border p-3">
-              <div className="flex items-center gap-2">
+            <li
+              key={rowIds.current[index]}
+              className={cn(
+                "flex flex-col overflow-hidden rounded-lg border border-border/75 bg-card card-elevated",
+                isPlaceholder(entry)
+                  ? "border-l-2 border-l-muted-foreground/40"
+                  : ROLE_BORDER[entry.role],
+              )}
+            >
+              <div className="flex items-center gap-2 border-b border-row-line bg-surface/50 px-3 py-1.5">
                 {isPlaceholder(entry) ? (
                   <>
                     <Badge variant="secondary">Placeholder</Badge>
                     <Input
                       aria-label={`Name of placeholder ${number}`}
-                      className="h-7 w-48 text-body"
+                      className="h-7 w-48 border-border/50 bg-foreground/[0.04] font-mono text-body"
                       value={entry.name}
                       onChange={(event) => {
                         const name = event.target.value;
@@ -247,32 +264,39 @@ export const MessageEditor = memo(function MessageEditor({
                   </Button>
                 </div>
               </div>
-              {isPlaceholder(entry) ? null : editsAsParts(entry) ? (
-                <PartsEditor
-                  number={number}
-                  parts={entry.parts}
-                  onChange={(parts) => {
-                    replaceAt(index, { role: entry.role, parts });
-                  }}
-                />
-              ) : (
-                <Textarea
-                  aria-label={`Text of message ${number}`}
-                  className="font-mono text-body"
-                  spellCheck={false}
-                  rows={3}
-                  placeholder={TEXT_PLACEHOLDER[entry.role]}
-                  value={textOfParts(entry.parts)}
-                  aria-invalid={error ? true : undefined}
-                  onChange={(event) => {
-                    replaceAt(index, {
-                      role: entry.role,
-                      parts: [{ type: "text", content: event.target.value }],
-                    });
-                  }}
-                />
+              {isPlaceholder(entry) ? null : (
+                <div className="flex flex-col gap-1.5 p-2.5">
+                  {editsAsParts(entry) ? (
+                    <PartsEditor
+                      number={number}
+                      parts={entry.parts}
+                      onChange={(parts) => {
+                        replaceAt(index, { role: entry.role, parts });
+                      }}
+                    />
+                  ) : (
+                    <Textarea
+                      aria-label={`Text of message ${number}`}
+                      className="border-border/60 bg-foreground/[0.025] font-mono text-body"
+                      spellCheck={false}
+                      rows={3}
+                      placeholder={TEXT_PLACEHOLDER[entry.role]}
+                      value={textOfParts(entry.parts)}
+                      aria-invalid={error ? true : undefined}
+                      onChange={(event) => {
+                        replaceAt(index, {
+                          role: entry.role,
+                          parts: [{ type: "text", content: event.target.value }],
+                        });
+                      }}
+                    />
+                  )}
+                  {error ? <p className="text-caption text-destructive">{error}</p> : null}
+                </div>
               )}
-              {error ? <p className="text-caption text-destructive">{error}</p> : null}
+              {isPlaceholder(entry) && error ? (
+                <p className="px-3 pb-2.5 text-caption text-destructive">{error}</p>
+              ) : null}
             </li>
           );
         })}
