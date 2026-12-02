@@ -3418,7 +3418,8 @@ mod tests {
     fn fsst_single_pass_8b_decode_matches_reference_and_rejects_corrupt_and_oversized() {
         // 1. Mixed empty strings, 1-byte..8-byte symbols, literal 0xFF escapes, non-ASCII, and large strings.
         let mut big_url = String::from("https://api.example.com/v1/traces/");
-        for i in 0..1500 {
+        let seg_count = if cfg!(miri) { 64 } else { 1500 };
+        for i in 0..seg_count {
             big_url.push_str(&format!("seg{i}_"));
         }
         let mut raw_rows: Vec<Vec<u8>> = vec![
@@ -3430,7 +3431,8 @@ mod tests {
             big_url.into_bytes(),
         ];
         // Add enough repeated patterns so FSST compresses >= 1.15x and trains 1..=8 byte symbols.
-        for i in 0..120 {
+        let extra_rows = if cfg!(miri) { 26 } else { 120 };
+        for i in 0..extra_rows {
             raw_rows.push(
                 format!("https://observability.cetra.sh/api/v1/spans/trace_{i:04}/events")
                     .into_bytes(),
@@ -3614,9 +3616,10 @@ mod tests {
 
     #[test]
     fn decode_fsst_selected_and_row_into_parity_across_masks() {
-        let mut owned = Vec::with_capacity(64);
-        let mut valid_bits = Vec::with_capacity(64);
-        for i in 0..64usize {
+        let row_count = if cfg!(miri) { 16usize } else { 64usize };
+        let mut owned = Vec::with_capacity(row_count);
+        let mut valid_bits = Vec::with_capacity(row_count);
+        for i in 0..row_count {
             if i % 5 == 0 {
                 owned.push(String::new());
                 valid_bits.push(false);
@@ -3638,9 +3641,15 @@ mod tests {
 
         let empty_mask = Bitmap::new_zeroed(refs.len());
         let mut one_mask = Bitmap::new_zeroed(refs.len());
-        let _ = one_mask.set(17, true);
+        let one_idx = if cfg!(miri) { 7usize } else { 17usize };
+        let _ = one_mask.set(one_idx, true);
         let mut scattered_mask = Bitmap::new_zeroed(refs.len());
-        for idx in [0usize, 1, 5, 17, 32, 63] {
+        let scattered_indices: &[usize] = if cfg!(miri) {
+            &[0, 1, 5, 7, 15]
+        } else {
+            &[0, 1, 5, 17, 32, 63]
+        };
+        for &idx in scattered_indices {
             let _ = scattered_mask.set(idx, true);
         }
         let all_mask = Bitmap::new_ones(refs.len());
@@ -3678,7 +3687,7 @@ mod tests {
 
     #[test]
     fn decode_row_at_20k_100b_is_linear_and_exact() {
-        let row_count = 20_000usize;
+        let row_count = if cfg!(miri) { 128usize } else { 20_000usize };
         let mut owned = Vec::with_capacity(row_count);
         for i in 0..row_count {
             owned.push(format!(
@@ -3712,7 +3721,12 @@ mod tests {
     #[test]
     fn subchunked_fsst_roundtrip_selected_take_and_eval_parity_across_profiles() {
         // Small block (<= 512 rows) must stay single-chunk.
-        let small_owned: Vec<String> = (0..512usize)
+        let small_rows = if cfg!(miri) {
+            64usize
+        } else {
+            usize::from(FSST_SUBCHUNK_ROWS)
+        };
+        let small_owned: Vec<String> = (0..small_rows)
             .map(|i| {
                 format!(
                     "https://observability.cetra.sh/api/v1/spans/trace_{i:06}/events/item_{:04}",
@@ -3746,7 +3760,13 @@ mod tests {
         let refs: Vec<&[u8]> = owned.iter().map(String::as_bytes).collect();
         let nulls = Bitmap::from_bools(&valid_bits);
 
-        for profile in [WriteProfile::L0Fast, WriteProfile::L1Compact] {
+        let profiles: &[WriteProfile] = if cfg!(miri) {
+            // Under Miri, Zstd is compiled out so L1Compact and L0Fast share the LZ4 path.
+            &[WriteProfile::L0Fast]
+        } else {
+            &[WriteProfile::L0Fast, WriteProfile::L1Compact]
+        };
+        for &profile in profiles {
             let (body, is_subchunked) = encode_fsst_body_adaptive(&refs, profile)
                 .unwrap()
                 .expect("repetitive URLs must compress with FSST");
@@ -3801,10 +3821,15 @@ mod tests {
             }
 
             // Sorted + unsorted/duplicate take parity
-            for take_indices in [
-                vec![0usize, 1, 29, 256, 512, 768, 1029],
-                vec![1029usize, 29, 0, 512, 1029, 256, 1, 29],
-            ] {
+            let take_cases: Vec<Vec<usize>> = if cfg!(miri) {
+                vec![vec![row_count - 1, 29, 0, 512, row_count - 1, 256, 1, 29]]
+            } else {
+                vec![
+                    vec![0usize, 1, 29, 256, 512, 768, 1029],
+                    vec![1029usize, 29, 0, 512, 1029, 256, 1, 29],
+                ]
+            };
+            for take_indices in take_cases {
                 let (taken_u, taken_nulls) =
                     decode_fsst_utf8_take(&body, row_count, &take_indices, Some(&nulls), true)
                         .unwrap();
@@ -4046,7 +4071,8 @@ mod tests {
     fn pass16b_fsst_train_and_encode_row_determinism_short_and_incompressible() {
         // 1. Repetitive structured strings: training twice yields bit-identical table + coded bytes,
         //    and encoding every boundary length 0..=16 round-trips cleanly.
-        let corpus: Vec<String> = (0..256usize)
+        let corpus_rows = if cfg!(miri) { 32usize } else { 256usize };
+        let corpus: Vec<String> = (0..corpus_rows)
             .map(|i| {
                 format!(
                     "{{\"trace_id\":\"0196a3f0-{i:04x}\",\"service\":\"checkout-api\",\"status\":\"ok\",\"latency_ms\":{}}}",
@@ -4105,10 +4131,12 @@ mod tests {
 
         // 2. High-cardinality incompressible bytes must bail out cleanly without panics.
         let mut x = 0x1234_5678_9abc_def0u64;
-        let random_rows: Vec<Vec<u8>> = (0..128)
+        let rand_rows = if cfg!(miri) { 16usize } else { 128usize };
+        let rand_words = if cfg!(miri) { 4usize } else { 12usize };
+        let random_rows: Vec<Vec<u8>> = (0..rand_rows)
             .map(|_| {
-                let mut row = Vec::with_capacity(96);
-                for _ in 0..12 {
+                let mut row = Vec::with_capacity(rand_words * 8);
+                for _ in 0..rand_words {
                     x ^= x << 13;
                     x ^= x >> 7;
                     x ^= x << 17;
@@ -4123,10 +4151,11 @@ mod tests {
 
     #[test]
     fn pass17a_fsst_bucket2_collisions_flat_pair_counter_grow_and_scalar_reference_parity() {
-        // 1. FlatPairCounter growth past 75% load factor (> 12,288 distinct pairs) + clear/reuse.
-        let mut counter = FlatPairCounter::with_capacity(16_384);
-        assert_eq!(counter.slots.len(), 16_384);
-        let distinct = 20_000u32;
+        // 1. FlatPairCounter growth past 75% load factor + clear/reuse.
+        let init_cap = if cfg!(miri) { 1_024usize } else { 16_384usize };
+        let mut counter = FlatPairCounter::with_capacity(init_cap);
+        assert_eq!(counter.slots.len(), init_cap);
+        let distinct = if cfg!(miri) { 900u32 } else { 20_000u32 };
         let mut ref_map: HashMap<u32, u32> = HashMap::with_capacity(distinct as usize);
         for i in 0..distinct {
             let pt = (i / 100) & 0x1FF;
@@ -4139,7 +4168,7 @@ mod tests {
             }
         }
         assert!(
-            counter.slots.len() >= 32_768,
+            counter.slots.len() >= init_cap * 2,
             "FlatPairCounter must grow past 75% load factor"
         );
         assert_eq!(counter.touched.len(), ref_map.len());
@@ -4356,7 +4385,8 @@ mod tests {
                 .collect()
         };
 
-        let corpus: Vec<String> = (0..180usize)
+        let corpus_rows = if cfg!(miri) { 12usize } else { 180usize };
+        let corpus: Vec<String> = (0..corpus_rows)
             .map(|i| {
                 format!(
                     "https://cdn.cetra.sh/api/v2/traces/{i:04}/spans?env=prod&svc=billing&ok={}",
@@ -4552,9 +4582,39 @@ mod tests {
 
     #[test]
     fn pass25_subchunked_fsst_parallel_decode_parity_all_selected_and_errors() {
-        // 3,072 rows (6 sub-chunks of 512 rows), structured JSON with varied words (~320 B/row)
-        // so FSST compresses well while `sum_raw >= 128 KiB`, genuinely exercising WorkerPool fan-out.
-        let row_count = 3_072usize;
+        #[cfg(miri)]
+        let _miri_exec_guard = {
+            struct MiriScopedExecutor;
+            impl crate::parallel::TaskExecutor for MiriScopedExecutor {
+                fn max_threads(&self) -> usize {
+                    2
+                }
+
+                fn run_batch(
+                    &self,
+                    tasks: Vec<Box<dyn FnOnce() + Send + 'static>>,
+                ) -> Result<(), FormatError> {
+                    std::thread::scope(|s| {
+                        let handles: Vec<_> = tasks.into_iter().map(|t| s.spawn(t)).collect();
+                        for h in handles {
+                            if h.join().is_err() {
+                                return Err(FormatError::Corrupt {
+                                    reason: "miri scoped executor worker panicked",
+                                });
+                            }
+                        }
+                        Ok(())
+                    })
+                }
+            }
+            let exec: Arc<dyn crate::parallel::TaskExecutor> = Arc::new(MiriScopedExecutor);
+            crate::parallel::enter_executor_scope(Some(&exec))
+        };
+
+        // 3,072 rows (6 sub-chunks of 512 rows; scaled to 2,048 / 4 sub-chunks under Miri),
+        // structured JSON with varied words (~320 B/row) so FSST compresses well while
+        // `sum_raw >= 128 KiB`, genuinely exercising parallel fan-out.
+        let row_count = if cfg!(miri) { 2_048usize } else { 3_072usize };
         let words = [
             "latency",
             "throughput",
@@ -4583,8 +4643,9 @@ mod tests {
                 owned.push(String::new());
                 valid_bits.push(false);
             } else {
-                let mut detail = String::with_capacity(240);
-                for j in 0..18 {
+                let word_reps = if cfg!(miri) { 20usize } else { 18usize };
+                let mut detail = String::with_capacity(word_reps * 14);
+                for j in 0..word_reps {
                     rng = rng
                         .wrapping_mul(6364136223846793005)
                         .wrapping_add(1442695040888963407);
@@ -4631,7 +4692,10 @@ mod tests {
         let total_decoded_bytes = ref_all_u.bytes().len();
         assert!(total_decoded_bytes > 256 * 1024);
 
-        for threads in [1usize, 2, 8] {
+        let thread_counts: &[usize] = if cfg!(miri) { &[2] } else { &[1, 2, 8] };
+        let max_threads = if cfg!(miri) { 2usize } else { 8usize };
+
+        for &threads in thread_counts {
             let par_u = decode_fsst_utf8_subchunked_parallel(
                 framed_bytes.clone(),
                 payload_base,
@@ -4662,7 +4726,8 @@ mod tests {
         }
 
         let mut sparse_mask = Bitmap::new_zeroed(row_count);
-        for r in [0usize, 5, 513, 1025, 2500] {
+        let sparse_tail = if cfg!(miri) { 1_900usize } else { 2_500usize };
+        for r in [0usize, 5, 513, 1025, sparse_tail] {
             let _ = sparse_mask.set(r, true);
         }
 
@@ -4671,19 +4736,29 @@ mod tests {
             let _ = only_null_chunk_mask.set(r, true);
         }
 
-        for (label, mask, row_nulls) in [
-            ("all_ones_with_nulls", &all_mask, Some(&nulls)),
-            ("all_ones_no_nulls", &all_mask, None),
-            (
+        let mask_cases: &[(&str, &Bitmap, Option<&Bitmap>)] = if cfg!(miri) {
+            &[(
                 "dense_partial_with_nulls",
                 &dense_partial_mask,
                 Some(&nulls),
-            ),
-            ("dense_partial_no_nulls", &dense_partial_mask, None),
-            ("sparse_with_nulls", &sparse_mask, Some(&nulls)),
-            ("empty_mask", &empty_mask, Some(&nulls)),
-            ("all_selected_are_null", &only_null_chunk_mask, Some(&nulls)),
-        ] {
+            )]
+        } else {
+            &[
+                ("all_ones_with_nulls", &all_mask, Some(&nulls)),
+                ("all_ones_no_nulls", &all_mask, None),
+                (
+                    "dense_partial_with_nulls",
+                    &dense_partial_mask,
+                    Some(&nulls),
+                ),
+                ("dense_partial_no_nulls", &dense_partial_mask, None),
+                ("sparse_with_nulls", &sparse_mask, Some(&nulls)),
+                ("empty_mask", &empty_mask, Some(&nulls)),
+                ("all_selected_are_null", &only_null_chunk_mask, Some(&nulls)),
+            ]
+        };
+
+        for &(label, mask, row_nulls) in mask_cases {
             let (ref_u, ref_u_nulls) = decode_fsst_utf8_selected_with_flag(
                 &sub_body,
                 row_count,
@@ -4702,7 +4777,7 @@ mod tests {
                 MAX_BLOCK_RAW_BYTES,
             )
             .unwrap();
-            for threads in [1usize, 2, 8] {
+            for &threads in thread_counts {
                 let (par_u, par_u_nulls) = decode_fsst_utf8_selected_subchunked_parallel(
                     framed_bytes.clone(),
                     payload_base,
@@ -4743,7 +4818,7 @@ mod tests {
                 framed_bytes.len() + 1,
                 row_count,
                 MAX_BLOCK_RAW_BYTES,
-                8,
+                max_threads,
             ),
             Err(FormatError::Corrupt {
                 reason: "fsst payload base out of bounds",
@@ -4758,7 +4833,7 @@ mod tests {
                 &bad_mask,
                 None,
                 MAX_BLOCK_RAW_BYTES,
-                8,
+                max_threads,
             ),
             Err(FormatError::Corrupt {
                 reason: "selection mask length mismatch",
@@ -4773,26 +4848,31 @@ mod tests {
                 &all_mask,
                 Some(&bad_nulls),
                 MAX_BLOCK_RAW_BYTES,
-                8,
+                max_threads,
             ),
             Err(FormatError::Corrupt {
                 reason: "null bitmap length mismatch",
             })
         ));
 
-        // 4. Shared AtomicUsize max_bytes boundary & bomb rejection at 8T.
+        // 4. Shared AtomicUsize max_bytes boundary & bomb rejection at max_threads.
         let (exact_offs, exact_bytes) = FsstSubchunkedView::decode_all_parallel_bytes(
             framed_bytes.clone(),
             payload_base,
             row_count,
             total_decoded_bytes,
-            8,
+            max_threads,
         )
         .unwrap();
         assert_eq!(exact_offs.len(), row_count + 1);
         assert_eq!(exact_bytes.len(), total_decoded_bytes);
 
-        for tight_limit in [total_decoded_bytes - 1, total_decoded_bytes / 2] {
+        let tight_limits: &[usize] = if cfg!(miri) {
+            &[total_decoded_bytes / 2]
+        } else {
+            &[total_decoded_bytes - 1, total_decoded_bytes / 2]
+        };
+        for &tight_limit in tight_limits {
             assert!(
                 matches!(
                     FsstSubchunkedView::decode_all_parallel_bytes(
@@ -4800,7 +4880,7 @@ mod tests {
                         payload_base,
                         row_count,
                         tight_limit,
-                        8,
+                        max_threads,
                     ),
                     Err(FormatError::BoundsExceeded {
                         reason: "fsst decoded size exceeds MAX_BLOCK_RAW_BYTES",
@@ -4817,7 +4897,7 @@ mod tests {
                         &all_mask,
                         Some(&nulls),
                         tight_limit,
-                        8,
+                        max_threads,
                     ),
                     Err(FormatError::BoundsExceeded {
                         reason: "fsst decoded size exceeds MAX_BLOCK_RAW_BYTES",
@@ -4827,7 +4907,7 @@ mod tests {
             );
         }
 
-        // 5. Corrupt subchunk payload rejected cleanly at 1T and 8T.
+        // 5. Corrupt subchunk payload rejected cleanly at 1T and max_threads.
         let mut corrupt_framed = framed_bytes.to_vec();
         let payload_rel = sub_body.len() - view.payload.len();
         let c3 = view.chunks[3];
@@ -4839,7 +4919,7 @@ mod tests {
             *b ^= 0xFF;
         }
         let corrupt_bytes = Bytes::from(corrupt_framed);
-        for threads in [1usize, 8] {
+        for threads in [1usize, max_threads] {
             assert!(
                 matches!(
                     FsstSubchunkedView::decode_all_parallel_bytes(

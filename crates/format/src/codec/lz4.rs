@@ -1023,7 +1023,7 @@ mod tests {
     #[test]
     fn fast_reset_across_many_calls_mixed_sizes_matches_decode() {
         #[cfg(miri)]
-        const ITERS: usize = 12;
+        const ITERS: usize = 6;
         #[cfg(not(miri))]
         const ITERS: usize = 500;
 
@@ -1033,7 +1033,10 @@ mod tests {
             let len = match i % 3 {
                 0 => ((seed >> 16) as usize % 1024).max(1),
                 1 => 1024 + ((seed >> 16) as usize % (LZ4_64K_LIMIT - 1024)),
-                _ => LZ4_64K_LIMIT + ((seed >> 16) as usize % 65_536),
+                _ => {
+                    let tail = if cfg!(miri) { 1_024 } else { 65_536 };
+                    LZ4_64K_LIMIT + ((seed >> 16) as usize % tail)
+                }
             };
             let payload = if i % 2 == 0 {
                 make_json_otlp_payload(len)
@@ -1046,7 +1049,9 @@ mod tests {
 
     #[test]
     fn u32_repeated_calls_reset_table_and_are_deterministic() {
-        let target = make_json_otlp_payload(80_000);
+        let target_len = if cfg!(miri) { 4_096 } else { 80_000 };
+        let primer_len = if cfg!(miri) { 3_072 } else { 70_000 };
+        let target = make_json_otlp_payload(target_len);
         let bound = max_compressed_size(target.len());
 
         let mut fresh_state = Lz4FastState::new();
@@ -1057,7 +1062,7 @@ mod tests {
         let n_fresh =
             compress_u32::<false>(&target, &mut out_fresh, &mut fresh_state.table_u32, 1).unwrap();
 
-        let primer = make_pseudo_random(70_000, 0xCAFE_BABE_DEAD_BEEF);
+        let primer = make_pseudo_random(primer_len, 0xCAFE_BABE_DEAD_BEEF);
         let mut primed_state = Lz4FastState::new();
         primed_state.prepare_u32();
         let mut out_primer = vec![0u8; max_compressed_size(primer.len())];

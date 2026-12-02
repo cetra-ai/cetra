@@ -935,7 +935,7 @@ fn validate_file_schema(
                 {
                     suspects.report_corrupt(file_id);
                     return Err(QueryError::CorruptData(
-                        "column type mismatch in statam file".to_owned(),
+                        "column type mismatch in cetra file".to_owned(),
                     ));
                 }
                 full_to_file.push(Some(file_idx));
@@ -944,7 +944,7 @@ fn validate_file_schema(
                 if !field.nullable {
                     suspects.report_corrupt(file_id);
                     return Err(QueryError::CorruptData(
-                        "missing non-nullable column in statam file".to_owned(),
+                        "missing non-nullable column in cetra file".to_owned(),
                     ));
                 }
                 full_to_file.push(None);
@@ -990,7 +990,7 @@ pub(super) fn map_statam_err(suspects: &Suspects, file_id: FileId, err: FormatEr
             QueryError::Column(ColumnError::InvalidBatch { reason })
         }
         FormatError::Overflow { reason } => QueryError::Column(ColumnError::Overflow { reason }),
-        _ => QueryError::internal("statam read failed"),
+        _ => QueryError::internal("cetra read failed"),
     }
 }
 

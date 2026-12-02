@@ -390,7 +390,7 @@ impl CetraFileMeta {
         let min_len = (FILE_HEADER_LEN + POSTSCRIPT_LEN) as u64;
         if file_len < min_len {
             return Err(FormatError::Corrupt {
-                reason: "statam file smaller than header + postscript",
+                reason: "cetra file smaller than header + postscript",
             });
         }
 
@@ -404,7 +404,7 @@ impl CetraFileMeta {
         let tail = reader.read_range(tail_start..file_len)?;
         if tail.len() as u64 != expected_tail_len || tail.len() < POSTSCRIPT_LEN {
             return Err(FormatError::Corrupt {
-                reason: "short read on statam postscript",
+                reason: "short read on cetra postscript",
             });
         }
 

@@ -1135,7 +1135,7 @@ impl Compactor {
                 let _ = self.objects.discard_output(statam_target).await;
                 let _ = self.objects.discard_output(pack_target).await;
                 return Err(CompactionError::Input {
-                    reason: "surviving GDPR rewrite produced no statam stats",
+                    reason: "surviving GDPR rewrite produced no cetra stats",
                 });
             };
 

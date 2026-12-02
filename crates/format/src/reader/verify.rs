@@ -69,7 +69,7 @@ impl CetraReader {
             Some((expected_pack_id, pack_reader)) => {
                 if self.meta.schema_meta.pack_ids.as_slice() != [expected_pack_id] {
                     return Err(FormatError::Corrupt {
-                        reason: "statam pack_ids mismatch during verify_full_with_pack",
+                        reason: "cetra pack_ids mismatch during verify_full_with_pack",
                     });
                 }
                 pack_reader.verify_full(expected_pack_id)?;
@@ -78,7 +78,7 @@ impl CetraReader {
             None => {
                 if !self.meta.schema_meta.pack_ids.is_empty() {
                     return Err(FormatError::Corrupt {
-                        reason: "statam has external pack_ids when no pack was provided",
+                        reason: "cetra has external pack_ids when no pack was provided",
                     });
                 }
                 None

@@ -31,8 +31,8 @@ base64.workspace = true
 # Integration tests are a separate crate. They name OTLP and prost types directly.
 opentelemetry-proto.workspace = true
 prost.workspace = true
-# Property tests (N23). `std` is enough for the strategies used here.
-proptest = { workspace = true, default-features = false, features = ["std"] }
+# Property tests (N23).
+proptest.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true

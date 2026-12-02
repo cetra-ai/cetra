@@ -144,7 +144,7 @@ pub struct WriteOptions {
     /// Number of worker threads for parallel Row Group encoding (default: `1`).
     pub write_threads: usize,
     /// Optional pluggable [`crate::TaskExecutor`] used for parallel Row Group encoding instead
-    /// of Statam's internal fallback worker pool.
+    /// of cetra-format's internal fallback worker pool.
     pub executor: Option<Arc<dyn crate::parallel::TaskExecutor>>,
 }
 

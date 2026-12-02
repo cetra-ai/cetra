@@ -166,7 +166,7 @@ fn check_cancel(cancel: Option<&Arc<dyn CancelFlag>>) -> Result<(), FormatError>
 ///    one-by-one into `pack_out` via [`ChunkPackBuilder::new_streaming`] (copying 100%-live frames
 ///    verbatim, dropping 0%-live frames, recompressing mixed/dict frames, and unconditionally
 ///    discarding any old `DictSection`).
-/// 4. **Pass B (RG-by-RG `.cetra` write):** Streams surviving rows into `statam_out` via
+/// 4. **Pass B (RG-by-RG `.cetra` write):** Streams surviving rows into `cetra_out` via
 ///    [`CetraWriter`], calling `on_surviving_batch(&surviving_non_payload_batch)` per RG and
 ///    remapping `PayloadRefs` to `new_pack_id`.
 #[allow(clippy::too_many_arguments)]
@@ -198,7 +198,7 @@ where
                 && meta.schema_meta.pack_ids.as_slice() != [old_pack_id]
             {
                 return Err(FormatError::Corrupt {
-                    reason: "single-file GDPR statam pack_ids mismatch",
+                    reason: "single-file GDPR cetra pack_ids mismatch",
                 });
             }
             let opened = ChunkPackReader::open(old_pack_rr)?;

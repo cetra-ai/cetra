@@ -9,7 +9,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use crate::FormatError;
 
 /// Pluggable task executor allowing callers (e.g. `cetra-storage` / `cetra-query`)
-/// to execute Statam's internal parallel batches on an existing shared worker pool
+/// to execute cetra-format's internal parallel batches on an existing shared worker pool
 /// instead of spawning `cetra-format-pool-*` threads.
 pub trait TaskExecutor: Send + Sync {
     /// Maximum concurrency supported by this executor.

@@ -1605,16 +1605,24 @@ impl CetraReader {
                             })?;
                         reorder_idx.push(pos_u32);
                     }
+                    struct ReborrowedBudget<'a, 'b>(&'a mut (dyn MemoryBudget + 'b));
+                    impl MemoryBudget for ReborrowedBudget<'_, '_> {
+                        fn try_grow(&mut self, delta: usize) -> Result<(), FormatError> {
+                            self.0.try_grow(delta)
+                        }
+                        fn shrink(&mut self, delta: usize) {
+                            self.0.shrink(delta);
+                        }
+                        fn size(&self) -> usize {
+                            self.0.size()
+                        }
+                    }
+
                     let mut out_cols = Vec::with_capacity(combined.columns().len());
                     for col in combined.columns() {
-                        let taken_col = col.take(&reorder_idx, None)?;
-                        if let Some(r) = res.as_deref_mut() {
-                            let col_bytes = taken_col.memory_bytes();
-                            if col_bytes > 0 {
-                                r.try_grow(col_bytes)
-                                    .map_err(|_| FormatError::MemoryExceeded)?;
-                            }
-                        }
+                        let mut wrapped = res.as_deref_mut().map(ReborrowedBudget);
+                        let budget = wrapped.as_mut().map(|b| b as &mut dyn MemoryBudget);
+                        let taken_col = col.take(&reorder_idx, budget)?;
                         out_cols.push(taken_col);
                     }
                     drop(combined);
