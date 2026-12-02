@@ -23,6 +23,7 @@ import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Textarea } from "@/components/ui/textarea";
 import { QUEUE_NAME_TAKEN, targetLabel } from "@/lib/annotation-queues";
+import { isEmbedMode, notifyEmbedBlocked } from "@/lib/embed";
 
 type Queue = Schema<"AnnotationQueue">;
 type QueueTarget = Schema<"QueueTarget">;
@@ -151,6 +152,10 @@ function QueueForm({
 
   function onSubmit(event: FormEvent) {
     event.preventDefault();
+    if (isEmbedMode()) {
+      notifyEmbedBlocked();
+      return;
+    }
     setError(undefined);
     setErrors({});
     const trimmedName = name.trim();

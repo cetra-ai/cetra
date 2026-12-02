@@ -36,6 +36,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { isEmbedMode, notifyEmbedBlocked } from "@/lib/embed";
 import { canManageEvaluation } from "@/lib/roles";
 
 type Trace = Schema<"TraceSummary">;
@@ -202,6 +203,10 @@ function RunEvaluatorForm({
 
   function onSubmit(event: FormEvent) {
     event.preventDefault();
+    if (isEmbedMode()) {
+      notifyEmbedBlocked();
+      return;
+    }
     if (evaluatorId.length === 0) {
       setFormMessage("Choose an evaluator.");
       return;

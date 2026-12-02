@@ -99,7 +99,7 @@ describe("installEmbedFetch", () => {
     expect(heroErrorBody.trace.error_count).toBe(1);
     expect(
       heroErrorBody.spans.find((row) => row.span.span_id === "0000000b00000009")?.span,
-    ).toMatchObject({ name: "draft answer (claude-sonnet-4-5)", status: "error" });
+    ).toMatchObject({ name: "draft answer (sonnet-4-5)", status: "error" });
     expect(
       heroErrorBody.spans.find((row) => row.span.span_id === "0000000b0000000a")?.span,
     ).toMatchObject({ name: "draft answer (fallback, gpt-4.1)", status: "ok" });

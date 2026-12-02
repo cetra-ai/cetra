@@ -33,6 +33,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { parseJsonField, prettyJson } from "@/lib/datasets";
+import { isEmbedMode, notifyEmbedBlocked } from "@/lib/embed";
 import { canManageDatasets } from "@/lib/roles";
 
 type From = "trace" | "span";
@@ -269,6 +270,10 @@ function AddToDatasetForm({
 
   async function onSubmit(event: FormEvent) {
     event.preventDefault();
+    if (isEmbedMode()) {
+      notifyEmbedBlocked();
+      return;
+    }
     setFormError(undefined);
     if (!creating && picked === undefined) {
       setErrors({ dataset: "Choose a dataset." });
