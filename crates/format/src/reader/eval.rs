@@ -53,7 +53,7 @@ use super::meta::CetraFileMeta;
 use super::payload::ParsedL0Payload;
 use super::plan::{
     ActiveMiniBlock, BlockCacheReader, DecodedPhase1, ResolvedFilterExpr, ResolvedSubTarget,
-    RgIoPlan, fetch_coalesced_blocks, find_shredded_subcol_in_meta,
+    RgIoPlan, fetch_coalesced_blocks, fetch_exact_blocks, find_shredded_subcol_in_meta,
 };
 use super::{CetraReader, IdLookup, Predicate, TimeRange, effective_read_threads};
 
@@ -1475,11 +1475,15 @@ impl CetraReader {
             return Ok(read_block.clone());
         }
 
-        let mut fetched = fetch_coalesced_blocks(
-            self.reader.as_ref(),
-            &missing_ranges,
-            self.retained_tail_start,
-        )?;
+        let mut fetched = if self.staged_exact_reads {
+            fetch_exact_blocks(self.reader.as_ref(), &missing_ranges)?
+        } else {
+            fetch_coalesced_blocks(
+                self.reader.as_ref(),
+                &missing_ranges,
+                self.retained_tail_start,
+            )?
+        };
         if let Some(fb) = fallback {
             for (k, v) in existing_from_primary {
                 fetched.insert(k, v);
@@ -1761,6 +1765,7 @@ impl CetraReader {
                         matched_cids,
                         rg_first_row,
                         rg_end_row,
+                        !self.staged_exact_reads,
                     )?;
                     let mut span_idx = 0usize;
                     for r in hit_rows {
@@ -1794,6 +1799,7 @@ impl CetraReader {
                         cand_cids,
                         rg_first_row,
                         rg_end_row,
+                        !self.staged_exact_reads,
                     )?;
                     let cand_masks = collect_cand_masks(&cand_rows, remaining);
                     if !cand_masks.is_empty() {
@@ -1867,6 +1873,7 @@ impl CetraReader {
                     cand_cids,
                     rg_first_row,
                     rg_end_row,
+                    !self.staged_exact_reads,
                 )?;
                 let cand_masks = collect_cand_masks(&cand_rows, remaining);
                 if !cand_masks.is_empty() {
@@ -7190,7 +7197,7 @@ mod tests {
         assert_eq!(rr.calls.load(Ordering::Relaxed), calls_before_cr01);
         assert!(
             cr01_cache
-                .lookup_rows_in_rg(rr.as_ref(), 0, &[], 0, n as u32)
+                .lookup_rows_in_rg(rr.as_ref(), 0, &[], 0, n as u32, true)
                 .unwrap()
                 .is_empty()
         );

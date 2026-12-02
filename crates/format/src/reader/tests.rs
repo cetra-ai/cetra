@@ -18128,3 +18128,854 @@ fn field_paths_backtracks_across_dotted_field_names() {
     });
     assert!(matches!(err, Err(FormatError::SchemaMismatch { .. })));
 }
+
+#[test]
+fn plan_and_unpack_coalesced_blocks_match_fetch_coalesced_blocks() {
+    use super::plan::{fetch_coalesced_blocks, plan_coalesced_blocks, unpack_coalesced_blocks};
+
+    let k = 1024u64;
+    let data: Bytes = Bytes::from(
+        (0..(6 * 1024 * k) as usize)
+            .map(|i| ((i * 31 + 7) & 0xFF) as u8)
+            .collect::<Vec<u8>>(),
+    );
+
+    // The ranges of `pass20_remote_bounded_block_coalescing_and_single_wave_1536kib` cases 1-4.
+    let cases: Vec<Vec<(u64, u64)>> = vec![
+        vec![(0, 60 * k), (160 * k, 210 * k)],
+        vec![(0, 100 * k), (250 * k, 310 * k)],
+        vec![(0, 512 * k), (704 * k + 1, 1216 * k + 1)],
+        vec![(0, 10 * k), (100 * k, 110 * k)],
+    ];
+    for raw in &cases {
+        for remote in [false, true] {
+            let reader = SimulatedS3Reader::from_bytes(data.clone(), SimulatedS3Config::default())
+                .with_remote_hint(remote);
+            let (spans, groups) = plan_coalesced_blocks(raw, remote, None).unwrap();
+            let fetched: Vec<Bytes> = spans
+                .iter()
+                .map(|r| data.slice(r.start as usize..r.end as usize))
+                .collect();
+            let unpacked = unpack_coalesced_blocks(&spans, &groups, fetched).unwrap();
+            let expected = fetch_coalesced_blocks(&reader, raw, None).unwrap();
+            assert_eq!(unpacked, expected, "raw={raw:?} remote={remote}");
+        }
+    }
+
+    let (spans, groups) = plan_coalesced_blocks(&[], true, None).unwrap();
+    assert!(spans.is_empty() && groups.is_empty());
+
+    let err = plan_coalesced_blocks(&[(5, 4)], false, None).unwrap_err();
+    assert!(matches!(
+        err,
+        FormatError::Corrupt {
+            reason: "invalid block range with start > end"
+        }
+    ));
+
+    // Two spans for case 1 (local, 64 KiB cap): one buffer fewer, then one byte short.
+    let raw = &cases[0];
+    let (spans, groups) = plan_coalesced_blocks(raw, false, None).unwrap();
+    assert_eq!(spans.len(), 2);
+    let mut fetched: Vec<Bytes> = spans
+        .iter()
+        .map(|r| data.slice(r.start as usize..r.end as usize))
+        .collect();
+    fetched.pop();
+    let err = unpack_coalesced_blocks(&spans, &groups, fetched).unwrap_err();
+    assert!(matches!(
+        err,
+        FormatError::Corrupt {
+            reason: "read_ranges returned unexpected span count"
+        }
+    ));
+    let mut fetched: Vec<Bytes> = spans
+        .iter()
+        .map(|r| data.slice(r.start as usize..r.end as usize))
+        .collect();
+    fetched[0] = fetched[0].slice(..fetched[0].len() - 1);
+    let err = unpack_coalesced_blocks(&spans, &groups, fetched).unwrap_err();
+    assert!(matches!(
+        err,
+        FormatError::Corrupt {
+            reason: "short read on coalesced block range"
+        }
+    ));
+}
+
+#[test]
+fn fetch_exact_blocks_reads_exact_sorted_deduped_ranges() {
+    use super::plan::fetch_exact_blocks;
+    use std::sync::Mutex;
+
+    struct ExactRecorder {
+        data: Bytes,
+        short: bool,
+        calls: Mutex<Vec<Vec<Range<u64>>>>,
+    }
+    impl ExactRecorder {
+        fn take_calls(&self) -> Vec<Vec<Range<u64>>> {
+            std::mem::take(&mut *self.calls.lock().unwrap())
+        }
+    }
+    impl RangeReader for ExactRecorder {
+        fn file_len(&self) -> u64 {
+            self.data.len() as u64
+        }
+        fn is_remote(&self) -> bool {
+            true
+        }
+        fn read_range(&self, range: Range<u64>) -> Result<Bytes, FormatError> {
+            Ok(self.data.slice(range.start as usize..range.end as usize))
+        }
+        fn read_ranges(&self, ranges: &[Range<u64>]) -> Result<Vec<Bytes>, FormatError> {
+            self.calls.lock().unwrap().push(ranges.to_vec());
+            Ok(ranges
+                .iter()
+                .enumerate()
+                .map(|(i, r)| {
+                    let end = if self.short && i == 0 {
+                        r.end - 1
+                    } else {
+                        r.end
+                    };
+                    self.data.slice(r.start as usize..end as usize)
+                })
+                .collect())
+        }
+    }
+
+    let data = Bytes::from((0..1024usize).map(|i| (i % 251) as u8).collect::<Vec<u8>>());
+    let rec = ExactRecorder {
+        data: data.clone(),
+        short: false,
+        calls: Mutex::new(Vec::new()),
+    };
+
+    // (200, 201) gap of 1 byte: `fetch_coalesced_blocks` would merge 100..200 with 201..300.
+    let raw = [(100, 200), (5, 10), (201, 300), (100, 200)];
+    rec.take_calls();
+    let got = fetch_exact_blocks(&rec, &raw).unwrap();
+    assert_eq!(
+        rec.take_calls(),
+        vec![vec![5..10, 100..200, 201..300]],
+        "one read_ranges call over the sorted, deduped ranges"
+    );
+    assert_eq!(got.len(), 3);
+    assert_eq!(got[&(100, 200)].as_ref(), &data[100..200]);
+    assert_eq!(got[&(201, 300)].as_ref(), &data[201..300]);
+
+    rec.take_calls();
+    assert!(fetch_exact_blocks(&rec, &[]).unwrap().is_empty());
+    assert!(rec.take_calls().is_empty(), "empty input performs no read");
+
+    let err = fetch_exact_blocks(&rec, &[(5, 4)]).unwrap_err();
+    assert!(matches!(
+        err,
+        FormatError::Corrupt {
+            reason: "invalid block range with start > end"
+        }
+    ));
+
+    let short = ExactRecorder {
+        data,
+        short: true,
+        calls: Mutex::new(Vec::new()),
+    };
+    let err = fetch_exact_blocks(&short, &[(0, 10)]).unwrap_err();
+    assert!(matches!(
+        err,
+        FormatError::Corrupt {
+            reason: "short read on exact block range"
+        }
+    ));
+}
+
+#[test]
+fn staged_exact_reads_never_reads_across_block_boundaries() {
+    use std::sync::Arc;
+
+    struct GapCheckingRangeReader {
+        data: Bytes,
+        allowed: Vec<Range<u64>>,
+        remote: bool,
+    }
+    impl GapCheckingRangeReader {
+        fn check(&self, range: &Range<u64>) -> Result<(), FormatError> {
+            if self
+                .allowed
+                .iter()
+                .any(|a| a.start <= range.start && range.end <= a.end)
+            {
+                Ok(())
+            } else {
+                Err(FormatError::Corrupt {
+                    reason: "read outside staged ranges",
+                })
+            }
+        }
+    }
+    impl RangeReader for GapCheckingRangeReader {
+        fn file_len(&self) -> u64 {
+            self.data.len() as u64
+        }
+        fn is_remote(&self) -> bool {
+            self.remote
+        }
+        fn read_range(&self, range: Range<u64>) -> Result<Bytes, FormatError> {
+            self.check(&range)?;
+            Ok(self.data.slice(range.start as usize..range.end as usize))
+        }
+        fn read_ranges(&self, ranges: &[Range<u64>]) -> Result<Vec<Bytes>, FormatError> {
+            ranges.iter().map(|r| self.read_range(r.clone())).collect()
+        }
+    }
+
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("id", PhysicalType::Int64, false),
+        FormatField::new("payload_bin", PhysicalType::Binary, false),
+    ])
+    .unwrap();
+    let n = 12_000usize;
+    let blobs: Vec<[u8; 32]> = (0..n)
+        .map(|i| {
+            let mut b = [0u8; 32];
+            for (j, byte) in b.iter_mut().enumerate() {
+                *byte = ((i * 7 + j * 13) % 256) as u8;
+            }
+            b
+        })
+        .collect();
+    let batch = DecodedBatch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(DecodedFlat::Int64((0..n as i64).collect()), None)
+                    .unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Binary(
+                        BinaryBuffer::try_from_slices(blobs.iter().map(|b| b.as_slice())).unwrap(),
+                    ),
+                    None,
+                )
+                .unwrap(),
+            ),
+        ],
+        n,
+    )
+    .unwrap();
+    let mut opts = WriteOptions::new(WriteProfile::L1Compact);
+    opts.row_group_size = 4_000;
+    opts.mini_block_size = 1_000;
+    let mut file_bytes = Vec::new();
+    {
+        let mut w = CetraWriter::new(
+            std::io::Cursor::new(&mut file_bytes),
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        w.write_batch(&batch).unwrap();
+        w.finish().unwrap();
+    }
+
+    let meta = CetraFileMeta::read_from(&SliceReader::new(file_bytes.clone()), None).unwrap();
+    let mut allowed: Vec<Range<u64>> = Vec::new();
+    for blk in &meta.block_dir {
+        allowed.push(
+            blk.offset..blk.offset + BLOCK_FRAME_HEADER_LEN as u64 + u64::from(blk.stored_len),
+        );
+    }
+    for entry in &meta.lazy_dir {
+        allowed.push(entry.offset..entry.offset + u64::from(entry.len));
+    }
+    let data = Bytes::from(file_bytes.clone());
+    let take = [0u64, 4_500, 11_999];
+
+    let reference = CetraReader::open_with_shared_meta(
+        Arc::new(SliceReader::new(file_bytes.clone())),
+        Arc::new(CetraFileMeta::read_from(&SliceReader::new(file_bytes.clone()), None).unwrap()),
+        None,
+    )
+    .unwrap();
+    let expected_scan = reference.scan(&ScanRequest::default()).unwrap();
+    let expected_take = reference.take_rows(&take, None, 1).unwrap();
+
+    let gap_reader = |remote: bool| {
+        Arc::new(GapCheckingRangeReader {
+            data: data.clone(),
+            allowed: allowed.clone(),
+            remote,
+        })
+    };
+
+    let staged = CetraReader::open_with_shared_meta_staged(
+        gap_reader(true),
+        Arc::new(CetraFileMeta::read_from(&SliceReader::new(file_bytes.clone()), None).unwrap()),
+        None,
+        None,
+        true,
+    )
+    .unwrap();
+    assert_eq!(staged.scan(&ScanRequest::default()).unwrap(), expected_scan);
+    assert_eq!(staged.take_rows(&take, None, 1).unwrap(), expected_take);
+
+    let coalesced = CetraReader::open_with_shared_meta_staged(
+        gap_reader(true),
+        Arc::new(CetraFileMeta::read_from(&SliceReader::new(file_bytes.clone()), None).unwrap()),
+        None,
+        None,
+        false,
+    )
+    .unwrap();
+    let err = coalesced
+        .scan(&ScanRequest::default())
+        .map(|_| ())
+        .and_then(|()| coalesced.take_rows(&take, None, 1).map(|_| ()))
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        FormatError::Corrupt {
+            reason: "read outside staged ranges"
+        }
+    ));
+}
+
+#[test]
+fn staged_exact_reads_lookup_rows_in_rg_is_exact() {
+    use crate::column::{DecodedBatch, DecodedColumn, DecodedFlat, DecodedFlatColumn, Utf8Buffer};
+    use crate::types::{FormatField, FormatSchema, PhysicalType};
+    use std::collections::BTreeMap;
+    use std::ops::Range;
+    use std::sync::{Arc, Mutex};
+
+    use super::plan::{fetch_coalesced_blocks, plan_coalesced_blocks};
+    use crate::payload::chunk_row_index::{ChunkRowIndexHeader, cr01_bucket_for_chunk};
+
+    struct RecordingCr01Reader {
+        data: Bytes,
+        calls: Mutex<Vec<Vec<Range<u64>>>>,
+    }
+    impl RecordingCr01Reader {
+        fn take_calls(&self) -> Vec<Vec<Range<u64>>> {
+            std::mem::take(&mut *self.calls.lock().unwrap())
+        }
+    }
+    impl RangeReader for RecordingCr01Reader {
+        fn file_len(&self) -> u64 {
+            self.data.len() as u64
+        }
+        fn is_remote(&self) -> bool {
+            true
+        }
+        fn read_range(&self, range: Range<u64>) -> Result<Bytes, FormatError> {
+            self.calls.lock().unwrap().push(vec![range.clone()]);
+            Ok(self.data.slice(range.start as usize..range.end as usize))
+        }
+        fn read_ranges(&self, ranges: &[Range<u64>]) -> Result<Vec<Bytes>, FormatError> {
+            self.calls.lock().unwrap().push(ranges.to_vec());
+            Ok(ranges
+                .iter()
+                .map(|r| self.data.slice(r.start as usize..r.end as usize))
+                .collect())
+        }
+    }
+
+    // Same 65,536-row fixture as `cr01_inline_header_and_split_inline_s3_1_rtt_and_partial_read` (eval.rs).
+    fn make_opt_test_pack_opts() -> PackWriteOptions {
+        PackWriteOptions {
+            #[cfg(miri)]
+            codec: Codec::Lz4,
+            #[cfg(not(miri))]
+            codec: Codec::Zstd,
+            zstd_level: 1,
+            target_frame_raw_bytes: 16 * 1024,
+            enable_trigram_skip: true,
+            compress_toc_lz4: true,
+            write_threads: 1,
+            ..PackWriteOptions::default()
+        }
+    }
+
+    let schema = Arc::new(
+        FormatSchema::try_new(vec![
+            FormatField::new("id", PhysicalType::Int64, false),
+            FormatField::new("trace_tag", PhysicalType::Utf8, false),
+            FormatField::new("day", PhysicalType::Date32, false),
+            FormatField::new("input", PhysicalType::Utf8, true),
+        ])
+        .unwrap(),
+    );
+    let n = 65_536usize;
+    let mut ids = Vec::with_capacity(n);
+    let mut tags = Vec::with_capacity(n);
+    let mut days = Vec::with_capacity(n);
+    let mut inputs = Vec::with_capacity(n);
+    let pad_300 = "payload_pad_".repeat(24);
+    let pad_10k = "payload_pad_".repeat(832);
+
+    for i in 0..n {
+        ids.push(i as i64);
+        tags.push(format!("trace_{:04}", i % 64));
+        days.push((i % 30) as i32);
+        if i % 16 == 0 {
+            // Inline row (<= 256 B) with hits in MB 0 and MB 4 so `surviving_mbs.len() >= 2`
+            // and Wave 1 defers PayloadRefs blocks to `eval_inline_fast_path_blocks`.
+            if i == 2_048 || i == 32_768 {
+                inputs.push("$inline~prefix@hit#marker!".to_owned());
+            } else {
+                inputs.push(format!("in_{i:05}"));
+            }
+        } else if i == 1 {
+            // Multi-chunk compressible payload so `edge_table_len > 0` and W4 bypass stays off.
+            inputs.push(format!("EXT_CR01_HIT_MARKER_{pad_10k}"));
+        } else {
+            // Unique compressible >256 B payload -> distinct chunk -> >100 KiB CR01.
+            inputs.push(format!("row_{i:06}_{pad_300}"));
+        }
+    }
+
+    let batch = DecodedBatch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            DecodedColumn::Flat(DecodedFlatColumn::try_new(DecodedFlat::Int64(ids), None).unwrap()),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(
+                        Utf8Buffer::try_from_slices(tags.iter().map(String::as_str)).unwrap(),
+                    ),
+                    None,
+                )
+                .unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(DecodedFlat::Date32(days), None).unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(
+                        Utf8Buffer::try_from_slices(inputs.iter().map(String::as_str)).unwrap(),
+                    ),
+                    None,
+                )
+                .unwrap(),
+            ),
+        ],
+        n,
+    )
+    .unwrap();
+
+    let pack_id = [0x91u8; 16];
+    let mut pb = ChunkPackBuilder::new(pack_id, make_opt_test_pack_opts());
+    let mut opts = test_spans_write_options(WriteProfile::L1Compact);
+    opts.pack_id = Some(pack_id);
+    opts.mini_block_size = 8_192;
+    opts.row_group_size = 65_536;
+    let mut statam_bytes = Vec::new();
+    {
+        let mut w = CetraWriter::new(
+            std::io::Cursor::new(&mut statam_bytes),
+            Arc::clone(&schema),
+            opts,
+            Some(&mut pb),
+        )
+        .unwrap();
+        w.write_batch(&batch).unwrap();
+        w.finish().unwrap();
+    }
+    let mut pack_bytes = Vec::new();
+    pb.finish(&mut pack_bytes).unwrap();
+    let statam = Bytes::from(statam_bytes);
+    let rr = RecordingCr01Reader {
+        data: statam.clone(),
+        calls: Mutex::new(Vec::new()),
+    };
+
+    let meta0 = CetraFileMeta::read_from(&SliceReader::new(statam.clone()), None).unwrap();
+    let cr01_idx = meta0
+        .lazy_dir
+        .iter()
+        .position(|e| e.kind == LazyIndexKind::ChunkRowIndex && e.phys_col_id == 3)
+        .unwrap();
+    let cr01_len = meta0.lazy_dir[cr01_idx].len as usize;
+    let hdr_idx = meta0
+        .lazy_dir
+        .iter()
+        .position(|e| e.kind == LazyIndexKind::ChunkRowHeader && e.phys_col_id == 3)
+        .unwrap();
+    assert!(
+        !meta0.inline_lazy.contains_key(&cr01_idx),
+        "CR01 must spill outside the inline tail (branch B)"
+    );
+    let parsed_hdr =
+        ChunkRowIndexHeader::parse(meta0.inline_lazy.get(&hdr_idx).unwrap(), cr01_len).unwrap();
+    let nb = usize::from(parsed_hdr.num_buckets);
+
+    // One cid per non-empty bucket of pack 0, then two buckets less than 64 KiB apart.
+    let mut bucket_cid: BTreeMap<usize, u32> = BTreeMap::new();
+    for cid in 0..8_192u32 {
+        let bid = cr01_bucket_for_chunk(0, cid, nb);
+        let (s, e) = parsed_hdr.bucket_payload_range(bid);
+        if s < e {
+            bucket_cid.entry(bid).or_insert(cid);
+        }
+    }
+    let bids: Vec<usize> = bucket_cid.keys().copied().collect();
+    let (b1, b2) = bids
+        .windows(2)
+        .map(|w| (w[0], w[1]))
+        .find(|&(a, b)| {
+            let (_, e1) = parsed_hdr.bucket_payload_range(a);
+            let (s2, _) = parsed_hdr.bucket_payload_range(b);
+            s2.saturating_sub(e1) < 64 * 1024
+        })
+        .expect("two non-empty CR01 buckets less than 64 KiB apart");
+    let cids = vec![bucket_cid[&b1], bucket_cid[&b2]];
+
+    type Run = (Vec<u32>, Vec<Range<u64>>, Vec<Vec<Range<u64>>>);
+    let run = |coalesce: bool| -> Run {
+        // Fresh meta per call: the CR01 caches are first-insert-wins.
+        let meta = CetraFileMeta::read_from(&SliceReader::new(statam.clone()), None).unwrap();
+        let cr01 = meta.chunk_row_index(3, &rr).unwrap().unwrap();
+        let missing = cr01.plan_missing_bucket_ranges(0, &cids).unwrap();
+        assert_eq!(missing.len(), 2);
+        let raw: Vec<(u64, u64)> = missing.iter().map(|&(_, r)| r).collect();
+        rr.take_calls();
+        let rows = cr01
+            .lookup_rows_in_rg(&rr, 0, &cids, 0, 65_536, coalesce)
+            .unwrap();
+        (
+            rows,
+            raw.iter().map(|&(s, e)| s..e).collect(),
+            rr.take_calls(),
+        )
+    };
+
+    let (rows_exact, raw_ranges, calls_exact) = run(false);
+    assert_eq!(calls_exact.len(), 1, "one read_ranges call");
+    let mut sorted_raw = raw_ranges.clone();
+    sorted_raw.sort_unstable_by_key(|r| (r.start, r.end));
+    assert_eq!(calls_exact, vec![sorted_raw]);
+
+    let (rows_coalesced, _, calls_coalesced) = run(true);
+    let raw_pairs: Vec<(u64, u64)> = raw_ranges.iter().map(|r| (r.start, r.end)).collect();
+    let (planned, _) = plan_coalesced_blocks(&raw_pairs, true, None).unwrap();
+    assert_eq!(calls_coalesced, vec![planned.clone()]);
+    assert_eq!(planned.len(), 1, "the two buckets merge into one span");
+    assert_eq!(rows_exact, rows_coalesced);
+
+    // The coalesced helper reads the same bytes as the planner expects.
+    let via_helper = fetch_coalesced_blocks(&rr, &raw_pairs, None).unwrap();
+    assert_eq!(via_helper.len(), 2);
+}
+
+#[test]
+fn staged_exact_reads_l0_reads_are_exact() {
+    use super::plan::plan_coalesced_blocks;
+
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("id", PhysicalType::Int64, false),
+        FormatField::new("payload", PhysicalType::Utf8, false),
+    ])
+    .unwrap();
+
+    // 80 rows * ~64 KiB pseudo-random ASCII -> ~5 MiB incompressible L0 payloads across >= 8
+    // distinct 512 KiB L0 `PF` frames in a single Row Group.
+    let n_rows = 80usize;
+    let mut rng = 0x9e37_79b9_7f4a_7c15u64;
+    let mut payloads = Vec::with_capacity(n_rows);
+    for i in 0..n_rows {
+        let mut s = String::with_capacity(64 * 1024 + 32);
+        s.push_str(&format!("ROW_{i:04}_"));
+        for _ in 0..(64 * 1024) {
+            rng = rng
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            s.push((b'A' + ((rng >> 58) as u8 % 26)) as char);
+        }
+        payloads.push(s);
+    }
+
+    let mut opts = test_spans_write_options(WriteProfile::L0Fast);
+    opts.row_group_size = 256;
+    opts.mini_block_size = 16;
+    opts.payload_cols = vec!["payload".to_owned()];
+    let mut file_bytes = Vec::new();
+    {
+        let mut w = CetraWriter::new(
+            std::io::Cursor::new(&mut file_bytes),
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        let batch = DecodedBatch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Int64((0..n_rows as i64).collect()),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(payloads.iter().map(String::as_str))
+                                .unwrap(),
+                        ),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+            ],
+            n_rows,
+        )
+        .unwrap();
+        w.write_batch(&batch).unwrap();
+        w.finish().unwrap();
+    }
+
+    let counting = Arc::new(CountingL0Reader::new(file_bytes.clone()));
+    let reader = CetraReader::open(counting.clone(), None).unwrap();
+    let rg = 0usize;
+    let rg0 = &reader.meta().rg_dir[rg];
+    let l0_offset = rg0.l0_payload_offset;
+    let dir = reader.load_l0_dir(rg).unwrap();
+    assert!(dir.frames().len() >= 8);
+
+    // One chunk from each of two adjacent L0 frames.
+    let first_chunk_of = |fid: u32| -> u32 {
+        dir.chunks()
+            .iter()
+            .position(|c| c.frame_id == fid)
+            .expect("frame has a chunk") as u32
+    };
+    let cids = vec![first_chunk_of(2), first_chunk_of(3)];
+    let raw: Vec<(u64, u64)> = [2usize, 3]
+        .iter()
+        .map(|&fid| {
+            let (rel_off, stored_len, _) = dir.frames()[fid];
+            let start = l0_offset + rel_off;
+            (
+                start,
+                start + crate::format::PACK_FRAME_HEADER_LEN as u64 + u64::from(stored_len),
+            )
+        })
+        .collect();
+    let raw_ranges: Vec<Range<u64>> = raw.iter().map(|&(s, e)| s..e).collect();
+
+    let run = |coalesce: bool| {
+        counting.take_ranges();
+        let caches = Mutex::new(ReaderCaches::default());
+        let chunks = dir
+            .read_chunks_from_reader(
+                counting.as_ref(),
+                &caches,
+                rg,
+                l0_offset,
+                None,
+                &cids,
+                coalesce,
+            )
+            .unwrap();
+        (chunks, counting.take_ranges())
+    };
+
+    let (chunks_exact, ranges_exact) = run(false);
+    assert_eq!(
+        ranges_exact, raw_ranges,
+        "exactly the two planned frame ranges"
+    );
+    assert_eq!(chunks_exact.len(), cids.len());
+
+    let (chunks_coalesced, ranges_coalesced) = run(true);
+    let (spans, _) = plan_coalesced_blocks(&raw, false, None).unwrap();
+    assert_eq!(ranges_coalesced, spans, "exactly the coalesced plan");
+    assert_eq!(
+        spans.len(),
+        1,
+        "the two adjacent frames merge into one span"
+    );
+    assert_eq!(chunks_exact, chunks_coalesced);
+}
+
+#[test]
+fn staged_exact_reads_suppresses_pre_wave1_pack_opens() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::plan::ResolvedSubTarget;
+
+    struct CountingPackResolver {
+        pack_id: [u8; 16],
+        pack_s3: Arc<SimulatedS3Reader>,
+        resolve_calls: AtomicUsize,
+    }
+    impl PackResolver for CountingPackResolver {
+        fn resolve(&self, pack_id: [u8; 16]) -> Result<Arc<ChunkPackReader>, FormatError> {
+            assert_eq!(pack_id, self.pack_id);
+            self.resolve_calls.fetch_add(1, Ordering::Relaxed);
+            Ok(Arc::new(ChunkPackReader::open_with_tail_hint(
+                self.pack_s3.clone(),
+                Some(16 * 1024),
+            )?))
+        }
+    }
+
+    // Same file and `.ctpk` as `pass13_single_flight_pack_open_trigram_and_edge_table_under_parallel_scan`.
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("id", PhysicalType::Int64, false),
+        FormatField::new("input", PhysicalType::Utf8, true),
+    ])
+    .unwrap();
+    // 8 mini-blocks × 64 rows = 512 rows, multi-chunk payloads so edge_table & trigrams exist
+    // and lie outside the 16 KiB tail hint -> triggers network reads if not single-flighted.
+    let n_rows = 512usize;
+    let payloads: Vec<String> = (0..n_rows)
+        .map(|i| {
+            let mut s = format!("row_{i:04}_prefix_");
+            for k in 0..300 {
+                s.push_str(&format!("seg_{i}_{k}_abcdefghijklmnopqrstuvwxyz "));
+            }
+            if i == 250 {
+                s.push_str("UNIQUE_SINGLE_FLIGHT_NEEDLE_XYZ");
+            }
+            s
+        })
+        .collect();
+
+    let mut opts = test_spans_write_options(WriteProfile::L1Compact);
+    opts.row_group_size = n_rows;
+    opts.mini_block_size = 64;
+    let pack_id = [0x93u8; 16];
+    opts.pack_id = Some(pack_id);
+    let mut pb = ChunkPackBuilder::new(pack_id, test_pack_opts());
+    let mut file_bytes = Vec::new();
+    {
+        let mut w = CetraWriter::new(
+            std::io::Cursor::new(&mut file_bytes),
+            Arc::clone(&schema),
+            opts,
+            Some(&mut pb),
+        )
+        .unwrap();
+        let batch = DecodedBatch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Int64((0..n_rows as i64).collect()),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(payloads.iter().map(String::as_str))
+                                .unwrap(),
+                        ),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+            ],
+            n_rows,
+        )
+        .unwrap();
+        w.write_batch(&batch).unwrap();
+        w.finish().unwrap();
+    }
+    let mut pack_bytes = Vec::new();
+    pb.finish(&mut pack_bytes).unwrap();
+
+    let pack_s3 = Arc::new(SimulatedS3Reader::from_bytes(
+        pack_bytes,
+        SimulatedS3Config {
+            cache_capacity_blocks: 0,
+            ..SimulatedS3Config::default()
+        },
+    ));
+    let new_resolver = || {
+        Arc::new(CountingPackResolver {
+            pack_id,
+            pack_s3: pack_s3.clone(),
+            resolve_calls: AtomicUsize::new(0),
+        })
+    };
+    // Local reader (`is_remote() == false`): the case that would open packs before Wave 1 without staging.
+    let open = |resolver: &Arc<CountingPackResolver>, staged: bool| {
+        let bytes = Bytes::from(file_bytes.clone());
+        CetraReader::open_with_shared_meta_staged(
+            Arc::new(SliceReader::new(bytes.clone())),
+            Arc::new(CetraFileMeta::read_from(&SliceReader::new(bytes), None).unwrap()),
+            Some(resolver.clone() as Arc<dyn PackResolver>),
+            None,
+            staged,
+        )
+        .unwrap()
+    };
+
+    let mb_count = {
+        let probe = open(&new_resolver(), false);
+        let blocks = probe.meta().rg_blocks(1, 0);
+        assert!(!blocks.is_empty());
+        for blk in blocks {
+            assert!(
+                matches!(blk.encoding, Encoding::PayloadRefs)
+                    && blk.block_flags & BLOCK_FLAG_NO_INLINE_PAYLOADS != 0,
+                "expected PayloadRefs blocks with BLOCK_FLAG_NO_INLINE_PAYLOADS"
+            );
+        }
+        blocks.len()
+    };
+
+    let subs = vec![vec![ResolvedSubTarget {
+        phys_col: 1,
+        ancestor_headers: vec![],
+        is_varlen_child: false,
+        query: SubstringQuery::like("input", "ABSENT_NEEDLE_PRUNE"),
+    }]];
+    let dict_sub_bitmaps = [vec![None]];
+    let all_mbs: Vec<usize> = (0..mb_count).collect();
+
+    for staged in [true, false] {
+        // (a) mini-block pruning opens packs only when not staged.
+        let resolver = new_resolver();
+        let reader = open(&resolver, staged);
+        reader
+            .prune_rg_mini_blocks(
+                0,
+                mb_count,
+                None,
+                &TimeRange::unbounded(),
+                &[],
+                &[],
+                &[],
+                &subs,
+                &dict_sub_bitmaps,
+            )
+            .unwrap();
+        let calls_a = resolver.resolve_calls.load(Ordering::Relaxed);
+
+        // (b) external-pack pruning of the RG, on a fresh reader and resolver.
+        let resolver = new_resolver();
+        let reader = open(&resolver, staged);
+        reader
+            .rg_pruned_by_external_packs(0, &all_mbs, &subs, true)
+            .unwrap();
+        let calls_b = resolver.resolve_calls.load(Ordering::Relaxed);
+
+        if staged {
+            assert_eq!(calls_a, 0, "(a) staged: no pack open before Wave 1");
+            assert_eq!(calls_b, 0, "(b) staged: no pack open before Wave 1");
+        } else {
+            assert!(calls_a >= 1, "(a) unstaged: pack opened before Wave 1");
+            assert!(calls_b >= 1, "(b) unstaged: pack opened before Wave 1");
+        }
+    }
+}

@@ -33,8 +33,11 @@ use crate::sans_io::{OpenMachine, OpenStep};
 use crate::simd::bloom::BloomIndex;
 use crate::simd::trigram::TrigramBloom;
 
-use super::plan::fetch_coalesced_blocks;
+use super::plan::{fetch_coalesced_blocks, fetch_exact_blocks};
 use super::{CetraReader, ReaderCaches};
+
+/// Buckets of one `CR01` section that are not cached yet: `(bucket id, absolute byte range)`.
+pub(crate) type MissingBucketRanges = Vec<(usize, (u64, u64))>;
 
 /// Lazily loaded `CR01` (`chunk_id -> file-global row_ids`) index cache for one column.
 pub(crate) struct ChunkRowIndexCache {
@@ -89,9 +92,101 @@ impl ChunkRowIndexCache {
         total
     }
 
+    /// Bucket ids touched by `cids` in `pack_idx` whose payload range is non-empty, sorted and deduplicated.
+    fn touched_bucket_ids(&self, pack_idx: u16, cids: &[u32]) -> Vec<usize> {
+        let nb = usize::from(self.header.num_buckets);
+        let mut touched_bids: Vec<usize> = Vec::with_capacity(cids.len().min(nb));
+        for &cid in cids {
+            let bid = cr01_bucket_for_chunk(pack_idx, cid, nb);
+            let (s, e) = self.header.bucket_payload_range(bid);
+            if s < e {
+                touched_bids.push(bid);
+            }
+        }
+        touched_bids.sort_unstable();
+        touched_bids.dedup();
+        touched_bids
+    }
+
+    /// For a non-inline section: the touched non-empty buckets of `(pack_idx, cids)` that are not cached yet, with
+    /// their absolute ranges in the pack. Returns `vec![]` for an inline section, empty `cids`, or no index entries.
+    pub(crate) fn plan_missing_bucket_ranges(
+        &self,
+        pack_idx: u16,
+        cids: &[u32],
+    ) -> Result<MissingBucketRanges, FormatError> {
+        if self.inline_section.is_some() || cids.is_empty() || self.header.entry_count == 0 {
+            return Ok(Vec::new());
+        }
+        let touched = self.touched_bucket_ids(pack_idx, cids);
+        let missing_bids: Vec<usize> = {
+            let guard = self.buckets.lock().unwrap_or_else(|p| p.into_inner());
+            touched
+                .into_iter()
+                .filter(|&bid| guard[bid].is_none())
+                .collect()
+        };
+        if missing_bids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let payloads_abs_off = self
+            .section_offset
+            .checked_add(self.header.payloads_rel_off as u64)
+            .ok_or(FormatError::BoundsExceeded {
+                reason: "cr01 payloads offset overflow",
+            })?;
+        let mut ranges = Vec::with_capacity(missing_bids.len());
+        for bid in missing_bids {
+            let (s, e) = self.header.bucket_payload_range(bid);
+            let rs = payloads_abs_off
+                .checked_add(s as u64)
+                .ok_or(FormatError::BoundsExceeded {
+                    reason: "cr01 bucket range start overflow",
+                })?;
+            let re = payloads_abs_off
+                .checked_add(e as u64)
+                .ok_or(FormatError::BoundsExceeded {
+                    reason: "cr01 bucket range end overflow",
+                })?;
+            ranges.push((bid, (rs, re)));
+        }
+        Ok(ranges)
+    }
+
+    /// Decodes all `(bid, bytes)` first, then installs them under one lock with first-insert-wins. A decode
+    /// error installs nothing.
+    pub(crate) fn install_fetched_buckets(
+        &self,
+        fetched: &[(usize, Bytes)],
+    ) -> Result<(), FormatError> {
+        let nb = usize::from(self.header.num_buckets);
+        let mut decoded: Vec<(usize, Arc<ChunkRowIndexBucket>)> = Vec::with_capacity(fetched.len());
+        for (bid, bytes) in fetched {
+            let bucket = ChunkRowIndexBucket::decode(
+                bytes,
+                *bid,
+                nb,
+                self.header.total_rows,
+                self.header.flags,
+            )?;
+            decoded.push((*bid, Arc::new(bucket)));
+        }
+        self.install_decoded_buckets(decoded);
+        Ok(())
+    }
+
+    /// Installs already decoded buckets under one lock, first-insert-wins.
+    fn install_decoded_buckets(&self, decoded: Vec<(usize, Arc<ChunkRowIndexBucket>)>) {
+        let mut guard = self.buckets.lock().unwrap_or_else(|p| p.into_inner());
+        for (bid, bucket) in decoded {
+            guard[bid].get_or_insert(bucket);
+        }
+    }
+
     /// Looks up all RG-local row IDs (`global_row - rg_first_row`) in `rg_first_row..rg_end_row`
-    /// that reference any `(pack_idx, cid)` in `cids`, loading only uncached touched buckets in
-    /// one coalesced `read_ranges` call.
+    /// that reference any `(pack_idx, cid)` in `cids`, loading only uncached touched buckets.
+    /// Uncached non-inline buckets are read with one `fetch_coalesced_blocks` call when `coalesce`, else
+    /// with one `fetch_exact_blocks` call.
     pub(crate) fn lookup_rows_in_rg(
         &self,
         reader: &dyn RangeReader,
@@ -99,6 +194,7 @@ impl ChunkRowIndexCache {
         cids: &[u32],
         rg_first_row: u32,
         rg_end_row: u32,
+        coalesce: bool,
     ) -> Result<Vec<u32>, FormatError> {
         if cids.is_empty() || rg_first_row >= rg_end_row || self.header.entry_count == 0 {
             return Ok(Vec::new());
@@ -108,38 +204,23 @@ impl ChunkRowIndexCache {
         unique_cids.sort_unstable();
         unique_cids.dedup();
 
-        let mut touched_bids: Vec<usize> = Vec::with_capacity(unique_cids.len().min(nb));
-        for &cid in &unique_cids {
-            let bid = cr01_bucket_for_chunk(pack_idx, cid, nb);
-            let (s, e) = self.header.bucket_payload_range(bid);
-            if s < e {
-                touched_bids.push(bid);
-            }
-        }
+        let touched_bids = self.touched_bucket_ids(pack_idx, &unique_cids);
         if touched_bids.is_empty() {
             return Ok(Vec::new());
         }
-        touched_bids.sort_unstable();
-        touched_bids.dedup();
 
-        let mut bucket_refs: Vec<Option<Arc<ChunkRowIndexBucket>>> = vec![None; nb];
-        let missing_bids: Vec<usize> = {
-            let guard = self.buckets.lock().unwrap_or_else(|p| p.into_inner());
-            let mut missing = Vec::new();
-            for &bid in &touched_bids {
-                if let Some(ref bucket) = guard[bid] {
-                    bucket_refs[bid] = Some(Arc::clone(bucket));
-                } else {
-                    missing.push(bid);
-                }
-            }
-            missing
-        };
-
-        if !missing_bids.is_empty() {
-            let mut decoded: Vec<(usize, Arc<ChunkRowIndexBucket>)> =
-                Vec::with_capacity(missing_bids.len());
-            if let Some(ref inline) = self.inline_section {
+        if let Some(ref inline) = self.inline_section {
+            let missing_bids: Vec<usize> = {
+                let guard = self.buckets.lock().unwrap_or_else(|p| p.into_inner());
+                touched_bids
+                    .iter()
+                    .copied()
+                    .filter(|&bid| guard[bid].is_none())
+                    .collect()
+            };
+            if !missing_bids.is_empty() {
+                let mut decoded: Vec<(usize, Arc<ChunkRowIndexBucket>)> =
+                    Vec::with_capacity(missing_bids.len());
                 for &bid in &missing_bids {
                     let (s, e) = self.header.bucket_payload_range(bid);
                     let abs_s = self.header.payloads_rel_off + s;
@@ -156,47 +237,36 @@ impl ChunkRowIndexCache {
                     )?;
                     decoded.push((bid, Arc::new(bucket)));
                 }
-            } else {
-                let payloads_abs_off = self
-                    .section_offset
-                    .checked_add(self.header.payloads_rel_off as u64)
-                    .ok_or(FormatError::BoundsExceeded {
-                        reason: "cr01 payloads offset overflow",
-                    })?;
-                let mut ranges = Vec::with_capacity(missing_bids.len());
-                for &bid in &missing_bids {
-                    let (s, e) = self.header.bucket_payload_range(bid);
-                    let rs = payloads_abs_off.checked_add(s as u64).ok_or(
-                        FormatError::BoundsExceeded {
-                            reason: "cr01 bucket range start overflow",
-                        },
-                    )?;
-                    let re = payloads_abs_off.checked_add(e as u64).ok_or(
-                        FormatError::BoundsExceeded {
-                            reason: "cr01 bucket range end overflow",
-                        },
-                    )?;
-                    ranges.push((rs, re));
-                }
-                let fetched = fetch_coalesced_blocks(reader, &ranges, None)?;
-                for (&bid, &key) in missing_bids.iter().zip(ranges.iter()) {
-                    let bytes = fetched.get(&key).ok_or(FormatError::Corrupt {
+                self.install_decoded_buckets(decoded);
+            }
+        } else {
+            let missing = self.plan_missing_bucket_ranges(pack_idx, &unique_cids)?;
+            if !missing.is_empty() {
+                let raw: Vec<(u64, u64)> = missing.iter().map(|&(_, range)| range).collect();
+                let fetched = if coalesce {
+                    fetch_coalesced_blocks(reader, &raw, None)?
+                } else {
+                    fetch_exact_blocks(reader, &raw)?
+                };
+                let mut pairs: Vec<(usize, Bytes)> = Vec::with_capacity(missing.len());
+                for &(bid, range) in &missing {
+                    let bytes = fetched.get(&range).ok_or(FormatError::Corrupt {
                         reason: "missing fetched cr01 bucket",
                     })?;
-                    let bucket = ChunkRowIndexBucket::decode(
-                        bytes,
-                        bid,
-                        nb,
-                        self.header.total_rows,
-                        self.header.flags,
-                    )?;
-                    decoded.push((bid, Arc::new(bucket)));
+                    pairs.push((bid, bytes.clone()));
                 }
+                self.install_fetched_buckets(&pairs)?;
             }
-            let mut guard = self.buckets.lock().unwrap_or_else(|p| p.into_inner());
-            for (bid, bucket) in decoded {
-                let cached = guard[bid].get_or_insert(bucket);
-                bucket_refs[bid] = Some(Arc::clone(cached));
+        }
+
+        let mut bucket_refs: Vec<Option<Arc<ChunkRowIndexBucket>>> = vec![None; nb];
+        {
+            let guard = self.buckets.lock().unwrap_or_else(|p| p.into_inner());
+            for &bid in &touched_bids {
+                let bucket = guard[bid].as_ref().ok_or(FormatError::Corrupt {
+                    reason: "cr01 bucket missing after install",
+                })?;
+                bucket_refs[bid] = Some(Arc::clone(bucket));
             }
         }
 
@@ -218,6 +288,16 @@ impl ChunkRowIndexCache {
         out.dedup();
         Ok(out)
     }
+}
+
+/// What `chunk_row_index` needs for a column's `CR01` header before any I/O.
+pub(crate) enum Cr01HeaderPlan {
+    /// No `ChunkRowIndex` lazy-dir entry for the column.
+    NoIndex,
+    /// Already cached, or built from inline bytes and now cached.
+    Ready(Arc<ChunkRowIndexCache>),
+    /// The caller must read exactly this range and pass the bytes to `install_chunk_row_index_header`.
+    Fetch(Range<u64>),
 }
 
 /// Parsed Hot Tail metadata for a `.cetra` file (opened in 1 GET).
@@ -1185,27 +1265,26 @@ impl CetraFileMeta {
             .any(|e| e.kind == LazyIndexKind::ChunkRowIndex && e.phys_col_id as usize == cidx)
     }
 
-    /// Returns the lazily cached [`ChunkRowIndexCache`] for physical column `cidx`, loading
-    /// ONLY its `~1 KiB` header on first access (or slicing `inline_lazy` with 0 I/O).
-    pub(crate) fn chunk_row_index(
+    /// Steps 1–6 of the CR01 header load: returns the cached index, `NoIndex`, a `Ready` index built from the
+    /// inline bytes (branches A and B), or `Fetch(range)` for branch C, which the caller must read exactly.
+    pub(crate) fn plan_chunk_row_index_header(
         &self,
         cidx: usize,
-        reader: &dyn RangeReader,
-    ) -> Result<Option<Arc<ChunkRowIndexCache>>, FormatError> {
+    ) -> Result<Cr01HeaderPlan, FormatError> {
         {
             let guard = self
                 .chunk_row_indexes
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
             if let Some(cache) = guard.get(&cidx) {
-                return Ok(Some(Arc::clone(cache)));
+                return Ok(Cr01HeaderPlan::Ready(Arc::clone(cache)));
             }
         }
 
         let Some((idx, entry)) = self.lazy_dir.iter().enumerate().find(|(_, e)| {
             e.kind == LazyIndexKind::ChunkRowIndex && e.phys_col_id as usize == cidx
         }) else {
-            return Ok(None);
+            return Ok(Cr01HeaderPlan::NoIndex);
         };
 
         let section_len = entry.len as usize;
@@ -1227,82 +1306,136 @@ impl CetraFileMeta {
             });
         }
 
-        let (header, inline_section) =
-            if let Some(inline) = self.inline_lazy.get(&idx) {
-                if inline.len() != section_len {
-                    return Err(FormatError::Corrupt {
-                        reason: "cr01 inline lazy section length mismatch",
-                    });
-                }
-                if crc32c::crc32c(inline) != entry.crc32c {
-                    return Err(FormatError::ChecksumMismatch {
-                        context: "cr01 lazy index",
-                    });
-                }
-                let header = ChunkRowIndexHeader::parse(inline, section_len)?;
-                (header, Some(inline.clone()))
-            } else if let Some((hdr_idx, hdr_entry)) =
-                self.lazy_dir.iter().enumerate().find(|(_, e)| {
-                    e.kind == LazyIndexKind::ChunkRowHeader && e.phys_col_id as usize == cidx
-                })
-                && let Some(hdr_bytes) = self.inline_lazy.get(&hdr_idx)
-            {
-                if hdr_bytes.len() != hdr_entry.len as usize {
-                    return Err(FormatError::Corrupt {
-                        reason: "cr01 inline header length mismatch",
-                    });
-                }
-                if crc32c::crc32c(hdr_bytes) != hdr_entry.crc32c {
-                    return Err(FormatError::ChecksumMismatch {
-                        context: "cr01 inline header",
-                    });
-                }
-                let header = ChunkRowIndexHeader::parse(hdr_bytes, section_len)?;
-                if hdr_bytes.len() != header.payloads_rel_off {
-                    return Err(FormatError::Corrupt {
-                        reason: "cr01 inline header payloads_rel_off mismatch",
-                    });
-                }
-                (header, None)
-            } else {
-                let fetch_len = section_len.min(CR01_MAX_HEADER_BYTES);
-                let hdr_end = entry.offset.checked_add(fetch_len as u64).ok_or(
-                    FormatError::BoundsExceeded {
-                        reason: "cr01 header fetch end overflow",
-                    },
-                )?;
-                let hdr_bytes = reader.read_range(entry.offset..hdr_end)?;
-                if hdr_bytes.len() != fetch_len {
-                    return Err(FormatError::Corrupt {
-                        reason: "short read on cr01 header",
-                    });
-                }
-                let header = ChunkRowIndexHeader::parse(&hdr_bytes, section_len)?;
-                let inline_section = if fetch_len == section_len {
-                    if crc32c::crc32c(&hdr_bytes) != entry.crc32c {
-                        return Err(FormatError::ChecksumMismatch {
-                            context: "cr01 lazy index",
-                        });
-                    }
-                    Some(hdr_bytes)
-                } else {
-                    None
-                };
-                (header, inline_section)
-            };
+        if let Some(inline) = self.inline_lazy.get(&idx) {
+            if inline.len() != section_len {
+                return Err(FormatError::Corrupt {
+                    reason: "cr01 inline lazy section length mismatch",
+                });
+            }
+            if crc32c::crc32c(inline) != entry.crc32c {
+                return Err(FormatError::ChecksumMismatch {
+                    context: "cr01 lazy index",
+                });
+            }
+            let header = ChunkRowIndexHeader::parse(inline, section_len)?;
+            return self
+                .finish_chunk_row_index(cidx, entry.offset, header, Some(inline.clone()))
+                .map(Cr01HeaderPlan::Ready);
+        }
+        if let Some((hdr_idx, hdr_entry)) = self.lazy_dir.iter().enumerate().find(|(_, e)| {
+            e.kind == LazyIndexKind::ChunkRowHeader && e.phys_col_id as usize == cidx
+        }) && let Some(hdr_bytes) = self.inline_lazy.get(&hdr_idx)
+        {
+            if hdr_bytes.len() != hdr_entry.len as usize {
+                return Err(FormatError::Corrupt {
+                    reason: "cr01 inline header length mismatch",
+                });
+            }
+            if crc32c::crc32c(hdr_bytes) != hdr_entry.crc32c {
+                return Err(FormatError::ChecksumMismatch {
+                    context: "cr01 inline header",
+                });
+            }
+            let header = ChunkRowIndexHeader::parse(hdr_bytes, section_len)?;
+            if hdr_bytes.len() != header.payloads_rel_off {
+                return Err(FormatError::Corrupt {
+                    reason: "cr01 inline header payloads_rel_off mismatch",
+                });
+            }
+            return self
+                .finish_chunk_row_index(cidx, entry.offset, header, None)
+                .map(Cr01HeaderPlan::Ready);
+        }
+
+        let fetch_len = section_len.min(CR01_MAX_HEADER_BYTES);
+        let hdr_end =
+            entry
+                .offset
+                .checked_add(fetch_len as u64)
+                .ok_or(FormatError::BoundsExceeded {
+                    reason: "cr01 header fetch end overflow",
+                })?;
+        Ok(Cr01HeaderPlan::Fetch(entry.offset..hdr_end))
+    }
+
+    /// Branch C after the exact read of `plan_chunk_row_index_header`'s `Fetch` range: validates the header bytes,
+    /// caches the `ChunkRowIndex`, and returns it.
+    pub(crate) fn install_chunk_row_index_header(
+        &self,
+        cidx: usize,
+        header_bytes: Bytes,
+    ) -> Result<Arc<ChunkRowIndexCache>, FormatError> {
+        let Some(entry) = self
+            .lazy_dir
+            .iter()
+            .find(|e| e.kind == LazyIndexKind::ChunkRowIndex && e.phys_col_id as usize == cidx)
+        else {
+            return Err(FormatError::Corrupt {
+                reason: "cr01 header install without lazy index entry",
+            });
+        };
+        let section_len = entry.len as usize;
+        let fetch_len = section_len.min(CR01_MAX_HEADER_BYTES);
+        if header_bytes.len() != fetch_len {
+            return Err(FormatError::Corrupt {
+                reason: "short read on cr01 header",
+            });
+        }
+        let header = ChunkRowIndexHeader::parse(&header_bytes, section_len)?;
+        let inline_section = if fetch_len == section_len {
+            if crc32c::crc32c(&header_bytes) != entry.crc32c {
+                return Err(FormatError::ChecksumMismatch {
+                    context: "cr01 lazy index",
+                });
+            }
+            Some(header_bytes)
+        } else {
+            None
+        };
+        self.finish_chunk_row_index(cidx, entry.offset, header, inline_section)
+    }
+
+    /// Steps 8–9 of the CR01 header load, shared by every branch: the `total_rows` check against the postscript,
+    /// then a first-insert-wins cache insert.
+    fn finish_chunk_row_index(
+        &self,
+        cidx: usize,
+        entry_offset: u64,
+        header: ChunkRowIndexHeader,
+        inline_section: Option<Bytes>,
+    ) -> Result<Arc<ChunkRowIndexCache>, FormatError> {
         if u64::from(header.total_rows) != self.postscript.row_count {
             return Err(FormatError::Corrupt {
                 reason: "cr01 header total_rows does not match postscript row_count",
             });
         }
-        let cache = ChunkRowIndexCache::new(entry.offset, header, inline_section);
+        let cache = ChunkRowIndexCache::new(entry_offset, header, inline_section);
 
         let mut guard = self
             .chunk_row_indexes
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         let arc = guard.entry(cidx).or_insert_with(|| Arc::new(cache));
-        Ok(Some(Arc::clone(arc)))
+        Ok(Arc::clone(arc))
+    }
+
+    /// Returns the lazily cached [`ChunkRowIndexCache`] for physical column `cidx`, loading
+    /// ONLY its `~1 KiB` header on first access (or slicing `inline_lazy` with 0 I/O).
+    pub(crate) fn chunk_row_index(
+        &self,
+        cidx: usize,
+        reader: &dyn RangeReader,
+    ) -> Result<Option<Arc<ChunkRowIndexCache>>, FormatError> {
+        match self.plan_chunk_row_index_header(cidx)? {
+            Cr01HeaderPlan::NoIndex => Ok(None),
+            Cr01HeaderPlan::Ready(cache) => Ok(Some(cache)),
+            Cr01HeaderPlan::Fetch(range) => {
+                let header_bytes = reader.read_range(range)?;
+                Ok(Some(
+                    self.install_chunk_row_index_header(cidx, header_bytes)?,
+                ))
+            }
+        }
     }
 
     /// Returns the `BlockEntry` slice belonging to Row Group `rg_idx` for physical column `pidx`.
@@ -2296,8 +2429,11 @@ impl CetraReader {
             all_ranges.push((entry.offset, end));
         }
 
-        let fetched =
-            fetch_coalesced_blocks(self.reader.as_ref(), &all_ranges, self.retained_tail_start)?;
+        let fetched = if self.staged_exact_reads {
+            fetch_exact_blocks(self.reader.as_ref(), &all_ranges)?
+        } else {
+            fetch_coalesced_blocks(self.reader.as_ref(), &all_ranges, self.retained_tail_start)?
+        };
 
         if !missing_lazy.is_empty() {
             let mut guard = self.caches.lock().unwrap_or_else(|p| p.into_inner());

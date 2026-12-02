@@ -515,6 +515,9 @@ pub struct CetraReader {
     packs: Option<Arc<dyn PackResolver>>,
     executor: Option<Arc<dyn TaskExecutor>>,
     retained_tail_start: Option<u64>,
+    /// When `true`, `.cetra` block, lazy, CR01 and L0 reads fetch exactly the ranges they planned (no
+    /// gap-coalescing) and pre-Wave-1 pack opens are suppressed. Always `false` from the public `open*`.
+    staged_exact_reads: bool,
     caches: Mutex<ReaderCaches>,
     pack_init_lock: Mutex<()>,
     #[cfg(test)]
@@ -546,9 +549,13 @@ impl CetraReader {
         } else {
             reader
         };
-        let mut this = Self::open_with_meta(reader, meta, packs)?;
-        this.retained_tail_start = retain_tail.then_some(tail_start);
-        Ok(this)
+        Self::open_with_shared_meta_staged(
+            reader,
+            Arc::new(meta),
+            packs,
+            retain_tail.then_some(tail_start),
+            false,
+        )
     }
 
     /// Opens a `.cetra` file using pre-read [`CetraFileMeta`] (0 extra GETs).
@@ -566,6 +573,18 @@ impl CetraReader {
         meta: Arc<CetraFileMeta>,
         packs: Option<Arc<dyn PackResolver>>,
     ) -> Result<Self, FormatError> {
+        Self::open_with_shared_meta_staged(reader, meta, packs, None, false)
+    }
+
+    /// The one constructor body: pre-seeds `caches.blooms` / `caches.dicts` from the hot sections, then stores
+    /// the given `retained_tail_start` and `staged_exact_reads`.
+    pub(crate) fn open_with_shared_meta_staged(
+        reader: Arc<dyn RangeReader>,
+        meta: Arc<CetraFileMeta>,
+        packs: Option<Arc<dyn PackResolver>>,
+        retained_tail_start: Option<u64>,
+        staged_exact_reads: bool,
+    ) -> Result<Self, FormatError> {
         let mut caches = ReaderCaches::default();
         for pidx in 0..meta.col_dir.len() {
             if let Some(bloom) = meta.hot_bloom(pidx)? {
@@ -580,7 +599,8 @@ impl CetraReader {
             meta,
             packs,
             executor: None,
-            retained_tail_start: None,
+            retained_tail_start,
+            staged_exact_reads,
             caches: Mutex::new(caches),
             pack_init_lock: Mutex::new(()),
             #[cfg(test)]
@@ -683,6 +703,7 @@ impl CetraReader {
     #[cfg(not(target_arch = "wasm32"))]
     fn should_prefetch_packs(&self, eligible_query: bool) -> bool {
         eligible_query
+            && !self.staged_exact_reads
             && self.reader.is_remote()
             && self.has_pack_source()
             && !self.meta.schema_meta.pack_ids.is_empty()
@@ -714,6 +735,7 @@ impl CetraReader {
         subs: &[Vec<ResolvedSubTarget>],
         allow_open_packs: bool,
     ) -> Result<bool, FormatError> {
+        let allow_open_packs = allow_open_packs && !self.staged_exact_reads;
         if subs.is_empty()
             || surviving_mbs.is_empty()
             || !self.has_pack_source()
@@ -2220,6 +2242,7 @@ impl CetraReader {
                         rg.l0_payload_offset,
                         self.retained_tail_start,
                         &l0_vec,
+                        !self.staged_exact_reads,
                     )?;
                     ext_chunks.set_l0(l0_entries);
                 }

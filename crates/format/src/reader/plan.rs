@@ -660,7 +660,8 @@ impl CetraReader {
             Toc(Vec<Arc<PackToc>>),
         }
 
-        let allow_open_uncached_packs = !self.reader.is_remote()
+        let allow_open_uncached_packs = !self.staged_exact_reads
+            && !self.reader.is_remote()
             && lookups.is_empty()
             && preds.is_empty()
             && filter_exprs.is_empty();
@@ -1265,19 +1266,21 @@ fn filter_expr_may_be_false(
     }
 }
 
-pub(super) fn fetch_coalesced_blocks(
-    reader: &dyn RangeReader,
+/// Coalesced spans in wire order, and for each span the `(s, e)` ranges it serves.
+type CoalescedPlan = (Vec<Range<u64>>, Vec<Vec<(u64, u64)>>);
+
+/// Planning loop of `fetch_coalesced_blocks`: copy, sort, dedup, reject `start > end`, then merge members into
+/// spans with the `crosses_tail` / `within_span` / `within_gap` rule. `is_remote` is passed in, not read from a reader.
+/// Empty input yields empty spans and groups. Returns `(coalesced spans, per-span member (s, e) lists)`.
+pub(super) fn plan_coalesced_blocks(
     raw_ranges: &[(u64, u64)],
+    is_remote: bool,
     retained_tail_start: Option<u64>,
-) -> Result<HashMap<(u64, u64), Bytes>, FormatError> {
-    if raw_ranges.is_empty() {
-        return Ok(HashMap::new());
-    }
+) -> Result<CoalescedPlan, FormatError> {
     let mut sorted: Vec<(u64, u64)> = raw_ranges.to_vec();
     sorted.sort_unstable();
     sorted.dedup();
 
-    let is_remote = reader.is_remote();
     let mut coalesced: Vec<Range<u64>> = Vec::new();
     let mut groups: Vec<Vec<(u64, u64)>> = Vec::new();
     let mut span_useful: u64 = 0;
@@ -1314,15 +1317,22 @@ pub(super) fn fetch_coalesced_blocks(
         groups.push(vec![(s, e)]);
         span_useful = e - s;
     }
+    Ok((coalesced, groups))
+}
 
-    let fetched = reader.read_ranges(&coalesced)?;
+/// Unpack loop of `fetch_coalesced_blocks`: checks the span count, then slices each member out of its span.
+pub(super) fn unpack_coalesced_blocks(
+    coalesced: &[Range<u64>],
+    groups: &[Vec<(u64, u64)>],
+    fetched: Vec<Bytes>,
+) -> Result<HashMap<(u64, u64), Bytes>, FormatError> {
     if fetched.len() != coalesced.len() {
         return Err(FormatError::Corrupt {
             reason: "read_ranges returned unexpected span count",
         });
     }
 
-    let mut map = HashMap::with_capacity(sorted.len());
+    let mut map = HashMap::with_capacity(groups.iter().map(Vec::len).sum());
     for ((span, items), bytes) in coalesced.iter().zip(groups).zip(fetched) {
         let expected_span_len = span
             .end
@@ -1335,7 +1345,7 @@ pub(super) fn fetch_coalesced_blocks(
                 reason: "short read on coalesced block range",
             });
         }
-        for (s, e) in items {
+        for &(s, e) in items {
             let rel_s = s
                 .checked_sub(span.start)
                 .and_then(|v| usize::try_from(v).ok())
@@ -1355,6 +1365,56 @@ pub(super) fn fetch_coalesced_blocks(
             }
             map.insert((s, e), bytes.slice(rel_s..rel_e));
         }
+    }
+    Ok(map)
+}
+
+pub(super) fn fetch_coalesced_blocks(
+    reader: &dyn RangeReader,
+    raw_ranges: &[(u64, u64)],
+    retained_tail_start: Option<u64>,
+) -> Result<HashMap<(u64, u64), Bytes>, FormatError> {
+    if raw_ranges.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let (coalesced, groups) =
+        plan_coalesced_blocks(raw_ranges, reader.is_remote(), retained_tail_start)?;
+    let fetched = reader.read_ranges(&coalesced)?;
+    unpack_coalesced_blocks(&coalesced, &groups, fetched)
+}
+
+/// Exact-range reads (used when `staged_exact_reads == true`): one `read_ranges` call over the sorted, deduped
+/// ranges, with no gap-coalescing. Empty input performs no read.
+pub(super) fn fetch_exact_blocks(
+    reader: &dyn RangeReader,
+    raw_ranges: &[(u64, u64)],
+) -> Result<HashMap<(u64, u64), Bytes>, FormatError> {
+    if raw_ranges.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut sorted: Vec<(u64, u64)> = raw_ranges.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    if sorted.iter().any(|&(s, e)| s > e) {
+        return Err(FormatError::Corrupt {
+            reason: "invalid block range with start > end",
+        });
+    }
+    let ranges: Vec<Range<u64>> = sorted.iter().map(|&(s, e)| s..e).collect();
+    let fetched = reader.read_ranges(&ranges)?;
+    if fetched.len() != ranges.len() {
+        return Err(FormatError::Corrupt {
+            reason: "read_ranges returned unexpected span count",
+        });
+    }
+    let mut map = HashMap::with_capacity(sorted.len());
+    for (&(s, e), bytes) in sorted.iter().zip(fetched) {
+        if bytes.len() as u64 != e - s {
+            return Err(FormatError::Corrupt {
+                reason: "short read on exact block range",
+            });
+        }
+        map.insert((s, e), bytes);
     }
     Ok(map)
 }

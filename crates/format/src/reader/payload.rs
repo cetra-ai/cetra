@@ -53,7 +53,7 @@ use super::materialize::{
 use super::meta::{CetraFileMeta, ProjectedStructNode};
 use super::plan::{
     ActiveMiniBlock, BlockCacheReader, DecodedPhase1, RgIoPlan, TouchedMbRows,
-    fetch_coalesced_blocks,
+    fetch_coalesced_blocks, fetch_exact_blocks,
 };
 use super::{CetraReader, MapReadMode, ReaderCaches, effective_read_threads};
 
@@ -3201,6 +3201,7 @@ impl CetraReader {
                         &self.caches,
                         self.retained_tail_start,
                         &cids,
+                        !self.staged_exact_reads,
                     )?;
                     entries_by_pack.push((L0_LOCAL_PACK_IDX, pairs));
                 }
@@ -4895,77 +4896,92 @@ impl L0PayloadDir {
         )
     }
 
-    pub(super) fn read_chunks_from_reader(
+    /// Steps 2–4 of the L0 frame read: plans the chunk reads, takes cached frames from `caches.l0_frames`, and
+    /// computes the byte range of each missing frame. Callers handle empty `cids` first.
+    pub(super) fn plan_missing_frame_ranges(
         &self,
-        reader: &dyn RangeReader,
         caches: &Mutex<ReaderCaches>,
         rg_idx: usize,
         l0_offset: u64,
-        retained_tail_start: Option<u64>,
         cids: &[u32],
-    ) -> Result<Vec<(u32, Bytes)>, FormatError> {
-        if cids.is_empty() {
-            return Ok(Vec::new());
-        }
+    ) -> Result<L0FramePlan, FormatError> {
         let (unique_cids, needed_frames) = plan_l0_chunk_reads(&self.chunks, &self.frames, cids)?;
 
-        let mut decompressed: HashMap<u32, Bytes> = HashMap::with_capacity(needed_frames.len());
+        let mut cached: HashMap<u32, Bytes> = HashMap::with_capacity(needed_frames.len());
         let mut missed_frames: Vec<u32> = Vec::new();
         {
             let mut guard = caches.lock().unwrap_or_else(|p| p.into_inner());
             for fid in needed_frames {
                 if let Some(bytes) = guard.l0_frames.get(rg_idx, fid) {
-                    decompressed.insert(fid, bytes);
+                    cached.insert(fid, bytes);
                 } else {
                     missed_frames.push(fid);
                 }
             }
         }
 
-        if !missed_frames.is_empty() {
-            let mut frame_ranges = Vec::with_capacity(missed_frames.len());
-            let mut raw_ranges = Vec::with_capacity(missed_frames.len());
-            for fid in missed_frames {
-                let &(rel_off, stored_len, raw_len) =
-                    self.frames.get(fid as usize).ok_or(FormatError::Corrupt {
-                        reason: "L0 frame_id out of bounds",
-                    })?;
-                let start = l0_offset
-                    .checked_add(rel_off)
-                    .ok_or(FormatError::BoundsExceeded {
-                        reason: "L0 frame offset overflow",
-                    })?;
-                let total = (crate::format::PACK_FRAME_HEADER_LEN as u64)
-                    .checked_add(u64::from(stored_len))
-                    .ok_or(FormatError::BoundsExceeded {
-                        reason: "L0 frame length overflow",
-                    })?;
-                let end = start
-                    .checked_add(total)
-                    .ok_or(FormatError::BoundsExceeded {
-                        reason: "L0 frame end overflow",
-                    })?;
-                frame_ranges.push((fid, start, end, raw_len));
-                raw_ranges.push((start, end));
-            }
-
-            let fetched = fetch_coalesced_blocks(reader, &raw_ranges, retained_tail_start)?;
-            let mut newly_decoded: Vec<(u32, Bytes)> = Vec::with_capacity(frame_ranges.len());
-            for (fid, start, end, raw_len) in frame_ranges {
-                let frame_bytes = fetched.get(&(start, end)).ok_or(FormatError::Corrupt {
-                    reason: "missing L0 payload frame range",
+        let mut missing: Vec<(u32, u64, u64, u32)> = Vec::with_capacity(missed_frames.len());
+        for fid in missed_frames {
+            let &(rel_off, stored_len, raw_len) =
+                self.frames.get(fid as usize).ok_or(FormatError::Corrupt {
+                    reason: "L0 frame_id out of bounds",
                 })?;
-                let (_, _, decoded) = read_framed_pack_frame(frame_bytes, MAX_FRAME_RAW_BYTES)?;
-                if decoded.len() != raw_len as usize {
-                    return Err(FormatError::Corrupt {
-                        reason: "L0 frame raw_len mismatch",
-                    });
-                }
-                let bytes = Bytes::from(decoded);
-                newly_decoded.push((fid, bytes.clone()));
-                decompressed.insert(fid, bytes);
-            }
+            let start = l0_offset
+                .checked_add(rel_off)
+                .ok_or(FormatError::BoundsExceeded {
+                    reason: "L0 frame offset overflow",
+                })?;
+            let total = (crate::format::PACK_FRAME_HEADER_LEN as u64)
+                .checked_add(u64::from(stored_len))
+                .ok_or(FormatError::BoundsExceeded {
+                    reason: "L0 frame length overflow",
+                })?;
+            let end = start
+                .checked_add(total)
+                .ok_or(FormatError::BoundsExceeded {
+                    reason: "L0 frame end overflow",
+                })?;
+            missing.push((fid, start, end, raw_len));
+        }
 
+        Ok(L0FramePlan {
+            unique_cids,
+            cached,
+            missing,
+        })
+    }
+
+    /// Steps 6–8 of the L0 frame read: decodes each missing frame from `fetched`, caches the new frames, and
+    /// slices the requested chunks out of the decompressed frames.
+    pub(super) fn install_fetched_frames(
+        &self,
+        caches: &Mutex<ReaderCaches>,
+        rg_idx: usize,
+        plan: L0FramePlan,
+        fetched: &HashMap<(u64, u64), Bytes>,
+    ) -> Result<Vec<(u32, Bytes)>, FormatError> {
+        let L0FramePlan {
+            unique_cids,
+            cached,
+            missing,
+        } = plan;
+        let mut decompressed = cached;
+        let mut newly_decoded: Vec<(u32, Bytes)> = Vec::with_capacity(missing.len());
+        for (fid, start, end, raw_len) in missing {
+            let frame_bytes = fetched.get(&(start, end)).ok_or(FormatError::Corrupt {
+                reason: "missing L0 payload frame range",
+            })?;
+            let (_, _, decoded) = read_framed_pack_frame(frame_bytes, MAX_FRAME_RAW_BYTES)?;
+            if decoded.len() != raw_len as usize {
+                return Err(FormatError::Corrupt {
+                    reason: "L0 frame raw_len mismatch",
+                });
+            }
+            let bytes = Bytes::from(decoded);
+            newly_decoded.push((fid, bytes.clone()));
+            decompressed.insert(fid, bytes);
+        }
+        if !newly_decoded.is_empty() {
             let mut guard = caches.lock().unwrap_or_else(|p| p.into_inner());
             for (fid, bytes) in newly_decoded {
                 guard.l0_frames.insert(rg_idx, fid, bytes);
@@ -4974,6 +4990,50 @@ impl L0PayloadDir {
 
         slice_l0_chunks_from_frames(&self.chunks, &unique_cids, &decompressed)
     }
+
+    /// Reads the L0 chunks `cids` of one RG. Missing frames are read with one `fetch_coalesced_blocks` call when
+    /// `coalesce`, else with one `fetch_exact_blocks` call.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn read_chunks_from_reader(
+        &self,
+        reader: &dyn RangeReader,
+        caches: &Mutex<ReaderCaches>,
+        rg_idx: usize,
+        l0_offset: u64,
+        retained_tail_start: Option<u64>,
+        cids: &[u32],
+        coalesce: bool,
+    ) -> Result<Vec<(u32, Bytes)>, FormatError> {
+        if cids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let plan = self.plan_missing_frame_ranges(caches, rg_idx, l0_offset, cids)?;
+        let fetched = if plan.missing.is_empty() {
+            HashMap::new()
+        } else {
+            let raw_ranges: Vec<(u64, u64)> = plan
+                .missing
+                .iter()
+                .map(|&(_, start, end, _)| (start, end))
+                .collect();
+            if coalesce {
+                fetch_coalesced_blocks(reader, &raw_ranges, retained_tail_start)?
+            } else {
+                fetch_exact_blocks(reader, &raw_ranges)?
+            }
+        };
+        self.install_fetched_frames(caches, rg_idx, plan, &fetched)
+    }
+}
+
+/// Owned plan of the missing `L0P2` frames of one call.
+pub(super) struct L0FramePlan {
+    /// `plan_l0_chunk_reads`'s unique chunk ids.
+    pub(super) unique_cids: BTreeSet<u32>,
+    /// Frames served from `caches.l0_frames` (fid -> decompressed bytes).
+    pub(super) cached: HashMap<u32, Bytes>,
+    /// Frames to read: `(fid, abs_start, abs_end, raw_len)`.
+    pub(super) missing: Vec<(u32, u64, u64, u32)>,
 }
 
 /// Maximum number of decompressed L0P2 payload frames cached per [`CetraReader`].
@@ -5095,6 +5155,7 @@ impl<'a> L0PayloadSource<'a> {
         caches: &Mutex<ReaderCaches>,
         retained_tail_start: Option<u64>,
         cids: &[u32],
+        coalesce: bool,
     ) -> Result<Vec<(u32, Bytes)>, FormatError> {
         match self {
             Self::Full(p) => p.read_chunks_vec(cids),
@@ -5109,6 +5170,7 @@ impl<'a> L0PayloadSource<'a> {
                 *l0_offset,
                 retained_tail_start,
                 cids,
+                coalesce,
             ),
         }
     }
