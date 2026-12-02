@@ -346,6 +346,9 @@ const resolvedPosters = posters.map((poster) => {
     font-size: var(--text-sm);
     color: var(--fg-muted);
   }
+  .embed-caption:empty {
+    display: none;
+  }
   @media (min-width: 768px) {
     .live-embed[data-embed-ready="true"] .embed-poster {
       visibility: hidden;

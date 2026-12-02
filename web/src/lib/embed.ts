@@ -115,3 +115,22 @@ export function shouldBlockEmbedNavigation(
 
   return false;
 }
+
+/**
+ * Notifies the parent marketing frame that a user clicked a blocked control in embed mode,
+ * prompting the parent to show its subtle "Preview only" toast. No-ops outside embed mode.
+ */
+export function notifyEmbedBlocked(targetWindow?: Window | null): void {
+  if (!isEmbedMode()) {
+    return;
+  }
+  const parent =
+    targetWindow === undefined
+      ? typeof window !== "undefined"
+        ? window.parent
+        : null
+      : targetWindow;
+  if (parent && parent !== window) {
+    parent.postMessage({ type: EMBED_BLOCKED_EVENT } satisfies EmbedChildMessage, "*");
+  }
+}

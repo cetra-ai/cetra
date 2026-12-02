@@ -1,10 +1,21 @@
 ---
-import costByRepository from "../../assets/screenshots/marketing-coding-cost.png";
 import Button from "../components/Button.astro";
 import CopyCommand from "../components/CopyCommand.astro";
-import Frame from "../components/Frame.astro";
+import LiveEmbed, { type EmbedPoster } from "../components/LiveEmbed.astro";
 import Section from "../components/Section.astro";
 import SectionHeading from "../components/SectionHeading.astro";
+import { CODING_COST_EMBED_ROUTE } from "../data/embeds.mjs";
+
+const CODING_COST_POSTERS: EmbedPoster[] = [
+  {
+    key: "coding-cost",
+    shot: "marketing-coding-cost",
+    alt: "A cetra dashboard card, Cost per repository, ranking coding agent spend across repositories with proportional share bars and trace counts.",
+    label: "Coding agents",
+    caption: "",
+    demoPath: CODING_COST_EMBED_ROUTE.demoPath,
+  },
+];
 
 const CODING_AGENTS = [
   "Claude Code",
@@ -137,11 +148,13 @@ const PREFIX: Record<string, string> = {
       </div>
 
       <div class="card-visual">
-        <Frame
-          src={costByRepository}
-          alt="A cetra dashboard card, Cost by repository: the coding agents' cost over the last 7 days, stacked by repository, rising from about $5 to $15 per six hours, with github.com/sebastiencs/chromium taking a growing share. Under it, Cost per repository lists each repository's cost for the week: chromium $79.91, linux $57.93, kubernetes $39.48, postgres $35.67, react $17.48."
-          label="Dashboards · Coding agents"
-          fade={false}
+        <LiveEmbed
+          id="coding-cost-embed"
+          iframeTitle="Coding agents cost per repository"
+          posters={CODING_COST_POSTERS}
+          initialKey="coding-cost"
+          lazy
+          height={292}
         />
       </div>
 
@@ -280,12 +293,6 @@ const PREFIX: Record<string, string> = {
   }
   .setup-cmd :global(.panel) {
     padding: 0.5rem var(--space-4);
-  }
-  .card-visual :global(.frame .scroll) {
-    max-height: 430px;
-    overflow-y: auto;
-    scrollbar-width: thin;
-    scrollbar-color: var(--line-strong) transparent;
   }
   .presets {
     display: flex;
@@ -441,7 +448,20 @@ const PREFIX: Record<string, string> = {
 </style>
 
 <script>
+  import { CODING_COST_EMBED_ROUTE } from "../data/embeds.mjs";
+  import { mountEmbedHost } from "../lib/embed-host";
   import { wireTabs } from "../lib/tabs";
+
+  const codingEmbed = document.getElementById("coding-cost-embed");
+  if (codingEmbed) {
+    mountEmbedHost(codingEmbed, {
+      key: "coding-cost",
+      path: CODING_COST_EMBED_ROUTE.path,
+      demoPath: CODING_COST_EMBED_ROUTE.demoPath,
+      label: "Coding agents",
+      caption: "",
+    });
+  }
 
   const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const tablist = document.querySelector<HTMLElement>("[data-mcp-presets]");

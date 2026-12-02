@@ -89,6 +89,15 @@ export const SHOWCASE_EMBED_ROUTES = {
 };
 
 /**
+ * Live widget embed for the "See what your coding agents cost." card in AgentEra.
+ * @type {EmbedRoute}
+ */
+export const CODING_COST_EMBED_ROUTE = {
+  path: "/acme/code-agent/dashboard/01900000-0000-7000-8000-000000570405?range=7d&widget=cost-per-repository",
+  demoPath: "/acme/code-agent/dashboard/01900000-0000-7000-8000-000000570405?range=7d",
+};
+
+/**
  * @param {string | undefined} value
  * @returns {string | null}
  */

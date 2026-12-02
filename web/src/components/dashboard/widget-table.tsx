@@ -21,10 +21,13 @@ function metricSuffix(label: string): string {
   return label.toLowerCase();
 }
 
-function pluralGroupLabel(field: string | undefined, count: number): string {
+export function pluralGroupLabel(field: string | undefined, count: number): string {
   const base = groupHeading(field).toLowerCase();
   if (count === 1 || base.endsWith("s")) {
     return `${count} ${base}`;
+  }
+  if (/[^aeiou]y$/.test(base)) {
+    return `${count} ${base.slice(0, -1)}ies`;
   }
   return `${count} ${base}s`;
 }

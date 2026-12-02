@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   isEmbedMode,
   isSafeEmbedTarget,
+  notifyEmbedBlocked,
   resetEmbedModeForTests,
   shouldBlockEmbedNavigation,
 } from "./embed";
@@ -124,5 +125,23 @@ describe("embed", () => {
         { pathname: "/acme/invoice-pipeline/traces", search: "?focus=table&trace=t1" },
       ),
     ).toBe(true);
+  });
+
+  it("notifyEmbedBlocked posts cetra:embed-blocked only in embed mode to a distinct parent window", () => {
+    const parent = { postMessage: vi.fn() } as unknown as Window & {
+      postMessage: ReturnType<typeof vi.fn>;
+    };
+
+    resetEmbedModeForTests(false);
+    notifyEmbedBlocked(parent);
+    expect(parent.postMessage).not.toHaveBeenCalled();
+
+    resetEmbedModeForTests(true);
+    notifyEmbedBlocked(window);
+    expect(parent.postMessage).not.toHaveBeenCalled();
+
+    notifyEmbedBlocked(parent);
+    expect(parent.postMessage).toHaveBeenCalledTimes(1);
+    expect(parent.postMessage).toHaveBeenCalledWith({ type: "cetra:embed-blocked" }, "*");
   });
 });

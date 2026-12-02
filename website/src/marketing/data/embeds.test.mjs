@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   buildEmbedSrc,
   buildFullDemoUrl,
+  CODING_COST_EMBED_ROUTE,
   DEFAULT_DEMO_ORIGIN,
   EMBED_BLOCKED_EVENT,
   EMBED_NAVIGATE_EVENT,
@@ -63,6 +64,14 @@ test("every shared showcase chapter has a valid embed path and non-embed demoPat
   const alertsEmbed = new URL(SHOWCASE_EMBED_ROUTES.alert.path, DEFAULT_DEMO_ORIGIN);
   assert.equal(alertsEmbed.pathname, "/acme/support-bot/alerts");
   assert.equal(alertsEmbed.searchParams.get("rule"), null);
+
+  const codingCostEmbed = new URL(CODING_COST_EMBED_ROUTE.path, DEFAULT_DEMO_ORIGIN);
+  assert.equal(
+    codingCostEmbed.pathname,
+    "/acme/code-agent/dashboard/01900000-0000-7000-8000-000000570405",
+  );
+  assert.equal(codingCostEmbed.searchParams.get("widget"), "cost-per-repository");
+  assert.equal(codingCostEmbed.searchParams.get("embed"), null);
 });
 
 test("buildEmbedSrc appends embed=1 while preserving existing query parameters", () => {
