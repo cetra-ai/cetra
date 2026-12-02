@@ -3,6 +3,7 @@ import { HttpResponse, http, sse } from "msw";
 import { afterEach, expect, it, vi } from "vitest";
 import { setUnauthorizedHandler } from "@/api/session";
 import type { Schema } from "@/api/types";
+import { installDemoOrg } from "@/lib/demo-org";
 import {
   openStream,
   type StreamEvent,
@@ -390,3 +391,44 @@ it("does not probe again after the user closes the stream", async () => {
   expect(refused.requests()).toBe(seen);
   expect(statuses.at(-1)).toBe("closed");
 });
+
+it("serves the Demo org's stream from the mocks, without the global EventSource", async () => {
+  vi.stubEnv("MODE", "production");
+  const constructed = vi.fn();
+  class SpyEventSource extends EventTarget {
+    constructor(...args: unknown[]) {
+      super();
+      constructed(...args);
+    }
+    close(): void {}
+  }
+  vi.stubGlobal("EventSource", SpyEventSource);
+  const restoreFetch = installDemoOrg();
+  useStreamTimers();
+  const events: StreamEvent[] = [];
+  const statuses: StreamStatus[] = [];
+  const stop = openStream(
+    traceStreamUrl("demo/support-bot", {}),
+    (event) => {
+      events.push(event);
+    },
+    (status) => {
+      statuses.push(status);
+    },
+  );
+  try {
+    await vi.waitFor(
+      () => {
+        expect(events.some((event) => event.type === "trace")).toBe(true);
+      },
+      { timeout: 20_000 },
+    );
+    expect(statuses).toContain("open");
+    expect(constructed).not.toHaveBeenCalled();
+  } finally {
+    stop();
+    restoreFetch();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  }
+}, 30_000);

@@ -1678,8 +1678,12 @@ export function liveTraceSource(dataset: Dataset): TraceStreamSource {
       traceLoops.set(dataset, loop);
       scheduleCreate(dataset, loop);
     }
+    const ping = setInterval(() => {
+      emit.ping();
+    }, PING_INTERVAL_MS);
     loop.listeners.add(emit);
     return () => {
+      clearInterval(ping);
       const current = traceLoops.get(dataset);
       if (!current) {
         return;
