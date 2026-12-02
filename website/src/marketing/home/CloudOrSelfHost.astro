@@ -1,42 +1,90 @@
 ---
 import Button from "../components/Button.astro";
-import Card from "../components/Card.astro";
 import Section from "../components/Section.astro";
 import SectionHeading from "../components/SectionHeading.astro";
 import { CLOUD, CONTACT_EMAIL, DEMO_URL } from "../site";
+
+const GUARANTEES = [
+  {
+    title: "Self-hosted by default",
+    body: "Traces leave your server only for what you set up: an LLM judge provider, an alert channel or a webhook.",
+  },
+  {
+    title: "Offline licence check",
+    body: "A licence key is verified offline. Self-hosted cetra sends only an optional anonymous daily heartbeat.",
+    link: { label: "Telemetry docs", href: "/docs/self-hosting/telemetry/" },
+  },
+  {
+    title: "Open columnar format",
+    body: "Traces live in cetra's open, MIT-licensed columnar format on local disk or S3, with built-in export.",
+  },
+  {
+    title: "Retention & deletion",
+    body: "Set retention per project, and delete by user, trace or filter whenever someone asks.",
+  },
+] as const;
 ---
 
-<Section tone="teal" divider labelledby="deploy-title">
+<Section tone="teal" pad="md" labelledby="deploy-title">
   <SectionHeading
-    eyebrow="Two ways to run it"
+    eyebrow="Deploy & own your data"
     title="Our cloud, or your server."
     id="deploy-title"
-    lede="The same software either way."
+    lede="The exact same binary either way. Your prompts and outputs stay where you decide."
   />
   <div class="cards">
-    <Card title="cetra Cloud">
+    <article class="deploy-card deploy-card--featured">
+      <div class="card-top">
+        <p class="eyebrow">Managed</p>
+        <h3>cetra Cloud</h3>
+      </div>
       <ul class="points bullets">
-        <li>Free up to 100,000 spans and scores a month</li>
+        <li>100,000 free spans and scores a month</li>
         <li>Paid plans from $30 a month</li>
-        <li>In the EU or the US: you pick the region</li>
+        <li>EU or US region—you pick where data lives</li>
       </ul>
       <div class="actions">
         <Button href={CLOUD.signup} external>Start free</Button>
-        <Button href={DEMO_URL} variant="secondary" external>Try the demo</Button>
+        <Button href={DEMO_URL} variant="secondary" external>Try live demo</Button>
       </div>
-    </Card>
-    <Card title="Self-hosted">
+    </article>
+
+    <article class="deploy-card">
+      <div class="card-top">
+        <p class="eyebrow">MIT core</p>
+        <h3>Self-hosted</h3>
+      </div>
       <ul class="points bullets">
-        <li>Free, with no limits on volume, seats or retention</li>
+        <li>Free forever, with no limits on volume, seats or retention</li>
         <li>One binary, Docker or Helm</li>
-        <li>A licence key adds single sign-on, project roles, audit logs and SCIM</li>
+        <li>Offline licence key adds SSO, project roles, audit logs and SCIM</li>
       </ul>
       <div class="actions">
-        <Button href="/docs/self-hosting/install/">Install</Button>
+        <Button href="/docs/self-hosting/install/">Install in 60s</Button>
         <Button href={`mailto:${CONTACT_EMAIL}`} variant="secondary">Talk to us</Button>
       </div>
-    </Card>
+    </article>
   </div>
+
+  <div class="guarantees">
+    {
+      GUARANTEES.map((item) => (
+        <div class="guarantee">
+          <h3>{item.title}</h3>
+          <p class="muted">
+            {item.body}
+            {"link" in item && (
+              <>
+                {" "}
+                <a href={item.link.href}>{item.link.label}</a>.
+              </>
+            )}
+          </p>
+        </div>
+      ))
+    }
+  </div>
+
   <div class="more">
     <Button href="/pricing/" variant="ghost">See pricing →</Button>
     <Button href="/self-hosting/" variant="ghost">Self-hosting →</Button>
@@ -49,18 +97,74 @@ import { CLOUD, CONTACT_EMAIL, DEMO_URL } from "../site";
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: var(--space-5);
-    margin-top: var(--space-7);
+    margin-top: var(--space-6);
+    align-items: stretch;
+  }
+  .deploy-card {
+    display: flex;
+    flex-direction: column;
+    padding: var(--space-6);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--line);
+    background: var(--surface);
+  }
+  .deploy-card--featured {
+    border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+    box-shadow: 0 1px 0 rgb(45 212 191 / 0.16) inset;
+  }
+  .card-top h3 {
+    font-size: var(--text-xl);
+    margin-top: var(--space-2);
+  }
+  .points {
+    margin-top: var(--space-4);
+    font-size: var(--text-sm);
+    color: var(--fg-muted);
   }
   .actions {
+    margin-top: auto;
+    padding-top: var(--space-6);
+  }
+  .guarantees {
     margin-top: var(--space-5);
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: var(--space-4);
+  }
+  .guarantee {
+    padding: var(--space-4);
+    border-radius: var(--radius);
+    border: 1px solid var(--line);
+    background: color-mix(in srgb, var(--band-bg) 55%, var(--surface));
+  }
+  .guarantee h3 {
+    font-size: var(--text-sm);
+    color: var(--fg);
+  }
+  .guarantee p {
+    margin-top: var(--space-2);
+    font-size: var(--text-xs);
+    line-height: 1.55;
   }
   .more {
     display: flex;
+    flex-wrap: wrap;
     justify-content: center;
+    gap: var(--space-2);
     margin-top: var(--space-6);
+  }
+  @media (max-width: 980px) {
+    .guarantees {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
   }
   @media (max-width: 860px) {
     .cards {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  @media (max-width: 560px) {
+    .guarantees {
       grid-template-columns: minmax(0, 1fr);
     }
   }

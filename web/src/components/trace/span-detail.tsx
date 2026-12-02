@@ -14,6 +14,7 @@ import { type HeaderSpan, SpanHeader } from "@/components/trace/span-header";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { isEmbedMode } from "@/lib/embed";
 import { useDelayedFlag } from "@/lib/use-delayed-flag";
 import { STORAGE_PREFIX } from "@/product";
 
@@ -49,7 +50,13 @@ export function SpanDetail({
   function select(value: string) {
     if (!isSpanTab(value)) return;
     setChoice(value);
-    localStorage.setItem(TAB_KEY, value);
+    if (!isEmbedMode()) {
+      try {
+        localStorage.setItem(TAB_KEY, value);
+      } catch {
+        // Blocked storage: the tab choice stays in component state.
+      }
+    }
   }
 
   if (span.isPending) {
@@ -153,8 +160,15 @@ function isSpanTab(value: string): value is SpanTab {
 }
 
 function readStoredTab(): SpanTab | null {
-  const stored = localStorage.getItem(TAB_KEY);
-  return stored !== null && isSpanTab(stored) ? stored : null;
+  if (isEmbedMode()) {
+    return null;
+  }
+  try {
+    const stored = localStorage.getItem(TAB_KEY);
+    return stored !== null && isSpanTab(stored) ? stored : null;
+  } catch {
+    return null;
+  }
 }
 
 function activeTab(choice: SpanTab | null, messages: boolean): SpanTab {

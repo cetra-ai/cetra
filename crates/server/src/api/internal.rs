@@ -53,6 +53,11 @@ pub struct InternalUserRef {
 /// Answer of `POST /api/internal/v1/users/delete`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct InternalUserDeleted {
+    /// The deleted user's id in this cell, for the control plane to delete what it keeps under
+    /// that id (product analytics). Absent when no user matched, as on a retry: the control
+    /// plane keeps the id from the first answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<Uuid>,
     /// Orgs the user was the only owner of. They are kept without an owner; the control
     /// plane resolves them.
     pub sole_owner_of: Vec<Uuid>,
