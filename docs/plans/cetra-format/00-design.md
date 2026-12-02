@@ -195,7 +195,7 @@ None — all design decisions are settled.
 
 ## 6. Milestones
 
-> Milestones **M1a → M1b-1 → M1b-2 → M2a → M2b → M2c → M2d** run strictly in order (on post-PR-#319/#327 `main`). Splitting M1 into **M1a** (rename, `Apache-2.0`, decouple `cetra-column`, non-`Seek`, remove `TableKind`), **M1b-1** (embedded `.ctpk`, optional metadata, native Arrow scalars / `FixedSizeList` / unified `Map`), and **M1b-2** (recursive `Struct` / `List<Struct<...>>` shredding, nested `ExternalPayload` + `CR01`, & `Events`/`Links` migration), and splitting M2 into **M2a** (`wasm32`/`ruzstd`, `OpenMachine`/`PackOpenMachine`/`DirPackResolver`, and zero-behavior-change reader/pack range-planning helpers + `staged_exact_reads`), **M2b** (`PackFetchMachine`/`PackSearchMachine` and the 4 `'static + Send` search/`CR01` wave steppers), **M2c** (`StagedRangeReader`, `TakeRowsMachine`, `ScanMachine`, sync/async `Send`/`!Send` drivers, and optional `object_store` / `hf://`), and **M2d** (optional `arrow` `RecordBatch` API and wire format `v1` freeze), ensures no plan stacks new state machines on top of an unimplemented refactor — every plan is 3–4 phases and drafted directly against real compiled code. Wire format **`v1` freezes at the end of M2d** once real Arrow/Parquet round-trips and `wasm32` reads pass. Once **M2d** lands (and `cetra-format` `0.1.0` is published or ready to publish), **M3, M4, M5, M6, and M7 are independent** and can run in parallel. **M8** integrates all finished channels for one coordinated public launch.
+> Milestones **M1a → M1b-1 → M1b-2 → M2a → M2b-a → M2b-b → M2b-c → M2c → M2d** run strictly in order (on post-PR-#319/#327 `main`). Splitting M1 into **M1a** (rename, `Apache-2.0`, decouple `cetra-column`, non-`Seek`, remove `TableKind`), **M1b-1** (embedded `.ctpk`, optional metadata, native Arrow scalars / `FixedSizeList` / unified `Map`), and **M1b-2** (recursive `Struct` / `List<Struct<...>>` shredding, nested `ExternalPayload` + `CR01`, & `Events`/`Links` migration), and splitting M2 into **M2a** (`wasm32`/`ruzstd`, `OpenMachine`/`PackOpenMachine`/`DirPackResolver`, and zero-behavior-change reader/pack range-planning helpers + `staged_exact_reads`), **M2b-a** (`PackFetchMachine`/`PackSearchMachine` and `*_for_toc` splits), **M2b-b** (behavior-preserving `plan_*`/`finish_*` splits of I/O-coupled search, pack, and `CR01` eval internals + M2b-a hardening), **M2b-c** (the 4 `'static + Send` search/`CR01` wave steppers), **M2c** (`StagedRangeReader`, `TakeRowsMachine`, `ScanMachine`, sync/async `Send`/`!Send` drivers, and optional `object_store` / `hf://`), and **M2d** (optional `arrow` `RecordBatch` API and wire format `v1` freeze), ensures no plan stacks new state machines on top of an unimplemented refactor — every plan is 3–4 phases and drafted directly against real compiled code. Wire format **`v1` freezes at the end of M2d** once real Arrow/Parquet round-trips and `wasm32` reads pass. Once **M2d** lands (and `cetra-format` `0.1.0` is published or ready to publish), **M3, M4, M5, M6, and M7 are independent** and can run in parallel. **M8** integrates all finished channels for one coordinated public launch.
 
 ### Milestone 1a — Brand Rename, Decoupled `Apache-2.0` Core, Non-`Seek` Wire, & Generic Layout
 
@@ -234,20 +234,34 @@ None — all design decisions are settled.
 - **Depends on:** Milestone 1b-2.
 - **Leaves out:** `PackFetchMachine`, `PackSearchMachine`, and the `'static + Send` wave steppers (`Cr01PackPlanStepper`, `PackRowSearchStepper`, `InlineFastPathStepper`, `Cr01ColEvalStepper`) (**M2b**); `StagedRangeReader`, `TakeRowsMachine`, `ScanMachine`, sync/async `Send`/`!Send` drivers (`AsyncCetraReader`, `object_store`, `hf://`) (**M2c**); optional `arrow` `RecordBatch` API and wire format `v1` freeze (**M2d**).
 
-### Milestone 2b — Pack Sans-I/O Machines & Search/`CR01` Wave Steppers
+### Milestone 2b-a — Pack Sans-I/O Machines (`PackFetchMachine`, `PackSearchMachine`)
 
 - **Delivers:**
-  - Pure-sync (`Send` on native) pack Sans-I/O state machines `PackFetchMachine` (frames + trained dictionary fetch and decode) and `PackSearchMachine` (3-wave `TS03` → `PB02` → frames interior chunk search), built on M2a's compiled `plan_*` / `install_*` helpers and `OpenedPackToc` (with `*_for_toc` free-function splits and `retained_tail` straddling/full-hit resolution).
-  - Owned `'static + Send` wave steppers `Cr01PackPlanStepper`, `PackRowSearchStepper`, `InlineFastPathStepper`, and `Cr01ColEvalStepper` (plus `ChunkRowIndexCache::lookup_cached_rows_in_rg`), composed directly from M2a's compiled `plan_*` / `install_*` helpers with zero behavioral, GET-count, or local-parallelism regressions — verified by `rustc`, `check-format-wasm`, and all existing read-counting tests before `M2c` is planned.
+  - Pure-sync (`Send` on native) pack Sans-I/O state machines `PackFetchMachine` (frames + trained dictionary fetch and decode) and `PackSearchMachine` (3-wave `TS03` → `PB02` → frames interior chunk search), built on M2a's compiled `plan_*` / `install_*` helpers and `OpenedPackToc` (with `*_for_toc` / `*_locked_for_toc` free-function splits and `retained_tail` straddling/full-hit resolution).
 - **Depends on:** Milestone 2a.
+- **Leaves out:** Behavior-preserving search/eval `plan_*`/`finish_*` splits (**M2b-b**); the 4 `'static + Send` search/`CR01` wave steppers (**M2b-c**); `StagedRangeReader`, `TakeRowsMachine`, `ScanMachine`, sync/async drivers (**M2c**); optional `arrow` API and wire format `v1` freeze (**M2d**).
+
+### Milestone 2b-b — Behavior-Preserving Search, Pack, & `CR01` Eval `plan_*`/`finish_*` Splits
+
+- **Delivers:**
+  - Hardening & complete test coverage for `PackFetchMachine` / `PackSearchMachine` (3-wave `NeedTrigram`, straddling tail, dict, non-contiguous frame ordering, defensive bounds checks).
+  - Zero-behavior-change splits of all I/O-coupled internal helpers in `payload/{pack,search}.rs` and `reader/{plan,meta,eval}.rs` into pure `plan_*` / `install_*` / `finish_*` functions (post-fetch frame scanning and chunk decoding, CR01 boundary/window lookup & sieve, multi-MB trigram/long-needle posting & unified frame scanning, exact block unpack, `lookup_cached_rows_in_rg`, on-demand block plan/install, inline fast-path plan/finish, and pure CR01 row/pair/long helpers) — every helper kept live via its existing sync caller with zero steppers, zero `dead_code`, and zero GET/behavior regressions.
+- **Depends on:** Milestone 2b-a.
+- **Leaves out:** The 4 `'static + Send` search/`CR01` wave steppers (**M2b-c**, drafted directly against the compiled M2b-b helpers); `StagedRangeReader`, `TakeRowsMachine`, `ScanMachine`, sync/async drivers (**M2c**); optional `arrow` API and wire format `v1` freeze (**M2d**).
+
+### Milestone 2b-c — `'static + Send` Search & `CR01` Wave Steppers
+
+- **Delivers:**
+  - Owned `'static + Send` wave steppers `Cr01PackPlanStepper`, `PackRowSearchStepper`, `InlineFastPathStepper`, and `Cr01ColEvalStepper` (plus thin `ChunkPackReader` stepper accessors and the `< 3 B` `postscript_can_short_circuit_needle` guard), composed directly from M2b-b's compiled `plan_*` / `finish_*` helpers with zero GET-count or local-parallelism regressions — verified by `rustc`, `check-format-wasm`, and all existing read-counting tests before `M2c` is planned.
+- **Depends on:** Milestone 2b-b.
 - **Leaves out:** `StagedRangeReader`, `StagedPackResolver`, `TakeRowsMachine`, `ScanMachine`, sync/async `Send`/`!Send` drivers (`AsyncCetraReader`, `object_store`, `hf://`) (**M2c**); optional `arrow` `RecordBatch` API and wire format `v1` freeze (**M2d**).
 
 ### Milestone 2c — Pure-Sync Scan/Take Machines & Async/`object_store`/`hf://` Drivers
 
 - **Delivers:**
-  - `StagedRangeReader`, `StagedPackResolver`, `IoTarget`, `ScanStep`, `TakeRowsMachine`, `ScanMachine`, and `drive_take_sync`/`drive_scan_sync` built directly on M2a/M2b's compiled helpers and wave steppers with zero edits to `payload/search.rs` or `reader/eval.rs`.
+  - `StagedRangeReader`, `StagedPackResolver`, `IoTarget`, `ScanStep`, `TakeRowsMachine`, `ScanMachine`, and `drive_take_sync`/`drive_scan_sync` built directly on M2a/M2b-c's compiled helpers and wave steppers with zero edits to `payload/search.rs` or `reader/eval.rs`.
   - Runtime-agnostic `Send` (native) / `!Send` (`wasm32`) `AsyncRangeReader`, `AsyncPackResolver`, `AsyncCetraReader`, and `AsyncCetraScanStream` with zero `block_on`, plus optional `object_store` feature (`ObjectStoreRangeReader`, `ObjectStorePackResolver`, case-preserving `HfUrl` / `hf://`) pulling zero cloud/TLS deps by default.
-- **Depends on:** Milestone 2b.
+- **Depends on:** Milestone 2b-c.
 - **Leaves out:** Optional `arrow` `RecordBatch` API and wire format `v1` freeze (**M2d**).
 
 ### Milestone 2d — Optional `arrow` Feature (`RecordBatch` API) & Wire Format `v1` Freeze

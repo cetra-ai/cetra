@@ -1,5 +1,7 @@
 # Milestone 2b Plan — Pack Sans-I/O Machines & Search/`CR01` Wave Steppers
 
+> **Status:** **Phase `2b.1` is complete** (`a297ddc`, now **Milestone 2b-a**). Phases `2b.2`–`2b.4` are superseded by the hard-refactor-boundary split into **Milestone 2b-b** (`docs/plans/cetra-format/02b-b-m2-search-eval-plan-finish-splits.md`, behavior-preserving `plan_*`/`finish_*` splits + Phase `2b.1` hardening) and **Milestone 2b-c** (the 4 `'static + Send` wave steppers, drafted directly against the compiled M2b-b code).
+
 ## Summary
 
 This plan implements **Milestone 2b** of the Cetra format (`cetra-format`) roadmap (`docs/plans/cetra-format/00-design.md` § 6) directly on top of the committed Milestone 2a (`cf/m2a-wasm-open-refactor` / `origin/cf/m1-cetra-format`, `7310229`) codebase. In 4 focused, sequential phases (`2b.1`–`2b.4`), it:
