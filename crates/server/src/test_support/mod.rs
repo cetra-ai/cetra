@@ -47,8 +47,8 @@ use crate::auth::secret::{self, KeyKind, NewKey};
 use crate::auth::session::{SessionOrigin, start_session};
 use crate::clock::Clock;
 use crate::config::{
-    AlertsConfig, AnalyticsConfig, AuthSettings, EntitlementsConfig, EvalConfig,
-    IngestConfig, InitConfig, LogConfig, MediaConfig, OrgsConfig, PublicUrl, SecurityConfig,
+    AlertsConfig, AnalyticsConfig, AuthSettings, EntitlementsConfig, EvalConfig, IngestConfig,
+    InitConfig, LogConfig, MediaConfig, OrgsConfig, PublicUrl, SecurityConfig,
     SelfMonitoringConfig, ServerConfig, TelemetryConfig,
 };
 use crate::http::access::RouteDef;

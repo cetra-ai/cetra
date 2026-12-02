@@ -117,9 +117,7 @@ function loadDemoMocks(): Promise<typeof import("@/mocks/demo-org")> {
 
 function isMeWithOrgs(value: unknown): value is Schema<"Me"> {
   return (
-    typeof value === "object" &&
-    value !== null &&
-    Array.isArray((value as { orgs?: unknown }).orgs)
+    typeof value === "object" && value !== null && Array.isArray((value as { orgs?: unknown }).orgs)
   );
 }
 
@@ -153,7 +151,9 @@ export function installDemoOrg(): () => void {
     }
 
     const response = await original(input, init);
-    const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+    const method = (
+      init?.method ?? (input instanceof Request ? input.method : "GET")
+    ).toUpperCase();
     if (url.pathname !== "/api/auth/me" || method !== "GET" || !response.ok) {
       return response;
     }

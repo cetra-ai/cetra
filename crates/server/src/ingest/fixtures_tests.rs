@@ -33,8 +33,8 @@ use tokio::net::TcpStream;
 
 use crate::clock::Clock;
 use crate::config::{
-    AlertsConfig, AnalyticsConfig, AuthSettings, EntitlementsConfig, EvalConfig,
-    IngestConfig, InitConfig, LogConfig, MediaConfig, OrgsConfig, PublicUrl, SecurityConfig,
+    AlertsConfig, AnalyticsConfig, AuthSettings, EntitlementsConfig, EvalConfig, IngestConfig,
+    InitConfig, LogConfig, MediaConfig, OrgsConfig, PublicUrl, SecurityConfig,
     SelfMonitoringConfig, ServerConfig, TelemetryConfig,
 };
 use crate::ingest::environment::rewrite_reserved_environment;

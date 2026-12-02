@@ -243,9 +243,7 @@ it("uses the project of the context for a Demo part without a projectRef", () =>
         data: projectFixture as Schema<"Project">,
       }}
     >
-      <MediaView
-        part={{ type: "uri", uri: "data:audio/wav;base64,UklGRg==", modality: "audio" }}
-      />
+      <MediaView part={{ type: "uri", uri: "data:audio/wav;base64,UklGRg==", modality: "audio" }} />
     </ProjectProvider>,
   );
   expect(document.querySelector("audio")).toHaveAttribute("src", "blob:demo-1");

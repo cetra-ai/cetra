@@ -2480,11 +2480,11 @@ mod tests {
     use figment::error::{Actual, Kind};
 
     use super::{
-        ALIASES, ANALYTICS_PAIR, AlertsConfig, AnalyticsConfig, ConfigError,
-        EmailRecipients, IngestConfig, LogFormat, MediaConfig, OrgsConfig, Secret,
-        SelfMonitoringConfig, ServerConfig, SmtpUrl, TELEMETRY_VALUES, TelemetryConfig, Tls,
-        TraceSampleRatio, issuer_problem, load_from, oidc_env_name, parse_otlp_endpoint,
-        parse_otlp_headers, parse_resource,
+        ALIASES, ANALYTICS_PAIR, AlertsConfig, AnalyticsConfig, ConfigError, EmailRecipients,
+        IngestConfig, LogFormat, MediaConfig, OrgsConfig, Secret, SelfMonitoringConfig,
+        ServerConfig, SmtpUrl, TELEMETRY_VALUES, TelemetryConfig, Tls, TraceSampleRatio,
+        issuer_problem, load_from, oidc_env_name, parse_otlp_endpoint, parse_otlp_headers,
+        parse_resource,
     };
     use crate::api::account::SignupPolicy;
     use crate::observability::switchboard::TelemetryEnv;

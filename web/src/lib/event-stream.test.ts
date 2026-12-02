@@ -172,7 +172,7 @@ describe("postEventStream", () => {
 describe("readEventStream", () => {
   it("reads blocks split across chunks, with CRLF line ends, in order", async () => {
     const response = chunked([
-      "event: trace\r\ndata: {\"a\"",
+      'event: trace\r\ndata: {"a"',
       ":1}\r\n\r\n: ping\n\nevent: span\ndata: one\ndata: two\n\n",
     ]);
     const blocks: StreamBlock[] = [];
