@@ -6,21 +6,42 @@ type ResolvedEvent = {
   toLocation: { href: string };
 };
 
+type FakeBlocker = {
+  enableBeforeUnload?: boolean | (() => boolean);
+  blockerFn: (args: {
+    currentLocation: { pathname: string; search: string };
+    nextLocation: { pathname: string; search: string };
+    action: string;
+  }) => boolean;
+};
+
 function createFakeRouter(initialHref?: string) {
   const listeners = new Set<(event: ResolvedEvent) => void>();
-  const navigate = vi.fn(async (opts: { href: string; replace?: boolean }) => {
-    routerState.resolvedLocation = { href: opts.href };
-    for (const listener of listeners) {
-      listener({ toLocation: { href: opts.href } });
-    }
-  });
+  const blockers = new Set<FakeBlocker>();
+  const navigate = vi.fn(
+    async (opts: { href: string; replace?: boolean; ignoreBlocker?: boolean }) => {
+      routerState.resolvedLocation = { href: opts.href };
+      for (const listener of listeners) {
+        listener({ toLocation: { href: opts.href } });
+      }
+    },
+  );
   const routerState: { resolvedLocation?: { href: string } } =
     initialHref === undefined ? {} : { resolvedLocation: { href: initialHref } };
 
   const unsubscribeSpy = vi.fn();
+  const unblockSpy = vi.fn();
+  const block = vi.fn((blocker: FakeBlocker) => {
+    blockers.add(blocker);
+    return () => {
+      blockers.delete(blocker);
+      unblockSpy();
+    };
+  });
   const router = {
     state: routerState,
     navigate,
+    history: { block },
     subscribe: vi.fn((event: string, listener: (event: ResolvedEvent) => void) => {
       if (event === "onResolved") {
         listeners.add(listener);
@@ -39,7 +60,24 @@ function createFakeRouter(initialHref?: string) {
     }
   };
 
-  return { router, navigate, unsubscribeSpy, emitResolved };
+  const checkBlocked = (currentHref: string, nextHref: string) => {
+    const cur = new URL(currentHref, "https://demo.cetra.sh");
+    const next = new URL(nextHref, "https://demo.cetra.sh");
+    for (const blocker of blockers) {
+      if (
+        blocker.blockerFn({
+          currentLocation: { pathname: cur.pathname, search: cur.search },
+          nextLocation: { pathname: next.pathname, search: next.search },
+          action: "PUSH",
+        })
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  return { router, navigate, unsubscribeSpy, unblockSpy, block, emitResolved, checkBlocked };
 }
 
 function createFakeParent() {
@@ -101,6 +139,7 @@ describe("embed-bridge", () => {
     expect(navigate).toHaveBeenCalledWith({
       href: "/acme/support-bot/embed/assistant?conversation=01900000-0000-7000-8000-000000570801",
       replace: true,
+      ignoreBlocker: true,
     });
     expect(parent.postMessage).toHaveBeenCalledWith(
       {
@@ -152,14 +191,44 @@ describe("embed-bridge", () => {
     expect(parent.postMessage).not.toHaveBeenCalled();
   });
 
-  it("stops listening and unsubscribes on cleanup", () => {
+  it("blocks cross-page and list-drawer navigations, disables beforeunload, and posts cetra:embed-blocked", () => {
     const parent = createFakeParent();
-    const { router, navigate, unsubscribeSpy, emitResolved } = createFakeRouter();
+    const { router, block, checkBlocked } = createFakeRouter("/acme/support-bot/alerts");
+
+    cleanups.push(installEmbedBridge(router, { parentWindow: parent }));
+    parent.postMessage.mockClear();
+
+    expect(block).toHaveBeenCalledTimes(1);
+    expect(block.mock.calls[0]?.[0]?.enableBeforeUnload).toBe(false);
+
+    // Cross-page navigation is blocked and notifies the parent.
+    expect(checkBlocked("/acme/support-bot/alerts", "/acme/support-bot/alerts/new")).toBe(true);
+    expect(parent.postMessage).toHaveBeenCalledTimes(1);
+    expect(parent.postMessage).toHaveBeenCalledWith({ type: "cetra:embed-blocked" }, "*");
+
+    // Opening a rule drawer on /alerts is also blocked.
+    parent.postMessage.mockClear();
+    expect(checkBlocked("/acme/support-bot/alerts", "/acme/support-bot/alerts?rule=r1")).toBe(true);
+    expect(parent.postMessage).toHaveBeenCalledTimes(1);
+    expect(parent.postMessage).toHaveBeenCalledWith({ type: "cetra:embed-blocked" }, "*");
+
+    // Same-page filter update stays allowed without notifying the parent.
+    parent.postMessage.mockClear();
+    expect(checkBlocked("/acme/support-bot/alerts", "/acme/support-bot/alerts?state=firing")).toBe(
+      false,
+    );
+    expect(parent.postMessage).not.toHaveBeenCalled();
+  });
+
+  it("stops listening, unblocks history, and unsubscribes on cleanup", () => {
+    const parent = createFakeParent();
+    const { router, navigate, unsubscribeSpy, unblockSpy, emitResolved } = createFakeRouter();
 
     const cleanup = installEmbedBridge(router, { parentWindow: parent });
     cleanup();
 
     expect(unsubscribeSpy).toHaveBeenCalledTimes(1);
+    expect(unblockSpy).toHaveBeenCalledTimes(1);
 
     dispatchMessage(parent, { type: "cetra:navigate", to: "/acme/support-bot/alerts" });
     emitResolved("/acme/support-bot/alerts");

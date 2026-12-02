@@ -1,6 +1,7 @@
 export const DEFAULT_DEMO_ORIGIN = "https://demo.cetra.sh";
 export const EMBED_NAVIGATE_EVENT = "cetra:navigate";
 export const EMBED_READY_EVENT = "cetra:embed-ready";
+export const EMBED_BLOCKED_EVENT = "cetra:embed-blocked";
 
 /** @typedef {{ path: string, demoPath: string }} EmbedRoute */
 
@@ -82,8 +83,8 @@ export const SHOWCASE_EMBED_ROUTES = {
     demoPath: "/acme/support-bot/playground?prompt=support-reply&version=2&compare=3",
   },
   alert: {
-    path: "/acme/support-bot/alerts?rule=01900000-0000-7000-8000-000000570205",
-    demoPath: "/acme/support-bot/alerts?rule=01900000-0000-7000-8000-000000570205",
+    path: "/acme/support-bot/alerts",
+    demoPath: "/acme/support-bot/alerts",
   },
 };
 

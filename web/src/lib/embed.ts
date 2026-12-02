@@ -4,15 +4,22 @@ export const EMBED_NAVIGATE_EVENT = "cetra:navigate" as const;
 /** Message posted by the embedded app after its router resolves a location. */
 export const EMBED_READY_EVENT = "cetra:embed-ready" as const;
 
+/** Message posted by the embedded app when a user clicks a blocked navigation target. */
+export const EMBED_BLOCKED_EVENT = "cetra:embed-blocked" as const;
+
 export type EmbedParentMessage = {
   type: typeof EMBED_NAVIGATE_EVENT;
   to: string;
 };
 
-export type EmbedChildMessage = {
-  type: typeof EMBED_READY_EVENT;
-  href: string;
-};
+export type EmbedChildMessage =
+  | {
+      type: typeof EMBED_READY_EVENT;
+      href: string;
+    }
+  | {
+      type: typeof EMBED_BLOCKED_EVENT;
+    };
 
 /** Single-pane embed focus modes accepted on specific routes in embed mode. */
 export type EmbedFocus = "conversation" | "transcript" | "chat" | "table";
@@ -66,4 +73,45 @@ export function isSafeEmbedTarget(to: unknown): to is string {
     }
   }
   return true;
+}
+
+function normalizeEmbedPath(pathname: string): string {
+  return pathname.length > 1 && pathname.endsWith("/") ? pathname.slice(0, -1) : pathname;
+}
+
+/**
+ * Returns `true` when an in-embed user navigation should be blocked:
+ * - any navigation that changes the route pathname (leaving the showcased view), or
+ * - opening a list detail drawer (`?rule=` on `/alerts`, `?trace=` on `/traces`).
+ * Same-page interactions (selecting spans, switching trace view modes, filtering status chips,
+ * sorting columns, Playground runs) remain allowed.
+ */
+export function shouldBlockEmbedNavigation(
+  current: { pathname: string; search: string },
+  next: { pathname: string; search: string },
+): boolean {
+  const currentPath = normalizeEmbedPath(current.pathname);
+  const nextPath = normalizeEmbedPath(next.pathname);
+  if (nextPath !== currentPath) {
+    return true;
+  }
+
+  const currentParams = new URLSearchParams(current.search);
+  const nextParams = new URLSearchParams(next.search);
+
+  if (currentPath.endsWith("/alerts")) {
+    const nextRule = nextParams.get("rule");
+    if (nextRule && nextRule !== currentParams.get("rule")) {
+      return true;
+    }
+  }
+
+  if (currentPath.endsWith("/traces")) {
+    const nextTrace = nextParams.get("trace");
+    if (nextTrace && nextTrace !== currentParams.get("trace")) {
+      return true;
+    }
+  }
+
+  return false;
 }

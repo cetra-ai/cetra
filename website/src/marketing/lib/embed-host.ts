@@ -1,10 +1,13 @@
 import {
   buildEmbedSrc,
   buildFullDemoUrl,
+  EMBED_BLOCKED_EVENT,
   EMBED_NAVIGATE_EVENT,
   EMBED_READY_EVENT,
   resolveDemoOrigin,
 } from "../data/embeds.mjs";
+
+const TOAST_DURATION_MS = 5000;
 
 export interface EmbedTarget {
   key: string;
@@ -23,8 +26,8 @@ export interface EmbedHostHandle {
 
 /**
  * Hydrates a `[data-live-embed]` element: syncs initial metadata (`applyMeta(initial)`), mounts
- * its iframe (immediately or via IntersectionObserver), listens for `cetra:embed-ready`, and
- * exposes `select()` for zero-reload postMessage switches.
+ * its iframe (immediately or via IntersectionObserver), listens for `cetra:embed-ready` and
+ * `cetra:embed-blocked`, and exposes `select()` for zero-reload postMessage switches.
  * On viewports narrower than 768px (`!matchMedia("(min-width: 768px)").matches`), skips booting
  * the iframe so phones keep the crisp scrollable screenshot poster.
  */
@@ -34,6 +37,8 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
   const labelEl = root.querySelector<HTMLElement>("[data-embed-label]");
   const demoLink = root.querySelector<HTMLAnchorElement>("[data-embed-demo-link]");
   const captionEl = root.querySelector<HTMLElement>("[data-embed-caption]");
+  const toastEl = root.querySelector<HTMLElement>("[data-embed-toast]");
+  const toastCloseBtn = root.querySelector<HTMLButtonElement>("[data-embed-toast-close]");
   const posters = Array.from(root.querySelectorAll<HTMLElement>("[data-embed-poster]"));
 
   let current = initial;
@@ -41,7 +46,55 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
   let ready = false;
   let pendingPath: string | null = null;
   let intersected = root.dataset.embedLazy !== "true";
+  let toastTimer: number | null = null;
+  let toastPaused = false;
   const mq = window.matchMedia("(min-width: 768px)");
+
+  const clearToastTimer = () => {
+    if (toastTimer !== null) {
+      window.clearTimeout(toastTimer);
+      toastTimer = null;
+    }
+  };
+
+  const hideToast = () => {
+    clearToastTimer();
+    toastPaused = false;
+    if (toastEl) toastEl.hidden = true;
+  };
+
+  const scheduleToastHide = () => {
+    clearToastTimer();
+    if (!toastEl || toastEl.hidden || toastPaused) return;
+    toastTimer = window.setTimeout(() => {
+      hideToast();
+    }, TOAST_DURATION_MS);
+  };
+
+  const showToast = () => {
+    if (!toastEl) return;
+    toastEl.hidden = false;
+    scheduleToastHide();
+  };
+
+  toastCloseBtn?.addEventListener("click", hideToast);
+  toastEl?.addEventListener("pointerenter", () => {
+    toastPaused = true;
+    clearToastTimer();
+  });
+  toastEl?.addEventListener("pointerleave", () => {
+    toastPaused = false;
+    scheduleToastHide();
+  });
+  toastEl?.addEventListener("focusin", () => {
+    toastPaused = true;
+    clearToastTimer();
+  });
+  toastEl?.addEventListener("focusout", (event) => {
+    if (event.relatedTarget instanceof Node && toastEl.contains(event.relatedTarget)) return;
+    toastPaused = false;
+    scheduleToastHide();
+  });
 
   const applyMeta = (target: EmbedTarget) => {
     if (labelEl) labelEl.textContent = target.label;
@@ -76,6 +129,11 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
     if (event.source !== iframe.contentWindow || event.origin !== origin) return;
     if (typeof event.data !== "object" || event.data === null) return;
     const data = event.data as { type?: unknown; href?: unknown };
+
+    if (data.type === EMBED_BLOCKED_EVENT) {
+      showToast();
+      return;
+    }
     if (data.type !== EMBED_READY_EVENT) return;
 
     if (pendingPath !== null) {
@@ -119,6 +177,7 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
     select(target: EmbedTarget) {
       if (target.key === current.key) return;
       current = target;
+      hideToast();
       applyMeta(target);
       if (ready && iframe?.contentWindow) {
         iframe.contentWindow.postMessage({ type: EMBED_NAVIGATE_EVENT, to: target.path }, origin);

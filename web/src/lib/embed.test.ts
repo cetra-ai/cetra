@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { isEmbedMode, isSafeEmbedTarget, resetEmbedModeForTests } from "./embed";
+import {
+  isEmbedMode,
+  isSafeEmbedTarget,
+  resetEmbedModeForTests,
+  shouldBlockEmbedNavigation,
+} from "./embed";
 
 describe("embed", () => {
   afterEach(() => {
@@ -45,5 +50,79 @@ describe("embed", () => {
     expect(isSafeEmbedTarget(`/${"a".repeat(2048)}`)).toBe(false);
     expect(isSafeEmbedTarget(null)).toBe(false);
     expect(isSafeEmbedTarget(42)).toBe(false);
+  });
+
+  it("shouldBlockEmbedNavigation blocks pathname changes and list detail drawers while allowing same-page interactions", () => {
+    // Pathname changes are always blocked.
+    expect(
+      shouldBlockEmbedNavigation(
+        { pathname: "/acme/support-bot/traces/t1", search: "?mode=timeline" },
+        { pathname: "/acme/support-bot/sessions/sess-0142", search: "" },
+      ),
+    ).toBe(true);
+    expect(
+      shouldBlockEmbedNavigation(
+        { pathname: "/acme/support-bot/alerts", search: "" },
+        { pathname: "/acme/support-bot/alerts/new", search: "" },
+      ),
+    ).toBe(true);
+    expect(
+      shouldBlockEmbedNavigation(
+        { pathname: "/acme/support-bot/embed/assistant", search: "?conversation=1" },
+        { pathname: "/acme/support-bot/traces/t1", search: "" },
+      ),
+    ).toBe(true);
+
+    // Same-page trace/session/alert filter/sort updates remain allowed.
+    expect(
+      shouldBlockEmbedNavigation(
+        { pathname: "/acme/support-bot/traces/t1", search: "?mode=timeline" },
+        { pathname: "/acme/support-bot/traces/t1", search: "?mode=timeline&span=s1" },
+      ),
+    ).toBe(false);
+    expect(
+      shouldBlockEmbedNavigation(
+        { pathname: "/acme/support-bot/alerts", search: "" },
+        { pathname: "/acme/support-bot/alerts/", search: "?state=firing" },
+      ),
+    ).toBe(false);
+    expect(
+      shouldBlockEmbedNavigation(
+        { pathname: "/acme/support-bot/sessions/sess-0142", search: "?focus=conversation" },
+        {
+          pathname: "/acme/support-bot/sessions/sess-0142",
+          search: "?focus=conversation&trace=t1",
+        },
+      ),
+    ).toBe(false);
+    expect(
+      shouldBlockEmbedNavigation(
+        { pathname: "/acme/invoice-pipeline/traces", search: "?focus=table" },
+        {
+          pathname: "/acme/invoice-pipeline/traces",
+          search: "?focus=table&sort=duration&dir=desc",
+        },
+      ),
+    ).toBe(false);
+
+    // Opening list detail drawers (?rule= on /alerts, ?trace= on /traces) is blocked.
+    expect(
+      shouldBlockEmbedNavigation(
+        { pathname: "/acme/support-bot/alerts", search: "" },
+        { pathname: "/acme/support-bot/alerts", search: "?rule=r1" },
+      ),
+    ).toBe(true);
+    expect(
+      shouldBlockEmbedNavigation(
+        { pathname: "/acme/support-bot/alerts/", search: "?state=firing" },
+        { pathname: "/acme/support-bot/alerts/", search: "?state=firing&rule=r1" },
+      ),
+    ).toBe(true);
+    expect(
+      shouldBlockEmbedNavigation(
+        { pathname: "/acme/invoice-pipeline/traces", search: "?focus=table" },
+        { pathname: "/acme/invoice-pipeline/traces", search: "?focus=table&trace=t1" },
+      ),
+    ).toBe(true);
   });
 });

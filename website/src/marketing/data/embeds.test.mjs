@@ -4,6 +4,7 @@ import {
   buildEmbedSrc,
   buildFullDemoUrl,
   DEFAULT_DEMO_ORIGIN,
+  EMBED_BLOCKED_EVENT,
   EMBED_NAVIGATE_EVENT,
   EMBED_READY_EVENT,
   HERO_EMBED_ROUTES,
@@ -16,6 +17,7 @@ test("embed bridge event constants are defined", () => {
   assert.equal(DEFAULT_DEMO_ORIGIN, "https://demo.cetra.sh");
   assert.equal(EMBED_NAVIGATE_EVENT, "cetra:navigate");
   assert.equal(EMBED_READY_EVENT, "cetra:embed-ready");
+  assert.equal(EMBED_BLOCKED_EVENT, "cetra:embed-blocked");
 });
 
 test("every story has a valid hero embed route and trace showcase route", () => {
@@ -58,6 +60,9 @@ test("every shared showcase chapter has a valid embed path and non-embed demoPat
   const promptsDemo = new URL(SHOWCASE_EMBED_ROUTES.prompts.demoPath, DEFAULT_DEMO_ORIGIN);
   assert.equal(promptsDemo.searchParams.get("autorun"), null);
   assert.equal(promptsDemo.searchParams.get("vars"), null);
+  const alertsEmbed = new URL(SHOWCASE_EMBED_ROUTES.alert.path, DEFAULT_DEMO_ORIGIN);
+  assert.equal(alertsEmbed.pathname, "/acme/support-bot/alerts");
+  assert.equal(alertsEmbed.searchParams.get("rule"), null);
 });
 
 test("buildEmbedSrc appends embed=1 while preserving existing query parameters", () => {
