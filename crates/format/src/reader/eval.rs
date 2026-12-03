@@ -2449,7 +2449,10 @@ impl Cr01ColEvalStepper {
                     }
                 },
                 Cr01State::Working(stage) => {
-                    check_cr01_cancel(cancel)?;
+                    // Site 5 long runs its budget check before its cancel check (`run_long_frames`).
+                    if !matches!(stage, Cr01Stage::LongFrames(_)) {
+                        check_cr01_cancel(cancel)?;
+                    }
                     if let Some(wave) = self.run_stage(stage, reader, pack, cancel)? {
                         return Ok(wave);
                     }
@@ -2908,6 +2911,7 @@ impl Cr01ColEvalStepper {
             return Ok(None);
         }
         pack.check_chunks_budget(&unique_cids, &mut 0usize, &mut 0usize)?;
+        check_cr01_cancel(cancel)?;
         let (frame_groups, ranges, dict, has_trailing_dict) =
             pack.prepare_frame_chunk_groups(&unique_cids)?;
         if ranges.len() != frame_groups.len() + usize::from(has_trailing_dict) {
@@ -9012,6 +9016,7 @@ mod tests {
             pub(super) reader: CetraReader,
             pub(super) tap: Arc<WaveTapReader>,
             pub(super) pack_bytes: bytes::Bytes,
+            pub(super) resolver: Arc<dyn crate::reader::PackResolver>,
         }
 
         /// A pack reader over `bytes` with no inline sections (the edge table, trigram section and dictionary are
@@ -9206,6 +9211,7 @@ mod tests {
                 reader,
                 tap,
                 pack_bytes: bytes::Bytes::from(pack_bytes),
+                resolver,
             }
         }
 
@@ -9369,6 +9375,39 @@ mod tests {
             hits.iter()
                 .map(|(pos, bm)| (*pos, bm.iter_ones().collect()))
                 .collect()
+        }
+        /// Feeds the `.cetra` block wave of a long plan and resumes it by hand, so the stepper stands at
+        /// `Working(LongFrames)` with no `step` call made yet. Only the checks of the long site run after this.
+        pub(super) fn stand_at_long_frames(
+            stepper: &mut Cr01ColEvalStepper,
+            reader: &CetraReader,
+            pack: &crate::payload::pack::ChunkPackReader,
+        ) {
+            use super::super::{Cr01CetraWait, Cr01Stage, Cr01State};
+            loop {
+                if let Cr01State::FedCetra(wait, _) = &stepper.state
+                    && matches!(wait.as_ref(), Cr01CetraWait::Blocks { long: true, .. })
+                {
+                    break;
+                }
+                match stepper.step(reader, pack, None).unwrap() {
+                    Cr01ColEvalWave::NeedCetraRanges(ranges) => {
+                        let bufs = reader.reader.read_ranges(&ranges).unwrap();
+                        stepper.feed_cetra(bufs).unwrap();
+                    }
+                    _ => panic!("a long plan reads its candidate blocks before any pack wave"),
+                }
+            }
+            let Cr01State::FedCetra(wait, payload) =
+                std::mem::replace(&mut stepper.state, Cr01State::Done)
+            else {
+                panic!("the loop broke on a fed cetra wave");
+            };
+            stepper.resume_cetra(*wait, payload, reader, None).unwrap();
+            assert!(
+                matches!(stepper.state, Cr01State::Working(Cr01Stage::LongFrames(_))),
+                "resumed at the long frames stage"
+            );
         }
     }
 
@@ -9542,6 +9581,134 @@ mod tests {
             hit_rows(&stepper.into_hits()),
             vec![(0, vec![13])],
             "B: the matched hit"
+        );
+    }
+
+    /// Part C of the test above: the nested fixture with its CR01 index and header not inline (the meta clone of
+    /// part A), and the `Candidates` plan of part B. Only the header and the matched chunk's bucket are read; the
+    /// candidate chunk's bucket range is never requested, and no candidate block or pack wave is read.
+    #[test]
+    fn cr01_stepper_matched_rows_resolve_candidates_without_inline_index() {
+        use crate::bitmap::Bitmap;
+        use crate::format::LazyIndexKind;
+        use crate::payload::search::{Cr01BoundaryPlan, Cr01PackPlan, prepare_cr01_pack_plan};
+        use crate::reader::CetraReader;
+        use crate::reader::meta::{CetraFileMeta, Cr01HeaderPlan};
+        use std::sync::Arc;
+
+        let f = nested_wave_fixture(true, None);
+        let cidx = f
+            .reader
+            .meta()
+            .resolve_field_path("messages.content")
+            .unwrap()
+            .unwrap()
+            .phys_col_id;
+        let token = b"TOKEN_45yyyy".to_vec();
+        let pack = standalone_pack(f.pack_bytes.clone());
+        let filter = match prepare_cr01_pack_plan(&pack, &token, false, 1, None)
+            .unwrap()
+            .expect("CR01 pack plan")
+        {
+            Cr01PackPlan::Short {
+                boundary: Cr01BoundaryPlan::Candidates { filter, .. },
+                ..
+            } => filter,
+            other => panic!("token plan has candidates: {other:?}"),
+        };
+        let plan = Arc::new(Cr01PackPlan::Short {
+            matched_cids: vec![89],
+            boundary: Cr01BoundaryPlan::Candidates {
+                filter,
+                cand_cids: vec![88],
+            },
+        });
+
+        // A meta with the CR01 index and header of `cidx` dropped from the inline sections, as in part A.
+        let mut meta = f.reader.meta().clone();
+        let dropped: Vec<usize> = meta
+            .lazy_dir
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                e.phys_col_id as usize == cidx
+                    && matches!(
+                        e.kind,
+                        LazyIndexKind::ChunkRowIndex | LazyIndexKind::ChunkRowHeader
+                    )
+            })
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(
+            dropped.len(),
+            2,
+            "the nested CR01 index and its header are both inline"
+        );
+        for i in dropped {
+            meta.inline_lazy.remove(&i);
+        }
+        let open = |meta: CetraFileMeta| {
+            CetraReader::open_with_shared_meta_staged(
+                Arc::clone(&f.tap) as Arc<dyn crate::io::RangeReader>,
+                Arc::new(meta),
+                Some(Arc::clone(&f.resolver)),
+                None,
+                true,
+            )
+            .unwrap()
+        };
+
+        // The bucket ranges of chunks 88 and 89, planned on a probe reader whose header is installed by hand
+        // (its own meta copy, so the stepper's reader starts cold).
+        let probe = open(meta.clone());
+        let Cr01HeaderPlan::Fetch(header_range) =
+            probe.meta().plan_chunk_row_index_header(cidx).unwrap()
+        else {
+            panic!("the CR01 header is not inline, so it is fetched");
+        };
+        let header = probe
+            .reader
+            .read_ranges(std::slice::from_ref(&header_range))
+            .unwrap()
+            .remove(0);
+        let cr01 = probe
+            .meta()
+            .install_chunk_row_index_header(cidx, header)
+            .unwrap();
+        let cand_buckets = cr01.plan_missing_bucket_ranges(0, &[88]).unwrap();
+        let matched_buckets = cr01.plan_missing_bucket_ranges(0, &[89]).unwrap();
+        assert!(!cand_buckets.is_empty(), "chunk 88 has a bucket to request");
+        assert!(
+            cand_buckets.iter().all(|c| !matched_buckets.contains(c)),
+            "chunks 88 and 89 do not share a bucket: {cand_buckets:?} / {matched_buckets:?}"
+        );
+
+        let reader = open(meta);
+        f.tap.log.lock().unwrap().clear();
+        let row13 = Bitmap::from_bools(&(0..16).map(|i| i == 13).collect::<Vec<_>>());
+        let mut stepper = cr01_stepper_at(&reader, &pack, 1, cidx, &token, plan, vec![(0, row13)]);
+        let waves = drive_cr01(&mut stepper, &reader, &pack);
+        let overlaps = |w: &DrivenWave, (start, end): (u64, u64)| matches!(w, DrivenWave::Cetra(r) if r.iter().any(|&(s, e)| s < end && e > start));
+        for &(_, range) in &cand_buckets {
+            assert!(
+                !waves.iter().any(|w| overlaps(w, range)),
+                "chunk 88's bucket {range:?} is never requested: {waves:?}"
+            );
+        }
+        for &(_, range) in &matched_buckets {
+            assert!(
+                waves.iter().any(|w| overlaps(w, range)),
+                "chunk 89's bucket {range:?} is requested: {waves:?}"
+            );
+        }
+        assert!(
+            !waves.iter().any(|w| matches!(w, DrivenWave::Pack(_))),
+            "no pack wave: {waves:?}"
+        );
+        assert_eq!(
+            hit_rows(&stepper.into_hits()),
+            vec![(0, vec![13])],
+            "the matched hit"
         );
     }
 
@@ -9809,6 +9976,79 @@ mod tests {
         assert!(
             waves.iter().all(|w| matches!(w, DrivenWave::Cetra(_))),
             "(c) rejected before any frame read: {waves:?}"
+        );
+    }
+
+    /// Site 5 long checks the budget before the cancel check, as the old `read_chunks_as_bytes` path did: with
+    /// cancel set, an over-budget plan fails with `BoundsExceeded`, and a within-budget plan fails with
+    /// `Cancelled` before any pack wave.
+    #[test]
+    fn cr01_stepper_long_budget_runs_before_cancel() {
+        use crate::FormatError;
+        use crate::bitmap::Bitmap;
+        use crate::hooks::{AtomicCancelFlag, CancelFlag};
+        use crate::payload::search::prepare_cr01_pack_plan;
+        use std::sync::Arc;
+
+        let plain = cr01_wave_fixture(true, false);
+        let needle_long = format!("EXT_CR01_HIT_MARKER_{}", "payload_pad_".repeat(8)).into_bytes();
+        let plan = Arc::new(
+            prepare_cr01_pack_plan(
+                &standalone_pack(plain.pack_bytes.clone()),
+                &needle_long,
+                false,
+                1,
+                None,
+            )
+            .unwrap()
+            .expect("CR01 pack plan"),
+        );
+        let row1 = || {
+            vec![(
+                0,
+                Bitmap::from_bools(&(0..8192).map(|i| i == 1).collect::<Vec<_>>()),
+            )]
+        };
+        let cancelled = AtomicCancelFlag::new();
+        cancelled.cancel();
+        let flag: Arc<dyn CancelFlag> = Arc::new(cancelled);
+
+        // Over budget: every chunk's raw_len is inflated past MAX_BATCH_DECODED_BYTES in a cloned TOC.
+        let mut toc = standalone_pack(plain.pack_bytes.clone()).toc().clone();
+        for chunk in toc.chunks.iter_mut() {
+            chunk.raw_len = u32::try_from(crate::format::MAX_BATCH_DECODED_BYTES + 1).unwrap();
+        }
+        let inflated = crate::payload::pack::ChunkPackReader::open_with_toc(
+            WaveTapReader::new(plain.pack_bytes.clone(), false) as Arc<dyn crate::io::RangeReader>,
+            Arc::new(toc),
+        )
+        .unwrap();
+        let mut stepper = cr01_stepper(
+            &plain.reader,
+            &inflated,
+            &needle_long,
+            Arc::clone(&plan),
+            row1(),
+        );
+        stand_at_long_frames(&mut stepper, &plain.reader, &inflated);
+        assert!(
+            matches!(
+                stepper.step(&plain.reader, &inflated, Some(&flag)),
+                Err(FormatError::BoundsExceeded { .. })
+            ),
+            "over budget and cancelled: the budget error comes first"
+        );
+
+        // Within budget and cancelled: Cancelled comes before the pack wave of the frames.
+        let pack = standalone_pack(plain.pack_bytes.clone());
+        let mut stepper = cr01_stepper(&plain.reader, &pack, &needle_long, plan, row1());
+        stand_at_long_frames(&mut stepper, &plain.reader, &pack);
+        assert!(
+            matches!(
+                stepper.step(&plain.reader, &pack, Some(&flag)),
+                Err(FormatError::Cancelled)
+            ),
+            "within budget and cancelled: Cancelled before any pack wave"
         );
     }
 

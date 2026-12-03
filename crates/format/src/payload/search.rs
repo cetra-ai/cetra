@@ -8905,7 +8905,7 @@ impl PackRowSearchStepper {
                 if self.is_short {
                     Ok(PrFlow::Next(PrStage::ShortS1))
                 } else {
-                    self.classify_long_rows();
+                    self.classify_long_rows(cancel)?;
                     Ok(PrFlow::Next(PrStage::LongPrune))
                 }
             }
@@ -9705,6 +9705,9 @@ impl PackRowSearchStepper {
         if !need_boundary || merged_pairs.is_empty() {
             return Ok(PrFlow::Done(out));
         }
+        if cancel.is_some_and(|c| c.is_cancelled()) {
+            return Err(FormatError::Cancelled);
+        }
         let wait = PrEdgeWait {
             out,
             slice_multi_remaining,
@@ -9759,13 +9762,22 @@ impl PackRowSearchStepper {
     }
 
     /// Long Step L1 (CPU): splits the rows of every slice into single-chunk and multi-chunk rows.
-    fn classify_long_rows(&mut self) {
+    fn classify_long_rows(
+        &mut self,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+    ) -> Result<(), FormatError> {
+        if cancel.is_some_and(|c| c.is_cancelled()) {
+            return Err(FormatError::Cancelled);
+        }
         self.single_needed_bits = vec![0u64; self.bitset_words];
         self.any_single = false;
         self.single_rows = Vec::new();
         self.multi_rows = Vec::new();
         for (m, refs) in self.mb_refs.iter().enumerate() {
             for &r in self.mb_chunk_rows[m].iter() {
+                if cancel.is_some_and(|c| c.is_cancelled()) {
+                    return Err(FormatError::Cancelled);
+                }
                 if r >= refs.len() {
                     continue;
                 }
@@ -9782,6 +9794,7 @@ impl PackRowSearchStepper {
                 }
             }
         }
+        Ok(())
     }
 
     /// The long-needle posting pruning when the pack has no posting index: every single-chunk row's chunk
@@ -19764,6 +19777,87 @@ mod tests {
         let (remote, _reader) = remote_row_pack(&data, &toc, &edge);
         let bms = drive_row_stepper(&remote, &slices, &chunk_rows, b"", false, 1, None).unwrap();
         assert_eq!(bms.len(), 1);
+    }
+
+    /// Short S4: with the boundary pair's `FlatEdgeTable` still unread, a cancel raised after the frame waves
+    /// returns `Cancelled` before the edge-table wave is requested. Cold, the same query reads 5 ranges with 1
+    /// edge-table read (`pack_row_search_stepper_boundary_pair_edge_table_cold_and_cached`), so the first 4 ranges
+    /// are fed and the cancel then lands before the 5th.
+    #[test]
+    fn pack_row_search_stepper_cancel_before_edge_table_reads_nothing() {
+        let (data, toc, edge, ids) = row_fixture(true);
+        let (slices, chunk_rows) = row_fixture_pair_only_slices(&ids);
+        let needle: &[u8] = b"XXthesis";
+        let (remote, reader) = remote_row_pack(&data, &toc, &edge);
+        let flag = Arc::new(crate::hooks::AtomicCancelFlag::new());
+        let flag_dyn: Arc<dyn CancelFlag> = flag.clone();
+        let mut stepper = PackRowSearchStepper::new(
+            slices,
+            chunk_rows,
+            0,
+            needle.to_vec(),
+            false,
+            4,
+            remote.is_remote(),
+            remote.retained_tail_start(),
+        );
+        for wave in 1..=4 {
+            let PackSearchWave::NeedRanges(ranges) =
+                stepper.step(&remote, None, Some(&flag_dyn)).unwrap()
+            else {
+                panic!("wave {wave} before the edge table is a pack wave");
+            };
+            assert!(
+                ranges
+                    .iter()
+                    .all(|r| r.start >= edge.end || r.end <= edge.start),
+                "wave {wave} reads no edge-table range"
+            );
+            let bufs = remote.read_pack_ranges_raw(&ranges).unwrap();
+            stepper.feed(bufs).unwrap();
+        }
+        assert_eq!(reader.counts(), (4, 4, 0), "four non-edge waves so far");
+        flag.cancel();
+        assert!(
+            matches!(
+                stepper.step(&remote, None, Some(&flag_dyn)),
+                Err(FormatError::Cancelled)
+            ),
+            "a cancel before the edge-table wave is Cancelled"
+        );
+        assert_eq!(
+            reader.counts(),
+            (4, 4, 0),
+            "no edge-table read after the cancel"
+        );
+    }
+
+    /// Long branch: a cancel flag already set when a long needle starts is `Cancelled` before any read, as for
+    /// the short needle (test 12 of `pack_row_search_stepper_rejects_bad_input_and_misuse_without_payload_in_errors`).
+    #[test]
+    fn pack_row_search_stepper_long_needle_cancelled_before_classify_reads_nothing() {
+        let (data, toc, edge, ids) = long_fixture();
+        let slices = long_slices(&ids);
+        let (slice_refs, slice_rows) = &slices[0];
+        let (remote, reader) = remote_row_pack(&data, &toc, &edge);
+        let mut stepper = PackRowSearchStepper::new(
+            slice_refs.clone(),
+            slice_rows.clone(),
+            0,
+            ROW_LONG_NEEDLE.to_vec(),
+            false,
+            4,
+            remote.is_remote(),
+            remote.retained_tail_start(),
+        );
+        let cancelled = crate::hooks::AtomicCancelFlag::new();
+        cancelled.cancel();
+        let cancelled: Arc<dyn CancelFlag> = Arc::new(cancelled);
+        assert!(matches!(
+            stepper.step(&remote, None, Some(&cancelled)),
+            Err(FormatError::Cancelled)
+        ));
+        assert_eq!(reader.counts(), (0, 0, 0), "no read after an early cancel");
     }
 
     /// EB01 reject fixture: the needle `mnopqr` is in an interior chunk, its left probe `mno` is in the
