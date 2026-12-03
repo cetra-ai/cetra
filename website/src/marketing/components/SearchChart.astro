@@ -1,0 +1,278 @@
+---
+import {
+  barPercent,
+  findResult,
+  formatEntry,
+  formatRatio,
+  lead,
+  type loadBenchmarks,
+} from "../data/benchmarks.mjs";
+
+type Benchmarks = ReturnType<typeof loadBenchmarks>;
+interface Props {
+  benchmarks: Benchmarks;
+}
+const { benchmarks } = Astro.props;
+
+const FEATURED = [
+  { id: "search-phrase", title: "“machine learning”", note: "two words · 500 hits" },
+  { id: "search-error", title: "“error”", note: "common word · 500 hits" },
+  { id: "search-python", title: "“python”", note: "common word · 500 hits" },
+  { id: "search-short", title: "“ai”", note: "2 letters · 500 hits" },
+  { id: "search-rare", title: "“photosynthesis”", note: "rare word · 15 hits" },
+  { id: "search-chinese", title: "“人工智能” (Chinese)", note: "unspaced CJK · 299 hits" },
+] as const;
+
+const cards = FEATURED.map((item) => {
+  const r = findResult(benchmarks, item.id);
+  const best = lead(r);
+  const cetraHits = r.values.cetra?.hits;
+  const numeric = Object.values(r.values).flatMap((v) => (v.value !== undefined ? [v.value] : []));
+  const max = Math.max(1, ...numeric);
+  const rows = benchmarks.products.map((p) => {
+    const v = r.values[p.id];
+    const ours = p.id === "cetra";
+    const isTimeout = v?.timeoutSecs !== undefined;
+    const missedHits =
+      !ours &&
+      !isTimeout &&
+      cetraHits !== undefined &&
+      v?.hits !== undefined &&
+      v.hits !== cetraHits;
+    const tip = missedHits
+      ? `${p.name} incorrectly returned 0 matches for Chinese text (${cetraHits} matching spans exist).`
+      : null;
+    return {
+      product: p,
+      ours,
+      isTimeout,
+      missedHits,
+      tip,
+      hits: v?.hits,
+      valueText: v ? formatEntry(v, r.unit) : "—",
+      width: isTimeout ? 100 : v?.value !== undefined ? barPercent(v.value, max) : 0,
+    };
+  });
+  return {
+    id: item.id,
+    title: item.title,
+    note: item.note,
+    badge: best ? `${formatRatio(best.ratio)} faster` : "only tool with hits",
+    rows,
+  };
+});
+---
+
+<div class="search-grid" data-visual-bars>
+  {
+    cards.map((card) => (
+      <article class="s-card">
+        <div class="s-head">
+          <div>
+            <h3 class="s-title">{card.title}</h3>
+            <p class="s-note muted">{card.note}</p>
+          </div>
+          <span class="s-badge">{card.badge}</span>
+        </div>
+        <ul class="s-rows" role="list">
+          {card.rows.map((row) => (
+            <li
+              class:list={[
+                "s-row",
+                row.ours && "s-row--ours",
+                row.isTimeout && "s-row--timeout",
+                row.missedHits && "s-row--miss",
+              ]}
+              data-product={row.product.id}
+            >
+              <span class="s-name">{row.product.name}</span>
+              <span class="s-track" aria-hidden="true">
+                <span
+                  class:list={[
+                    "s-fill",
+                    row.isTimeout && "s-fill--timeout",
+                    row.missedHits && "s-fill--miss",
+                  ]}
+                  style={`width: ${row.width}%`}
+                />
+              </span>
+              {row.tip ? (
+                <span class="s-val s-val--tip" tabindex="0" data-tip={row.tip} title={row.tip}>
+                  {row.valueText} ({row.hits} hits)
+                </span>
+              ) : (
+                <span class="s-val">
+                  {row.isTimeout ? "> 120 s" : row.valueText}
+                </span>
+              )}
+            </li>
+          ))}
+        </ul>
+      </article>
+    ))
+  }
+</div>
+
+<style>
+  .search-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--space-4);
+    margin-top: var(--space-6);
+  }
+  .s-card {
+    padding: var(--space-5);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+  }
+  .s-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: var(--space-2);
+  }
+  .s-title {
+    font-size: var(--text-base);
+    font-weight: 600;
+  }
+  .s-note {
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    margin-top: 0.15rem;
+  }
+  .s-badge {
+    flex-shrink: 0;
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: var(--accent);
+    padding: 0.15rem 0.5rem;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line));
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
+  }
+  .s-rows {
+    list-style: none;
+    margin: var(--space-4) 0 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: 4.8rem minmax(0, 1fr) auto;
+    column-gap: var(--space-2);
+    row-gap: 0.45rem;
+  }
+  .s-row {
+    display: grid;
+    grid-column: 1 / -1;
+    grid-template-columns: subgrid;
+    align-items: center;
+    font-size: var(--text-xs);
+    transition: opacity 0.2s ease;
+  }
+  .s-name {
+    color: var(--fg-muted);
+  }
+  .s-track {
+    height: 0.45rem;
+    border-radius: 999px;
+    background: var(--band-bg);
+    border: 1px solid var(--line);
+    overflow: hidden;
+  }
+  .s-fill {
+    display: block;
+    height: 100%;
+    border-radius: 999px;
+    background: var(--fg-muted);
+    transform-origin: left center;
+    transition: transform 0.7s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .search-grid.is-armed .s-fill {
+    transform: scaleX(0);
+    transition: none;
+  }
+  .search-grid.is-armed.is-visible .s-fill {
+    transform: scaleX(1);
+    transition: transform 0.7s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .s-row--ours .s-name,
+  .s-row--ours .s-val {
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .s-row--ours .s-fill {
+    background: var(--accent);
+    box-shadow: 0 0 8px rgb(45 212 191 / 0.55);
+  }
+  .s-row--timeout .s-val {
+    color: #fca5a5;
+  }
+  .s-fill--timeout {
+    background: repeating-linear-gradient(
+      -45deg,
+      rgb(251 113 133 / 0.5),
+      rgb(251 113 133 / 0.5) 4px,
+      rgb(251 113 133 / 0.16) 4px,
+      rgb(251 113 133 / 0.16) 8px
+    );
+  }
+  .s-row--miss .s-val {
+    color: #fcd34d;
+  }
+  .s-fill--miss {
+    background: rgb(251 191 36 / 0.45);
+  }
+  .s-val {
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .s-val--tip {
+    position: relative;
+    cursor: help;
+    text-decoration: underline dotted rgb(252 211 77 / 0.65);
+    text-underline-offset: 3px;
+  }
+  .s-val--tip::after {
+    content: attr(data-tip);
+    position: absolute;
+    right: 0;
+    bottom: calc(100% + 8px);
+    width: max-content;
+    max-width: 17rem;
+    padding: 0.45rem 0.65rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid rgb(252 211 77 / 0.45);
+    background: var(--c-ink-0);
+    color: var(--c-paper);
+    font-family: var(--font-body);
+    font-size: 0.75rem;
+    font-weight: 400;
+    line-height: 1.4;
+    white-space: normal;
+    text-align: left;
+    box-shadow: 0 10px 28px rgb(0 0 0 / 0.55);
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(4px);
+    transition: opacity 0.15s ease, transform 0.15s ease;
+    z-index: 30;
+  }
+  .s-val--tip:hover::after,
+  .s-val--tip:focus-visible::after {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  @media (max-width: 1060px) {
+    .search-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (max-width: 640px) {
+    .search-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>

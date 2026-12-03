@@ -7,7 +7,7 @@ import {
   barPercent,
   competitorNames,
   findResult,
-  formatEntry,
+  formatSweepDuration,
   loadBenchmarks,
 } from "../data/benchmarks.mjs";
 import { formatDate } from "../data/compare.mjs";
@@ -15,27 +15,30 @@ import { formatDate } from "../data/compare.mjs";
 const b = loadBenchmarks();
 const names = competitorNames(b);
 const shown = b.home.map((id) => findResult(b, id));
-const lag = findResult(b, "visibility-lag");
-const raceValues = Object.values(lag.values).flatMap((v) =>
-  v.value !== undefined ? [v.value] : [],
-);
-const raceMax = raceValues.length > 0 ? Math.max(...raceValues) : 1;
-const raceLanes = b.products
+const sweep = b.visibilitySweep;
+const raceRate = sweep.defaultRate;
+
+const rawLanes = b.products
   .map((product) => {
-    const v = lag.values[product.id];
-    if (!v || v.value === undefined) return null;
+    const pt = (sweep.series[product.id] ?? []).find((p) => p.rate === raceRate);
+    if (!pt || pt.rejected || pt.ms === undefined) return null;
     return {
       id: product.id,
       name: product.name,
-      ms: v.value,
-      formatted: formatEntry(v, lag.unit),
-      context: v.context ?? "",
-      width: barPercent(v.value, raceMax),
       ours: product.id === "cetra",
+      ms: pt.ms,
+      formatted: formatSweepDuration(pt.ms),
     };
   })
   .filter((lane): lane is NonNullable<typeof lane> => lane !== null)
   .sort((a, z) => a.ms - z.ms);
+
+const raceMax = rawLanes.length > 0 ? Math.max(...rawLanes.map((l) => l.ms)) : 1;
+const raceLanes = rawLanes.map((lane) => ({
+  ...lane,
+  width: barPercent(lane.ms, raceMax),
+  badge: lane.ours ? "instant" : "lagging",
+}));
 ---
 
 <Section tone="teal" pad="md" labelledby="speed-title">
@@ -56,12 +59,13 @@ const raceLanes = b.products
     <div class="race-head">
       <div>
         <p class="eyebrow">Live visibility race</p>
-        <h3 class="race-title">How long until a new span appears under load</h3>
+        <h3 class="race-title">Time until a new trace shows up under load</h3>
       </div>
       <div class="race-controls">
         <div class="speed-toggle" role="group" aria-label="Simulation speed">
-          <button type="button" class="speed-btn" data-speed="1" aria-pressed="true">1× real time</button>
-          <button type="button" class="speed-btn" data-speed="0.25" aria-pressed="false">0.25× slow motion</button>
+          <button type="button" class="speed-btn" data-speed="1" aria-pressed="false">1× real time</button>
+          <button type="button" class="speed-btn" data-speed="20" aria-pressed="true">20× speed</button>
+          <button type="button" class="speed-btn" data-speed="50" aria-pressed="false">50× speed</button>
         </div>
         <button type="button" class="run-btn" data-race-run>Replay race</button>
       </div>
@@ -75,23 +79,19 @@ const raceLanes = b.products
             data-lane-ms={lane.ms}
             data-lane-final={lane.formatted}
           >
-            <span class="lane-name">
-              {lane.name}
-              {lane.context && <span class="lane-rate muted">{lane.context}</span>}
-            </span>
+            <span class="lane-name">{lane.name}</span>
             <span class="lane-track" aria-hidden="true">
-              <span class="lane-fill" style={`--final-w: ${lane.width}%; width: ${lane.width}%`} />
+              <span class="lane-fill" style={`width: ${lane.width}%`} />
             </span>
             <span class="lane-time" data-lane-time>{lane.formatted}</span>
-            <span class="lane-badge" data-lane-badge>
-              {lane.ours ? "instant" : "lagging"}
-            </span>
+            <span class="lane-badge" data-lane-badge>{lane.badge}</span>
           </li>
         ))
       }
     </ul>
-    <p class="race-note muted" data-race-status aria-live="polite">
-      Measured while ingesting at half each tool's top sustained rate (21,000/s for cetra, 500/s for Langfuse, 250/s for Laminar, 75/s for Phoenix). Lower is better.
+    <p class="race-note muted">
+      Measured while receiving 1,500 spans/s for 2 minutes. Phoenix is omitted because it rejected spans at this rate (146k errors). Full curve on the{" "}
+      <a href="/benchmarks/#visibility-sweep">benchmarks page</a>.
     </p>
   </div>
 
@@ -186,7 +186,7 @@ const raceLanes = b.products
     margin: var(--space-5) 0 0;
     padding: 0;
     display: grid;
-    grid-template-columns: 6.5rem minmax(0, 1fr) 5.5rem 5.5rem;
+    grid-template-columns: 6.5rem minmax(0, 1fr) 5.5rem 5.8rem;
     column-gap: var(--space-3);
     row-gap: var(--space-3);
   }
@@ -199,13 +199,6 @@ const raceLanes = b.products
   }
   .lane-name {
     font-weight: 500;
-  }
-  .lane-rate {
-    display: block;
-    font-family: var(--font-mono);
-    font-size: 0.7rem;
-    font-weight: 400;
-    line-height: 1.25;
   }
   .lane-track {
     height: 0.65rem;
@@ -237,7 +230,7 @@ const raceLanes = b.products
   }
   .lane-badge {
     font-family: var(--font-mono);
-    font-size: 0.72rem;
+    font-size: 0.75rem;
     text-align: center;
     padding: 0.15rem 0.5rem;
     border-radius: 999px;
@@ -330,7 +323,6 @@ const raceLanes = b.products
 
     cards.classList.add("is-armed");
     const revealCards = () => {
-      // Wait two frames so the browser commits the scaleX(0) paint before transitioning.
       window.requestAnimationFrame(() => {
         window.requestAnimationFrame(() => {
           cards.classList.add("is-visible");
@@ -350,12 +342,11 @@ const raceLanes = b.products
     observer.observe(cards);
   }
 
-  // Interactive visibility-lag race (auto-plays once when scrolled into view).
+  // Interactive visibility-lag race at 1,500 spans/s (auto-plays once when scrolled into view).
   const race = document.querySelector<HTMLElement>("[data-lag-race]");
   if (race) {
-    const maxMs = Number(race.dataset.maxMs ?? "1111");
+    const maxMs = Number(race.dataset.maxMs ?? "114384");
     const runBtn = race.querySelector<HTMLButtonElement>("[data-race-run]");
-    const status = race.querySelector<HTMLElement>("[data-race-status]");
     const speedBtns = Array.from(race.querySelectorAll<HTMLButtonElement>("[data-speed]"));
     const lanes = Array.from(race.querySelectorAll<HTMLElement>("[data-lane-ms]")).map((el) => ({
       el,
@@ -367,14 +358,19 @@ const raceLanes = b.products
       ours: el.classList.contains("lane--ours"),
     }));
 
-    let speed = 1;
+    let speed = 20;
     let raf = 0;
     let running = false;
     let autoPlayed = false;
 
     const formatClock = (ms: number) => {
-      if (ms >= 1000) return `${(ms / 1000).toFixed(1)} s`;
-      return `${Math.round(ms)} ms`;
+      if (ms < 1000) return `${Math.round(ms)} ms`;
+      const secs = ms / 1000;
+      if (secs < 60) return `${secs.toFixed(1)} s`;
+      const total = Math.floor(secs);
+      const mins = Math.floor(total / 60);
+      const rem = total % 60;
+      return `${mins}m ${String(rem).padStart(2, "0")}s`;
     };
 
     const stop = () => {
@@ -405,7 +401,7 @@ const raceLanes = b.products
 
     for (const btn of speedBtns) {
       btn.addEventListener("click", () => {
-        speed = Number(btn.dataset.speed ?? "1");
+        speed = Number(btn.dataset.speed ?? "20");
         for (const other of speedBtns) {
           other.setAttribute("aria-pressed", String(other === btn));
         }
@@ -419,9 +415,6 @@ const raceLanes = b.products
       autoPlayed = true;
       if (runBtn) runBtn.textContent = "Stop";
       const startedAt = performance.now();
-      if (status) {
-        status.textContent = `Simulating span arrival at ${speed}× speed...`;
-      }
 
       const tick = (now: number) => {
         const simMs = (now - startedAt) * speed;
@@ -449,12 +442,6 @@ const raceLanes = b.products
 
         if (allDone) {
           stop();
-          if (status) {
-            const first = lanes[0]?.finalText ?? "";
-            const second = lanes[1]?.finalText ?? "";
-            const slowest = lanes.at(-1)?.finalText ?? "";
-            status.textContent = `Done: cetra surfaced the span in ${first} while the others took ${second} to ${slowest}.`;
-          }
           return;
         }
         raf = window.requestAnimationFrame(tick);
@@ -466,10 +453,6 @@ const raceLanes = b.products
     runBtn?.addEventListener("click", () => {
       if (running) {
         settle();
-        if (status) {
-          status.textContent =
-            "Measured while ingesting at half each tool's top sustained rate (21,000/s for cetra, 500/s for Langfuse, 250/s for Laminar, 75/s for Phoenix). Lower is better.";
-        }
       } else {
         startRace();
       }

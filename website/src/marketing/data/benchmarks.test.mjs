@@ -5,9 +5,12 @@ import {
   behind,
   competitorNames,
   findResult,
+  formatCompactCount,
   formatEntry,
   formatRange,
+  formatRateLabel,
   formatRatio,
+  formatSweepDuration,
   formatValue,
   lead,
   leadWords,
@@ -94,8 +97,9 @@ test("lead picks the best comparable competitor", () => {
   const d = loadBenchmarks();
   const cases = [
     ["ingest-rate", "langfuse", "40.3×"],
-    ["visibility-lag", "phoenix", "19.5×"],
-    ["search-rare", "laminar", "11.2×"],
+    ["search-phrase", "laminar", "26.2×"],
+    ["concurrent-throughput", "laminar", "16×"],
+    ["restore", "phoenix", "66.4×"],
     ["disk", "phoenix", "10.2×"],
     ["idle-memory", "phoenix", "6.1×"],
   ];
@@ -170,10 +174,10 @@ test("home must be headline results", () => {
   assert.ok(validate(d, today()).includes("home must list 3 different headline results"));
 });
 
-test("headline must have five different results", () => {
+test("headline must have six different results", () => {
   const d = data();
   d.headline[1] = d.headline[0];
-  assert.ok(validate(d, today()).includes("headline must list 5 different results"));
+  assert.ok(validate(d, today()).includes("headline must list 6 different results"));
 });
 
 test("unknown product, missing cetra value, bad unit, bad better", () => {
@@ -300,7 +304,7 @@ test("not an object", () => {
 test("a headline id that names no result is rejected", () => {
   const b = data();
   b.headline[0] = "nope";
-  b.home = ["visibility-lag", "disk", "idle-memory"];
+  b.home = ["search-phrase", "disk", "idle-memory"];
   assert.ok(validate(b, today()).includes("headline nope: no such result"));
 });
 
@@ -468,4 +472,41 @@ test("behind is null when the values cannot be compared or cetra does not lead",
   assert.equal(behind(result({ value: 10 }, { value: 5 }), "rival"), null);
   assert.equal(behind(result({ value: 10 }, { value: 50 }), "missing"), null);
   assert.equal(behind(result({ value: 10 }, { value: 50 }), "cetra"), null);
+});
+
+test("visibility sweep formatters and validation", () => {
+  assert.equal(formatSweepDuration(13.6), "13.6 ms");
+  assert.equal(formatSweepDuration(713.3), "713 ms");
+  assert.equal(formatSweepDuration(41869.2), "41.9 s");
+  assert.equal(formatSweepDuration(114383.9), "1m 54s");
+  assert.equal(formatSweepDuration(303317.9), "5m 03s");
+  assert.equal(formatSweepDuration(777860.3), "12m 58s");
+  assert.equal(formatRateLabel(100), "100/s");
+  assert.equal(formatRateLabel(1500), "1,500/s");
+  assert.equal(formatRateLabel(20000), "20k/s");
+  assert.equal(formatRateLabel(40000), "40k/s");
+  assert.equal(formatCompactCount(22549), "22.5k");
+  assert.equal(formatCompactCount(145838), "146k");
+
+  const d1 = data();
+  d1.visibilitySweep.defaultRate = 999;
+  assert.ok(
+    validate(d1, today()).includes(
+      "visibilitySweep.defaultRate must be one of visibilitySweep.rates",
+    ),
+  );
+
+  const d2 = data();
+  d2.visibilitySweep.series.cetra[0] = { rate: 100, achieved: 100, rejected: true, errors: 1 };
+  assert.ok(
+    validate(d2, today()).includes("visibilitySweep.series.cetra[0]: cetra cannot be rejected"),
+  );
+
+  const d3 = data();
+  d3.visibilitySweep.series.phoenix[4].ms = 100;
+  assert.ok(
+    validate(d3, today()).includes(
+      "visibilitySweep.series.phoenix[4]: rejected cannot also set ms",
+    ),
+  );
 });

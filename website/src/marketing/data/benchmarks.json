@@ -351,8 +351,8 @@
     {
       "id": "search-phrase",
       "group": "search",
-      "label": "“machine learning”, two words",
-      "method": "In 0.6% of spans.",
+      "label": "Full-text search, “machine learning”",
+      "method": "Two-word search over 1M spans (in 0.6% of spans).",
       "unit": "ms",
       "better": "lower",
       "values": {
@@ -632,8 +632,15 @@
       }
     }
   ],
-  "headline": ["ingest-rate", "visibility-lag", "search-rare", "disk", "idle-memory"],
-  "home": ["ingest-rate", "visibility-lag", "disk"],
+  "headline": [
+    "ingest-rate",
+    "search-phrase",
+    "concurrent-throughput",
+    "restore",
+    "disk",
+    "idle-memory"
+  ],
+  "home": ["ingest-rate", "idle-memory", "disk"],
   "whereOthersLead": [
     {
       "title": "Lower peak memory at low ingest rates",
@@ -647,5 +654,53 @@
       "title": "User-id filter matches",
       "detail": "On the user-id filter test, Langfuse returned in 20.1 ms with zero matches, whereas cetra took 77.2 ms and returned the 7 matching traces."
     }
-  ]
+  ],
+  "visibilitySweep": {
+    "holdSecs": 120,
+    "runs": 1,
+    "defaultRate": 1500,
+    "rates": [100, 200, 500, 1000, 1500, 5000, 20000, 40000],
+    "series": {
+      "cetra": [
+        { "rate": 100, "achieved": 100.5, "ms": 16.8, "errors": 0 },
+        { "rate": 200, "achieved": 200.5, "ms": 12.5, "errors": 0 },
+        { "rate": 500, "achieved": 500.3, "ms": 12.2, "errors": 0 },
+        { "rate": 1000, "achieved": 1000.2, "ms": 14.8, "errors": 0 },
+        { "rate": 1500, "achieved": 1500.3, "ms": 13.6, "errors": 0 },
+        { "rate": 5000, "achieved": 4999.9, "ms": 10.6, "errors": 0 },
+        { "rate": 20000, "achieved": 19970.2, "ms": 24.0, "errors": 0 },
+        { "rate": 40000, "achieved": 38340.8, "ms": 28.7, "errors": 0 }
+      ],
+      "langfuse": [
+        { "rate": 100, "achieved": 100.5, "ms": 713.3, "errors": 0 },
+        { "rate": 200, "achieved": 200.4, "ms": 680.4, "errors": 0 },
+        { "rate": 500, "achieved": 500.3, "ms": 993.5, "errors": 0 },
+        { "rate": 1000, "achieved": 1000.2, "ms": 1148.6, "errors": 0 },
+        { "rate": 1500, "achieved": 1499.9, "ms": 41869.2, "errors": 0 },
+        { "rate": 5000, "achieved": 3790.4, "ms": 303317.9, "errors": 0 },
+        { "rate": 20000, "achieved": 3563.2, "ms": 312438.5, "errors": 22345 },
+        { "rate": 40000, "achieved": 3593.5, "ms": 282727.7, "errors": 22882 }
+      ],
+      "laminar": [
+        { "rate": 100, "achieved": 100.4, "ms": 409.0, "errors": 0 },
+        { "rate": 200, "achieved": 200.3, "ms": 785.8, "errors": 0 },
+        { "rate": 500, "achieved": 500.1, "ms": 633.2, "errors": 0 },
+        { "rate": 1000, "achieved": 998.9, "ms": 35513.0, "errors": 0 },
+        { "rate": 1500, "achieved": 1498.3, "ms": 114383.9, "errors": 0 },
+        { "rate": 5000, "achieved": 4401.1, "ms": 664903.7, "errors": 0 },
+        { "rate": 20000, "achieved": 4585.7, "ms": 662792.6, "errors": 0 },
+        { "rate": 40000, "achieved": 4741.3, "ms": 777860.3, "errors": 0 }
+      ],
+      "phoenix": [
+        { "rate": 100, "achieved": 100.5, "ms": 465.0, "errors": 0 },
+        { "rate": 200, "achieved": 200.5, "ms": 28577.3, "errors": 0 },
+        { "rate": 500, "achieved": 315.6, "ms": 113952.7, "errors": 22549 },
+        { "rate": 1000, "achieved": 280.6, "ms": 115722.7, "errors": 87837 },
+        { "rate": 1500, "achieved": 305.4, "rejected": true, "errors": 145838 },
+        { "rate": 5000, "achieved": 347.7, "rejected": true, "errors": 567842 },
+        { "rate": 20000, "achieved": 690.2, "rejected": true, "errors": 187709 },
+        { "rate": 40000, "achieved": 704.5, "rejected": true, "errors": 208426 }
+      ]
+    }
+  }
 }
