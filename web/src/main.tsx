@@ -53,38 +53,21 @@ async function main(): Promise<void> {
       if (readMockMode() === "large") {
         const [
           { createDataset },
-          { SUPPORT_STORY_PROFILE },
-          { CODING_STORY_PROFILE },
-          { VOICE_STORY_PROFILE },
-          { EXTRACTION_STORY_PROFILE },
           { largeHandlers },
-          { STORY_PROJECTS, projectHandlers },
+          { STORY_PROJECTS, STORY_PROFILES, STORY_TRACE_COUNTS, createProjectHandlers },
         ] = await Promise.all([
           import("./mocks/generated/dataset"),
-          import("./mocks/generated/story-support"),
-          import("./mocks/generated/story-coding"),
-          import("./mocks/generated/story-voice"),
-          import("./mocks/generated/story-extraction"),
           import("./mocks/generated/handlers"),
           import("./mocks/projects"),
         ]);
-        const profiles = {
-          support: SUPPORT_STORY_PROFILE,
-          coding: CODING_STORY_PROFILE,
-          voice: VOICE_STORY_PROFILE,
-          extraction: EXTRACTION_STORY_PROFILE,
-        };
         const now = Date.now();
-        worker.use(...projectHandlers);
+        worker.use(...createProjectHandlers(now));
         for (const project of STORY_PROJECTS) {
           const dataset = createDataset({
             seed: 1,
             now,
-            // The coding project has more runs, so its Coding agents dashboard has some in every bucket of a week.
-            traces: { support: 5_000, coding: 8_000, voice: 2_000, extraction: 2_000 }[
-              project.story
-            ],
-            profile: profiles[project.story],
+            traces: STORY_TRACE_COUNTS[project.story],
+            profile: STORY_PROFILES[project.story],
           });
           worker.use(
             ...largeHandlers(dataset, {
