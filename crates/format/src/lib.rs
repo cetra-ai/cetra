@@ -5,6 +5,7 @@ compile_error!(
     "cetra-format does not support the `write` feature on wasm32 targets; disable default features (`default-features = false`) for read-only WASM builds"
 );
 
+pub mod async_io;
 pub mod bitmap;
 pub mod codec;
 pub mod column;
@@ -28,6 +29,10 @@ pub mod writer;
 #[cfg(all(feature = "write", any(test, fuzzing)))]
 pub mod fuzz_entry;
 
+pub use async_io::{
+    AsyncCetraReader, AsyncCetraScanStream, AsyncInMemoryPackResolver, AsyncMemoryBudget,
+    AsyncPackResolver, AsyncRangeReader, AsyncSliceReader, BoxFuture,
+};
 pub use bitmap::Bitmap;
 pub use codec::{
     DICT_PASSTHROUGH_MAX_BYTES, FSST_SUBCHUNK_ROWS, FsstBlockView, FsstTable, ShreddedSubCol,

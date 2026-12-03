@@ -59,6 +59,7 @@ parquet = { workspace = true, features = ["arrow", "zstd", "lz4", "snap", "flate
 proptest.workspace = true
 rand.workspace = true
 serde_json.workspace = true
+tokio = { workspace = true }
 
 [[test]]
 name = "cetra_bench"

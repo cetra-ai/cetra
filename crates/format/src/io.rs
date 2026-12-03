@@ -1437,7 +1437,7 @@ pub fn coalesce_runs(sorted: &[u64]) -> Vec<(u64, u64)> {
     runs
 }
 
-fn validate_range(range: &Range<u64>, file_len: u64) -> Result<(), FormatError> {
+pub(crate) fn validate_range(range: &Range<u64>, file_len: u64) -> Result<(), FormatError> {
     if range.start > range.end || range.end > file_len {
         return Err(FormatError::Corrupt {
             reason: "byte range out of file bounds",
