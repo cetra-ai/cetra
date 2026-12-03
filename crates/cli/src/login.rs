@@ -663,7 +663,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let credentials = dir.path().join("cetra").join("credentials.toml");
         let mut printed = Vec::new();
-        let error = login(Some("http://user:pw@h"), true, &credentials, &mut printed)
+        let error = login(Some("https://user:pw@h"), true, &credentials, &mut printed)
             .await
             .unwrap_err();
         let text = error.to_string();
