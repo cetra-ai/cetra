@@ -265,3 +265,31 @@ export async function privacyExportFilter(): Promise<void> {
   withSpan("answer_question", { kind: "agent" }, () => "done");
   await flush();
 }
+
+// example:eval-score
+export async function evalScore(): Promise<void> {
+  init({ apiKey: process.env.CETRA_API_KEY });
+
+  const traceId = withSpan("answer_question", { input: "How do I export Parquet?" }, (span) => {
+    span.setOutput("Run `cetra query --format parquet -o out.parquet ...`.");
+    return span.traceId;
+  });
+
+  const scoreId = score({
+    name: "helpfulness",
+    value: 0.9,
+    traceId,
+    reason: "Answered with the exact CLI flag",
+  });
+
+  // Reuse the returned UUIDv7 to update the same score later
+  score({
+    scoreId,
+    name: "helpfulness",
+    value: 1.0,
+    traceId,
+    reason: "Verified by reviewer",
+  });
+
+  await flush();
+}

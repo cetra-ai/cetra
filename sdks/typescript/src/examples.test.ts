@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
   aiTelemetryExample,
+  evalScore,
   instrumentManual,
   instrumentObserve,
   integrationAnthropic,
@@ -230,6 +231,17 @@ const EXAMPLES_BY_NAME: Record<string, Example> = {
       expect(spans.map((s) => s.name)).toEqual(["GET /healthz", "answer_question"]);
       expect(spans[0]?.attributes["cetra.span.kind"]).toBe("chain");
       expect(spans[1]?.attributes["cetra.span.kind"]).toBe("agent");
+    },
+  },
+  "eval-score": {
+    run: evalScore,
+    assert: async (memory) => {
+      const [span] = await finished(memory.exporter);
+      expect(span?.name).toBe("answer_question");
+      expect(span?.attributes["cetra.input"]).toBe("How do I export Parquet?");
+      expect(span?.attributes["cetra.output"]).toBe(
+        "Run `cetra query --format parquet -o out.parquet ...`.",
+      );
     },
   },
 };
