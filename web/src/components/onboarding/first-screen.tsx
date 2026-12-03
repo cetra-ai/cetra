@@ -2,12 +2,12 @@ import { Link } from "@tanstack/react-router";
 import { Bot, Check } from "lucide-react";
 import { useEffect, useState } from "react";
 import { CopyButton } from "@/components/copy-button";
+import { firstScreenPrompt, initCommand } from "@/components/onboarding/agent-prompt";
 import { KeyInPlace, SecretKeyField } from "@/components/onboarding/key-in-place";
 import { SnippetTabs } from "@/components/onboarding/snippet-tabs";
 import { PLACEHOLDER_KEY } from "@/components/onboarding/snippets";
 import { Button } from "@/components/ui/button";
 import { DEMO_ORG_SLUG, DEMO_PROJECT_SLUG } from "@/lib/demo-org";
-import { firstScreenPrompt, initCommand } from "@/components/onboarding/agent-prompt";
 
 export const MIGRATION_LINKS = [
   { label: "Switching from Langfuse", href: "https://cetra.sh/docs/integrations/from-langfuse/" },
@@ -126,12 +126,7 @@ function ConnectColumn({
         <summary className="cursor-pointer px-3 py-2 text-body font-medium">Manual setup</summary>
         <div className="flex flex-col gap-3 px-3 pb-3">
           {canConnect && secret === undefined && onKeyCreated !== undefined ? (
-            <KeyInPlace
-              org={org}
-              project={project}
-              created={createdKey}
-              onCreated={onKeyCreated}
-            />
+            <KeyInPlace org={org} project={project} created={createdKey} onCreated={onKeyCreated} />
           ) : null}
           <SnippetTabs origin={origin} apiKey={secret ?? createdKey ?? PLACEHOLDER_KEY} />
         </div>

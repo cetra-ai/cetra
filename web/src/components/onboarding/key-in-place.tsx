@@ -26,11 +26,16 @@ export function KeyInPlace({
 }) {
   const queryClient = useQueryClient();
   // The same call and cache entry as Settings (`apiKeysInit`): the first page is all it reads.
-  const keys = $api.useInfiniteQuery("get", "/api/v1/projects/{project}/api-keys", apiKeysInit(org, project), {
-    pageParamName: "cursor",
-    initialPageParam: null,
-    getNextPageParam: (page) => page.next_cursor ?? undefined,
-  });
+  const keys = $api.useInfiniteQuery(
+    "get",
+    "/api/v1/projects/{project}/api-keys",
+    apiKeysInit(org, project),
+    {
+      pageParamName: "cursor",
+      initialPageParam: null,
+      getNextPageParam: (page) => page.next_cursor ?? undefined,
+    },
+  );
   const listed = keys.data?.pages[0]?.data ?? [];
   // gcTime 0: the response holds the secret (D-L-5). onSuccess in the hook options, as setup does.
   const create = $api.useMutation("post", "/api/v1/projects/{project}/api-keys", {
@@ -103,8 +108,7 @@ export function KeyInPlace({
 export function hasActiveKey(keys: Schema<"ApiKey">[], now: number): boolean {
   return keys.some(
     (key) =>
-      key.kind === "secret" &&
-      (key.expires_at === undefined || Date.parse(key.expires_at) > now),
+      key.kind === "secret" && (key.expires_at === undefined || Date.parse(key.expires_at) > now),
   );
 }
 

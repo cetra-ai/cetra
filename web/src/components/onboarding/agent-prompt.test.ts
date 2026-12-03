@@ -34,8 +34,13 @@ it("never contains a key", () => {
 
 it("is the prompt the coding-agent page shows", () => {
   const page = readFileSync(
-    join(dirname(fileURLToPath(import.meta.url)), "../../../../website/src/content/docs/docs/get-started/coding-agent.mdx"),
+    join(
+      dirname(fileURLToPath(import.meta.url)),
+      "../../../../website/src/content/docs/docs/get-started/coding-agent.mdx",
+    ),
     "utf8",
   );
-  expect(page.includes(`\`\`\`text\n${firstScreenPrompt("<SERVER_URL>", "<ORG>", "<PROJECT>")}\n\`\`\``)).toBe(true);
+  expect(
+    page.includes(`\`\`\`text\n${firstScreenPrompt("<SERVER_URL>", "<ORG>", "<PROJECT>")}\n\`\`\``),
+  ).toBe(true);
 });
