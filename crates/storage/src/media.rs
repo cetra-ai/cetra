@@ -27,8 +27,8 @@ use cetra_query::{EvalContext, QueryError};
 use chrono::NaiveDate;
 
 use crate::catalog::{Committer, FileMeta, FileTable, now_ns};
+use crate::engine::cetra_source::CetraSource;
 use crate::engine::mem_source::MemtableSource;
-use crate::engine::statam_source::StatamSource;
 use crate::error::{EngineError, MediaError};
 use crate::hooks::{HookPoint, Hooks};
 use crate::objects::Objects;
@@ -277,7 +277,7 @@ impl MediaGc {
         })?;
 
         let suspects = Suspects::new(Arc::clone(&self.verify));
-        let statam_source: Arc<dyn ScanSource> = Arc::new(StatamSource::new(
+        let cetra_source: Arc<dyn ScanSource> = Arc::new(CetraSource::new(
             self.objects.io(),
             FileTable::Spans,
             Arc::clone(&schema),
@@ -295,7 +295,7 @@ impl MediaGc {
             deletions,
         )
         .map_err(|e| query_err_to_media(&e))?;
-        let union = UnionSource::new(schema, vec![statam_source, Arc::new(mem_source)])
+        let union = UnionSource::new(schema, vec![cetra_source, Arc::new(mem_source)])
             .map_err(|e| query_err_to_media(&e))?;
 
         let workers = self

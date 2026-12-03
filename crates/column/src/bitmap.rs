@@ -252,6 +252,11 @@ impl Bitmap {
         &self.words
     }
 
+    /// Consumes the bitmap and returns its packed `u64` words zero-copy.
+    pub fn into_words(self) -> Vec<u64> {
+        self.words
+    }
+
     /// Deterministic logical byte footprint.
     pub fn memory_bytes(&self) -> usize {
         self.words.len() * 8

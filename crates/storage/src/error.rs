@@ -13,7 +13,7 @@ use uuid::Uuid;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EngineErrorKind {
     ResourcesExhausted,
-    Statam,
+    Format,
     ObjectStore,
     #[cfg(test)]
     Io,
@@ -26,7 +26,7 @@ impl EngineErrorKind {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::ResourcesExhausted => "resources_exhausted",
-            Self::Statam => "statam",
+            Self::Format => "format",
             Self::ObjectStore => "object_store",
             #[cfg(test)]
             Self::Io => "io",
@@ -39,7 +39,7 @@ impl EngineErrorKind {
     fn message(self) -> &'static str {
         match self {
             Self::ResourcesExhausted => "query memory or spill limit exceeded",
-            Self::Statam => "corrupt statam file",
+            Self::Format => "corrupt cetra file",
             Self::ObjectStore => "object store read error",
             #[cfg(test)]
             Self::Io => "query I/O error",
@@ -86,8 +86,8 @@ impl EngineError {
         match self.kind {
             EngineErrorKind::ResourcesExhausted => cetra_query::QueryError::TooLarge,
             EngineErrorKind::Busy => cetra_query::QueryError::Busy,
-            EngineErrorKind::Statam => {
-                cetra_query::QueryError::CorruptData("corrupt statam file".to_owned())
+            EngineErrorKind::Format => {
+                cetra_query::QueryError::CorruptData("corrupt cetra file".to_owned())
             }
             EngineErrorKind::ObjectStore => {
                 cetra_query::QueryError::StorageIo("storage read error".to_owned())
@@ -99,7 +99,7 @@ impl EngineError {
     pub(crate) fn from_query(err: &cetra_query::QueryError) -> Self {
         let kind = match err {
             cetra_query::QueryError::TooLarge => EngineErrorKind::ResourcesExhausted,
-            cetra_query::QueryError::CorruptData(_) => EngineErrorKind::Statam,
+            cetra_query::QueryError::CorruptData(_) => EngineErrorKind::Format,
             cetra_query::QueryError::StorageIo(_) => EngineErrorKind::ObjectStore,
             cetra_query::QueryError::Column(_) => EngineErrorKind::Column,
             cetra_query::QueryError::Busy => EngineErrorKind::Busy,
@@ -108,14 +108,18 @@ impl EngineError {
         Self { kind }
     }
 
-    pub(crate) fn from_statam(err: &cetra_statam::StatamError) -> Self {
+    pub(crate) fn from_format(err: &cetra_format::FormatError) -> Self {
         let kind = if err.is_store_error() {
             EngineErrorKind::ObjectStore
         } else if err.is_corrupt() {
-            EngineErrorKind::Statam
-        } else if matches!(err, cetra_statam::StatamError::MemoryExceeded) {
+            EngineErrorKind::Format
+        } else if matches!(err, cetra_format::FormatError::MemoryExceeded) {
             EngineErrorKind::ResourcesExhausted
-        } else if matches!(err, cetra_statam::StatamError::Column(_)) {
+        } else if matches!(
+            err,
+            cetra_format::FormatError::InvalidBatch { .. }
+                | cetra_format::FormatError::Overflow { .. }
+        ) {
             EngineErrorKind::Column
         } else {
             EngineErrorKind::Internal
@@ -817,7 +821,7 @@ pub enum ProbeError {
     Unreachable,
 }
 
-/// Encoding a partition as one Statam file failed.
+/// Encoding a partition as one `.cetra` file failed.
 ///
 /// The message names the table or a static reason. It never includes row content.
 #[derive(Debug, thiserror::Error)]
@@ -835,12 +839,12 @@ pub enum FileWriteError {
         #[source]
         source: ColumnError,
     },
-    /// The Statam writer failed.
+    /// The format writer failed.
     #[error("file write: {source}")]
-    Statam {
-        /// The Statam error.
+    Format {
+        /// The format error.
         #[source]
-        source: Box<cetra_statam::StatamError>,
+        source: Box<cetra_format::FormatError>,
     },
 }
 
@@ -856,9 +860,9 @@ pub enum AnchorError {
     /// Columnar batch processing failed.
     #[error("anchor: {0}")]
     Batch(#[from] ColumnError),
-    /// Reading a `traces` Statam file during the startup rebuild failed.
+    /// Reading a `traces` `.cetra` file during the startup rebuild failed.
     #[error("anchor rebuild: {0}")]
-    Statam(#[source] Box<cetra_statam::StatamError>),
+    Format(#[source] Box<cetra_format::FormatError>),
 }
 
 impl AnchorError {
@@ -866,8 +870,8 @@ impl AnchorError {
         Self::Column { name }
     }
 
-    pub(crate) fn statam(source: cetra_statam::StatamError) -> Self {
-        Self::Statam(Box::new(source))
+    pub(crate) fn format(source: cetra_format::FormatError) -> Self {
+        Self::Format(Box::new(source))
     }
 
     pub(crate) fn from_column(err: ColumnError) -> Self {
@@ -875,7 +879,7 @@ impl AnchorError {
     }
 
     pub(crate) fn is_store_error(&self) -> bool {
-        matches!(self, Self::Statam(err) if err.is_store_error())
+        matches!(self, Self::Format(err) if err.is_store_error())
     }
 }
 
@@ -1112,11 +1116,11 @@ mod tests {
     }
 
     #[test]
-    fn compaction_write_error_source_label_covers_file_write_and_statam_variants() {
+    fn compaction_write_error_source_label_covers_file_write_and_format_variants() {
         use cetra_column::ColumnError;
-        use cetra_statam::StatamError;
+        use cetra_format::FormatError;
 
-        let bounds = CompactionError::Write(FileWriteError::statam(StatamError::BoundsExceeded {
+        let bounds = CompactionError::Write(FileWriteError::format(FormatError::BoundsExceeded {
             reason: "pack frame raw payload exceeds max_raw",
         }));
         assert_eq!(
@@ -1124,10 +1128,10 @@ mod tests {
             Some("pack frame raw payload exceeds max_raw")
         );
 
-        let statam_io = CompactionError::Write(FileWriteError::statam(StatamError::Io(
+        let format_io = CompactionError::Write(FileWriteError::format(FormatError::Io(
             std::io::Error::other("disk full"),
         )));
-        assert_eq!(statam_io.source_label(), Some("io"));
+        assert_eq!(format_io.source_label(), Some("io"));
 
         let invalid = CompactionError::Write(FileWriteError::invalid("empty batch"));
         assert_eq!(invalid.source_label(), Some("empty batch"));
@@ -1136,35 +1140,35 @@ mod tests {
         assert_eq!(column.source_label(), Some("column"));
 
         assert_eq!(
-            FileWriteError::statam(StatamError::Corrupt {
+            FileWriteError::format(FormatError::Corrupt {
                 reason: "bad magic",
             })
             .source_label(),
             "bad magic"
         );
         assert_eq!(
-            FileWriteError::statam(StatamError::SchemaMismatch {
+            FileWriteError::format(FormatError::SchemaMismatch {
                 reason: "column count mismatch",
             })
             .source_label(),
             "column count mismatch"
         );
         assert_eq!(
-            FileWriteError::statam(StatamError::ChecksumMismatch {
+            FileWriteError::format(FormatError::ChecksumMismatch {
                 context: "pack frame",
             })
             .source_label(),
             "pack frame"
         );
         assert_eq!(
-            FileWriteError::statam(StatamError::Store {
+            FileWriteError::format(FormatError::Store {
                 reason: "object store write failed",
             })
             .source_label(),
             "object store write failed"
         );
         assert_eq!(
-            FileWriteError::statam(StatamError::UnsupportedVersion {
+            FileWriteError::format(FormatError::UnsupportedVersion {
                 found: 99,
                 expected: 1,
             })
@@ -1172,27 +1176,41 @@ mod tests {
             "unsupported_version"
         );
         assert_eq!(
-            FileWriteError::statam(StatamError::UnsupportedFeature { mask: 0x1 }).source_label(),
+            FileWriteError::format(FormatError::UnsupportedFeature { mask: 0x1 }).source_label(),
             "unsupported_feature"
         );
         assert_eq!(
-            FileWriteError::statam(StatamError::EncryptionRequired).source_label(),
+            FileWriteError::format(FormatError::EncryptionRequired).source_label(),
             "encryption_required"
         );
         assert_eq!(
-            FileWriteError::statam(StatamError::MissingPack { pack_id: [0; 16] }).source_label(),
+            FileWriteError::format(FormatError::MissingPack { pack_id: [0; 16] }).source_label(),
             "missing_pack"
         );
         assert_eq!(
-            FileWriteError::statam(StatamError::Column(ColumnError::InvalidUtf8)).source_label(),
-            "column"
+            FileWriteError::format(FormatError::InvalidUtf8).source_label(),
+            "invalid_utf8"
         );
         assert_eq!(
-            FileWriteError::statam(StatamError::Cancelled).source_label(),
+            FileWriteError::format(FormatError::InvalidBatch {
+                reason: "length mismatch",
+            })
+            .source_label(),
+            "length mismatch"
+        );
+        assert_eq!(
+            FileWriteError::format(FormatError::Overflow {
+                reason: "offset overflow",
+            })
+            .source_label(),
+            "offset overflow"
+        );
+        assert_eq!(
+            FileWriteError::format(FormatError::Cancelled).source_label(),
             "cancelled"
         );
         assert_eq!(
-            FileWriteError::statam(StatamError::MemoryExceeded).source_label(),
+            FileWriteError::format(FormatError::MemoryExceeded).source_label(),
             "memory_exceeded"
         );
     }
@@ -1228,11 +1246,11 @@ mod tests {
         );
 
         let corrupt =
-            EngineError::from_query(&QueryError::CorruptData("corrupt statam file".to_owned()));
+            EngineError::from_query(&QueryError::CorruptData("corrupt cetra file".to_owned()));
         assert!(may_be_corrupt(&corrupt));
         assert_eq!(
             CompactionError::Read { source: corrupt }.source_label(),
-            Some("statam")
+            Some("format")
         );
 
         let store =
@@ -1243,15 +1261,15 @@ mod tests {
             Some("object_store")
         );
 
-        let string_only = EngineError::from_query(&QueryError::internal("corrupt statam file"));
+        let string_only = EngineError::from_query(&QueryError::internal("corrupt cetra file"));
         assert!(!may_be_corrupt(&string_only));
         assert_eq!(string_only.kind_label(), "internal");
 
-        let anchor_store = AnchorError::statam(cetra_statam::StatamError::Store {
+        let anchor_store = AnchorError::format(cetra_format::FormatError::Store {
             reason: "object store read failed",
         });
         assert!(anchor_store.is_store_error());
-        let anchor_missing = AnchorError::statam(cetra_statam::StatamError::Corrupt {
+        let anchor_missing = AnchorError::format(cetra_format::FormatError::Corrupt {
             reason: "missing or truncated object",
         });
         assert!(!anchor_missing.is_store_error());
@@ -1350,8 +1368,8 @@ impl FileWriteError {
         Self::Invalid { reason }
     }
 
-    pub(crate) fn statam(source: cetra_statam::StatamError) -> Self {
-        Self::Statam {
+    pub(crate) fn format(source: cetra_format::FormatError) -> Self {
+        Self::Format {
             source: Box::new(source),
         }
     }
@@ -1365,20 +1383,22 @@ impl FileWriteError {
         match self {
             Self::Invalid { reason } => reason,
             Self::Column { .. } => "column",
-            Self::Statam { source } => match source.as_ref() {
-                cetra_statam::StatamError::BoundsExceeded { reason } => reason,
-                cetra_statam::StatamError::Corrupt { reason } => reason,
-                cetra_statam::StatamError::SchemaMismatch { reason } => reason,
-                cetra_statam::StatamError::ChecksumMismatch { context } => context,
-                cetra_statam::StatamError::Store { reason } => reason,
-                cetra_statam::StatamError::UnsupportedVersion { .. } => "unsupported_version",
-                cetra_statam::StatamError::UnsupportedFeature { .. } => "unsupported_feature",
-                cetra_statam::StatamError::EncryptionRequired => "encryption_required",
-                cetra_statam::StatamError::MissingPack { .. } => "missing_pack",
-                cetra_statam::StatamError::Io(_) => "io",
-                cetra_statam::StatamError::Column(_) => "column",
-                cetra_statam::StatamError::Cancelled => "cancelled",
-                cetra_statam::StatamError::MemoryExceeded => "memory_exceeded",
+            Self::Format { source } => match source.as_ref() {
+                cetra_format::FormatError::BoundsExceeded { reason } => reason,
+                cetra_format::FormatError::Corrupt { reason } => reason,
+                cetra_format::FormatError::SchemaMismatch { reason } => reason,
+                cetra_format::FormatError::ChecksumMismatch { context } => context,
+                cetra_format::FormatError::Store { reason } => reason,
+                cetra_format::FormatError::UnsupportedVersion { .. } => "unsupported_version",
+                cetra_format::FormatError::UnsupportedFeature { .. } => "unsupported_feature",
+                cetra_format::FormatError::EncryptionRequired => "encryption_required",
+                cetra_format::FormatError::MissingPack { .. } => "missing_pack",
+                cetra_format::FormatError::Io(_) => "io",
+                cetra_format::FormatError::Cancelled => "cancelled",
+                cetra_format::FormatError::MemoryExceeded => "memory_exceeded",
+                cetra_format::FormatError::InvalidUtf8 => "invalid_utf8",
+                cetra_format::FormatError::InvalidBatch { reason } => reason,
+                cetra_format::FormatError::Overflow { reason } => reason,
             },
         }
     }

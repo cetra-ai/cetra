@@ -1,0 +1,1875 @@
+//! Runtime-agnostic asynchronous `.cetra` readers.
+//!
+//! [`AsyncRangeReader`] and [`AsyncPackResolver`] are the I/O boundary. The readers in this module
+//! drive the pure Sans-I/O machines ([`OpenMachine`], [`PackOpenMachine`], [`ScanMachine`],
+//! [`TakeRowsMachine`]) by awaiting the byte ranges they request. Nothing here blocks or spawns:
+//! there is no `block_on`, and no runtime dependency.
+//!
+//! On native targets the futures and the reader types are `Send` (so they can run on
+//! `tokio::spawn` or DataFusion). On `wasm32` the traits and futures are `!Send`.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::ops::Range;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::task::Poll;
+
+use bytes::Bytes;
+
+use crate::column::DecodedBatch;
+use crate::error::FormatError;
+use crate::hooks::{CancelFlag, MemoryBudget};
+use crate::io::{MAX_RETAINED_TAIL_BYTES, validate_range};
+use crate::reader::{CetraFileMeta, ScanRequest};
+use crate::sans_io::{
+    IoTarget, OpenMachine, OpenStep, OpenedCetraMeta, OpenedPackToc, PackOpenMachine, PackOpenStep,
+    ScanMachine, ScanStep, TakeRowsMachine,
+};
+
+/// Target-gated boxed future (`Send` on native for `tokio::spawn` / DataFusion; `!Send` on `wasm32`).
+#[cfg(not(target_arch = "wasm32"))]
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+/// Target-gated boxed future (`!Send` on `wasm32`).
+#[cfg(target_arch = "wasm32")]
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+
+/// Target-gated [`MemoryBudget`] trait object used by the async drivers. `Send` on native so the
+/// futures stay `Send`; `!Send` on `wasm32`.
+#[cfg(not(target_arch = "wasm32"))]
+pub type AsyncMemoryBudget<'a> = dyn MemoryBudget + Send + 'a;
+/// Target-gated [`MemoryBudget`] trait object used by the async drivers (`!Send` on `wasm32`).
+#[cfg(target_arch = "wasm32")]
+pub type AsyncMemoryBudget<'a> = dyn MemoryBudget + 'a;
+
+/// Asynchronous byte-range reader (`Send + Sync` on native; `!Send` on `wasm32`).
+#[cfg(not(target_arch = "wasm32"))]
+pub trait AsyncRangeReader: Send + Sync {
+    /// Total length of the underlying file/object in bytes.
+    fn file_len(&self) -> u64;
+
+    /// Reads an exact byte range `[range.start .. range.end)`.
+    fn read_range(&self, range: Range<u64>) -> BoxFuture<'_, Result<Bytes, FormatError>>;
+
+    /// Reads a batch of byte ranges in order. Defaults to sequential [`Self::read_range`] calls.
+    fn read_ranges<'a>(
+        &'a self,
+        ranges: &'a [Range<u64>],
+    ) -> BoxFuture<'a, Result<Vec<Bytes>, FormatError>> {
+        Box::pin(async move {
+            let mut out = Vec::with_capacity(ranges.len());
+            for range in ranges {
+                out.push(self.read_range(range.clone()).await?);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Returns `true` when backed by a high-latency remote store (default: `true`).
+    fn is_remote(&self) -> bool {
+        true
+    }
+}
+
+/// Asynchronous byte-range reader (`!Send` on `wasm32`).
+#[cfg(target_arch = "wasm32")]
+pub trait AsyncRangeReader {
+    /// Total length of the underlying file/object in bytes.
+    fn file_len(&self) -> u64;
+
+    /// Reads an exact byte range `[range.start .. range.end)`.
+    fn read_range(&self, range: Range<u64>) -> BoxFuture<'_, Result<Bytes, FormatError>>;
+
+    /// Reads a batch of byte ranges in order. Defaults to sequential [`Self::read_range`] calls.
+    fn read_ranges<'a>(
+        &'a self,
+        ranges: &'a [Range<u64>],
+    ) -> BoxFuture<'a, Result<Vec<Bytes>, FormatError>> {
+        Box::pin(async move {
+            let mut out = Vec::with_capacity(ranges.len());
+            for range in ranges {
+                out.push(self.read_range(range.clone()).await?);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Returns `true` when backed by a high-latency remote store (default: `true`).
+    fn is_remote(&self) -> bool {
+        true
+    }
+}
+
+/// Asynchronous resolver for external `.ctpk` chunk packs (`Send + Sync` on native).
+#[cfg(not(target_arch = "wasm32"))]
+pub trait AsyncPackResolver: Send + Sync {
+    /// Opens the pack for `pack_id` at `relative_path`, or returns `FormatError::MissingPack { pack_id }`.
+    fn open_pack<'a>(
+        &'a self,
+        pack_id: [u8; 16],
+        relative_path: &'a str,
+    ) -> BoxFuture<'a, Result<Arc<dyn AsyncRangeReader>, FormatError>>;
+}
+
+/// Asynchronous resolver for external `.ctpk` chunk packs (`!Send` on `wasm32`).
+#[cfg(target_arch = "wasm32")]
+pub trait AsyncPackResolver {
+    /// Opens the pack for `pack_id` at `relative_path`, or returns `FormatError::MissingPack { pack_id }`.
+    fn open_pack<'a>(
+        &'a self,
+        pack_id: [u8; 16],
+        relative_path: &'a str,
+    ) -> BoxFuture<'a, Result<Arc<dyn AsyncRangeReader>, FormatError>>;
+}
+
+/// Zero-copy in-memory [`AsyncRangeReader`] backed by [`Bytes`].
+/// Manual privacy-safe `fmt::Debug` (logs `len` and `remote` only, never bytes).
+#[derive(Clone)]
+pub struct AsyncSliceReader {
+    data: Bytes,
+    remote: bool,
+}
+
+impl AsyncSliceReader {
+    /// Creates a new [`AsyncSliceReader`] with `is_remote() == false`.
+    pub fn new(data: impl Into<Bytes>) -> Self {
+        Self {
+            data: data.into(),
+            remote: false,
+        }
+    }
+
+    /// Sets the `is_remote()` hint (builder pattern).
+    #[must_use]
+    pub fn with_remote_hint(mut self, is_remote: bool) -> Self {
+        self.remote = is_remote;
+        self
+    }
+
+    /// Returns the underlying byte slice.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.data
+    }
+
+    fn slice(&self, range: Range<u64>) -> Result<Bytes, FormatError> {
+        validate_range(&range, self.data.len() as u64)?;
+        let start = usize::try_from(range.start).map_err(|_| FormatError::BoundsExceeded {
+            reason: "slice range overflows usize",
+        })?;
+        let end = usize::try_from(range.end).map_err(|_| FormatError::BoundsExceeded {
+            reason: "slice range overflows usize",
+        })?;
+        Ok(self.data.slice(start..end))
+    }
+}
+
+impl fmt::Debug for AsyncSliceReader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AsyncSliceReader")
+            .field("len", &self.data.len())
+            .field("remote", &self.remote)
+            .finish()
+    }
+}
+
+impl AsyncRangeReader for AsyncSliceReader {
+    fn file_len(&self) -> u64 {
+        self.data.len() as u64
+    }
+
+    fn read_range(&self, range: Range<u64>) -> BoxFuture<'_, Result<Bytes, FormatError>> {
+        Box::pin(std::future::ready(self.slice(range)))
+    }
+
+    fn read_ranges<'a>(
+        &'a self,
+        ranges: &'a [Range<u64>],
+    ) -> BoxFuture<'a, Result<Vec<Bytes>, FormatError>> {
+        Box::pin(std::future::ready(
+            ranges
+                .iter()
+                .map(|range| self.slice(range.clone()))
+                .collect::<Result<Vec<Bytes>, FormatError>>(),
+        ))
+    }
+
+    fn is_remote(&self) -> bool {
+        self.remote
+    }
+}
+
+/// Simple in-memory [`AsyncPackResolver`] backed by `HashMap<[u8; 16], Arc<dyn AsyncRangeReader>>`.
+/// Manual privacy-safe `fmt::Debug` (logs `packs_len` only).
+#[derive(Default, Clone)]
+pub struct AsyncInMemoryPackResolver {
+    packs: HashMap<[u8; 16], Arc<dyn AsyncRangeReader>>,
+}
+
+impl AsyncInMemoryPackResolver {
+    /// Creates an empty resolver.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Registers `reader` as the pack for `pack_id`, replacing any previous entry.
+    pub fn insert(&mut self, pack_id: [u8; 16], reader: Arc<dyn AsyncRangeReader>) {
+        self.packs.insert(pack_id, reader);
+    }
+
+    /// Registers the `.ctpk` bytes for `pack_id` as an in-memory reader.
+    pub fn insert_bytes(&mut self, pack_id: [u8; 16], bytes: impl Into<Bytes>) {
+        self.packs
+            .insert(pack_id, Arc::new(AsyncSliceReader::new(bytes)));
+    }
+}
+
+impl fmt::Debug for AsyncInMemoryPackResolver {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AsyncInMemoryPackResolver")
+            .field("packs_len", &self.packs.len())
+            .finish()
+    }
+}
+
+impl AsyncPackResolver for AsyncInMemoryPackResolver {
+    fn open_pack<'a>(
+        &'a self,
+        pack_id: [u8; 16],
+        _relative_path: &'a str,
+    ) -> BoxFuture<'a, Result<Arc<dyn AsyncRangeReader>, FormatError>> {
+        Box::pin(std::future::ready(match self.packs.get(&pack_id) {
+            Some(reader) => Ok(Arc::clone(reader)),
+            None => Err(FormatError::MissingPack { pack_id }),
+        }))
+    }
+}
+
+/// An opened external pack, shared by every reader and scan stream on one [`AsyncCetraReader`].
+struct CachedAsyncPack {
+    reader: Arc<dyn AsyncRangeReader>,
+    opened: OpenedPackToc,
+}
+
+type PackCache = Mutex<HashMap<[u8; 16], CachedAsyncPack>>;
+
+/// Locks the pack cache. A poisoned lock still holds consistent entries (inserts are atomic), so
+/// the guard is recovered instead of panicking. Never hold the guard across an `.await`.
+fn lock_cache(cache: &PackCache) -> MutexGuard<'_, HashMap<[u8; 16], CachedAsyncPack>> {
+    cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn is_cached(cache: &PackCache, pack_id: [u8; 16]) -> bool {
+    lock_cache(cache).contains_key(&pack_id)
+}
+
+fn cached_opened(cache: &PackCache, pack_id: [u8; 16]) -> Option<OpenedPackToc> {
+    lock_cache(cache)
+        .get(&pack_id)
+        .map(|entry| entry.opened.clone())
+}
+
+fn cached_reader(cache: &PackCache, pack_id: [u8; 16]) -> Option<Arc<dyn AsyncRangeReader>> {
+    lock_cache(cache)
+        .get(&pack_id)
+        .map(|entry| Arc::clone(&entry.reader))
+}
+
+fn check_cancel(cancel: Option<&Arc<dyn CancelFlag>>) -> Result<(), FormatError> {
+    if cancel.is_some_and(|flag| flag.is_cancelled()) {
+        Err(FormatError::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+
+#[inline]
+fn as_sync_budget<'a, 'b>(b: &'a mut AsyncMemoryBudget<'b>) -> &'a mut (dyn MemoryBudget + 'b) {
+    b
+}
+
+/// Shrinks `budget` back to `before` after a failed drive, so a failed call leaves no reservation.
+fn shrink_to(budget: Option<&mut AsyncMemoryBudget<'_>>, before: Option<usize>) {
+    if let (Some(b), Some(before)) = (budget, before)
+        && b.size() > before
+    {
+        b.shrink(b.size() - before);
+    }
+}
+
+/// Opens an external pack through `packs` and caches it. Returns `Ok(None)` when no resolver is
+/// configured or the pack is missing. Opens are only cached after their `pack_id` is verified,
+/// so a bad pack never poisons the cache.
+async fn open_pack_async(
+    pack_id: [u8; 16],
+    relative_path: &str,
+    packs: Option<&dyn AsyncPackResolver>,
+    pack_cache: &PackCache,
+) -> Result<Option<OpenedPackToc>, FormatError> {
+    if let Some(opened) = cached_opened(pack_cache, pack_id) {
+        return Ok(Some(opened));
+    }
+    let Some(packs) = packs else {
+        return Ok(None);
+    };
+    let pack_reader = match packs.open_pack(pack_id, relative_path).await {
+        Ok(reader) => reader,
+        Err(FormatError::MissingPack { .. }) => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    let mut machine = Box::new(PackOpenMachine::new(
+        pack_reader.file_len(),
+        pack_reader.is_remote(),
+        None,
+    )?);
+    let opened = loop {
+        match machine.poll()? {
+            PackOpenStep::NeedRange(range) => {
+                let bytes = pack_reader.read_range(range).await?;
+                machine.feed(bytes)?;
+            }
+            PackOpenStep::Done(opened) => break opened,
+        }
+    };
+    if opened.toc.postscript.pack_id != pack_id {
+        return Err(FormatError::Corrupt {
+            reason: "pack_id header mismatch",
+        });
+    }
+    // Keep the first winning entry when two opens race, so an existing cache entry is never
+    // replaced.
+    let mut cache = lock_cache(pack_cache);
+    let entry = cache.entry(pack_id).or_insert_with(|| CachedAsyncPack {
+        reader: pack_reader,
+        opened: opened.clone(),
+    });
+    Ok(Some(entry.opened.clone()))
+}
+
+/// Fetches `ranges` from `target`. An external pack is read through its cached reader, which
+/// must have been opened by this machine's earlier `NeedPackOpen` step.
+async fn fetch_ranges_for_target(
+    reader: &dyn AsyncRangeReader,
+    pack_cache: &PackCache,
+    target: IoTarget,
+    ranges: &[Range<u64>],
+) -> Result<Vec<Bytes>, FormatError> {
+    match target {
+        IoTarget::Cetra => reader.read_ranges(ranges).await,
+        IoTarget::Pack(pack_id) => {
+            // The machines only request pack ranges after a `NeedPackOpen` answered with `Some`,
+            // so this is unreachable from them.
+            let Some(pack_reader) = cached_reader(pack_cache, pack_id) else {
+                return Err(FormatError::Corrupt {
+                    reason: "ranges requested for unopened pack",
+                });
+            };
+            pack_reader.read_ranges(ranges).await
+        }
+    }
+}
+
+/// Runs the requested ranges together with speculative opens of `prefetch_packs`. A prefetch
+/// failure is ignored (it is only a hint). The request's own failure is returned, and it drops
+/// the remaining prefetches. A successful request waits for the prefetches to finish, so every
+/// verified pack is cached before the next step.
+async fn fetch_ranges_and_prefetch<'a>(
+    reader: &'a dyn AsyncRangeReader,
+    packs: Option<&'a dyn AsyncPackResolver>,
+    pack_cache: &'a PackCache,
+    target: IoTarget,
+    ranges: &'a [Range<u64>],
+    prefetch_packs: Vec<([u8; 16], String)>,
+    cancel: Option<&'a Arc<dyn CancelFlag>>,
+) -> Result<Vec<Bytes>, FormatError> {
+    let Some(packs) = packs else {
+        return fetch_ranges_for_target(reader, pack_cache, target, ranges).await;
+    };
+    let mut uncached: Vec<([u8; 16], String)> = Vec::new();
+    for (pack_id, relative_path) in prefetch_packs {
+        if !is_cached(pack_cache, pack_id) && !uncached.iter().any(|(id, _)| *id == pack_id) {
+            uncached.push((pack_id, relative_path));
+        }
+    }
+    if uncached.is_empty() {
+        return fetch_ranges_for_target(reader, pack_cache, target, ranges).await;
+    }
+
+    let mut range_fut: BoxFuture<'a, Result<Vec<Bytes>, FormatError>> =
+        Box::pin(fetch_ranges_for_target(reader, pack_cache, target, ranges));
+    let mut prefetch_futs: Vec<BoxFuture<'a, ()>> = uncached
+        .into_iter()
+        .map(|(pack_id, relative_path)| -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                // Prefetch errors are ignored: the machine asks for the pack again if it needs it.
+                let _ = open_pack_async(pack_id, &relative_path, Some(packs), pack_cache).await;
+            })
+        })
+        .collect();
+
+    let mut range_out: Option<Vec<Bytes>> = None;
+    std::future::poll_fn(move |cx| {
+        if cancel.is_some_and(|flag| flag.is_cancelled()) {
+            return Poll::Ready(Err(FormatError::Cancelled));
+        }
+        if range_out.is_none() {
+            match range_fut.as_mut().poll(cx) {
+                Poll::Ready(Ok(bufs)) => range_out = Some(bufs),
+                Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
+                Poll::Pending => {}
+            }
+        }
+        prefetch_futs.retain_mut(|fut| fut.as_mut().poll(cx).is_pending());
+        if prefetch_futs.is_empty()
+            && let Some(bufs) = range_out.take()
+        {
+            return Poll::Ready(Ok(bufs));
+        }
+        Poll::Pending
+    })
+    .await
+}
+
+/// The I/O a driver performed for one machine step, ready to feed back to that machine.
+enum Fulfilled {
+    PackOpen {
+        pack_id: [u8; 16],
+        opened: Option<OpenedPackToc>,
+    },
+    Ranges {
+        target: IoTarget,
+        bufs: Vec<Bytes>,
+    },
+}
+
+/// Performs the I/O requested by a [`ScanStep::NeedPackOpen`] or [`ScanStep::NeedRanges`] step.
+/// Cancellation is checked before and after every await, so a cancelled call never feeds the
+/// machine.
+async fn fulfill(
+    reader: &dyn AsyncRangeReader,
+    packs: Option<&dyn AsyncPackResolver>,
+    pack_cache: &PackCache,
+    cancel: Option<&Arc<dyn CancelFlag>>,
+    step: ScanStep,
+) -> Result<Fulfilled, FormatError> {
+    match step {
+        ScanStep::NeedPackOpen {
+            pack_id,
+            relative_path,
+        } => {
+            check_cancel(cancel)?;
+            let opened = open_pack_async(pack_id, &relative_path, packs, pack_cache).await?;
+            check_cancel(cancel)?;
+            Ok(Fulfilled::PackOpen { pack_id, opened })
+        }
+        ScanStep::NeedRanges {
+            target,
+            ranges,
+            prefetch_packs,
+        } => {
+            check_cancel(cancel)?;
+            let bufs = fetch_ranges_and_prefetch(
+                reader,
+                packs,
+                pack_cache,
+                target,
+                &ranges,
+                prefetch_packs,
+                cancel,
+            )
+            .await?;
+            check_cancel(cancel)?;
+            Ok(Fulfilled::Ranges { target, bufs })
+        }
+        ScanStep::Batch { .. } | ScanStep::Done => Err(FormatError::Corrupt {
+            reason: "driver fulfilled a step that needs no I/O",
+        }),
+    }
+}
+
+/// Asynchronous `.cetra` reader driving [`OpenMachine`], [`PackOpenMachine`], [`ScanMachine`],
+/// and [`TakeRowsMachine`] with zero `block_on`.
+/// Manual privacy-safe `fmt::Debug` (logs `meta`, `is_remote`, `has_pack_resolver`, `cached_packs_len`).
+pub struct AsyncCetraReader {
+    meta: Arc<CetraFileMeta>,
+    reader: Arc<dyn AsyncRangeReader>,
+    packs: Option<Arc<dyn AsyncPackResolver>>,
+    retained_tail: Option<(u64, Bytes)>,
+    pack_cache: Arc<PackCache>,
+}
+
+impl fmt::Debug for AsyncCetraReader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AsyncCetraReader")
+            .field("meta", &self.meta)
+            .field("is_remote", &self.reader.is_remote())
+            .field("has_pack_resolver", &self.packs.is_some())
+            .field("cached_packs_len", &lock_cache(&self.pack_cache).len())
+            .finish()
+    }
+}
+
+impl AsyncCetraReader {
+    /// Opens a `.cetra` file by fetching its hot tail (one read, or two when the default tail
+    /// hint is too small).
+    pub async fn open(
+        reader: Arc<dyn AsyncRangeReader>,
+        packs: Option<Arc<dyn AsyncPackResolver>>,
+    ) -> Result<Self, FormatError> {
+        Self::open_with_tail_hint(reader, packs, None).await
+    }
+
+    /// Like [`Self::open`], with an explicit tail hint in bytes.
+    pub async fn open_with_tail_hint(
+        reader: Arc<dyn AsyncRangeReader>,
+        packs: Option<Arc<dyn AsyncPackResolver>>,
+        tail_hint: Option<u32>,
+    ) -> Result<Self, FormatError> {
+        let mut machine = Box::new(OpenMachine::new(reader.file_len(), tail_hint)?);
+        let opened = loop {
+            match machine.poll()? {
+                OpenStep::NeedRange(range) => {
+                    let bytes = reader.read_range(range).await?;
+                    machine.feed(bytes)?;
+                }
+                OpenStep::Done(opened) => break opened,
+            }
+        };
+        let OpenedCetraMeta {
+            meta,
+            tail_start,
+            tail,
+        } = *opened;
+        // Same retention rule as `CetraReader::open`: keep the tail only for remote readers.
+        let retained_tail = (reader.is_remote()
+            && tail_start < meta.hot_tail_start
+            && tail.len() <= MAX_RETAINED_TAIL_BYTES)
+            .then_some((tail_start, tail));
+        Ok(Self {
+            meta: Arc::new(meta),
+            reader,
+            packs,
+            retained_tail,
+            pack_cache: Arc::new(Mutex::new(HashMap::new())),
+        })
+    }
+
+    /// The file's decoded metadata.
+    pub fn meta(&self) -> &Arc<CetraFileMeta> {
+        &self.meta
+    }
+
+    /// Scans the file and returns every batch.
+    pub async fn scan(&self, req: ScanRequest) -> Result<Vec<DecodedBatch>, FormatError> {
+        self.scan_with_hooks(req, None, None).await
+    }
+
+    /// Scans the file with cooperative cancellation and an optional memory budget. On error the
+    /// budget is rolled back to its size before the call.
+    pub async fn scan_with_hooks(
+        &self,
+        req: ScanRequest,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+        mut budget: Option<&mut AsyncMemoryBudget<'_>>,
+    ) -> Result<Vec<DecodedBatch>, FormatError> {
+        let res_before = budget.as_ref().map(|b| b.size());
+        let mut stream = self.scan_stream(req)?;
+        let mut out = Vec::new();
+        loop {
+            match stream.next_batch(cancel, budget.as_deref_mut()).await {
+                Ok(Some(batch)) => out.push(batch),
+                Ok(None) => return Ok(out),
+                Err(err) => {
+                    shrink_to(budget, res_before);
+                    return Err(err);
+                }
+            }
+        }
+    }
+
+    /// Creates a streaming [`AsyncCetraScanStream`]. The stream also returns row IDs, so both
+    /// `next_batch` and `next_batch_with_row_ids` work.
+    pub fn scan_stream(&self, req: ScanRequest) -> Result<AsyncCetraScanStream, FormatError> {
+        let machine = Box::new(ScanMachine::new(
+            Arc::clone(&self.meta),
+            self.reader.is_remote(),
+            self.retained_tail.clone(),
+            req,
+            true,
+        )?);
+        Ok(AsyncCetraScanStream {
+            machine,
+            reader: Arc::clone(&self.reader),
+            packs: self.packs.clone(),
+            pack_cache: Arc::clone(&self.pack_cache),
+            failed: false,
+        })
+    }
+
+    /// Reads the rows at `row_ids` (file-global, 0-based) under the projection in `req`.
+    pub async fn take_rows(
+        &self,
+        row_ids: &[u64],
+        req: ScanRequest,
+    ) -> Result<Vec<DecodedBatch>, FormatError> {
+        self.take_rows_with_hooks(row_ids, req, None, None).await
+    }
+
+    /// [`Self::take_rows`] with cooperative cancellation and an optional memory budget. On error
+    /// the budget is rolled back to its size before the call.
+    pub async fn take_rows_with_hooks(
+        &self,
+        row_ids: &[u64],
+        req: ScanRequest,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+        mut budget: Option<&mut AsyncMemoryBudget<'_>>,
+    ) -> Result<Vec<DecodedBatch>, FormatError> {
+        let res_before = budget.as_ref().map(|b| b.size());
+        let outcome = self
+            .drive_take(row_ids, req, cancel, budget.as_deref_mut())
+            .await;
+        if outcome.is_err() {
+            shrink_to(budget, res_before);
+        }
+        outcome
+    }
+
+    async fn drive_take(
+        &self,
+        row_ids: &[u64],
+        req: ScanRequest,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+        mut budget: Option<&mut AsyncMemoryBudget<'_>>,
+    ) -> Result<Vec<DecodedBatch>, FormatError> {
+        let mut machine = Box::new(TakeRowsMachine::new(
+            Arc::clone(&self.meta),
+            self.reader.is_remote(),
+            self.retained_tail.clone(),
+            row_ids,
+            req,
+        )?);
+        let mut out = Vec::new();
+        loop {
+            match machine.poll(cancel, budget.as_deref_mut().map(as_sync_budget))? {
+                ScanStep::Batch { batch, .. } => out.push(batch),
+                ScanStep::Done => return Ok(out),
+                step => {
+                    let fulfilled = fulfill(
+                        self.reader.as_ref(),
+                        self.packs.as_deref(),
+                        &self.pack_cache,
+                        cancel,
+                        step,
+                    )
+                    .await?;
+                    match fulfilled {
+                        Fulfilled::PackOpen { pack_id, opened } => {
+                            machine.feed_pack_open(pack_id, opened)?;
+                        }
+                        Fulfilled::Ranges { target, bufs } => machine.feed_ranges(target, bufs)?,
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Streaming asynchronous scan cursor yielding one materialized [`DecodedBatch`] at a time.
+/// Sticky-failed on any error (subsequent polls return `FormatError::Corrupt { reason: "async scan stream polled after failure" }`).
+/// Manual privacy-safe `fmt::Debug` (logs `machine`, `has_pack_resolver`, and `failed` only).
+pub struct AsyncCetraScanStream {
+    machine: Box<ScanMachine>,
+    reader: Arc<dyn AsyncRangeReader>,
+    packs: Option<Arc<dyn AsyncPackResolver>>,
+    pack_cache: Arc<PackCache>,
+    failed: bool,
+}
+
+impl fmt::Debug for AsyncCetraScanStream {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AsyncCetraScanStream")
+            .field("machine", &self.machine)
+            .field("has_pack_resolver", &self.packs.is_some())
+            .field("failed", &self.failed)
+            .finish()
+    }
+}
+
+impl AsyncCetraScanStream {
+    /// Projected schema of the batches this stream yields.
+    pub fn proj_schema(&self) -> &Arc<crate::types::FormatSchema> {
+        self.machine.proj_schema()
+    }
+
+    /// Yields the next batch, or `Ok(None)` when the scan is complete.
+    pub async fn next_batch(
+        &mut self,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+        budget: Option<&mut AsyncMemoryBudget<'_>>,
+    ) -> Result<Option<DecodedBatch>, FormatError> {
+        Ok(self
+            .next_batch_with_row_ids(cancel, budget)
+            .await?
+            .map(|(batch, _)| batch))
+    }
+
+    /// Yields the next batch with the file-global row IDs of its active rows.
+    pub async fn next_batch_with_row_ids(
+        &mut self,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+        mut budget: Option<&mut AsyncMemoryBudget<'_>>,
+    ) -> Result<Option<(DecodedBatch, Vec<u64>)>, FormatError> {
+        if self.failed {
+            return Err(FormatError::Corrupt {
+                reason: "async scan stream polled after failure",
+            });
+        }
+        let res_before = budget.as_ref().map(|b| b.size());
+        match self.advance(cancel, budget.as_deref_mut()).await {
+            Ok(next) => Ok(next),
+            Err(err) => {
+                self.failed = true;
+                shrink_to(budget, res_before);
+                Err(err)
+            }
+        }
+    }
+
+    async fn advance(
+        &mut self,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+        mut budget: Option<&mut AsyncMemoryBudget<'_>>,
+    ) -> Result<Option<(DecodedBatch, Vec<u64>)>, FormatError> {
+        loop {
+            match self
+                .machine
+                .poll(cancel, budget.as_deref_mut().map(as_sync_budget))?
+            {
+                ScanStep::Batch { batch, row_ids } => {
+                    return Ok(Some((batch, row_ids.unwrap_or_default())));
+                }
+                ScanStep::Done => return Ok(None),
+                step => {
+                    let fulfilled = fulfill(
+                        self.reader.as_ref(),
+                        self.packs.as_deref(),
+                        &self.pack_cache,
+                        cancel,
+                        step,
+                    )
+                    .await?;
+                    match fulfilled {
+                        Fulfilled::PackOpen { pack_id, opened } => {
+                            self.machine.feed_pack_open(pack_id, opened)?;
+                        }
+                        Fulfilled::Ranges { target, bufs } => {
+                            self.machine.feed_ranges(target, bufs)?;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hooks::{AtomicCancelFlag, FixedMemoryBudget};
+    use crate::reader::{
+        CetraReader, IdLookup, InMemoryPackResolver, PackResolver, SubstringQuery, TopKSpec,
+    };
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn assert_send<T: Send>(_: T) {}
+
+    fn is_corrupt(err: &FormatError) -> bool {
+        matches!(err, FormatError::Corrupt { .. })
+    }
+
+    #[tokio::test]
+    async fn async_slice_reader_and_in_memory_pack_resolver_bounds() {
+        let reader = AsyncSliceReader::new(Bytes::from_static(b"0123456789"));
+        assert_eq!(reader.file_len(), 10);
+        assert!(!reader.is_remote());
+        assert!(
+            AsyncSliceReader::new(Bytes::new())
+                .with_remote_hint(true)
+                .is_remote()
+        );
+        assert_eq!(reader.as_bytes(), b"0123456789");
+
+        assert_eq!(&reader.read_range(2..5).await.unwrap()[..], b"234");
+        assert!(reader.read_range(4..4).await.unwrap().is_empty());
+        assert!(is_corrupt(&reader.read_range(5..11).await.unwrap_err()));
+        assert!(is_corrupt(
+            &reader
+                .read_range(Range { start: 5, end: 3 })
+                .await
+                .unwrap_err()
+        ));
+        let batch = reader.read_ranges(&[0..2, 8..10]).await.unwrap();
+        assert_eq!(&batch[0][..], b"01");
+        assert_eq!(&batch[1][..], b"89");
+        assert!(is_corrupt(
+            &reader.read_ranges(&[0..1, 9..12]).await.unwrap_err()
+        ));
+
+        let debug = format!("{reader:?}");
+        assert!(debug.contains("len") && !debug.contains("0123"));
+
+        let mut packs = AsyncInMemoryPackResolver::new();
+        packs.insert_bytes([1; 16], Bytes::from_static(b"pack"));
+        let found = packs.open_pack([1; 16], "p.ctpk").await.ok().unwrap();
+        assert_eq!(found.file_len(), 4);
+        assert!(matches!(
+            packs.open_pack([2; 16], "q.ctpk").await,
+            Err(FormatError::MissingPack { pack_id }) if pack_id == [2; 16]
+        ));
+        assert!(format!("{packs:?}").contains("packs_len: 1"));
+    }
+
+    /// Counts the reads and the pack opens made through the async I/O boundary.
+    struct CountingReader {
+        inner: AsyncSliceReader,
+        reads: AtomicUsize,
+    }
+
+    impl AsyncRangeReader for CountingReader {
+        fn file_len(&self) -> u64 {
+            self.inner.file_len()
+        }
+
+        fn read_range(&self, range: Range<u64>) -> BoxFuture<'_, Result<Bytes, FormatError>> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            self.inner.read_range(range)
+        }
+
+        fn is_remote(&self) -> bool {
+            self.inner.is_remote()
+        }
+    }
+
+    struct CountingPacks {
+        inner: AsyncInMemoryPackResolver,
+        opens: AtomicUsize,
+    }
+
+    impl AsyncPackResolver for CountingPacks {
+        fn open_pack<'a>(
+            &'a self,
+            pack_id: [u8; 16],
+            relative_path: &'a str,
+        ) -> BoxFuture<'a, Result<Arc<dyn AsyncRangeReader>, FormatError>> {
+            self.opens.fetch_add(1, Ordering::SeqCst);
+            self.inner.open_pack(pack_id, relative_path)
+        }
+    }
+
+    #[tokio::test]
+    async fn prefetch_failures_are_isolated_from_the_range_read() {
+        let reader = AsyncSliceReader::new(Bytes::from_static(b"0123456789"));
+        let mut packs = AsyncInMemoryPackResolver::new();
+        // An unparseable pack: its bytes are not a `.ctpk` at all, so `PackOpenMachine` fails.
+        packs.insert_bytes([3; 16], Bytes::from_static(b"not a pack"));
+        let cache: PackCache = Mutex::new(HashMap::new());
+        let prefetch = vec![
+            ([4; 16], "missing.ctpk".to_owned()),
+            ([3; 16], "bad.ctpk".to_owned()),
+        ];
+        let bufs = fetch_ranges_and_prefetch(
+            &reader,
+            Some(&packs),
+            &cache,
+            IoTarget::Cetra,
+            std::slice::from_ref(&(1..3)),
+            prefetch,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(&bufs[0][..], b"12");
+        assert!(lock_cache(&cache).is_empty());
+    }
+
+    #[tokio::test]
+    async fn cancelled_fetch_returns_cancelled_without_reading() {
+        let reader = CountingReader {
+            inner: AsyncSliceReader::new(Bytes::from_static(b"0123456789")),
+            reads: AtomicUsize::new(0),
+        };
+        let packs = AsyncInMemoryPackResolver::new();
+        let cache: PackCache = Mutex::new(HashMap::new());
+        let flag = Arc::new(AtomicCancelFlag::default());
+        flag.cancel();
+        let dyn_flag: Arc<dyn CancelFlag> = flag;
+        let prefetch = vec![([4; 16], "x.ctpk".to_owned())];
+        let err = fetch_ranges_and_prefetch(
+            &reader,
+            Some(&packs),
+            &cache,
+            IoTarget::Cetra,
+            std::slice::from_ref(&(1..3)),
+            prefetch,
+            Some(&dyn_flag),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, FormatError::Cancelled));
+        assert_eq!(reader.reads.load(Ordering::SeqCst), 0);
+        assert!(lock_cache(&cache).is_empty());
+    }
+
+    /// Completes each read only after returning `Pending` `yields` times, waking the waker each
+    /// time, so the drivers must poll their futures more than once.
+    struct YieldingReader {
+        inner: AsyncSliceReader,
+        yields: usize,
+    }
+
+    /// Returns `Pending` `0` more times, then `Ready`.
+    struct YieldN(usize);
+
+    impl Future for YieldN {
+        type Output = ();
+
+        fn poll(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<()> {
+            if self.0 == 0 {
+                Poll::Ready(())
+            } else {
+                self.0 -= 1;
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }
+        }
+    }
+
+    impl AsyncRangeReader for YieldingReader {
+        fn file_len(&self) -> u64 {
+            self.inner.file_len()
+        }
+
+        fn read_range(&self, range: Range<u64>) -> BoxFuture<'_, Result<Bytes, FormatError>> {
+            let yields = self.yields;
+            let read = self.inner.read_range(range);
+            Box::pin(async move {
+                YieldN(yields).await;
+                read.await
+            })
+        }
+
+        fn is_remote(&self) -> bool {
+            self.inner.is_remote()
+        }
+    }
+
+    #[tokio::test]
+    async fn prefetch_failure_while_the_range_read_is_pending_still_returns_ok() {
+        let reader = YieldingReader {
+            inner: AsyncSliceReader::new(Bytes::from_static(b"0123456789")),
+            yields: 3,
+        };
+        let mut packs = AsyncInMemoryPackResolver::new();
+        // The unparseable pack fails after one yield, while the range read is still pending.
+        packs.insert(
+            [3; 16],
+            Arc::new(YieldingReader {
+                inner: AsyncSliceReader::new(Bytes::from_static(b"not a pack")),
+                yields: 1,
+            }),
+        );
+        let cache: PackCache = Mutex::new(HashMap::new());
+        let bufs = fetch_ranges_and_prefetch(
+            &reader,
+            Some(&packs),
+            &cache,
+            IoTarget::Cetra,
+            std::slice::from_ref(&(1..3)),
+            vec![([3; 16], "bad.ctpk".to_owned())],
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(&bufs[0][..], b"12");
+        assert!(lock_cache(&cache).is_empty());
+    }
+
+    #[cfg(feature = "write")]
+    mod write_fixtures {
+        use super::*;
+        use crate::writer::test_spans_write_options;
+        use crate::{
+            CetraWriter, ChunkPackBuilder, DecodedColumn, DecodedFlat, DecodedFlatColumn,
+            EmbeddedPackOptions, FixedBinaryBuffer, FormatField, FormatSchema, PackMode,
+            PackWriteOptions, PhysicalType, ScalarValue, TimeUnit, Utf8Buffer, WriteProfile,
+        };
+        use std::io::Cursor;
+
+        pub(super) const PACK_ID: [u8; 16] = [0x42; 16];
+
+        /// A `.cetra` file with 300 span rows (sorted by `start_time`, 96 rows per row group) and
+        /// its external pack when `external_pack` is set.
+        pub(super) struct Fixture {
+            pub bytes: Vec<u8>,
+            pub pack: Option<([u8; 16], Vec<u8>)>,
+        }
+
+        pub(super) fn fixture(external_pack: Option<[u8; 16]>) -> Fixture {
+            fixture_with(external_pack, false)
+        }
+
+        /// [`fixture`]; with `mixed`, every 16th row holds a short (inline) input.
+        pub(super) fn fixture_with(external_pack: Option<[u8; 16]>, mixed: bool) -> Fixture {
+            let n = 300usize;
+            let schema = FormatSchema::try_new_arc(vec![
+                FormatField::new("start_time", PhysicalType::timestamp_utc(), false),
+                FormatField::new("trace_id", PhysicalType::fixed_bytes16(), false),
+                FormatField::new("status", PhysicalType::Utf8, false),
+                FormatField::new("name", PhysicalType::Utf8, false),
+                FormatField::new("input", PhysicalType::Utf8, false),
+            ])
+            .unwrap();
+            let mut starts = Vec::with_capacity(n);
+            let mut trace_ids: Vec<[u8; 16]> = Vec::with_capacity(n);
+            let mut statuses = Vec::with_capacity(n);
+            let mut names = Vec::with_capacity(n);
+            let mut inputs = Vec::with_capacity(n);
+            for i in 0..n {
+                starts.push(10_000 + i as i64 * 100);
+                let mut id = [0u8; 16];
+                id[..8].copy_from_slice(&(i as u64).to_be_bytes());
+                trace_ids.push(id);
+                statuses.push(if i % 3 == 0 { "ERROR" } else { "OK" });
+                names.push(format!("span-op-{}", i % 10));
+                let filler = "p".repeat(2_000);
+                inputs.push(if mixed && i % 16 == 0 {
+                    format!("in_{i:05}")
+                } else if i % 15 == 0 {
+                    format!("NEEDLE_HIT_{i}_{filler}")
+                } else {
+                    format!("row_{i}_{filler}")
+                });
+            }
+            let batch = DecodedBatch::try_new_all(
+                Arc::clone(&schema),
+                vec![
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::Timestamp {
+                                values: starts,
+                                unit: TimeUnit::Nanosecond,
+                                tz: Some("UTC".to_owned()),
+                            },
+                            None,
+                        )
+                        .unwrap(),
+                    ),
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::FixedSizeBinary(
+                                FixedBinaryBuffer::try_new(16, trace_ids.into_flattened()).unwrap(),
+                            ),
+                            None,
+                        )
+                        .unwrap(),
+                    ),
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::Utf8(Utf8Buffer::try_from_slices(statuses).unwrap()),
+                            None,
+                        )
+                        .unwrap(),
+                    ),
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::Utf8(
+                                Utf8Buffer::try_from_slices(names.iter().map(String::as_str))
+                                    .unwrap(),
+                            ),
+                            None,
+                        )
+                        .unwrap(),
+                    ),
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::Utf8(
+                                Utf8Buffer::try_from_slices(inputs.iter().map(String::as_str))
+                                    .unwrap(),
+                            ),
+                            None,
+                        )
+                        .unwrap(),
+                    ),
+                ],
+                n,
+            )
+            .unwrap();
+
+            let mut opts = test_spans_write_options(WriteProfile::L1Compact);
+            opts.sort_cols = vec![0];
+            opts.row_group_size = 96;
+            opts.mini_block_size = 32;
+            match external_pack {
+                None => {
+                    opts.pack_mode = PackMode::Embedded(EmbeddedPackOptions::default());
+                    let mut out = Vec::new();
+                    let mut writer =
+                        CetraWriter::new(Cursor::new(&mut out), schema, opts, None).unwrap();
+                    writer.write_batch(&batch).unwrap();
+                    writer.finish().unwrap();
+                    Fixture {
+                        bytes: out,
+                        pack: None,
+                    }
+                }
+                Some(pack_id) => {
+                    opts.pack_id = Some(pack_id);
+                    let pb = ChunkPackBuilder::new_streaming(
+                        pack_id,
+                        PackWriteOptions {
+                            target_frame_raw_bytes: 32 * 1024,
+                            ..PackWriteOptions::default()
+                        },
+                        Cursor::new(Vec::new()),
+                    )
+                    .unwrap();
+                    let mut writer = CetraWriter::new_with_owned_pack(
+                        Cursor::new(Vec::new()),
+                        schema,
+                        opts,
+                        Some(pb),
+                    )
+                    .unwrap();
+                    writer.write_batch(&batch).unwrap();
+                    let (cetra, _stats, owned_pack) = writer.finish_into_inner().unwrap();
+                    let (pack, _pack_stats) = owned_pack.unwrap().finish_into_inner().unwrap();
+                    Fixture {
+                        bytes: cetra.into_inner(),
+                        pack: Some((pack_id, pack.into_inner())),
+                    }
+                }
+            }
+        }
+
+        pub(super) fn rows(batches: &[DecodedBatch]) -> Vec<Vec<ScalarValue>> {
+            let mut out = Vec::new();
+            for batch in batches {
+                let compact = batch.compact().unwrap();
+                for r in 0..compact.num_rows() {
+                    out.push(
+                        compact
+                            .columns()
+                            .iter()
+                            .map(|c| c.get_scalar(r).unwrap())
+                            .collect(),
+                    );
+                }
+            }
+            out
+        }
+
+        pub(super) fn sync_reader(fx: &Fixture) -> Arc<CetraReader> {
+            let packs = fx.pack.as_ref().map(|(id, bytes)| {
+                let mut resolver = InMemoryPackResolver::new();
+                resolver.insert_bytes(*id, bytes.clone()).unwrap();
+                Arc::new(resolver) as Arc<dyn PackResolver>
+            });
+            Arc::new(
+                CetraReader::open(Arc::new(crate::SliceReader::new(fx.bytes.clone())), packs)
+                    .unwrap(),
+            )
+        }
+
+        pub(super) fn async_packs(fx: &Fixture) -> Option<Arc<CountingPacks>> {
+            fx.pack.as_ref().map(|(id, bytes)| {
+                let mut inner = AsyncInMemoryPackResolver::new();
+                inner.insert_bytes(*id, bytes.clone());
+                Arc::new(CountingPacks {
+                    inner,
+                    opens: AtomicUsize::new(0),
+                })
+            })
+        }
+
+        pub(super) fn async_file(fx: &Fixture, remote: bool) -> Arc<CountingReader> {
+            Arc::new(CountingReader {
+                inner: AsyncSliceReader::new(fx.bytes.clone()).with_remote_hint(remote),
+                reads: AtomicUsize::new(0),
+            })
+        }
+    }
+
+    #[cfg(feature = "write")]
+    use write_fixtures::{
+        PACK_ID, async_file, async_packs, fixture, fixture_with, rows, sync_reader,
+    };
+
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn async_cetra_reader_matches_sync_reader_for_embedded_and_external_packs() {
+        for external in [None, Some(PACK_ID)] {
+            let fx = fixture(external);
+            let file = async_file(&fx, true);
+            let packs = async_packs(&fx);
+            let packs_dyn: Option<Arc<dyn AsyncPackResolver>> =
+                packs.clone().map(|p| p as Arc<dyn AsyncPackResolver>);
+            let reader =
+                AsyncCetraReader::open(Arc::clone(&file) as Arc<dyn AsyncRangeReader>, packs_dyn)
+                    .await
+                    .unwrap();
+            assert_eq!(reader.meta().file_len, fx.bytes.len() as u64);
+
+            let sync = sync_reader(&fx);
+            let req = ScanRequest {
+                projection: Some(vec![0, 2, 4]),
+                ..ScanRequest::default()
+            };
+            let expected = rows(&sync.scan(&req).unwrap());
+            assert_eq!(expected.len(), 300);
+
+            // `scan` matches the reference.
+            assert_eq!(rows(&reader.scan(req.clone()).await.unwrap()), expected);
+
+            // The streaming cursor matches `next_batch` and `next_batch_with_row_ids`.
+            let mut stream = reader.scan_stream(req.clone()).unwrap();
+            let mut ids = Vec::new();
+            let mut streamed = Vec::new();
+            while let Some((batch, row_ids)) =
+                stream.next_batch_with_row_ids(None, None).await.unwrap()
+            {
+                streamed.extend(rows(std::slice::from_ref(&batch)));
+                ids.extend(row_ids);
+            }
+            assert_eq!(streamed, expected);
+            let mut sync_iter = sync.scan_iter(req.clone()).unwrap();
+            let mut sync_ids = Vec::new();
+            while let Some((_, row_ids)) = sync_iter.next_batch_with_row_ids(None, None).unwrap() {
+                sync_ids.extend(row_ids);
+            }
+            assert_eq!(ids, sync_ids);
+            assert_eq!(ids.len(), 300);
+
+            // Post-Done idempotence, even when cancel is set after `Done`.
+            let flag = Arc::new(AtomicCancelFlag::default());
+            let dyn_flag: Arc<dyn CancelFlag> = flag.clone();
+            flag.cancel();
+            assert!(
+                stream
+                    .next_batch(Some(&dyn_flag), None)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+
+            // `top_k` matches the reference.
+            let topk = ScanRequest {
+                projection: Some(vec![0, 4]),
+                top_k: Some(TopKSpec {
+                    col_idx: 0,
+                    descending: true,
+                    limit: 7,
+                }),
+                ..ScanRequest::default()
+            };
+            assert_eq!(
+                rows(&reader.scan(topk.clone()).await.unwrap()),
+                rows(&sync.scan(&topk).unwrap())
+            );
+
+            // `take_rows` matches the reference, with and without hooks.
+            let take_ids = [0u64, 17, 150, 299];
+            let take_expected = rows(
+                &sync
+                    .take_rows(&take_ids, Some(&[0usize, 2, 4][..]), 1)
+                    .unwrap(),
+            );
+            assert_eq!(
+                rows(&reader.take_rows(&take_ids, req.clone()).await.unwrap()),
+                take_expected
+            );
+            assert_eq!(
+                rows(
+                    &reader
+                        .take_rows_with_hooks(&take_ids, req.clone(), None, None)
+                        .await
+                        .unwrap()
+                ),
+                take_expected
+            );
+
+            // The pack is opened once per reader: a second scan reuses the cache.
+            if let Some(packs) = &packs {
+                let opens = packs.opens.load(Ordering::SeqCst);
+                assert!(opens >= 1, "external scan must open the pack");
+                let _ = reader.scan(req.clone()).await.unwrap();
+                assert_eq!(packs.opens.load(Ordering::SeqCst), opens);
+            }
+        }
+    }
+
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn async_open_tail_hint_reads_and_send_bounds() {
+        let fx = fixture(Some(PACK_ID));
+
+        // A default tail hint reads the file's tail in one request.
+        let file = async_file(&fx, true);
+        let reader = AsyncCetraReader::open(Arc::clone(&file) as Arc<dyn AsyncRangeReader>, None)
+            .await
+            .unwrap();
+        assert_eq!(file.reads.load(Ordering::SeqCst), 1);
+        drop(reader);
+
+        // A tail hint smaller than the metadata needs a second read.
+        let file = async_file(&fx, true);
+        let reader = AsyncCetraReader::open_with_tail_hint(
+            Arc::clone(&file) as Arc<dyn AsyncRangeReader>,
+            None,
+            Some(1),
+        )
+        .await
+        .unwrap();
+        assert_eq!(file.reads.load(Ordering::SeqCst), 2);
+
+        // Futures from the public API are `Send` on native targets.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let file: Arc<dyn AsyncRangeReader> = Arc::clone(&file) as Arc<dyn AsyncRangeReader>;
+            assert_send(AsyncCetraReader::open(Arc::clone(&file), None));
+            assert_send(AsyncCetraReader::open_with_tail_hint(
+                Arc::clone(&file),
+                None,
+                Some(1),
+            ));
+            assert_send(reader.scan(ScanRequest::default()));
+            assert_send(reader.take_rows(&[0], ScanRequest::default()));
+            let mut stream = reader.scan_stream(ScanRequest::default()).unwrap();
+            assert_send(stream.next_batch(None, None));
+            assert_send(stream.next_batch_with_row_ids(None, None));
+        }
+    }
+
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn async_scan_failures_are_sticky_pack_errors_are_not_cached_and_budgets_roll_back() {
+        let fx = fixture(Some(PACK_ID));
+        let req = ScanRequest {
+            projection: Some(vec![0, 4]),
+            ..ScanRequest::default()
+        };
+
+        // Without a pack resolver the external pack is missing.
+        let reader = AsyncCetraReader::open(async_file(&fx, false), None)
+            .await
+            .unwrap();
+        let err = reader.scan(req.clone()).await.unwrap_err();
+        assert!(matches!(err, FormatError::MissingPack { .. }));
+
+        // A pack whose header names another id is rejected, and the cache stays empty.
+        let other = fixture(Some([0x55; 16]));
+        let mut wrong = AsyncInMemoryPackResolver::new();
+        wrong.insert_bytes(PACK_ID, other.pack.as_ref().unwrap().1.clone());
+        let reader = AsyncCetraReader::open(
+            async_file(&fx, false),
+            Some(Arc::new(wrong) as Arc<dyn AsyncPackResolver>),
+        )
+        .await
+        .unwrap();
+        let err = reader.scan(req.clone()).await.unwrap_err();
+        assert!(is_corrupt(&err));
+        assert!(lock_cache(&reader.pack_cache).is_empty());
+
+        // A cancelled scan fails, and the stream stays failed afterwards.
+        let good = async_packs(&fx);
+        let good_dyn: Option<Arc<dyn AsyncPackResolver>> =
+            good.map(|p| p as Arc<dyn AsyncPackResolver>);
+        let reader = AsyncCetraReader::open(async_file(&fx, false), good_dyn)
+            .await
+            .unwrap();
+        let flag = Arc::new(AtomicCancelFlag::default());
+        flag.cancel();
+        let dyn_flag: Arc<dyn CancelFlag> = flag;
+        let err = reader
+            .scan_with_hooks(req.clone(), Some(&dyn_flag), None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, FormatError::Cancelled));
+        let mut stream = reader.scan_stream(req.clone()).unwrap();
+        assert!(matches!(
+            stream.next_batch(Some(&dyn_flag), None).await,
+            Err(FormatError::Cancelled)
+        ));
+        assert!(is_corrupt(
+            &stream.next_batch(None, None).await.unwrap_err()
+        ));
+
+        // A budget too small for one batch fails the scan, and it is rolled back to zero.
+        let reader = AsyncCetraReader::open(
+            async_file(&fx, false),
+            async_packs(&fx).map(|p| p as Arc<dyn AsyncPackResolver>),
+        )
+        .await
+        .unwrap();
+        let mut budget = FixedMemoryBudget::new(64);
+        assert!(
+            reader
+                .scan_with_hooks(req.clone(), None, Some(&mut budget))
+                .await
+                .is_err()
+        );
+        assert_eq!(budget.size(), 0);
+        let mut budget = FixedMemoryBudget::new(64);
+        assert!(
+            reader
+                .take_rows_with_hooks(&[0, 1], req.clone(), None, Some(&mut budget))
+                .await
+                .is_err()
+        );
+        assert_eq!(budget.size(), 0);
+
+        // A generous budget passes, and its reservation covers the returned batches.
+        let mut budget = FixedMemoryBudget::new(usize::MAX / 2);
+        let batches = reader
+            .scan_with_hooks(req, None, Some(&mut budget))
+            .await
+            .unwrap();
+        assert_eq!(batches.iter().map(|b| b.num_rows()).sum::<usize>(), 300);
+        assert!(budget.size() > 0);
+    }
+
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn speculative_prefetch_caches_a_verified_pack_before_it_is_needed() {
+        let fx = fixture(Some(PACK_ID));
+        let mut packs = AsyncInMemoryPackResolver::new();
+        packs.insert_bytes(PACK_ID, fx.pack.as_ref().unwrap().1.clone());
+        let cache: PackCache = Mutex::new(HashMap::new());
+        let reader = AsyncSliceReader::new(fx.bytes.clone());
+        let bufs = fetch_ranges_and_prefetch(
+            &reader,
+            Some(&packs),
+            &cache,
+            IoTarget::Cetra,
+            std::slice::from_ref(&(0..4)),
+            vec![(PACK_ID, "x.ctpk".to_owned())],
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(bufs.len(), 1);
+        assert!(is_cached(&cache, PACK_ID));
+    }
+
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn async_cetra_reader_uses_the_remote_tail_retention_rule() {
+        let fx = fixture(None);
+        // Remote readers keep the tail; local readers do not. Results match either way.
+        let local = AsyncCetraReader::open(async_file(&fx, false), None)
+            .await
+            .unwrap();
+        let remote = AsyncCetraReader::open(async_file(&fx, true), None)
+            .await
+            .unwrap();
+        assert!(local.retained_tail.is_none());
+        assert!(remote.retained_tail.is_some());
+        let req = ScanRequest::default();
+        assert_eq!(
+            rows(&local.scan(req.clone()).await.unwrap()),
+            rows(&remote.scan(req).await.unwrap())
+        );
+    }
+
+    /// Cancels the scan from inside a read: the read numbered `cancel_at` (counted from 1) sets
+    /// the flag, then returns its bytes. A cancel during I/O must still fail the call, not feed
+    /// the machine.
+    #[cfg(feature = "write")]
+    struct CancelOnRead {
+        inner: AsyncSliceReader,
+        flag: Arc<AtomicCancelFlag>,
+        reads: AtomicUsize,
+        cancel_at: AtomicUsize,
+    }
+
+    #[cfg(feature = "write")]
+    impl CancelOnRead {
+        /// Arms the cancel to fire on the `extra_reads`-th read from now.
+        fn arm_after(&self, extra_reads: usize) {
+            let next = self.reads.load(Ordering::SeqCst) + extra_reads;
+            self.cancel_at.store(next, Ordering::SeqCst);
+        }
+    }
+
+    #[cfg(feature = "write")]
+    impl AsyncRangeReader for CancelOnRead {
+        fn file_len(&self) -> u64 {
+            self.inner.file_len()
+        }
+
+        fn read_range(&self, range: Range<u64>) -> BoxFuture<'_, Result<Bytes, FormatError>> {
+            let seen = self.reads.fetch_add(1, Ordering::SeqCst) + 1;
+            if self.cancel_at.load(Ordering::SeqCst) == seen {
+                self.flag.cancel();
+            }
+            self.inner.read_range(range)
+        }
+
+        fn is_remote(&self) -> bool {
+            self.inner.is_remote()
+        }
+    }
+
+    #[cfg(feature = "write")]
+    fn cancel_on_read_file(
+        fx: &write_fixtures::Fixture,
+    ) -> (Arc<CancelOnRead>, Arc<dyn CancelFlag>) {
+        let flag = Arc::new(AtomicCancelFlag::default());
+        let dyn_flag: Arc<dyn CancelFlag> = flag.clone();
+        let file = Arc::new(CancelOnRead {
+            inner: AsyncSliceReader::new(fx.bytes.clone()),
+            flag,
+            reads: AtomicUsize::new(0),
+            cancel_at: AtomicUsize::new(0),
+        });
+        (file, dyn_flag)
+    }
+
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn cancel_during_io_fails_the_call_and_rolls_the_budget_back() {
+        let fx = fixture(None);
+        let req = ScanRequest {
+            projection: Some(vec![0, 4]),
+            ..ScanRequest::default()
+        };
+
+        // scan_stream: some batches succeed, then the cancel lands during a later read.
+        let (file, dyn_flag) = cancel_on_read_file(&fx);
+        let reader = AsyncCetraReader::open(Arc::clone(&file) as Arc<dyn AsyncRangeReader>, None)
+            .await
+            .unwrap();
+        let mut stream = reader.scan_stream(req.clone()).unwrap();
+        let mut budget = FixedMemoryBudget::new(usize::MAX / 2);
+        file.arm_after(2);
+        let mut batches = 0usize;
+        loop {
+            let before = budget.size();
+            match stream
+                .next_batch_with_row_ids(Some(&dyn_flag), Some(&mut budget))
+                .await
+            {
+                Ok(Some(_)) => batches += 1,
+                Ok(None) => panic!("scan finished without observing the cancel"),
+                Err(err) => {
+                    assert!(matches!(err, FormatError::Cancelled), "got {err:?}");
+                    assert_eq!(budget.size(), before, "a failed call must roll back");
+                    break;
+                }
+            }
+        }
+        assert!(batches <= 4, "the scan has 4 row groups");
+        // The failed stream stays failed.
+        assert!(is_corrupt(
+            &stream.next_batch(None, None).await.unwrap_err()
+        ));
+
+        // take_rows_with_hooks: the cancel lands on the first read, so the budget returns to zero.
+        let (file, dyn_flag) = cancel_on_read_file(&fx);
+        let reader = AsyncCetraReader::open(Arc::clone(&file) as Arc<dyn AsyncRangeReader>, None)
+            .await
+            .unwrap();
+        file.arm_after(1);
+        let mut budget = FixedMemoryBudget::new(usize::MAX / 2);
+        let err = reader
+            .take_rows_with_hooks(&[0, 150], req.clone(), Some(&dyn_flag), Some(&mut budget))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, FormatError::Cancelled), "got {err:?}");
+        assert_eq!(budget.size(), 0);
+
+        // scan_with_hooks: the same rollback guarantee for the whole scan.
+        let (file, dyn_flag) = cancel_on_read_file(&fx);
+        let reader = AsyncCetraReader::open(Arc::clone(&file) as Arc<dyn AsyncRangeReader>, None)
+            .await
+            .unwrap();
+        file.arm_after(1);
+        let mut budget = FixedMemoryBudget::new(usize::MAX / 2);
+        let err = reader
+            .scan_with_hooks(req, Some(&dyn_flag), Some(&mut budget))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, FormatError::Cancelled), "got {err:?}");
+        assert_eq!(budget.size(), 0);
+    }
+
+    /// A valid pack registered under an id it does not carry: the header check fails, the
+    /// prefetch is dropped, and the range read still succeeds with no cache entry.
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn prefetch_of_a_pack_registered_under_the_wrong_id_is_isolated() {
+        let fx = fixture(Some(PACK_ID));
+        let (_, pack_bytes) = fx.pack.clone().unwrap();
+        let wrong_id = [9; 16];
+        let mut packs = AsyncInMemoryPackResolver::new();
+        packs.insert_bytes(wrong_id, pack_bytes);
+        let reader = AsyncSliceReader::new(fx.bytes.clone());
+        let cache: PackCache = Mutex::new(HashMap::new());
+        let bufs = fetch_ranges_and_prefetch(
+            &reader,
+            Some(&packs),
+            &cache,
+            IoTarget::Cetra,
+            std::slice::from_ref(&(1..3)),
+            vec![(wrong_id, "wrong.ctpk".to_owned())],
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(&bufs[0][..], &fx.bytes[1..3]);
+        assert!(lock_cache(&cache).is_empty());
+    }
+
+    /// The prefetch and the range read both return `Pending` before completing. The call must not
+    /// return until the prefetched pack is cached, and the range bytes must be correct.
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn range_read_and_prefetch_that_yield_are_both_awaited() {
+        let fx = fixture(Some(PACK_ID));
+        let (_, pack_bytes) = fx.pack.clone().unwrap();
+        let mut packs = AsyncInMemoryPackResolver::new();
+        packs.insert(
+            PACK_ID,
+            Arc::new(YieldingReader {
+                inner: AsyncSliceReader::new(pack_bytes),
+                yields: 1,
+            }),
+        );
+        let reader = YieldingReader {
+            inner: AsyncSliceReader::new(fx.bytes.clone()),
+            yields: 3,
+        };
+        let cache: PackCache = Mutex::new(HashMap::new());
+        let ranges = [1..3, 10..12];
+        let bufs = fetch_ranges_and_prefetch(
+            &reader,
+            Some(&packs),
+            &cache,
+            IoTarget::Cetra,
+            &ranges,
+            vec![(PACK_ID, "p.ctpk".to_owned())],
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(&bufs[0][..], &fx.bytes[1..3]);
+        assert_eq!(&bufs[1][..], &fx.bytes[10..12]);
+        assert!(lock_cache(&cache).contains_key(&PACK_ID));
+    }
+
+    /// The budget admits the first batch but not the second. The failing call rolls back to the
+    /// first batch's reservation, and the stream then stays sticky.
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn scan_stream_budget_exhaustion_rolls_back_and_sticks() {
+        let fx = fixture(None);
+        let reader = AsyncCetraReader::open(async_file(&fx, false), None)
+            .await
+            .unwrap();
+        let req = ScanRequest::default();
+
+        // Measure the reservation of the first two batches with an unlimited budget.
+        let mut measure = FixedMemoryBudget::new(usize::MAX / 2);
+        let mut stream = reader.scan_stream(req.clone()).unwrap();
+        assert!(
+            stream
+                .next_batch(None, Some(&mut measure))
+                .await
+                .unwrap()
+                .is_some()
+        );
+        let first = measure.size();
+        assert!(
+            stream
+                .next_batch(None, Some(&mut measure))
+                .await
+                .unwrap()
+                .is_some()
+        );
+        let second_delta = measure.size() - first;
+        assert!(first > 0 && second_delta > 0, "no split between batches");
+
+        // A budget that admits the first batch but not the second.
+        let mut budget = FixedMemoryBudget::new(first + second_delta - 1);
+        let mut stream = reader.scan_stream(req).unwrap();
+        assert!(
+            stream
+                .next_batch(None, Some(&mut budget))
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(budget.size(), first);
+        let err = stream
+            .next_batch(None, Some(&mut budget))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, FormatError::MemoryExceeded), "got {err:?}");
+        assert_eq!(budget.size(), first, "a failed call must roll back");
+        assert!(is_corrupt(
+            &stream.next_batch(None, None).await.unwrap_err()
+        ));
+    }
+
+    #[cfg(all(feature = "write", not(target_arch = "wasm32")))]
+    #[tokio::test]
+    async fn hooked_futures_with_cancel_and_budget_are_send() {
+        let fx = fixture(None);
+        let reader = AsyncCetraReader::open(async_file(&fx, true), None)
+            .await
+            .unwrap();
+        let cancel: Arc<dyn CancelFlag> = Arc::new(AtomicCancelFlag::default());
+        let mut budget = FixedMemoryBudget::new(1024);
+        assert_send(reader.scan_with_hooks(
+            ScanRequest::default(),
+            Some(&cancel),
+            Some(&mut budget),
+        ));
+        assert_send(reader.take_rows_with_hooks(
+            &[0],
+            ScanRequest::default(),
+            Some(&cancel),
+            Some(&mut budget),
+        ));
+    }
+
+    /// Packs `None`: rows whose payloads are inline need no pack, and rows with external chunks
+    /// fail with `MissingPack`. Results match `CetraReader` with no resolver.
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn packs_none_serves_inline_rows_and_fails_only_on_external_rows() {
+        let fx = fixture_with(Some(PACK_ID), true);
+        let reader = AsyncCetraReader::open(async_file(&fx, false), None)
+            .await
+            .unwrap();
+        let sync = Arc::new(
+            CetraReader::open(Arc::new(crate::SliceReader::new(fx.bytes.clone())), None).unwrap(),
+        );
+        let req = ScanRequest {
+            projection: Some(vec![0, 4]),
+            ..ScanRequest::default()
+        };
+
+        // Inline rows (every 16th row, input under the 256-byte threshold) need no pack.
+        let inline_ids = [0u64, 16, 32, 48];
+        let expected = rows(
+            &sync
+                .take_rows(&inline_ids, Some(&[0usize, 4][..]), 1)
+                .unwrap(),
+        );
+        assert_eq!(expected.len(), 4);
+        assert_eq!(
+            rows(&reader.take_rows(&inline_ids, req.clone()).await.unwrap()),
+            expected
+        );
+
+        // An external row needs the pack, so it fails when no resolver is configured.
+        assert!(matches!(
+            reader.take_rows(&[1], req.clone()).await.unwrap_err(),
+            FormatError::MissingPack { .. }
+        ));
+        assert!(sync.take_rows(&[1], Some(&[0usize, 4][..]), 1).is_err());
+
+        // A substring that matches only inline values gives the same result as the reference.
+        let inline_only = ScanRequest {
+            projection: Some(vec![0, 4]),
+            substrings: vec![vec![SubstringQuery {
+                column: "input".to_owned(),
+                needle: b"in_000".to_vec(),
+                case_insensitive: false,
+            }]],
+            ..ScanRequest::default()
+        };
+        match (
+            reader.scan(inline_only.clone()).await,
+            sync.scan(&inline_only),
+        ) {
+            (Ok(got), Ok(want)) => assert_eq!(rows(&got), rows(&want)),
+            (Err(got), Err(want)) => {
+                assert_eq!(std::mem::discriminant(&got), std::mem::discriminant(&want));
+            }
+            (got, want) => panic!("async and sync disagree: {got:?} vs {want:?}"),
+        }
+    }
+
+    /// Fails the first `open_pack` call once, with a non-`MissingPack` error.
+    #[cfg(feature = "write")]
+    struct FlakyPacks {
+        inner: AsyncInMemoryPackResolver,
+        fail_next: AtomicBool,
+    }
+
+    #[cfg(feature = "write")]
+    impl AsyncPackResolver for FlakyPacks {
+        fn open_pack<'a>(
+            &'a self,
+            pack_id: [u8; 16],
+            relative_path: &'a str,
+        ) -> BoxFuture<'a, Result<Arc<dyn AsyncRangeReader>, FormatError>> {
+            if self.fail_next.swap(false, Ordering::SeqCst) {
+                return Box::pin(std::future::ready(Err(FormatError::Corrupt {
+                    reason: "injected prefetch failure",
+                })));
+            }
+            self.inner.open_pack(pack_id, relative_path)
+        }
+    }
+
+    /// A remote scan with an eligible substring query prefetches its pack. The injected failure
+    /// is the first pack open, which must be that prefetch (a failing `NeedPackOpen` would fail
+    /// the scan). The scan must still return the reference rows.
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn failed_prefetch_open_does_not_change_a_full_scan() {
+        let fx = fixture(Some(PACK_ID));
+        let mut inner = AsyncInMemoryPackResolver::new();
+        inner.insert_bytes(PACK_ID, fx.pack.as_ref().unwrap().1.clone());
+        let packs = Arc::new(FlakyPacks {
+            inner,
+            fail_next: AtomicBool::new(true),
+        });
+        // A tiny tail hint keeps the body out of the retained tail, so the scan must read
+        // `.cetra` ranges, and the first of them carries the prefetch.
+        let reader = AsyncCetraReader::open_with_tail_hint(
+            async_file(&fx, true),
+            Some(Arc::clone(&packs) as Arc<dyn AsyncPackResolver>),
+            Some(1),
+        )
+        .await
+        .unwrap();
+        let req = ScanRequest {
+            projection: Some(vec![0, 4]),
+            id_lookups: vec![IdLookup {
+                column: "trace_id".to_owned(),
+                values: [15u64, 30, 45]
+                    .iter()
+                    .map(|i| {
+                        let mut id = [0u8; 16];
+                        id[..8].copy_from_slice(&i.to_be_bytes());
+                        id.to_vec()
+                    })
+                    .collect(),
+            }],
+            ..ScanRequest::default()
+        };
+        let got = reader.scan(req.clone()).await.unwrap();
+        assert!(
+            !packs.fail_next.load(Ordering::SeqCst),
+            "the injected failure was never reached"
+        );
+        let want = sync_reader(&fx).scan(&req).unwrap();
+        assert!(!want.is_empty());
+        assert_eq!(rows(&got), rows(&want));
+    }
+}

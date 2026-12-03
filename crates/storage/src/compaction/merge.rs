@@ -1,6 +1,6 @@
 //! The streaming k-way merge of one time slice (spec 03 § During a merge).
 //!
-//! Inputs are sorted runs (one `StatamSource` stream per input file, ordered
+//! Inputs are sorted runs (one `CetraSource` stream per input file, ordered
 //! by `file.id` ascending), merged via a k-way min-heap with one active batch
 //! per input in memory under `compaction.max_memory`. Duplicates are collapsed
 //! per group (a trace for spans, a `created_at` value for scores), so a group
@@ -8,7 +8,7 @@
 
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
-use std::io::{Cursor, Seek, Write};
+use std::io::{Cursor, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -27,11 +27,11 @@ use cetra_query::{BinaryOp, EvalContext, Expr, QueryError};
 use crate::catalog::{FileMeta, FileTable};
 use crate::compaction::slice::Slice;
 use crate::dedup;
-use crate::engine::statam_source::StatamSource;
+use crate::engine::cetra_source::CetraSource;
 use crate::error::CompactionError;
+use crate::format_io::{BatchFileWriter, sort_columns, time_column};
 use crate::objects::StorageIo;
 use crate::partials::partials_from_spans_batch;
-use crate::statam_io::{BatchFileWriter, sort_columns, time_column};
 use crate::verify::Suspects;
 
 /// Process-wide settings of the merge, built once at open (M4.6) and by tests.
@@ -80,10 +80,7 @@ impl MergeContext {
 }
 
 /// What `merge_slice` produced.
-pub(crate) struct MergedSlice<
-    W: Write + Seek + Send,
-    PW: Write + Seek + Send + 'static = Cursor<Vec<u8>>,
-> {
+pub(crate) struct MergedSlice<W: Write + Send, PW: Write + Send + 'static = Cursor<Vec<u8>>> {
     /// The writer the rows went into.
     pub(crate) writer: BatchFileWriter<W, PW>,
     /// `spans` only: one partial batch per emitted chunk (`traces` schema).
@@ -154,10 +151,7 @@ impl Ord for HeapEntry {
 /// job started (spec 03 §7): covered rows are dropped before the dedup. For
 /// `spans`, the returned partials are the trace partials of the emitted rows,
 /// one batch per chunk. `drop_deleted` is ignored for spans.
-pub(crate) async fn merge_slice<
-    W: Write + Seek + Send + 'static,
-    PW: Write + Seek + Send + 'static,
->(
+pub(crate) async fn merge_slice<W: Write + Send + 'static, PW: Write + Send + 'static>(
     ctx: &MergeContext,
     table: FileTable,
     inputs: &[Arc<FileMeta>],
@@ -209,10 +203,10 @@ pub(crate) async fn merge_slice<
         metrics: ExecMetrics::new(),
     };
 
-    // Open one independent `StatamSource` stream per input file in `file.id` ascending order.
+    // Open one independent `CetraSource` stream per input file in `file.id` ascending order.
     let mut raw_streams: Vec<(usize, Box<dyn PartitionStream>)> = Vec::with_capacity(files.len());
     for (input_index, file) in files.iter().enumerate() {
-        let partitions = StatamSource::new(
+        let partitions = CetraSource::new(
             ctx.io.clone(),
             table,
             Arc::clone(&schema),
@@ -1067,7 +1061,7 @@ fn read_ts(col: &Column, row: usize) -> Option<i64> {
 /// spans. Covered rows are dropped first (spec 03 §7): a chunk left with no
 /// row writes nothing and pushes no partial.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn emit_chunk<W: Write + Seek + Send + 'static, PW: Write + Seek + Send + 'static>(
+fn emit_chunk<W: Write + Send + 'static, PW: Write + Send + 'static>(
     table: FileTable,
     drop_deleted: bool,
     covered: Option<&Expr>,
@@ -1106,7 +1100,7 @@ fn emit_chunk<W: Write + Seek + Send + 'static, PW: Write + Seek + Send + 'stati
             reconcile_chunk_to_scratch(chunk_res, scratch_res, rows.memory_bytes())?;
             let partial = partials_from_spans_batch(&rows)?;
             let written = u64::try_from(rows.num_rows()).unwrap_or(u64::MAX);
-            writer.write(&rows).map_err(CompactionError::Write)?;
+            writer.write_owned(rows).map_err(CompactionError::Write)?;
             scratch_res.free();
             partials.push(Arc::new(partial));
             Ok((writer, partials, written))
@@ -1121,7 +1115,7 @@ fn emit_chunk<W: Write + Seek + Send + 'static, PW: Write + Seek + Send + 'stati
             }
             reconcile_chunk_to_scratch(chunk_res, scratch_res, rows.memory_bytes())?;
             let written = u64::try_from(rows.num_rows()).unwrap_or(u64::MAX);
-            writer.write(&rows).map_err(CompactionError::Write)?;
+            writer.write_owned(rows).map_err(CompactionError::Write)?;
             scratch_res.free();
             Ok((writer, partials, written))
         }
@@ -1178,12 +1172,12 @@ mod tests {
         WalConfig,
     };
     use crate::error::CompactionError;
+    use crate::format_io::{BatchFileWriter, write_file_batch};
     use crate::hooks::Hooks;
     use crate::objects::{Objects, StorageIo};
     use crate::partials::partials_from_spans_batch;
     use crate::reads::columns::{bool_at, i64_at, require_col, string_at, time_at};
-    use crate::statam_io::{BatchFileWriter, write_file_batch};
-    use crate::test_support::{span_row, span_rows, statam_rows};
+    use crate::test_support::{cetra_rows, span_row, span_rows};
     use crate::verify::may_be_corrupt;
 
     fn project() -> ProjectId {
@@ -1276,7 +1270,7 @@ mod tests {
         let mut buffer = Vec::new();
         file.read_to_end(&mut buffer).unwrap();
         (
-            statam_rows(bytes::Bytes::from(buffer), None),
+            cetra_rows(bytes::Bytes::from(buffer), None),
             merged
                 .partials
                 .into_iter()

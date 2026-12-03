@@ -454,7 +454,7 @@ impl Harness {
         self.raw_key_bytes(&file.path)
     }
 
-    /// The `(pack_id, bytes)` of `file`'s sibling `.stpk` pack, if any.
+    /// The `(pack_id, bytes)` of `file`'s sibling `.ctpk` pack, if any.
     pub(super) fn pack_bytes(&self, file: &FileMeta) -> Option<([u8; 16], Bytes)> {
         file.pack
             .as_ref()

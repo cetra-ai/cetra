@@ -24,9 +24,9 @@ use chrono::NaiveDate;
 use crate::catalog::{FileMeta, FileTable};
 use crate::deletion::{self, PendingDeletion, ProjectMemSnapshot};
 use crate::engine::VisibleFromSource;
+use crate::engine::cetra_source::CetraSource;
 use crate::engine::mem_source::MemtableSource;
 use crate::engine::scores_source::ScoresSource;
-use crate::engine::statam_source::StatamSource;
 use crate::engine::traces_source::TracesSource;
 use crate::error::EngineError;
 use crate::query_error::{InvalidQuery, Position, RunError};
@@ -41,7 +41,7 @@ pub(crate) const DURATION_MS: &str = "duration_ms";
 #[derive(Clone)]
 pub(crate) struct EngineContext {
     pub(crate) spans: Arc<dyn ScanSource>,
-    pub(crate) spans_statam: Option<Arc<StatamSource>>,
+    pub(crate) spans_statam: Option<Arc<CetraSource>>,
     pub(crate) spans_mem: Option<Arc<MemtableSource>>,
     pub(crate) traces: Arc<TracesSource>,
     pub(crate) scores: Arc<ScoresSource>,
@@ -281,7 +281,7 @@ impl EngineContext {
             .cloned()
             .collect();
 
-        let spans_statam = Arc::new(StatamSource::new(
+        let spans_statam = Arc::new(CetraSource::new(
             io.clone(),
             FileTable::Spans,
             Arc::clone(&spans_raw),
@@ -1107,7 +1107,7 @@ fn rollback_res(res: Option<&mut Reservation>, before: usize) {
 
 /// Remaps an expression bound against a view schema to `raw_schema`, converting hex-encoded
 /// binary ID comparisons (`encode(col, 'hex') = '...'`, `!=`, `IN`, `NOT IN`) into native
-/// `FixedBytes16` / `FixedBytes8` comparisons so `StatamSource` and `TracesSource` can prune.
+/// `FixedBytes16` / `FixedBytes8` comparisons so `CetraSource` and `TracesSource` can prune.
 pub(crate) fn rewrite_view_expr_for_raw(
     expr: &Expr,
     raw_schema: &Schema,

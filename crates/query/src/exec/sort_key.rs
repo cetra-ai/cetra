@@ -551,12 +551,20 @@ mod tests {
         assert_eq!(compare_rows(&[bin_col], &k_asc, 0, 1), Ordering::Less);
 
         let f8_col = Column::Flat(
-            FlatColumn::try_new(FlatData::FixedBytes8(vec![[0u8; 8], [1u8; 8]]), None).unwrap(),
+            FlatColumn::try_new(
+                FlatData::FixedBytes8(cetra_column::FixedBytes::from(vec![[0u8; 8], [1u8; 8]])),
+                None,
+            )
+            .unwrap(),
         );
         assert_eq!(compare_rows(&[f8_col], &k_asc, 0, 1), Ordering::Less);
 
         let f16_col = Column::Flat(
-            FlatColumn::try_new(FlatData::FixedBytes16(vec![[0u8; 16], [1u8; 16]]), None).unwrap(),
+            FlatColumn::try_new(
+                FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![[0u8; 16], [1u8; 16]])),
+                None,
+            )
+            .unwrap(),
         );
         assert_eq!(compare_rows(&[f16_col], &k_asc, 0, 1), Ordering::Less);
 

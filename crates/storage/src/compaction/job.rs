@@ -5,14 +5,14 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use cetra_column::{Batch, Bitmap, CancelToken, Column, FlatData, ScalarValue};
+use cetra_column::{Batch, CancelToken, Column, FlatData, ScalarValue};
 use cetra_core::schema::spans;
-use cetra_query::tombstone::{TombstoneTable, covered_predicate};
-use cetra_query::{EvalContext, Expr, eval_filter};
-use cetra_statam::{
-    ChunkPackBuilder, PackWriteOptions, StatamError, StatamFileMeta, TaskExecutor,
+use cetra_format::{
+    CetraFileMeta, ChunkPackBuilder, FormatError, PackWriteOptions, TaskExecutor,
     gdpr_rewrite_single_file_streaming,
 };
+use cetra_query::tombstone::{TombstoneTable, covered_predicate};
+use cetra_query::{EvalContext, Expr, eval_filter};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tracing::Instrument as _;
@@ -29,14 +29,14 @@ use crate::deletion::to_tombstone_specs;
 use crate::disk::Disk;
 use crate::engine::WorkerPoolExecutor;
 use crate::error::{CommitError, CompactionError, EngineError, FileWriteError};
+use crate::format_io::io::{open_range_reader, run_blocking_io};
+use crate::format_io::{
+    BatchFileWriter, Bounds, WriteParallelism, extract_bounds, time_column, write_file_batch,
+};
 use crate::hooks::{HookPoint, Hooks};
 use crate::objects::Objects;
 use crate::partials::partials_from_spans_batch;
 use crate::read_state::{Published, publish_catalog};
-use crate::statam_io::io::{open_range_reader, run_blocking_io};
-use crate::statam_io::{
-    BatchFileWriter, Bounds, WriteParallelism, extract_bounds, time_column, write_file_batch,
-};
 use crate::unwind::guard_sync;
 use crate::verify::{VerifyQueue, may_be_corrupt};
 
@@ -525,7 +525,7 @@ impl Compactor {
             }
         }
 
-        // 2. Fast-path streaming single-file GDPR rewrite for L1 `spans` owning a `.stpk` pack.
+        // 2. Fast-path streaming single-file GDPR rewrite for L1 `spans` owning a `.ctpk` pack.
         let input_bytes = job
             .inputs
             .iter()
@@ -554,7 +554,7 @@ impl Compactor {
 
         // 3. Every slice, in order.
         let mut add: Vec<FileMeta> = Vec::new();
-        let mut warm_metas: Vec<(FileId, Arc<StatamFileMeta>)> = Vec::new();
+        let mut warm_metas: Vec<(FileId, Arc<CetraFileMeta>)> = Vec::new();
         let mut sources: Vec<(FileId, FileId)> = Vec::new();
         let mut unstage: Vec<String> = Vec::new();
         let mut output_bytes = 0_u64;
@@ -568,7 +568,7 @@ impl Compactor {
                 .then(|| Objects::table_file_path(FileTable::Traces, job.project, job.day, level));
             let pack_plan = (job.table == FileTable::Spans && level == 1).then(|| {
                 let pack_uuid = Uuid::now_v7();
-                let pack_path = Objects::pack_file_path(job.project, job.day, level, pack_uuid);
+                let pack_path = Objects::pack_file_path(job.project, job.day, pack_uuid);
                 (pack_uuid, pack_path)
             });
 
@@ -610,7 +610,7 @@ impl Compactor {
                         Err(error) => {
                             let _ = self.objects.discard_output(target).await;
                             let _ = self.objects.discard_output(pack_target).await;
-                            return Err(FileWriteError::statam(error).into());
+                            return Err(FileWriteError::format(error).into());
                         }
                     };
                 let writer = match BatchFileWriter::new_with_pack_parallel(
@@ -664,15 +664,15 @@ impl Compactor {
                     let (file, summary, pb_opt) = writer.finish()?;
                     let file = file
                         .into_inner()
-                        .map_err(|e| FileWriteError::statam(StatamError::Io(e.into_error())))?;
+                        .map_err(|e| FileWriteError::format(FormatError::Io(e.into_error())))?;
                     let pack_done = match pb_opt {
                         Some(pb) if pb.chunk_count() > 0 => {
                             let _exec_guard =
-                                cetra_statam::enter_executor_scope(pack_executor.as_ref());
+                                cetra_format::enter_executor_scope(pack_executor.as_ref());
                             let (pf, pstats) =
-                                pb.finish_into_inner().map_err(FileWriteError::statam)?;
+                                pb.finish_into_inner().map_err(FileWriteError::format)?;
                             let pf = pf.into_inner().map_err(|e| {
-                                FileWriteError::statam(StatamError::Io(e.into_error()))
+                                FileWriteError::format(FormatError::Io(e.into_error()))
                             })?;
                             Some((pf, pstats))
                         }
@@ -692,7 +692,7 @@ impl Compactor {
                     }
                 };
                 let pack_meta = if let Some((pack_file, pack_stats)) = pack_done {
-                    // Publish sibling `.stpk` BEFORE `.statam` so a published `.statam` never points at a missing pack.
+                    // Publish sibling `.ctpk` BEFORE `.cetra` so a published `.cetra` never points at a missing pack.
                     let pack_size = match self.objects.publish_output(pack_target, pack_file).await
                     {
                         Ok(size) => size,
@@ -757,7 +757,7 @@ impl Compactor {
                     let (file, summary, _pack) = writer.finish()?;
                     let file = file
                         .into_inner()
-                        .map_err(|e| FileWriteError::statam(StatamError::Io(e.into_error())))?;
+                        .map_err(|e| FileWriteError::format(FormatError::Io(e.into_error())))?;
                     Ok::<_, CompactionError>((file, summary))
                 })
                 .await
@@ -801,7 +801,7 @@ impl Compactor {
                 deletions_applied_seq: known,
                 pack: pack_meta,
             });
-            warm_metas.push((id, summary.statam_meta));
+            warm_metas.push((id, summary.cetra_meta));
 
             if job.table == FileTable::Spans {
                 let Some((traces_path, traces_id)) = traces else {
@@ -836,7 +836,7 @@ impl Compactor {
                     deletions_applied_seq: known,
                     pack: None,
                 });
-                warm_metas.push((traces_id, written.statam_meta));
+                warm_metas.push((traces_id, written.cetra_meta));
                 sources.push((traces_id, id));
             }
         }
@@ -879,7 +879,7 @@ impl Compactor {
                     metadata_cache.invalidate_file(id);
                 }
                 for (id, meta) in warm_metas {
-                    metadata_cache.insert_statam(id, meta);
+                    metadata_cache.insert_cetra(id, meta);
                 }
                 publish_catalog(&published, catalog);
             })
@@ -926,7 +926,7 @@ impl Compactor {
         Ok(report)
     }
 
-    /// Immediately evicts replaced `.statam` (`spans`/`scores`/`traces`) and `.stpk` files
+    /// Immediately evicts replaced `.cetra` (`spans`/`scores`/`traces`) and `.ctpk` files
     /// from `ReadCache` and `MetadataCache` after a compaction/rewrite commit succeeds (Decision 2A).
     async fn evict_replaced_inputs(
         &self,
@@ -958,12 +958,12 @@ impl Compactor {
         self.objects.evict_read_cache(&paths).await;
     }
 
-    /// Streaming single-file GDPR rewrite for an L1 `spans` file with a sibling `.stpk` pack.
+    /// Streaming single-file GDPR rewrite for an L1 `spans` file with a sibling `.ctpk` pack.
     ///
-    /// Copies 100%-live `.stpk` frames verbatim without decompression, purges erased chunks in
+    /// Copies 100%-live `.ctpk` frames verbatim without decompression, purges erased chunks in
     /// O(1 RG) + O(1 frame) RAM, buffers trailing `trace_id` groups across RG boundaries so
-    /// straddling traces never emit duplicate `traces` partials (M4), publishes `.stpk` before
-    /// `.statam`, commits atomically, and immediately evicts replaced cache entries (Decision 2A).
+    /// straddling traces never emit duplicate `traces` partials (M4), publishes `.ctpk` before
+    /// `.cetra`, commits atomically, and immediately evicts replaced cache entries (Decision 2A).
     async fn run_gdpr_statam_rewrite(
         self: &Arc<Self>,
         job: Job,
@@ -984,7 +984,7 @@ impl Compactor {
             Objects::table_file_path(FileTable::Spans, job.project, job.day, level);
         let new_pack_uuid = Uuid::now_v7();
         let new_pack_id = *new_pack_uuid.as_bytes();
-        let new_pack_path = Objects::pack_file_path(job.project, job.day, level, new_pack_uuid);
+        let new_pack_path = Objects::pack_file_path(job.project, job.day, new_pack_uuid);
         let (new_traces_path, new_traces_id) =
             Objects::table_file_path(FileTable::Traces, job.project, job.day, level);
 
@@ -1025,7 +1025,7 @@ impl Compactor {
             let mut partials: Vec<Arc<Batch>> = Vec::new();
             let mut trailing: Option<Batch> = None;
 
-            let outcome: Result<_, StatamError> = guard_sync(|| {
+            let outcome: Result<_, FormatError> = guard_sync(|| {
                 let statam_rr = open_range_reader(
                     &io,
                     &old_file_ref.path,
@@ -1041,40 +1041,57 @@ impl Compactor {
                     cancel.clone(),
                 )?;
 
-                let mut should_erase = |batch: &Batch| -> Result<Bitmap, StatamError> {
-                    if let Some(ref pred) = covered_owned {
-                        eval_filter(pred, batch, &eval_ctx, None).map_err(|_| {
-                            StatamError::SchemaMismatch {
-                                reason: "evaluating deletion predicate during GDPR rewrite",
-                            }
-                        })
-                    } else {
-                        Ok(Bitmap::new_zeroed(batch.raw_len()))
-                    }
-                };
-                let mut on_surviving = |batch: &Batch| -> Result<(), StatamError> {
-                    if batch.num_rows() == 0 {
-                        return Ok(());
-                    }
-                    let b = extract_bounds(FileTable::Spans, batch).map_err(|_| {
-                        StatamError::Corrupt {
-                            reason: "invalid timestamps in surviving GDPR batch",
+                let mut should_erase =
+                    |fmt_batch: &cetra_format::DecodedBatch| -> Result<cetra_format::Bitmap, FormatError> {
+                        if let Some(ref pred) = covered_owned {
+                            let batch =
+                                crate::format_io::convert::from_format_batch(fmt_batch.clone())?;
+                            let bm = eval_filter(pred, &batch, &eval_ctx, None).map_err(|_| {
+                                FormatError::SchemaMismatch {
+                                    reason: "evaluating deletion predicate during GDPR rewrite",
+                                }
+                            })?;
+                            crate::format_io::convert::to_format_bitmap_owned(bm)
+                        } else {
+                            Ok(cetra_format::Bitmap::new_zeroed(fmt_batch.raw_len()))
                         }
-                    })?;
-                    match &mut bounds {
-                        Some(acc) => acc.merge(b),
-                        None => bounds = Some(b),
-                    }
-                    push_surviving_spans_batch(batch, &mut trailing, &mut partials)
-                };
+                    };
+                let mut on_surviving =
+                    |fmt_batch: &cetra_format::DecodedBatch| -> Result<(), FormatError> {
+                        if fmt_batch.num_rows() == 0 {
+                            return Ok(());
+                        }
+                        let batch =
+                            crate::format_io::convert::from_format_batch(fmt_batch.clone())?;
+                        let b = extract_bounds(FileTable::Spans, &batch).map_err(|_| {
+                            FormatError::Corrupt {
+                                reason: "invalid timestamps in surviving GDPR batch",
+                            }
+                        })?;
+                        match &mut bounds {
+                            Some(acc) => acc.merge(b),
+                            None => bounds = Some(b),
+                        }
+                        push_surviving_spans_batch(&batch, &mut trailing, &mut partials)
+                    };
 
+                let cancel_flag: Arc<dyn cetra_format::CancelFlag> = Arc::new(
+                    crate::format_io::convert::CancelTokenAdapter(cancel.clone()),
+                );
+                let mut rewrite_opts = crate::format_io::presets::write_options_for_table(
+                    FileTable::Spans,
+                    cetra_format::WriteProfile::L1Compact,
+                );
+                rewrite_opts.sort_cols = crate::format_io::sort_col_indices(FileTable::Spans);
+                rewrite_opts.pack_id = Some(new_pack_id);
                 let (statam_out, pack_out, stats) = gdpr_rewrite_single_file_streaming(
                     statam_rr,
                     Some((old_pack_ref.id, old_pack_rr)),
                     new_pack_id,
                     statam_file,
                     Some(pack_file),
-                    Some(&cancel),
+                    Some(rewrite_opts),
+                    Some(&cancel_flag),
                     &mut should_erase,
                     &mut on_surviving,
                 )?;
@@ -1082,7 +1099,7 @@ impl Compactor {
                 if let Some(tail) = trailing.take()
                     && tail.num_rows() > 0
                 {
-                    let p = partials_from_spans_batch(&tail).map_err(|_| StatamError::Corrupt {
+                    let p = partials_from_spans_batch(&tail).map_err(|_| FormatError::Corrupt {
                         reason: "computing trailing trace partials during GDPR rewrite",
                     })?;
                     partials.push(Arc::new(p));
@@ -1091,7 +1108,7 @@ impl Compactor {
                 Ok((statam_out, pack_out, stats, bounds, partials))
             });
             outcome.map_err(|err| CompactionError::Read {
-                source: EngineError::from_statam(&err),
+                source: EngineError::from_format(&err),
             })
         })
         .await
@@ -1108,7 +1125,7 @@ impl Compactor {
         };
 
         let mut add: Vec<FileMeta> = Vec::new();
-        let mut warm_metas: Vec<(FileId, Arc<StatamFileMeta>)> = Vec::new();
+        let mut warm_metas: Vec<(FileId, Arc<CetraFileMeta>)> = Vec::new();
         let mut sources: Vec<(FileId, FileId)> = Vec::new();
         let mut unstage: Vec<String> = Vec::new();
         let mut output_bytes = 0_u64;
@@ -1127,17 +1144,17 @@ impl Compactor {
                     reason: "surviving GDPR rewrite produced no bounds",
                 });
             };
-            let Some(statam_stats) = stats.statam_stats else {
+            let Some(cetra_stats) = stats.cetra_stats else {
                 let _ = self.objects.discard_output(statam_target).await;
                 let _ = self.objects.discard_output(pack_target).await;
                 return Err(CompactionError::Input {
-                    reason: "surviving GDPR rewrite produced no statam stats",
+                    reason: "surviving GDPR rewrite produced no cetra stats",
                 });
             };
 
             let pack_meta = match (stats.pack_stats, pack_out) {
                 (Some(pack_stats), Some(pf)) => {
-                    // Publish new sibling `.stpk` BEFORE `.statam`.
+                    // Publish new sibling `.ctpk` BEFORE `.cetra`.
                     let pack_size = match self.objects.publish_output(pack_target, pf).await {
                         Ok(size) => size,
                         Err(error) => {
@@ -1174,7 +1191,7 @@ impl Compactor {
                 level,
                 path: new_path,
                 size: statam_size,
-                footer_size: u64::from(statam_stats.hot_tail_bytes),
+                footer_size: u64::from(cetra_stats.hot_tail_bytes),
                 rows: stats.surviving_rows,
                 min_time: bounds.min_time,
                 max_time: bounds.max_time,
@@ -1211,7 +1228,7 @@ impl Compactor {
                 deletions_applied_seq: known,
                 pack: None,
             });
-            warm_metas.push((new_traces_id, written_traces.statam_meta));
+            warm_metas.push((new_traces_id, written_traces.cetra_meta));
             sources.push((new_traces_id, new_id));
         }
 
@@ -1246,7 +1263,7 @@ impl Compactor {
                     metadata_cache.invalidate_file(id);
                 }
                 for (id, meta) in warm_metas {
-                    metadata_cache.insert_statam(id, meta);
+                    metadata_cache.insert_cetra(id, meta);
                 }
                 publish_catalog(&published, catalog);
             })
@@ -1293,18 +1310,18 @@ impl Compactor {
 }
 
 /// Reads the 16-byte `trace_id` at dense row `row` of a spans batch.
-fn span_trace_id_at(batch: &Batch, row: usize) -> Result<[u8; 16], StatamError> {
+fn span_trace_id_at(batch: &Batch, row: usize) -> Result<[u8; 16], FormatError> {
     let col = batch
         .column_by_name(spans::TRACE_ID)
-        .ok_or(StatamError::SchemaMismatch {
+        .ok_or(FormatError::SchemaMismatch {
             reason: "missing trace_id column during GDPR rewrite",
         })?;
     match col {
         Column::Flat(flat) if !flat.is_null(row) => match flat.data() {
-            FlatData::FixedBytes16(vals) => vals.get(row).copied().ok_or(StatamError::Corrupt {
+            FlatData::FixedBytes16(vals) => vals.get(row).copied().ok_or(FormatError::Corrupt {
                 reason: "trace_id row out of bounds",
             }),
-            _ => Err(StatamError::SchemaMismatch {
+            _ => Err(FormatError::SchemaMismatch {
                 reason: "unexpected trace_id column type",
             }),
         },
@@ -1313,21 +1330,21 @@ fn span_trace_id_at(batch: &Batch, row: usize) -> Result<[u8; 16], StatamError> 
             len,
         } if row < *len => Ok(*b),
         Column::Dict(dict) if !dict.is_null(row) => {
-            let code = *dict.codes().get(row).ok_or(StatamError::Corrupt {
+            let code = *dict.codes().get(row).ok_or(FormatError::Corrupt {
                 reason: "trace_id dict code out of bounds",
             })? as usize;
             if dict.values().is_null(code) {
-                return Err(StatamError::Corrupt {
+                return Err(FormatError::Corrupt {
                     reason: "null trace_id dict value during GDPR rewrite",
                 });
             }
             match dict.values().data() {
                 FlatData::FixedBytes16(vals) => {
-                    vals.get(code).copied().ok_or(StatamError::Corrupt {
+                    vals.get(code).copied().ok_or(FormatError::Corrupt {
                         reason: "trace_id dict value out of bounds",
                     })
                 }
-                _ => Err(StatamError::SchemaMismatch {
+                _ => Err(FormatError::SchemaMismatch {
                     reason: "unexpected trace_id dict type",
                 }),
             }
@@ -1335,22 +1352,22 @@ fn span_trace_id_at(batch: &Batch, row: usize) -> Result<[u8; 16], StatamError> 
         Column::Rle(rle) if row < rle.len() => {
             let run = rle.run_ends().partition_point(|&end| (end as usize) <= row);
             if rle.values().is_null(run) {
-                return Err(StatamError::Corrupt {
+                return Err(FormatError::Corrupt {
                     reason: "null trace_id rle value during GDPR rewrite",
                 });
             }
             match rle.values().data() {
                 FlatData::FixedBytes16(vals) => {
-                    vals.get(run).copied().ok_or(StatamError::Corrupt {
+                    vals.get(run).copied().ok_or(FormatError::Corrupt {
                         reason: "trace_id rle value out of bounds",
                     })
                 }
-                _ => Err(StatamError::SchemaMismatch {
+                _ => Err(FormatError::SchemaMismatch {
                     reason: "unexpected trace_id rle type",
                 }),
             }
         }
-        _ => Err(StatamError::Corrupt {
+        _ => Err(FormatError::Corrupt {
             reason: "null or invalid trace_id during GDPR rewrite",
         }),
     }
@@ -1362,23 +1379,26 @@ fn push_surviving_spans_batch(
     batch: &Batch,
     trailing: &mut Option<Batch>,
     partials: &mut Vec<Arc<Batch>>,
-) -> Result<(), StatamError> {
+) -> Result<(), FormatError> {
     if batch.num_rows() == 0 {
         return Ok(());
     }
     let dense = if batch.selection().is_all(batch.raw_len()) {
         batch.clone()
     } else {
-        batch.compact(None)?
+        batch
+            .compact(None)
+            .map_err(crate::format_io::convert::column_err_to_format)?
     };
     let combined = match trailing.take() {
         Some(prev) => {
             let prev_last = span_trace_id_at(&prev, prev.num_rows() - 1)?;
             let next_first = span_trace_id_at(&dense, 0)?;
             if prev_last == next_first {
-                Batch::concat(Arc::clone(dense.schema()), &[&prev, &dense], None)?
+                Batch::concat(Arc::clone(dense.schema()), &[&prev, &dense], None)
+                    .map_err(crate::format_io::convert::column_err_to_format)?
             } else {
-                let p = partials_from_spans_batch(&prev).map_err(|_| StatamError::Corrupt {
+                let p = partials_from_spans_batch(&prev).map_err(|_| FormatError::Corrupt {
                     reason: "computing trace partials during GDPR rewrite",
                 })?;
                 partials.push(Arc::new(p));
@@ -1394,9 +1414,13 @@ fn push_surviving_spans_batch(
         split -= 1;
     }
     if split > 0 {
-        let prefix = combined.slice(0, split, None)?;
-        let tail = combined.slice(split, n - split, None)?;
-        let p = partials_from_spans_batch(&prefix).map_err(|_| StatamError::Corrupt {
+        let prefix = combined
+            .slice(0, split, None)
+            .map_err(crate::format_io::convert::column_err_to_format)?;
+        let tail = combined
+            .slice(split, n - split, None)
+            .map_err(crate::format_io::convert::column_err_to_format)?;
+        let p = partials_from_spans_batch(&prefix).map_err(|_| FormatError::Corrupt {
             reason: "computing trace partials during GDPR rewrite",
         })?;
         partials.push(Arc::new(p));
@@ -1750,11 +1774,11 @@ pub(crate) mod tests {
 
         let bytes = std::fs::read(dir.path().join("objects").join(&files[0].path)).unwrap();
         let meta =
-            cetra_statam::StatamFileMeta::read_from(&cetra_statam::SliceReader::new(bytes), None)
+            cetra_format::CetraFileMeta::read_from(&cetra_format::SliceReader::new(bytes), None)
                 .unwrap();
         assert_eq!(
             meta.postscript.format_version,
-            cetra_statam::FORMAT_VERSION,
+            cetra_format::FORMAT_VERSION,
             "the L1 output carries the Statam format version"
         );
         storage.shutdown().await.unwrap();
@@ -2027,9 +2051,9 @@ pub(crate) mod tests {
             let pack = file
                 .pack
                 .as_ref()
-                .expect("L1 spans file with large JSON arrays must own a sibling .stpk pack");
-            let reader = cetra_statam::ChunkPackReader::open(Arc::new(
-                cetra_statam::FileReader::open(dir.path().join("objects").join(&pack.path))
+                .expect("L1 spans file with large JSON arrays must own a sibling .ctpk pack");
+            let reader = cetra_format::ChunkPackReader::open(Arc::new(
+                cetra_format::FileReader::open(dir.path().join("objects").join(&pack.path))
                     .unwrap(),
             ))
             .unwrap();
@@ -2057,9 +2081,9 @@ pub(crate) mod tests {
         let merged_pack = files_after[0]
             .pack
             .as_ref()
-            .expect("merged L1 spans file must own a sibling .stpk pack");
-        let merged_reader = cetra_statam::ChunkPackReader::open(Arc::new(
-            cetra_statam::FileReader::open(dir.path().join("objects").join(&merged_pack.path))
+            .expect("merged L1 spans file must own a sibling .ctpk pack");
+        let merged_reader = cetra_format::ChunkPackReader::open(Arc::new(
+            cetra_format::FileReader::open(dir.path().join("objects").join(&merged_pack.path))
                 .unwrap(),
         ))
         .unwrap();
@@ -2655,7 +2679,7 @@ pub(crate) mod tests {
                 storage
                     .qe_runtime
                     .metadata_cache
-                    .get_statam(file.id)
+                    .get_cetra(file.id)
                     .is_some(),
                 "pre-compaction L0 file {} must be in MetadataCache",
                 file.path
@@ -2671,7 +2695,7 @@ pub(crate) mod tests {
                 storage
                     .qe_runtime
                     .metadata_cache
-                    .get_statam(file.id)
+                    .get_cetra(file.id)
                     .is_none(),
                 "replaced L0 file {} must be evicted from MetadataCache",
                 file.path
@@ -2689,7 +2713,7 @@ pub(crate) mod tests {
                 storage
                     .qe_runtime
                     .metadata_cache
-                    .get_statam(file.id)
+                    .get_cetra(file.id)
                     .is_some(),
                 "compacted L1 file {} must be pre-warmed in MetadataCache",
                 file.path

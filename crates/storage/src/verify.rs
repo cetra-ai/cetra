@@ -12,7 +12,7 @@ use crate::objects::StorageIo;
 /// Whether `error` may come from a corrupt Statam file rather than the object
 /// store or the query (spec 03 §10). False positives only cost a verification.
 pub(crate) fn may_be_corrupt(error: &EngineError) -> bool {
-    error.kind() == EngineErrorKind::Statam
+    error.kind() == EngineErrorKind::Format
 }
 
 /// Whether an `object_store::Error` represents missing or truncated/corrupt data
@@ -206,9 +206,9 @@ pub(crate) enum Verdict {
     Unavailable,
 }
 
-/// Reads `file` whole from `io`: every row group, every column, and optional sibling `.stpk` pack.
+/// Reads `file` whole from `io`: every row group, every column, and optional sibling `.ctpk` pack.
 pub(crate) async fn verify_file(io: &StorageIo, file: &FileMeta) -> Verdict {
-    crate::statam_io::verify_statam_file(io, file).await
+    crate::format_io::verify_cetra_file(io, file).await
 }
 
 #[cfg(test)]
@@ -216,7 +216,7 @@ mod tests {
     use std::sync::Arc;
 
     use bytes::Bytes;
-    use cetra_statam::StatamError;
+    use cetra_format::FormatError;
     use object_store::path::Path as ObjectPath;
     use object_store::{ObjectStore, ObjectStoreExt, PutPayload};
     use uuid::Uuid;
@@ -230,14 +230,14 @@ mod tests {
 
     #[test]
     fn a_statam_error_is_corruption_unless_the_store_failed() {
-        let corrupt = StatamError::Corrupt { reason: "bad page" };
-        let store = StatamError::Store {
+        let corrupt = FormatError::Corrupt { reason: "bad page" };
+        let store = FormatError::Store {
             reason: "object store read failed",
         };
-        let missing = StatamError::Io(std::io::Error::new(std::io::ErrorKind::NotFound, "missing"));
-        assert!(may_be_corrupt(&EngineError::from_statam(&corrupt)));
-        assert!(!may_be_corrupt(&EngineError::from_statam(&store)));
-        assert!(may_be_corrupt(&EngineError::from_statam(&missing)));
+        let missing = FormatError::Io(std::io::Error::new(std::io::ErrorKind::NotFound, "missing"));
+        assert!(may_be_corrupt(&EngineError::from_format(&corrupt)));
+        assert!(!may_be_corrupt(&EngineError::from_format(&store)));
+        assert!(may_be_corrupt(&EngineError::from_format(&missing)));
     }
 
     #[test]
@@ -303,7 +303,7 @@ mod tests {
             project: crate::compaction::job::tests::project(),
             day: chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
             level: 0,
-            path: format!("tables/spans/day=2026-01-01/{id:?}.statam"),
+            path: format!("tables/spans/day=2026-01-01/{id:?}.cetra"),
             size: 1,
             footer_size: 1,
             rows: 1,

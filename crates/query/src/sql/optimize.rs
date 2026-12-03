@@ -8252,14 +8252,18 @@ mod tests {
                 },
                 "trace_id" => cetra_column::Column::Flat(
                     cetra_column::FlatColumn::try_new(
-                        cetra_column::FlatData::FixedBytes16(vec![t1, t2]),
+                        cetra_column::FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![
+                            t1, t2,
+                        ])),
                         None,
                     )
                     .unwrap(),
                 ),
                 "span_id" => cetra_column::Column::Flat(
                     cetra_column::FlatColumn::try_new(
-                        cetra_column::FlatData::FixedBytes8(vec![s1, s2]),
+                        cetra_column::FlatData::FixedBytes8(cetra_column::FixedBytes::from(vec![
+                            s1, s2,
+                        ])),
                         None,
                     )
                     .unwrap(),

@@ -7,13 +7,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use cetra_column::{
-    Batch, Bitmap, CancelToken, Column, ColumnError, DataType, FlatColumn, FlatData, MapData,
-    Reservation, ScalarValue, Schema, Selection, Utf8Data,
+    Batch, Bitmap, CancelToken, Column, ColumnError, DataType, FixedBytes, FlatColumn, FlatData,
+    MapData, Reservation, ScalarValue, Schema, Selection, Utf8Data,
 };
 use cetra_core::enums::SpanStatus;
 use cetra_core::ids::ProjectId;
 use cetra_core::names::{environment, metadata_key};
 use cetra_core::schema::{spans, traces};
+use cetra_format::format::{BLOCK_FLAG_ALL_NULL, BLOCK_FLAG_CONST_EMPTY_COLLECTION};
+use cetra_format::{Encoding, ZonePred, ZoneValue, zone_map_may_match};
 use cetra_query::exec::sort_window::ExternalSort;
 use cetra_query::exec::streaming::TopKSink;
 use cetra_query::exec::{
@@ -21,8 +23,6 @@ use cetra_query::exec::{
     ScanSpec, SortKey, TimeRangeHint, collect_expr_map_projections, run_pipeline,
 };
 use cetra_query::{BinaryOp, EvalContext, Expr, QueryError, eval_filter};
-use cetra_statam::format::{BLOCK_FLAG_ALL_NULL, BLOCK_FLAG_CONST_EMPTY_COLLECTION};
-use cetra_statam::{Encoding, ZonePred, ZoneValue, zone_map_may_match};
 use chrono::NaiveDate;
 
 use crate::catalog::{FileMeta, FileTable};
@@ -32,8 +32,8 @@ use crate::objects::StorageIo;
 use crate::partials::MergeColumns;
 use crate::verify::Suspects;
 
+use super::cetra_source::{CetraSource, load_cached_statam_meta, map_statam_err};
 use super::metadata_cache::MetadataCache;
-use super::statam_source::{StatamSource, load_cached_statam_meta, map_statam_err};
 
 use super::{
     BufferedBatchStream, DAY_NS, HashPartitionedSortSink, TimeBounds, apply_tombstones_and_filters,
@@ -486,7 +486,9 @@ impl TracesSource {
             if exclude_eval
                 && let Some(env_idx) = meta.schema_meta.schema.index_of(traces::ENVIRONMENT)
             {
-                if meta.schema_meta.schema.fields()[env_idx].data_type != DataType::Utf8 {
+                if meta.schema_meta.schema.fields()[env_idx].data_type
+                    != cetra_format::PhysicalType::Utf8
+                {
                     return Ok(true);
                 }
                 let Some(cd) = meta.col_dir.get(env_idx) else {
@@ -504,7 +506,7 @@ impl TracesSource {
                     for blk in blocks {
                         if zone_map_may_match(
                             blk,
-                            &DataType::Utf8,
+                            &cetra_format::PhysicalType::Utf8,
                             cd.col_flags,
                             &env_pred,
                             dict.as_ref(),
@@ -518,7 +520,10 @@ impl TracesSource {
             if exclude_experiments
                 && let Some(meta_idx) = meta.schema_meta.schema.index_of(traces::METADATA)
             {
-                if meta.schema_meta.schema.fields()[meta_idx].data_type != DataType::MapUtf8 {
+                if !meta.schema_meta.schema.fields()[meta_idx]
+                    .data_type
+                    .is_map_utf8()
+                {
                     return Ok(true);
                 }
                 if let Some(sm) = meta
@@ -762,7 +767,7 @@ impl TracesSource {
 
         let mut partial_streams: Vec<Box<dyn PartitionStream>> = Vec::new();
         if !clean_files.is_empty() {
-            let statam_src = Arc::new(StatamSource::new(
+            let statam_src = Arc::new(CetraSource::new(
                 self.io.clone(),
                 FileTable::Traces,
                 Arc::clone(&self.schema),
@@ -775,7 +780,7 @@ impl TracesSource {
             partial_streams.extend(statam_src.open_partitions(&file_spec, ctx)?);
         }
         for (pending, group_files) in gated.into_values() {
-            let statam_src = Arc::new(StatamSource::new(
+            let statam_src = Arc::new(CetraSource::new(
                 self.io.clone(),
                 FileTable::Traces,
                 Arc::clone(&self.schema),
@@ -1348,7 +1353,7 @@ impl TracesSource {
             CandidateSource::File(file) => {
                 let pending =
                     applicable(&self.deletions, Some(file.deletions_applied_seq), i64::MIN);
-                let statam_src = StatamSource::new(
+                let statam_src = CetraSource::new(
                     self.io.clone(),
                     FileTable::Traces,
                     Arc::clone(&self.schema),
@@ -3872,7 +3877,7 @@ impl ColBuilder {
             Self::Fixed16(vals) => {
                 let vals = std::mem::take(vals);
                 Ok(Column::Flat(FlatColumn::try_new(
-                    FlatData::FixedBytes16(vals),
+                    FlatData::FixedBytes16(FixedBytes::from(vals)),
                     None,
                 )?))
             }
@@ -3880,7 +3885,7 @@ impl ColBuilder {
                 let vals = std::mem::take(vals);
                 let nulls = nulls.take();
                 Ok(Column::Flat(FlatColumn::try_new(
-                    FlatData::FixedBytes8(vals),
+                    FlatData::FixedBytes8(FixedBytes::from(vals)),
                     nulls,
                 )?))
             }
@@ -5490,7 +5495,7 @@ mod tests {
             }
             TraceColumn::RootSpanId => {
                 let mut nulls = Bitmap::new_ones(n);
-                let mut vals = Vec::with_capacity(n);
+                let mut vals = FixedBytes::<8>::with_capacity(n);
                 for (i, acc) in rows.iter().enumerate() {
                     match &acc.slots[slot_idx] {
                         Some(Acc::RankedFixed8(r)) => vals.push(r.value),
@@ -5676,7 +5681,10 @@ mod tests {
         Batch::try_new_all(
             Arc::clone(schema),
             vec![
-                Column::Flat(FlatColumn::try_new(FlatData::FixedBytes16(trace_ids), None).unwrap()),
+                Column::Flat(
+                    FlatColumn::try_new(FlatData::FixedBytes16(FixedBytes::from(trace_ids)), None)
+                        .unwrap(),
+                ),
                 Column::Flat(
                     FlatColumn::try_new(
                         FlatData::TimestampNs {
@@ -5690,7 +5698,7 @@ mod tests {
                 Column::Flat(FlatColumn::try_new(FlatData::Bool(has_roots), None).unwrap()),
                 Column::Flat(
                     FlatColumn::try_new(
-                        FlatData::FixedBytes8(root_span_ids),
+                        FlatData::FixedBytes8(FixedBytes::from(root_span_ids)),
                         Some(Bitmap::new_zeroed(rows.len())),
                     )
                     .unwrap(),
@@ -5848,7 +5856,7 @@ mod tests {
                 TraceColumn::Name => str_col(|r| Some(r.name.as_str())),
                 TraceColumn::RootSpanId => {
                     let mut nulls = Bitmap::new_ones(n);
-                    let mut vals = Vec::with_capacity(n);
+                    let mut vals = FixedBytes::<8>::with_capacity(n);
                     for (i, r) in rows.iter().enumerate() {
                         match r.root_span_id {
                             Some(b) => vals.push(b),
@@ -6392,8 +6400,11 @@ mod tests {
             Arc::clone(&null_typed_schema),
             vec![
                 Column::Flat(
-                    FlatColumn::try_new(FlatData::FixedBytes16(vec![tid(1), tid(2)]), None)
-                        .unwrap(),
+                    FlatColumn::try_new(
+                        FlatData::FixedBytes16(FixedBytes::from(vec![tid(1), tid(2)])),
+                        None,
+                    )
+                    .unwrap(),
                 ),
                 Column::Flat(FlatColumn::try_new(FlatData::I64(vec![100, 200]), None).unwrap()),
                 Column::Flat(
@@ -7124,9 +7135,9 @@ mod tests {
         use object_store::path::Path as ObjectPath;
 
         use crate::catalog::FileId;
+        use crate::format_io::write_file_batch;
         use crate::memtable::Memtable;
         use crate::partials::partials_from_spans_batch;
-        use crate::statam_io::write_file_batch;
         use crate::test_support::{span_row, span_rows};
         use crate::wal::Table;
 
@@ -7372,9 +7383,9 @@ mod tests {
         use uuid::Uuid;
 
         use crate::catalog::FileId;
+        use crate::format_io::write_file_batch;
         use crate::memtable::Memtable;
         use crate::partials::partials_from_spans_batch;
-        use crate::statam_io::write_file_batch;
         use crate::test_support::{span_row, span_rows};
         use crate::wal::Table;
 
@@ -7428,14 +7439,14 @@ mod tests {
 
         // L0 clean prod file (empty metadata, environment = "production")
         let l0_clean = write_trace_file(
-            "tables/traces/l0_clean.statam",
+            "tables/traces/l0_clean.cetra",
             0,
             partials_from_spans_batch(&span_rows(&[make_span(1, 0, 10, Some("production"), &[])]))
                 .unwrap(),
         );
         // L1 compacted clean file with shredded non-experiment metadata + empty residual
         let l1_clean = write_trace_file(
-            "tables/traces/l1_clean.statam",
+            "tables/traces/l1_clean.cetra",
             1,
             partials_from_spans_batch(&span_rows(&[
                 make_span(2, 0, 20, Some("production"), &[("team", "core")]),
@@ -7558,7 +7569,7 @@ mod tests {
 
         // 4. Eval span on disk (L0) -> true iff exclude_eval.
         let l0_eval = write_trace_file(
-            "tables/traces/l0_eval.statam",
+            "tables/traces/l0_eval.cetra",
             0,
             partials_from_spans_batch(&span_rows(&[make_span(
                 6,
@@ -7627,7 +7638,7 @@ mod tests {
 
         // 6. Experiment span on disk (L0 unshredded + L1 shredded) -> true iff exclude_experiments.
         let l0_exp = write_trace_file(
-            "tables/traces/l0_exp.statam",
+            "tables/traces/l0_exp.cetra",
             0,
             partials_from_spans_batch(&span_rows(&[make_span(
                 8,
@@ -7639,7 +7650,7 @@ mod tests {
             .unwrap(),
         );
         let l1_exp = write_trace_file(
-            "tables/traces/l1_exp.statam",
+            "tables/traces/l1_exp.cetra",
             1,
             partials_from_spans_batch(&span_rows(&[make_span(
                 9,
@@ -7679,17 +7690,17 @@ mod tests {
         use std::collections::HashSet;
 
         use cetra_core::span::Span;
+        use cetra_format::{CetraFileMeta, SliceReader};
         use cetra_query::exec::{CollectSink, ExecMetrics, SpillManager, WorkerPool};
-        use cetra_statam::{SliceReader, StatamFileMeta};
         use object_store::ObjectStore;
         use object_store::ObjectStoreExt;
         use object_store::path::Path as ObjectPath;
         use uuid::Uuid;
 
         use crate::catalog::FileId;
+        use crate::format_io::write_file_batch;
         use crate::memtable::Memtable;
         use crate::partials::partials_from_spans_batch;
-        use crate::statam_io::write_file_batch;
         use crate::test_support::{Call, ChaosStore, span_row, span_rows};
         use crate::wal::Table;
 
@@ -7720,7 +7731,7 @@ mod tests {
         let write_l0_file = |idx: usize, spans: Vec<Span>| -> Arc<FileMeta> {
             let batch = partials_from_spans_batch(&span_rows(&spans)).unwrap();
             let written = write_file_batch(FileTable::Traces, 0, &[Arc::new(batch)]).unwrap();
-            let path = format!("tables/traces/nf_l0_{idx:02}.statam");
+            let path = format!("tables/traces/nf_l0_{idx:02}.cetra");
             let size = written.bytes.len() as u64;
             rt.block_on(inner.put(
                 &ObjectPath::from(path.as_str()),
@@ -7728,14 +7739,14 @@ mod tests {
             ))
             .unwrap();
             let meta = Arc::new(
-                StatamFileMeta::read_from_with_hint(
+                CetraFileMeta::read_from_with_hint(
                     &SliceReader::new(written.bytes),
                     Some(written.footer_size.max(8)),
                 )
                 .unwrap(),
             );
             let id = FileId::new_v7();
-            cache.insert_statam(id, meta);
+            cache.insert_cetra(id, meta);
             Arc::new(FileMeta {
                 id,
                 table: FileTable::Traces,
@@ -8156,17 +8167,17 @@ mod tests {
         use std::collections::HashSet;
 
         use cetra_core::span::Span;
+        use cetra_format::{CetraFileMeta, SliceReader};
         use cetra_query::exec::{CollectSink, ExecMetrics, SpillManager, WorkerPool};
-        use cetra_statam::{SliceReader, StatamFileMeta};
         use object_store::ObjectStore;
         use object_store::ObjectStoreExt;
         use object_store::path::Path as ObjectPath;
         use uuid::Uuid;
 
         use crate::catalog::FileId;
+        use crate::format_io::write_file_batch;
         use crate::memtable::Memtable;
         use crate::partials::partials_from_spans_batch;
-        use crate::statam_io::write_file_batch;
         use crate::test_support::{Call, ChaosStore, span_row, span_rows};
         use crate::wal::Table;
 
@@ -8197,7 +8208,7 @@ mod tests {
         let write_l0_file = |idx: usize, spans: Vec<Span>| -> Arc<FileMeta> {
             let batch = partials_from_spans_batch(&span_rows(&spans)).unwrap();
             let written = write_file_batch(FileTable::Traces, 0, &[Arc::new(batch)]).unwrap();
-            let path = format!("tables/traces/of_l0_{idx:02}.statam");
+            let path = format!("tables/traces/of_l0_{idx:02}.cetra");
             let size = written.bytes.len() as u64;
             rt.block_on(inner.put(
                 &ObjectPath::from(path.as_str()),
@@ -8205,14 +8216,14 @@ mod tests {
             ))
             .unwrap();
             let meta = Arc::new(
-                StatamFileMeta::read_from_with_hint(
+                CetraFileMeta::read_from_with_hint(
                     &SliceReader::new(written.bytes),
                     Some(written.footer_size.max(8)),
                 )
                 .unwrap(),
             );
             let id = FileId::new_v7();
-            cache.insert_statam(id, meta);
+            cache.insert_cetra(id, meta);
             Arc::new(FileMeta {
                 id,
                 table: FileTable::Traces,
@@ -8664,16 +8675,16 @@ mod tests {
         use std::collections::BTreeSet;
 
         use cetra_core::span::Span;
+        use cetra_format::{CetraFileMeta, SliceReader};
         use cetra_query::exec::{CollectSink, ExecMetrics, SpillManager, WorkerPool};
-        use cetra_statam::{SliceReader, StatamFileMeta};
         use object_store::ObjectStore;
         use object_store::ObjectStoreExt;
         use object_store::path::Path as ObjectPath;
 
         use crate::catalog::FileId;
+        use crate::format_io::write_file_batch;
         use crate::memtable::Memtable;
         use crate::partials::partials_from_spans_batch;
-        use crate::statam_io::write_file_batch;
         use crate::test_support::{span_row, span_rows};
         use crate::wal::Table;
 
@@ -8737,14 +8748,14 @@ mod tests {
                 ))
                 .unwrap();
                 let meta = Arc::new(
-                    StatamFileMeta::read_from_with_hint(
+                    CetraFileMeta::read_from_with_hint(
                         &SliceReader::new(written.bytes),
                         Some(written.footer_size.max(8)),
                     )
                     .unwrap(),
                 );
                 let id = FileId::new_v7();
-                cache.insert_statam(id, meta);
+                cache.insert_cetra(id, meta);
                 Arc::new(FileMeta {
                     id,
                     table: FileTable::Traces,
@@ -8949,16 +8960,16 @@ mod tests {
     #[test]
     fn widening_newest_first_skips_empty_first_slice_and_short_circuits_second_slice() {
         use cetra_core::span::Span;
+        use cetra_format::{CetraFileMeta, SliceReader};
         use cetra_query::exec::{CollectSink, ExecMetrics, SpillManager, WorkerPool};
-        use cetra_statam::{SliceReader, StatamFileMeta};
         use object_store::ObjectStore;
         use object_store::ObjectStoreExt;
         use object_store::path::Path as ObjectPath;
 
         use crate::catalog::FileId;
+        use crate::format_io::write_file_batch;
         use crate::memtable::Memtable;
         use crate::partials::partials_from_spans_batch;
-        use crate::statam_io::write_file_batch;
         use crate::test_support::{Call, ChaosStore, span_row, span_rows};
         use crate::wal::Table;
 
@@ -8987,14 +8998,14 @@ mod tests {
             ))
             .unwrap();
             let meta = Arc::new(
-                StatamFileMeta::read_from_with_hint(
+                CetraFileMeta::read_from_with_hint(
                     &SliceReader::new(written.bytes),
                     Some(written.footer_size.max(8)),
                 )
                 .unwrap(),
             );
             let id = FileId::new_v7();
-            cache.insert_statam(id, meta);
+            cache.insert_cetra(id, meta);
             Arc::new(FileMeta {
                 id,
                 table: FileTable::Traces,
