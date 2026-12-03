@@ -15,6 +15,8 @@ pub mod format;
 pub mod gdpr;
 pub mod hooks;
 pub mod io;
+#[cfg(feature = "object_store")]
+pub mod object_store_io;
 pub(crate) mod parallel;
 pub mod payload;
 pub mod reader;
@@ -87,6 +89,8 @@ pub use io::{
     SimulatedS3Reader, SliceReader, SubRangeReader, simulate_wave_latency_ms,
 };
 pub use io::{PackLocation, format_pack_uuid, resolve_pack_location};
+#[cfg(feature = "object_store")]
+pub use object_store_io::{ObjectStorePackResolver, ObjectStoreRangeReader};
 pub use parallel::{ExecutorScopeGuard, TaskExecutor, enter_executor_scope};
 pub use payload::{
     PayloadRefRow, decode_payload_refs,

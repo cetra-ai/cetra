@@ -1078,13 +1078,16 @@ name = "cetra-format"
 version = "0.1.0"
 dependencies = [
  "arrow",
+ "async-trait",
  "blake3",
  "bytes",
  "crc32c",
  "flate2",
  "foldhash",
+ "futures",
  "lz4_flex",
  "memchr",
+ "object_store",
  "parquet",
  "proptest",
  "rand 0.10.4",

@@ -462,6 +462,11 @@ check-format-boundary:
       echo "cetra-format must not pull ruzstd on native targets (wasm32-only decoder)" >&2
       exit 1
     fi
+    object_store_cloud=$(cargo tree --locked -p cetra-format --features object_store --edges normal --prefix none | awk '{print $1}' | grep -E '^(tokio|reqwest|walkdir|rustls)(-|$)' || true)
+    if [ -n "$object_store_cloud" ]; then
+      echo "cetra-format's object_store feature must not pull tokio, reqwest, walkdir or rustls (00-design.md § 2.1): $object_store_cloud" >&2
+      exit 1
+    fi
 
 # Install the Rust 1.88.0 MSRV toolchain (and its wasm32 target) for cetra-format checks.
 format-msrv-toolchain:
@@ -476,6 +481,8 @@ format-wasm-toolchain:
 check-format-msrv:
     RUSTFLAGS="" cargo +1.88.0 check --locked -p cetra-format --lib --tests
     RUSTFLAGS="" cargo +1.88.0 check --locked -p cetra-format --no-default-features --lib
+    RUSTFLAGS="" cargo +1.88.0 check --locked -p cetra-format --features object_store --lib --tests
+    RUSTFLAGS="" cargo +1.88.0 check --locked -p cetra-format --no-default-features --features object_store --lib
     RUSTFLAGS="" cargo +1.88.0 check --locked --target wasm32-unknown-unknown -p cetra-format --no-default-features --lib
 
 # Check cetra-format's read-only wasm32 build and its native no-write build with warnings denied.
