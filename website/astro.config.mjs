@@ -74,10 +74,6 @@ export default defineConfig({
                   label: "Get started",
                   items: [
                     { label: "Quickstart", link: "/docs/get-started/quickstart/" },
-                    {
-                      label: "Set up with a coding agent",
-                      link: "/docs/get-started/coding-agent/",
-                    },
                     { label: "Instrument your app", link: "/docs/get-started/instrument/" },
                     { label: "Navigating the UI", link: "/docs/get-started/ui/" },
                   ],

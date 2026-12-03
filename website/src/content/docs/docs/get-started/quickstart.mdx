@@ -1,19 +1,79 @@
 ---
 title: Quickstart
-description: Start cetra in the cloud or locally, send a traced LLM call, and inspect prompts, tokens, and cost in under five minutes.
+description: Set up cetra with your coding agent or manually, send a traced LLM call, and inspect prompts, tokens, and cost in under five minutes.
 ---
 
 import { Image } from "astro:assets";
 import { Aside, TabItem, Tabs } from "@astrojs/starlight/components";
 import quickstartTrace from "../../../../assets/screenshots/quickstart-trace.png";
 
-Send your first traced LLM call to cetra and inspect the span tree, messages, token usage, and computed cost in the UI.
+Send your first traced LLM call to cetra — either automatically with your coding agent or manually with the Python or TypeScript SDK.
 
-<Aside type="tip" title="Using a coding agent?">
-  Run `npx @cetra-ai/cli@latest init` in your repo to configure `.env`, install the cetra skill, and get a prompt for Claude Code, Codex, or Cursor. See [Set up with a coding agent](/docs/get-started/coding-agent/).
+## Fastest path: set up with your coding agent
+
+If you use Claude Code, Codex, Cursor, or another coding agent, `@cetra-ai/cli` (Node.js 22.12+) links your repo, writes `.env`, installs the cetra agent skill, and prints a prompt that wires up and verifies tracing automatically.
+
+<Tabs syncKey="deploy">
+  <TabItem label="cetra Cloud">
+
+Run `init` from the root of your application repository:
+
+```bash
+npx @cetra-ai/cli@latest init
+```
+
+On a new repo with no `--url` (or `CETRA_URL`), `init` opens your browser to sign in to **cetra Cloud** (`https://app.cetra.sh`, 100,000 free spans and scores per month), lets you pick a project, and asks you to approve the short device code shown in the terminal (e.g. `ABCD-EFGH`).
+
+  </TabItem>
+  <TabItem label="Self-hosted">
+
+Pass `--url` to connect to your own cetra instance:
+
+```bash
+npx @cetra-ai/cli@latest init --url http://localhost:8080
+```
+
+If nothing responds at a `localhost` URL, `init` offers to start a local server for you (pass `--yes` to accept without prompting). It runs `cetra serve` if `cetra` is on your `PATH`, or starts a `cetra-local` Docker container otherwise — bound to `127.0.0.1` only. On first start, it creates an admin account (`admin@cetra.local` by default) and prints the generated password once in interactive terminals (reset it later with `cetra admin reset-password <EMAIL>`).
+
+  </TabItem>
+</Tabs>
+
+Once `init` finishes, paste the prompt it prints into your coding agent:
+
+```text
+Add cetra tracing to this app.
+
+1. Read the cetra skill (.claude/skills/cetra or .agents/skills/cetra). If it is not there, read https://cetra.sh/llms.txt.
+2. Find the app's language and LLM libraries, and install the cetra SDK with the matching extras or instrumentations. Call init once at startup. The API key and URL are CETRA_API_KEY and CETRA_BASE_URL in .env: load that file the way the app loads its settings. Never paste the key into code or chat.
+3. Run the app, or its tests, once so that it makes at least one LLM call. Flush before exit in short scripts.
+4. Check that traces arrived:
+   npx @cetra-ai/cli query "SELECT trace_id, name, start_time, span_count, llm_count, error_count FROM traces ORDER BY start_time DESC LIMIT 5" --since 15m --json
+   If it returns no rows, follow the troubleshooting steps of the skill.
+5. Tell me what you changed, and give me this link: <TRACES_URL>
+```
+
+### What `init` writes
+
+| File | Purpose | Safe to commit? |
+|---|---|---|
+| `.env` (`0600`) | Sets `CETRA_BASE_URL` and `CETRA_API_KEY` without disturbing other lines or comments. | No (added to `.gitignore`) |
+| `.cetra/project.json` | Links the directory to your server, org, and project slug. Contains no secrets. | Yes |
+| `~/.config/cetra/credentials.toml` (`0600`, Linux; OS config dir on macOS/Windows) | Stores a 90-day read-only personal token for `query` (shared with the `cetra` binary). | No (outside repo) |
+| `.claude/skills/cetra/` & `.agents/skills/cetra/` | Installs the cetra skill so your agent knows exact SDK APIs. Pass `--no-skill` to skip. | Optional |
+
+You can re-run the verification query yourself any time with `npx @cetra-ai/cli query` (if your token expires with exit code `4`, run `npx @cetra-ai/cli login`). See the [cetra-cli reference](/docs/reference/cetra-cli/) for all flags, or [Claude Code](/docs/integrations/claude-code/) if you want to trace your coding agent itself instead of your app.
+
+<Aside>
+  **Two CLIs, two jobs:** `npx @cetra-ai/cli` is the Node.js helper for repo setup (`init`), authentication (`login`), and SQL checks (`query`). The `cetra` binary is the Rust server itself (`cetra serve`, admin commands, backups — see the [CLI reference](/docs/reference/cli/)).
 </Aside>
 
-## 1. Choose where cetra runs
+---
+
+## Or set up manually
+
+Prefer to wire tracing yourself or inspect the exact SDK code first? Follow the two steps below.
+
+### 1. Choose where cetra runs
 
 <Tabs syncKey="deploy">
   <TabItem label="cetra Cloud">
@@ -61,7 +121,7 @@ By default, cetra serves the UI, API, and OTLP/HTTP on `:8080` (plus standard OT
   </TabItem>
 </Tabs>
 
-## 2. Trace an LLM call
+### 2. Trace an LLM call
 
 Install the SDK with OpenAI auto-instrumentation and run a minimal script. Every completion captures messages, model parameters, token counts, latency, and computed USD cost automatically.
 
@@ -210,11 +270,13 @@ await flush();
 
 Using Anthropic, Vercel AI SDK, LangChain, Bedrock, or another stack? Pick your library under [Integrations](/docs/integrations/).
 
-## 3. Inspect the trace
+---
 
-Open your project in the UI and go to **Traces** (`g` then `t`). Click `answer_question` to inspect the span tree on the left and the selected span's chat messages, token breakdown, and cost on the right.
+## Inspect the trace
 
-<Image src={quickstartTrace} alt="A trace opened in the cetra UI showing the nested span tree on the left and the selected span's messages, token counts, and cost on the right." />
+Open your project in the UI and go to **Traces** (`g` then `t`). Click a trace to inspect its span tree on the left and the selected span's chat messages, token breakdown, and cost on the right.
+
+<Image src={quickstartTrace} alt="A trace opened in the cetra UI showing the nested span tree on the left and the selected LLM span's chat messages, token counts, and cost on the right." />
 
 ## Nothing showing up?
 
