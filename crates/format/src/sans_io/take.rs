@@ -16,7 +16,9 @@ use super::{OpenedPackToc, PackOpenMachine, PackOpenStep};
 use crate::FormatError;
 use crate::bitmap::Bitmap;
 use crate::column::DecodedBatch;
-use crate::format::{BLOCK_FRAME_HEADER_LEN, COL_FLAG_HAS_FILE_DICT, Encoding, LocalityGroup};
+use crate::format::{
+    BLOCK_FRAME_HEADER_LEN, BlockEntry, COL_FLAG_HAS_FILE_DICT, Encoding, LocalityGroup,
+};
 use crate::hooks::{CancelFlag, MemoryBudget};
 use crate::io::{PackLocation, RangeReader, StagedRangeReader, resolve_pack_location};
 use crate::parallel::{MAX_PARALLEL_THREADS, TaskExecutor, enter_executor_scope};
@@ -360,6 +362,9 @@ struct TouchedRg {
     rg_bytes: u64,
     need_l0_payload: bool,
     dict_cols: Vec<usize>,
+    /// The mini-blocks with their row masks and decoded payload refs, filled by the first pass of
+    /// a wave's payload stage (`decode_rg_refs`) and moved into the `PreparedRg` by `prepare_rg`.
+    active_mbs: Vec<ActiveMiniBlock>,
 }
 
 /// A row group whose payload references are decoded and whose L0 directory is loaded.
@@ -385,11 +390,15 @@ struct WaveCtx {
     prepared: VecDeque<PreparedRg>,
     /// The embedded pack being opened by a [`PackOpenMachine`], with its `pack_id`.
     open: Option<(PackOpenMachine, [u8; 16])>,
+    /// Whether the payload refs of every row group of `rgs` are decoded (the first pass of the
+    /// payload stage).
+    refs_decoded: bool,
     /// The payload units of the wave, planned once its row groups are prepared.
     units: Option<VecDeque<PayloadUnit>>,
     /// The unit being materialized (kept across `Need` requests).
     unit: Option<PayloadUnit>,
-    out: Vec<DecodedBatch>,
+    /// The materialized batches of the wave, each with the bytes reserved for it on the budget.
+    out: Vec<(DecodedBatch, usize)>,
 }
 
 /// One payload unit of a wave, in `take_rows_inner`'s order: row groups that share one
@@ -780,7 +789,7 @@ impl TakeRowsMachine {
                 self.phase = Phase::Done;
                 return Ok(ScanStep::Done);
             };
-            match self.advance_wave(&mut wave, cancel)? {
+            match self.advance_wave(&mut wave, cancel, budget.as_deref_mut())? {
                 Progress::Need(awaiting) => {
                     let step = awaiting.step();
                     self.wave = Some(wave);
@@ -790,17 +799,19 @@ impl TakeRowsMachine {
                 Progress::Done => {
                     self.evict_staged();
                     let out = std::mem::take(&mut wave.out);
-                    self.queue_ready(out, budget.as_deref_mut())?;
+                    self.queue_ready(out);
                 }
             }
         }
     }
 
-    /// Advances one wave as far as its staged bytes allow.
+    /// Advances one wave as far as its staged bytes allow. Each row group's (or payload sub-wave's)
+    /// batches are reserved on `budget` right after they are materialized.
     fn advance_wave(
-        &self,
+        &mut self,
         wave: &mut WaveCtx,
         cancel: Option<&Arc<dyn CancelFlag>>,
+        mut budget: Option<&mut (dyn MemoryBudget + '_)>,
     ) -> Result<Progress, FormatError> {
         if wave.block_cache.is_none() {
             if let Some(awaiting) = self.stage_blocks(wave)? {
@@ -837,7 +848,7 @@ impl TakeRowsMachine {
                     .into_iter()
                     .map(|(mb_idx, local)| (mb_idx, local, None, HashMap::new()))
                     .collect();
-                let mut batches = self.inner_reader.materialize_take_mbs(
+                let batches = self.inner_reader.materialize_take_mbs(
                     rg.rg_idx,
                     take_mbs,
                     &rg.plan,
@@ -849,13 +860,22 @@ impl TakeRowsMachine {
                     &block_reader,
                     self.read_threads,
                 )?;
-                wave.out.append(&mut batches);
+                self.reserve_into(batches, &mut wave.out, budget.as_deref_mut())?;
             }
             return Ok(Progress::Done);
         }
 
-        // Payload stage: decode references and load L0 directories, RG by RG.
-        while let Some(rg) = wave.rgs.front() {
+        // Payload stage. Pass one decodes the payload references of every row group of the wave
+        // (no I/O: the blocks are already fetched), as `take_rows_inner` does.
+        if !wave.refs_decoded {
+            for rg in wave.rgs.iter_mut() {
+                check_cancel(cancel)?;
+                self.decode_rg_refs(rg, &block_reader)?;
+            }
+            wave.refs_decoded = true;
+        }
+        // Pass two collects the chunk refs and loads the L0 directories, RG by RG.
+        while let Some(rg) = wave.rgs.front_mut() {
             check_cancel(cancel)?;
             match self.prepare_rg(rg, &block_reader)? {
                 PrepStep::Need(awaiting) => return Ok(Progress::Need(awaiting)),
@@ -909,7 +929,13 @@ impl TakeRowsMachine {
                     reason: "missing take payload unit",
                 });
             };
-            match self.advance_unit(&mut unit, &mut wave.out, &block_reader, cancel)? {
+            match self.advance_unit(
+                &mut unit,
+                &mut wave.out,
+                &block_reader,
+                cancel,
+                budget.as_deref_mut(),
+            )? {
                 Progress::Need(awaiting) => {
                     wave.unit = Some(unit);
                     return Ok(Progress::Need(awaiting));
@@ -1083,25 +1109,31 @@ impl TakeRowsMachine {
 
     /// Advances one payload unit; `Done` means its batches are in `out`.
     fn advance_unit(
-        &self,
+        &mut self,
         unit: &mut PayloadUnit,
-        out: &mut Vec<DecodedBatch>,
+        out: &mut Vec<(DecodedBatch, usize)>,
         block_reader: &BlockCacheReader,
         cancel: Option<&Arc<dyn CancelFlag>>,
+        budget: Option<&mut (dyn MemoryBudget + '_)>,
     ) -> Result<Progress, FormatError> {
         match unit {
-            PayloadUnit::Group(group) => self.advance_group(group, out, block_reader, cancel),
-            PayloadUnit::Split(split) => self.advance_split(split, out, block_reader, cancel),
+            PayloadUnit::Group(group) => {
+                self.advance_group(group, out, block_reader, cancel, budget)
+            }
+            PayloadUnit::Split(split) => {
+                self.advance_split(split, out, block_reader, cancel, budget)
+            }
         }
     }
 
     /// Stages and resolves a group's external packs, then materializes its row groups.
     fn advance_group(
-        &self,
+        &mut self,
         group: &mut GroupUnit,
-        out: &mut Vec<DecodedBatch>,
+        out: &mut Vec<(DecodedBatch, usize)>,
         block_reader: &BlockCacheReader,
         cancel: Option<&Arc<dyn CancelFlag>>,
+        budget: Option<&mut (dyn MemoryBudget + '_)>,
     ) -> Result<Progress, FormatError> {
         if group.resolved.is_none() {
             if let Some(awaiting) = self.stage_ext_packs(&group.ext)? {
@@ -1112,17 +1144,7 @@ impl TakeRowsMachine {
                     .resolve_external_pack_chunks(group.ext.clone(), self.read_threads)?,
             );
         }
-        let ext = group.resolved.as_mut().ok_or(FormatError::Corrupt {
-            reason: "missing resolved external chunks",
-        })?;
-        match self.materialize_prepared(
-            &mut group.rgs,
-            out,
-            ext,
-            group.ext_bytes,
-            block_reader,
-            cancel,
-        )? {
+        match self.materialize_prepared(group, out, block_reader, cancel, budget)? {
             Some(awaiting) => Ok(Progress::Need(awaiting)),
             None => Ok(Progress::Done),
         }
@@ -1130,11 +1152,12 @@ impl TakeRowsMachine {
 
     /// Materializes a split row group one payload sub-wave at a time, as `take_rows_inner` does.
     fn advance_split(
-        &self,
+        &mut self,
         split: &mut SplitUnit,
-        out: &mut Vec<DecodedBatch>,
+        out: &mut Vec<(DecodedBatch, usize)>,
         block_reader: &BlockCacheReader,
         cancel: Option<&Arc<dyn CancelFlag>>,
+        mut budget: Option<&mut (dyn MemoryBudget + '_)>,
     ) -> Result<Progress, FormatError> {
         loop {
             if split.sub.is_none() {
@@ -1221,7 +1244,7 @@ impl TakeRowsMachine {
                     (mb_idx, idxs, Some(sub_mask), p1)
                 })
                 .collect();
-            let mut batches = self.inner_reader.materialize_take_mbs(
+            let batches = self.inner_reader.materialize_take_mbs(
                 split.rg_idx,
                 take_mbs,
                 &split.plan,
@@ -1233,7 +1256,7 @@ impl TakeRowsMachine {
                 block_reader,
                 self.read_threads,
             )?;
-            out.append(&mut batches);
+            self.reserve_into(batches, out, budget.as_deref_mut())?;
             self.evict_staged();
         }
     }
@@ -1333,16 +1356,24 @@ impl TakeRowsMachine {
         self.cetra_need(&spans, prefetch)
     }
 
-    /// Decodes the payload references of one row group and loads its L0 directory when needed.
-    fn prepare_rg(
+    /// First pass of a wave's payload stage: builds the row masks of one row group and decodes its
+    /// payload references into `rg.active_mbs`. No I/O: the blocks are already fetched.
+    fn decode_rg_refs(
         &self,
-        rg: &TouchedRg,
+        rg: &mut TouchedRg,
         block_reader: &BlockCacheReader,
-    ) -> Result<PrepStep, FormatError> {
+    ) -> Result<(), FormatError> {
         let rg_idx = rg.rg_idx;
         let mut active_mbs: Vec<ActiveMiniBlock> = Vec::with_capacity(rg.mb_rows.len());
         for (mb_idx, local_indices) in &rg.mb_rows {
-            let mb_row_count = self.meta.rg_blocks(0, rg_idx)[*mb_idx].row_count as usize;
+            let mb_row_count = self
+                .meta
+                .rg_blocks(0, rg_idx)
+                .get(*mb_idx)
+                .ok_or(FormatError::Corrupt {
+                    reason: "mini-block index out of bounds",
+                })?
+                .row_count as usize;
             let mask = mask_from_indices(mb_row_count, local_indices);
             active_mbs.push((*mb_idx, mask, HashMap::new()));
         }
@@ -1353,9 +1384,21 @@ impl TakeRowsMachine {
             block_reader,
             self.read_threads,
         )?;
+        rg.active_mbs = active_mbs;
+        Ok(())
+    }
+
+    /// Second pass of a wave's payload stage: collects the chunk refs of one row group, loads its
+    /// L0 directory when needed, and measures its L0 chunks. Moves `rg.active_mbs` out when ready.
+    fn prepare_rg(
+        &self,
+        rg: &mut TouchedRg,
+        block_reader: &BlockCacheReader,
+    ) -> Result<PrepStep, FormatError> {
+        let rg_idx = rg.rg_idx;
         let (ext_by_pack, l0_cids) = self.inner_reader.collect_chunk_refs_for_mbs(
             rg_idx,
-            &active_mbs,
+            &rg.active_mbs,
             &self.proj_payload_cols,
             block_reader,
         )?;
@@ -1386,7 +1429,7 @@ impl TakeRowsMachine {
             mb_rows: rg.mb_rows.clone(),
             plan: Arc::clone(&rg.plan),
             l0_dir,
-            active_mbs,
+            active_mbs: std::mem::take(&mut rg.active_mbs),
             ext_by_pack,
             l0_cids,
             l0_chunk_bytes,
@@ -1541,15 +1584,18 @@ impl TakeRowsMachine {
     /// Reads the missing L0 frames, installs them, and materializes every prepared row group of the
     /// wave in order. Returns the pending request, or `None` once every row group is materialized.
     fn materialize_prepared(
-        &self,
-        prepared: &mut VecDeque<PreparedRg>,
-        out: &mut Vec<DecodedBatch>,
-        ext: &mut ResolvedChunks,
-        ext_bytes: (usize, usize),
+        &mut self,
+        group: &mut GroupUnit,
+        out: &mut Vec<(DecodedBatch, usize)>,
         block_reader: &BlockCacheReader,
         cancel: Option<&Arc<dyn CancelFlag>>,
+        mut budget: Option<&mut (dyn MemoryBudget + '_)>,
     ) -> Result<Option<Awaiting>, FormatError> {
-        while let Some(prep) = prepared.front() {
+        let ext_bytes = group.ext_bytes;
+        let ext = group.resolved.as_mut().ok_or(FormatError::Corrupt {
+            reason: "missing resolved external chunks",
+        })?;
+        while let Some(prep) = group.rgs.front() {
             check_cancel(cancel)?;
             ext.clear_l0();
             if !prep.l0_cids.is_empty() {
@@ -1562,7 +1608,7 @@ impl TakeRowsMachine {
                     return Ok(Some(awaiting));
                 }
             }
-            let prep = prepared.pop_front().ok_or(FormatError::Corrupt {
+            let prep = group.rgs.pop_front().ok_or(FormatError::Corrupt {
                 reason: "missing prepared take row group",
             })?;
             let take_mbs = prep
@@ -1571,7 +1617,7 @@ impl TakeRowsMachine {
                 .zip(prep.active_mbs)
                 .map(|((mb_idx, local), (_, mask, p1))| (mb_idx, local, Some(mask), p1))
                 .collect();
-            let mut batches = self.inner_reader.materialize_take_mbs(
+            let batches = self.inner_reader.materialize_take_mbs(
                 prep.rg_idx,
                 take_mbs,
                 &prep.plan,
@@ -1584,27 +1630,38 @@ impl TakeRowsMachine {
                 self.read_threads,
             )?;
             ext.clear_l0();
-            out.append(&mut batches);
+            self.reserve_into(batches, out, budget.as_deref_mut())?;
         }
         Ok(None)
     }
 
     /// Stages the uncovered `.cetra` spans of `spans` as one request, or `None` when all are staged.
+    /// A coalesced span with any missing byte is requested whole, as `fetch_coalesced_blocks` does
+    /// and as scan.rs `cetra_wave` does: cutting it around staged bytes would split one GET.
     fn cetra_need(
         &self,
         spans: &[Range<u64>],
         prefetch: Vec<([u8; 16], String)>,
     ) -> Result<Option<Awaiting>, FormatError> {
-        let missing = self.staged_cetra.missing_subranges(spans)?;
-        if missing.is_empty() {
+        let mut needed: Vec<Range<u64>> = Vec::new();
+        for span in spans {
+            if !self
+                .staged_cetra
+                .missing_subranges(std::slice::from_ref(span))?
+                .is_empty()
+            {
+                needed.push(span.clone());
+            }
+        }
+        if needed.is_empty() {
             return Ok(None);
         }
         Ok(Some(Awaiting::Ranges {
             target: IoTarget::Cetra,
-            wire: missing.clone(),
+            wire: needed.clone(),
             prefetch,
             dest: Dest::Cetra,
-            dest_ranges: missing,
+            dest_ranges: needed,
         }))
     }
 
@@ -1619,26 +1676,40 @@ impl TakeRowsMachine {
             })
     }
 
-    /// Moves batches of a finished wave into the ready queue, reserving their bytes on `budget`.
-    fn queue_ready(
+    /// Reserves the bytes of the batches one row group (or payload sub-wave) just materialized,
+    /// as `reserve_batches` does in `take_rows_inner` right after each one, and appends them to
+    /// `out` with the bytes they hold. A failed reservation reserves nothing for these batches.
+    fn reserve_into(
         &mut self,
         batches: Vec<DecodedBatch>,
-        mut budget: Option<&mut (dyn MemoryBudget + '_)>,
+        out: &mut Vec<(DecodedBatch, usize)>,
+        budget: Option<&mut (dyn MemoryBudget + '_)>,
     ) -> Result<(), FormatError> {
-        for batch in batches {
-            let reserved = match budget.as_deref_mut() {
-                Some(bud) => {
-                    let bytes = batch.memory_bytes();
-                    bud.try_grow(bytes)
-                        .map_err(|_| FormatError::MemoryExceeded)?;
-                    bytes
-                }
-                None => 0,
-            };
-            self.ready_reserved = self.ready_reserved.saturating_add(reserved);
-            self.ready.push_back((batch, reserved));
+        let budgeted = budget.is_some();
+        let sizes: Vec<usize> = batches.iter().map(DecodedBatch::memory_bytes).collect();
+        let bytes = sizes.iter().copied().fold(0usize, usize::saturating_add);
+        if let Some(bud) = budget
+            && bytes > 0
+        {
+            bud.try_grow(bytes)
+                .map_err(|_| FormatError::MemoryExceeded)?;
         }
+        if budgeted {
+            self.ready_reserved = self.ready_reserved.saturating_add(bytes);
+        }
+        out.extend(
+            batches
+                .into_iter()
+                .zip(sizes)
+                .map(|(batch, size)| (batch, if budgeted { size } else { 0 })),
+        );
         Ok(())
+    }
+
+    /// Moves the batches of a finished wave into the ready queue. Their bytes were reserved by
+    /// `reserve_into` as each row group was materialized.
+    fn queue_ready(&mut self, batches: Vec<(DecodedBatch, usize)>) {
+        self.ready.extend(batches);
     }
 
     /// Moves ready batches into the coalescing run; returns a merged batch when the run is full.
@@ -1763,6 +1834,34 @@ fn merged_ext_by_pack(prepared: &VecDeque<PreparedRg>) -> BTreeMap<u16, BTreeSet
 
 /// Partitions the touched row groups of `row_ids` into `.cetra` I/O waves of at most
 /// [`IO_WAVE_MAX_BYTES`] each, following `CetraReader::take_rows_inner`.
+/// The mini-block entry `mb` of one column's row group, or `Corrupt` when the index is out of
+/// bounds (the index comes from the file's directories, so it is checked rather than trusted).
+fn mini_block_at(blks: &[BlockEntry], mb: usize) -> Result<&BlockEntry, FormatError> {
+    blks.get(mb).ok_or(FormatError::Corrupt {
+        reason: "mini-block index out of bounds",
+    })
+}
+
+/// Whether any projected payload column of any row group of `group` has a non-null mini-block
+/// among the touched ones (`eligible_prefetch` of a wave). False without projected payload columns.
+fn any_non_null_payload(
+    meta: &CetraFileMeta,
+    group: &[TouchedRg],
+    proj_payload_cols: &[usize],
+) -> Result<bool, FormatError> {
+    for item in group {
+        for &cidx in proj_payload_cols {
+            let blks = meta.rg_blocks(cidx, item.rg_idx);
+            for (mb_idx, _) in &item.mb_rows {
+                if mini_block_at(blks, *mb_idx)?.encoding != Encoding::ConstNull {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
 fn plan_take_waves(
     meta: &CetraFileMeta,
     inner: &CetraReader,
@@ -1848,10 +1947,14 @@ fn plan_take_waves(
         for &pidx in plan.all_phys_cols() {
             if (meta.col_dir[pidx].col_flags & COL_FLAG_HAS_FILE_DICT) != 0 {
                 let blks = meta.rg_blocks(pidx, rg_idx);
-                if surviving_mbs
-                    .iter()
-                    .any(|&mb| blks[mb].encoding == Encoding::Dict)
-                {
+                let mut any_dict = false;
+                for &mb in &surviving_mbs {
+                    if mini_block_at(blks, mb)?.encoding == Encoding::Dict {
+                        any_dict = true;
+                        break;
+                    }
+                }
+                if any_dict {
                     dict_cols.push(pidx);
                 }
             }
@@ -1863,7 +1966,7 @@ fn plan_take_waves(
         let mut need_l0_payload = false;
         for &mb_idx in &surviving_mbs {
             for &pidx in plan.all_phys_cols() {
-                let blk = &meta.rg_blocks(pidx, rg_idx)[mb_idx];
+                let blk = mini_block_at(meta.rg_blocks(pidx, rg_idx), mb_idx)?;
                 if blk.stored_len > 0 {
                     let total = (BLOCK_FRAME_HEADER_LEN as u64)
                         .checked_add(u64::from(blk.stored_len))
@@ -1901,6 +2004,7 @@ fn plan_take_waves(
             rg_bytes,
             need_l0_payload,
             dict_cols,
+            active_mbs: Vec::new(),
         });
     }
 
@@ -1928,15 +2032,7 @@ fn plan_take_waves(
             wave_ranges.extend_from_slice(&item.ranges);
             wave_dict_cols.extend_from_slice(&item.dict_cols);
         }
-        let eligible_prefetch = !proj_payload_cols.is_empty()
-            && group.iter().any(|item| {
-                proj_payload_cols.iter().any(|&cidx| {
-                    let blks = meta.rg_blocks(cidx, item.rg_idx);
-                    item.mb_rows
-                        .iter()
-                        .any(|(mb_idx, _)| blks[*mb_idx].encoding != Encoding::ConstNull)
-                })
-            });
+        let eligible_prefetch = any_non_null_payload(meta, &group, proj_payload_cols)?;
         waves.push_back(WaveCtx {
             rgs: group.into(),
             wave_ranges,
@@ -1945,6 +2041,7 @@ fn plan_take_waves(
             block_cache: None,
             prepared: VecDeque::new(),
             open: None,
+            refs_decoded: false,
             units: None,
             unit: None,
             out: Vec::new(),
@@ -3146,6 +3243,48 @@ mod tests {
         assert_eq!(
             with_blob.gets, without_blob.gets,
             "a take of NULL blobs must read no L0P2 frames"
+        );
+    }
+
+    /// The budget is checked after each row group, as `take_rows_inner` does. A budget that the
+    /// first row group's batches exceed makes both sides fail with `MemoryExceeded` before the
+    /// later row groups are read, so the machine issues no more GETs than the reader.
+    #[cfg(feature = "write")]
+    #[test]
+    fn take_rows_machine_budget_is_checked_after_each_row_group() {
+        let shape = Shape {
+            row_group_size: Some(8),
+            ..DEFAULT_SHAPE
+        };
+        let file = write_l0_with(shape, |_| {});
+        let m = machine_side(
+            &file,
+            None,
+            &MIXED_ROWS,
+            &ScanRequest::default(),
+            None,
+            Some(1),
+            true,
+        );
+        let r = reference_side(
+            &file,
+            None,
+            &MIXED_ROWS,
+            &ScanRequest::default(),
+            1,
+            None,
+            Some(1),
+        );
+        assert_same_outcome(&m, &r);
+        assert!(
+            matches!(m.result, Err(FormatError::MemoryExceeded)),
+            "{:?}",
+            m.result
+        );
+        assert_eq!(
+            m.budget_after,
+            Some(0),
+            "the budget returns to its start size"
         );
     }
 

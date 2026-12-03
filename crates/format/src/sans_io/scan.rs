@@ -351,6 +351,9 @@ struct SubCtx<'a> {
     /// Batched mode only (reference `eval_phase1_mbs_batched_payload`): the CR01 branch (5b) is
     /// taken. Per-MB and Point evaluation never take it (reference `eval_phase1_mb` has no CR01).
     cr01_allowed: bool,
+    /// Projected payload columns (reference `proj_payload_cols`). The top_k Phase 1 passes an
+    /// empty list (reference top_k.rs 1506), so `any_projected` is false there.
+    proj_payload_cols: &'a [usize],
 }
 
 /// CNF substring evaluation over `active`, resumable across I/O yields (reference
@@ -588,6 +591,25 @@ impl SubstringBatch {
     }
 }
 
+/// The spans of `spans` that have at least one byte missing from `staged`, each returned whole.
+/// A span with a missing byte is requested in one GET, as `fetch_coalesced_blocks` does: cutting
+/// it around bytes staged earlier (lazy indexes, an earlier wave) would split one GET into several.
+fn spans_with_missing_bytes(
+    staged: &StagedRangeReader,
+    spans: &[Range<u64>],
+) -> Result<Vec<Range<u64>>, FormatError> {
+    let mut wanted = Vec::with_capacity(spans.len());
+    for span in spans {
+        if !staged
+            .missing_subranges(std::slice::from_ref(span))?
+            .is_empty()
+        {
+            wanted.push(span.clone());
+        }
+    }
+    Ok(wanted)
+}
+
 /// Pure-sync state machine executing a [`ScanRequest`] against an opened [`CetraFileMeta`].
 ///
 /// Manual `Debug` prints the state and counts only, never predicates, lookup values or payload.
@@ -602,7 +624,8 @@ pub struct ScanMachine {
     proj_schema: Arc<FormatSchema>,
     proj_indices: Vec<usize>,
     projected_structs: Arc<HashMap<usize, crate::reader::meta::ProjectedStructNode>>,
-    proj_payload_cols: Vec<usize>,
+    /// Shared so a Point or `Wave1` path can hold it while it takes `&mut self`.
+    proj_payload_cols: Arc<[usize]>,
     has_payload_proj: bool,
     map_proj_by_col: Arc<HashMap<usize, MapReadMode>>,
     time_col_idx: Option<usize>,
@@ -981,7 +1004,7 @@ impl ScanMachine {
             proj_schema,
             proj_indices,
             projected_structs,
-            proj_payload_cols,
+            proj_payload_cols: proj_payload_cols.into(),
             has_payload_proj,
             map_proj_by_col: Arc::new(map_proj_by_col),
             time_col_idx,
@@ -1023,14 +1046,34 @@ impl ScanMachine {
     }
 
     /// Advances the machine. Returns the next step; a batch is the only step that carries data.
-    /// After `Done`, every call returns `Done`. Checks `cancel` before any work.
+    /// After `Done`, every call returns `Done`, even if `cancel` was set later. Checks `cancel`
+    /// before any other work; a cancel seen in `TopKTake` fails the take like any other error.
     pub fn poll(
         &mut self,
         cancel: Option<&Arc<dyn CancelFlag>>,
         budget: Option<&mut (dyn MemoryBudget + '_)>,
     ) -> Result<ScanStep, FormatError> {
         let _exec_guard = enter_executor_scope(self.executor.as_ref());
-        check_cancel(cancel)?;
+        if matches!(self.state, ScanState::Done) {
+            return Ok(ScanStep::Done);
+        }
+        if let ScanState::TopKTake(take) = &self.state {
+            if let Err(err) = check_cancel(cancel) {
+                // Same failure path as `advance_top_k_take`: drop the taken batches and give the
+                // budget back to `res_before`.
+                let before = take.res_before;
+                self.state = ScanState::Failed;
+                self.pending = None;
+                if let (Some(b), Some(before)) = (budget, before)
+                    && b.size() > before
+                {
+                    b.shrink(b.size() - before);
+                }
+                return Err(err);
+            }
+        } else {
+            check_cancel(cancel)?;
+        }
         if let Some(pending) = &self.pending {
             return Ok(pending.step());
         }
@@ -1159,10 +1202,11 @@ impl ScanMachine {
         mut budget: Option<&mut (dyn MemoryBudget + '_)>,
     ) -> Result<ScanStep, FormatError> {
         loop {
-            check_cancel(cancel)?;
+            // The take checks `cancel` itself, and its errors roll the budget back to `res_before`.
             if matches!(self.state, ScanState::TopKTake(_)) {
                 return self.advance_top_k_take(cancel, budget.as_deref_mut());
             }
+            check_cancel(cancel)?;
             if self.remaining_limit == Some(0) {
                 self.state = ScanState::Done;
             }
@@ -1273,7 +1317,7 @@ impl ScanMachine {
         rg_idx: usize,
         surviving: &[usize],
     ) -> Result<bool, FormatError> {
-        for &cidx in &self.proj_payload_cols {
+        for &cidx in self.proj_payload_cols.iter() {
             for &mb in surviving {
                 if self.rg_blocks_at(cidx, rg_idx, mb)?.encoding != Encoding::ConstNull {
                     return Ok(true);
@@ -1312,16 +1356,7 @@ impl ScanMachine {
             plan_coalesced_blocks(raw, self.is_remote, self.staged_cetra.retained_tail_start())?;
         // A coalesced span with any missing byte is requested whole, as `fetch_coalesced_blocks`
         // does. Cutting it around bytes staged earlier (lazy indexes) would split one GET into two.
-        let mut spans: Vec<Range<u64>> = Vec::new();
-        for span in coalesced {
-            if !self
-                .staged_cetra
-                .missing_subranges(std::slice::from_ref(&span))?
-                .is_empty()
-            {
-                spans.push(span);
-            }
-        }
+        let spans = spans_with_missing_bytes(&self.staged_cetra, &coalesced)?;
         if spans.is_empty() {
             return Ok(None);
         }
@@ -1335,16 +1370,17 @@ impl ScanMachine {
         })))
     }
 
-    /// The pending wave that stages `ranges` (`.cetra` coordinates, exact) in the staged `.cetra`
-    /// reader, or `None` when every byte is staged (the `.cetra` half of `pack_spans_wave`).
+    /// The pending wave that stages `ranges` (`.cetra` coordinates) in the staged `.cetra` reader,
+    /// or `None` when every byte is staged (the `.cetra` half of `pack_spans_wave`). A range with
+    /// any missing byte is requested whole, as `cetra_wave` does.
     fn cetra_spans_wave(&self, ranges: &[Range<u64>]) -> Result<Option<Pending>, FormatError> {
-        let missing = self.staged_cetra.missing_subranges(ranges)?;
-        if missing.is_empty() {
+        let spans = spans_with_missing_bytes(&self.staged_cetra, ranges)?;
+        if spans.is_empty() {
             return Ok(None);
         }
         Ok(Some(Pending::Wire(PendingWire {
             target: IoTarget::Cetra,
-            ranges: missing,
+            ranges: spans,
             sink: Sink::Cetra,
             prefetch_packs: Vec::new(),
         })))
@@ -2557,12 +2593,14 @@ impl ScanMachine {
                         });
                     };
                     let PointEval { eval, retained } = &mut **pe;
+                    let proj_payload_cols = Arc::clone(&self.proj_payload_cols);
                     let ctx = SubCtx {
                         rg_idx: cur.rg_idx,
                         read_block: &cur.block_reader,
                         l0_local: cur.l0_parsed.as_deref(),
                         retained: &*retained,
                         cr01_allowed: false,
+                        proj_payload_cols: &proj_payload_cols,
                     };
                     if let SubOut::Need = self.step_sub_eval(eval, &ctx, cancel)? {
                         return Ok(NextMb::Need);
@@ -2593,28 +2631,31 @@ impl ScanMachine {
         }
     }
 
-    /// State 5: payload substring search of a filtered row group, after Wave 1 (`PerMb` and
-    /// `Batched` mode, stream.rs 1168-1240).
     /// Runs State 5 of `f` as far as its bytes are staged, in its mode. `SubOut::Need` leaves
-    /// `self.pending` set; the caller re-enters with the same `f`.
+    /// `self.pending` set; the caller re-enters with the same `f`. `proj_payload_cols` is the
+    /// projected list that `any_projected` reads: empty for top_k (reference top_k.rs 1506).
     fn drive_followup(
         &mut self,
         f: &mut Wave1Followup,
+        proj_payload_cols: &[usize],
         cancel: Option<&Arc<dyn CancelFlag>>,
     ) -> Result<SubOut, FormatError> {
         let subs = Arc::clone(&self.resolved_subs);
         match f.mode {
-            FollowupMode::PerMb => self.followup_per_mb(f, &subs, cancel),
-            FollowupMode::Batched => self.followup_batched(f, &subs, cancel),
+            FollowupMode::PerMb => self.followup_per_mb(f, &subs, proj_payload_cols, cancel),
+            FollowupMode::Batched => self.followup_batched(f, &subs, proj_payload_cols, cancel),
         }
     }
 
+    /// State 5: payload substring search of a filtered row group, after Wave 1 (`PerMb` and
+    /// `Batched` mode, stream.rs 1168-1240).
     fn step_wave1_followup(
         &mut self,
         mut f: Box<Wave1Followup>,
         cancel: Option<&Arc<dyn CancelFlag>>,
     ) -> Result<(ScanState, Option<Emit>), FormatError> {
-        if let SubOut::Need = self.drive_followup(&mut f, cancel)? {
+        let proj_payload_cols = Arc::clone(&self.proj_payload_cols);
+        if let SubOut::Need = self.drive_followup(&mut f, &proj_payload_cols, cancel)? {
             return Ok((ScanState::RgWave1Followup(f), Some(Emit::Need)));
         }
 
@@ -2698,6 +2739,7 @@ impl ScanMachine {
         &mut self,
         f: &mut Wave1Followup,
         subs: &[Vec<ResolvedSubTarget>],
+        proj_payload_cols: &[usize],
         cancel: Option<&Arc<dyn CancelFlag>>,
     ) -> Result<SubOut, FormatError> {
         loop {
@@ -2723,6 +2765,7 @@ impl ScanMachine {
                 l0_local: f.l0_from_p1.as_deref(),
                 retained: &f.retained,
                 cr01_allowed: false,
+                proj_payload_cols,
             };
             if let SubOut::Need = self.step_sub_eval(ev, &ctx, cancel)? {
                 return Ok(SubOut::Need);
@@ -2774,6 +2817,7 @@ impl ScanMachine {
         &mut self,
         f: &mut Wave1Followup,
         subs: &[Vec<ResolvedSubTarget>],
+        proj_payload_cols: &[usize],
         cancel: Option<&Arc<dyn CancelFlag>>,
     ) -> Result<SubOut, FormatError> {
         // `f.queue` holds the surviving mini-blocks until the narrow stage has consumed them. It
@@ -2804,6 +2848,7 @@ impl ScanMachine {
             l0_local: f.l0_from_p1.as_deref(),
             retained: &f.retained,
             cr01_allowed: true,
+            proj_payload_cols,
         };
         if let SubOut::Need = self.step_sub_eval(ev, &ctx, cancel)? {
             return Ok(SubOut::Need);
@@ -3063,8 +3108,8 @@ impl ScanMachine {
         cancel: Option<&Arc<dyn CancelFlag>>,
         st: InlineState,
     ) -> Result<InlineFlow, FormatError> {
-        let (pack_pos, ..) = match st {
-            InlineState::Probe { pack_pos } => (pack_pos, ()),
+        let pack_pos = match st {
+            InlineState::Probe { pack_pos } => pack_pos,
             InlineState::Step { stepper, inline_ok } => {
                 return self.inline_drive(cs, cancel, stepper, inline_ok);
             }
@@ -3219,7 +3264,7 @@ impl ScanMachine {
         let any_projected = group
             .targets
             .iter()
-            .any(|t| self.proj_payload_cols.contains(&t.phys_col));
+            .any(|t| ctx.proj_payload_cols.contains(&t.phys_col));
         let mut eligible = ctx.cr01_allowed
             && ctx.l0_local.is_none()
             && self.meta.schema_meta.pack_ids.len() == 1
@@ -3326,7 +3371,7 @@ impl ScanMachine {
         let any_projected = group
             .targets
             .iter()
-            .any(|t| self.proj_payload_cols.contains(&t.phys_col));
+            .any(|t| ctx.proj_payload_cols.contains(&t.phys_col));
         while st.idx < group.targets.len() {
             check_cancel(cancel)?;
             let ti = st.idx;
@@ -3778,18 +3823,19 @@ impl ScanMachine {
         let Some((staged, _)) = self.staged_packs.get_open(pack_id) else {
             return Err(FormatError::MissingPack { pack_id });
         };
-        let missing = staged.missing_subranges(spans)?;
-        if missing.is_empty() {
+        // Each span with a missing byte is requested whole (one GET per span, as `cetra_wave`).
+        let whole = spans_with_missing_bytes(&staged, spans)?;
+        if whole.is_empty() {
             return Ok(None);
         }
         let (target, wire) =
-            translate_pack_ranges(self.pack_span(pack_id)?, pack_id, missing.clone())?;
+            translate_pack_ranges(self.pack_span(pack_id)?, pack_id, whole.clone())?;
         Ok(Some(Pending::Wire(PendingWire {
             target,
             ranges: wire,
             sink: Sink::Pack {
                 pack_id,
-                rel: missing,
+                rel: whole,
             },
             prefetch_packs: Vec::new(),
         })))
@@ -4185,8 +4231,11 @@ fn drive_scan_inner(
 
 // ----------------------------------------------------------------------------------------------
 // `top_k` (State 3 top_k branch, State 8): mirrors `CetraReader::scan_top_k_with_limits_and_keys`
-// in `reader/top_k.rs`. Payload substring search is rejected with `top_k` (see `new`), so the
-// Phase-1 evaluation has no payload work: no L0 payload, no `CR01`, no pack I/O.
+// in `reader/top_k.rs`. Phase 1 runs State 5 (the payload substring search, `Wave1Followup`) for
+// each candidate when a payload substring query is set (`has_payload_sub`); it reads the L0
+// payload region of the row group and any pack I/O that search needs. Its projected payload
+// columns are empty (reference top_k.rs 1506), so CR01 is not blocked by `any_projected`. The take
+// in Phase 2 reads the payload of the surviving rows.
 // ----------------------------------------------------------------------------------------------
 
 impl ScanMachine {
@@ -4374,7 +4423,16 @@ impl ScanMachine {
         let spec = run.spec;
         let effective_k = run.effective_k;
         let order_col = spec.col_idx;
-        let order_dt = &self.meta.schema_meta.schema.fields()[order_col].data_type;
+        let order_field =
+            self.meta
+                .schema_meta
+                .schema
+                .fields()
+                .get(order_col)
+                .ok_or(FormatError::Corrupt {
+                    reason: "top_k order column out of bounds",
+                })?;
+        let order_dt = &order_field.data_type;
         let order_dict = self.inner.get_cached_dict(order_col);
         for (mb, mask, mut decoded) in active {
             check_cancel(cancel)?;
@@ -4420,7 +4478,15 @@ impl ScanMachine {
         let effective_k = run.effective_k;
         let order_col = spec.col_idx;
         let meta = Arc::clone(&self.meta);
-        let order_dt = &meta.schema_meta.schema.fields()[order_col].data_type;
+        let order_field =
+            meta.schema_meta
+                .schema
+                .fields()
+                .get(order_col)
+                .ok_or(FormatError::Corrupt {
+                    reason: "top_k order column out of bounds",
+                })?;
+        let order_dt = &order_field.data_type;
 
         // The shared wave covers overlapping candidates; it is fetched before the first one.
         if run.shared_cache.is_none()
@@ -4444,7 +4510,8 @@ impl ScanMachine {
             check_cancel(cancel)?;
             // Resume the State 5 search of the candidate in flight.
             if let Some(mut f) = run.followup.take() {
-                if let SubOut::Need = self.drive_followup(&mut f, cancel)? {
+                // Reference top_k.rs 1506 passes `&[]` as the projected payload columns.
+                if let SubOut::Need = self.drive_followup(&mut f, &[], cancel)? {
                     run.followup = Some(f);
                     return Ok((ScanState::TopKScanRg(run), Some(Emit::Need)));
                 }
@@ -4468,17 +4535,15 @@ impl ScanMachine {
                 let ci = run.next;
                 run.next += 1;
                 let rg_idx = run.candidates[ci].rg_idx;
-                let order_blks = meta.rg_blocks(order_col, rg_idx);
                 let heap = &run.heap;
-                run.candidates[ci].surviving_mbs.retain(|&mb| {
-                    !block_pruned_by_heap(
-                        &order_blks[mb],
-                        order_dt,
-                        spec.descending,
-                        effective_k,
-                        heap,
-                    )
-                });
+                let mut kept = Vec::with_capacity(run.candidates[ci].surviving_mbs.len());
+                for &mb in &run.candidates[ci].surviving_mbs {
+                    let blk = self.rg_blocks_at(order_col, rg_idx, mb)?;
+                    if !block_pruned_by_heap(blk, order_dt, spec.descending, effective_k, heap) {
+                        kept.push(mb);
+                    }
+                }
+                run.candidates[ci].surviving_mbs = kept;
                 if run.candidates[ci].surviving_mbs.is_empty() {
                     continue;
                 }
@@ -4500,21 +4565,27 @@ impl ScanMachine {
             };
             // The L0 payload region of the row group feeds the substring search (reference
             // `p1_l0_needed`, top_k.rs 1433).
-            let l0_span = match meta.rg_dir.get(rg_idx) {
-                Some(rg) if self.has_payload_sub && rg.l0_payload_len > 0 => Some((
+            // The L0 end is checked for every row group, as the reference does (top_k.rs 1434).
+            let (l0_offset, l0_end) = match meta.rg_dir.get(rg_idx) {
+                Some(rg) => (
                     rg.l0_payload_offset,
                     rg.l0_payload_offset
                         .checked_add(u64::from(rg.l0_payload_len))
                         .ok_or(FormatError::BoundsExceeded {
                             reason: "top_k phase1 L0 end overflow",
                         })?,
-                )),
-                Some(_) => None,
+                ),
                 None => {
                     return Err(FormatError::Corrupt {
                         reason: "top_k row group index out of bounds",
                     });
                 }
+            };
+            let l0_span = match meta.rg_dir.get(rg_idx) {
+                Some(rg) if self.has_payload_sub && rg.l0_payload_len > 0 => {
+                    Some((l0_offset, l0_end))
+                }
+                _ => None,
             };
             let p1_cache = if let Some(cache) = shared_hit {
                 cache
@@ -5600,6 +5671,89 @@ mod tests {
         assert_eq!(tiny.size(), 0);
     }
 
+    /// A cancel that `poll` sees while the top_k take waits on I/O, after it has reserved batches,
+    /// fails the take like any other error: the taken batches are dropped, the budget goes back to
+    /// `res_before`, and the machine is `Failed`, so the next poll reports `Corrupt`.
+    #[test]
+    fn scan_machine_top_k_take_cancel_rolls_the_budget_back_to_res_before() {
+        let fx = build_fixture(WriteProfile::L0Fast, false);
+        let (src, _) = source(&fx, false);
+        let opened = open_meta(src.as_ref());
+        let mut machine = ScanMachine::new(
+            Arc::new(opened.meta),
+            false,
+            None,
+            top_k_req(0, false, 50),
+            false,
+        )
+        .unwrap();
+        let mut budget = crate::hooks::FixedMemoryBudget::new(usize::MAX);
+        let mut step = machine.poll(None, Some(&mut budget)).unwrap();
+        // Feed the reads until the take first waits on I/O in `TopKTake`.
+        let res_before = loop {
+            let ScanStep::NeedRanges { target, ranges, .. } = step else {
+                panic!("the take ended without waiting on I/O");
+            };
+            if let ScanState::TopKTake(take) = &machine.state
+                && let Some(before) = take.res_before
+            {
+                break before;
+            }
+            let bufs = src.read_ranges(&ranges).unwrap();
+            machine.feed_ranges(target, bufs).unwrap();
+            step = machine.poll(None, Some(&mut budget)).unwrap();
+        };
+        // Stand-in for the bytes of batches the take has already reserved: this one-wave fixture
+        // queues no batch before its first read, so the reservation is simulated on the budget.
+        budget.try_grow(4096).unwrap();
+        assert_eq!(budget.size(), res_before + 4096);
+
+        let cancelled: Arc<dyn CancelFlag> = {
+            let flag = Arc::new(crate::hooks::AtomicCancelFlag::new());
+            flag.cancel();
+            flag
+        };
+        let err = machine
+            .poll(Some(&cancelled), Some(&mut budget))
+            .unwrap_err();
+        assert!(matches!(err, FormatError::Cancelled), "got {err:?}");
+        assert_eq!(
+            budget.size(),
+            res_before,
+            "the budget returns to res_before"
+        );
+        assert!(matches!(machine.state, ScanState::Failed));
+        let err = machine.poll(None, Some(&mut budget)).unwrap_err();
+        assert!(matches!(err, FormatError::Corrupt { .. }), "got {err:?}");
+        assert_eq!(budget.size(), res_before);
+    }
+
+    /// After `Done`, `poll` keeps returning `Done` even when the cancel flag is set later.
+    #[test]
+    fn scan_machine_done_ignores_a_cancel_set_later() {
+        let fx = build_fixture(WriteProfile::L0Fast, false);
+        let (src, _) = source(&fx, false);
+        let opened = open_meta(src.as_ref());
+        let mut machine = ScanMachine::new(
+            Arc::new(opened.meta),
+            false,
+            None,
+            ScanRequest::default(),
+            false,
+        )
+        .unwrap();
+        drive_scan_sync(&mut machine, src.as_ref(), None, None, None).unwrap();
+        let cancelled: Arc<dyn CancelFlag> = {
+            let flag = Arc::new(crate::hooks::AtomicCancelFlag::new());
+            flag.cancel();
+            flag
+        };
+        assert!(matches!(
+            machine.poll(Some(&cancelled), None),
+            Ok(ScanStep::Done)
+        ));
+    }
+
     /// The fixture profiles of the substring tests: L0Fast (L0 local payload chunks), L1Compact
     /// with an external pack, and L1Compact with the pack embedded (Rule A).
     fn substring_fixtures() -> Vec<(WriteProfile, bool)> {
@@ -6133,6 +6287,86 @@ mod tests {
                 Some(vec![0, 1]),
             )
         });
+    }
+
+    #[test]
+    fn cetra_spans_wave_requests_a_partly_staged_span_whole() {
+        // A span whose middle is already staged is one GET of the whole span (reference
+        // `read_ranges`), not the two missing edges.
+        let fx = build_cr01_fixture(false);
+        let (src, _) = source(&fx, false);
+        let opened = open_meta(src.as_ref());
+        let machine = ScanMachine::new(
+            Arc::new(opened.meta),
+            false,
+            None,
+            substring_req(
+                vec![vec![SubstringQuery::like("input", "NEEDLE_HIT_")]],
+                None,
+                Some(vec![0, 3]),
+            ),
+            false,
+        )
+        .unwrap();
+        let span = 1_000u64..9_000u64;
+        let mid = 4_000u64..5_000u64;
+        let bytes = src.read_range(mid.clone()).unwrap();
+        machine
+            .staged_cetra
+            .insert_ranges(std::slice::from_ref(&mid), vec![bytes])
+            .unwrap();
+        match machine
+            .cetra_spans_wave(std::slice::from_ref(&span))
+            .unwrap()
+        {
+            Some(Pending::Wire(wire)) => assert_eq!(wire.ranges, vec![span.clone()]),
+            _ => panic!("the partly staged span must still be requested"),
+        }
+        // Fully staged: no wave.
+        let whole = src.read_range(span.clone()).unwrap();
+        machine
+            .staged_cetra
+            .insert_ranges(std::slice::from_ref(&span), vec![whole])
+            .unwrap();
+        assert!(
+            machine
+                .cetra_spans_wave(std::slice::from_ref(&span))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn scan_machine_top_k_cr01_with_projected_payload_matches_reference() {
+        // Phase 1 of top_k passes no projected payload columns (reference top_k.rs 1506), so the
+        // projected `input` (column 3) does not block CR01 in the batched search. The needle hits
+        // rows 1, 501, 1001, ..., which span several mini-blocks.
+        let fx = build_cr01_fixture(false);
+        let mk = || ScanRequest {
+            top_k: Some(TopKSpec {
+                col_idx: 0,
+                descending: false,
+                limit: 2_000,
+            }),
+            ..substring_req(
+                vec![vec![SubstringQuery::like("input", "NEEDLE_HIT_")]],
+                None,
+                Some(vec![0, 3]),
+            )
+        };
+        assert_parity_everywhere_on(&fx, "top_k cr01 projected", &mk);
+        let (expected, ref_cetra, ref_pack) = run_reference(&fx, true, mk(), false);
+        assert!(!flatten_rows(&expected).is_empty(), "the needle must hit");
+        let (actual, m_cetra, m_pack) = run_machine(&fx, true, mk(), false);
+        assert_eq!(flatten_rows(&actual), flatten_rows(&expected));
+        assert!(
+            m_cetra <= ref_cetra,
+            "cetra GETs {m_cetra} > reference {ref_cetra}"
+        );
+        assert!(
+            m_pack <= ref_pack,
+            "pack GETs {m_pack} > reference {ref_pack}"
+        );
     }
 
     #[test]
