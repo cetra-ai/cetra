@@ -10,6 +10,7 @@ import { problemResponse } from "@/test/problem";
 import { renderApp } from "@/test/render";
 import authConfig from "../../../fixtures/api/static/auth-config.json";
 import meFixture from "../../../fixtures/api/static/me.json";
+import orgCreated from "../../../fixtures/api/static/org-created.json";
 
 /**
  * The org home, reached in-app: opening the app on an org lands on a project's traces, so the
@@ -38,17 +39,23 @@ it("creates an organization and opens it", async () => {
     http.post("/api/v1/orgs", async ({ request }) => {
       body = await request.json();
       const created = {
+        ...orgCreated,
         id: "01900000-0000-7000-8000-000000000011",
         slug: "beta",
         name: "Beta",
-        role: "owner",
+        project: {
+          ...orgCreated.project,
+          org_id: "01900000-0000-7000-8000-000000000011",
+        },
       };
-      orgs.push(created);
+      orgs.push({
+        id: created.id,
+        slug: created.slug,
+        name: created.name,
+        role: created.role,
+      });
       return HttpResponse.json(created, { status: 201 });
     }),
-    http.get("/api/v1/orgs/beta/projects", () =>
-      HttpResponse.json({ data: [], next_cursor: null }),
-    ),
   );
 
   const { router, user } = await openOrgHome();
@@ -57,8 +64,7 @@ it("creates an organization and opens it", async () => {
   await user.click(screen.getByRole("button", { name: "Create organization" }));
 
   expect(body).toEqual({ name: "Beta" });
-  await waitFor(() => expect(router.state.location.pathname).toBe("/beta"));
-  expect(await screen.findByRole("heading", { name: "Beta" })).toBeInTheDocument();
+  await waitFor(() => expect(router.state.location.pathname).toBe("/beta/default/traces"));
 });
 
 it("lists the Demo org last, badged", async () => {
