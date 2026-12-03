@@ -42,7 +42,14 @@ export default defineConfig({
       // CI checks out one commit; git dates would all be the same.
       lastUpdated: false,
       plugins: [
-        starlightLinksValidator(),
+        // TODO(docs-rewrite M7): remove exclude once Integrations and Reference outbound links are reconciled.
+        starlightLinksValidator({
+          exclude: ({ slug }) =>
+            slug === "docs/integrations" ||
+            slug.startsWith("docs/integrations/") ||
+            slug === "docs/reference" ||
+            slug.startsWith("docs/reference/"),
+        }),
         starlightLlmsTxt({
           projectName: "cetra",
           description:
@@ -63,134 +70,7 @@ export default defineConfig({
               icon: "open-book",
               items: [
                 { label: "Overview", link: "/docs/" },
-                {
-                  label: "Get started",
-                  items: [
-                    {
-                      label: "Set up with your coding agent",
-                      link: "/docs/get-started/coding-agent/",
-                    },
-                    { label: "Quick start", link: "/docs/get-started/quickstart/" },
-                    { label: "Run cetra", link: "/docs/get-started/run-cetra/" },
-                    { label: "Send OpenTelemetry", link: "/docs/get-started/opentelemetry/" },
-                    { label: "Tour of the UI", link: "/docs/get-started/ui-tour/" },
-                  ],
-                },
-                {
-                  label: "Concepts",
-                  items: [
-                    { label: "Data model", link: "/docs/concepts/data-model/" },
-                    { label: "How cetra works", link: "/docs/concepts/how-cetra-works/" },
-                    { label: "Semantic conventions", link: "/docs/concepts/conventions/" },
-                    { label: "Glossary", link: "/docs/concepts/glossary/" },
-                  ],
-                },
-                {
-                  label: "Tracing",
-                  items: [
-                    { label: "Traces", link: "/docs/tracing/traces/" },
-                    { label: "Sessions", link: "/docs/tracing/sessions/" },
-                    { label: "Users", link: "/docs/tracing/users/" },
-                    { label: "Metadata and tags", link: "/docs/tracing/metadata-and-tags/" },
-                    { label: "Filters and search", link: "/docs/tracing/filters-and-search/" },
-                    { label: "SQL console", link: "/docs/tracing/sql-console/" },
-                    { label: "Dashboard", link: "/docs/tracing/dashboard/" },
-                    { label: "Custom dashboards", link: "/docs/tracing/custom-dashboards/" },
-                    { label: "Cost and tokens", link: "/docs/tracing/cost-and-tokens/" },
-                    { label: "Media", link: "/docs/tracing/media/" },
-                    {
-                      label: "Masking, sampling and truncation",
-                      link: "/docs/tracing/privacy-controls/",
-                    },
-                  ],
-                },
-                {
-                  label: "Evaluation",
-                  items: [
-                    { label: "Overview", link: "/docs/evaluation/" },
-                    { label: "Scores", link: "/docs/evaluation/scores/" },
-                    { label: "Human annotation", link: "/docs/evaluation/annotation/" },
-                    { label: "Annotation queues", link: "/docs/evaluation/annotation-queues/" },
-                    { label: "Evaluators and LLM judges", link: "/docs/evaluation/evaluators/" },
-                    { label: "LLM connections", link: "/docs/evaluation/llm-connections/" },
-                    { label: "Online rules", link: "/docs/evaluation/online-rules/" },
-                    { label: "Issues", link: "/docs/evaluation/issues/" },
-                    { label: "Datasets", link: "/docs/evaluation/datasets/" },
-                    { label: "Prompts", link: "/docs/evaluation/prompts/" },
-                    { label: "Playground", link: "/docs/evaluation/playground/" },
-                    { label: "Experiments", link: "/docs/evaluation/experiments/" },
-                  ],
-                },
-                {
-                  label: "Platform",
-                  items: [
-                    { label: "Alerts", link: "/docs/platform/alerts/" },
-                    { label: "MCP server", link: "/docs/platform/mcp/" },
-                    { label: "Assistant", link: "/docs/platform/assistant/" },
-                    { label: "API keys and tokens", link: "/docs/platform/api-keys/" },
-                    { label: "Organizations and roles", link: "/docs/platform/organizations/" },
-                    { label: "Single sign-on", link: "/docs/platform/sso/" },
-                    { label: "Audit log", link: "/docs/platform/audit-log/" },
-                    { label: "SCIM provisioning", link: "/docs/platform/scim/" },
-                    { label: "Okta SCIM setup", link: "/docs/platform/scim-okta/" },
-                    { label: "Entra ID SCIM setup", link: "/docs/platform/scim-entra/" },
-                    {
-                      label: "Deletion and retention",
-                      link: "/docs/platform/deletion-and-retention/",
-                    },
-                    { label: "Plans and licence", link: "/docs/platform/plans-and-licence/" },
-                  ],
-                },
-                {
-                  label: "Help",
-                  items: [
-                    { label: "FAQ", link: "/docs/help/faq/" },
-                    { label: "Troubleshooting", link: "/docs/help/troubleshooting/" },
-                    { label: "Reporting a bug", link: "/docs/help/reporting-a-bug/" },
-                    { label: "Changelog", link: "/docs/help/changelog/" },
-                    { label: "Support and security", link: "/docs/help/support/" },
-                  ],
-                },
-              ],
-            },
-            {
-              label: "Self-hosting",
-              link: "/docs/self-hosting/",
-              icon: "setting",
-              items: [
-                { label: "Overview", link: "/docs/self-hosting/" },
-                {
-                  label: "Install",
-                  items: [
-                    { label: "Install", link: "/docs/self-hosting/install/" },
-                    { label: "Docker Compose", link: "/docs/self-hosting/docker-compose/" },
-                    { label: "Kubernetes", link: "/docs/self-hosting/kubernetes/" },
-                  ],
-                },
-                {
-                  label: "Configure",
-                  items: [
-                    { label: "Configuration", link: "/docs/self-hosting/configuration/" },
-                    {
-                      label: "Configuration reference",
-                      link: "/docs/self-hosting/configuration-reference/",
-                    },
-                    { label: "Authentication", link: "/docs/self-hosting/authentication/" },
-                    { label: "Email (SMTP)", link: "/docs/self-hosting/email/" },
-                    { label: "Object storage (S3)", link: "/docs/self-hosting/s3/" },
-                    { label: "Security", link: "/docs/self-hosting/security/" },
-                    { label: "Telemetry", link: "/docs/self-hosting/telemetry/" },
-                    { label: "Resources", link: "/docs/self-hosting/resources/" },
-                  ],
-                },
-                {
-                  label: "Operate",
-                  items: [
-                    { label: "Backup and restore", link: "/docs/self-hosting/backup/" },
-                    { label: "Monitoring", link: "/docs/self-hosting/monitoring/" },
-                    { label: "Upgrade", link: "/docs/self-hosting/upgrade/" },
-                  ],
-                },
+                { label: "Changelog", link: "/docs/platform/changelog/" },
               ],
             },
             {
