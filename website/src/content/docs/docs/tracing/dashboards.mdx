@@ -3,7 +3,7 @@ title: Dashboards
 description: Monitor volume, latency, errors, scores, and spend using the built-in Overview dashboard and custom visual dashboards with drill-down to traces.
 ---
 
-import { Image } from "astro:assets";
+import Screenshot from "../../../../components/Screenshot.astro";
 import { Aside } from "@astrojs/starlight/components";
 import dashboardCustom from "../../../../assets/screenshots/dashboard-custom.png";
 import dashboardOverview from "../../../../assets/screenshots/dashboard-overview.png";
@@ -14,7 +14,7 @@ Dashboards give your team a live operational view of a project — volume, error
 
 Open **Dashboard** (`g` then `d`) to see the default 17-widget Overview layout:
 
-<Image src={dashboardOverview} alt="Built-in Overview dashboard showing five top KPI number tiles with period-over-period deltas and time-series charts for traces, tokens, error rate, and scores." />
+<Screenshot src={dashboardOverview} label="Dashboard · Overview" alt="Built-in Overview dashboard showing five top KPI number tiles with period-over-period deltas and time-series charts for traces, tokens, error rate, and scores." />
 
 - **Top KPI strip (5 Number tiles):** `Traces`, `Error rate`, `p95 latency`, `Cost`, and `Tokens`. Each tile shows a sparkline and a percentage delta against the immediately preceding period of the same length (hover for the prior period's exact figure; rising error rate, latency, or cost highlights as a warning).
 - **Operational & quality charts (12 widgets):** `Traces & errors`, `Tokens by type` (input, output, cache read, cache write), `Error rate` (with low-volume bucket fading below 5 traces), `Scores` (small multiples by score name), `Latency` (p50/p95/p99), `LLM latency by model`, `TTFT` (p50/p95), `Cost by model`, `Evaluation cost` (tracking `cetra-eval` spend separately), `Top models by cost` (table with cost share), `Top users by cost`, and `Top trace names by cost`.
@@ -42,7 +42,7 @@ Unlike the [SQL console](/docs/tracing/sql-analytics/), dashboard widgets are bu
 
 Open the dashboard switcher and click **New dashboard** to start from **Blank** or from one of four built-in templates: **Cost**, **Latency**, **Quality**, or **Coding agents**.
 
-<Image src={dashboardCustom} alt="Custom dashboard titled Prompt quality by version showing multi-widget score and latency comparisons across releases." />
+<Screenshot src={dashboardCustom} label="Dashboard · Prompt quality by version" alt="Custom dashboard titled Prompt quality by version showing multi-widget score and latency comparisons across releases." />
 
 ### Widget types and chart options
 

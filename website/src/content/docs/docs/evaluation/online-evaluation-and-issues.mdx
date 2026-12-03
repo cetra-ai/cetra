@@ -3,7 +3,7 @@ title: Online evaluation & issues
 description: Score live traffic with online rules, sampling, and USD budgets, and triage recurring failures across Errors, Bad scores, User feedback, and Topics.
 ---
 
-import { Image } from "astro:assets";
+import Screenshot from "../../../../components/Screenshot.astro";
 import { Aside } from "@astrojs/starlight/components";
 import evalIssueDetail from "../../../../assets/screenshots/eval-issue-detail.png";
 import evalOnlineRules from "../../../../assets/screenshots/eval-online-rules.png";
@@ -14,7 +14,7 @@ Offline experiments catch regressions before you deploy; online evaluation and i
 
 An **Online rule** (`g` then `o`) connects an [Evaluator](/docs/evaluation/evaluators/) to incoming production traces or spans using a Filter DSL condition, deterministic sampling, and optional USD spend protection.
 
-<Image src={evalOnlineRules} alt="Online rules view showing an active trace rule with filter, 25% sampling, and daily USD budget alongside a paused span rule." />
+<Screenshot src={evalOnlineRules} label="Online rules · Support bot" alt="Online rules view showing an active trace rule with filter, 25% sampling, and daily USD budget alongside a paused span rule." />
 
 ### Configuring a rule
 
@@ -50,7 +50,7 @@ To evaluate past traffic after adding a new rule, use **Run on existing data** (
 
 Scores and error traces tell you individual requests went wrong, but scanning thousands of rows by hand does not tell you *how many distinct failure modes* you have. **Issue sources** (`g` then `n`) turn streams of failures into grouped, trackable **Issues** (`g` then `y`).
 
-<Image src={evalIssueDetail} alt="Issue detail view for Answer contradicts its sources showing the 14-day occurrence chart, LLM-generated summary, example traces, and triage actions." />
+<Screenshot src={evalIssueDetail} label="Issues · Support bot" alt="Issue detail view for Answer contradicts its sources showing the 14-day occurrence chart, LLM-generated summary, example traces, and triage actions." />
 
 ### Four issue source kinds
 

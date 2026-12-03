@@ -3,13 +3,13 @@ title: SQL analytics
 description: Run read-only SQL over traces, spans, sessions, scores, datasets, and experiments from the SQL console, CLI, or HTTP API, and export CSV, NDJSON, or Parquet.
 ---
 
-import { Image } from "astro:assets";
+import Screenshot from "../../../../components/Screenshot.astro";
 import { Aside, TabItem, Tabs } from "@astrojs/starlight/components";
 import sqlConsole from "../../../../assets/screenshots/sql-console.png";
 
 When you need multi-dimensional aggregations, joins between traces and scores, window functions, or raw data exports, open the **SQL** console (`g` then `q`). cetra executes queries directly against its columnar storage engine using its built-in pure-Rust SQL engine (`cetra-query`) — no external warehouse or ETL job required.
 
-<Image src={sqlConsole} alt="SQL console showing the Schema browser on the left, a grouped spans query in the editor, and the sortable result table below." />
+<Screenshot src={sqlConsole} label="SQL · Support bot" alt="SQL console showing the Schema browser on the left, a grouped spans query in the editor, and the sortable result table below." />
 
 ## Exposed views
 

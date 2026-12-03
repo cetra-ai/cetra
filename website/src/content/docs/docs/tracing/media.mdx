@@ -3,7 +3,7 @@ title: Media
 description: Automatic extraction, deduplication, storage, audio transcripts, size limits, and UI playback for images, audio, PDFs, and binary payloads.
 ---
 
-import { Image } from "astro:assets";
+import Screenshot from "../../../../components/Screenshot.astro";
 import { Aside } from "@astrojs/starlight/components";
 import mediaAudio from "../../../../assets/screenshots/media-audio.png";
 
@@ -40,7 +40,7 @@ When a prompt references a remote `http://` or `https://` image or file URL (suc
 
 Voice and multimodal audio spans carry both the binary audio clip and — when the model provides one (such as OpenAI's `message.audio.transcript`) or you include `transcript` on a canonical audio part — its text transcript.
 
-<Image src={mediaAudio} alt="Voice-desk span detail showing caller and agent audio waveform players with timestamps and inline transcripts underneath." />
+<Screenshot src={mediaAudio} label="Traces · Voice desk" alt="Voice-desk span detail showing caller and agent audio waveform players with timestamps and inline transcripts underneath." />
 
 - **UI playback:** audio parts render with an interactive waveform player (`Space`/`Enter` to play/pause, `←`/`→` to seek ±5s, `Home`/`End` to jump) backed by HTTP byte-range streaming (`Accept-Ranges: bytes`).
 - **Transcripts everywhere:** transcripts display directly beneath the audio player, feed `input_preview` / `output_preview` when a message has no text parts, and are preserved even if the underlying audio blob is dropped for exceeding `media.max_bytes`.

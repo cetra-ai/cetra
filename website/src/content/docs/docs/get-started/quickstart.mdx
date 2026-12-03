@@ -3,7 +3,7 @@ title: Quickstart
 description: Set up cetra with your coding agent or manually, send a traced LLM call, and inspect prompts, tokens, and cost in under five minutes.
 ---
 
-import { Image } from "astro:assets";
+import Screenshot from "../../../../components/Screenshot.astro";
 import { Aside, TabItem, Tabs } from "@astrojs/starlight/components";
 import quickstartTrace from "../../../../assets/screenshots/quickstart-trace.png";
 
@@ -281,7 +281,7 @@ Using Anthropic, Vercel AI SDK, LangChain, Bedrock, or another stack? Pick your 
 
 Open your project in the UI and go to **Traces** (`g` then `t`). Click a trace to inspect its span tree on the left and the selected span's chat messages, token breakdown, and cost on the right.
 
-<Image src={quickstartTrace} alt="A trace opened in the cetra UI showing the nested span tree on the left and the selected LLM span's chat messages, token counts, and cost on the right." />
+<Screenshot src={quickstartTrace} label="Traces · Support bot" alt="A trace opened in the cetra UI showing the nested span tree on the left and the selected LLM span's chat messages, token counts, and cost on the right." />
 
 ## Nothing showing up?
 

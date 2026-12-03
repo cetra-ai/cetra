@@ -3,7 +3,7 @@ title: Inspecting traces
 description: Debug LLM requests in the Traces and Spans views using Live mode, Tree, Timeline, and Transcript layouts, and payload inspection.
 ---
 
-import { Image } from "astro:assets";
+import Screenshot from "../../../../components/Screenshot.astro";
 import { Aside } from "@astrojs/starlight/components";
 import traceTimeline from "../../../../assets/screenshots/trace-timeline.png";
 import traceTranscript from "../../../../assets/screenshots/trace-transcript.png";
@@ -61,7 +61,7 @@ Start in **Tree** when you want to understand control flow and token/cost attrib
 
 Switch to **Timeline** when latency is the problem. The waterfall replaces tabular numbers with color-coded bars by span kind, making sequential retries, parallel tool fan-out, and idle gaps between calls obvious at a glance.
 
-<Image src={traceTimeline} alt="Full-page Timeline view of a support-agent trace showing color-coded waterfall bars, a failed LLM span, and the selected span's Input / Output panel." />
+<Screenshot src={traceTimeline} label="Timeline · Support bot" alt="Full-page Timeline view of a support-agent trace showing color-coded waterfall bars, a failed LLM span, and the selected span's Input / Output panel." />
 
 - Drag across the timeline axis header or use `Ctrl`/`⌘` + scroll to zoom into a tight cluster of spans (`Shift` + scroll pans horizontally).
 - Double-click any bar to zoom directly to that span with padding; press `0` or click **Fit** to reset.
@@ -71,7 +71,7 @@ Switch to **Timeline** when latency is the problem. The waterfall replaces tabul
 
 Switch to **Transcript** when you are debugging prompt quality, tool-call arguments, or multi-step agent reasoning rather than timing. Transcript flattens the tree into a readable conversation of user inputs, assistant responses, and tool calls — and lets you toggle **Full width** when you only need to read the dialogue.
 
-<Image src={traceTranscript} alt="Transcript view of a coding-agent trace showing a linear sequence of prompts, tool calls, and assistant replies alongside the trace summary." />
+<Screenshot src={traceTranscript} label="Transcript · Code agent" alt="Transcript view of a coding-agent trace showing a linear sequence of prompts, tool calls, and assistant replies alongside the trace summary." />
 
 Before you click a specific turn, the right pane displays the **Trace summary** (totals, scores, root question and final answer, and clickable error links). Clicking any turn opens that span's detail view.
 

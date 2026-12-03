@@ -3,13 +3,13 @@ title: Evaluators & LLM judges
 description: Configure deterministic checks, variable mappings, LLM-as-a-judge rubrics, signed webhooks, and organization LLM provider connections.
 ---
 
-import { Image } from "astro:assets";
+import Screenshot from "../../../../components/Screenshot.astro";
 import { Aside } from "@astrojs/starlight/components";
 import evalEvaluators from "../../../../assets/screenshots/eval-evaluators.png";
 
 Evaluators turn quality criteria into reusable, versioned scorers that run on demand from any trace, continuously on live traffic through [Online rules](/docs/evaluation/online-evaluation-and-issues/), or over historical windows via backfills. Open **Evaluators** (`g` then `e`) to manage up to 500 evaluators per project (every config, output-score, or secret edit increments `version`).
 
-<Image src={evalEvaluators} alt="LLM judge evaluator configuration tab showing the model and connection settings, variable mapping, MiniJinja rubric prompt, output schema, and live test panel." />
+<Screenshot src={evalEvaluators} label="Evaluators · Relevance" alt="LLM judge evaluator configuration tab showing the model and connection settings, variable mapping, MiniJinja rubric prompt, output schema, and live test panel." />
 
 ## Three evaluator kinds
 

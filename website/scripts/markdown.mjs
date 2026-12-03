@@ -122,11 +122,15 @@ export function prepass(source) {
       i += 1;
       continue;
     }
-    if (trimmed.startsWith("<Backing") || trimmed.startsWith("<Image")) {
+    if (
+      trimmed.startsWith("<Backing") ||
+      trimmed.startsWith("<Image") ||
+      trimmed.startsWith("<Screenshot")
+    ) {
       let end = i;
       while (end < lines.length && !lines[end].trim().endsWith("/>")) end += 1;
       if (end === lines.length) {
-        throw new Error(`unclosed <Backing> or <Image> at line ${lineNo}`);
+        throw new Error(`unclosed <Backing>, <Image>, or <Screenshot> at line ${lineNo}`);
       }
       i = end + 1;
       continue;

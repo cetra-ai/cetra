@@ -3,7 +3,7 @@ title: Sessions & users
 description: Group multi-turn conversations into sessions, attribute spend and errors to end users, attach user metadata, and handle GDPR erasure.
 ---
 
-import { Image } from "astro:assets";
+import Screenshot from "../../../../components/Screenshot.astro";
 import { Aside, TabItem, Tabs } from "@astrojs/starlight/components";
 import sessionDetail from "../../../../assets/screenshots/session-detail.png";
 
@@ -121,7 +121,7 @@ On **Sessions** (`g` then `s`), you get a summary strip (`Sessions`, `Avg turns`
 
 Open a session to replay the full conversation in chronological order (`start_time ASC`, up to 1,000 turns per session):
 
-<Image src={sessionDetail} alt="Session detail view showing a four-turn support conversation on the left and the selected turn's full trace inspection pane on the right." />
+<Screenshot src={sessionDetail} label="Sessions · sess-0142" alt="Session detail view showing a four-turn support conversation on the left and the selected turn's full trace inspection pane on the right." />
 
 - Switch between **Chat** and **Compact** density, search turns, or filter down to turns that **Failed**, are **Scored**, or **Uses tools**.
 - Each turn displays step chips (`tool`, `retriever`, `guardrail`, and `llm` when expanded) and opens its full trace in the right-hand split pane when clicked.

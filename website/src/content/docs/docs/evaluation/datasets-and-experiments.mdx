@@ -3,7 +3,7 @@ title: Datasets & experiments
 description: Curate versioned datasets from traces, issues, CSV/JSONL, or SDKs, run reproducible experiments with evaluate(), and compare regressions side by side.
 ---
 
-import { Image } from "astro:assets";
+import Screenshot from "../../../../components/Screenshot.astro";
 import { Aside, TabItem, Tabs } from "@astrojs/starlight/components";
 import evalExperimentCompare from "../../../../assets/screenshots/eval-experiment-compare.png";
 
@@ -164,7 +164,7 @@ result.assertMin("containsExpected", 0.9);
 
 On **Experiments** (`g` then `x`) or a dataset's **Experiments** tab, select **2 to 4** experiments from the same dataset and click **Compare** (or click **Compare with previous run** from any experiment's header). The first selected experiment is the **Baseline**.
 
-<Image src={evalExperimentCompare} alt="Experiment comparison view comparing nightly-10 baseline against nightly-11 on the faq dataset, showing summary score deltas, error/latency/cost changes, and side-by-side item outputs." />
+<Screenshot src={evalExperimentCompare} label="Experiments · Compare" alt="Experiment comparison view comparing nightly-10 baseline against nightly-11 on the faq dataset, showing summary score deltas, error/latency/cost changes, and side-by-side item outputs." />
 
 - **Summary deltas:** displays per-score mean or pass-rate deltas (higher is treated as better), `▲ improved` / `▼ regressed` item counts, paired item count `n`, plus **Errors**, **Latency p50**, and **Cost** comparisons (lower is better).
 - **Regression threshold & filters:** adjust **Threshold** (absolute difference, default `0.1`, range `0–1000`) and switch between **All**, **Regressed**, **Improved**, and **Changed**. An item marks **Regressed** (red `▼`) if any shared score mean drops by more than `threshold` below baseline (or if baseline succeeded and the candidate errored), and **Improved** (green `▲`) if any shared score rises by more than `threshold` (or fixes a baseline error).

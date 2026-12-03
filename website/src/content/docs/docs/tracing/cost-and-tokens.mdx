@@ -3,7 +3,7 @@ title: Cost & tokens
 description: How cetra normalizes input, output, cache, and reasoning tokens, resolves model prices across providers and gateways, and applies custom price overrides.
 ---
 
-import { Image } from "astro:assets";
+import Screenshot from "../../../../components/Screenshot.astro";
 import { Aside } from "@astrojs/starlight/components";
 import modelPrices from "../../../../assets/screenshots/model-prices.png";
 
@@ -95,7 +95,7 @@ Add custom prices whenever you have negotiated enterprise rates, fine-tuned mode
 - **Organization prices** (`/<org>/settings/models`) — apply to every project in the organization; managed by org admins/owners.
 - **Project prices** (`/<org>/<project>/settings/models`) — override organization and built-in prices for one project; managed by project admins.
 
-<Image src={modelPrices} alt="Project Model prices settings showing negotiated project overrides, inherited organization prices, and the Which price applies live resolution tester." />
+<Screenshot src={modelPrices} label="Settings · Model prices" alt="Project Model prices settings showing negotiated project overrides, inherited organization prices, and the Which price applies live resolution tester." />
 
 Each scope supports up to **500 custom price rows**, configured via the UI or REST API (`POST /api/v1/projects/{project}/models`, `PATCH`/`DELETE /api/v1/projects/{project}/models/{id}`, and the matching `/api/v1/orgs/{org}/models[/{id}]` routes; requires an admin session or read-write personal access token — project API keys cannot write):
 

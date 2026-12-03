@@ -3,7 +3,7 @@ title: Scores & human annotation
 description: Record programmatic scores from Python, TypeScript, or REST, collect browser user feedback with public keys, define schemas, and run annotation queues.
 ---
 
-import { Image } from "astro:assets";
+import Screenshot from "../../../../components/Screenshot.astro";
 import { Aside, TabItem, Tabs } from "@astrojs/starlight/components";
 import evalAnnotationQueue from "../../../../assets/screenshots/eval-annotation-queue.png";
 
@@ -131,7 +131,7 @@ You can annotate any trace, span, or session directly from its detail panel usin
 
 When a team needs to systematically label dozens or hundreds of production traces — for example, auditing a new prompt rollout or building a ground-truth dataset — use **Annotation queues** (`g` then `r`):
 
-<Image src={evalAnnotationQueue} alt="Annotation queue review screen showing the trace inspection pane on the left and the rubric instructions, correctness and relevance score controls, and Complete and next button on the right." />
+<Screenshot src={evalAnnotationQueue} label="Annotation queues · Relevance review" alt="Annotation queue review screen showing the trace inspection pane on the left and the rubric instructions, correctness and relevance score controls, and Complete and next button on the right." />
 
 ### Creating and populating queues
 

@@ -3,7 +3,7 @@ title: Prompts & Playground
 description: Version text and chat prompts with protected labels, fetch and link them in Python or TypeScript with cached fallbacks, and compare variants in the Playground.
 ---
 
-import { Image } from "astro:assets";
+import Screenshot from "../../../../components/Screenshot.astro";
 import { Aside, TabItem, Tabs } from "@astrojs/starlight/components";
 import evalPlayground from "../../../../assets/screenshots/eval-playground.png";
 
@@ -108,7 +108,7 @@ Prompt fetches never stall or fail your application when the cetra server is mom
 
 Open **Playground** (`g` then `l`) to test prompt edits, compare models, or debug a specific production span interactively using your [organization LLM connections](/docs/evaluation/evaluators/#organization-llm-provider-connections).
 
-<Image src={evalPlayground} alt="Playground comparing support-reply version 2 and version 3 side by side with shared template variables, streamed responses, and latency and cost readouts." />
+<Screenshot src={evalPlayground} label="Playground · support-reply v2 vs v3" alt="Playground comparing support-reply version 2 and version 3 side by side with shared template variables, streamed responses, and latency and cost readouts." />
 
 - **Up to 4 side-by-side columns:** vary the connection, model, pinned prompt version, `temperature`, and `max_tokens` (up to 65,536) per column while sharing one draft panel for messages, `variables`, `placeholders`, `tools` / `tool_choice` (displayed without executing tool calls), and `response_format` JSON Schema. Additional sampling parameters (`top_p`, `stop`, penalties, `seed`, OpenAI `reasoning_effort`) are supported on stored prompt `config` and `POST /api/v1/projects/{project}/playground/runs`.
 - **Three ways to load a starting point:**
