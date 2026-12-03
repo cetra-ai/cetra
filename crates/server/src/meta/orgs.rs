@@ -2,11 +2,20 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 use cetra_core::ids::OrgId;
+use rand::RngExt;
 use sqlx::{SqliteConnection, SqlitePool};
 use uuid::Uuid;
 
 use super::{MetaError, unique_or};
 use crate::auth::{OrgRole, parse_org_role};
+
+/// Random candidates the provisioning call tries after the derived slug (D-FR-2).
+pub(crate) const PROVISIONING_RANDOM_SLUGS: usize = 5;
+
+/// Length of a random slug suffix: `[a-z0-9]`, 36^6 values.
+const RANDOM_SUFFIX_LEN: usize = 6;
+
+const RANDOM_SUFFIX_CHARS: &[u8; 36] = b"abcdefghijklmnopqrstuvwxyz0123456789";
 
 /// Why a slug was rejected. The message does not contain the input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -119,9 +128,33 @@ pub(crate) fn project_slug_from_name(name: &str) -> String {
 
 /// `base`, then `base-2` … `base-99`, each cut so the result is at most 48 characters.
 pub(crate) fn slug_candidates(base: &str) -> Vec<String> {
-    let mut slugs = vec![fit(base, None)];
+    let mut slugs = vec![fit(base, "")];
     for suffix in 2..=99 {
-        slugs.push(fit(base, Some(suffix)));
+        slugs.push(fit(base, &format!("-{suffix}")));
+    }
+    slugs
+}
+
+/// The provisioning call's slug candidates for `name` (D-FR-2): the derived slug, unless it
+/// is the `org` fallback, then [`PROVISIONING_RANDOM_SLUGS`] slugs `<derived>-<suffix>`, each
+/// cut to 48 characters like [`slug_candidates`]. The derived slug is left out when the name has no
+/// ASCII letter or digit (the `org` fallback). Never the numbered variants.
+pub(crate) fn provisioning_slug_candidates<R: rand::Rng + ?Sized>(
+    name: &str,
+    rng: &mut R,
+) -> Vec<String> {
+    let base = slug_from_name(name);
+    let mut slugs = Vec::with_capacity(PROVISIONING_RANDOM_SLUGS + 1);
+    if name.chars().any(|ch| ch.is_ascii_alphanumeric()) {
+        slugs.push(base.clone());
+    }
+    for _ in 0..PROVISIONING_RANDOM_SLUGS {
+        let suffix: String = (0..RANDOM_SUFFIX_LEN)
+            .map(|_| {
+                char::from(RANDOM_SUFFIX_CHARS[rng.random_range(0..RANDOM_SUFFIX_CHARS.len())])
+            })
+            .collect();
+        slugs.push(fit(&base, &format!("-{suffix}")));
     }
     slugs
 }
@@ -141,7 +174,7 @@ fn derive_slug(name: &str, empty: &str, reserved: &[&str]) -> String {
             dash = true;
         }
     }
-    let mut slug = fit(&slug, None);
+    let mut slug = fit(&slug, "");
     if slug.is_empty() {
         slug = empty.to_owned();
     }
@@ -151,8 +184,9 @@ fn derive_slug(name: &str, empty: &str, reserved: &[&str]) -> String {
     slug
 }
 
-fn fit(base: &str, suffix: Option<u32>) -> String {
-    let suffix = suffix.map(|n| format!("-{n}")).unwrap_or_default();
+/// `base` cut so that `base` + `suffix` is at most 48 characters, without a trailing `-`,
+/// then `suffix`. `suffix` is empty or starts with `-`.
+fn fit(base: &str, suffix: &str) -> String {
     let room = 48 - suffix.len();
     let mut stem: String = base.chars().take(room).collect();
     while stem.ends_with('-') {
@@ -251,6 +285,30 @@ pub(crate) async fn insert_org_with_derived_slug(
         }
     }
     Err(MetaError::Conflict("slug taken"))
+}
+
+/// Inserts the org with the first free slug of `candidates`, in this transaction. `None` when
+/// every candidate is taken, and nothing is written. Callers with a chosen id check
+/// [`org_by_id_tx`] first, so a conflict here is a slug conflict.
+///
+/// # Errors
+///
+/// Returns [`MetaError`] when an insert fails for another reason than a taken slug.
+pub(crate) async fn insert_org_with_slug_candidates(
+    conn: &mut SqliteConnection,
+    id: OrgId,
+    name: &str,
+    candidates: &[String],
+    now: i64,
+) -> Result<Option<OrgRow>, MetaError> {
+    for slug in candidates {
+        match insert_org(conn, id, name, slug, now).await {
+            Ok(row) => return Ok(Some(row)),
+            Err(MetaError::Conflict(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(None)
 }
 
 const ORG_BY_ID_SQL: &str =
@@ -401,6 +459,9 @@ fn org_row(record: OrgRecord) -> Result<OrgRow, MetaError> {
 
 #[cfg(test)]
 mod tests {
+    use rand::SeedableRng;
+    use rand::rngs::StdRng;
+
     use super::*;
     use crate::meta::members::add_org_member;
     use crate::meta::test_db;
@@ -518,5 +579,116 @@ mod tests {
             org_by_id(db.reader(), org.id).await.unwrap().unwrap().slug,
             "acme-inc"
         );
+    }
+
+    /// `slug` is `base`, then `-`, then 6 characters of `[a-z0-9]`.
+    fn has_random_suffix(slug: &str, base: &str) -> bool {
+        let Some(rest) = slug.strip_prefix(base) else {
+            return false;
+        };
+        let Some(suffix) = rest.strip_prefix('-') else {
+            return false;
+        };
+        suffix.len() == RANDOM_SUFFIX_LEN
+            && suffix
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    }
+
+    #[test]
+    fn provisioning_candidates_start_with_the_derived_slug() {
+        let mut rng = StdRng::seed_from_u64(7);
+        let slugs = provisioning_slug_candidates("Acme, Inc.", &mut rng);
+        assert_eq!(slugs.len(), PROVISIONING_RANDOM_SLUGS + 1);
+        assert_eq!(slugs[0], "acme-inc");
+        for slug in &slugs[1..] {
+            assert!(has_random_suffix(slug, "acme-inc"), "{slug}");
+            assert!(validate_slug(slug).is_ok(), "{slug}");
+        }
+    }
+
+    #[test]
+    fn provisioning_candidates_skip_the_org_fallback() {
+        let mut rng = StdRng::seed_from_u64(7);
+        for name in ["!!!", "日本"] {
+            let slugs = provisioning_slug_candidates(name, &mut rng);
+            assert_eq!(slugs.len(), PROVISIONING_RANDOM_SLUGS, "{name}");
+            for slug in &slugs {
+                assert_ne!(slug, "org", "{name}");
+                assert!(has_random_suffix(slug, "org"), "{slug}");
+            }
+        }
+    }
+
+    #[test]
+    fn provisioning_candidates_fit_48_characters() {
+        let mut rng = StdRng::seed_from_u64(7);
+        let name = "a".repeat(60);
+        let slugs = provisioning_slug_candidates(&name, &mut rng);
+        for slug in &slugs {
+            assert!(slug.len() <= 48, "{slug}");
+            assert!(validate_slug(slug).is_ok(), "{slug}");
+            assert!(!slug.contains("--"), "{slug}");
+        }
+        // The base is cut to 41 characters so that the 7-character suffix fits.
+        assert_eq!(&slugs[0], &"a".repeat(48));
+        for slug in &slugs[1..] {
+            assert_eq!(slug.len(), 48, "{slug}");
+            assert!(slug.starts_with(&"a".repeat(41)), "{slug}");
+            assert_eq!(slug.as_bytes()[41], b'-', "{slug}");
+        }
+    }
+
+    #[test]
+    fn a_name_that_derives_org_tries_it_first() {
+        let mut rng = StdRng::seed_from_u64(7);
+        let slugs = provisioning_slug_candidates("Org", &mut rng);
+        assert_eq!(slugs.len(), PROVISIONING_RANDOM_SLUGS + 1);
+        assert_eq!(slugs[0], "org");
+        for slug in &slugs[1..] {
+            assert!(has_random_suffix(slug, "org"), "{slug}");
+        }
+    }
+
+    #[test]
+    fn provisioning_candidates_keep_accent_handling() {
+        let mut rng = StdRng::seed_from_u64(7);
+        let slugs = provisioning_slug_candidates("José's org", &mut rng);
+        assert_eq!(slugs[0], "jos-s-org");
+        assert!(has_random_suffix(&slugs[1], "jos-s-org"), "{}", slugs[1]);
+    }
+
+    #[tokio::test]
+    async fn slug_candidate_inserts_skip_taken_and_report_exhaustion() {
+        let (_dir, db) = test_db().await;
+        db.write(|conn| {
+            Box::pin(async move {
+                insert_org(conn, OrgId::new_v7(), "One", "a1", 1).await?;
+                insert_org(conn, OrgId::new_v7(), "Two", "a2", 1).await?;
+                let candidates: Vec<String> = ["a1", "a2", "a3"].map(str::to_owned).to_vec();
+
+                let id = OrgId::new_v7();
+                let row = insert_org_with_slug_candidates(conn, id, "Three", &candidates, 1)
+                    .await?
+                    .unwrap();
+                assert_eq!(row.slug, "a3");
+
+                let taken: Vec<String> = ["a1", "a2", "a3"].map(str::to_owned).to_vec();
+                let exhausted = OrgId::new_v7();
+                let none =
+                    insert_org_with_slug_candidates(conn, exhausted, "Four", &taken, 1).await?;
+                assert!(none.is_none());
+                Ok(())
+            })
+        })
+        .await
+        .unwrap();
+
+        let exhausted_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM orgs WHERE name = ?")
+            .bind("Four")
+            .fetch_one(db.reader())
+            .await
+            .unwrap();
+        assert_eq!(exhausted_rows, 0);
     }
 }

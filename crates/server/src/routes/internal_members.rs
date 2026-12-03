@@ -75,6 +75,7 @@ async fn lookup(
         .map(|(org, role)| MembershipOrg {
             org_id: org.id.as_uuid(),
             slug: org.slug,
+            name: org.name,
             role,
         })
         .collect();
@@ -140,7 +141,7 @@ mod tests {
     use super::*;
     use crate::meta::identities::insert_identity;
     use crate::meta::members::add_org_member;
-    use crate::meta::orgs::{insert_org, mark_org_deleting};
+    use crate::meta::orgs::{insert_org, mark_org_deleting, rename_org};
     use crate::meta::users::{NewUser, insert_user};
     use crate::test_support::{TestApp, TestResponse, capture_logs};
 
@@ -284,11 +285,34 @@ mod tests {
             json!({
                 "user_id": user.to_string(),
                 "orgs": [
-                    { "org_id": alpha.to_string(), "slug": "alpha", "role": "owner" },
-                    { "org_id": zeta.to_string(), "slug": "zeta", "role": "viewer" },
+                    { "org_id": alpha.to_string(), "slug": "alpha", "name": "Alpha", "role": "owner" },
+                    { "org_id": zeta.to_string(), "slug": "zeta", "name": "Zeta", "role": "viewer" },
                 ],
             })
         );
+    }
+
+    #[tokio::test]
+    async fn lookup_returns_the_current_org_name() {
+        let app = TestApp::new().await;
+        let user = linked_user(&app, "renamed@example.com", "sub-renamed").await;
+        let home = org(&app, "Old Name", "renamed-home").await;
+        join(&app, home, user, OrgRole::Admin).await;
+
+        let now = app.state.clock.now_ns();
+        app.state
+            .meta
+            .write(move |conn| {
+                Box::pin(async move { rename_org(conn, home, "New Name", now).await })
+            })
+            .await
+            .unwrap();
+
+        let found = lookup_with(&app, "members", "sub-renamed", "x@example.com").await;
+        assert_eq!(found.status, 200);
+        let body: Value = found.json();
+        assert_eq!(body["orgs"][0]["slug"], json!("renamed-home"));
+        assert_eq!(body["orgs"][0]["name"], json!("New Name"));
     }
 
     #[tokio::test]

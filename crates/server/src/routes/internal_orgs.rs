@@ -62,10 +62,12 @@ enum Outcome {
     Dropping,
     /// The org with this id was deleted; its id is never reused (D-P-49).
     Dropped,
+    /// Every slug candidate is taken; nothing was written.
+    SlugUnavailable,
 }
 
 /// `POST /api/internal/v1/orgs`. 201 when the org is created, 200 when the id already exists,
-/// 409 when the id is being or was deleted.
+/// 409 when the id is being or was deleted, 503 `slug_unavailable` when no free slug is found.
 async fn create_org(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
@@ -87,6 +89,7 @@ async fn create_org(
     let email = normalize_email(&email).map_err(|_| field_error("owner.email", "invalid email"))?;
     let id = OrgId::from_uuid(body.id);
     let now = state.clock.now_ns();
+    let candidates = orgs::provisioning_slug_candidates(&name, &mut rand::rng());
     let outcome = state
         .meta
         .write(move |conn| {
@@ -100,11 +103,23 @@ async fn create_org(
                 if org_drop_exists_tx(conn, id).await? {
                     return Ok(Outcome::Dropped);
                 }
+                // Every check that can refuse runs before the first write: an `Ok` return
+                // commits the transaction, so a refusal must come before any row is written.
+                let existing = user_by_email_tx(conn, &email).await?;
+                if existing
+                    .as_ref()
+                    .is_some_and(|user| user.disabled_at.is_some() || user.is_instance_admin)
+                {
+                    return Ok(Outcome::OwnerNotAllowed);
+                }
+                let Some(org) =
+                    orgs::insert_org_with_slug_candidates(conn, id, &name, &candidates, now)
+                        .await?
+                else {
+                    return Ok(Outcome::SlugUnavailable);
+                };
                 let mut revoked = Vec::new();
-                let owner = match user_by_email_tx(conn, &email).await? {
-                    Some(user) if user.disabled_at.is_some() || user.is_instance_admin => {
-                        return Ok(Outcome::OwnerNotAllowed);
-                    }
+                let owner = match existing {
                     Some(user) => {
                         if !user.email_proven() {
                             // D148's defence against a pre-registered account: whoever signed
@@ -134,7 +149,6 @@ async fn create_org(
                         .await?
                     }
                 };
-                let org = orgs::insert_org_with_derived_slug(conn, id, &name, now).await?;
                 add_org_member(conn, org.id, owner.id, OrgRole::Owner, now).await?;
                 let event = Event::new(OrgAction::Created)
                     .org(id)
@@ -155,6 +169,7 @@ async fn create_org(
         Outcome::OwnerNotAllowed => Err(ApiError::OwnerNotAllowed),
         Outcome::Dropping => Err(conflict("the organization is being deleted")),
         Outcome::Dropped => Err(conflict("the organization was deleted; use a new id")),
+        Outcome::SlugUnavailable => Err(ApiError::SlugUnavailable),
     }
 }
 
@@ -612,7 +627,33 @@ mod tests {
         )
         .await;
         assert_eq!(created.status, 201);
-        assert_eq!(created.json::<InternalOrg>().slug, "acme-cloud-2");
+        let slug = created.json::<InternalOrg>().slug;
+        let suffix = slug.strip_prefix("acme-cloud-").unwrap_or_default();
+        assert!(
+            suffix.len() == 6
+                && suffix
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()),
+            "{slug}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_name_without_letters_gets_a_random_slug() {
+        let app = TestApp::new().await;
+        let id = Uuid::now_v7();
+        let created = create(&app, "orgs", &body(id, "!!!", "symbols@example.com", None)).await;
+        assert_eq!(created.status, 201);
+        let slug = created.json::<InternalOrg>().slug;
+        let suffix = slug.strip_prefix("org-").unwrap_or_default();
+        assert!(
+            suffix.len() == 6
+                && suffix
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()),
+            "{slug}"
+        );
+        assert_eq!(org_count_for(&app, id).await, 1);
     }
 
     /// A `DELETE` of `org_id` with `token`.
