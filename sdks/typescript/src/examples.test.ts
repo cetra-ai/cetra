@@ -9,6 +9,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { isPatched as anthropicIsPatched } from "@arizeai/openinference-instrumentation-anthropic";
 import { isPatched as openaiIsPatched } from "@arizeai/openinference-instrumentation-openai";
+import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
@@ -28,6 +29,16 @@ import type { FetchLike } from "./web.js";
 const README = new URL("../README.md", import.meta.url);
 const SITE = new URL("../../../website/src/content/docs/", import.meta.url);
 const EXAMPLES = new URL("./examples.test-helpers.ts", import.meta.url);
+const PACKAGE = new URL("../package.json", import.meta.url);
+
+const SDK_ENTRIES: Record<string, string> = {
+  "@cetra-ai/sdk": "./index.ts",
+  "@cetra-ai/sdk/openai": "./openai.ts",
+  "@cetra-ai/sdk/anthropic": "./anthropic.ts",
+  "@cetra-ai/sdk/langchain": "./langchain.ts",
+  "@cetra-ai/sdk/browser": "./browser.ts",
+};
+
 /** A UUIDv7, which is what `score()` mints (D-F-2). */
 const UUID7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -140,14 +151,105 @@ describe("documented examples", () => {
   it("matches every marked block byte for byte", () => {
     const blocks = [...pages()].flatMap(([path, text]) => markedBlocks(path, text));
     const bodies = markedBodies(readFileSync(EXAMPLES, "utf8"));
+    const sdkExports = loadSdkExports();
+    const allowedExternal = loadAllowedExternalPackages();
     expect(Object.keys(EXAMPLES_BY_NAME).sort()).toEqual([...bodies.keys()].sort());
     expect([...new Set(blocks.map((block) => block.name))].sort()).toEqual(
       [...bodies.keys()].sort(),
     );
     for (const block of blocks) {
-      expect(block.code, `${block.path} block "${block.name}"`).toBe(bodies.get(block.name));
+      const { imports, body } = splitLeadingImports(block.code);
+      validateLeadingImports(
+        `${block.path} block "${block.name}"`,
+        imports,
+        sdkExports,
+        allowedExternal,
+      );
+      expect(body, `${block.path} block "${block.name}"`).toBe(bodies.get(block.name));
     }
+  }, 30_000);
+});
+
+describe("leading import verification", () => {
+  it("returns the full block unchanged when there are no leading imports", () => {
+    const legacy = 'init({ apiKey: "sk" });\nconsole.log("ok");';
+    const { imports, body } = splitLeadingImports(legacy);
+    expect(imports).toEqual([]);
+    expect(body).toBe(legacy);
   });
+
+  it("strips single-line, multi-line, type, default, and namespace imports while preserving leading comments", () => {
+    const code = [
+      'import cetra, { init } from "@cetra-ai/sdk";',
+      "import {",
+      "  withContext,",
+      "  withLlmSpan,",
+      '} from "@cetra-ai/sdk";',
+      'import type { Span } from "@cetra-ai/sdk";',
+      'import * as openai from "@cetra-ai/sdk/openai";',
+      "",
+      "// Keep this leading comment on the body",
+      "init();",
+    ].join("\n");
+    const { imports, body } = splitLeadingImports(code);
+    expect(imports).toHaveLength(4);
+    expect(body).toBe("// Keep this leading comment on the body\ninit();");
+  });
+
+  it("accepts valid SDK, aliased, namespace, and peer package imports", () => {
+    const sdkExports = loadSdkExports();
+    const allowedExternal = loadAllowedExternalPackages();
+    const code = [
+      'import { init as initCetra, withContext } from "@cetra-ai/sdk";',
+      'import type { SpanOptions } from "@cetra-ai/sdk";',
+      'import { openai } from "@cetra-ai/sdk/openai";',
+      'import * as cetra from "@cetra-ai/sdk";',
+      'import OpenAI from "openai";',
+      'import Anthropic from "@anthropic-ai/sdk";',
+      'import { CallbackManager } from "@langchain/core/callbacks/manager";',
+      "initCetra();",
+    ].join("\n");
+    const { imports } = splitLeadingImports(code);
+    expect(() =>
+      validateLeadingImports("valid-imports", imports, sdkExports, allowedExternal),
+    ).not.toThrow();
+  }, 30_000);
+
+  it("rejects an unknown @cetra-ai/sdk export", () => {
+    const sdkExports = loadSdkExports();
+    const allowedExternal = loadAllowedExternalPackages();
+    const { imports } = splitLeadingImports('import { doesNotExist } from "@cetra-ai/sdk";\n');
+    expect(() =>
+      validateLeadingImports("unknown-export", imports, sdkExports, allowedExternal),
+    ).toThrow('unknown-export: "@cetra-ai/sdk" does not export "doesNotExist"');
+  }, 30_000);
+
+  it("rejects an unknown @cetra-ai/sdk/* subpath", () => {
+    const sdkExports = loadSdkExports();
+    const allowedExternal = loadAllowedExternalPackages();
+    const { imports } = splitLeadingImports('import { foo } from "@cetra-ai/sdk/unknown";\n');
+    expect(() =>
+      validateLeadingImports("unknown-subpath", imports, sdkExports, allowedExternal),
+    ).toThrow('unknown-subpath: unknown SDK entry point "@cetra-ai/sdk/unknown"');
+  }, 30_000);
+
+  it("rejects a default import from @cetra-ai/sdk", () => {
+    const sdkExports = loadSdkExports();
+    const allowedExternal = loadAllowedExternalPackages();
+    const { imports } = splitLeadingImports('import cetra from "@cetra-ai/sdk";\n');
+    expect(() =>
+      validateLeadingImports("default-export", imports, sdkExports, allowedExternal),
+    ).toThrow('default-export: "@cetra-ai/sdk" has no default export');
+  }, 30_000);
+
+  it("rejects an undeclared third-party package", () => {
+    const sdkExports = loadSdkExports();
+    const allowedExternal = loadAllowedExternalPackages();
+    const { imports } = splitLeadingImports('import foo from "left-pad";\n');
+    expect(() =>
+      validateLeadingImports("undeclared-pkg", imports, sdkExports, allowedExternal),
+    ).toThrow('undeclared-pkg: external import "left-pad" is not a declared peer package');
+  }, 30_000);
 });
 
 /** The README and every Markdown or MDX page of the docs site, by path. */
@@ -229,4 +331,117 @@ function dedent(lines: string[]): string {
     .map((line) => line.length - line.trimStart().length);
   const width = widths.length > 0 ? Math.min(...widths) : 0;
   return lines.map((line) => line.slice(width)).join("\n");
+}
+
+let cachedSdkExports: Map<string, Set<string>> | undefined;
+
+/** Exported symbol names (values and types) for each `@cetra-ai/sdk*` entry point, cached. */
+function loadSdkExports(): Map<string, Set<string>> {
+  if (cachedSdkExports !== undefined) {
+    return cachedSdkExports;
+  }
+  const resolved = Object.entries(SDK_ENTRIES).map(
+    ([entry, file]) => [entry, file, fileURLToPath(new URL(file, import.meta.url))] as const,
+  );
+  const program = ts.createProgram(
+    resolved.map(([, , path]) => path),
+    {
+      strict: true,
+      module: ts.ModuleKind.NodeNext,
+      moduleResolution: ts.ModuleResolutionKind.NodeNext,
+      skipLibCheck: true,
+    },
+  );
+  const checker = program.getTypeChecker();
+  const exportsByEntry = new Map<string, Set<string>>();
+  for (const [entry, file, path] of resolved) {
+    const source = program.getSourceFile(path);
+    if (source === undefined) {
+      throw new Error(`no source ${file}`);
+    }
+    const symbol = checker.getSymbolAtLocation(source);
+    const names =
+      symbol === undefined
+        ? new Set<string>()
+        : new Set(checker.getExportsOfModule(symbol).map((exported) => exported.getName()));
+    exportsByEntry.set(entry, names);
+  }
+  cachedSdkExports = exportsByEntry;
+  return exportsByEntry;
+}
+
+/** Package names declared in `peerDependencies` of `sdks/typescript/package.json`. */
+function loadAllowedExternalPackages(): Set<string> {
+  const pkg = JSON.parse(readFileSync(PACKAGE, "utf8")) as {
+    peerDependencies?: Record<string, unknown>;
+  };
+  return new Set(Object.keys(pkg.peerDependencies ?? {}));
+}
+
+/** Split leading `import` declarations from a TS example block, leaving the remaining body. */
+function splitLeadingImports(code: string): {
+  readonly imports: readonly ts.ImportDeclaration[];
+  readonly body: string;
+} {
+  const sourceFile = ts.createSourceFile("example.ts", code, ts.ScriptTarget.Latest, true);
+  const imports: ts.ImportDeclaration[] = [];
+  let bodyStart = 0;
+  for (const statement of sourceFile.statements) {
+    if (ts.isImportDeclaration(statement)) {
+      imports.push(statement);
+      bodyStart = statement.getEnd();
+    } else {
+      break;
+    }
+  }
+  if (imports.length === 0) {
+    return { imports, body: code };
+  }
+  // Drop the newline(s) between the last import and the first body statement/comment.
+  const body = code.slice(bodyStart).replace(/^(?:\r?\n)+/, "");
+  return { imports, body };
+}
+
+/** Validate that every leading import targets a real SDK export or a declared peer package. */
+function validateLeadingImports(
+  where: string,
+  imports: readonly ts.ImportDeclaration[],
+  sdkExports: ReadonlyMap<string, ReadonlySet<string>>,
+  allowedExternal: ReadonlySet<string>,
+): void {
+  for (const decl of imports) {
+    if (!ts.isStringLiteral(decl.moduleSpecifier)) {
+      throw new Error(`${where}: non-literal import specifier`);
+    }
+    const spec = decl.moduleSpecifier.text;
+    if (spec === "@cetra-ai/sdk" || spec.startsWith("@cetra-ai/sdk/")) {
+      const exported = sdkExports.get(spec);
+      if (exported === undefined) {
+        throw new Error(`${where}: unknown SDK entry point "${spec}"`);
+      }
+      const clause = decl.importClause;
+      if (clause === undefined) {
+        continue;
+      }
+      if (clause.name !== undefined) {
+        throw new Error(`${where}: "${spec}" has no default export`);
+      }
+      const bindings = clause.namedBindings;
+      if (bindings !== undefined && ts.isNamedImports(bindings)) {
+        for (const element of bindings.elements) {
+          const importedName = element.propertyName?.text ?? element.name.text;
+          if (!exported.has(importedName)) {
+            throw new Error(`${where}: "${spec}" does not export "${importedName}"`);
+          }
+        }
+      }
+    } else {
+      const matchesPeer = [...allowedExternal].some(
+        (pkg) => spec === pkg || spec.startsWith(`${pkg}/`),
+      );
+      if (!matchesPeer) {
+        throw new Error(`${where}: external import "${spec}" is not a declared peer package`);
+      }
+    }
+  }
 }
