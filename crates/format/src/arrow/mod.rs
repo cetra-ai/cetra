@@ -10,6 +10,8 @@ mod schema;
 mod test_fixtures;
 mod to_arrow;
 mod to_format;
+#[cfg(feature = "write")]
+mod writer;
 
 pub use async_reader::{AsyncArrowCetraReader, AsyncArrowCetraScanStream};
 pub use reader::{ArrowCetraReader, ArrowCetraScanIter};
@@ -19,3 +21,7 @@ pub use schema::{
 };
 pub use to_arrow::decoded_batch_to_record_batch;
 pub use to_format::record_batch_to_decoded_batch;
+#[cfg(feature = "write")]
+pub use writer::{
+    ArrowCetraWriter, ArrowWriteOptions, PayloadColumnPolicy, PayloadHeuristicConfig,
+};

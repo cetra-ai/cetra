@@ -665,12 +665,7 @@ impl<'a, W: Write> CetraWriter<'a, W, std::io::Cursor<Vec<u8>>> {
         options: WriteOptions,
         pack_builder: Option<&'a mut ChunkPackBuilder>,
     ) -> Result<Self, FormatError> {
-        Self::new_inner(
-            out,
-            schema,
-            options,
-            pack_builder.map(PackBuilderTarget::Borrowed),
-        )
+        Self::new_with_borrowed_pack(out, schema, options, pack_builder)
     }
 }
 
@@ -706,6 +701,21 @@ impl<W: Write, PW: Write> CetraWriter<'static, W, PW> {
 }
 
 impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
+    /// Creates a [`CetraWriter`] that borrows an external [`ChunkPackBuilder`] for the file's lifetime.
+    pub(crate) fn new_with_borrowed_pack(
+        out: W,
+        schema: Arc<FormatSchema>,
+        options: WriteOptions,
+        pack_builder: Option<&'a mut ChunkPackBuilder<PW>>,
+    ) -> Result<Self, FormatError> {
+        Self::new_inner(
+            out,
+            schema,
+            options,
+            pack_builder.map(PackBuilderTarget::Borrowed),
+        )
+    }
+
     fn new_inner(
         mut out: W,
         schema: Arc<FormatSchema>,

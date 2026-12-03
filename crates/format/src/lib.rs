@@ -40,6 +40,8 @@ pub use arrow::{
     encode_arrow_schema_ipc, format_schema_to_arrow, project_arrow_schema,
     record_batch_to_decoded_batch, validate_arrow_schema_compat,
 };
+#[cfg(all(feature = "arrow", feature = "write"))]
+pub use arrow::{ArrowCetraWriter, ArrowWriteOptions, PayloadColumnPolicy, PayloadHeuristicConfig};
 pub use async_io::{
     AsyncCetraReader, AsyncCetraScanStream, AsyncInMemoryPackResolver, AsyncMemoryBudget,
     AsyncPackResolver, AsyncRangeReader, AsyncSliceReader, BoxFuture,
