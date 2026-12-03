@@ -1,5 +1,5 @@
 # Documented small-machine configuration from:
-# website/src/content/docs/docs/self-hosting/resources.md ("A small machine", 2-4 GiB RAM)
+# website/src/content/docs/docs/self-hosting/operate.mdx ("Small host profile", ~4–4.5 GiB RAM)
 
 [storage.memtable]
 hard_limit = "128MiB"

@@ -42,14 +42,9 @@ cetra.flush()
 import { init } from "@cetra-ai/sdk";
 import { langchain } from "@cetra-ai/sdk/langchain";
 import * as callbacksManager from "@langchain/core/callbacks/manager";
-```
-
-```ts
-init({ apiKey: process.env.CETRA_API_KEY, instrument: [langchain(callbacksManager)] });
-```
-
-```ts
 import { ChatOpenAI } from "@langchain/openai";
+
+init({ apiKey: process.env.CETRA_API_KEY, instrument: [langchain(callbacksManager)] });
 
 const model = new ChatOpenAI({ model: "gpt-4o-mini" });
 await model.invoke("What is the weather in Paris?");
@@ -75,6 +70,6 @@ LangServe serves LangChain runnables over HTTP and has no spans of its own. Inst
 
 ## Next
 
-- [Traces](https://cetra.sh/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](https://cetra.sh/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](https://cetra.sh/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
-- [Online rules](https://cetra.sh/docs/evaluation/online-rules/): score these traces automatically.
+- [Online rules](https://cetra.sh/docs/evaluation/online-evaluation-and-issues/): score these traces automatically.

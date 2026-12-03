@@ -13,13 +13,16 @@ This integration is documented, not captured: the repository holds no recorded r
 
 ## Connect Copilot
 
-1. Create a project key with the `ingest` scope in the project's [API keys](/docs/platform/api-keys/) page. Copy the `sk-cetra-…` value.
-2. Run this in a terminal, with `<SK_CETRA_KEY>` set to your key and `<CETRA_URL>` set to your server:
+1. Create a project key with the `ingest` scope in the project's [API keys](/docs/platform/organizations-and-access/) page. Copy the `sk-cetra-…` value.
+2. Install the `cetra` binary, sign in once (skip if you already ran `npx @cetra-ai/cli init` or `cetra login`), and run setup with `<SK_CETRA_KEY>` set to your key:
 
 ```bash
+cetra login
 export CETRA_INGEST_KEY=<SK_CETRA_KEY>
-cetra agents setup copilot --url <CETRA_URL>
+cetra agents setup copilot
 ```
+
+   `cetra login` defaults to cetra Cloud (`https://app.cetra.sh`) and saves your region URL (for example `https://eu1.cetra.sh`) in `credentials.toml`. When self-hosting, sign in with `cetra login --url http://localhost:8080` (or your server URL), or pass `--url <URL>` directly to `cetra agents setup`.
 
 Setup writes no files. It prints three things:
 
@@ -46,7 +49,7 @@ Each trace has these fields:
 - `metadata.coding_agent` set to `copilot`;
 - `metadata.repository` and `metadata.branch` from VS Code's `github.copilot.git.repository` and `github.copilot.git.branch` attributes. Copilot CLI sends neither.
 
-Use the [Coding agents dashboard template](/docs/tracing/custom-dashboards/) to see API-equivalent cost per person, repository, branch and session, and tool usage.
+Use the [Coding agents dashboard template](/docs/tracing/dashboards/) to see API-equivalent cost per person, repository, branch and session, and tool usage.
 
 ## Content
 
@@ -106,6 +109,6 @@ cetra agents setup copilot --url https://otel.example.com
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
-- [Sessions](/docs/tracing/sessions/): the turns of one Copilot session.
-- [Custom dashboards](/docs/tracing/custom-dashboards/): build your own cost views, or start from the Coding agents template.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
+- [Sessions](/docs/tracing/sessions-and-users/): the turns of one Copilot session.
+- [Custom dashboards](/docs/tracing/dashboards/): build your own cost views, or start from the Coding agents template.

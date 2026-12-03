@@ -1,0 +1,97 @@
+---
+title: Online evaluation & issues
+description: Score live traffic with online rules, sampling, and USD budgets, and triage recurring failures across Errors, Bad scores, User feedback, and Topics.
+---
+
+import Screenshot from "../../../../components/Screenshot.astro";
+import { Aside } from "@astrojs/starlight/components";
+import evalIssueDetail from "../../../../assets/screenshots/eval-issue-detail.png";
+import evalOnlineRules from "../../../../assets/screenshots/eval-online-rules.png";
+
+Offline experiments catch regressions before you deploy; online evaluation and issues catch everything that only shows up under real production traffic — new user intents, prompt drift, flaky tool calls, and silent quality drops.
+
+## Online evaluation rules
+
+An **Online rule** (`g` then `o`) connects an [Evaluator](/docs/evaluation/evaluators/) to incoming production traces or spans using a Filter DSL condition, deterministic sampling, and optional USD spend protection.
+
+<Screenshot src={evalOnlineRules} label="Online rules · Support bot" alt="Online rules view showing an active trace rule with filter, 25% sampling, and daily USD budget alongside a paused span rule." />
+
+### Configuring a rule
+
+Members and Admins can configure online rules per project via browser session or read-write PAT (see [Plans & licence](/docs/platform/plans-and-licence/) for Cloud plan limits):
+
+- **Evaluator & target (immutable after create):** pick any check, LLM judge, or webhook evaluator and choose `Traces` (`trace`) or `Spans` (`span`). Session targets are not supported for online rules.
+- **Filter:** any [Filter DSL](/docs/tracing/search-and-filters/) expression over `traces` or `spans`. The rule editor shows a live match preview over the last 24 hours. Reserved environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`) and experiment traces are always excluded — even if you reference them in the filter.
+- **Variable mapping:** bind each evaluator variable to trace/span expressions (`trace.input`, `trace.output`, `span[kind="retriever"].output?`, etc.). Dataset-only expressions (`expected`, `item.*`) are rejected on online rules.
+- **Deterministic sampling (`sample_rate`):** percentage from `0` to `100%` (default `100%`). Sampling hashes `(rule_id, trace_id[, span_id])` deterministically rather than flipping a random coin. Span rules evaluate up to **50 earliest sampled spans** per trace, and every rule caps live intake at **10,000 matched jobs per UTC hour** (`dropped_last_hour` reports overflows).
+- **Trace completion settlement:** online rules wait for a trace to finish before evaluating it — either **5 seconds** of inactivity after its root span arrives, or the project's `trace_completion_timeout_s` (default **60 s**) when no root span is present.
+
+### USD spend budgets and automatic pauses
+
+LLM judge rules accept an optional **`budget_usd`** over a UTC **`day`** or **`month`** period:
+
+- **Requires a priced model:** the judge model must have both `price_input` and `price_output` in your built-in or [custom model prices](/docs/tracing/cost-and-tokens/#custom-model-prices) (deleting a price used by a budgeted rule is blocked).
+- **Pre-call reservation:** before calling the provider, cetra reserves an estimated upper-bound cost from the prompt size, `max_output_tokens`, and model rates, then settles to actual usage afterward.
+- **Three automatic pause reasons:**
+  - `budget` — spend + reservation would exceed `budget_usd`. Remaining queued jobs skip, and the rule **auto-resumes** at the next UTC day/month rollover (or immediately if you raise or clear the budget).
+  - `errors` — the error breaker trips when at least **20** evaluated jobs in the rolling window of **50** have a `>= 50%` failure rate, or on immediate pause-class errors (`401`/`402`/`403`/`404`/quota exhausted).
+  - `connection` — an org LLM connection error pauses dependent rules; a passing connection test or API key rotation resumes them automatically. You can also click **Resume** to reset the breaker manually.
+
+Retryable errors back off with jittered retries before failing; queued live jobs expire after 24 hours.
+
+### Backfilling historical traffic
+
+To evaluate past traffic after adding a new rule, use **Run on existing data** (backfill):
+
+- Pick a historical window up to **30 days** ending at least **5 minutes ago**, up to **10,000 targets**.
+- Estimate target count first, skip targets already scored by the rule, and run one backfill per rule at a time.
+
+## Issues and issue sources
+
+Scores and error traces tell you individual requests went wrong, but scanning thousands of rows by hand does not tell you *how many distinct failure modes* you have. **Issue sources** (`g` then `n`) turn streams of failures into grouped, trackable **Issues** (`g` then `y`).
+
+<Screenshot src={evalIssueDetail} label="Issues · Support bot" alt="Issue detail view for Answer contradicts its sources showing the 14-day occurrence chart, LLM-generated summary, example traces, and triage actions." />
+
+### Four issue source kinds
+
+See [Plans & licence](/docs/platform/plans-and-licence/) for active issue-source limits on cetra Cloud.
+
+| Source kind (UI / API) | Input stream | How issues are grouped | Needs LLM + Embeddings? |
+|---|---|---|---|
+| **Errors** (`error`) | Error spans (`status = 'error'`) | Deterministic 16-byte SHA-256 fingerprint over `(service_name, span name, exception type, normalized message)` | **No** (zero LLM cost) |
+| **Bad scores** (`score`) | Live non-issue scores matching `score_names` (1–8) where score is "bad" | LLM summary + vector embedding cosine join + periodic clustering | **Yes** |
+| **User feedback** (`feedback`) | Bad scores from `end_user` and/or `human` matching `score_names` (1–8) | LLM summary + vector embedding cosine join + periodic clustering | **Yes** |
+| **Topics** (`topic`) | Completed traces matching `filter` (default `environment = 'production'`) | LLM summary + vector embedding cosine join + periodic clustering | **Yes** |
+
+#### How Errors fingerprinting normalizes noisy messages
+
+An **Errors** source creates an `open` issue on the very first occurrence of a new fingerprint. Before hashing, cetra strips volatile tokens from exception and status messages — URLs, emails, UUIDs, timestamps, IPs, file paths, hex IDs, quoted strings, and numbers — so `Timeout calling https://api.stripe.com/v1/charges/ch_9a8b7c6d` and `Timeout calling https://api.stripe.com/v1/charges/ch_1f2e3d4c` collapse into one issue automatically.
+
+#### How LLM-based sources cluster candidates
+
+For **Bad scores**, **User feedback**, and **Topics**:
+
+- **What counts as a "bad" score (`score` and `feedback`):** numeric and categorical scores require a live score definition with `direction` (`higher` or `lower`) and trigger when the oriented score falls in the **bottom third** (`<= 1/3` of the range). Booleans trigger on `false` (for `higher` or unset direction) or `true` (for `lower`). Text scores and `direction = none` definitions never trigger.
+- **Sampling, daily cap & budget:** configure `sample_rate` (default `1.0`), `daily_cap` (default `500` candidates/UTC day), and an optional UTC `day`/`month` `budget_usd` covering summary, embedding, and naming calls.
+- **Connections:** pick a `chat_connection_id` + `chat_model` (editable) and an `embed_connection_id` + `embed_model` (immutable after create; **Anthropic cannot be used for embeddings**).
+- **Online join + periodic refit:** each candidate is summarized and embedded, then joins the nearest existing issue if cosine similarity meets `floor` (default `0.80`). Unmatched candidates wait in `pending` until a periodic clustering refit runs (**1 hour** after source creation, then every **6 hours**, or manually), grouping similar recent candidates into new named issues once a cluster reaches `min_issue_size` (default `5`).
+
+### Triaging, regressions, alerts, and datasets
+
+Issues move through four states — **`open`**, **`resolved`**, **`ignored`**, and **`merged`** (triaged in the UI by `Member` role or above via browser session):
+
+- **Automatic regression detection:** if a **`resolved`** issue receives a new occurrence whose trace started *after* `resolved_at`, cetra automatically reopens it to `open`, sets its **`regressed`** flag (`true`), and logs a `regressed` event. (Traces started *before* `resolved_at` that finish late do not trigger false regressions.)
+- **Ignored & merged:** `ignored` issues stay quiet while continuing to count occurrences. Merging combines two issues from the same source one level deep (counts roll up; merging cannot be undone).
+- **Trace filtering via issue scores:** every occurrence writes a boolean score `issue:<issue_id>` (`source = "issue"`) on the trace, so **View traces** jumps straight to `has_score('issue:<id>')` (including merged issues) without polluting quality dashboards.
+- **Notifications & alerts:** attach up to 10 notification channels directly to an issue source for 10-minute digests of newly `created` and `regressed` issues, or create an `issue_occurrences` alert rule targeting a specific issue or source (minimum window `15m`; `6h` or `24h` recommended for LLM sources).
+- **Close the loop into offline evaluation:** from any issue detail page, export up to **100** recent distinct occurrence traces into a **Dataset** (stamped with `metadata["cetra.issue_id"]`) or send up to **1,000** targets into an **Annotation queue**.
+
+<Aside>
+  Online rule pauses (`budget`, `errors`, `connection`) appear as banners on the **Online rules** page rather than firing alert channels.
+</Aside>
+
+## Next steps
+
+- [Datasets & experiments](/docs/evaluation/datasets-and-experiments/) — turn exported issue traces into permanent regression suites.
+- [Evaluators & LLM judges](/docs/evaluation/evaluators/) — refine the checks, rubrics, and connections powering your online rules.
+- [Scores & human annotation](/docs/evaluation/scores-and-annotation/) — configure score definitions with `direction` so Bad scores and User feedback sources trigger accurately.

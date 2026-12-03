@@ -3,7 +3,6 @@ title: Atomic Agents
 description: "Trace Atomic Agents agents with cetra from Python: agent runs, model calls and tool calls, from the framework's own instrumentor."
 ---
 
-import { Tabs, TabItem } from "@astrojs/starlight/components";
 import Backing from "../../../../components/Backing.astro";
 
 cetra traces Atomic Agents agents from Python, with Atomic Agents' own instrumentor: the agent run, the model call and the tool calls.
@@ -12,22 +11,13 @@ cetra traces Atomic Agents agents from Python, with Atomic Agents' own instrumen
 
 ## Install
 
-<Tabs syncKey="lang">
-  <TabItem label="Python">
-
 ```bash
 pip install atomic-agents instructor openai opentelemetry-sdk opentelemetry-exporter-otlp-proto-http
 ```
 
-  </TabItem>
-</Tabs>
-
 ## Set up
 
 The instrumentor writes its spans to the tracer provider you pass it. Point an OTLP exporter at cetra and pass the provider when you instrument. Set `CETRA_API_KEY` to your `sk-cetra-…` key and `OPENAI_API_KEY` to your OpenAI key.
-
-<Tabs syncKey="lang">
-  <TabItem label="Python">
 
 {/* untested: calls OpenAI through Atomic Agents and needs CETRA_API_KEY and OPENAI_API_KEY */}
 ```python
@@ -99,9 +89,6 @@ with tracer.start_as_current_span("turn"):
 provider.shutdown()  # flushes the spans before the script ends
 ```
 
-  </TabItem>
-</Tabs>
-
 One `run` makes one model call, through instructor's forced tool call: the model answers with the output schema. Your code calls the tools itself, here inside the `turn` span, so the tool span nests under it.
 
 ## What you get
@@ -122,6 +109,6 @@ The agent span repeats the model call's token counts; cetra counts tokens on mod
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
-- [Online rules](/docs/evaluation/online-rules/): score these traces automatically.
+- [Online rules](/docs/evaluation/online-evaluation-and-issues/): score these traces automatically.

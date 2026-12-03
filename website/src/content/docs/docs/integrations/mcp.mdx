@@ -28,7 +28,7 @@ export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:8080
 export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer <SK_CETRA_KEY>"
 ```
 
-Replace `<SK_CETRA_KEY>` with your `sk-cetra-…` API key. See [Send OpenTelemetry](/docs/get-started/opentelemetry/).
+Replace `<SK_CETRA_KEY>` with your `sk-cetra-…` API key. See [Send OpenTelemetry](/docs/get-started/instrument/).
 
 {/* untested: the fixture's server and client are the same shape, with a fake weather tool; this sample needs mcp 2.x and a running cetra */}
 ```python
@@ -119,5 +119,5 @@ The scenario also lists the tools, so the fixture has more spans. Each request i
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
-- [Send OpenTelemetry](/docs/get-started/opentelemetry/): the endpoint and the headers cetra expects.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
+- [Send OpenTelemetry](/docs/get-started/instrument/): the endpoint and the headers cetra expects.

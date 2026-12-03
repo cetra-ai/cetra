@@ -3,7 +3,6 @@ title: Flue
 description: "Trace Flue agents with cetra from TypeScript: agent runs, model calls and tool calls, exported by Flue's OpenTelemetry instrumentation."
 ---
 
-import { Tabs, TabItem } from "@astrojs/starlight/components";
 import Backing from "../../../../components/Backing.astro";
 
 cetra traces Flue agents from TypeScript. `@flue/opentelemetry` sends the agent, model call and tool spans to cetra as GenAI spans.
@@ -12,22 +11,13 @@ cetra traces Flue agents from TypeScript. `@flue/opentelemetry` sends the agent,
 
 ## Install
 
-<Tabs syncKey="lang">
-  <TabItem label="TypeScript">
-
 ```bash
 npm install @flue/runtime@2 @flue/opentelemetry@2 @earendil-works/pi-ai@1.4.0 valibot @opentelemetry/sdk-trace-node @opentelemetry/exporter-trace-otlp-proto
 ```
 
-  </TabItem>
-</Tabs>
-
 ## Set up
 
 Flue's instrumentation exports through the OpenTelemetry SDK your app owns: register a tracer provider with an OTLP exporter pointed at cetra, then register the instrumentation. Set `CETRA_API_KEY` to your `sk-cetra-…` key and `OPENAI_API_KEY` to your OpenAI key.
-
-<Tabs syncKey="lang">
-  <TabItem label="TypeScript">
 
 {/* untested: calls OpenAI through Flue and needs CETRA_API_KEY and OPENAI_API_KEY */}
 ```ts
@@ -111,9 +101,6 @@ try {
 await provider.shutdown(); // flushes the spans before the script ends
 ```
 
-  </TabItem>
-</Tabs>
-
 ## What you get
 
 With one tool call, a run produces:
@@ -134,6 +121,6 @@ Flue's conversation id (`gen_ai.conversation.id`) becomes the trace's session.
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
-- [Online rules](/docs/evaluation/online-rules/): score these traces automatically.
+- [Online rules](/docs/evaluation/online-evaluation-and-issues/): score these traces automatically.

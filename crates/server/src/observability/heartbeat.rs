@@ -234,7 +234,8 @@ pub(crate) const PERIOD: Duration = Duration::from_secs(24 * 60 * 60);
 /// Each request gives up after this long.
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// The page that lists every field, logged in the notice's `docs` field.
-pub(crate) const TELEMETRY_DOCS_URL: &str = "https://cetra.sh/docs/self-hosting/telemetry/";
+pub(crate) const TELEMETRY_DOCS_URL: &str =
+    "https://cetra.sh/docs/self-hosting/security-and-telemetry/#telemetry-and-crash-reports";
 
 /// Why a heartbeat was not sent. Logged at `debug` only; no variant carries a URL or a body.
 #[derive(Debug, thiserror::Error)]

@@ -22,6 +22,8 @@ Use `observe`, `withSpan` and `withLlmSpan` to turn your TypeScript code into sp
 `withSpan(name, options?, fn)` runs `fn` inside a span; the body's return value is never recorded. Only `span.setInput`, `span.setOutput` and `span.setMetadata` write attributes.
 
 ```ts
+import { withLlmSpan } from "@cetra-ai/sdk";
+
 withLlmSpan(
   "chat",
   {

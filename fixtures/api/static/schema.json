@@ -176,7 +176,7 @@
           "name": "prompts",
           "column_type": "string_list",
           "nullable": false,
-          "description": "Registry prompts the trace used, as name@version (D-V-15)."
+          "description": "Registry prompts the trace used, as name@version."
         }
       ]
     },
@@ -320,7 +320,7 @@
           "name": "prompt_name",
           "column_type": "string",
           "nullable": true,
-          "description": "Registry prompt the span used (D-V-15)."
+          "description": "Registry prompt the span used."
         },
         {
           "name": "prompt_version",

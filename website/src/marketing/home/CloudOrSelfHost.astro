@@ -12,7 +12,10 @@ const GUARANTEES = [
   {
     title: "Offline licence check",
     body: "A licence key is verified offline. Self-hosted cetra sends only an optional anonymous daily heartbeat.",
-    link: { label: "Telemetry docs", href: "/docs/self-hosting/telemetry/" },
+    link: {
+      label: "Telemetry docs",
+      href: "/docs/self-hosting/security-and-telemetry/#telemetry-and-crash-reports",
+    },
   },
   {
     title: "Open columnar format",
@@ -59,7 +62,7 @@ const GUARANTEES = [
         <li>Offline licence key adds SSO, project roles, audit logs and SCIM</li>
       </ul>
       <div class="actions">
-        <Button href="/docs/self-hosting/install/" variant="secondary">Install in 60s</Button>
+        <Button href="/docs/self-hosting/deploy/" variant="secondary">Install in 60s</Button>
         <Button href={`mailto:${CONTACT_EMAIL}`} variant="ghost">Talk to us</Button>
       </div>
     </article>

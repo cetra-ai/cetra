@@ -255,7 +255,7 @@ const TRACES: &[ColumnInfo] = &[
         "prompts",
         ColumnKind::StringList,
         false,
-        "Registry prompts the trace used, as name@version (D-V-15).",
+        "Registry prompts the trace used, as name@version.",
     ),
 ];
 
@@ -361,7 +361,7 @@ const SPANS: &[ColumnInfo] = &[
         "prompt_name",
         ColumnKind::String,
         true,
-        "Registry prompt the span used (D-V-15).",
+        "Registry prompt the span used.",
     ),
     col(
         "prompt_version",

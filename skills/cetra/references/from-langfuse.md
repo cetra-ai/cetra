@@ -44,7 +44,7 @@ The fixtures show the Langfuse SDK 5.1.0 producing these, and cetra reading them
 
 ## What changes
 
-- Scores and datasets are not spans, so they do not move with the exporter. Write scores with the cetra SDK or the API. See [Scores](https://cetra.sh/docs/evaluation/scores/).
+- Scores and datasets are not spans, so they do not move with the exporter. Write scores with the cetra SDK or the API. See [Scores](https://cetra.sh/docs/evaluation/scores-and-annotation/).
 - Spans arrive in cetra under cetra's own names and fields. See [Span attributes](https://cetra.sh/docs/reference/attributes/) for the Langfuse attributes cetra reads.
 
 ## Limits
@@ -54,6 +54,6 @@ The fixtures show the Langfuse SDK 5.1.0 producing these, and cetra reading them
 
 ## Next
 
-- [Traces](https://cetra.sh/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](https://cetra.sh/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](https://cetra.sh/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
-- [Online rules](https://cetra.sh/docs/evaluation/online-rules/): score these traces automatically.
+- [Online rules](https://cetra.sh/docs/evaluation/online-evaluation-and-issues/): score these traces automatically.

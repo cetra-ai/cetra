@@ -1,0 +1,107 @@
+---
+title: Enterprise SSO, SCIM & audit log
+description: Configure OIDC and SAML 2.0 single sign-on, SCIM 2.0 user and group provisioning for Okta and Entra ID, and audit log exports and SIEM streaming.
+---
+
+import { Aside } from "@astrojs/starlight/components";
+import platformAuditLog from "../../../../assets/screenshots/platform-audit-log.png";
+import Screenshot from "../../../../components/Screenshot.astro";
+
+Organizations with centralized identity or compliance requirements can enforce single sign-on over **OIDC** or **SAML 2.0**, sync users and roles automatically from Okta or Microsoft Entra ID over **SCIM 2.0**, and export or stream **audit logs** to a SIEM.
+
+- **Core features:** instance-level OAuth/OIDC (`[auth.github]`, `[auth.google]`, `[[auth.oidc]]` in `cetra.toml`) and unconditional audit event recording (to `meta.db` and structured `target = "audit"` logs).
+- **Licensed enterprise features:** per-org OIDC SSO and per-org enforcement (`org_sso`), SAML 2.0 (`saml`), instance-wide domain SSO enforcement (`sso_enforcement`), SCIM 2.0 (`scim`), per-project role overrides (`project_roles`), and reading/exporting/streaming audit logs (`audit_log`). See [Plans & licence](/docs/platform/plans-and-licence/).
+
+## Domain verification and SSO enforcement
+
+Per-org SSO is configured by an organization **`owner`** (browser session) at **Org Settings → SSO** (`/<org>/settings/sso`). An organization configures either **OIDC** or **SAML 2.0** (switching protocols requires turning enforcement off first and clears linked identities).
+
+1. **Verify your email domains:** add up to 20 domains and publish the DNS `TXT` record `_cetra-verify.<domain>` = `cetra-verify=<token>`. A verified domain belongs to at most one organization and is re-checked daily.
+2. **Configure and test the provider:** new providers start disabled. Run **Test sign-in** before turning the provider on.
+3. **Enforce SSO (optional):** requires the provider to be enabled, at least one verified domain, at least one successful sign-in, and (if your own email is covered) your current session to be via that IdP.
+   - Turning on enforcement immediately revokes existing password sessions, PATs, and password resets for covered non-admin users (project API keys continue ingesting).
+   - Covered users attempting password login, password reset, signup, or non-org OAuth receive `403 sso_required`; PAT requests from covered users are rejected with `401 unauthorized`.
+   - **Break-glass recovery:** instance admins are exempt and can sign in with a password at `/login?password=1`. If an IdP misconfiguration locks out an org on self-hosted, run `cetra admin org-sso disable <ORG>` (picked up by a running server within 60 seconds).
+
+## OIDC single sign-on
+
+- **Settings:** `display_name`, OIDC `issuer` (discovery metadata is fetched via SSRF-guarded HTTP on save), `client_id`, write-only `client_secret` (encrypted at rest), and `jit_role` (`viewer` or `member`).
+- **Protocol details:** Authorization Code flow with PKCE (`S256`), fixed scopes `openid email profile`, JWKS-verified `id_token`, and shared callback URL **`<public_url>/api/auth/callback/sso`**.
+- **JIT provisioning:** users signing in with a verified-domain email link to their existing account or join with their pending invite role (or `jit_role`). OIDC group-claim role mapping is not used — use **SCIM 2.0** to map IdP groups to roles.
+
+*(Self-hosted operators without a licence can still configure instance-wide `[auth.github]`, `[auth.google]`, or `[[auth.oidc]]` in `cetra.toml` using callback `<public_url>/api/auth/callback/<provider>`.)*
+
+## SAML 2.0 single sign-on
+
+Requires an `https://` `public_url` and both `org_sso` and `saml` entitlements.
+
+### Service Provider (SP) endpoints
+
+Copy these values into your IdP (note that SAML URLs use the organization **UUID**, not the slug):
+
+| Field | Value |
+|---|---|
+| **SP Entity ID & Metadata XML** | `<public_url>/api/auth/saml/<org_id>` |
+| **ACS URL (HTTP-POST)** | `<public_url>/api/auth/saml/<org_id>/acs` |
+| **SP-initiated Start / App Tile URL** | `<public_url>/api/auth/saml/<org_id>/start` |
+
+### IdP configuration and security rules
+
+Supply IdP metadata via one of three sources: a **`metadata_url`** (refreshed daily for SSO URL and signing certificates — never silently alters `idp_entity_id`), pasted **`metadata_xml`**, or manual `idp_entity_id`, `sso_url`, and up to **4 PEM signing certificates** for zero-downtime rotation.
+
+- **Signed assertions:** either the Response or the Assertion must be signed with `RSA-SHA256/384/512` or `ECDSA-SHA256/384` (**SHA-1 is rejected**). Encrypted assertions (`EncryptedAssertion`) and Single Logout (SLO) are not supported.
+- **NameID & attributes:** any `NameID` format except `transient` is accepted (stored verbatim as subject; `emailAddress` also serves as fallback email). Default attribute mapping recognizes standard short names, Microsoft WS-Fed URIs, and OIDs for `email`, `display_name`, `first_name`, and `last_name` (all overridable).
+- **Timing & flow:** SP-initiated only (unsolicited IdP-initiated posts redirect once through `/start` with a loop guard), 60-second clock skew tolerance, 5-minute `IssueInstant` ceiling, and 10-minute pending login TTL.
+
+## SCIM 2.0 provisioning (Okta & Entra ID)
+
+SCIM 2.0 automates user onboarding, offboarding, and group-to-role assignment from Okta, Microsoft Entra ID, or any RFC 7643/7644 client. Configure it as an organization **`owner`** (browser session) at **Org Settings → Provisioning** (`/<org>/settings/provisioning`; requires at least one verified SSO domain).
+
+### Base URL and bearer tokens
+
+- **SCIM base URL:** `<public_url>/scim/v2` (supports `/Users`, `/Groups`, `/ServiceProviderConfig`, `/ResourceTypes`, and `/Schemas`, rate-limited to 600 req/min per token).
+- **Tokens (`scim-cetra-…`):** up to **2 live tokens** per organization so you can rotate without downtime (create token 2 → update IdP → revoke token 1). SCIM tokens are rejected on every non-`/scim/v2` endpoint.
+
+### Provisioning, deactivation, and SCIM lock
+
+- **Create & update:** provisions emails on verified domains using SCIM **`userName`** as the account email.
+- **Deactivate (`active: false`) or `DELETE`:** immediately removes the member from the organization (and project overrides), revokes all web sessions and PATs across all organizations, and disables the user account if they belong to no other organizations (instance admins are never disabled, and the last active org `owner` cannot be removed — returns `409`).
+- **SCIM lock:** while SCIM is enabled, org SSO JIT join is turned off, manual invites to verified-domain emails return `409 scim_managed`, and manual role edits or removal of SCIM-managed members are blocked so your IdP stays the single source of truth.
+
+### Group-to-role mapping
+
+Map each synced SCIM group to an org role (`viewer`, `member`, or `admin` — `owner` cannot be assigned by SCIM) plus up to 200 per-project overrides (`admin`, `member`, `viewer`, `none`, requiring `project_roles`). When a user belongs to multiple mapped groups, the **highest role wins** (`none < viewer < member < admin`), falling back to `default_role` if no group maps an org role.
+
+### Okta and Microsoft Entra ID notes
+
+- **Okta:** configure a SCIM 2.0 app integration with Bearer Header auth (`scim-cetra-…`), Base URL `<public_url>/scim/v2`, unique identifier `userName` mapped to the user's email, and enable Create Users, Update User Attributes, Deactivate Users, and Push Groups.
+- **Microsoft Entra ID:** configure Tenant URL `<public_url>/scim/v2` and Secret Token `scim-cetra-…`. cetra handles Entra's capitalized PATCH `op` values (`Add`/`Replace`/`Remove`), string `"True"`/`"False"` `active` values, and the enterprise User extension URN automatically; ensure `userName` maps to the user's email address (differing `work` emails are ignored).
+
+## Audit log and SIEM streaming
+
+Every cetra instance records security, configuration, and data-egress events (logins, member/role changes, key creation/revocation, SSO/SCIM actions, deletions, SQL runs, exports, and MCP tool calls) into `meta.db` and structured `target = "audit"` logs.
+
+<Screenshot
+  src={platformAuditLog}
+  label="Admin · Audit log"
+  alt="Audit log view showing filter controls, CSV and NDJSON export actions, recorded security events, and the configured SIEM HTTPS streaming destination."
+/>
+
+- **Privacy invariant:** audit records store IDs, client IP, and User-Agent only — **never** prompts, completions, emails, display names, secrets, or raw SQL. SQL runs, exports, and MCP queries record only the **SHA-256 hash** of the query text.
+- **Viewing & exporting (`audit_log`):** organization **Admins** and **Owners** read and export org events at **Org Settings → Audit log** (`GET /api/v1/orgs/{org}/audit-events` and `…/export?format=csv|ndjson`, up to 1,000,000 rows per streaming export; instance admins use **Admin → Audit log** for instance-level events).
+- **Retention:** `[audit] retention_days` (`CETRA_AUDIT__RETENTION_DAYS`) defaults to **365 days** (`0` keeps forever; minimum 30 days), purged hourly.
+- **SIEM streaming:** org **Owners** (and instance admins for the instance log) can configure one **HTTPS-only**, SSRF-guarded webhook destination receiving oldest-first `application/x-ndjson` batches every **10 seconds** (up to 500 records or 1 MiB per batch; starts from the current sequence number on creation). Each delivery carries:
+  - `X-Cetra-Signature: t=<unix_seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<body>")>`
+  - `X-Cetra-Delivery: <destination_id>:<first_seq>-<last_seq>`
+  - Optional custom authorization header and rotatable signing secret.
+  - Failed deliveries back off from 30 s to 1 h, track `lag` and `lost_records`, and email org owners if delivery fails continuously for 24 hours.
+
+<Aside>
+  **Licence expiry behavior:** if an enterprise licence expires past its grace period, security never weakens — existing SSO enforcement, per-project overrides, and SCIM deactivations keep working, while creating/enabling new enterprise features, SCIM user creations/role raises, and audit log UI/API/SIEM reads lock cleanly until renewed.
+</Aside>
+
+## Next steps
+
+- [Plans & licence](/docs/platform/plans-and-licence/) — see which Cloud plans and self-hosted licence features include SSO, SCIM, and audit logs.
+- [Organizations, roles & credentials](/docs/platform/organizations-and-access/) — review the full RBAC role matrix.
+- [Data retention & deletion](/docs/platform/data-retention-and-deletion/) — manage project trace retention and GDPR user erasure.

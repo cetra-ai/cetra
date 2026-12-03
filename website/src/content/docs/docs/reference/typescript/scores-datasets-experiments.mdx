@@ -9,9 +9,10 @@ Use `score` to record judgements on traces, `Client` to manage datasets, and `ev
 
 {/* example:score */}
 ```ts
-// The returned id is yours to keep: pass it back as `scoreId` to update.
-const id = score({ name: "helpful", value: 0.8, sessionId: "chat-42", reason: "human review" });
-return id;
+import { score } from "@cetra-ai/sdk";
+
+// The returned id can be passed back as `scoreId` to update the score later.
+score({ name: "helpful", value: 0.8, sessionId: "chat-42", reason: "human review" });
 ```
 
 Scores are queued in the background and posted to `/api/v1/scores` in
@@ -30,7 +31,7 @@ label (or `dataType: "text"`). `userId` comes from the active
 `ConfigError` without a key. Unlike tracing and scores, its calls reject on
 failure (see [Errors](#errors)).
 
-`client.prompts` manages prompts over the same client: `get` reads a prompt at a label or a version without the cache, `list` returns the prompt names, `create` and `createVersion` add a prompt and a version, and `setLabel` moves a label to a version. Its calls reject with `ApiError` on failure. Application code reads prompts with the cached `getPrompt()` instead. The [Prompts](/docs/evaluation/prompts/) page shows how the prompts are fetched and linked.
+`client.prompts` manages prompts over the same client: `get` reads a prompt at a label or a version without the cache, `list` returns the prompt names, `create` and `createVersion` add a prompt and a version, and `setLabel` moves a label to a version. Its calls reject with `ApiError` on failure. Application code reads prompts with the cached `getPrompt()` instead. The [Prompts](/docs/evaluation/prompts-and-playground/) page shows how the prompts are fetched and linked.
 
 
 ### Datasets

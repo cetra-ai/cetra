@@ -32,7 +32,7 @@ export N8N_DIAGNOSTICS_ENABLED=false
 n8n start
 ```
 
-Replace `<SK_CETRA_KEY>` with your `sk-cetra-…` API key. See [Send OpenTelemetry](/docs/get-started/opentelemetry/). n8n appends `/v1/traces` to the endpoint.
+Replace `<SK_CETRA_KEY>` with your `sk-cetra-…` API key. See [Send OpenTelemetry](/docs/get-started/instrument/). n8n appends `/v1/traces` to the endpoint.
 
 - `n8n execute`, the command-line runner, exports nothing. Only the server exports spans.
 - `N8N_OTEL_TRACES_PRODUCTION_ONLY` defaults to `true`, which leaves out runs started by hand in the editor. Set it to `false` to export those too.
@@ -59,5 +59,5 @@ Every node span has the same name. To tell the nodes apart, look at the **Attrib
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.

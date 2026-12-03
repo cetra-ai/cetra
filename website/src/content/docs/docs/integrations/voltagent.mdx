@@ -3,7 +3,6 @@ title: VoltAgent
 description: "Trace VoltAgent agents with cetra from TypeScript: agent runs, model calls and tool calls, with the user and the session."
 ---
 
-import { Tabs, TabItem } from "@astrojs/starlight/components";
 import Backing from "../../../../components/Backing.astro";
 
 cetra traces VoltAgent agent runs from TypeScript. VoltAgent's own observability writes the agent, model call and tool spans, and cetra reads them with the `voltagent` convention.
@@ -12,22 +11,13 @@ cetra traces VoltAgent agent runs from TypeScript. VoltAgent's own observability
 
 ## Install
 
-<Tabs syncKey="lang">
-  <TabItem label="TypeScript">
-
 ```bash
 npm install @cetra-ai/sdk @voltagent/core@2 ai@6 @ai-sdk/openai@3 zod
 ```
 
-  </TabItem>
-</Tabs>
-
 ## Set up
 
 Start cetra with `useGlobalProvider: true`, so that VoltAgent's default observability uses cetra's tracer. Set `CETRA_API_KEY` to your `sk-cetra-…` key and `OPENAI_API_KEY` to your OpenAI key.
-
-<Tabs syncKey="lang">
-  <TabItem label="TypeScript">
 
 {/* untested: calls OpenAI through VoltAgent and needs CETRA_API_KEY and OPENAI_API_KEY */}
 ```ts
@@ -63,9 +53,6 @@ await flush();
 process.exit(0);
 ```
 
-  </TabItem>
-</Tabs>
-
 `userId` becomes the user of the trace, and `conversationId` becomes its session.
 
 ## What you get
@@ -85,6 +72,6 @@ With one tool call inside a conversation, a run produces:
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
-- [Sessions](/docs/tracing/sessions/): group the traces of one conversation.
+- [Sessions](/docs/tracing/sessions-and-users/): group the traces of one conversation.

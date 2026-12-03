@@ -1,95 +1,205 @@
 ---
-title: Quick start
-description: Run cetra on your machine and send your first trace in a few minutes.
+title: Quickstart
+description: Set up cetra with your coding agent or manually, send a traced LLM call, and inspect prompts, tokens, and cost in under five minutes.
 ---
 
-import { Image } from "astro:assets";
-import traceView from "../../../../assets/screenshots/trace-view.png";
+import Screenshot from "../../../../components/Screenshot.astro";
+import { Aside, TabItem, Tabs } from "@astrojs/starlight/components";
+import quickstartTrace from "../../../../assets/screenshots/quickstart-trace.png";
 
-import { Tabs, TabItem, Aside } from "@astrojs/starlight/components";
+Send your first traced LLM call to cetra — either automatically with your coding agent or manually with the Python or TypeScript SDK.
 
-By the end of this page you have cetra running locally and a first trace in the UI.
+## Set up cetra
+
+<Tabs>
+  <TabItem label="With a coding agent">
+
+If you use Claude Code, Codex, Cursor, or another coding agent, `@cetra-ai/cli` (Node.js 22.12+) links your repo, writes `.env`, installs the cetra agent skill, and prints a prompt that wires up and verifies tracing automatically.
+
+### 1. Run `init`
+
+<Tabs syncKey="deploy">
+  <TabItem label="cetra Cloud">
+
+Run `init` from the root of your application repository:
+
+```bash
+npx @cetra-ai/cli@latest init
+```
+
+`init` opens your browser to sign in to **cetra Cloud**, lets you pick a project, and asks you to approve the device code shown in your terminal.
+
+  </TabItem>
+  <TabItem label="Self-hosted">
+
+Pass `--url` to connect to your own cetra instance:
+
+```bash
+npx @cetra-ai/cli@latest init --url http://localhost:8080
+```
+
+If nothing is listening on `localhost:8080`, `init` offers to start a local server for you (via `cetra serve` or Docker), creates an admin account, and prints the generated password once.
+
+  </TabItem>
+</Tabs>
+
+### 2. Paste the prompt into your coding agent
+
+Once `init` finishes, paste the prompt it prints:
+
+```text
+Add cetra tracing to this app.
+
+1. Read the cetra skill (.claude/skills/cetra or .agents/skills/cetra). If it is not there, read https://cetra.sh/llms.txt.
+2. Find the app's language and LLM libraries, and install the cetra SDK with the matching extras or instrumentations. Call init once at startup. The API key and URL are CETRA_API_KEY and CETRA_BASE_URL in .env: load that file the way the app loads its settings. Never paste the key into code or chat.
+3. Run the app, or its tests, once so that it makes at least one LLM call. Flush before exit in short scripts.
+4. Check that traces arrived:
+   npx @cetra-ai/cli query "SELECT trace_id, name, start_time, span_count, llm_count, error_count FROM traces ORDER BY start_time DESC LIMIT 5" --since 15m --json
+   If it returns no rows, follow the troubleshooting steps of the skill.
+5. Tell me what you changed, and give me this link: <TRACES_URL>
+```
+
+<details>
+<summary>What <code>init</code> writes</summary>
+
+| File | Purpose | Safe to commit? |
+|---|---|---|
+| `.env` | Sets `CETRA_BASE_URL` and `CETRA_API_KEY` without disturbing other lines or comments. | No (added to `.gitignore`) |
+| `.cetra/project.json` | Links the directory to your server, org, and project slug. Contains no secrets. | Yes |
+| `~/.config/cetra/credentials.toml` | Stores a 90-day personal token for `query`. | No (outside repo) |
+| `.claude/skills/cetra/` & `.agents/skills/cetra/` | Installs the cetra skill so your agent knows exact SDK APIs. Pass `--no-skill` to skip. | Optional |
+
+</details>
 
 <Aside>
-  Working with a coding agent? `npx @cetra-ai/cli@latest init` sets everything up and gives you a prompt for it. See [Set up with your coding agent](/docs/get-started/coding-agent/).
+  **Two CLIs, two jobs:** `npx @cetra-ai/cli` is the Node.js helper for repo setup (`init`), authentication (`login`), and SQL checks (`query`). The `cetra` binary is the Rust server itself (`cetra serve`, admin commands, backups — see the [CLI reference](/docs/reference/cli/)).
 </Aside>
 
-## Run cetra
+  </TabItem>
+  <TabItem label="Manual setup">
 
-Choose the first start settings. The `CETRA_INIT_*` variables create the admin account, an organization, a project and an API key, so there is no setup page and you know the key. Pick your own 32 letters or digits for the key.
+### 1. Choose where cetra runs
 
-<Tabs syncKey="run">
-  <TabItem label="Docker">
+<Tabs syncKey="deploy">
+  <TabItem label="cetra Cloud">
+
+1. Create an account at [app.cetra.sh](https://app.cetra.sh/signup).
+2. Open your project's **Settings → API keys**, create a secret key (`sk-cetra-…`), and copy your organization's region URL (for example `https://eu1.cetra.sh` or `https://us1.cetra.sh`).
+3. Export both variables in your shell:
+
+```bash
+export CETRA_BASE_URL=https://<YOUR_REGION>.cetra.sh
+export CETRA_API_KEY=sk-cetra-<YOUR_KEY>
+```
+
+<Aside>
+  The SDKs default `CETRA_BASE_URL` to `http://localhost:8080`, so always export your Cloud region URL when targeting cetra Cloud.
+</Aside>
+
+  </TabItem>
+  <TabItem label="Self-hosted">
+
+Install and start the single binary locally:
+
+```bash
+curl -fsSL https://cetra.sh/install.sh | sh
+cetra serve
+```
+
+Or run the container image:
 
 ```bash
 docker run -d --name cetra \
   -p 127.0.0.1:8080:8080 -p 127.0.0.1:4317:4317 -p 127.0.0.1:4318:4318 \
   -v cetra-data:/data \
-  -e CETRA_PUBLIC_URL=http://localhost:8080 \
-  -e CETRA_INIT_ADMIN_EMAIL=you@example.com \
-  -e CETRA_INIT_ADMIN_PASSWORD=<YOUR_PASSWORD> \
-  -e CETRA_INIT_ORG=acme \
-  -e CETRA_INIT_PROJECT=demo \
-  -e CETRA_INIT_SECRET_KEY=sk-cetra-<32_LETTERS_OR_DIGITS> \
-  ghcr.io/cetra-ai/cetra:0.1.0
+  ghcr.io/cetra-ai/cetra:latest
 ```
 
-  </TabItem>
-  <TabItem label="Binary">
+On first start, cetra logs a one-time setup URL (`http://localhost:8080/setup?token=…`). Open it in your browser to create your admin account, organization, project, and first `sk-cetra-…` API key, then export the key:
 
 ```bash
-curl -fsSL https://cetra.sh/install.sh | sh
+export CETRA_API_KEY=sk-cetra-<YOUR_KEY>
 ```
 
-```bash
-CETRA_INIT_ADMIN_EMAIL=you@example.com \
-CETRA_INIT_ADMIN_PASSWORD=<YOUR_PASSWORD> \
-CETRA_INIT_ORG=acme \
-CETRA_INIT_PROJECT=demo \
-CETRA_INIT_SECRET_KEY=sk-cetra-<32_LETTERS_OR_DIGITS> \
-cetra serve
-```
-
-  </TabItem>
-  <TabItem label="From source">
-
-```bash
-git clone https://github.com/cetra-ai/cetra
-cd cetra
-just build-release
-```
-
-```bash
-CETRA_INIT_ADMIN_EMAIL=you@example.com \
-CETRA_INIT_ADMIN_PASSWORD=<YOUR_PASSWORD> \
-CETRA_INIT_ORG=acme \
-CETRA_INIT_PROJECT=demo \
-CETRA_INIT_SECRET_KEY=sk-cetra-<32_LETTERS_OR_DIGITS> \
-./target/release/cetra serve
-```
-
-<Aside>
-  cetra has no release yet, so building from source is the only way to run it for now.
-</Aside>
+By default, cetra serves the UI, API, and OTLP/HTTP on `:8080` (plus standard OTLP ports `:4317` gRPC and `:4318` HTTP) and stores all data in `./cetra-data` (`CETRA_DATA_DIR`, or `/data` in Docker). For headless setup in scripts or CI, see [First-start bootstrap](/docs/self-hosting/deploy/#first-start-bootstrap).
 
   </TabItem>
 </Tabs>
 
-## Open the UI
+### 2. Trace an LLM call
 
-Open `http://localhost:8080` and sign in with the admin email and password you chose.
-
-## Send a trace
-
-Pick your language. Set `CETRA_API_KEY` to the secret key you chose in the first step.
+Install the SDK with OpenAI auto-instrumentation and run a minimal script. Every completion captures messages, model parameters, token counts, latency, and computed USD cost automatically.
 
 <Tabs syncKey="lang">
   <TabItem label="Python">
 
 ```bash
-pip install cetra-sdk
-export CETRA_API_KEY=sk-cetra-<32_LETTERS_OR_DIGITS>
+pip install "cetra-sdk[openai]" openai
+export OPENAI_API_KEY=sk-<YOUR_OPENAI_KEY>
 ```
+
+{/* untested: calls the live OpenAI API with OPENAI_API_KEY */}
+```python
+import cetra
+from openai import OpenAI
+
+cetra.init(instrument=["openai"])
+
+client = OpenAI()
+
+
+@cetra.observe(name="answer_question")
+def answer(question: str) -> str:
+    response = client.chat.completions.create(
+        model="gpt-4o-mini",
+        messages=[{"role": "user", "content": question}],
+    )
+    return response.choices[0].message.content or ""
+
+
+print(answer("Why does a storage engine use a write-ahead log?"))
+cetra.flush()
+```
+
+  </TabItem>
+  <TabItem label="TypeScript">
+
+```bash
+pnpm add @cetra-ai/sdk @arizeai/openinference-instrumentation-openai openai
+export OPENAI_API_KEY=sk-<YOUR_OPENAI_KEY>
+```
+
+{/* untested: calls the live OpenAI API with OPENAI_API_KEY */}
+```ts
+import { flush, init, observe } from "@cetra-ai/sdk";
+import { openai } from "@cetra-ai/sdk/openai";
+import OpenAI from "openai";
+
+init({ instrument: [openai(OpenAI)] });
+
+const client = new OpenAI();
+
+const answer = observe(
+  async (question: string) => {
+    const response = await client.chat.completions.create({
+      model: "gpt-4o-mini",
+      messages: [{ role: "user", content: question }],
+    });
+    return response.choices[0]?.message.content ?? "";
+  },
+  { name: "answer_question" },
+);
+
+console.log(await answer("Why does a storage engine use a write-ahead log?"));
+await flush();
+```
+
+  </TabItem>
+  <TabItem label="No LLM API key">
+
+Want to test the pipeline without calling an external model provider? Record a nested tool span and a manual LLM span locally — cetra still renders the span tree, chat messages, token counts, and computed cost:
+
+**Python** (`pip install cetra-sdk`):
 
 {/* test */}
 ```python
@@ -99,74 +209,93 @@ cetra.init()
 
 
 @cetra.observe(kind="tool", name="search_docs")
-def search_docs(query: str, limit: int = 2) -> list[str]:
-    return ["doc-1", "doc-2"]
+def search_docs(query: str) -> list[str]:
+    return ["WAL appends are fsynced before acknowledging writes."]
 
 
-@cetra.observe(name="answer")
+@cetra.observe(name="answer_question")
 def answer(question: str) -> str:
     docs = search_docs(question)
-    return f"It is in {docs[0]}."
+    with cetra.llm_span(
+        "draft_answer",
+        provider="openai",
+        model="gpt-4o-mini",
+        input_messages=[{"role": "user", "content": f"{question}\nContext: {docs[0]}"}],
+    ) as span:
+        reply = f"According to the docs: {docs[0]}"
+        span.set_output_messages([{"role": "assistant", "content": reply}])
+        span.set_usage(input_tokens=42, output_tokens=18)
+        return reply
 
 
-answer("why?")
-
-cetra.flush()  # blocks until spans (and scores) are exported
+answer("How does WAL durability work?")
+cetra.flush()
 ```
 
-  </TabItem>
-  <TabItem label="TypeScript">
+**TypeScript** (`pnpm add @cetra-ai/sdk`):
 
-```bash
-npm install @cetra-ai/sdk
-# or: pnpm add @cetra-ai/sdk
-export CETRA_API_KEY=sk-cetra-<32_LETTERS_OR_DIGITS>
-```
-
-{/* untested: the imports line is part of the example below */}
+{/* example:quickstart-nested */}
 ```ts
-import { flush, init, observe } from "@cetra-ai/sdk";
-```
+import { flush, init, observe, withLlmSpan } from "@cetra-ai/sdk";
 
-{/* example:quick-start */}
-```ts
 init({ apiKey: process.env.CETRA_API_KEY });
-const searchDocs = observe(({ query }: { query: string }) => `results for ${query}`, {
-  kind: "tool",
-  name: "search_docs",
-});
-searchDocs({ query: "pricing" });
+
+const searchDocs = observe(
+  (query: string) => [`WAL appends are fsynced before acknowledging writes (${query}).`],
+  { kind: "tool", name: "search_docs" },
+);
+
+const answer = observe(
+  (question: string) => {
+    const docs = searchDocs(question);
+    return withLlmSpan(
+      "draft_answer",
+      {
+        provider: "openai",
+        model: "gpt-4o-mini",
+        inputMessages: [{ role: "user", content: `${question}\nContext: ${docs[0]}` }],
+      },
+      (span) => {
+        const reply = `According to the docs: ${docs[0]}`;
+        span.setOutputMessages([{ role: "assistant", content: reply }]);
+        span.setUsage({ inputTokens: 42, outputTokens: 18 });
+        return reply;
+      },
+    );
+  },
+  { name: "answer_question" },
+);
+
+answer("How does WAL durability work?");
 await flush();
 ```
 
   </TabItem>
-  <TabItem label="OpenTelemetry">
+</Tabs>
 
-Any OpenTelemetry exporter can send traces to cetra. See [Send OpenTelemetry](/docs/get-started/opentelemetry/).
+Using Anthropic, Vercel AI SDK, LangChain, Bedrock, or another stack? Pick your library under [Integrations](/docs/integrations/).
 
   </TabItem>
 </Tabs>
 
-## See the trace
+## Inspect the trace
 
-In the UI, open the `demo` project and select **Traces**. The trace `answer` is in the list. Select it to see the `search_docs` span nested inside it, with its input and output.
+Open your project in the UI and go to **Traces** (`g` then `t`). Click a trace to inspect its span tree on the left and the selected span's chat messages, token breakdown, and cost on the right.
 
-<Image src={traceView} alt="A trace opened from the trace list: its span tree in the middle, and the root span's input and output on the right." />
+<Screenshot src={quickstartTrace} label="Traces · Support bot" alt="A trace opened in the cetra UI showing the nested span tree on the left and the selected LLM span's chat messages, token counts, and cost on the right." />
 
 ## Nothing showing up?
 
-- The API key starts with `sk-cetra-` and belongs to the project you are looking at.
-- The base URL and port are right. The SDKs send to `http://localhost:8080` unless you set `CETRA_BASE_URL`.
-- Your process exited before the spans were sent. Call `flush()` (Python) or `await flush()` (TypeScript) before it ends.
-- `CETRA_ENABLED` is not set to `false`.
-- The cetra log names the reason when it refuses a request. Check the output of `cetra serve` or `docker logs cetra`.
+The four most common causes in a first run:
 
-For more causes and fixes, see [Troubleshooting](/docs/help/troubleshooting/).
+- **Short-lived script exited early:** SDKs batch spans in the background. Always call `cetra.flush()` (Python) or `await flush()` (TypeScript) before a CLI script or serverless handler terminates.
+- **Wrong target URL:** The SDKs default to `http://localhost:8080`. If you created your key on cetra Cloud, confirm `CETRA_BASE_URL` is set to your organization's region URL (for example `https://eu1.cetra.sh` or `https://us1.cetra.sh`).
+- **Key mismatch or disabled flag:** Verify `CETRA_API_KEY` starts with `sk-cetra-`, belongs to the project open in the UI, and `CETRA_ENABLED` is not `false`.
+- **Rejected request:** Check the server log (`cetra serve` or `docker logs cetra`) — cetra logs the reason whenever it refuses an OTLP request.
 
 ## Next steps
 
-- [Run cetra](/docs/get-started/run-cetra/): the other ways to run it, ports and where data lives.
-- [Send OpenTelemetry](/docs/get-started/opentelemetry/): use plain OpenTelemetry instead of an SDK.
-- [Sessions](/docs/tracing/sessions/): group the traces of one conversation.
-- [Traces](/docs/tracing/traces/): read a trace as a tree and a timeline.
-- [Integrations](/docs/integrations/): using a framework or a provider library? See how to connect it.
+- [Instrument your app](/docs/get-started/instrument/) — choose between auto-instrumentation, decorators, manual spans, streaming, and plain OpenTelemetry.
+- [Navigating the UI](/docs/get-started/ui/) — orient yourself in the workspace, command palette, and keyboard shortcuts.
+- [Data model](/docs/concepts/data-model/) — learn how spans, traces, sessions, users, and scores fit together.
+- [Integrations](/docs/integrations/) — connect Anthropic, Vercel AI SDK, LangChain, CrewAI, Pydantic AI, and more.

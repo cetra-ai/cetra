@@ -180,7 +180,7 @@ mod tests {
     fn codex_args() -> SetupArgs {
         SetupArgs {
             agent: Agent::Codex,
-            url: URL.to_owned(),
+            url: Some(URL.to_owned()),
             key: Token::from_str("sk-cetra-test").unwrap(),
             user: Some("dev@example.com".to_owned()),
             no_content: false,

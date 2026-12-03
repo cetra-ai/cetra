@@ -28,7 +28,7 @@ export const CLOUD = {
 /** False until the first release; the layout then shows the release banner. */
 export const RELEASED = false;
 
-/** The self-host install commands shown in the copy box (docs: /docs/self-hosting/install/). */
+/** The self-host install commands shown in the copy box (docs: /docs/self-hosting/deploy/). */
 export const INSTALL_COMMANDS = [
   {
     label: "macOS / Linux",
@@ -78,7 +78,7 @@ export const FOOTER: FooterColumn[] = [
     links: [
       { label: "Docs", href: DOCS_URL },
       { label: "Quick start", href: "/docs/get-started/quickstart/" },
-      { label: "Self-hosting guide", href: "/docs/self-hosting/" },
+      { label: "Self-hosting guide", href: "/docs/self-hosting/deploy/" },
       { label: "API reference", href: "/docs/reference/api/overview/" },
       { label: "GitHub", href: GITHUB_URL },
     ],

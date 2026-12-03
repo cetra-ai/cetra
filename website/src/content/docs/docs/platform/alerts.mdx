@@ -1,151 +1,91 @@
 ---
 title: Alerts
-description: Watch error rate, cost, latency and scores per project, and get notified through Slack, a signed webhook or email.
+description: Trigger alerts on error rate, p95 latency, spend, evaluation scores, and issue occurrences, delivered to Slack, signed webhooks, or email.
 ---
 
-import { Image } from "astro:assets";
-import alerts from "../../../../assets/screenshots/alerts.png";
+import { Aside } from "@astrojs/starlight/components";
+import platformAlerts from "../../../../assets/screenshots/platform-alerts.png";
+import Screenshot from "../../../../components/Screenshot.astro";
 
-Alert rules watch a metric of a project over a sliding window and notify you when it crosses a threshold. Rules belong to a project. Members and above manage them.
+Dashboards tell you what happened when you look; **Alerts** (`g` then `a`) notify your team automatically when error rates jump, latency degrades, daily spend crosses a threshold, a judge score drops, or an issue spikes. Alerts deliver to **Slack**, **signed webhooks**, or **email**.
 
-<Image src={alerts} alt="The alerts page: the project's alert rules." />
+<Screenshot
+  src={platformAlerts}
+  label="Alerts · Support bot"
+  alt="Alerts page showing active firing and OK alert rules on the left, with the selected Error rate above 15% rule's condition, threshold, and firing history on the right."
+/>
 
-## Where to find them
+## Alert metrics and conditions
 
-In the sidebar, **Alerts** (under **Monitor**) lists the project's rules. **New rule** opens the rule form. The strip above the list counts the rules by state (**Firing**, **No data**, **OK**, **Disabled**), and selecting a count filters the list. Each row shows the name, state, condition, last value, a trend, when the rule was last evaluated, its channels and an **Enabled** switch. Selecting a row opens the rule beside the list, with **Edit**, **Delete rule** and the rule's **History**. **Recent events** under the list shows the latest events of every rule, with how many of their deliveries were sent.
+Every alert rule evaluates one `metric` over a rolling `window` (`1m`, `5m`, `15m`, `1h`, `6h`, or `24h`) using a comparator (`gt` `>`, `gte` `>=`, `lt` `<`, `lte` `<=`):
 
-The rule form names things differently from the fields below: **Metric** (Error rate, Cost, p95 latency, Score, Issue occurrences), **Latency of** (Whole traces, LLM spans), **Aggregation** (Average, Pass rate), **Window**, **Filter**, **Comparator** (Above, At or above, Below, At or below), **Threshold**, **Minimum samples**, **Notifications** (the channels), **Remind while firing** with **Remind every (minutes)**, and **Enabled**. A preview next to the form plots the metric. In the form, the threshold of an error rate or a pass rate is in percent, where the API uses a fraction from 0 to 1.
+| Metric (`metric`) | What it measures | Threshold & options | Default `min_count` |
+|---|---|---|---|
+| `error_rate` | Fraction of traces with `error_count > 0` | `0.0..=1.0`, optional `filter` | `20` |
+| `cost` | Total `sum(cost_total)` on traces in USD | `>= 0.0`, optional `filter` (no `min_count`) | — |
+| `latency_p95` | 95th-percentile duration in ms (`target`: `trace` default or `llm_span`) | `> 0.0` (must be `< window` for `trace`), optional `filter` | `20` |
+| `score` | `avg` (default) or `pass_rate` (booleans only) of live trace/span scores matching `score_name` | `0.0..=1.0` for `pass_rate`; finite float for `avg`; optional `filter` | `10` |
+| `issue_occurrences` | Live occurrences of one `issue_id` or one `source_id` (including merged issues) | Count `>= 0.0`, windows **`15m`, `1h`, `6h`, `24h` only** (no `filter` or `min_count`) | — |
 
-## What a rule watches
+- **Filters & default exclusions:** `filter` accepts any `traces` [Filter DSL](/docs/tracing/search-and-filters/) expression and propagates to spans and scores by `trace_id`. Experiment traces are always excluded; reserved environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`) are excluded unless `filter` references `environment`.
+- **`min_count` noise protection:** for `error_rate`, `latency_p95`, and `score`, `min_count` prevents low-traffic windows from firing false alarms. For `issue_occurrences`, zero occurrences is always a valid reading (never `no_data`), and `6h` or `24h` windows are recommended for LLM-clustered issue sources (whose refit runs every 6 hours).
 
-| Metric | What it measures over the window | Extra fields |
-|---|---|---|
-| `error_rate` | The fraction of traces with at least one error span, from 0 to 1. | `min_count` (default 20) |
-| `cost` | The total cost in USD of the traces. It is 0 when there are none. | |
-| `latency_p95` | The 95th percentile duration in milliseconds, of traces or of LLM spans (`target`: `trace`, the default, or `llm_span`). | `min_count` (default 20) |
-| `score` | The average of the scores with a given name (`score_name`), or the pass rate of boolean scores (`aggregation`: `avg` or `pass_rate`). | `min_count` (default 10) |
-| `issue_occurrences` | The number of times an issue happened: the occurrences of one issue, with the issues merged into it, or of every issue of a source except the ignored and merged ones. Zero is a count. | `issue_id` or `source_id`, exactly one |
+## Evaluation cadence and hysteresis
 
-Every rule has:
+Alert rules run on a background loop every **60 seconds**:
 
-- a `window`: `1m`, `5m`, `15m`, `1h`, `6h` or `24h`;
-- a `comparator`: `gt`, `gte`, `lt` or `lte`;
-- a `threshold`, in the unit of the metric;
-- an optional `filter`, a [filter](/docs/reference/) expression over traces. There is no `group_by`: to watch the cost of one model, add a filter for that model.
+- Rules with `1m`, `5m`, or `15m` windows evaluate every **60 seconds**; rules with `1h`, `6h`, or `24h` windows evaluate every **5 minutes**.
+- Each query runs over `[now - window, now)` including in-flight memtable data (30 s query timeout, up to 4 concurrent evaluations).
+- **States (`ok`, `firing`, `no_data`) and hysteresis:**
+  - When an `ok` or `no_data` rule breaches its threshold, it transitions to `firing` and emits a `fired` event immediately.
+  - To prevent flapping, a `firing` rule requires **2 consecutive non-breaching readings** before leaving `firing`: if the second reading is clear it transitions to `ok` and sends a `resolved` notification; if traffic dropped below `min_count` it transitions to `no_data` (`no_data` event) and resolves once traffic returns clear.
+  - Enable **`notify_while_firing`** to send periodic `reminder` notifications every `cooldown_s` (5 minutes to 7 days; default 1 hour) while the rule stays firing.
+  - Editing a rule's condition or toggling `enabled` resets its state to `ok` without emitting an event.
 
-Evaluation traces and experiment traces are not counted, unless the filter names the `environment` for evaluation traces.
+Alert events and issue digests are retained for **90 days**; delivery attempt logs are retained for **30 days**.
 
-A window with fewer samples than `min_count` has too little data to judge. cetra does not treat it as a breach.
+## Notification channels
 
-An issue occurrences rule has no filter, no minimum samples and no trace exclusions. Its window must be `15m` or more, because cetra records an occurrence only after its trace completes, and a shorter window can miss it. cetra refuses `1m` and `5m` for this metric.
-
-The preview next to the form counts the occurrences per window over the last day (3 days for a 6-hour window, 14 days for a 24-hour window), as the rule would count them now: an issue with the issues merged into it, or a source's issues except the ignored and merged ones.
-
-## Alert on an issue
-
-Use an issue occurrences rule to hear when an issue keeps happening.
-
-1. Open the issue and select **Create alert**. The rule form opens with the metric **Issue occurrences**, the issue, a window of 1 hour, **Above** and a threshold of 0.
-2. Change the threshold to the count that matters. With **Above** and 0, the rule fires on the first occurrence in the window.
-3. Choose the channels and save the rule.
-
-An error source writes its occurrences within a minute or two of the trace, so a 15 minute or 1 hour window works. For an issue from a bad score, feedback or topic source, use a window of 6 or 24 hours. cetra writes those occurrences when the trace joins an issue, which can be minutes after its score, or in a refit, which runs every 6 hours. Each occurrence is dated at the start of its trace, so a refit can add occurrences up to about 6 hours in the past, and a shorter window can miss them.
-
-A rule on an issue counts that issue and the issues merged into it, including an ignored issue. A rule on a source counts its issues that are not ignored or merged, and the issues merged into them.
-
-## When a rule fires
-
-cetra evaluates each enabled rule once a minute for windows up to 15 minutes, and every five minutes for longer windows. A rule is in one of three states:
-
-- `ok`: the latest reading is not breaching.
-- `firing`: the reading breached the threshold. cetra records a `fired` event and notifies each channel.
-- `no_data`: a rule that was firing has had too few samples twice in a row. cetra records a `no_data` event and the notification says "No data". It does not resolve the rule, because a silent application is not a healthy one.
-
-A firing rule returns to `ok` after two clear readings in a row, and cetra records a `resolved` event. With `notify_while_firing` on, cetra sends a reminder every `cooldown_s` seconds (300 to 604,800, default 3,600) while the rule keeps firing.
-
-If a query fails, the rule keeps its state and shows the error. A failure is never read as "no data".
-
-Changing a rule's condition, or disabling and re-enabling it, resets it to `ok` without a notification.
-
-## Channels
-
-A channel is a destination defined once per project. Manage them in the project's **Settings**, under **Channels**, with **New channel**. A rule form also links to that page when the project has no channel yet. A rule lists up to 10 channels of its project. A project has at most 100 rules and 20 channels. Channel secrets are stored encrypted, and the API never returns a URL path, a secret or a header value.
+Configure channels once per project under **Settings → Notification channels**. Channel URLs, signing secrets, and custom headers are encrypted at rest and never returned in full by the API.
 
 ### Slack
 
-Create an incoming webhook in your Slack workspace and paste its `https` URL as the channel's URL. cetra posts a message with the rule, project, metric, value, threshold, window, sample count and buttons to the rule and to the matching traces.
+Paste a Slack Incoming Webhook **`https://`** URL. cetra sends a Block Kit message showing the project, metric, observed value, threshold, sample count, and direct **View rule** and **View traces** buttons.
 
-### Webhook
+### Webhooks
 
-cetra sends a `POST` with a JSON body to your URL. A webhook channel has a URL, a secret of 16 to 256 characters, and up to 10 extra headers.
+Provide an `http://` or `https://` URL, a write-only `secret`, and optional custom headers. Every delivery sends `POST` with `Content-Type: application/json`, a unique `X-Cetra-Delivery: <delivery_uuid>` header, and an HMAC-SHA256 signature header:
 
-```json
-{
-  "type": "alert.fired",
-  "event_id": "…",
-  "rule": { "id": "…", "name": "High error rate", "metric": "error_rate" },
-  "project": { "id": "…", "name": "support-bot" },
-  "value": 0.083,
-  "count": 120,
-  "threshold": 0.05,
-  "comparator": "gt",
-  "window": "5m",
-  "window_from": "…",
-  "window_to": "…",
-  "occurred_at": "…",
-  "url": "https://cetra.example.com/<org>/<project>/traces?from=…&to=…&filter=…",
-  "rule_url": "https://cetra.example.com/<org>/<project>/alerts/<rule id>"
-}
+```text
+X-Cetra-Signature: t=<unix_seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw_body>")>
 ```
 
-`type` is `alert.fired`, `alert.resolved`, `alert.reminder` or `alert.test`. `value` and `count` are `null` when the window had no data. Issue notifications use a different body, `issues.detected`, described on the [Issues page](/docs/evaluation/issues/#notifications).
+Alert webhooks carry `"type"` set to `"alert.fired"`, `"alert.resolved"`, `"alert.no_data"`, `"alert.reminder"`, or `"alert.test"` (and `"issues.detected"` for issue-source digests) alongside `event_id`, `rule`, `project`, `value`, `count`, `threshold`, `comparator`, `window`, `window_from`, `window_to`, `occurred_at`, `url`, and `rule_url`.
 
-Each request carries two headers:
-
-- `X-Cetra-Delivery`: the delivery ID. It is the same on every retry of one delivery, so use it to ignore duplicates.
-- `X-Cetra-Signature`: `t=<unix seconds>,v1=<hex>`, where the hex is the HMAC-SHA256 of `<t>.<raw body>` with your secret.
-
-Verify the signature on the raw body, before you parse it:
-
-{/* untested: verifies a webhook request */}
-```python
-import hashlib
-import hmac
-import time
-
-
-def verify(secret: str, header: str, body: bytes, tolerance: int = 300) -> bool:
-    parts = dict(item.split("=", 1) for item in header.split(","))
-    timestamp = parts["t"]
-    if abs(time.time() - int(timestamp)) > tolerance:
-        return False
-    signed = timestamp.encode() + b"." + body
-    expected = hmac.new(secret.encode(), signed, hashlib.sha256).hexdigest()
-    return hmac.compare_digest(expected, parts["v1"])
-```
+<Aside>
+  **SSRF protection:** outbound Slack and webhook requests block private, loopback, link-local, and metadata IP ranges by default. Self-hosted instances delivering to an internal receiver can opt in with `CETRA_SECURITY__ALLOW_PRIVATE_NETWORK_EGRESS=true`.
+</Aside>
 
 ### Email
 
-An email channel has 1 to 20 recipients, and cetra sends one message per recipient. It needs [SMTP](/docs/self-hosting/email/). Without SMTP the channel shows "SMTP not configured".
+List 1 to 20 unique recipient addresses. Self-hosted servers require SMTP configuration (`CETRA_SMTP_URL` and `CETRA_EMAIL_FROM`); otherwise creating an email channel fails with `400` and existing channels mark unavailable.
 
-When [`alerts.email_recipients`](/docs/self-hosting/configuration-reference/#alerts) is `"members"`, each recipient must be a verified member of the org, and an alert or test send skips any other address. It is `"members"` by default when sign-up is `open`. A channel saved before the setting changed is checked again at every send: a delivery that skips an address fails with the number skipped, and the channel shows **Last delivery failed**. Each org can send 1,000 alert emails per UTC day, test sends included.
+- **Recipient policy (`CETRA_ALERTS__EMAIL_RECIPIENTS`):** set to `members` (restricts recipients to verified active org members, the default when open signup is enabled) or `any`.
+- **Daily quota:** up to **1,000 recipient messages per organization per UTC day** (including test sends).
 
-## Issue notifications
+### Delivery retries and testing
 
-An issue source can send its new and regressed issues to channels of the project. You set the channels on the issue source, not on a rule. See [Issues](/docs/evaluation/issues/#notifications).
+Use **Send test** in the channel settings to send a synchronous `alert.test` payload before attaching a channel to rules.
 
-A source sends at most one message per channel every 10 minutes. The 10 minutes run from the newest issue event in the message, so two messages from one source are about 9 to 10 minutes apart. A message lists up to 20 issues, newest first, and says how many more there are. When you enable a source, or give it its first channel, cetra starts from then and does not send older issues.
+Live deliveries retry transient failures (`408`, `429`, `5xx`, timeouts, SMTP connection/auth errors) up to **8 attempts** with exponential backoff up to 1 hour. Permanent `4xx` or SSRF rejections fail immediately; channels are never auto-disabled.
 
-## Delivery and history
+## Permissions and limits
 
-cetra sends deliveries in the background, at least once. A timeout, a connection error, a `408`, `429` or `5xx` answer, or an SMTP connection, TLS or authentication error is retried with a growing wait (30 seconds, doubling, up to one hour) for up to 8 attempts. Any other failure fails the delivery at once.
+- **Permissions:** **Viewers** (and `read` API keys) can read rules, channels, and alert history. Creating, editing, deleting, or testing rules and channels requires **Member** role or above via browser session or read-write personal access token (project API keys cannot manage alerts).
+- **Limits:** up to **100 alert rules** and **20 channels** per project (see [Plans & licence](/docs/platform/plans-and-licence/) for Cloud plan limits).
 
-cetra never disables a channel on its own. On the **Channels** page, each channel shows a status: **Delivered**, **Last delivery failed**, **No deliveries**, or **SMTP not configured** for an email channel. Open a channel and select **Send test** to send a sample message right away. A test send is limited to 5 a minute per member and per channel.
+## Next steps
 
-A rule's history labels each event **Fired**, **Resolved**, **No data** or **Reminder**, and each delivery **Sent**, **Pending** or **Failed**. cetra keeps alert events for 90 days and finished deliveries for 30 days. Issue messages are kept for 90 days, with their deliveries.
-
-In [restore mode](/docs/self-hosting/configuration-reference/) (`restore_mode = true`), cetra evaluates no rule and sends no delivery.
-
-## Limits by plan
-
-A self-hosted instance has no limit on rules unless you set `entitlements.defaults.max_alert_rules`. On a plan with a limit, creating or re-enabling a rule beyond it fails with `403 plan_limit`. See [Plans and licence](/docs/platform/plans-and-licence/).
+- [Online evaluation & issues](/docs/evaluation/online-evaluation-and-issues/) — connect issue sources to notification channels or create `issue_occurrences` alerts.
+- [Dashboards](/docs/tracing/dashboards/) — monitor the same error rate, latency, spend, and score curves visually.
+- [Plans & licence](/docs/platform/plans-and-licence/) — review Cloud plan limits and self-hosted licence features.

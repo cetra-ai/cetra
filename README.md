@@ -7,7 +7,7 @@
 
 ### Open-source LLM observability in one binary.<br>Traces, evals, prompts, issues and alerts, in our cloud or on your server.
 
-**[Start free](https://app.cetra.sh/signup)** · [Self-host](https://cetra.sh/docs/self-hosting/) · [Docs](https://cetra.sh/docs/) · [Compare](https://cetra.sh/compare/)
+**[Start free](https://app.cetra.sh/signup)** · [Self-host](https://cetra.sh/docs/self-hosting/deploy/) · [Docs](https://cetra.sh/docs/) · [Compare](https://cetra.sh/compare/)
 
 [![Release](https://img.shields.io/github/v/release/cetra-ai/cetra?include_prereleases&label=release)](https://github.com/cetra-ai/cetra/releases)
 [![PyPI](https://img.shields.io/pypi/v/cetra-sdk?label=pypi%20cetra-sdk)](https://pypi.org/project/cetra-sdk/)
@@ -61,11 +61,11 @@ cetra serve
 
 Open the setup link it logs, and create the first admin, organization and project. cetra listens
 on port 8080 for the UI, the API and OTLP/HTTP, and on 4317 for OTLP/gRPC. Docker, Kubernetes,
-S3 and backups: see the [self-hosting guide](https://cetra.sh/docs/self-hosting/).
+S3 and backups: see the [self-hosting guide](https://cetra.sh/docs/self-hosting/deploy/).
 
 A release build sends one anonymous heartbeat a day: the version, the platform, bucketed counts
 and which features are in use. Set `CETRA_TELEMETRY=off` to turn it off; every field is listed
-in [Telemetry](https://cetra.sh/docs/self-hosting/telemetry/).
+in [Telemetry](https://cetra.sh/docs/self-hosting/security-and-telemetry/#telemetry-and-crash-reports).
 
 ### Send a trace
 

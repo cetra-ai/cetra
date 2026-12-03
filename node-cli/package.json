@@ -3,7 +3,7 @@
   "version": "0.1.0-rc.4",
   "description": "Set up cetra tracing with one command and one prompt to your coding agent.",
   "license": "MIT",
-  "homepage": "https://cetra.sh/docs/get-started/coding-agent/",
+  "homepage": "https://cetra.sh/docs/get-started/quickstart/",
   "bugs": "https://github.com/cetra-ai/cetra/issues",
   "repository": {
     "type": "git",

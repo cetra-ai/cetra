@@ -1,0 +1,192 @@
+---
+title: SQL analytics
+description: Run read-only SQL over traces, spans, sessions, scores, datasets, and experiments from the SQL console, CLI, or HTTP API, and export CSV, NDJSON, or Parquet.
+---
+
+import Screenshot from "../../../../components/Screenshot.astro";
+import { Aside, TabItem, Tabs } from "@astrojs/starlight/components";
+import sqlConsole from "../../../../assets/screenshots/sql-console.png";
+
+When you need multi-dimensional aggregations, joins between traces and scores, window functions, or raw data exports, open the **SQL** console (`g` then `q`). cetra executes queries directly against its columnar storage engine using its built-in pure-Rust SQL engine (`cetra-query`) — no external warehouse or ETL job required.
+
+<Screenshot src={sqlConsole} label="SQL · Support bot" alt="SQL console showing the Schema browser on the left, a grouped spans query in the editor, and the sortable result table below." />
+
+## Exposed views
+
+Every query is automatically scoped to the active project (`project_id` is never exposed and cannot be bypassed). Six logical views are available:
+
+| View | Grain | Time window column | Typical questions |
+|---|---|---|---|
+| `traces` | One row per trace | `start_time` | Daily spend, p95 latency by release, error rate by tag |
+| `spans` | One row per span | `start_time` | Model token/cost breakdown, TTFT percentiles, slowest tools |
+| `sessions` | Derived per `session_id` | via `traces.start_time` | Average turns per session, longest conversations |
+| `scores` | Live and historical score rows | `created_at` | Judge pass rate over time, score distributions by evaluator |
+| `experiment_items` | Experiment runs joined with dataset items | `created_at` | Prompt/model regression comparisons |
+| `dataset_items` | Versioned dataset items | none | Dataset coverage and source trace links |
+
+<Aside>
+  Unlike list views and dashboards, **SQL applies no default exclusions** — `cetra-eval`, `cetra-playground`, `cetra-assistant`, and experiment traces are all included unless you filter them in your `WHERE` clause. On `scores`, add `WHERE NOT deleted` if you only want live scores.
+</Aside>
+
+See the [SQL schema reference](/docs/reference/sql-schema/) for every column name and type.
+
+## SQL dialect notes
+
+`cetra-query` implements a read-only analytical SQL dialect designed for safe multi-tenant execution. Knowing what it supports — and where names differ from Postgres or DuckDB — saves time when writing queries.
+
+### What works well
+
+- **Clauses:** single `SELECT [DISTINCT]`, non-recursive `WITH` CTEs, `JOIN` (`INNER`, `LEFT`, `RIGHT`, `FULL`, `CROSS`), `UNION [ALL]`, `INTERSECT`, `EXCEPT`, `GROUP BY`, `HAVING`, `ORDER BY`, `LIMIT` / `OFFSET`, `UNNEST(...)`, non-correlated `IN` / `EXISTS` / scalar subqueries, and `EXPLAIN <query>`.
+- **Time bucketing:** `date_trunc('hour', start_time)` and `date_bin(INTERVAL '15 minutes', start_time)` (note: `date_bin`, not `time_bucket`).
+- **Percentiles:** `approx_percentile_cont(duration_ms, 0.95)` (fast DDSketch) and `percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms)` (exact, memory-gated). There is no `quantile()` alias.
+- **Window functions:** `row_number`, `rank`, `dense_rank`, `lag`, `lead`, `first_value`, `last_value`, plus running aggregates with `PARTITION BY` / `ORDER BY` and `ROWS BETWEEN ...`.
+- **JSON, arrays & maps:** `metadata['key']`, `tags @> ['prod']`, `array_has`, `array_length`, `array_agg`, `map_keys`, `map_values`, `->` / `->>` (`json_get` / `json_get_text`), `json_extract` / `json_extract_text`.
+- **Strings & regex:** `lower`, `upper`, `substr`, `split_part`, `concat`, `starts_with`, `contains`, `regexp_like`, `regexp_extract`, `encode`.
+
+### Intentional restrictions
+
+- **Read-only:** DDL, DML (`INSERT`/`UPDATE`/`DELETE`), multi-statement batches, `WITH RECURSIVE`, correlated subqueries, `LATERAL`, `PIVOT`, `GROUPING SETS`/`ROLLUP`/`CUBE`, `QUALIFY`, and `SELECT DISTINCT ON` are rejected.
+- **No filter-only score helpers:** `score('name')`, `score_label('name')`, and `has_score('name')` belong to the Filter DSL only. In SQL, `JOIN scores` on `trace_id` (or `span_id` / `session_id`).
+- **Amplification guards:** generator and string-multiplying functions (`generate_series`, `range`, `repeat`, `lpad`, `rpad`, `replace`, `regexp_replace`, `array_repeat`, `levenshtein`) are denied to protect shared memory.
+
+### Example queries
+
+**Cost and p95 latency per model (excluding internal environments):**
+
+```sql
+SELECT
+  model,
+  count(*) AS llm_calls,
+  round(sum(cost_total), 4) AS cost_usd,
+  round(approx_percentile_cont(duration_ms, 0.95), 1) AS p95_ms,
+  round(approx_percentile_cont(ttft_ns / 1e6, 0.95), 1) AS p95_ttft_ms
+FROM spans
+WHERE span_kind = 'llm'
+  AND coalesce(environment, '') NOT IN ('cetra-eval', 'cetra-playground', 'cetra-assistant')
+GROUP BY model
+ORDER BY cost_usd DESC
+LIMIT 20
+```
+
+**Average judge score by release:**
+
+```sql
+SELECT
+  t.release,
+  s.name AS metric,
+  count(*) AS scored_traces,
+  round(avg(s.value_num), 3) AS avg_score
+FROM traces t
+JOIN scores s ON s.trace_id = t.trace_id
+WHERE s.target = 'trace'
+  AND NOT s.deleted
+  AND s.value_num IS NOT NULL
+  AND t.release IS NOT NULL
+GROUP BY t.release, s.name
+ORDER BY t.release DESC, metric
+```
+
+## Parameterized queries
+
+Use `{name:Type}` placeholders for reusable queries (`String`, `Int`, `Float`, `Bool`, or `Timestamp`, case-insensitive). Raw `$1`, `?`, and `:name` placeholders are rejected.
+
+```sql
+SELECT
+  date_trunc('hour', start_time) AS hour,
+  count(*) AS traces,
+  round(sum(cost_total), 4) AS cost_usd
+FROM traces
+WHERE environment = {env:String}
+  AND duration_ms >= {min_ms:Float}
+GROUP BY hour
+ORDER BY hour
+```
+
+In the SQL console, typing a `{name:Type}` placeholder automatically reveals a typed parameter bar above the editor. When you save a query, its parameter values and time range are saved alongside the SQL.
+
+## Console features: tabs, charts, and exports
+
+- **Workspace:** work across tabs, press `⌘↵` / `Ctrl+Enter` to run, click **Format** to tidy SQL, or **Cancel** to abort an in-flight query. Revisit recent runs in **History**, click any table, column, or function in **Schema** to insert it at the cursor, or start from **Examples**.
+- **Saved queries:** save personal or project-shared SQL queries (same permissions as list saved views) and share direct links (`?view=<uuid>`).
+- **Inspecting rows:** click any result row to open the **Row detail** drawer with per-column copy and **Copy row as JSON**.
+- **Charting results:** switch from **Table** to **Chart** to plot up to 1,000 points as a **Line** chart (auto-picked when a timestamp column is present) or **Bar** chart (when a text column is present), with up to 5 Y metrics or a **Split by** breakdown of up to 5 series.
+- **Exporting:** click **Export** to stream **CSV**, **NDJSON**, or **Apache Parquet** (ZSTD-compressed) directly to disk. Exports require **Member** role or above (or a `read`-scope API key). CSV escapes leading `=`, `+`, `-`, `@`, tab, and carriage-return characters to prevent spreadsheet formula injection; NDJSON and Parquet preserve exact values.
+
+## Querying from the CLI and API
+
+Use whichever CLI matches your workflow:
+
+<Tabs>
+  <TabItem label="cetra (Rust CLI)">
+
+Supports parameters, files/stdin, and all export formats (`table`, `json`, `csv`, `ndjson`, `parquet`):
+
+```bash
+cetra query \
+  --project acme/support-bot \
+  --since 7d \
+  --param env=production \
+  --param min_ms=2000 \
+  --format parquet \
+  -o slow-traces.parquet \
+  "SELECT trace_id, name, duration_ms, cost_total FROM traces WHERE environment = {env:String} AND duration_ms >= {min_ms:Float}"
+```
+
+(`--project` can also be set via `CETRA_PROJECT`.) See the [CLI reference](/docs/reference/cli/) for `--file`, `--timeout-ms`, and authentication flags.
+
+  </TabItem>
+  <TabItem label="npx @cetra-ai/cli">
+
+Lightweight Node.js CLI for quick repo checks and coding agents (`--since`, `--from`/`--to`, `--limit`, `--json`):
+
+```bash
+npx @cetra-ai/cli query \
+  "SELECT trace_id, name, status, duration_ms FROM traces ORDER BY start_time DESC LIMIT 10" \
+  --since 1h \
+  --json
+```
+
+`npx @cetra-ai/cli query` defaults to `--limit 100` and does not take `--param` or `--format`; use `cetra query` or the HTTP API for parameterized exports. See the [cetra-cli reference](/docs/reference/cetra-cli/).
+
+  </TabItem>
+  <TabItem label="HTTP API">
+
+Send `POST /api/v1/projects/current/sql` (or pass a project UUID or URL-encoded `org/project` slug) and set the `Accept` header for the output format (`application/json`, `text/csv`, `application/x-ndjson`, or `application/vnd.apache.parquet`):
+
+```bash
+curl -sS -X POST "$CETRA_BASE_URL/api/v1/projects/current/sql" \
+  -H "Authorization: Bearer $CETRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -H "Accept: text/csv" \
+  -d '{
+    "query": "SELECT model, count(*) AS calls, sum(cost_total) AS cost FROM spans WHERE span_kind = '\''llm'\'' GROUP BY model",
+    "from": "2026-11-18T00:00:00Z",
+    "to": "2026-11-19T00:00:00Z"
+  }'
+```
+
+When sending `from` and `to`, supply both together; omit both to query all history within your organization's retention window.
+
+  </TabItem>
+</Tabs>
+
+## Execution limits and audit logging
+
+Every SQL execution and export is recorded in the audit log using a **SHA-256 hash** of the query text (never raw SQL literals). Queries run under strict resource limits so one expensive ad-hoc scan cannot starve ingestion or other users:
+
+| Limit | Default / Cap | On exceed |
+|---|---|---|
+| Query text / operator tokens | 64 KiB text / 512 operator tokens | `400` |
+| HTTP request body | 256 KiB | `413` |
+| JSON result rows / bytes | 10,000 rows / 32 MiB encoded JSON | Truncates with `truncated: true` (or `422` if row 1 exceeds 32 MiB) |
+| Streaming export rows | 10,000,000 rows (CSV, NDJSON, Parquet) | Stream cap |
+| Timeout (`timeout_ms`) | 60,000 ms (configurable 1,000–60,000 ms) | `422 query_timeout` |
+| Per-query memory | `storage.query.max_memory` (default `2GiB`) | `422 query_too_large` |
+| Shared query memory pool | `storage.query.max_memory_total` (default half of RAM, capped at `8GiB`) | Waits up to `storage.query.admission_wait` (`5s`), then `503 busy` |
+| On-demand SQLite views (`experiment_items`, `dataset_items`) | 1,000,000 rows / 256 MiB text | `400 query_failed` |
+
+## Next steps
+
+- [SQL schema reference](/docs/reference/sql-schema/) — full column list and types for all six views.
+- [Dashboards](/docs/tracing/dashboards/) — build visual monitoring dashboards without maintaining SQL queries.
+- [Cost & tokens](/docs/tracing/cost-and-tokens/) — understand how `cost_total` and inclusive token columns are computed before aggregating them.

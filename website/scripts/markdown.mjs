@@ -56,6 +56,21 @@ function linkCardBullet(text) {
 }
 
 /**
+ * The plain-text summary for a self-closing `<Diagram ... />` tag, or undefined when the text
+ * is not one. Throws when a self-closing `<Diagram ... />` has no `alt` attribute.
+ * @param {string} text
+ * @param {number} lineNo
+ * @returns {string | undefined}
+ */
+function diagramSummary(text, lineNo) {
+  if (!/^<Diagram\b[\s\S]*\/>$/.test(text)) return undefined;
+  const alt = /\balt=(?:"([^"]+)"|'([^']+)')/.exec(text);
+  const value = (alt?.[1] ?? alt?.[2] ?? "").trim();
+  if (!value) throw new Error(`missing alt on <Diagram> at line ${lineNo}`);
+  return `**Diagram:** ${value}`;
+}
+
+/**
  * Our components and markers, removed or rewritten before tidymd runs.
  * Lines inside fenced code blocks are never touched.
  * @param {string} source the page's full text, front matter included
@@ -107,11 +122,15 @@ export function prepass(source) {
       i += 1;
       continue;
     }
-    if (trimmed.startsWith("<Backing") || trimmed.startsWith("<Image")) {
+    if (
+      trimmed.startsWith("<Backing") ||
+      trimmed.startsWith("<Image") ||
+      trimmed.startsWith("<Screenshot")
+    ) {
       let end = i;
       while (end < lines.length && !lines[end].trim().endsWith("/>")) end += 1;
       if (end === lines.length) {
-        throw new Error(`unclosed <Backing> or <Image> at line ${lineNo}`);
+        throw new Error(`unclosed <Backing>, <Image>, or <Screenshot> at line ${lineNo}`);
       }
       i = end + 1;
       continue;
@@ -137,6 +156,26 @@ export function prepass(source) {
     const bullet = linkCardBullet(trimmed);
     if (bullet) {
       out.push(bullet);
+      i += 1;
+      continue;
+    }
+    if (/^<Diagram\b/.test(trimmed) && !trimmed.endsWith(">")) {
+      let end = i;
+      while (end < lines.length && !lines[end].trim().endsWith("/>")) end += 1;
+      if (end === lines.length) throw new Error(`unclosed <Diagram> at line ${lineNo}`);
+      const joined = lines
+        .slice(i, end + 1)
+        .map((l) => l.trim())
+        .join(" ");
+      const summary = diagramSummary(joined, lineNo);
+      if (summary) out.push(summary);
+      else out.push(...lines.slice(i, end + 1));
+      i = end + 1;
+      continue;
+    }
+    const diagram = diagramSummary(trimmed, lineNo);
+    if (diagram) {
+      out.push(diagram);
       i += 1;
       continue;
     }

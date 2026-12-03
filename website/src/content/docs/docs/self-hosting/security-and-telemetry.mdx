@@ -1,0 +1,79 @@
+---
+title: Security & telemetry
+description: Harden self-hosted cetra networking, SSRF egress, encryption at rest, and headers, and inspect or disable anonymous telemetry and crash reports.
+---
+
+import { Aside } from "@astrojs/starlight/components";
+
+cetra is designed to run safely on private infrastructure with zero required outbound calls: licensing verification is offline, model prices are bundled, external media URLs are never fetched by the server, and optional telemetry can be turned off with a single environment variable.
+
+## Network and runtime hardening
+
+- **Listener binding:** `http_addr` (`:8080`), `grpc_addr` (`:4317`), and `otlp_http_addr` (`:4318`) default to `0.0.0.0`. In production behind a reverse proxy on the same host (or via Docker Compose's default `CETRA_BIND=127.0.0.1`), bind them to loopback or a private network interface and terminate TLS at the proxy. Keep `metrics_addr` (`:9464`) off public networks (it has no authentication).
+- **Reverse-proxy headers & CSRF:** set `CETRA_PUBLIC_URL=https://…` so session cookies carry `HttpOnly; SameSite=Lax; Secure` and state-changing browser requests enforce exact `Origin` matching against `public_url`. Set `CETRA_TRUSTED_PROXIES` to your proxy CIDRs so rate limiting and audit logs see real client IPs. Configure `Strict-Transport-Security` (HSTS) on your reverse proxy (cetra does not emit HSTS).
+- **Built-in HTTP security headers:** the embedded UI serves a strict `Content-Security-Policy` (including `frame-ancestors 'none'`), `X-Content-Type-Options: nosniff`, and `Referrer-Policy: same-origin`. Media downloads add `Content-Security-Policy: sandbox` and `X-Content-Type-Options: nosniff`.
+- **Non-root process & file modes:** Docker and Helm run as `USER 65532:65532` on distroless static images (Helm also enables `readOnlyRootFilesystem: true` and drops all capabilities). cetra restricts sensitive local files automatically: `secret.key` (`0600`), `admin.sock` (`0600`, peer-UID checked via `SO_PEERCRED`), online backup directories (`0700`), crash-report spool files (`0600`), and `cetra debug-bundle` output (`0600`).
+
+## Encryption at rest
+
+Sensitive credentials stored in `meta.db` — LLM connection API keys and extra headers, webhook evaluator secrets, alert channel configs, org OIDC client secrets, and SIEM audit stream configs — are encrypted with **AES-256-GCM** using row-bound associated data (`table:column:row_id`) so ciphertexts cannot be swapped across rows.
+
+- **Key source:** supply a 32-byte base64 key via `CETRA_ENCRYPTION_KEY` (or `encryption_key` in `cetra.toml`), or let cetra auto-generate `<data_dir>/secret.key` (`0600`) on first start.
+- **Verification & rotation:** startup verifies the key against a stored check value and refuses to boot on a mismatch. Rotate keys offline with `cetra admin rotate-encryption-key` (see [Operate](/docs/self-hosting/operate/#rotating-the-encryption-key)).
+
+## SSRF egress protection
+
+Outbound requests made by LLM judges, webhook evaluators, Slack/webhook alert channels, connection tests, SIEM audit streams, and org-configured OIDC/SAML providers pass through cetra's guarded egress client:
+
+- Allows `http`/`https` only, disables HTTP redirects, ignores `HTTP_PROXY`, and validates both literal IPs and DNS-resolved addresses.
+- Blocks loopback (`127.0.0.0/8`, `::1`), RFC 1918 private networks (`10/8`, `172.16/12`, `192.168/16`), cloud metadata / link-local (`169.254.0.0/16`, `fe80::/10`), CGNAT (`100.64.0.0/10`), IPv6 ULA (`fc00::/7`), and reserved ranges.
+- If your self-hosted judges or webhooks must reach a private model server (such as local Ollama/vLLM) or an internal webhook receiver, opt in explicitly with `CETRA_SECURITY__ALLOW_PRIVATE_NETWORK_EGRESS=true` (`security.allow_private_network_egress = true`). Operator-configured instance `[auth]` providers are not gated by this flag.
+
+## Telemetry and crash reports
+
+Self-hosted release builds send a minimal, anonymous **daily heartbeat** by default so the maintainers understand which deployment modes and features are used in the wild. **Crash reports are opt-in (`false` by default).**
+
+### Turning telemetry off
+
+Any of these disables both heartbeat and crash reports unconditionally (licences never override them):
+
+```bash
+# Strict kill switch — accepts only off, false, or 0 (any other value fails startup)
+CETRA_TELEMETRY=off
+
+# Or standard DO_NOT_TRACK (any non-empty value except 0/false)
+DO_NOT_TRACK=1
+```
+
+You can also disable heartbeats individually in `cetra.toml` (`telemetry.heartbeat = false` / `CETRA_TELEMETRY__HEARTBEAT=false`). Heartbeats are automatically disabled in debug builds, CI environments (`CI`, `GITHUB_ACTIONS`, `GITLAB_CI`, etc.), and `restore_mode`.
+
+### What the daily heartbeat sends
+
+Sent `10–20 minutes` after startup and then once every **24 hours** to `https://telemetry.cetra.sh/v1/heartbeat` (10 s timeout, no redirects, fails silently on air-gapped networks). The payload contains **15 fixed fields**:
+
+- `schema` (`1`), random `instance_id` (UUIDv4 in `meta.db`), `version`, `target`, `profile`, `deployment` (`binary` | `docker` | `kubernetes`), `storage` (`file` | `s3`)
+- Coarse bucketed ranges: `uptime`, `install_age`, `orgs`, `projects`, `users`, `spans_per_day`, `scores_per_day` (for example `"2-5"`, `"<100k"`)
+- `features`: 11 booleans (`email`, `github_sign_in`, `google_sign_in`, `oidc_sign_in`, `alert_rules`, `online_rules`, `datasets`, `prompts`, `annotation_queues`, `self_monitoring`, `crash_reports_on`)
+
+**Never sent:** prompts, completions, attributes, trace data, emails, domains, org/project/user names or IDs, hostnames, API keys, licence data, or exact counts.
+
+### Inspecting or deleting telemetry
+
+Inspect the exact heartbeat payload your server would send — without contacting the network — using `cetra debug-bundle --output -` (look under `server.debug_info.telemetry.heartbeat_preview`). At startup, cetra also logs two `info` lines stating whether heartbeat and crash reports are on or off, along with the `instance_id` when the heartbeat is on. To request deletion of an instance's recorded heartbeats, email `hello@cetra.sh` with your `instance_id`.
+
+### Opt-in crash reports
+
+Enable sanitized crash reports with `telemetry.crash_reports = true` (`CETRA_TELEMETRY__CRASH_REPORTS=true`, default **`false`**) to send panics and internal `ERROR` events to `https://telemetry.cetra.sh/v1/crash` (deduplicated per hour, max 20/hour, spooled under `<data_dir>/telemetry/spool/` and never included in backups).
+
+- **Sent:** `instance_id`, `version`, `target`, `profile`, `deployment`, `uptime` bucket, `kind` (`panic` | `error_event`), sanitized crate source `location`, callsite field **names** only (never `message` or values), and up to 48 demangled function names from the backtrace.
+- **Never sent:** panic messages, log messages, field values, absolute user paths, environment variables, or config.
+
+<Aside>
+  **Operator PostHog analytics (`[analytics]`):** if you run cetra for an internal platform team and want product usage analytics sent to your *own* PostHog instance, set `CETRA_ANALYTICS__POSTHOG_HOST` and `CETRA_ANALYTICS__POSTHOG_KEY`. It is off by default, respects browser `DNT`/`Sec-GPC`, disables GeoIP/IP storage, and never sends data to `cetra.sh`.
+</Aside>
+
+## Next steps
+
+- [Troubleshooting & support](/docs/platform/troubleshooting-and-support/) — security vulnerability disclosure (`security@cetra.sh`) and `cetra debug-bundle`.
+- [Configure](/docs/self-hosting/configure/) — set `public_url`, `trusted_proxies`, and `CETRA_ENCRYPTION_KEY`.
+- [Enterprise SSO, SCIM & audit log](/docs/platform/enterprise-sso-and-audit/) — enforce OIDC/SAML SSO and stream audit logs to your SIEM.

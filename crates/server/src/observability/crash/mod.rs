@@ -197,7 +197,7 @@ pub(crate) fn report_panic(info: &PanicHookInfo<'_>) {
 
 /// The docs section listing every field, logged in the notice.
 pub(crate) const CRASH_DOCS_URL: &str =
-    "https://cetra.sh/docs/self-hosting/telemetry/#crash-reports";
+    "https://cetra.sh/docs/self-hosting/security-and-telemetry/#opt-in-crash-reports";
 
 /// The startup line when crash reports are on. Shows at `log.level = "warn"` too.
 fn notice_on() {
