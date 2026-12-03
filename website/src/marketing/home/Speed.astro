@@ -62,12 +62,12 @@ const raceLanes = rawLanes.map((lane) => ({
         <h3 class="race-title">Time until a new trace shows up under load</h3>
       </div>
       <div class="race-controls">
+        <button type="button" class="run-btn" data-race-run>Replay race</button>
         <div class="speed-toggle" role="group" aria-label="Simulation speed">
           <button type="button" class="speed-btn" data-speed="1" aria-pressed="false">1× real time</button>
           <button type="button" class="speed-btn" data-speed="20" aria-pressed="true">20× speed</button>
           <button type="button" class="speed-btn" data-speed="50" aria-pressed="false">50× speed</button>
         </div>
-        <button type="button" class="run-btn" data-race-run>Replay race</button>
       </div>
     </div>
 
@@ -175,6 +175,9 @@ const raceLanes = rawLanes.map((lane) => ({
     border: 1px solid transparent;
     border-radius: 999px;
     padding: 0.42rem 1rem;
+    /* Fits "Replay race", so switching to "Stop" does not move the speed toggle. */
+    min-width: 8rem;
+    text-align: center;
     cursor: pointer;
     transition: background-color 0.15s ease;
   }
@@ -405,7 +408,7 @@ const raceLanes = rawLanes.map((lane) => ({
         for (const other of speedBtns) {
           other.setAttribute("aria-pressed", String(other === btn));
         }
-        if (running) startRace();
+        startRace();
       });
     }
 

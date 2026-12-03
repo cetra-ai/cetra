@@ -74,8 +74,7 @@
         "cetra": {
           "value": 40281.3,
           "min": 39496.5,
-          "max": 40752.8,
-          "context": "42k target; 1 run at 94%"
+          "max": 40752.8
         },
         "langfuse": { "value": 1000.0, "min": 1000.0, "max": 1000.1 },
         "laminar": { "value": 500.0, "min": 500.0, "max": 500.0 },
