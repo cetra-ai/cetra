@@ -265,4 +265,20 @@ describe("createEmbedDispatcher", () => {
     const unmatched = await dispatch(new Request(`${location.origin}/api/v1/no-such-route`));
     expect(unmatched).toBeUndefined();
   });
+
+  it("answers the previews' org home from now, and the org as Acme", async () => {
+    const dispatch = createEmbedDispatcher(FIXED_NOW);
+    const get = async (path: string) =>
+      (await (await dispatch(new Request(`${location.origin}${path}`)))?.json()) as Record<
+        string,
+        unknown
+      >;
+    expect((await get("/api/v1/orgs/acme/projects/activity")).to).toBe(
+      new Date(FIXED_NOW + 1).toISOString(),
+    );
+    expect((await get("/api/v1/projects/acme%2Fsupport-bot")).last_ingest_at).toBe(
+      new Date(FIXED_NOW - 60_000).toISOString(),
+    );
+    expect(await get("/api/v1/orgs/acme")).toMatchObject({ slug: "acme", name: "Acme" });
+  });
 });

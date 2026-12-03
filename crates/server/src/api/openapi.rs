@@ -2495,12 +2495,15 @@ fn project_paths(paths: PathsBuilder) -> PathsBuilder {
         ))
         .build();
     let patch_project = operation("patch_project", "projects", "Update a project")
+        .description(Some(
+            "A slug change is accepted while no API key was ever created for the project (`slug_changeable` on the project read); afterwards it is `409` with detail `slug fixed`. A slug another project of the org uses is `409` with detail `slug taken`. Both carry a `slug` field error.",
+        ))
         .parameters(Some(vec![project_param()]))
         .request_body(Some(json_body("UpdateProjectRequest")))
         .responses(responses(
             "200",
             json_of::<Project>("The project."),
-            &[400, 401, 403, 404, 429],
+            &[400, 401, 403, 404, 409, 429],
         ))
         .build();
     let mut orgs = PathItem::new(HttpMethod::Get, list_orgs);

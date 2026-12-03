@@ -2,6 +2,11 @@ import { type HttpHandler, HttpResponse, http } from "msw";
 import projectFixture from "../../../fixtures/api/static/project.json";
 import projectsFixture from "../../../fixtures/api/static/projects.json";
 import activityFixture from "../../../fixtures/api/static/projects-activity.json";
+import type { Profile } from "./generated/dataset";
+import { CODING_STORY_PROFILE } from "./generated/story-coding";
+import { EXTRACTION_STORY_PROFILE } from "./generated/story-extraction";
+import { SUPPORT_STORY_PROFILE } from "./generated/story-support";
+import { VOICE_STORY_PROFILE } from "./generated/story-voice";
 
 /**
  * The story projects of the large mock's org (M16, design § 13): one project per story, each with
@@ -73,12 +78,31 @@ export function projectOfRef(ref: string | undefined): StoryProject | undefined 
 /** The three story projects beside the fixtures' projects, in list order. */
 const NEW_PROJECTS = STORY_PROJECTS.filter((project) => project.story !== "support");
 
-/** The new projects' activity, with their totals; the buckets are scaled from the support entry. */
-const NEW_ACTIVITY: { story: StoryId; traces: number; errors: number; cost_usd: number }[] = [
-  { story: "coding", traces: 18, errors: 2, cost_usd: 6.42 },
-  { story: "voice", traces: 64, errors: 2, cost_usd: 0.19 },
-  { story: "extraction", traces: 120, errors: 6, cost_usd: 0.31 },
-];
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
+const ACTIVITY_BUCKETS = 24;
+/** The dataset draws a trace's age from 1 minute to 1 day (`ageOf`), so a trace is at least this old. */
+const YOUNGEST_TRACE_MS = 60_000;
+/** The share of a dataset's traces that are under a day old (`ageOf`). */
+const TRACES_UNDER_A_DAY = 0.55;
+
+/**
+ * The traces each story's dataset has (`createDataset`'s `traces`). The coding project has more runs,
+ * so its Coding agents dashboard has some in every bucket of a week.
+ */
+export const STORY_TRACE_COUNTS: Record<StoryId, number> = {
+  support: 5_000,
+  coding: 8_000,
+  voice: 2_000,
+  extraction: 2_000,
+};
+
+export const STORY_PROFILES: Record<StoryId, Profile> = {
+  support: SUPPORT_STORY_PROFILE,
+  coding: CODING_STORY_PROFILE,
+  voice: VOICE_STORY_PROFILE,
+  extraction: EXTRACTION_STORY_PROFILE,
+};
 
 type Activity = (typeof activityFixture.data)[number];
 
@@ -93,23 +117,40 @@ function scaled(total: number, weights: number[]): number[] {
   return floors.map((count, i) => (i === floors.length - 1 ? count + remainder : count));
 }
 
-/** The activity entry of a new project: the support entry's buckets, scaled to its totals. */
-function activityOf(base: Activity, story: (typeof NEW_ACTIVITY)[number], id: string): Activity {
-  const traces = scaled(
-    story.traces,
-    base.buckets.map((bucket) => bucket.traces),
-  );
-  const errors = scaled(
-    story.errors,
-    base.buckets.map((bucket) => bucket.errors),
-  );
+/**
+ * A story project's activity over the org home's window, anchored at `now` and computed from its
+ * profile without building the dataset: the dataset's ages put `TRACES_UNDER_A_DAY` of its traces
+ * evenly in the last day, so the window's traces, errors (`errorRate`) and cost (the profile's
+ * mean tokens at its price) are those expectations, split over the hourly buckets by the time each
+ * one covers. `last_ingest_at` is the youngest trace's time.
+ */
+function activityOf(project: StoryProject, now: number): Activity {
+  const profile = STORY_PROFILES[project.story];
+  const windowStart = Math.floor(now / HOUR_MS) * HOUR_MS - (ACTIVITY_BUCKETS - 1) * HOUR_MS;
+  const rate = (STORY_TRACE_COUNTS[project.story] * TRACES_UNDER_A_DAY) / DAY_MS;
+  const covered = (i: number) => {
+    const start = windowStart + i * HOUR_MS;
+    return Math.max(0, Math.min(start + HOUR_MS, now) - Math.max(start, now - DAY_MS));
+  };
+  const weights = Array.from({ length: ACTIVITY_BUCKETS }, (_, i) => covered(i));
+  const traces = Math.round(rate * weights.reduce((acc, weight) => acc + weight, 0));
+  const errors = Math.round(traces * profile.errorRate);
+  const meanCost =
+    ((profile.tokens.inMin + profile.tokens.inSpan / 2) * profile.price.input +
+      (profile.tokens.outMin + profile.tokens.outSpan / 2) * profile.price.output) /
+    1_000_000;
+  const perBucketTraces = scaled(traces, weights);
+  const perBucketErrors = scaled(errors, perBucketTraces);
   return {
-    ...base,
-    project_id: id,
-    traces: story.traces,
-    errors: story.errors,
-    cost_usd: story.cost_usd,
-    buckets: traces.map((count, i) => ({ traces: count, errors: errors[i] ?? 0 })),
+    project_id: project.id,
+    traces,
+    errors,
+    cost_usd: Math.round(traces * meanCost * 10_000) / 10_000,
+    last_ingest_at: new Date(now - YOUNGEST_TRACE_MS).toISOString(),
+    buckets: perBucketTraces.map((count, i) => ({
+      traces: count,
+      errors: perBucketErrors[i] ?? 0,
+    })),
   };
 }
 
@@ -131,35 +172,43 @@ const projectsHandler = http.get("/api/v1/orgs/:org/projects", ({ params }) => {
   });
 });
 
-const projectHandler = http.get("/api/v1/projects/:project", ({ params }) => {
-  const project = projectOfRef(String(params.project));
-  if (!project || project.story === "support") {
-    return undefined;
-  }
-  return HttpResponse.json({
-    ...projectFixture,
-    id: project.id,
-    slug: project.slug,
-    name: project.name,
-  });
-});
-
-const activityHandler = http.get("/api/v1/orgs/:org/projects/activity", ({ params }) => {
-  const [base] = activityFixture.data;
-  if (params.org !== MOCK_ORG || !base) {
-    return undefined;
-  }
-  return HttpResponse.json({
-    ...activityFixture,
-    data: [
-      ...activityFixture.data,
-      ...NEW_ACTIVITY.map((story) => activityOf(base, story, storyProject(story.story).id)),
-    ],
-  });
-});
-
 /**
- * The story projects' handlers. Each answers only what it adds and returns nothing otherwise, so
- * the fixtures answer the rest. Not registered here: the large mock installs them.
+ * The story projects' handlers, anchored at `now`. Each answers only what it adds and returns
+ * nothing otherwise, so the fixtures answer the rest. Not registered here: the large mock and the
+ * embed dispatcher install them.
  */
-export const projectHandlers: HttpHandler[] = [projectsHandler, projectHandler, activityHandler];
+export function createProjectHandlers(now: number): HttpHandler[] {
+  const projectHandler = http.get("/api/v1/projects/:project", ({ params }) => {
+    const project = projectOfRef(String(params.project));
+    if (!project) {
+      return undefined;
+    }
+    return HttpResponse.json({
+      ...projectFixture,
+      id: project.id,
+      slug: project.slug,
+      name: project.name,
+      last_ingest_at: new Date(now - YOUNGEST_TRACE_MS).toISOString(),
+    });
+  });
+
+  const activityHandler = http.get("/api/v1/orgs/:org/projects/activity", ({ params }) => {
+    if (params.org !== MOCK_ORG) {
+      return undefined;
+    }
+    const windowStart = Math.floor(now / HOUR_MS) * HOUR_MS - (ACTIVITY_BUCKETS - 1) * HOUR_MS;
+    const stories = new Set(STORY_PROJECTS.map((project) => project.id));
+    return HttpResponse.json({
+      from: new Date(windowStart).toISOString(),
+      to: new Date(now + 1).toISOString(),
+      // The fixture's projects that have no story (the playground: no traces) keep their entry.
+      data: [
+        ...activityFixture.data.filter((entry) => !stories.has(entry.project_id)),
+        ...STORY_PROJECTS.map((project) => activityOf(project, now)),
+      ],
+      unavailable: [],
+    });
+  });
+
+  return [projectsHandler, projectHandler, activityHandler];
+}

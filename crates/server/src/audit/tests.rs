@@ -76,6 +76,7 @@ fn samples() -> Vec<Action> {
         OrgAction::Dropped.into(),
         ProjectAction::Created.into(),
         ProjectAction::Renamed.into(),
+        ProjectAction::SlugChanged.into(),
         ProjectAction::RetentionChanged {
             old_days: None,
             new_days: Some(30),
