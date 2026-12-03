@@ -29,9 +29,6 @@ GitHub and Google also accept the split form (`CETRA_AUTH__GITHUB__CLIENT_ID`, `
 | `alerts.email_recipients` | | unset: `"members"` under `auth.signup = "open"`, `"any"` otherwise. `"members"`: email alert channels and their "Send test" reach only the org's verified members; `"any"`: any address. A cloud cell sets `"members"` (07 § Channels, D-K-21) |
 | `orgs.user_create` | | `true`; `false` on a cloud cell: users cannot create orgs, the control plane does (D-P-31) |
 | `orgs.create_url` | | unset: where "New organization" links when `orgs.user_create` is false (D-P-31) |
-| `demo.org` | `CETRA_DEMO__ORG` | unset (no demo org). An org id: every signed-in user who is not an instance admin reads that org as an implicit viewer (08 § Demo org, D187). The org must exist and be active at startup, or startup fails |
-| `demo.requests_per_minute` / `demo.user_in_flight` / `demo.org_in_flight` | | `120` / `4` / `16`: limits of implicit visitors, per user and all together (08 § Demo org) |
-| `demo.sql_timeout` / `demo.sql_max_rows` | | `"10s"` / `1000`: the SQL console's caps for implicit visitors |
 | `entitlements.upgrade_url` | | unset: no Upgrade button. `{org}` is replaced by the org id (D-P-15) |
 | `entitlements.control_plane_provider` | | `"oidc:cloud"`: the identity provider whose subjects the control plane uses (D-P-39) |
 | `entitlements.control_plane` | | `false`; `true` on a cloud cell only: the cell accepts org tokens and control-plane requests. When false, `/api/internal/v1/*` answers 404, stored org tokens are ignored and only licence keys are trusted (D-P-50) |
@@ -189,24 +186,13 @@ What to back up: `meta.db` and `catalog.db` (taken together, in the same pause),
 - `meta.db`, `secret.key`, the backup manifest and the admin socket follow 04 § Format versions (D-R-33 to D-R-38): a `meta.db` format version beside the migrations, additive migrations, golden backups restored by CI.
 - Downgrades are not supported: a directory written by a newer format is refused by an older binary before anything is changed (03 § 12); restore the pre-upgrade backup.
 
-## Demo org (D187)
-
-The website's "Try demo" link opens `https://<cell>/demo` on the cloud cell that holds the demo org (today `eu1`). Setting it up (the cetra team, once per cell; `tools/demo/README.md` has the steps):
-
-1. Create the org through the control plane with a team account, so Q knows it like any org, and give it an override without a data-access window or units cap below the generator's (Q's request R-demo, see the plan).
-2. Set `demo.org` to its id in the cell's config and restart the cell.
-3. In the org, create the project, an `sk` key with `ingest, read`, the LLM connection to the generator's judge endpoint, the evaluators, online rules, score definitions, alert rules and dashboards the README lists.
-4. Run the `cetra-demo` generator next to the cell (a third container in the cell's compose stack) with that key; its judge endpoint is served on a public hostname through the cell's reverse proxy, so `security.allow_private_network_egress` stays `false`.
-
-The team's accounts are the demo org's only members, and every visitor sees their names and emails in the member list: use team addresses, not personal ones.
-
 ## Security checklist (MVP)
 
 - All secrets encrypted at rest (04 §Encryption); keys/tokens hashed.
 - Outbound requests (webhooks, LLM connections, OIDC, SAML metadata, Slack) go through an HTTP client with an SSRF guard. Unless `security.allow_private_network_egress = true` (needed for local Ollama/vLLM — the LLM connections docs page explains the setting; the UI cannot read its value (D-I-4, D-I-51)), the client drops every resolved address, and any literal IP in the URL, in these ranges (D166): loopback, RFC 1918, CGNAT `100.64.0.0/10`, link-local, unique local `fc00::/7`, unspecified, multicast, broadcast, `192.0.0.0/24`, `198.18.0.0/15`, documentation ranges, and IPv4-mapped or NAT64 forms of any of these. If none is left, the call fails before connecting. Redirects are never followed. `http` and `https` only. Identity providers from `[auth]` are operator configuration and are not passed through that guard; an org's own identity provider (track P's M5) is: every request (discovery, JWKS, token) is refused before sending when its URL is not `http(s)` or is a denied literal address, host names go through the guarded resolver, and bodies are capped at 1 MiB (D-P-53). The OIDC client refuses redirects and times out after 10 seconds. An org's SAML metadata URL goes through the same guard, with no redirects, a 10-second timeout and a 1 MiB cap. It is fetched once a day (D-SA-11), and restore mode never fetches it.
 - Request size limits everywhere; JSON depth limit 128.
 - Credentials are never taken from query strings. Request logs carry the matched route template, not the raw URI (D150).
-- Content-Security-Policy on the UI: `default-src 'self'; img-src 'self' blob: data:; media-src 'self'; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`, with `X-Content-Type-Options: nosniff` and `Referrer-Policy: same-origin`; payloads rendered as text (no HTML injection from trace content).
+- Content-Security-Policy on the UI: `default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'` (`blob:` media are the Demo org's images and audio, loaded through the in-browser mocks, D-C-35), with `X-Content-Type-Options: nosniff` and `Referrer-Policy: same-origin`; payloads rendered as text (no HTML injection from trace content).
 - `cargo deny` (advisories, bans, sources) on every CI run and `cargo deny check advisories` weekly (RustSec, the database `cargo audit` uses); Dependabot alerts for JS and Python; `cargo deny` checks dependency licences against a permissive allow-list (D-P-3).
 
 ## Documentation deliverables (part of the MVP)

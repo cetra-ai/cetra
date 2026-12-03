@@ -16,14 +16,15 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { isDemoOrg } from "@/lib/demo-org";
 
 export function OrgSwitcher() {
   const { org: current } = useParams({ from: "/$org" });
   const navigate = useNavigate();
   const { data: me } = $api.useSuspenseQuery("get", "/api/auth/me");
   const membership = me.orgs.find((org) => org.slug === current);
-  const demo = me.orgs.find((org) => org.demo);
-  const ownOrgs = me.orgs.filter((org) => !org.demo);
+  const demo = me.orgs.find((org) => isDemoOrg(org.slug));
+  const ownOrgs = me.orgs.filter((org) => !isDemoOrg(org.slug));
   const [creating, setCreating] = useState(false);
   const { data: config } = useQuery(authConfigQuery);
   // While the config loads, creating is offered. Off on a cloud cell (D-P-31).
@@ -59,7 +60,7 @@ export function OrgSwitcher() {
             className="h-7 gap-1 px-1.5 font-normal text-sidebar-foreground/75 hover:text-sidebar-foreground"
           >
             <span className="max-w-48 truncate text-body">{membership?.name ?? current}</span>
-            {membership?.demo ? <Badge variant="secondary">Demo</Badge> : null}
+            {isDemoOrg(current) ? <Badge variant="secondary">Demo</Badge> : null}
             <ChevronsUpDown className="size-3.5 text-muted-foreground" aria-hidden />
           </Button>
         </DropdownMenuTrigger>

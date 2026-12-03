@@ -10,21 +10,26 @@ with an `### Upgrade notes` section (https://cetra.sh/docs/self-hosting/upgrade/
 ### Upgrade notes
 
 - Remove `entitlements.defaults.ingest_spans_per_sec` and `entitlements.defaults.ingest_burst` from your configuration before you upgrade: cetra no longer starts with them.
+- Remove any `[demo]` table and `CETRA_DEMO__*` variable from the configuration before you upgrade: unknown keys stop the server at startup.
 
 ### Added
 
 - Background loops restart after a panic, counted in `cetra_task_restarts_total`.
 - Hovering the red error dot of a span in the trace tree shows its error message.
+- A Demo org in every account's org switcher: four sample projects you can explore and edit in the browser; changes reset on reload (D-C-35).
 
 ### Changed
 
 - `cetra serve` exits with code 1 when a storage failure or a stopped listener needs a restart, instead of running on with ingest refused.
 - The control plane's `users/delete` call answers the deleted user's id as `user_id`, next to `sole_owner_of`; it is absent for an unknown user, as on a retry.
 - Opening cetra, or an organization's address, lands on the traces of the last project you opened in that organization, or its first project. The organization home still opens from the organization switcher and Home in the command palette.
+- The UI's Content-Security-Policy allows `blob:` media (`media-src 'self' blob:`), for the Demo org's images and audio (D-C-35).
 
 ### Removed
 
 - The per-organization ingest rate limit. OTLP ingest no longer answers `429`, the `ingest_spans_per_sec` and `ingest_burst` limits and configuration keys are gone, and the Plan page no longer shows an ingest rate.
+- The server-side demo org: the `[demo]` configuration table (`demo.org` and its limits), the implicit viewer role and the `demo` field of org memberships (D187).
+- The `cetra-demo` traffic generator (`tools/demo`).
 
 ### Fixed
 

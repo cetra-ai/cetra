@@ -16,9 +16,9 @@ use crate::analytics::record;
 use crate::api::analytics::AnalyticsEventInput;
 use crate::auth::principal::{AuthUser, Principal};
 use crate::auth::roles::{OrgRole, ProjectPerm};
-use crate::demo::org_role_for;
 use crate::http::AppState;
 use crate::http::access::{Access, RouteDef, user_project};
+use crate::meta::members::org_role;
 use crate::meta::orgs::{org_by_id, org_by_slug};
 
 /// Events read per request; later ones are dropped.
@@ -148,12 +148,12 @@ async fn resolve(
             let access = user_project(state, user, &key, ProjectPerm::View)
                 .await
                 .ok()?;
-            let found = org_role_for(state, access.project.org_id, user)
+            let role = org_role(state.meta.reader(), access.project.org_id, user.id)
                 .await
                 .ok()??;
             Some(Context {
                 org_id: Some(access.project.org_id),
-                org_role: Some(found.role),
+                org_role: Some(role),
                 project_id: Some(access.project.id),
             })
         }
@@ -166,10 +166,12 @@ async fn resolve(
             if row.state != "active" {
                 return None;
             }
-            let found = org_role_for(state, row.id, user).await.ok()??;
+            let role = org_role(state.meta.reader(), row.id, user.id)
+                .await
+                .ok()??;
             Some(Context {
                 org_id: Some(row.id),
-                org_role: Some(found.role),
+                org_role: Some(role),
                 project_id: None,
             })
         }

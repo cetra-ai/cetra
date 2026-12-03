@@ -1,10 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { reportUnauthorized } from "@/api/session";
 import type { Schema } from "@/api/types";
+import { DemoEventSource, isDemoApiPath } from "@/lib/demo-org";
 
 const BACKOFF_START_MS = 1_000;
 const BACKOFF_CAP_MS = 30_000;
 const PING_GAP_MS = 45_000;
+
+/** What `openStream` uses of an `EventSource`; `DemoEventSource` has the same (D-C-35). */
+type StreamSocket = EventTarget & { close(): void };
 
 export type StreamStatus = "connecting" | "open" | "retrying" | "closed";
 
@@ -60,7 +64,7 @@ export function openStream(
   let attempt = 0;
   let everOpened = false;
   let closed = false;
-  let socket: EventSource | undefined;
+  let socket: StreamSocket | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let pingTimer: ReturnType<typeof setTimeout> | undefined;
   let probe: AbortController | undefined;
@@ -160,7 +164,9 @@ export function openStream(
     }
     retryTimer = undefined;
     onStatus("connecting");
-    const source = new EventSource(url, { withCredentials: false });
+    const source: StreamSocket = isDemoApiPath(new URL(url, location.origin).pathname)
+      ? new DemoEventSource(url)
+      : new EventSource(url, { withCredentials: false });
     socket = source;
     let opened = false;
 
@@ -211,7 +217,7 @@ export function openStream(
     });
   };
 
-  const deliver = (source: EventSource, type: StreamEvent["type"], event: Event) => {
+  const deliver = (source: StreamSocket, type: StreamEvent["type"], event: Event) => {
     if (socket !== source) {
       return;
     }

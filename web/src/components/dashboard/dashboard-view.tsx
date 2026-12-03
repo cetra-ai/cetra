@@ -16,7 +16,6 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { useDashboardStore } from "@/lib/dashboards/store";
 import type { Widget as WidgetModel } from "@/lib/dashboards/types";
 import { hasTopLevelOr, serializeChip } from "@/lib/dsl/dsl";
 import { isEmbedMode } from "@/lib/embed";
@@ -48,13 +47,12 @@ export function DashboardView({
   const { org, project } = useProject();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { store } = useDashboardStore(org, project);
   const dashboard = useQuery({
-    ...dashboardQuery(org, project, dashboardId ?? "", store),
+    ...dashboardQuery(org, project, dashboardId ?? ""),
     enabled: dashboardId !== undefined,
   });
   const overview = useQuery({
-    ...overviewQuery(org, project, store),
+    ...overviewQuery(org, project),
     enabled: dashboardId === undefined,
   });
   const range = rangeFromSearch(search);

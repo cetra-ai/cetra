@@ -15,7 +15,7 @@ The comparison with screenshots is in the Artifact https://claude.ai/artifact/G8
 ## 1. Goals and non-goals
 
 **Goals**
-1. **Sell.** Turn visitors into cloud sign-ups (the demo org after sign-up, then a plan; §9.11) and self-hosted installs, and route companies to pricing, security and "talk to us". Revenue comes from cloud plans and self-hosted licence keys (D172, D177).
+1. **Sell.** Turn visitors into cloud sign-ups (the in-app Demo org, D-C-35, then a plan; §9.11) and self-hosted installs, and route companies to pricing, security and "talk to us". Revenue comes from cloud plans and self-hosted licence keys (D172, D177).
 2. **Say the difference in five seconds.** Run it yourself in a minute, nothing to babysit, your data stays with you, or use our cloud (`positioning.md` §7).
 3. **Look as good as the best in the category.** Braintrust is the bar among competitors; Linear is the bar for showing the product.
 4. **Stay true.** Every number on the site is measured, dated and linked to its method. Nothing claims a feature the product doesn't have.
@@ -25,7 +25,7 @@ The comparison with screenshots is in the Artifact https://claude.ai/artifact/G8
 - A blog, newsletter, changelog page or customer stories. The docs already have a changelog (track W). Stories come after the first customers.
 - Sign-up, login or any form on cetra.sh. Those live on the cloud. The site only links to them.
 - Localisation: English only.
-- A public demo instance, and since §9.11 any link to a standalone demo. The previews embed the web demo on sample data (D-C-22); the real demo is the cloud demo org (D187), after sign-up.
+- A public demo instance, and since §9.11 any link to a standalone demo. The previews embed the web demo on sample data (D-C-22); the real demo is the in-app Demo org (D-C-35), after sign-up.
 - Building the benchmark itself. The site shows its results once they exist (§8, §10 M6).
 
 ## 2. Decisions already made (inputs to this design)
@@ -38,7 +38,7 @@ The comparison with screenshots is in the Artifact https://claude.ai/artifact/G8
 | Analytics | Cloudflare Web Analytics only: no cookies, no consent banner | D-W-10 |
 | Theme | **Dark** | User 2026-11-19 |
 | References | **Bun** (selling structure), **Braintrust** (visual style and rhythm), **Linear** (how the product is shown) | User 2026-11-19 |
-| Main hero action | **"Start free"** (cloud sign-up); then "Self-host". The site links to no standalone demo: the interactive previews show the mock UI from `demo.cetra.sh` and their notice offers "Try live demo" (sign-up), and the real demo is the cloud demo org (D187) after sign-up | User 2026-12-02 (§9.11, D-W-30), replacing 2026-11-22 (§9.6) and 2026-11-19 |
+| Main hero action | **"Start free"** (cloud sign-up); then "Self-host". The site links to no standalone demo: the interactive previews show the mock UI from `demo.cetra.sh` and their notice offers "Try live demo" (sign-up), and the real demo is the in-app Demo org (D-C-35) after sign-up | User 2026-12-02 (§9.11, D-W-30), replacing 2026-11-22 (§9.6) and 2026-11-19 |
 | Headline direction | "Run it yourself, in a minute" (candidate A in `positioning.md` §7). Final wording reviewed in M2 | User 2026-11-19 |
 | Comparison pages | **Yes, one per competitor, honest and dated** | User 2026-11-19 |
 | Launch | **Everything at once**, except `/benchmarks/` (M6, after the benchmark exists). The holding page stays until every launch page is ready | User 2026-11-19 (§9) |
@@ -214,7 +214,7 @@ Answers of 2026-11-24:
 
 Answer of 2026-12-02 (D-W-30):
 
-11. **No standalone demo on the site.** The site no longer links to `demo.cetra.sh`: no "Try the demo" button, no `Demo` nav item, no "Open in demo" link on the previews. The previews keep loading the mock UI from `demo.cetra.sh` with `?embed=1`, and their "Preview only" notice offers "Try live demo", which opens sign-up into the Demo org (D-C-35). People reach the real demo after signing up on cetra Cloud: each cell has a demo org (D187), and track Q (cetra-control) sets it up and lands new users there. It replaces §9.6.
+11. **No standalone demo on the site.** The site no longer links to `demo.cetra.sh`: no "Try the demo" button, no `Demo` nav item, no "Open in demo" link on the previews. The previews keep loading the mock UI from `demo.cetra.sh` with `?embed=1`, and their "Preview only" notice offers "Try live demo", which opens sign-up into the Demo org (D-C-35). People reach the real demo after signing up on cetra Cloud: each cell has a demo org (D187), and track Q (cetra-control) sets it up and lands new users there. It replaces §9.6. *(Amended 2026-12-02 by D-C-35: the Demo org runs in the browser in every account; there is no server demo org.)*
 
 ## 10. Milestones
 

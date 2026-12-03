@@ -26,7 +26,7 @@ type Args = {
   definition: Definition;
   /** The version it was read at; undefined when nothing is stored yet (the preset Overview, OE3). */
   version: number | undefined;
-  /** A member (or a demo-org viewer on a browser dashboard), not in Edit, not narrow. */
+  /** A member, not in Edit, not narrow. */
   enabled: boolean;
   /**
    * Saves a definition at the version given; resolves with the saved version once the query cache

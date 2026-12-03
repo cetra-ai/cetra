@@ -3,7 +3,7 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import type { ReactNode } from "react";
 import { expect, it } from "vitest";
-import { apiStore, localStore, overviewKey } from "@/lib/dashboards/store";
+import { getOverview, saveOverview } from "@/lib/dashboards/store";
 import { dashboardHandlers, seedDashboards } from "@/mocks/dashboards";
 import { server } from "@/mocks/node";
 import { problemResponse } from "@/test/problem";
@@ -12,7 +12,6 @@ import overviewDocument from "../../../fixtures/api/static/dashboard-overview.js
 import {
   dashboardsQuery,
   isStaleDashboard,
-  overviewQuery,
   useCreateDashboard,
   useDeleteDashboard,
   useUpdateDashboard,
@@ -54,29 +53,19 @@ it("reads every page of the list until next_cursor is null", async () => {
     }),
   );
   const queryClient = clientFor();
-  const { result } = renderHook(
-    () => useQuery(dashboardsQuery(ORG, PROJECT, apiStore(ORG, PROJECT))),
-    {
-      wrapper: wrapperFor(queryClient),
-    },
-  );
+  const { result } = renderHook(() => useQuery(dashboardsQuery(ORG, PROJECT)), {
+    wrapper: wrapperFor(queryClient),
+  });
   await waitFor(() => expect(result.current.isSuccess).toBe(true));
   expect(seen).toEqual([null, "p2"]);
   expect(result.current.data?.map((item) => item.name)).toEqual(["Support overview", "Second"]);
 });
 
-it("local and API dashboards use different query keys", () => {
-  const api = dashboardsQuery(ORG, PROJECT, apiStore(ORG, PROJECT)).queryKey;
-  const local = dashboardsQuery(ORG, PROJECT, localStore(ORG, PROJECT)).queryKey;
-  expect(local).not.toEqual(api);
-  expect(local.slice(0, api.length)).toEqual(api);
-});
-
 it("reads the stored Overview, and maps its 404 to null", async () => {
   server.use(...dashboardHandlers(seedDashboards()));
-  await expect(apiStore(ORG, PROJECT).getOverview()).resolves.toBeNull();
+  await expect(getOverview(ORG, PROJECT)).resolves.toBeNull();
   server.use(...dashboardHandlers(seedDashboards(), overviewDocument as never));
-  await expect(apiStore(ORG, PROJECT).getOverview()).resolves.toMatchObject({
+  await expect(getOverview(ORG, PROJECT)).resolves.toMatchObject({
     name: "Overview",
     version: 3,
   });
@@ -90,23 +79,15 @@ it("omits an undefined version from the Overview save", async () => {
       return HttpResponse.json(overviewDocument, { status: 201 });
     }),
   );
-  await apiStore(ORG, PROJECT).saveOverview({ version: undefined, definition: { widgets: [] } });
+  await saveOverview(ORG, PROJECT, { version: undefined, definition: { widgets: [] } });
   expect(sent).toEqual({ definition: { widgets: [] } });
   expect(sent).not.toHaveProperty("version");
-});
-
-it("keeps the stored Overview's query key apart in the browser's store", () => {
-  const api = overviewKey(ORG, PROJECT, false);
-  const local = overviewKey(ORG, PROJECT, true);
-  expect(local).not.toEqual(api);
-  expect(local.slice(0, api.length)).toEqual(api);
-  expect(overviewQuery(ORG, PROJECT, localStore(ORG, PROJECT)).queryKey).toEqual(local);
 });
 
 it("creates a dashboard and refreshes the list", async () => {
   server.use(...dashboardHandlers(seedDashboards()));
   const queryClient = clientFor();
-  const list = dashboardsQuery(ORG, PROJECT, apiStore(ORG, PROJECT));
+  const list = dashboardsQuery(ORG, PROJECT);
   // An observed query is refetched by invalidation; the cache holds the new list.
   renderHook(() => useQuery(list), { wrapper: wrapperFor(queryClient) });
   await waitFor(() => expect(queryClient.getQueryData(list.queryKey)).toBeDefined());

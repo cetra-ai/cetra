@@ -4,6 +4,7 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import { HttpResponse, http } from "msw";
 import { expect, it } from "vitest";
 import { ThemeProvider } from "@/components/theme-provider";
+import { DEMO_MEMBERSHIP } from "@/lib/demo-org";
 import { server } from "@/mocks/node";
 import { createAppRouter } from "@/router";
 import { problemResponse } from "@/test/problem";
@@ -464,18 +465,10 @@ it("switches orgs", async () => {
   expect(await screen.findByText("Beta notes")).toBeInTheDocument();
 });
 
-const DEMO = {
-  id: "01900000-0000-7000-8000-000000000020",
-  slug: "cetra-demo",
-  name: "cetra Demo",
-  role: "viewer",
-  demo: true,
-};
-
-it("opens the first org that is not the demo org", async () => {
+it("opens the first real org, not the Demo org", async () => {
   server.use(
     http.get("/api/auth/me", () =>
-      HttpResponse.json({ user: USER, orgs: [DEMO, { ...ACME, demo: false }] }),
+      HttpResponse.json({ user: USER, orgs: [DEMO_MEMBERSHIP, ACME] }),
     ),
   );
 
@@ -483,16 +476,16 @@ it("opens the first org that is not the demo org", async () => {
   expect(router.state.location.pathname).toBe("/acme/support-bot/traces");
 });
 
-it("opens the demo org when it is the user's only org", async () => {
+it("shows the empty state when the Demo org is the only org", async () => {
   server.use(
-    http.get("/api/auth/me", () => HttpResponse.json({ user: USER, orgs: [DEMO] })),
-    http.get("/api/v1/orgs/:org/projects", () =>
-      HttpResponse.json({ data: [], next_cursor: null }),
-    ),
+    http.get("/api/auth/me", () => HttpResponse.json({ user: USER, orgs: [DEMO_MEMBERSHIP] })),
   );
 
   const { router } = await renderApp("/");
-  expect(router.state.location.pathname).toBe("/cetra-demo");
+  expect(
+    await screen.findByText("You are not a member of any organization yet."),
+  ).toBeInTheDocument();
+  expect(router.state.location.pathname).toBe("/");
 });
 
 function project(name: string, slug: string, retention?: number) {

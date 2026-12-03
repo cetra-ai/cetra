@@ -16,7 +16,6 @@ import {
 import { peekDraft, subscribeDrafts, takeDraft } from "@/lib/assistant/handoff";
 import type { DashboardDraft } from "@/lib/assistant/types";
 import { OVERVIEW } from "@/lib/dashboards/overview";
-import { useDashboardStore } from "@/lib/dashboards/store";
 import type { Dashboard } from "@/lib/dashboards/types";
 import { canManageDashboards } from "@/lib/roles";
 import type { DashboardTarget } from "./dashboard-body";
@@ -59,13 +58,11 @@ function useOpenDashboard() {
 export function DashboardSwitcher({ dashboard }: { dashboard: Dashboard | undefined }) {
   const { org, project, data } = useProject();
   const open = useOpenDashboard();
-  const { store, local } = useDashboardStore(org, project);
-  const list = useQuery(dashboardsQuery(org, project, store));
+  const list = useQuery(dashboardsQuery(org, project));
   const [creating, setCreating] = useState(false);
   // The new dashboard's prefill: an assistant's draft handed over (D-AS-28).
   const [initial, setInitial] = useState<DashboardDraft | undefined>();
-  // A demo-org viewer manages the dashboards kept in this browser (D-C-17).
-  const canManage = local || canManageDashboards(data.role);
+  const canManage = canManageDashboards(data.role);
   const current = dashboard?.name ?? "Overview";
   const ref = projectRef(org, project);
 
@@ -154,9 +151,8 @@ export function DashboardMenu({
 }) {
   const { org, project, data } = useProject();
   const open = useOpenDashboard();
-  const { local } = useDashboardStore(org, project);
   const [dialog, setDialog] = useState<"rename" | "duplicate" | "delete" | "reset" | null>(null);
-  if (!local && !canManageDashboards(data.role)) {
+  if (!canManageDashboards(data.role)) {
     return null;
   }
   const dashboard = target.kind === "custom" ? target.dashboard : undefined;
@@ -165,8 +161,8 @@ export function DashboardMenu({
       ? target.dashboard.definition
       : (target.stored?.definition ?? OVERVIEW);
   const defaultName = `Copy of ${dashboard?.name ?? "Overview"}`.slice(0, MAX_NAME_CHARS);
-  // Only a stored Overview can be reset, and a demo viewer never has one.
-  const canReset = target.kind === "overview" && target.stored !== null && !local;
+  // Only a stored Overview can be reset.
+  const canReset = target.kind === "overview" && target.stored !== null;
 
   return (
     <>

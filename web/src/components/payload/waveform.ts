@@ -50,7 +50,9 @@ const peaksCache = new Map<string, Promise<number[] | null>>();
 
 /**
  * Returns null at once, before any fetch, when `globalThis.OfflineAudioContext` is undefined.
- * Otherwise fetches `src`, refuses bodies over WAVEFORM_MAX_BYTES (by Content-Length when
+ * With `bytes` (the file, already in memory), decodes those instead of fetching `src`, which
+ * then only keys the cache: a Demo org audio is a `blob:` URL, and the binary's CSP refuses
+ * `fetch(blob:)` (`connect-src`, D-C-35). Otherwise fetches `src`, refuses bodies over WAVEFORM_MAX_BYTES (by Content-Length when
  * present, else by the bytes read), decodes with a one-channel, 8 kHz OfflineAudioContext
  * (decodeAudioData resamples to that rate, which bounds the decoded size) and returns
  * peaksOf(first channel). Returns null when the fetch fails (network, CSP) or the response is
@@ -64,12 +66,16 @@ const peaksCache = new Map<string, Promise<number[] | null>>();
  * Tying it to one caller would hand null to every other caller sharing it, for example after
  * React's StrictMode mounts the effect twice.
  */
-export function loadPeaks(src: string, signal?: AbortSignal): Promise<number[] | null> {
+export function loadPeaks(
+  src: string,
+  signal?: AbortSignal,
+  bytes?: Blob,
+): Promise<number[] | null> {
   if (typeof globalThis.OfflineAudioContext === "undefined") return Promise.resolve(null);
   if (signal?.aborted) return Promise.resolve(null);
   let shared = peaksCache.get(src);
   if (!shared) {
-    shared = decodePeaks(src);
+    shared = bytes ? decodeBlob(bytes) : decodePeaks(src);
     peaksCache.set(src, shared);
   }
   if (!signal) return shared;
@@ -113,12 +119,27 @@ async function decodePeaks(src: string): Promise<number[] | null> {
     }
     const bytes = await readCapped(response);
     if (!bytes) return null;
-    const context = new OfflineAudioContext(1, 1, 8000);
-    const decoded = await context.decodeAudioData(bytes);
-    return peaksOf(decoded.getChannelData(0), WAVEFORM_BARS);
+    return await peaksOfBytes(bytes);
   } catch {
     return null;
   }
+}
+
+/** The peaks of an in-memory file, or null when it is over WAVEFORM_MAX_BYTES or does not decode. */
+async function decodeBlob(blob: Blob): Promise<number[] | null> {
+  if (blob.size > WAVEFORM_MAX_BYTES) return null;
+  try {
+    return await peaksOfBytes(await blob.arrayBuffer());
+  } catch {
+    return null;
+  }
+}
+
+/** Decodes with a one-channel, 8 kHz OfflineAudioContext and returns peaksOf(first channel). */
+async function peaksOfBytes(bytes: ArrayBuffer): Promise<number[]> {
+  const context = new OfflineAudioContext(1, 1, 8000);
+  const decoded = await context.decodeAudioData(bytes);
+  return peaksOf(decoded.getChannelData(0), WAVEFORM_BARS);
 }
 
 /** The body's bytes, or null once they pass WAVEFORM_MAX_BYTES (the rest of the body is cancelled). */

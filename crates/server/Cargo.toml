@@ -69,7 +69,6 @@ tracing-subscriber.workspace = true
 tonic.workspace = true
 futures.workspace = true
 hex.workspace = true
-humantime-serde.workspace = true
 rmcp.workspace = true
 
 [dev-dependencies]

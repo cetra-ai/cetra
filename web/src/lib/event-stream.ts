@@ -56,6 +56,19 @@ export async function postEventStream(
     throw new StreamRequestError(response.status, problem, retryAfterOf(response));
   }
 
+  await readEventStream(response, options);
+}
+
+/**
+ * Reads an event-stream body to its end: splits blocks on a blank line, joins `data:` lines with
+ * "\n", takes the last `event:` line (default "message"), ignores comment lines and `id:`/`retry:`,
+ * and calls `onBlock` for each block that has data, in order. Aborting `signal` rejects with the
+ * abort's `DOMException`. A response without a body resolves at once.
+ */
+export async function readEventStream(
+  response: Response,
+  options: { signal: AbortSignal; onBlock: (block: StreamBlock) => void },
+): Promise<void> {
   if (!response.body) {
     return;
   }

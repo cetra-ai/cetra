@@ -45,7 +45,7 @@ import {
   withLayouts,
 } from "@/lib/dashboards/draft";
 import { OVERVIEW } from "@/lib/dashboards/overview";
-import { overviewKey, useDashboardStore } from "@/lib/dashboards/store";
+import { overviewKey } from "@/lib/dashboards/store";
 import type { Dashboard, Definition, Layout, Widget } from "@/lib/dashboards/types";
 import { type FieldIssue, validateDefinition } from "@/lib/dashboards/validate";
 import { canManageDashboards } from "@/lib/roles";
@@ -134,7 +134,6 @@ function DashboardGrid({
   const ref = projectRef(org, project);
   const queryClient = useQueryClient();
   const narrow = useIsMobile();
-  const { store, local } = useDashboardStore(org, project);
   const custom = target.kind === "custom" ? target.dashboard : undefined;
   const update = useUpdateDashboard(org, project, custom?.id ?? "");
   const saveOverview = useSaveOverview(org, project);
@@ -166,12 +165,7 @@ function DashboardGrid({
     return () => clearTimeout(timer);
   }, [notice]);
 
-  // A demo-org viewer edits the dashboards kept in this browser (D-C-17); the Overview is the
-  // project's own, so the demo viewer only reads it.
-  const canEdit =
-    target.kind === "overview"
-      ? !local && canManageDashboards(data.role) && !narrow
-      : (local || canManageDashboards(data.role)) && !narrow;
+  const canEdit = canManageDashboards(data.role) && !narrow;
 
   // An edit draft for this dashboard opens its editor with the draft definition, at the draft's
   // version, so a dashboard changed since gets the stale-version message on save (D-AS-28). It is
@@ -381,10 +375,10 @@ function DashboardGrid({
     setOpen(null);
     if (custom !== undefined) {
       void queryClient.invalidateQueries({
-        queryKey: dashboardQuery(org, project, custom.id, store).queryKey,
+        queryKey: dashboardQuery(org, project, custom.id).queryKey,
       });
     } else {
-      void queryClient.invalidateQueries({ queryKey: overviewKey(org, project, false) });
+      void queryClient.invalidateQueries({ queryKey: overviewKey(org, project) });
     }
   }
 
@@ -485,12 +479,6 @@ function DashboardGrid({
           {editing ? null : <DashboardMenu target={target} layoutBusy={layoutBusy} />}
         </div>
       </div>
-
-      {editing && local ? (
-        <p role="status" className="pb-3 text-caption text-muted-foreground">
-          These dashboards are stored in this browser only.
-        </p>
-      ) : null}
 
       {editing && (topIssues.length > 0 || session.message) ? (
         <div role="alert" className="flex flex-col gap-1 pb-3 text-caption text-destructive">

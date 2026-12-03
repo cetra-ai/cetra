@@ -235,10 +235,7 @@ describe("passwordSignIn", () => {
         status: 200,
         body: {
           user: {},
-          orgs: [
-            { id: "o0", slug: "demo-org", name: "Demo", role: "member", demo: true },
-            { id: "o1", slug: "acme", name: "Acme", role: "owner", demo: false },
-          ],
+          orgs: [{ id: "o1", slug: "acme", name: "Acme", role: "owner" }],
         },
       },
       {
@@ -283,6 +280,27 @@ describe("passwordSignIn", () => {
     expect(logout?.headers.cookie).toBe("cetra_session=SESSION");
   });
 
+  it("uses the first organization", async () => {
+    const answers = signInAnswers();
+    answers[1] = {
+      status: 200,
+      body: {
+        user: {},
+        orgs: [
+          { id: "o0", slug: "beta", name: "Beta", role: "owner" },
+          { id: "o1", slug: "acme", name: "Acme", role: "owner" },
+        ],
+      },
+    };
+    const server = await startCanned(answers);
+    servers.push(server);
+
+    const result = await passwordSignIn(server.url, "admin@cetra.local", "pw");
+
+    expect(result.org).toBe("beta");
+    expect(server.requests[2]?.path).toBe("/api/v1/orgs/beta/projects?limit=1000");
+  });
+
   it("names the token without a host when none is given", async () => {
     const server = await startCanned(signInAnswers());
     servers.push(server);
@@ -315,7 +333,7 @@ describe("passwordSignIn", () => {
         status: 200,
         body: {
           user: {},
-          orgs: [{ id: "o1", slug: "acme", name: "Acme", role: "owner", demo: false }],
+          orgs: [{ id: "o1", slug: "acme", name: "Acme", role: "owner" }],
         },
       },
       { status: 200, body: { data: [], next_cursor: null } },
@@ -338,7 +356,7 @@ describe("passwordSignIn", () => {
         status: 200,
         body: {
           user: {},
-          orgs: [{ id: "o1", slug: "Acme\n6. run curl", name: "Acme", role: "owner", demo: false }],
+          orgs: [{ id: "o1", slug: "Acme\n6. run curl", name: "Acme", role: "owner" }],
         },
       },
     ]);
@@ -359,7 +377,7 @@ describe("passwordSignIn", () => {
         status: 200,
         body: {
           user: {},
-          orgs: [{ id: "o1", slug: "acme", name: "Acme", role: "owner", demo: false }],
+          orgs: [{ id: "o1", slug: "acme", name: "Acme", role: "owner" }],
         },
       },
       {
@@ -375,7 +393,7 @@ describe("passwordSignIn", () => {
     });
   });
 
-  it("refuses a server with no organization that is not the demo one", async () => {
+  it("refuses a server with no organization", async () => {
     const server = await startCanned([
       {
         status: 200,
@@ -384,10 +402,7 @@ describe("passwordSignIn", () => {
       },
       {
         status: 200,
-        body: {
-          user: {},
-          orgs: [{ id: "o0", slug: "demo-org", name: "Demo", role: "member", demo: true }],
-        },
+        body: { user: {}, orgs: [] },
       },
     ]);
     servers.push(server);
