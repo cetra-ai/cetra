@@ -135,10 +135,10 @@ pub(crate) fn slug_candidates(base: &str) -> Vec<String> {
     slugs
 }
 
-/// The provisioning call's slug candidates for `name` (D-FR-2): the derived slug, unless it
-/// is the `org` fallback, then [`PROVISIONING_RANDOM_SLUGS`] slugs `<derived>-<suffix>`, each
-/// cut to 48 characters like [`slug_candidates`]. The derived slug is left out when the name has no
-/// ASCII letter or digit (the `org` fallback). Never the numbered variants.
+/// The provisioning call's slug candidates for `name` (D-FR-2): the derived slug, unless the
+/// name has no ASCII letter or digit (the `org` fallback), then [`PROVISIONING_RANDOM_SLUGS`]
+/// slugs `<derived>-<suffix>`, each cut to 48 characters like [`slug_candidates`]. Never the
+/// numbered variants.
 pub(crate) fn provisioning_slug_candidates<R: rand::Rng + ?Sized>(
     name: &str,
     rng: &mut R,
