@@ -146,6 +146,34 @@ h1#_top {
   --ec-brdRad: 0.625rem;
 }
 
+/* Nested tabs: compact segmented pills inside an underlined outer tab bar */
+starlight-tabs starlight-tabs > .tablist-wrapper > [role="tablist"] {
+  display: inline-flex;
+  gap: 0.25rem;
+  padding: 0.2rem;
+  border: 1px solid var(--sl-color-hairline-light);
+  border-radius: 0.5rem;
+  background-color: var(--sl-color-bg-nav);
+}
+starlight-tabs starlight-tabs > .tablist-wrapper > [role="tablist"] .tab > [role="tab"] {
+  padding: 0.25rem 0.75rem;
+  font-size: var(--sl-text-xs);
+  border-radius: 0.35rem;
+  box-shadow: none;
+  color: var(--sl-color-gray-3);
+}
+starlight-tabs
+  starlight-tabs
+  > .tablist-wrapper
+  > [role="tablist"]
+  .tab
+  > [role="tab"][aria-selected="true"] {
+  background-color: var(--sl-color-gray-6);
+  color: var(--sl-color-white);
+  box-shadow: 0 0 0 1px var(--sl-color-hairline-light);
+  font-weight: 500;
+}
+
 /* Tables */
 .sl-markdown-content table {
   font-size: var(--sl-text-sm);

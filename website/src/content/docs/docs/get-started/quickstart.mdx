@@ -9,9 +9,14 @@ import quickstartTrace from "../../../../assets/screenshots/quickstart-trace.png
 
 Send your first traced LLM call to cetra — either automatically with your coding agent or manually with the Python or TypeScript SDK.
 
-## Fastest path: set up with your coding agent
+## Set up cetra
+
+<Tabs>
+  <TabItem label="With a coding agent">
 
 If you use Claude Code, Codex, Cursor, or another coding agent, `@cetra-ai/cli` (Node.js 22.12+) links your repo, writes `.env`, installs the cetra agent skill, and prints a prompt that wires up and verifies tracing automatically.
+
+### 1. Run `init`
 
 <Tabs syncKey="deploy">
   <TabItem label="cetra Cloud">
@@ -38,7 +43,9 @@ If nothing responds at a `localhost` URL, `init` offers to start a local server 
   </TabItem>
 </Tabs>
 
-Once `init` finishes, paste the prompt it prints into your coding agent:
+### 2. Paste the prompt into your coding agent
+
+Once `init` finishes, paste the prompt it prints:
 
 ```text
 Add cetra tracing to this app.
@@ -67,11 +74,8 @@ You can re-run the verification query yourself any time with `npx @cetra-ai/cli 
   **Two CLIs, two jobs:** `npx @cetra-ai/cli` is the Node.js helper for repo setup (`init`), authentication (`login`), and SQL checks (`query`). The `cetra` binary is the Rust server itself (`cetra serve`, admin commands, backups — see the [CLI reference](/docs/reference/cli/)).
 </Aside>
 
----
-
-## Or set up manually
-
-Prefer to wire tracing yourself or inspect the exact SDK code first? Follow the two steps below.
+  </TabItem>
+  <TabItem label="Manual setup">
 
 ### 1. Choose where cetra runs
 
@@ -79,16 +83,16 @@ Prefer to wire tracing yourself or inspect the exact SDK code first? Follow the 
   <TabItem label="cetra Cloud">
 
 1. Create a free account at [app.cetra.sh](https://app.cetra.sh/signup) (100,000 spans and scores per month included, no credit card required).
-2. Open your project's **Settings → API keys** and create a secret key (`sk-cetra-…`).
-3. Export your key and the Cloud URL in your shell:
+2. Open your project's **Settings → API keys**, create a secret key (`sk-cetra-…`), and copy your organization's region URL (for example `https://eu1.cetra.sh` or `https://us1.cetra.sh`).
+3. Export both variables in your shell:
 
 ```bash
-export CETRA_BASE_URL=https://app.cetra.sh
+export CETRA_BASE_URL=https://<YOUR_REGION>.cetra.sh
 export CETRA_API_KEY=sk-cetra-<YOUR_KEY>
 ```
 
 <Aside>
-  The SDKs default `CETRA_BASE_URL` to `http://localhost:8080`, so set `CETRA_BASE_URL=https://app.cetra.sh` when targeting cetra Cloud.
+  The SDKs default `CETRA_BASE_URL` to `http://localhost:8080`, so always export your Cloud region URL when targeting cetra Cloud.
 </Aside>
 
   </TabItem>
@@ -270,7 +274,8 @@ await flush();
 
 Using Anthropic, Vercel AI SDK, LangChain, Bedrock, or another stack? Pick your library under [Integrations](/docs/integrations/).
 
----
+  </TabItem>
+</Tabs>
 
 ## Inspect the trace
 
@@ -283,7 +288,7 @@ Open your project in the UI and go to **Traces** (`g` then `t`). Click a trace t
 The four most common causes in a first run:
 
 - **Short-lived script exited early:** SDKs batch spans in the background. Always call `cetra.flush()` (Python) or `await flush()` (TypeScript) before a CLI script or serverless handler terminates.
-- **Wrong target URL:** The SDKs default to `http://localhost:8080`. If you created your key on cetra Cloud, confirm `CETRA_BASE_URL=https://app.cetra.sh` is exported.
+- **Wrong target URL:** The SDKs default to `http://localhost:8080`. If you created your key on cetra Cloud, confirm `CETRA_BASE_URL` is set to your organization's region URL (for example `https://eu1.cetra.sh` or `https://us1.cetra.sh`).
 - **Key mismatch or disabled flag:** Verify `CETRA_API_KEY` starts with `sk-cetra-`, belongs to the project open in the UI, and `CETRA_ENABLED` is not `false`.
 - **Rejected request:** Check the server log (`cetra serve` or `docker logs cetra`) — cetra logs the reason whenever it refuses an OTLP request.
 
