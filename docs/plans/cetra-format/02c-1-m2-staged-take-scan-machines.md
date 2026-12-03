@@ -580,3 +580,27 @@ pub fn drive_scan_sync(
 
 ### Commit
 `test(format): add SimulatedS3Reader parity, GET-count, cancel, and budget matrix for ScanMachine and TakeRowsMachine`
+
+---
+
+## Implementation amendments (recorded during implementation)
+
+**Process.** Each phase was implemented in smaller sub-steps (temporary `wip:` commits, each with all six checks green), then squashed into the phase's single commit with the subject above. Phases 2c-1.1 and 2c-1.2 partly ran in parallel worktrees (2c-1.2 needs `TakeRowsMachine` only for `TopKTake`). Phase 2c-1.2's State 2 / State 5 / top_k-with-substrings detail lives in `02c-1-2b-state5-addendum.md` (its §8 and §9 hold the decisions taken during implementation).
+
+**Phase 2c-1.1 (`TakeRowsMachine`).**
+- `take_rows_inner`'s `resolve_rg_payload_chunks` is not widened: the machine calls its parts (`ensure_rg_payload_refs_decoded`, `collect_chunk_refs_for_mbs`, external packs, then L0) per sub-wave. The threads > 1 fused path (`resolve_and_materialize_take_rg_fused`) is not mirrored; it is output-identical (tested with `read_threads = 4`).
+- L0 frames: `plan_missing_frame_ranges` → coalesce → stage → `fetch_exact_blocks` → `install_fetched_frames` is read-identical to `read_chunks_from_reader`.
+- The reference's speculative pack-prefetch thread maps to `NeedRanges.prefetch_packs`; `drive_take_sync` / `drive_scan_sync` ignore it.
+- `TakeRowsMachine::new` / `new_with_shared_staged` take `row_ids: &[u64]` (clippy `needless_pass_by_value`). `new` takes the file length from `meta.file_len`. `CetraReader::shared_meta()` (`pub(crate)`) was added in `reader/meta.rs`.
+- An `L0P2` region shorter than 16 bytes fails with "truncated L0 payload header", as `load_l0_dir` does (the plan's separate length-0 message is not reachable first).
+- Budget is reserved per row group / sub-wave batch, at the reference's `reserve_batches` points (code review).
+- `CetraReader::take_rows` silently drops row ids `>= row_count`; the machine does the same.
+- A coalesced `.cetra` span with any unstaged byte is requested whole (both machines), so a partly staged span never costs more GETs than the reference.
+
+**Phase 2c-1.2 (`ScanMachine`).** See the addendum. In short: per-MB and batched State 5 share one resumable engine; CR01 eligibility keeps `needle.len() >= 3`; the `pack_short_circuits_all` pre-check is mirrored exactly; State 2 mirrors `rg_pruned_by_external_packs`'s order instead of "inspect only `rg_vec[0]` eagerly"; top_k planning runs the State 2 probe per RG before `plan_top_k_candidate_rgs`, and top_k Phase 1 passes no projected payload columns (as `reader/top_k.rs` does).
+
+**GET-count rule on local readers (addendum Q2).** Staged readers never report `supports_parallel_local_reads()`, so on real local files that support parallel reads the machines may read more than `CetraReader` / `CetraScanIter` (results identical). GET-count assertions use remote readers (`SimulatedS3Reader` in `Direct { coalesce_gap_bytes: 0 }` mode — the default `ReadCache1MiB` mode hides GETs) or local readers without parallel reads; cases meant to read assert that the reference makes > 0 GETs.
+
+**Protocol differences between the two machines (intended).** An invalid `feed_*` moves `TakeRowsMachine` to a sticky `Failed`; `ScanMachine` returns `Corrupt` and keeps its pending request (retryable), except inside `TopKTake`, where it fails and rolls the budget back. `TakeRowsMachine::poll` returns its pending request while awaiting even if the cancel flag is set (cancel is seen at the next working step); `ScanMachine::poll` returns `Cancelled` at once (in `TopKTake` through the rollback path). Both return `Ok(Done)` after `Done` regardless of the flag.
+
+**Phase 2c-1.3 (tests).** The tests were written in three parts (fixtures + tests 1–3, then 4–6 and 7–9 in parallel). Corrections to the test descriptions: the spilled lazy `DT01` dict cannot be on the top_k order column (top_k rejects `Utf8` order columns and the writer gives `Int64` columns no file dict), so it is a side column; `packs: None` on a needle without external hits fails with `MissingPack` on both sides when other rows of the same mini-blocks reference the pack (outcome parity asserted); `DEFAULT_TAIL_HINT` is 192 KiB.
