@@ -1,0 +1,136 @@
+---
+title: MCP server, Assistant & AI docs
+description: Connect coding agents to your traces over MCP, investigate issues with the in-app AI Assistant, and feed cetra docs to AI tools via llms.txt and Docs MCP.
+---
+
+import { Aside, TabItem, Tabs } from "@astrojs/starlight/components";
+import platformAssistant from "../../../../assets/screenshots/platform-assistant.png";
+import Screenshot from "../../../../components/Screenshot.astro";
+
+cetra gives AI tools three distinct ways to work with your observability data and documentation:
+
+1. **cetra MCP server (`POST <server>/mcp`)** — lets Claude Code, Cursor, Codex, and other MCP clients query your live traces, spans, SQL views, prompts, and issues directly from your editor.
+2. **In-app AI Assistant (`⌘I` / `Ctrl+I`)** — investigates regressions inside the web UI and drafts filters, SQL queries, dashboards, evaluators, and online rules for you to review and apply.
+3. **Public AI docs (`llms.txt`, `.md` pages, and `https://cetra.sh/mcp`)** — gives coding agents clean, zero-auth access to cetra's documentation and SDK guides.
+
+## Querying traces from coding agents (cetra MCP server)
+
+Every cetra server (both cetra Cloud and self-hosted) exposes a stateless, **read-only** Streamable HTTP MCP endpoint at **`POST <base_url>/mcp`** (JSON responses, 1 MiB body limit).
+
+### Authentication and client setup
+
+`/mcp` accepts **Personal Access Tokens (`pat-cetra-…`) only** — a **read-only** PAT created under **Account → Personal access tokens** is sufficient. Session cookies and project API keys (`sk-cetra-…`) are rejected (`403`). Every tool sees only projects your account can read.
+
+<Tabs>
+  <TabItem label="Claude Code">
+
+```bash
+claude mcp add --transport http cetra https://<YOUR_HOST>/mcp \
+  --header "Authorization: Bearer pat-cetra-<YOUR_TOKEN>"
+```
+
+  </TabItem>
+  <TabItem label="Cursor">
+
+Add to `.cursor/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "cetra": {
+      "url": "https://<YOUR_HOST>/mcp",
+      "headers": {
+        "Authorization": "Bearer pat-cetra-<YOUR_TOKEN>"
+      }
+    }
+  }
+}
+```
+
+  </TabItem>
+  <TabItem label="Codex">
+
+Add to `~/.codex/config.toml` (with `CETRA_TOKEN` exported in your shell):
+
+```toml
+[mcp_servers.cetra]
+url = "https://<YOUR_HOST>/mcp"
+bearer_token_env_var = "CETRA_TOKEN"
+```
+
+  </TabItem>
+</Tabs>
+
+Replace `<YOUR_HOST>` with your Cloud region host (for example `eu1.cetra.sh` or `us1.cetra.sh`) or your self-hosted domain (`http://localhost:8080` locally).
+
+### Exposed read-only tools
+
+| Tool | What it does |
+|---|---|
+| `list_projects` | Lists projects your token can read (`id`, `org`, `slug`, `name`, `role`). Agents call this first. |
+| `get_schema` | Returns SQL views (`traces`, `spans`, `sessions`, `scores`), columns, types, and allowed Filter DSL/SQL functions. |
+| `search_traces` | Searches traces in a `[from, to)` window (≤ 30 days) by `filter`, full-text `search`, or saved `view` (up to 100 rows; hides eval/experiment traces by default). |
+| `get_trace` | Returns a trace summary and flat span tree (`include_payloads` adds 200-char I/O previews). |
+| `get_span` | Returns one full span including messages/input/output, system instructions, tool definitions, tokens, cost, and attributes. |
+| `query_sql` | Runs read-only SQL with `{name:Type}` params over a required `[from, to)` window (≤ 30 days, 30 s timeout, up to 1,000 rows; no default exclusions). |
+| `list_saved_views` | Lists your private and project-shared saved views. |
+| `list_prompts` / `get_prompt` | Lists project prompts and fetches a prompt by `label` (default `production`, or `latest`) or `version`. |
+| `list_issues` | Lists project issues (`open` default, `resolved`, `ignored`, `all`) with 7-day counts and links. |
+
+- **Guardrails & auditing:** limited to **60 requests/min** and **4 concurrent requests** per PAT. Tool outputs enforce a `max_chars` budget (default 20,000, configurable 1,000–100,000) and report cuts via `truncated: true`. Every project-scoped tool call writes an audit event (`query_sql` logs the query's SHA-256 hash, never raw SQL).
+
+## In-app AI Assistant
+
+Press **`⌘I` / `Ctrl+I`** (or click **Ask AI** in the top bar) anywhere inside a project to open the draggable Assistant panel. It understands your current page context and can investigate traces, run SQL, aggregate metrics, and draft configurations for you to apply.
+
+<Screenshot
+  src={platformAssistant}
+  label="Assistant · Support bot"
+  alt="In-app AI Assistant panel opened over the Traces view, analyzing which prompt versions degraded over the last 7 days with tool calls and actionable follow-ups."
+/>
+
+### Enabling and configuring
+
+The Assistant is **off by default**. An organization **Admin** or **Owner** (browser session) enables it at **Organization Settings → Assistant** (`/<org>/settings/assistant`) by choosing an existing [organization LLM connection](/docs/evaluation/evaluators/#organization-llm-provider-connections) and a model that supports **tool calling**.
+
+- Saving with the Assistant enabled runs a synchronous tool-calling test (`ping` tool); if the model does not emit a tool call, nothing is saved (`400`).
+- Turn off **Turn on the assistant** on the same page to disable it at any time.
+
+### What the Assistant can do
+
+The Assistant has **24 strictly read-only tools** (19 inspection tools across traces, spans, sessions, scores, score definitions, SQL, dashboards, metrics, evaluators, online rules, alert rules, saved views, and project settings — plus **5 draft tools**):
+
+- `draft_filter`, `draft_sql`, `draft_dashboard`, `draft_evaluator` (checks and LLM judges only — webhooks cannot be drafted), and `draft_online_rule`.
+- Every draft is validated server-side and rendered with an **Apply** button. The Assistant **never** modifies project settings or writes data on its own.
+
+### Privacy model and limits
+
+<Aside type="caution">
+  **Data sent to your LLM provider:** anything the Assistant reads through its tools (including trace inputs, outputs, prompts, attributes, and scores) plus your chat messages and page context is sent to your organization's configured LLM provider. There is no per-assistant toggle to strip trace payloads — to keep payloads off third-party providers, point the connection at a self-hosted model, disable SDK content capture (`CETRA_CAPTURE_CONTENT=false`), or keep the Assistant turned off.
+</Aside>
+
+- **Private per-user history:** conversations are stored in `meta.db` and visible **only to the user who created them** within that project. Tool results are automatically stubbed after **24 hours**, and conversations idle for **30 days** are deleted.
+- **Payload-free `cetra-assistant` traces:** each turn logs an internal trace in reserved environment `cetra-assistant` (not billed, hidden from default lists) containing only tool names, row counts, byte sizes, models, tokens, and error codes — **never** message text, tool arguments, or tool results.
+- **Prompt injection defense:** the system prompt treats trace content as untrusted data, and the UI strips images and escapes raw HTML in rendered answers.
+- **RBAC & limits:** requires **Project Member** or above via **browser session** (Viewers, API keys, and PATs cannot chat). Rate-limited to **20 turns/min** and **2 in-flight turns** per user (**8** per org), up to 16 model calls / 32 tool calls / 10-minute deadline per turn, 100 conversations per user per project, and 200 messages per conversation.
+
+## Feeding cetra docs to AI tools
+
+cetra publishes its own documentation in agent-friendly formats with zero authentication required:
+
+- **`llms.txt` index and bundles:**
+  - `https://cetra.sh/llms.txt` — top-level index of the documentation sets.
+  - `https://cetra.sh/llms-small.txt` — compact summary bundle.
+  - `https://cetra.sh/llms-full.txt` — full documentation text.
+- **Per-page Markdown endpoints:** append `index.md` to any docs page (for example `https://cetra.sh/docs/get-started/quickstart/index.md`), or use the **Copy page** / **View as Markdown** buttons at the top of any docs page.
+- **Public Docs MCP server (`https://cetra.sh/mcp`):** a zero-auth, zero-logging Streamable HTTP MCP server hosted on `cetra.sh` exposing two read-only tools — `search_docs(query, limit?)` and `get_page(url)` (up to 100,000 chars) — with zero access to your traces or accounts:
+  ```bash
+  claude mcp add --transport http cetra-docs https://cetra.sh/mcp
+  ```
+- **Coding-agent skill:** `npx @cetra-ai/cli@latest init` installs the MIT-licensed `cetra` skill (`.claude/skills/cetra/` and `.agents/skills/cetra/`) so coding agents know exact SDK APIs and verification queries automatically.
+
+## Next steps
+
+- [Organizations, roles & credentials](/docs/platform/organizations-and-access/) — create read-only Personal Access Tokens for MCP clients.
+- [Quickstart](/docs/get-started/quickstart/) — set up a new repository with `npx @cetra-ai/cli@latest init` and the cetra agent skill.
+- [Evaluators & LLM judges](/docs/evaluation/evaluators/#organization-llm-provider-connections) — manage the organization LLM connection that powers the Assistant.

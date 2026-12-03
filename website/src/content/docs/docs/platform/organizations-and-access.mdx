@@ -1,0 +1,81 @@
+---
+title: Organizations, roles & credentials
+description: Manage organizations, projects, RBAC roles, per-project overrides, secret and public API keys, and personal access tokens.
+---
+
+import { Aside } from "@astrojs/starlight/components";
+
+cetra uses a two-tier workspace hierarchy — **Organizations** contain **Projects** — backed by role-based access control (RBAC) and three purpose-built credential types so ingest pipelines, frontend feedback widgets, CI scripts, and coding agents each get least-privilege access.
+
+## Organizations and projects
+
+- **Organizations** own billing/entitlements, member lists, invitations, organization LLM provider connections, organization model prices, SSO/SCIM settings, and org audit logs. Any signed-in user can create an organization (becoming its `owner`) unless a self-hosted operator sets `CETRA_ORGS__USER_CREATE=false`.
+- **Projects** isolate traces, spans, scores, prompts, datasets, experiments, evaluators, online rules, dashboards, alerts, retention policies, and API keys.
+- **Instance admins** (self-hosted): the first user created during initial setup (or via `cetra admin create-user --email <EMAIL> --instance-admin`) can manage `/admin/*` instance settings, licences, and users, but has **no implicit access** to any organization's or project's data.
+
+## Roles and inheritance
+
+cetra defines four organization roles (`viewer < member < admin < owner`) and three effective project roles (`viewer < member < admin`):
+
+- **Org `owner` and `admin`** are always effective project `admin` on every project in the organization (they cannot be overridden downward). Every organization must keep at least one active `owner`.
+- **Org `member` and `viewer`** automatically inherit their org role across all projects unless a **per-project override** (`admin`, `member`, `viewer`, or `none` to hide the project with `404`) is configured under **Project Settings → Members**. *(Per-project overrides require the `project_roles` entitlement — Teams add-on or Enterprise licence.)*
+
+| Capability | `viewer` | `member` | `admin` | `owner` | Auth constraint |
+|---|:---:|:---:|:---:|:---:|---|
+| View traces, spans, sessions, dashboards, prompts, datasets, experiments, SQL | ✓ | ✓ | ✓ | ✓ | Session, `read` PAT, `read` `sk` key |
+| Annotate traces/sessions, manage datasets, experiments, queues, unprotected prompt labels | | ✓ | ✓ | ✓ | Session, `read, write` PAT, `write` `sk` key |
+| Manage evaluators, online rules, score definitions, alerts, dashboards; run Playground; review queues | | ✓ | ✓ | ✓ | Session or `read, write` PAT (never API key) |
+| Use in-app AI Assistant | | ✓ | ✓ | ✓ | Browser session only |
+| Project settings (retention, model prices, protected prompt label list), API keys, project role overrides | | | ✓ | ✓ | API keys & overrides: session only (never API key) |
+| Delete traces (by ID, filter, or GDPR user erasure) | | | ✓ | ✓ | `trace_ids`: session, `read, write` PAT, or `write` key; `filter`/`user`: session or `read, write` PAT |
+| Delete project, manage org members/invites, LLM connections, org model prices | | | ✓ *(org)* | ✓ | Project delete & member writes: session only |
+| View & export org audit log *(EE)* | | | ✓ *(org)* | ✓ | Session or PAT (never API key) |
+| Delete org, billing, SSO/SCIM provisioning, SIEM audit stream *(EE)* | | | | ✓ | Browser session only |
+
+Nobody can grant a role higher than their own, and only an `owner` can assign or remove `owner`. Resources outside a caller's scope return `404`; visible resources with insufficient permissions return `403`.
+
+## Authentication, invitations, and password resets
+
+- **Initial setup:** on a fresh self-hosted server, `cetra serve` logs a one-time `/setup?token=…` URL, or you can bootstrap headlessly via `CETRA_INIT_ADMIN_EMAIL`, `CETRA_INIT_ADMIN_PASSWORD`, `CETRA_INIT_ORG`, `CETRA_INIT_PROJECT`, and optional `CETRA_INIT_SECRET_KEY` / `CETRA_INIT_READ_KEY`.
+- **Sign-up policy:** controlled on self-hosted instances by `CETRA_AUTH_SIGNUP` (`invite_only` default, `open`, or `disabled`), optional `CETRA_AUTH_SIGNUP_DOMAINS`, `CETRA_AUTH_REQUIRE_EMAIL_VERIFICATION`, and `CETRA_AUTH_DISABLE_PASSWORD` (instance admins retain break-glass password login at `/login?password=1`).
+- **Passwords & sessions:** passwords use Argon2id (10–128 characters, common-password checked), lock an account's password login for 15 minutes after 20 consecutive failures, and issue `HttpOnly; SameSite=Lax` cookies with a 30-day sliding lifetime. Changing your password revokes all other sessions and all PATs.
+- **Invitations:** sent from **Org Settings → Members** and valid for **7 days** for that exact email address (without SMTP, the UI displays a copyable invite link).
+- **Password resets:** with SMTP configured, users receive a single-use 1-hour reset link. Without SMTP, an instance admin runs `cetra admin reset-password --email <EMAIL>` or generates a reset link in **Admin → Users**.
+
+## Credentials: API keys, public keys, and PATs
+
+All bearer credentials travel in `Authorization: Bearer <token>` (never query strings), are stored as SHA-256 hashes (shown once at creation), and take precedence over session cookies when both are present.
+
+### 1. Project secret API keys (`sk-cetra-…`)
+
+Scoped to **one project** and created by a project `admin` (browser session) under **Project Settings → API keys** (optional expiration up to 10 years):
+
+| Scope | What it allows |
+|---|---|
+| `ingest` | OTLP trace ingestion (`/v1/traces`, gRPC), `/v1/agent-context`, and `POST /api/v1/scores` *(OTLP `/v1/logs` and `/v1/metrics` accept the key to acknowledge and drop non-trace telemetry)* |
+| `read` | Safe `GET`/`HEAD` reads on project data + `POST /api/v1/projects/{project}/sql` and SQL exports (cannot list members, API keys, or deletion history) |
+| `write` | Datasets, experiments, prompts (including moving protected labels), scores (`POST`/`DELETE`), annotation queues/items, `trace_ids` deletions, and deletion history |
+
+In the UI, keys default to **Ingest, read and write** or **Ingest only** (the API accepts any non-empty subset). Secret keys can never manage API keys, members, settings, evaluators, online rules, alerts, dashboards, model prices, Playground, Assistant, `/mcp`, or org routes.
+
+### 2. Project public keys (`pk-cetra-…`)
+
+Scoped to one project with the single **`feedback`** scope. Safe to embed in frontend web or mobile bundles for end-user thumbs up/down via `@cetra-ai/sdk/browser` (`POST /api/public/feedback`, 4 KiB body cap, 10 req/s per `(key, IP)`). Cannot read data or ingest traces.
+
+### 3. Personal Access Tokens (`pat-cetra-…`)
+
+Act as your user account across every organization and project you belong to, created at **Account** (`/account`, default 90-day expiry in UI, up to 10 years via API):
+
+- **`read`:** safe `GET`/`HEAD` reads, SQL queries/exports, and **`POST /mcp`** (PATs are the only credential accepted by `/mcp`).
+- **`read, write`:** all API mutations your role permits **except session-only operations** (such as managing API keys, PATs, members/invites/role overrides, SSO, SCIM, audit streams, Assistant chat/settings, issue triage, device approvals, or deleting projects/orgs). A PAT can revoke itself via `DELETE /api/v1/me/tokens/current`.
+- **CLI device-code login:** running `cetra login --url <URL>` or `npx @cetra-ai/cli login` completes an RFC 8628 browser device approval (`XXXX-XXXX`, 10-minute expiry) and saves a 90-day `read, write` PAT to `~/.config/cetra/credentials.toml` (`0600`). `npx @cetra-ai/cli init` mints a 90-day `read` PAT plus an `ingest`-only project secret key.
+
+<Aside>
+  When an organization enforces SSO or an account is disabled, PATs are rejected immediately on the next request with `401 unauthorized`. Project `sk-cetra-…` API keys keep working for application ingestion.
+</Aside>
+
+## Next steps
+
+- [Enterprise SSO, SCIM & audit log](/docs/platform/enterprise-sso-and-audit/) — connect OIDC, SAML 2.0, SCIM 2.0 directory sync, and SIEM audit streaming.
+- [MCP server, Assistant & AI docs](/docs/platform/ai-and-mcp/) — use a read-only PAT to connect Claude Code, Cursor, or Codex to `/mcp`.
+- [Data retention & deletion](/docs/platform/data-retention-and-deletion/) — configure retention windows and GDPR user erasure.

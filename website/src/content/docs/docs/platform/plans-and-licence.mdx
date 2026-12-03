@@ -1,0 +1,85 @@
+---
+title: Plans & licence
+description: Compare cetra Cloud plans, billable unit rules, MIT open-source core scope, and self-hosted Elastic License 2.0 enterprise licences.
+---
+
+import { Aside } from "@astrojs/starlight/components";
+
+cetra runs the same single Rust binary, UI, SDKs, and APIs on **cetra Cloud** and **self-hosted**. This page documents Cloud plan limits, how billable units are counted, what is MIT-licensed open source, and how offline enterprise licences work on self-hosted servers.
+
+## cetra Cloud plans
+
+| Plan | Monthly price | Included units / mo | Overage | Data access | Seats | Projects | Alerts | Online rules | Issue sources | Queues |
+|---|---|---|---|---|---|---|---|---|---|---|
+| **Free** | $0 | 100,000 | Hard cap (no overage) | 30 days | 1 | 1 | 1 | 1 | 1 | 1 |
+| **Starter** | $30 | 200,000 | $4 / 100k units | 120 days | Unlimited | Unlimited | 20 | 10 | 3 | 3 |
+| **Pro** | $150 | 400,000 | $4 / 100k units | 5 years | Unlimited | Unlimited | Unlimited | Unlimited | Unlimited | Unlimited |
+| **Enterprise** | Custom | Custom | Custom | Custom | Unlimited | Unlimited | Unlimited | Unlimited | Unlimited | Unlimited |
+
+- **Seats:** owners, admins, and members (plus pending invites for those roles) count as seats. **Viewers are free and unlimited** on every plan.
+- **No ingest rate limit:** no plan caps spans per second — OTLP ingest never returns `429`.
+- **Pro extras:** adds custom project retention management (`retention_management`) and priority support.
+- **Teams add-on (+$300/mo on Pro):** adds OIDC SSO and SSO enforcement, per-project role overrides (`project_roles`), and a shared Slack or Teams support channel.
+- **Enterprise:** adds dedicated regional cells, SAML 2.0 (`saml`), SCIM 2.0 (`scim`), audit logs (`audit_log`), self-hosted enterprise licences, and custom SLAs.
+
+### How billable units work
+
+On cetra Cloud, **1 billable unit = 1 ingested span or 1 written score**, counted per organization per UTC calendar month:
+
+- **Not billed:** internal spans in reserved environments (`cetra-eval` judge traces, `cetra-playground` runs, `cetra-assistant` turns) and `issue` occurrence scores are **excluded from billing**. *(External OTLP spans sent with a reserved environment name are rewritten to `*-external` and billed normally.)*
+- **Billed:** all application spans and all non-issue scores (SDK, API, human annotation, end-user feedback, and evaluator check/judge/webhook scores). LLM judge model tokens run on your own LLM provider connection and do not consume extra cetra units.
+- **Warnings and hard caps:** owners receive a banner and email warning at **80%** and **100%** of included units. On Free (or any paid org with a spend cap enabled), reaching the cap returns **`402 Payment Required`** (`code: "quota_exceeded"` with `Retry-After` until `00:00 UTC` on the 1st of the next month) on HTTP OTLP, score writes, and feedback — and `RESOURCE_EXHAUSTED` on gRPC OTLP. Score deletions are never refused. Paid plans without a spend cap continue ingesting at $4 per 100,000 units (with volume discounts on higher tiers).
+
+## Open-source core (MIT) vs. Elastic License 2.0
+
+cetra uses an open-core repository model:
+
+- **MIT License (everything else in the repository):** the entire observability, storage, query, evaluation, alerting, dashboard, prompt, dataset, experiment, Playground, Assistant, MCP server, SDK, CLI, and S3-storage stack is MIT-licensed.
+- **Unlimited when self-hosted:** running the self-hosted binary without a licence key has **zero volume caps, zero seat caps, zero project caps, and zero limits** on online rules, issue sources, alert rules, annotation queues, or project retention management.
+- **Elastic License 2.0 (five enterprise directories only):**
+  - `crates/server/src/ee/` — enterprise server features and licence loader
+  - `crates/token/` — offline signed token verification (`cetra-token`)
+  - `crates/saml/` — SAML 2.0 service provider (`cetra-saml`)
+  - `web/src/ee/` — enterprise UI components
+  - `tools/license/` — licence signing utility
+
+Every file in those five directories carries `SPDX-License-Identifier: Elastic-2.0` (which restricts offering the enterprise code as a hosted service to third parties or bypassing licence checks).
+
+## Self-hosted enterprise licences
+
+A self-hosted enterprise licence unlocks the six Elastic License 2.0 features below with no volume or seat limits, and includes email support from the cetra team, with a reply within 2 business days (`hello@cetra.sh`).
+
+| Feature key | What it unlocks |
+|---|---|
+| `audit_log` | Reading, filtering, exporting (CSV/NDJSON), and HTTPS SIEM streaming of org and instance audit logs *(event recording itself is MIT core)* |
+| `org_sso` | Per-organization OIDC identity providers, DNS domain verification, and per-org SSO enforcement |
+| `project_roles` | Per-project role overrides (`admin`, `member`, `viewer`, `none`) for org members and viewers |
+| `saml` | Per-organization SAML 2.0 single sign-on (used together with `org_sso`) |
+| `scim` | SCIM 2.0 user and group provisioning with group-to-role mappings for Okta and Entra ID |
+| `sso_enforcement` | Instance-wide `CETRA_AUTH_ENFORCE_SSO_DOMAINS` enforcement |
+
+### Installing and verifying a licence (strictly offline)
+
+Purchase or renew licences at [app.cetra.sh/licenses](https://app.cetra.sh/licenses). Keys are signed `cetra1.…` Ed25519 tokens verified **completely offline** against public keys compiled into the binary — **zero phone-home** is ever performed, and licensing works identically with `CETRA_TELEMETRY=off`.
+
+Install a key in either of two ways:
+
+1. **Config or environment variable (takes precedence):** set `license_key` in `cetra.toml` or export `CETRA_LICENSE_KEY=cetra1.…` and restart `cetra serve`.
+2. **Instance Admin UI / API (hot-applied, no restart):** paste the key in **Admin → Settings → Licence** (or `PUT /api/v1/admin/license` with `{"key": "cetra1.…"}`). Returns `409 Conflict` if `license_key` in `cetra.toml` or `CETRA_LICENSE_KEY` is already set.
+
+Inspect effective entitlements for any organization from the CLI with `cetra admin entitlements show <ORG>`.
+
+### Expiry, grace period, and safety guarantees
+
+- **Active → Grace → Expired:** after `expires_at`, the licence enters a grace window until `grace_ends_at` during which all enterprise features stay active while warnings appear in logs and on the Admin licence card.
+- **No data loss, no ingest interruption, no widened access:** an expired or invalid key never blocks startup, never stops trace ingestion, and never deletes data. Existing security boundaries remain enforced — existing per-project role overrides, SSO enforcement, and SCIM deactivations continue applying while new enterprise writes, SCIM user creations/role raises, and audit log reads lock cleanly until renewed.
+
+<Aside>
+  **Compliance note:** cetra is not yet SOC 2 or ISO 27001 certified. For security questionnaires or enterprise procurement questions, contact `hello@cetra.sh`.
+</Aside>
+
+## Next steps
+
+- [Enterprise SSO, SCIM & audit log](/docs/platform/enterprise-sso-and-audit/) — set up the features unlocked by an enterprise licence or Teams/Enterprise Cloud plan.
+- [Data retention & deletion](/docs/platform/data-retention-and-deletion/) — understand Cloud visibility windows vs. physical retention sweeps.
+- [Troubleshooting & support](/docs/platform/troubleshooting-and-support/) — reach support or collect a redacted debug bundle.

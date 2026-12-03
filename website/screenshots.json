@@ -496,5 +496,65 @@
       "height": 860
     },
     "clip": "main"
+  },
+  {
+    "name": "platform-alerts",
+    "path": "/acme/support-bot/alerts?rule=01900000-0000-7000-8000-000000570205",
+    "waitFor": "Error rate above 15%",
+    "waitAfter": "History",
+    "theme": "dark",
+    "viewport": {
+      "width": 1440,
+      "height": 820
+    },
+    "clip": "main"
+  },
+  {
+    "name": "platform-assistant",
+    "path": "/acme/support-bot/traces?range=7d",
+    "waitFor": "loaded",
+    "actions": [
+      {
+        "click": "button[aria-label=\"Ask AI\"]"
+      },
+      {
+        "click": "button[aria-label^=\"Chats:\"]"
+      },
+      {
+        "click": "[role=\"menuitem\"]:has-text(\"Which of our prompts got worse this week?\")"
+      }
+    ],
+    "waitAfter": "Want me to build a dashboard",
+    "storage": {
+      "cetra.assistant.window": "{\"x\":740,\"y\":56,\"width\":660,\"height\":720}"
+    },
+    "theme": "dark",
+    "viewport": {
+      "width": 1440,
+      "height": 820
+    },
+    "clip": "main"
+  },
+  {
+    "name": "platform-audit-log",
+    "path": "/admin/audit-log",
+    "waitFor": "user.created",
+    "theme": "dark",
+    "viewport": {
+      "width": 1440,
+      "height": 820
+    },
+    "clip": "main"
+  },
+  {
+    "name": "platform-data-deletion",
+    "path": "/acme/support-bot/settings/data",
+    "waitFor": "Delete end-user data",
+    "theme": "dark",
+    "viewport": {
+      "width": 1440,
+      "height": 780
+    },
+    "clip": "main"
   }
 ]

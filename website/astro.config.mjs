@@ -135,7 +135,34 @@ export default defineConfig({
                     },
                   ],
                 },
-                { label: "Changelog", link: "/docs/platform/changelog/" },
+                {
+                  label: "Platform & Support",
+                  items: [
+                    { label: "Alerts", link: "/docs/platform/alerts/" },
+                    {
+                      label: "MCP server, Assistant & AI docs",
+                      link: "/docs/platform/ai-and-mcp/",
+                    },
+                    {
+                      label: "Organizations, roles & credentials",
+                      link: "/docs/platform/organizations-and-access/",
+                    },
+                    {
+                      label: "Enterprise SSO, SCIM & audit log",
+                      link: "/docs/platform/enterprise-sso-and-audit/",
+                    },
+                    {
+                      label: "Data retention & deletion",
+                      link: "/docs/platform/data-retention-and-deletion/",
+                    },
+                    { label: "Plans & licence", link: "/docs/platform/plans-and-licence/" },
+                    {
+                      label: "Troubleshooting & support",
+                      link: "/docs/platform/troubleshooting-and-support/",
+                    },
+                    { label: "Changelog", link: "/docs/platform/changelog/" },
+                  ],
+                },
               ],
             },
             {
