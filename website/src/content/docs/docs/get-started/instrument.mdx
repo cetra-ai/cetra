@@ -19,9 +19,11 @@ Most LLM applications combine two layers of tracing: **auto-instrumentation** fo
 
 You can freely mix all of these in the same request — spans created while another span is active automatically become its children.
 
-## 1. Initialize and enable auto-instrumentation
+## Auto-instrumentation
 
-Call `init` once at startup, before creating LLM clients. Pass `instrument` to auto-instrument the providers and frameworks you use — every call through those libraries is then traced automatically without changing your application code. Both SDKs read `CETRA_API_KEY` and `CETRA_BASE_URL` from the environment automatically. *(If you omit `instrument`, `init()` only starts the exporter for manual spans, scores, and prompts.)*
+Call `init` once at startup, before creating LLM clients. Pass `instrument` to auto-instrument the providers and frameworks you use — every call through those libraries is then traced automatically without changing your application code. Both SDKs read `CETRA_API_KEY` and `CETRA_BASE_URL` from the environment automatically.
+
+For most apps, this is all you need — the sections below are optional when you want custom spans or are not using a cetra SDK. *(If you omit `instrument`, `init()` only starts the exporter for manual spans, scores, and prompts.)*
 
 <Tabs syncKey="lang">
   <TabItem label="Python">
@@ -64,9 +66,9 @@ TypeScript provides helpers for OpenAI (`@cetra-ai/sdk/openai`), Anthropic (`@ce
   </TabItem>
 </Tabs>
 
-## 2. Trace your own functions (`@observe` / `observe`)
+## Trace your own functions (optional)
 
-Wrap your entry points, tools, and retrieval steps so auto-instrumented model calls group under a single root trace instead of appearing as disconnected LLM spans.
+Use `@observe` (Python) or `observe()` (TypeScript) to wrap your entry points, tools, and retrieval steps so auto-instrumented model calls group under a single root trace instead of appearing as disconnected LLM spans.
 
 <Tabs syncKey="lang">
   <TabItem label="Python">
@@ -123,7 +125,7 @@ await flush();
   </TabItem>
 </Tabs>
 
-## 3. Manual spans and custom LLM calls
+## Manual spans and custom LLM calls (optional)
 
 Reach for `cetra.span` / `withSpan` when you want explicit control over inputs, outputs, or metadata on a block of code, and `cetra.llm_span` / `withLlmSpan` when calling a self-hosted or custom model client that has no auto-instrumentation.
 
@@ -193,7 +195,7 @@ await flush();
 
 Notice that `withSpan` / `cetra.span` never auto-captures the block's return value — call `set_output` / `setOutput` explicitly when you want output recorded.
 
-## 4. Async, streaming, and error handling
+## Async, streaming, and error handling
 
 Both SDKs handle modern async and streaming code out of the box, with a few details worth knowing:
 
@@ -202,7 +204,7 @@ Both SDKs handle modern async and streaming code out of the box, with a few deta
 - **Exceptions:** Any uncaught `Exception` (Python) or thrown error (TypeScript) attaches an `exception` span event with type, message, and stack trace, sets the span status to `error`, and re-raises unchanged. Python `BaseException` exits like `KeyboardInterrupt` or `asyncio.CancelledError` end the span without marking it as an application error.
 - **Short-lived processes:** Always call `cetra.flush()` (Python) or `await flush()` (TypeScript) before exiting scripts, cron jobs, or serverless functions.
 
-## 5. Sending plain OpenTelemetry
+## Sending plain OpenTelemetry
 
 If your service is written in Go, Java, Rust, .NET, or already exports through an OpenTelemetry Collector, send OTLP directly to cetra — no cetra SDK needed.
 

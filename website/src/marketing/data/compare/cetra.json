@@ -34,7 +34,7 @@
     },
     "otel": {
       "value": "OTLP over HTTP and gRPC; reads OpenTelemetry GenAI and OpenInference attributes",
-      "sources": ["/docs/get-started/instrument/#5-sending-plain-opentelemetry"],
+      "sources": ["/docs/get-started/instrument/#sending-plain-opentelemetry"],
       "status": "yes",
       "short": "OTLP HTTP + gRPC"
     },
