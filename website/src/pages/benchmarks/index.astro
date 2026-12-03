@@ -98,13 +98,12 @@ const NAV_ITEMS = [
               ? "Resources"
               : g.title,
   })),
-  { href: "#bench-caveats-title", label: "Caveats" },
+  { href: "#bench-setup-title", label: "Setup" },
 ];
 
 // Band alternation after Hero (teal), Headline (ink), Visibility curve (raised):
 const tones = ["ink", "raised"] as const;
-const whereTone = tones[b.groups.length % 2];
-const setupTone = tones[(b.groups.length + 1) % 2];
+const setupTone = tones[b.groups.length % 2];
 
 const heroProfilesJson = JSON.stringify(HERO_PROFILES);
 ---
@@ -120,9 +119,9 @@ const heroProfilesJson = JSON.stringify(HERO_PROFILES);
         <SectionHeading
           level={1}
           eyebrow="Benchmarks"
-          title="One binary, ahead of the stacks."
+          title="Faster than clusters. Smaller than a container."
           id="bench-hero-title"
-          lede={`cetra against ${names}, on the same machine with the same traces.`}
+          lede={`Head-to-head against ${names} on the same 6-core machine with 1 million real traces.`}
         />
         <div class="hero-actions">
           <Button href="/benchmarks/methodology/" variant="secondary">Methodology & full tables</Button>
@@ -217,24 +216,6 @@ const heroProfilesJson = JSON.stringify(HERO_PROFILES);
         </Section>
       ))
     }
-
-    <Section tone={whereTone} divider labelledby="bench-caveats-title">
-      <SectionHeading
-        title="Where others lead"
-        id="bench-caveats-title"
-        lede="Cases where another product used less memory, ran faster, or where cetra missed a target bar."
-      />
-      <ul class="caveats" role="list">
-        {
-          b.whereOthersLead.map((caveat) => (
-            <li class="caveat">
-              <h3 class="caveat-title">{caveat.title}</h3>
-              <p class="muted caveat-detail">{caveat.detail}</p>
-            </li>
-          ))
-        }
-      </ul>
-    </Section>
 
     <Section tone={setupTone} divider labelledby="bench-setup-title">
       <SectionHeading
@@ -481,27 +462,6 @@ const heroProfilesJson = JSON.stringify(HERO_PROFILES);
     background: rgb(255 255 255 / 0.035);
   }
 
-  .caveats {
-    list-style: none;
-    margin: var(--space-6) 0 0;
-    padding: 0;
-    display: grid;
-    gap: var(--space-4);
-  }
-  .caveat {
-    padding: var(--space-5);
-    border: 1px solid var(--line);
-    border-radius: var(--radius-lg);
-    background: var(--surface);
-  }
-  .caveat-title {
-    font-size: var(--text-base);
-    font-weight: 600;
-  }
-  .caveat-detail {
-    margin-top: var(--space-2);
-    font-size: var(--text-sm);
-  }
   .setup {
     display: grid;
     grid-template-columns: 8rem 1fr;

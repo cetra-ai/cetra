@@ -37,6 +37,7 @@ const { group, results, products } = Astro.props;
             v.value !== undefined ? [v.value] : [],
           );
           const rowMax = numeric.length > 0 ? Math.max(...numeric) : 1;
+          const cetraHits = r.values.cetra?.hits;
           return (
             <tr>
               <th scope="row">
@@ -52,10 +53,34 @@ const { group, results, products } = Astro.props;
                     : null;
                 const trail = behind(r, p.id);
                 const isTimeout = v?.timeoutSecs !== undefined;
+                const missedZero =
+                  !isOurs &&
+                  !isTimeout &&
+                  cetraHits !== undefined &&
+                  cetraHits > 0 &&
+                  v?.hits === 0;
                 const barW =
                   v && v.value !== undefined ? barPercent(v.value, rowMax) : isTimeout ? 100 : 0;
+
+                const tipParts: string[] = [];
+                if (missedZero) {
+                  tipParts.push(
+                    `${p.name} incorrectly returned 0 matches (${cetraHits} matching spans exist)`,
+                  );
+                } else if (isTimeout && v?.timeoutSecs !== undefined) {
+                  tipParts.push(`Timed out after ${v.timeoutSecs} s`);
+                } else if (trail) {
+                  tipParts.push(`${p.name} is ${trail} than cetra`);
+                }
+                if (range) tipParts.push(`3-run range: ${range}`);
+                const tip = tipParts.length > 0 ? tipParts.join(" · ") : undefined;
+
                 return (
-                  <td class:list={[isOurs && "ours"]} data-col={p.id}>
+                  <td
+                    class:list={[isOurs && "ours", tip && "has-tip"]}
+                    data-col={p.id}
+                    data-tip={tip}
+                  >
                     {v ? (
                       <>
                         <span class:list={["cell-val", isTimeout && "cell-val--timeout"]}>
@@ -74,8 +99,11 @@ const { group, results, products } = Astro.props;
                           </span>
                         )}
                         {trail !== null && <span class="behind-pill">{trail}</span>}
-                        {range !== null && <span class="sub muted">range {range}</span>}
-                        {v.hits !== undefined && <span class="sub muted">{v.hits} returned</span>}
+                        {v.hits !== undefined && (
+                          <span class:list={["sub muted", missedZero && "sub--warn"]}>
+                            {v.hits} returned
+                          </span>
+                        )}
                         {v.context !== undefined && <span class="sub muted">{v.context}</span>}
                         {v.note !== undefined && <span class="sub muted">{v.note}</span>}
                       </>
@@ -99,19 +127,51 @@ const { group, results, products } = Astro.props;
 <style>
   .table-wrap {
     overflow-x: auto;
-    margin-top: var(--space-6);
+    margin-top: calc(var(--space-6) - 2rem);
+    padding-top: 2rem;
   }
   table {
     min-width: 680px;
   }
+  tbody tr {
+    transition: background-color 0.16s ease;
+  }
+  tbody tr:hover {
+    background: rgb(255 255 255 / 0.025);
+  }
   th[data-col],
   td[data-col] {
-    transition: opacity 0.2s ease, background-color 0.2s ease;
+    transition: opacity 0.18s ease, background-color 0.18s ease;
   }
   th.ours,
   td.ours {
     background: color-mix(in srgb, var(--accent) 5%, transparent);
   }
+
+  /* H1 Head-to-Head Row Spotlight: hovering a rival dims other rivals and highlights cetra + hovered cell */
+  tbody tr:has(td[data-col]:not(.ours):hover) td[data-col]:not(.ours):not(:hover) {
+    opacity: 0.3;
+  }
+  tbody tr:has(td[data-col]:not(.ours):hover) td.ours,
+  tbody td[data-col]:hover {
+    background: color-mix(in srgb, var(--accent) 9%, transparent);
+  }
+  tbody tr:has(td[data-col]:not(.ours):hover) td.ours .micro-track,
+  tbody td[data-col]:hover .micro-track {
+    height: 6px;
+  }
+  tbody tr:has(td[data-col]:not(.ours):hover) td.ours .micro-fill--ours,
+  tbody td.ours:hover .micro-fill--ours {
+    box-shadow: 0 0 12px rgb(45 212 191 / 0.8);
+  }
+  tbody td[data-col]:hover .micro-fill:not(.micro-fill--ours):not(.micro-fill--timeout) {
+    background: var(--fg);
+  }
+  tbody td[data-col]:hover .behind-pill {
+    border-color: color-mix(in srgb, var(--accent) 55%, var(--line-strong));
+    color: var(--fg);
+  }
+
   .cell-val {
     display: block;
     font-variant-numeric: tabular-nums;
@@ -128,6 +188,7 @@ const { group, results, products } = Astro.props;
     border-radius: 999px;
     background: var(--line);
     overflow: hidden;
+    transition: height 0.16s ease;
   }
   .micro-fill {
     display: block;
@@ -135,7 +196,7 @@ const { group, results, products } = Astro.props;
     border-radius: 999px;
     background: color-mix(in srgb, var(--fg-muted) 65%, transparent);
     transform-origin: left center;
-    transition: transform 0.65s cubic-bezier(0.22, 1, 0.36, 1);
+    transition: transform 0.65s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.16s ease, box-shadow 0.16s ease;
   }
   .micro-fill--ours {
     background: var(--accent);
@@ -156,7 +217,7 @@ const { group, results, products } = Astro.props;
   }
   .table-wrap.is-armed.is-visible .micro-fill {
     transform: scaleX(1);
-    transition: transform 0.65s cubic-bezier(0.22, 1, 0.36, 1);
+    transition: transform 0.65s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.16s ease, box-shadow 0.16s ease;
   }
   .behind-pill {
     display: inline-block;
@@ -169,6 +230,7 @@ const { group, results, products } = Astro.props;
     font-size: 0.7rem;
     font-weight: 500;
     line-height: 1.4;
+    transition: border-color 0.16s ease, color 0.16s ease;
   }
   .method,
   .sub {
@@ -181,12 +243,50 @@ const { group, results, products } = Astro.props;
     white-space: normal;
     max-width: 14rem;
   }
+  .sub--warn {
+    color: #fcd34d;
+  }
   td {
     position: relative;
     font-family: var(--font-mono);
     font-size: var(--text-xs);
     white-space: nowrap;
     vertical-align: top;
+  }
+  td.has-tip {
+    cursor: default;
+  }
+  td.has-tip::after {
+    content: attr(data-tip);
+    position: absolute;
+    left: 0;
+    bottom: calc(100% + 4px);
+    width: max-content;
+    max-width: 18rem;
+    padding: 0.4rem 0.6rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--c-line-strong));
+    background: var(--c-ink-0);
+    color: var(--c-paper);
+    font-family: var(--font-body);
+    font-size: 0.75rem;
+    font-weight: 400;
+    line-height: 1.35;
+    white-space: normal;
+    box-shadow: 0 10px 28px rgb(0 0 0 / 0.55);
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(4px);
+    transition: opacity 0.15s ease, transform 0.15s ease;
+    z-index: 30;
+  }
+  td.has-tip:last-child::after {
+    left: auto;
+    right: 0;
+  }
+  td.has-tip:hover::after {
+    opacity: 1;
+    transform: translateY(0);
   }
   .ours {
     color: var(--accent);

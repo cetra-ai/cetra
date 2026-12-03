@@ -137,7 +137,7 @@ const payloadJson = JSON.stringify({
       <h3 class="sweep-title">Under 29 ms from 100 to 40,000 spans/s</h3>
       <p class="muted sweep-lede">
         Identical {sweep.holdSecs}-second burst sent to every product with no visibility timeout ({sweep.runs} run per rate, clean reset between points).
-        Click any rate column or pill below to inspect exact lag, achieved throughput, and errors.
+        Move your cursor across the chart to inspect exact lag, achieved throughput, and errors at each rate.
       </p>
     </div>
     <div class="sweep-actions">
@@ -202,21 +202,25 @@ const payloadJson = JSON.stringify({
               <rect
                 class="col-hit"
                 data-curve-rate={col.rate}
+                data-col-bg={col.rate}
                 x={col.hitX.toFixed(1)}
                 y={PAD.top}
                 width={col.hitW.toFixed(1)}
                 height={PH}
-                fill={active ? "rgb(45 212 191 / 0.09)" : "transparent"}
+                fill={active ? "rgb(45 212 191 / 0.1)" : "transparent"}
               />
               <line
+                data-col-line={col.rate}
                 x1={col.x.toFixed(1)}
                 y1={PAD.top}
                 x2={col.x.toFixed(1)}
                 y2={PAD.top + PH}
-                stroke={active ? "rgb(45 212 191 / 0.5)" : "rgb(255 255 255 / 0.05)"}
+                stroke={active ? "rgb(45 212 191 / 0.55)" : "rgb(255 255 255 / 0.05)"}
                 stroke-dasharray={active ? "3 3" : undefined}
+                pointer-events="none"
               />
               <text
+                data-col-label={col.rate}
                 x={col.x.toFixed(1)}
                 y={H - 24}
                 text-anchor="middle"
@@ -224,6 +228,7 @@ const payloadJson = JSON.stringify({
                 font-weight={active ? "700" : "400"}
                 font-size="12"
                 font-family="var(--font-mono)"
+                pointer-events="none"
               >
                 {col.label}
               </text>
@@ -238,7 +243,7 @@ const payloadJson = JSON.stringify({
 
       {
         seriesPaths.map((s) => (
-          <g class="series-group" data-series-id={s.product.id}>
+          <g class="series-group" data-series-id={s.product.id} pointer-events="none">
             {s.ours && (
               <path
                 class="draw-path"
@@ -282,6 +287,9 @@ const payloadJson = JSON.stringify({
               const sel = pt.rate === defaultRate;
               return (
                 <circle
+                  data-pt-rate={pt.rate}
+                  data-pt-ours={s.ours ? "1" : "0"}
+                  data-pt-color={s.color}
                   cx={pt.x.toFixed(1)}
                   cy={pt.y.toFixed(1)}
                   r={sel ? 5.5 : s.ours ? 4.2 : 3.4}
@@ -447,10 +455,7 @@ const payloadJson = JSON.stringify({
     transition: opacity 0.2s ease;
   }
   .svg-wrap :global(.col-hit) {
-    cursor: pointer;
-  }
-  .svg-wrap :global(.col-hit:hover) {
-    fill: rgb(45 212 191 / 0.08);
+    cursor: crosshair;
   }
   .rate-bar {
     display: flex;
@@ -468,7 +473,7 @@ const payloadJson = JSON.stringify({
     background: var(--band-bg);
     color: var(--fg-muted);
     cursor: pointer;
-    transition: border-color 0.15s ease, color 0.15s ease;
+    transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
   }
   .rate-pill:hover {
     border-color: var(--accent);
@@ -634,6 +639,77 @@ const payloadJson = JSON.stringify({
       return PAD.top + PH * (1 - clamped / LIN_MAX_Y);
     };
 
+    // Fast in-place highlight update (no SVG rebuild on cursor hover).
+    const updateActiveRate = (rate: number) => {
+      if (rate === selectedRate) return;
+      selectedRate = rate;
+
+      if (svgHost) {
+        svgHost.querySelectorAll<SVGRectElement>("[data-col-bg]").forEach((el) => {
+          const active = Number(el.dataset.colBg) === rate;
+          el.setAttribute("fill", active ? "rgb(45 212 191 / 0.1)" : "transparent");
+        });
+        svgHost.querySelectorAll<SVGLineElement>("[data-col-line]").forEach((el) => {
+          const active = Number(el.dataset.colLine) === rate;
+          el.setAttribute(
+            "stroke",
+            active ? "rgb(45 212 191 / 0.55)" : "rgb(255 255 255 / 0.05)",
+          );
+          if (active) el.setAttribute("stroke-dasharray", "3 3");
+          else el.removeAttribute("stroke-dasharray");
+        });
+        svgHost.querySelectorAll<SVGTextElement>("[data-col-label]").forEach((el) => {
+          const active = Number(el.dataset.colLabel) === rate;
+          el.setAttribute("fill", active ? "#2dd4bf" : "#a8a29e");
+          el.setAttribute("font-weight", active ? "700" : "400");
+        });
+        svgHost.querySelectorAll<SVGCircleElement>("[data-pt-rate]").forEach((el) => {
+          const active = Number(el.dataset.ptRate) === rate;
+          const ours = el.dataset.ptOurs === "1";
+          const color = el.dataset.ptColor ?? "#a8a29e";
+          el.setAttribute("r", active ? "5.5" : ours ? "4.2" : "3.4");
+          el.setAttribute("fill", active ? "#f5f5f4" : color);
+          el.setAttribute("stroke-width", active ? "2.2" : "1");
+        });
+      }
+
+      for (const btn of rateBtns) {
+        btn.setAttribute("aria-pressed", String(Number(btn.dataset.curvePill) === rate));
+      }
+
+      if (readoutsHost) {
+        readoutsHost.innerHTML = data.products
+          .map((prod) => {
+            const pt = (data.series[prod.id] ?? []).find((p) => p.rate === rate);
+            const valText = pt?.rejected
+              ? "Rejected"
+              : pt?.ms !== undefined
+                ? fmtDuration(pt.ms)
+                : "—";
+            const detail = pt
+              ? `${fmtNum(pt.achieved)}/s achieved · ${pt.errors > 0 ? `${fmtErr(pt.errors)} errors` : "0 errors"}`
+              : "";
+            return `<div class="readout${prod.ours ? " readout--ours" : ""}" data-product="${prod.id}">
+              <div class="readout-top">
+                <span class="readout-name" style="color: ${prod.color}">${prod.name}</span>
+                <span class="readout-rate muted">${fmtRate(rate)}</span>
+              </div>
+              <p class="readout-val${pt?.rejected ? " readout-val--bad" : ""}">${valText}</p>
+              <p class="readout-sub muted">${detail}</p>
+            </div>`;
+          })
+          .join("");
+      }
+    };
+
+    const bindColumnListeners = () => {
+      svgHost?.querySelectorAll<SVGElement>("[data-curve-rate]").forEach((el) => {
+        const rate = Number(el.dataset.curveRate ?? data.defaultRate);
+        el.addEventListener("pointerenter", () => updateActiveRate(rate));
+        el.addEventListener("click", () => updateActiveRate(rate));
+      });
+    };
+
     const animatePaths = () => {
       if (reduced || !svgHost) return;
       const paths = Array.from(svgHost.querySelectorAll<SVGPathElement>(".draw-path"));
@@ -653,7 +729,8 @@ const payloadJson = JSON.stringify({
       });
     };
 
-    const render = (shouldAnimate = false) => {
+    // Full SVG rebuild only when changing Y-axis scale (Log Y <-> Linear Y).
+    const rebuildSvg = (shouldAnimate = false) => {
       const ticks =
         scale === "log"
           ? [
@@ -690,9 +767,9 @@ const payloadJson = JSON.stringify({
         const nextX =
           idx === data.rates.length - 1 ? PAD.left + PW : (x + xOf(data.rates[idx + 1])) / 2;
         const active = r === selectedRate;
-        out += `<rect class="col-hit" data-curve-rate="${r}" x="${prevX.toFixed(1)}" y="${PAD.top}" width="${(nextX - prevX).toFixed(1)}" height="${PH}" fill="${active ? "rgb(45 212 191 / 0.09)" : "transparent"}" />`;
-        out += `<line x1="${x.toFixed(1)}" y1="${PAD.top}" x2="${x.toFixed(1)}" y2="${PAD.top + PH}" stroke="${active ? "rgb(45 212 191 / 0.5)" : "rgb(255 255 255 / 0.05)"}" ${active ? 'stroke-dasharray="3 3"' : ""} />`;
-        out += `<text x="${x.toFixed(1)}" y="${H - 24}" text-anchor="middle" fill="${active ? "#2dd4bf" : "#a8a29e"}" font-weight="${active ? "700" : "400"}" font-size="12" font-family="var(--font-mono)">${fmtTick(r)}</text>`;
+        out += `<rect class="col-hit" data-curve-rate="${r}" data-col-bg="${r}" x="${prevX.toFixed(1)}" y="${PAD.top}" width="${(nextX - prevX).toFixed(1)}" height="${PH}" fill="${active ? "rgb(45 212 191 / 0.1)" : "transparent"}" />`;
+        out += `<line data-col-line="${r}" x1="${x.toFixed(1)}" y1="${PAD.top}" x2="${x.toFixed(1)}" y2="${PAD.top + PH}" stroke="${active ? "rgb(45 212 191 / 0.55)" : "rgb(255 255 255 / 0.05)"}" ${active ? 'stroke-dasharray="3 3"' : ""} pointer-events="none" />`;
+        out += `<text data-col-label="${r}" x="${x.toFixed(1)}" y="${H - 24}" text-anchor="middle" fill="${active ? "#2dd4bf" : "#a8a29e"}" font-weight="${active ? "700" : "400"}" font-size="12" font-family="var(--font-mono)" pointer-events="none">${fmtTick(r)}</text>`;
       });
 
       out += `<text x="${PAD.left + PW / 2}" y="${H - 5}" text-anchor="middle" fill="#a8a29e" font-size="12">Offered ingest rate (spans/s, log scale · ${data.holdSecs} s burst)</text>`;
@@ -711,7 +788,7 @@ const payloadJson = JSON.stringify({
           .map((p, i) => `${i === 0 ? "M" : "L"} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
           .join(" ");
 
-        out += `<g class="series-group" data-series-id="${prod.id}">`;
+        out += `<g class="series-group" data-series-id="${prod.id}" pointer-events="none">`;
         if (prod.ours) {
           out += `<path class="draw-path" d="${d}" fill="none" stroke="rgb(45 212 191 / 0.24)" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" />`;
         }
@@ -729,7 +806,7 @@ const payloadJson = JSON.stringify({
 
         for (const pt of measured) {
           const sel = pt.rate === selectedRate;
-          out += `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${sel ? 5.5 : prod.ours ? 4.2 : 3.4}" fill="${sel ? "#f5f5f4" : prod.color}" stroke="${prod.color}" stroke-width="${sel ? 2.2 : 1}" />`;
+          out += `<circle data-pt-rate="${pt.rate}" data-pt-ours="${prod.ours ? "1" : "0"}" data-pt-color="${prod.color}" cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${sel ? 5.5 : prod.ours ? 4.2 : 3.4}" fill="${sel ? "#f5f5f4" : prod.color}" stroke="${prod.color}" stroke-width="${sel ? 2.2 : 1}" />`;
         }
         out += "</g>";
       }
@@ -737,42 +814,8 @@ const payloadJson = JSON.stringify({
       out += "</svg>";
       if (svgHost) {
         svgHost.innerHTML = out;
-        svgHost.querySelectorAll<SVGElement>("[data-curve-rate]").forEach((el) => {
-          el.addEventListener("click", () => {
-            selectedRate = Number(el.dataset.curveRate ?? data.defaultRate);
-            render(false);
-          });
-        });
+        bindColumnListeners();
       }
-
-      for (const btn of rateBtns) {
-        btn.setAttribute("aria-pressed", String(Number(btn.dataset.curvePill) === selectedRate));
-      }
-
-      if (readoutsHost) {
-        readoutsHost.innerHTML = data.products
-          .map((prod) => {
-            const pt = (data.series[prod.id] ?? []).find((p) => p.rate === selectedRate);
-            const valText = pt?.rejected
-              ? "Rejected"
-              : pt?.ms !== undefined
-                ? fmtDuration(pt.ms)
-                : "—";
-            const detail = pt
-              ? `${fmtNum(pt.achieved)}/s achieved · ${pt.errors > 0 ? `${fmtErr(pt.errors)} errors` : "0 errors"}`
-              : "";
-            return `<div class="readout${prod.ours ? " readout--ours" : ""}" data-product="${prod.id}">
-              <div class="readout-top">
-                <span class="readout-name" style="color: ${prod.color}">${prod.name}</span>
-                <span class="readout-rate muted">${fmtRate(selectedRate)}</span>
-              </div>
-              <p class="readout-val${pt?.rejected ? " readout-val--bad" : ""}">${valText}</p>
-              <p class="readout-sub muted">${detail}</p>
-            </div>`;
-          })
-          .join("");
-      }
-
       if (shouldAnimate) animatePaths();
     };
 
@@ -782,25 +825,18 @@ const payloadJson = JSON.stringify({
         for (const other of scaleBtns) {
           other.setAttribute("aria-pressed", String(other === btn));
         }
-        render(true);
+        rebuildSvg(true);
       });
     }
 
     for (const btn of rateBtns) {
-      btn.addEventListener("click", () => {
-        selectedRate = Number(btn.dataset.curvePill ?? data.defaultRate);
-        render(false);
-      });
+      const rate = Number(btn.dataset.curvePill ?? data.defaultRate);
+      btn.addEventListener("pointerenter", () => updateActiveRate(rate));
+      btn.addEventListener("click", () => updateActiveRate(rate));
     }
 
     replayBtn?.addEventListener("click", () => animatePaths());
-
-    svgHost?.querySelectorAll<SVGElement>("[data-curve-rate]").forEach((el) => {
-      el.addEventListener("click", () => {
-        selectedRate = Number(el.dataset.curveRate ?? data.defaultRate);
-        render(false);
-      });
-    });
+    bindColumnListeners();
 
     if (!reduced && "IntersectionObserver" in window) {
       let drawn = false;
