@@ -17,6 +17,7 @@ with an `### Upgrade notes` section (https://cetra.sh/docs/self-hosting/upgrade/
 - Background loops restart after a panic, counted in `cetra_task_restarts_total`.
 - Hovering the red error dot of a span in the trace tree shows its error message.
 - A Demo org in every account's org switcher: four sample projects you can explore and edit in the browser; changes reset on reload (D-C-35).
+- A project's slug can be changed in its settings until an API key is created for it; the project read answers `slug_changeable` to project admins (D-FR-6).
 
 ### Changed
 

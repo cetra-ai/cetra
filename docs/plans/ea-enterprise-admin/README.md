@@ -114,7 +114,7 @@ The catalog lists every action, its scope (org or instance) and its `details` fi
 - **Sign-in.** Login (password, instance provider, org provider, device approval), failed login (reason class only; an unknown email has no actor, as `account = "unknown"` today), logout, password change, password reset requested and used, signup, email verified, session revoked.
   - These are instance records.
   - An org-provider login and a JIT join are also recorded in that org's log (D-EA-9).
-- **Orgs and projects.** Create, rename, delete requested and applied, ownership transferred; project create, rename, delete requested and applied; retention changed.
+- **Orgs and projects.** Create, rename, delete requested and applied, ownership transferred; project create, rename, slug change (`project.slug_changed`, no details, D-FR-6), delete requested and applied; retention changed.
 - **Members.** Invite created, revoked and accepted; member added (JIT, SCIM), role changed (`details`: old and new role), removed (by whom, or by SCIM); project override set and removed (old and new role).
 - **Credentials.** API key created and revoked (kind, scopes, project); PAT created and revoked (scopes, never the value); device code approved.
 - **SSO.**

@@ -1545,7 +1545,6 @@ fn document_lint() {
         } else if *id == "put_project_member"
             || *id == "delete_project_member"
             || *id == "patch_org"
-            || *id == "patch_project"
             || *id == "post_api_key"
             || *id == "delete_api_key"
             || *id == "delete_org_invite"
@@ -1564,7 +1563,7 @@ fn document_lint() {
             expected_errors.extend(["400", "401", "403", "404", "429"]);
         } else if *id == "get_invite_preview" {
             expected_errors.extend(["404", "429"]);
-        } else if *id == "post_org_invite" || *id == "post_project" {
+        } else if *id == "post_org_invite" || *id == "post_project" || *id == "patch_project" {
             expected_errors.extend(["400", "401", "403", "404", "409", "429"]);
         } else if *id == "list_admin_users"
             || *id == "post_admin_settings_test_email"
