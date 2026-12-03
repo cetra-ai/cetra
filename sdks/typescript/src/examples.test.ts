@@ -22,9 +22,13 @@ import {
   integrationAnthropic,
   integrationLangchain,
   integrationOpenai,
+  metadataTags,
+  privacyExportFilter,
+  privacyMask,
   quickStart,
   quickstartNested,
   scoreExample,
+  sessionsContext,
   withContextExample,
   withLlmSpanExample,
 } from "./examples.test-helpers.js";
@@ -172,6 +176,60 @@ const EXAMPLES_BY_NAME: Record<string, Example> = {
       const ttft = llm?.attributes["cetra.ttft_ns"];
       expect(typeof ttft).toBe("number");
       expect(ttft as number).toBeGreaterThanOrEqual(0);
+    },
+  },
+  "sessions-context": {
+    run: sessionsContext,
+    assert: async (memory) => {
+      const [span] = await finished(memory.exporter);
+      expect(span?.name).toBe("support_turn");
+      expect(span?.attributes["cetra.span.kind"]).toBe("agent");
+      expect(span?.attributes["cetra.session.id"]).toBe("sess-9041");
+      expect(span?.attributes["cetra.user.id"]).toBe("usr_42");
+      expect(span?.attributes["cetra.metadata.user.name"]).toBe("Ada Lovelace");
+      expect(span?.attributes["cetra.metadata.user.plan"]).toBe("pro");
+      expect(span?.attributes["cetra.metadata.user.country"]).toBe("GB");
+      expect(span?.attributes["cetra.output"]).toBe("Handled: Can I schedule a weekly CSV export?");
+    },
+  },
+  "metadata-tags": {
+    run: metadataTags,
+    assert: async (memory) => {
+      const [span] = await finished(memory.exporter);
+      expect(span?.name).toBe("retrieve_docs");
+      expect(span?.attributes["cetra.span.kind"]).toBe("retriever");
+      expect(span?.attributes["cetra.tags"]).toEqual(["support", "rag-v2"]);
+      expect(span?.attributes["cetra.metadata.customer"]).toBe("acme");
+      expect(span?.attributes["cetra.metadata.region"]).toBe("eu-west");
+      expect(span?.attributes["cetra.metadata.index"]).toBe("docs-en");
+      expect(span?.attributes["cetra.metadata.top_k"]).toBe(5);
+      expect(span?.attributes["cetra.output"]).toBe('["export-csv.md","sql-api.md"]');
+    },
+  },
+  // The harness has pre-claimed init() (D-F-15), so mask and exportFilter here
+  // are type-checked and executed via their span calls without activating a
+  // second runtime (their runtime semantics are covered by mask.test.ts and
+  // processor.test.ts).
+  "privacy-mask": {
+    run: privacyMask,
+    assert: async (memory) => {
+      const [span] = await finished(memory.exporter);
+      expect(span?.name).toBe("draft_reply");
+      expect(span?.attributes["cetra.input"]).toBe(
+        "Contact billing@acme.example for invoice #1042.",
+      );
+      expect(span?.attributes["cetra.output"]).toBe(
+        "Sent receipt to Contact billing@acme.example for invoice #1042.",
+      );
+    },
+  },
+  "privacy-export-filter": {
+    run: privacyExportFilter,
+    assert: async (memory) => {
+      const spans = await finished(memory.exporter);
+      expect(spans.map((s) => s.name)).toEqual(["GET /healthz", "answer_question"]);
+      expect(spans[0]?.attributes["cetra.span.kind"]).toBe("chain");
+      expect(spans[1]?.attributes["cetra.span.kind"]).toBe("agent");
     },
   },
 };

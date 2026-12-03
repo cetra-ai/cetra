@@ -176,3 +176,92 @@ export async function instrumentManual(): Promise<void> {
 
   await flush();
 }
+
+// example:sessions-context
+export async function sessionsContext(): Promise<void> {
+  init({ apiKey: process.env.CETRA_API_KEY });
+
+  const reply = observe((message: string) => `Handled: ${message}`, {
+    kind: "agent",
+    name: "support_turn",
+  });
+
+  withContext(
+    {
+      sessionId: "sess-9041",
+      userId: "usr_42",
+      metadata: {
+        "user.name": "Ada Lovelace",
+        "user.plan": "pro",
+        "user.country": "GB",
+      },
+    },
+    () => reply("Can I schedule a weekly CSV export?"),
+  );
+
+  await flush();
+}
+
+// example:metadata-tags
+export async function metadataTags(): Promise<void> {
+  init({
+    apiKey: process.env.CETRA_API_KEY,
+    environment: "production",
+    release: "2026.12.03",
+  });
+
+  withContext(
+    {
+      tags: ["support", "rag-v2"],
+      metadata: { customer: "acme", region: "eu-west" },
+    },
+    () => {
+      withSpan("retrieve_docs", { kind: "retriever", input: "export traces" }, (span) => {
+        span.setMetadata({ index: "docs-en", top_k: 5 });
+        span.setOutput(["export-csv.md", "sql-api.md"]);
+      });
+    },
+  );
+
+  await flush();
+}
+
+// example:privacy-mask
+export async function privacyMask(): Promise<void> {
+  const EMAIL = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
+
+  function redact(value: unknown): unknown {
+    if (typeof value === "string") {
+      return value.replace(EMAIL, "[email]");
+    }
+    if (Array.isArray(value)) {
+      return value.map(redact);
+    }
+    if (value !== null && typeof value === "object") {
+      return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, redact(v)]));
+    }
+    return value;
+  }
+
+  init({ apiKey: process.env.CETRA_API_KEY, mask: redact });
+
+  const draftReply = observe((prompt: string) => `Sent receipt to ${prompt}`, {
+    name: "draft_reply",
+  });
+
+  draftReply("Contact billing@acme.example for invoice #1042.");
+  await flush();
+}
+
+// example:privacy-export-filter
+export async function privacyExportFilter(): Promise<void> {
+  init({
+    apiKey: process.env.CETRA_API_KEY,
+    useGlobalProvider: true,
+    exportFilter: (span) => span.name !== "GET /healthz",
+  });
+
+  withSpan("GET /healthz", { kind: "chain" }, () => "ok");
+  withSpan("answer_question", { kind: "agent" }, () => "done");
+  await flush();
+}
