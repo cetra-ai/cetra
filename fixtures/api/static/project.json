@@ -5,6 +5,7 @@
   "name": "Support bot",
   "retention_days": 30,
   "trace_completion_timeout_s": 60,
+  "slug_changeable": false,
   "role": "owner",
   "created_at": "2026-01-01T09:00:00.000000000Z"
 }
