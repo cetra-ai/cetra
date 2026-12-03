@@ -54,3 +54,21 @@ test("checks the agent skill's pages too", () => {
     "skills/cetra/SKILL.md:1: CETRA_NOPE is not read by the code",
   ]);
 });
+
+test("when configKeys is null, accepts split keys while still catching unknown names and patterns", () => {
+  assert.deepEqual(
+    checkSite(
+      {
+        "p.md": ["`CETRA_STORAGE__FLUSH__MAX_AGE`", "`CETRA_NOPE`", "CETRA_NOPE__<NAME>__X"].join(
+          "\n",
+        ),
+      },
+      code,
+      null,
+    ),
+    [
+      "p.md:2: CETRA_NOPE is not read by the code",
+      "p.md:3: CETRA_NOPE__<…> is not read by the code",
+    ],
+  );
+});

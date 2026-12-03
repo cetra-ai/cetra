@@ -2,8 +2,6 @@
 
 The cetra website (D-W-1): the landing page at `https://cetra.sh/` and the user documentation at `https://cetra.sh/docs/`. It is an Astro project with the Starlight theme, a pnpm workspace package (`@cetra/website`). The plan is in `docs/plans/docs-site/`.
 
-Read `STYLE.md` before writing.
-
 ## Where pages live
 
 - `src/pages/index.astro` is the homepage (the marketing site); its sections are in `src/marketing/home/`.
@@ -77,6 +75,6 @@ At the first release, delete the `NOT_RELEASED` banner default in `src/content.c
 
 ## Generated files and checks
 
-- `help/changelog.md` is generated from `CHANGELOG.md` at each dev start, build and check (`pnpm gen:changelog`); it is git-ignored.
+- `platform/changelog.md` is generated from `CHANGELOG.md` at each dev start, build and check (`pnpm gen:changelog`); it is git-ignored.
 - `llms.txt`, `llms-full.txt` and `llms-small.txt` are written by `starlight-llms-txt` at the site root.
 - `just docs-links` checks external links with lychee 0.24.2. The `links` job of `nightly.yml` runs it every night and opens or updates the `nightly` issue on failure.

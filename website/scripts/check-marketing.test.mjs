@@ -284,6 +284,13 @@ describe("checkPage", () => {
     assert.deepEqual(checkPage("/x/", page({ body }), { noindex: true, distFiles }), []);
   });
 
+  it("skipDocsLinks ignores missing /docs links while still reporting other broken internal links", () => {
+    const body = '<h1>A</h1><a href="/docs/old-page/">Old</a><a href="/nope/">Nope</a>';
+    assert.deepEqual(checkPage("/x/", page({ body }), { ...noindex, skipDocsLinks: true }), [
+      "broken internal link: /nope/",
+    ]);
+  });
+
   it("holding page links skipped before launch", () => {
     const body = '<h1>A</h1><a href="/">Home</a><a href="/#product">Product</a>';
     assert.deepEqual(checkPage("/x/", page({ body }), { ...noindex, launched: false }), []);

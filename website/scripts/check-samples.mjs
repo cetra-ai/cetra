@@ -1,4 +1,4 @@
-// Sample-marker check for the docs content (website/STYLE.md, D-W-6).
+// Sample-marker check for the docs content (D-W-6).
 // Every python/ts/tsx/js fence needs a test marker or an `untested` marker with a reason.
 // Prints `path:line: message` per finding and exits 1 when there is any.
 import { readdirSync, readFileSync } from "node:fs";

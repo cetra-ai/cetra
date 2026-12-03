@@ -1,5 +1,6 @@
 // Writes the Changelog page from CHANGELOG.md at build time (D-W-7).
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const REPO = "https://github.com/cetra-ai/cetra/blob/main/";
@@ -25,7 +26,10 @@ export function changelogPage(markdown) {
 
 export function main() {
   const source = readFileSync(new URL("../../CHANGELOG.md", import.meta.url), "utf8");
-  const target = new URL("../src/content/docs/docs/help/changelog.md", import.meta.url);
+  const target = fileURLToPath(
+    new URL("../src/content/docs/docs/platform/changelog.md", import.meta.url),
+  );
+  mkdirSync(dirname(target), { recursive: true });
   writeFileSync(target, changelogPage(source));
 }
 
