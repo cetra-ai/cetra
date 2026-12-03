@@ -490,6 +490,8 @@ check-format-msrv:
     RUSTFLAGS="" cargo +1.88.0 check --locked -p cetra-format --no-default-features --features arrow --lib
     RUSTFLAGS="" cargo +1.88.0 check --locked -p cetra-format --features arrow,object_store --lib --tests
     RUSTFLAGS="" cargo +1.88.0 check --locked --target wasm32-unknown-unknown -p cetra-format --no-default-features --features arrow --lib
+    RUSTFLAGS="" cargo +1.88.0 check --locked -p cetra-format --no-default-features --features arrow,object_store --lib
+    RUSTFLAGS="" cargo +1.88.0 check --locked --target wasm32-unknown-unknown -p cetra-format --no-default-features --features arrow,object_store --lib
 
 # Check cetra-format's read-only wasm32 build and its native no-write build with warnings denied.
 check-format-wasm:
@@ -497,6 +499,8 @@ check-format-wasm:
     RUSTFLAGS="-D warnings" cargo check --locked -p cetra-format --no-default-features --lib
     RUSTFLAGS="-D warnings" cargo check --locked --target wasm32-unknown-unknown -p cetra-format --no-default-features --features arrow --lib
     RUSTFLAGS="-D warnings" cargo check --locked -p cetra-format --no-default-features --features arrow --lib
+    RUSTFLAGS="-D warnings" cargo check --locked --target wasm32-unknown-unknown -p cetra-format --no-default-features --features arrow,object_store --lib
+    RUSTFLAGS="-D warnings" cargo check --locked -p cetra-format --no-default-features --features arrow,object_store --lib
 
 # Re-sign fixtures/license/payloads with the dev key (D-P-6)
 license-fixtures:
