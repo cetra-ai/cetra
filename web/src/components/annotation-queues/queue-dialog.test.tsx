@@ -8,11 +8,12 @@ import {
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type { Schema } from "@/api/types";
 import { QueueDialog } from "@/components/annotation-queues/queue-dialog";
 import { ProjectProvider } from "@/components/shell/project-context";
 import { QUEUE_NAME_TAKEN } from "@/lib/annotation-queues";
+import { resetEmbedModeForTests } from "@/lib/embed";
 import { server } from "@/mocks/node";
 import { problemResponse } from "@/test/problem";
 import { serveAnnotationDefinitions } from "@/test/score-definitions";
@@ -39,6 +40,10 @@ function captureWrites(method: "post" | "patch", path: string, answer: () => Res
   server.use(method === "post" ? http.post(path, handler) : http.patch(path, handler));
   return bodies;
 }
+
+afterEach(() => {
+  resetEmbedModeForTests();
+});
 
 function serveEntitlements() {
   server.use(
@@ -208,4 +213,20 @@ it("names the Free plan and its limit", async () => {
     "href",
     "/acme/settings/plan",
   );
+});
+
+it("creates no queue in embed mode", async () => {
+  const user = userEvent.setup();
+  serveAnnotationDefinitions();
+  serveEntitlements();
+  const bodies = captureWrites("post", QUEUES, () => HttpResponse.json(QUEUE, { status: 201 }));
+  const { onCreated } = await renderDialog();
+  resetEmbedModeForTests(true);
+
+  await user.type(await screen.findByLabelText("Name"), "Relevance review");
+  await user.click(await screen.findByRole("checkbox", { name: "helpfulness" }));
+  await user.click(screen.getByRole("button", { name: "Create queue" }));
+
+  expect(bodies).toEqual([]);
+  expect(onCreated).not.toHaveBeenCalled();
 });

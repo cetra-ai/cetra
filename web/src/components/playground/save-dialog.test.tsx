@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { resetEmbedModeForTests } from "@/lib/embed";
 import { emptyDraft, saveDraft } from "@/lib/playground";
 import { server } from "@/mocks/node";
 import { renderApp } from "@/test/render";
@@ -28,6 +29,10 @@ function projectAs(role: string) {
 
 beforeEach(() => {
   localStorage.clear();
+});
+
+afterEach(() => {
+  resetEmbedModeForTests();
 });
 
 it("saves the messages as a new version of a chat prompt, moving the checked label", async () => {
@@ -126,5 +131,21 @@ it("saves the messages as a new chat prompt with the production label", async ()
       labels: ["production"],
     }),
   );
+  requests.stop();
+});
+
+it("saves no version in embed mode", async () => {
+  saveDraft(PROJECT_KEY, draftSaying("Hello"));
+  const requests = recordRequests();
+  const { user } = await renderApp(PAGE);
+  await user.click(await screen.findByRole("button", { name: "Save as new version…" }));
+  const dialog = await screen.findByRole("dialog", { name: "Save as new version" });
+  resetEmbedModeForTests(true);
+  await user.click(within(dialog).getByRole("combobox", { name: "Prompt" }));
+  await user.click(await screen.findByRole("option", { name: "support-reply" }));
+  await user.click(within(dialog).getByRole("button", { name: "Save version" }));
+
+  expect(within(dialog).queryByRole("status")).toBeNull();
+  expect(requests.calls.filter((call) => call.method === "POST")).toEqual([]);
   requests.stop();
 });

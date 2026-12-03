@@ -30,6 +30,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { isEmbedMode, notifyEmbedBlocked } from "@/lib/embed";
 import { type Draft, toChatTemplate, toRunRequest } from "@/lib/playground";
 import {
   DEFAULT_PROTECTED_LABELS,
@@ -226,6 +227,10 @@ function SaveForm({
 
   function submit(event: FormEvent) {
     event.preventDefault();
+    if (isEmbedMode()) {
+      notifyEmbedBlocked();
+      return;
+    }
     setError(undefined);
     setErrors({});
     setSaved(undefined);

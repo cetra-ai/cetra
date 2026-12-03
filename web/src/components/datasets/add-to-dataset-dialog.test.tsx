@@ -1,9 +1,10 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { Schema } from "@/api/types";
 import { prettyJson } from "@/lib/datasets";
+import { resetEmbedModeForTests } from "@/lib/embed";
 import { server } from "@/mocks/node";
 import { problemResponse } from "@/test/problem";
 import { renderApp } from "@/test/render";
@@ -56,6 +57,10 @@ async function setText(user: UserEvent, dialog: HTMLElement, label: string, text
 
 const TRACE_URL = `/acme/support-bot/traces?mock=fixtures&trace=${TRACE}`;
 const SPAN_URL = `/acme/support-bot/traces?mock=fixtures&trace=${TRACE}&span=${SPAN}`;
+
+afterEach(() => {
+  resetEmbedModeForTests();
+});
 
 describe("add to dataset dialog", () => {
   it("prefills from the root span and adds the item", async () => {
@@ -192,5 +197,19 @@ describe("add to dataset dialog", () => {
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
       "the trace is too large to copy",
     );
+  });
+
+  it("adds no item in embed mode", async () => {
+    const { bodies } = captureItems();
+    const { user, dialog } = await openDialog(TRACE_URL);
+    resetEmbedModeForTests(true);
+    await waitFor(() =>
+      expect(within(dialog).getByRole("textbox", { name: "Input" })).not.toHaveValue(""),
+    );
+    await choose(user, dialog, "Dataset", "faq");
+    await user.click(within(dialog).getByRole("button", { name: "Add item" }));
+
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(bodies).toEqual([]);
   });
 });

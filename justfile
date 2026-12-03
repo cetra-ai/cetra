@@ -456,6 +456,21 @@ docs-deploy branch: js-install
     test -n "$url" || { echo "no workers.dev URL in the wrangler output" >&2; exit 1; }
     echo "url=$url/"
 
+# Post or update the PR comment that carries a Preview's URL: one comment per `key`, edited on
+# every push. Needs GH_TOKEN (pull-requests: write), REPO and PR; the deploy workflows run it.
+preview-comment key body:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    marker="<!-- preview:{{key}} -->"
+    body="$(printf '%s\n%s' "$marker" "{{body}}")"
+    id="$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
+      --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id" | head -n1)"
+    if [ -n "$id" ]; then
+      gh api -X PATCH "repos/$REPO/issues/comments/$id" -f body="$body" > /dev/null
+    else
+      gh api "repos/$REPO/issues/$PR/comments" -f body="$body" > /dev/null
+    fi
+
 # Needs CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID (or a `wrangler login`); the
 # last line printed is `url=<deployed URL>`.
 # Build the web UI on its mocks and deploy it to the `cetra-web-demo` Worker: `main` is production, `pr-<number>` a Preview (D-C-22)

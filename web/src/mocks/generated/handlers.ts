@@ -737,12 +737,12 @@ function listScores(dataset: Dataset, request: Request): Response | undefined {
     if (
       matchedSpan &&
       (matchedSpan.name === "draft answer" ||
-        matchedSpan.name === "draft answer (claude-sonnet-4-5)" ||
+        matchedSpan.name === "draft answer (sonnet-4-5)" ||
         matchedSpan.name === "draft answer (fallback, gpt-4.1)")
     ) {
       if (
         traceId === SUPPORT_HERO_ERROR_TRACE_ID &&
-        matchedSpan.name === "draft answer (claude-sonnet-4-5)"
+        matchedSpan.name === "draft answer (sonnet-4-5)"
       ) {
         scores.push({
           score_id: deterministicScoreId(traceId, 101),
