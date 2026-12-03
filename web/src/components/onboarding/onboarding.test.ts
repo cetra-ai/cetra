@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import {
-  API_KEY_ASK_NOTE,
   API_KEY_NOTE,
+  envSnippet,
   otelSnippet,
   PLACEHOLDER_KEY,
   pythonSnippet,
@@ -19,29 +19,32 @@ it("builds the OTel endpoint from the origin", () => {
   expect(snippet).toContain("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf");
 });
 
-it("uses the spec init names and env vars", () => {
-  for (const snippet of [pythonSnippet(ORIGIN), typescriptSnippet(ORIGIN), vercelSnippet(ORIGIN)]) {
-    expect(snippet).toContain(ORIGIN);
-    expect(snippet).toContain("sk-cetra-…");
-  }
-  expect(pythonSnippet(ORIGIN)).toContain('api_key="sk-cetra-…"');
-  expect(pythonSnippet(ORIGIN)).toContain(`base_url="${ORIGIN}"`);
-  expect(pythonSnippet(ORIGIN)).toContain("CETRA_API_KEY");
-  expect(pythonSnippet(ORIGIN)).toContain("CETRA_BASE_URL");
-  expect(typescriptSnippet(ORIGIN)).toContain('apiKey: "sk-cetra-…"');
-  expect(typescriptSnippet(ORIGIN)).toContain(`baseUrl: "${ORIGIN}"`);
-  expect(vercelSnippet(ORIGIN)).toContain("experimental_telemetry: cetra.aiTelemetry()");
-  expect(API_KEY_NOTE).toBe("Create a secret key in Settings → API keys");
-  expect(API_KEY_ASK_NOTE).toBe("Ask a project admin for a secret key");
+it("sets the SDK key and URL through the environment", () => {
+  expect(envSnippet(ORIGIN)).toBe(
+    `export CETRA_API_KEY=${PLACEHOLDER_KEY}\nexport CETRA_BASE_URL=${ORIGIN}`,
+  );
+  const key = "sk-cetra-EXAMPLE0EXAMPLE0EXAMPLE0EXAMPLE0";
+  expect(envSnippet(ORIGIN, key)).toContain(`export CETRA_API_KEY=${key}`);
 });
 
-it("fills a real key into every snippet", () => {
+it("keeps the key out of the code", () => {
+  for (const snippet of [pythonSnippet(), typescriptSnippet(), vercelSnippet()]) {
+    expect(snippet).not.toContain("sk-cetra");
+    expect(snippet).toContain("CETRA_API_KEY");
+    expect(snippet).toContain("CETRA_BASE_URL");
+  }
+  expect(pythonSnippet()).toContain("cetra.init()");
+  expect(typescriptSnippet()).toContain("cetra.init();");
+  expect(vercelSnippet()).toContain("experimental_telemetry: cetra.aiTelemetry()");
+});
+
+it("fills a real key into the env lines only", () => {
   const key = "sk-cetra-EXAMPLE0EXAMPLE0EXAMPLE0EXAMPLE0";
   expect(otelSnippet(ORIGIN, key)).toContain(`Authorization=Bearer ${key}`);
-  expect(pythonSnippet(ORIGIN, key)).toContain(`api_key="${key}"`);
-  expect(typescriptSnippet(ORIGIN, key)).toContain(`apiKey: "${key}"`);
-  expect(vercelSnippet(ORIGIN, key)).toContain(`apiKey: "${key}"`);
+  expect(envSnippet(ORIGIN, key)).toContain(key);
+  expect(pythonSnippet()).not.toContain(key);
   expect(PLACEHOLDER_KEY).toBe("sk-cetra-…");
+  expect(API_KEY_NOTE).toBe("Create a secret key in Settings → API keys");
 });
 
 it("keeps onboarding for a preset and drops it when the list is constrained", () => {
