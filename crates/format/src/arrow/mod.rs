@@ -4,6 +4,8 @@
 //! the umbrella `arrow` crate, so default-feature builds stay free of Arrow.
 
 mod schema;
+#[cfg(test)]
+mod test_fixtures;
 mod to_arrow;
 mod to_format;
 

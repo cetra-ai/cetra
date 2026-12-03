@@ -3,10 +3,18 @@
 //! Owned column buffers move into Arrow without copying: `Vec`s become `Buffer`s, validity
 //! bitmaps become `NullBuffer`s, and `u32` offsets are reinterpreted as `i32` when they fit.
 //! Only the cases that cannot be moved are rebuilt: a non-`All` selection is compacted first,
-//! dictionary keys are remapped or deduplicated when Arrow's key type cannot hold the codes,
-//! and `Utf8View`/`BinaryView` rebuild their views. No path panics on bad input; every Arrow
-//! constructor that can fail is called through its `try_new` form or after checks that make the
-//! panicking form infallible.
+//! dictionary keys are always rebuilt into the target key type (remapped, or deduplicated when the
+//! values do not fit it), and `Utf8View`/`BinaryView` rebuild their views.
+//!
+//! Three things are copied even though the data is owned:
+//! - a column or dictionary values `Arc` that is still shared (for example a projection that
+//!   repeats a column) is cloned by `Arc::unwrap_or_clone`, so its buffers are copied;
+//! - validity and boolean bitmaps are copied on big-endian targets, where the `u64` words of a
+//!   bitmap cannot be reused as Arrow's byte buffer as they are;
+//! - dictionary keys are copied into the target key type, as above.
+//!
+//! No path panics on bad input; every Arrow constructor that can fail is called through its
+//! `try_new` form or after checks that make the panicking form infallible.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -262,6 +270,14 @@ fn string_view(
             reason: "utf8 buffer exceeds the view builder limit",
         });
     }
+    // Every offset, including those of null rows, must lie on a character boundary, as Arrow's
+    // `StringArray` requires; `is_char_boundary` is also false past the end of the text.
+    if offsets
+        .iter()
+        .any(|&offset| !text.is_char_boundary(offset as usize))
+    {
+        return Err(FormatError::InvalidUtf8);
+    }
     let rows = offsets.len().saturating_sub(1);
     let mut builder = StringViewBuilder::new();
     for row in 0..rows {
@@ -495,18 +511,60 @@ where
     K::Native: TryFrom<usize>,
 {
     let len = flat.len();
-    if !flat.has_nulls() && (len == 0 || K::Native::try_from(len - 1).is_ok()) {
-        let keys = (0..len)
-            .map(|row| {
-                K::Native::try_from(row).map_err(|_| FormatError::Overflow {
-                    reason: "distinct dictionary values exceed key type capacity",
+    // Whether `count` entries fit the key type: keys are `0..count`.
+    let fits = |count: usize| count == 0 || K::Native::try_from(count - 1).is_ok();
+    if !flat.has_nulls() {
+        if fits(len) {
+            let keys = (0..len)
+                .map(|row| {
+                    K::Native::try_from(row).map_err(|_| FormatError::Overflow {
+                        reason: "distinct dictionary values exceed key type capacity",
+                    })
                 })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let values = decoded_flat_to_arrow(flat, value_type)?;
-        return dictionary_from_parts::<K>(keys, None, values);
+                .collect::<Result<Vec<_>, _>>()?;
+            let values = decoded_flat_to_arrow(flat, value_type)?;
+            return dictionary_from_parts::<K>(keys, None, values);
+        }
+        return dedupe_to_dictionary::<K>(&flat, value_type);
+    }
+    let active = (0..len).filter(|&row| !flat.is_null(row)).count();
+    if fits(active) {
+        return positional_to_dictionary::<K>(&flat, value_type);
     }
     dedupe_to_dictionary::<K>(&flat, value_type)
+}
+
+/// Dictionary of a column with nulls whose non-null rows fit the key type: the k-th non-null row
+/// gets key `k` and its own value, so nothing is compared. Null rows get a null key.
+fn positional_to_dictionary<K>(
+    flat: &DecodedFlatColumn,
+    value_type: &DataType,
+) -> Result<ArrayRef, FormatError>
+where
+    K: ArrowDictionaryKeyType,
+    K::Native: TryFrom<usize>,
+{
+    let len = flat.len();
+    let mut keys: Vec<K::Native> = Vec::with_capacity(len);
+    let mut key_nulls = NullBufferBuilder::new(len);
+    let mut active_rows: Vec<u32> = Vec::new();
+    for row in 0..len {
+        if flat.is_null(row) {
+            keys.push(K::Native::default());
+            key_nulls.append_null();
+            continue;
+        }
+        let key = K::Native::try_from(active_rows.len()).map_err(|_| FormatError::Overflow {
+            reason: "distinct dictionary values exceed key type capacity",
+        })?;
+        active_rows.push(u32::try_from(row).map_err(|_| FormatError::Overflow {
+            reason: "row index exceeds u32::MAX",
+        })?);
+        keys.push(key);
+        key_nulls.append_non_null();
+    }
+    let values = decoded_flat_to_arrow(flat.take(&active_rows, None)?, value_type)?;
+    dictionary_from_parts::<K>(keys, key_nulls.finish(), values)
 }
 
 /// Identity of a row's value for hashing. Only the fixed-width and byte-string variants have one.
@@ -1229,29 +1287,20 @@ fn interval_to_arrow(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::arrow::test_fixtures::all_types_batch;
     use crate::arrow::{
         arrow_schema_to_format, project_arrow_schema, record_batch_to_decoded_batch,
     };
-    use crate::column::{DecodedDictColumn, DecodedRleColumn, RawUtf8Buffer, Selection};
-    use crate::types::{FormatField, FormatSchema, PhysicalType, ScalarValue, TimeUnit};
-    use arrow_array::builder::{Int32Builder, ListBuilder, MapBuilder, StringBuilder};
-    use arrow_array::types::{IntervalDayTime, IntervalMonthDayNano};
-    use arrow_array::{
-        BinaryViewArray, Date32Array, Date64Array, Decimal32Array, Decimal64Array, Decimal128Array,
-        Decimal256Array, DictionaryArray, DurationMillisecondArray,
-        FixedSizeBinaryArray as FsbArray, Float16Array, Float32Array, Float64Array, Int8Array,
-        Int16Array, Int32Array, Int64Array, IntervalDayTimeArray, IntervalMonthDayNanoArray,
-        IntervalYearMonthArray, ListArray, NullArray, RunArray, StringArray, StringViewArray,
-        Time32MillisecondArray, Time32SecondArray, Time64MicrosecondArray, Time64NanosecondArray,
-        TimestampMicrosecondArray, UInt8Array, UInt16Array, UInt32Array, UInt64Array,
+    use crate::column::{
+        DecodedDictColumn, DecodedRleColumn, MapUtf8Buffer, RawUtf8Buffer, Selection,
     };
-    use arrow_buffer::{Buffer, OffsetBuffer, i256};
-    use arrow_data::ArrayData;
+    use crate::types::{FormatField, FormatSchema, PhysicalType, ScalarValue};
+    use arrow_array::{
+        DictionaryArray, FixedSizeBinaryArray as FsbArray, Float16Array, Int8Array, Int16Array,
+        Int32Array, Int64Array, ListArray, RunArray, StringArray,
+    };
+    use arrow_buffer::Buffer;
     use arrow_schema::{Field, Fields, Schema};
-
-    fn s(v: &str) -> Option<ScalarValue> {
-        Some(ScalarValue::Utf8(v.to_owned()))
-    }
 
     /// Int64 column of `values` with `nulls` (`false` = null) as a flat decoded column.
     fn int64_flat(values: &[i64], nulls: Option<&[bool]>) -> DecodedColumn {
@@ -1319,1470 +1368,6 @@ mod tests {
             Arc::new(Field::new("values", value, value_nullable)),
         )
     }
-    /// Expected rows per column (`None` = null), in schema order.
-    type Expected = Vec<Vec<Option<ScalarValue>>>;
-
-    fn all_types_batch() -> (Arc<Schema>, RecordBatch, Expected) {
-        let mut fields: Vec<Field> = Vec::new();
-        let mut columns: Vec<ArrayRef> = Vec::new();
-        let mut expected: Expected = Vec::new();
-        let mut push = |name: &str, array: ArrayRef, rows: Vec<Option<ScalarValue>>| {
-            fields.push(Field::new(name, array.data_type().clone(), true));
-            columns.push(array);
-            expected.push(rows);
-        };
-        use ScalarValue as V;
-
-        push("null", Arc::new(NullArray::new(7)), vec![None; 7]);
-        push(
-            "bool",
-            Arc::new(BooleanArray::from(vec![
-                Some(true),
-                None,
-                Some(false),
-                Some(true),
-                Some(false),
-                None,
-                Some(true),
-            ])),
-            vec![
-                Some(V::Bool(true)),
-                None,
-                Some(V::Bool(false)),
-                Some(V::Bool(true)),
-                Some(V::Bool(false)),
-                None,
-                Some(V::Bool(true)),
-            ],
-        );
-        push(
-            "i8",
-            Arc::new(Int8Array::from(vec![
-                Some(-1),
-                None,
-                Some(2),
-                Some(3),
-                Some(-4),
-                Some(5),
-                Some(6),
-            ])),
-            vec![
-                Some(V::Int8(-1)),
-                None,
-                Some(V::Int8(2)),
-                Some(V::Int8(3)),
-                Some(V::Int8(-4)),
-                Some(V::Int8(5)),
-                Some(V::Int8(6)),
-            ],
-        );
-        push(
-            "i16",
-            Arc::new(Int16Array::from(vec![
-                Some(-1),
-                None,
-                Some(2),
-                Some(3),
-                Some(-4),
-                Some(5),
-                Some(6),
-            ])),
-            vec![
-                Some(V::Int16(-1)),
-                None,
-                Some(V::Int16(2)),
-                Some(V::Int16(3)),
-                Some(V::Int16(-4)),
-                Some(V::Int16(5)),
-                Some(V::Int16(6)),
-            ],
-        );
-        push(
-            "i32",
-            Arc::new(Int32Array::from(vec![
-                Some(-1),
-                None,
-                Some(2),
-                Some(3),
-                Some(-4),
-                Some(5),
-                Some(6),
-            ])),
-            vec![
-                Some(V::Int32(-1)),
-                None,
-                Some(V::Int32(2)),
-                Some(V::Int32(3)),
-                Some(V::Int32(-4)),
-                Some(V::Int32(5)),
-                Some(V::Int32(6)),
-            ],
-        );
-        push(
-            "i64",
-            Arc::new(Int64Array::from(vec![
-                Some(-1),
-                None,
-                Some(2),
-                Some(3),
-                Some(-4),
-                Some(5),
-                Some(6),
-            ])),
-            vec![
-                Some(V::Int64(-1)),
-                None,
-                Some(V::Int64(2)),
-                Some(V::Int64(3)),
-                Some(V::Int64(-4)),
-                Some(V::Int64(5)),
-                Some(V::Int64(6)),
-            ],
-        );
-        push(
-            "u8",
-            Arc::new(UInt8Array::from(vec![
-                Some(1),
-                None,
-                Some(2),
-                Some(3),
-                Some(4),
-                Some(5),
-                Some(6),
-            ])),
-            vec![
-                Some(V::UInt8(1)),
-                None,
-                Some(V::UInt8(2)),
-                Some(V::UInt8(3)),
-                Some(V::UInt8(4)),
-                Some(V::UInt8(5)),
-                Some(V::UInt8(6)),
-            ],
-        );
-        push(
-            "u16",
-            Arc::new(UInt16Array::from(vec![
-                Some(1),
-                None,
-                Some(2),
-                Some(3),
-                Some(4),
-                Some(5),
-                Some(6),
-            ])),
-            vec![
-                Some(V::UInt16(1)),
-                None,
-                Some(V::UInt16(2)),
-                Some(V::UInt16(3)),
-                Some(V::UInt16(4)),
-                Some(V::UInt16(5)),
-                Some(V::UInt16(6)),
-            ],
-        );
-        push(
-            "u32",
-            Arc::new(UInt32Array::from(vec![
-                Some(1),
-                None,
-                Some(2),
-                Some(3),
-                Some(4),
-                Some(5),
-                Some(6),
-            ])),
-            vec![
-                Some(V::UInt32(1)),
-                None,
-                Some(V::UInt32(2)),
-                Some(V::UInt32(3)),
-                Some(V::UInt32(4)),
-                Some(V::UInt32(5)),
-                Some(V::UInt32(6)),
-            ],
-        );
-        push(
-            "u64",
-            Arc::new(UInt64Array::from(vec![
-                Some(1),
-                None,
-                Some(2),
-                Some(3),
-                Some(4),
-                Some(5),
-                Some(6),
-            ])),
-            vec![
-                Some(V::UInt64(1)),
-                None,
-                Some(V::UInt64(2)),
-                Some(V::UInt64(3)),
-                Some(V::UInt64(4)),
-                Some(V::UInt64(5)),
-                Some(V::UInt64(6)),
-            ],
-        );
-        // 1.5 = 0x3E00, 2.0 = 0x4000, -1.0 = 0xBC00 in IEEE-754 binary16.
-        let f16_data = ArrayData::builder(DataType::Float16)
-            .len(7)
-            .add_buffer(Buffer::from_vec(vec![
-                0x3E00u16, 0, 0x4000, 0xBC00, 0, 0, 0,
-            ]))
-            .nulls(Some(NullBuffer::from(vec![
-                true, false, true, true, false, true, true,
-            ])))
-            .build()
-            .expect("float16 data");
-        push(
-            "f16",
-            Arc::new(Float16Array::from(f16_data)),
-            vec![
-                Some(V::Float16(0x3E00)),
-                None,
-                Some(V::Float16(0x4000)),
-                Some(V::Float16(0xBC00)),
-                None,
-                Some(V::Float16(0)),
-                Some(V::Float16(0)),
-            ],
-        );
-        push(
-            "f32",
-            Arc::new(Float32Array::from(vec![
-                Some(1.5f32),
-                None,
-                Some(2.0),
-                Some(-1.0),
-                Some(0.0),
-                Some(3.25),
-                Some(4.0),
-            ])),
-            vec![
-                Some(V::Float32(1.5)),
-                None,
-                Some(V::Float32(2.0)),
-                Some(V::Float32(-1.0)),
-                Some(V::Float32(0.0)),
-                Some(V::Float32(3.25)),
-                Some(V::Float32(4.0)),
-            ],
-        );
-        push(
-            "f64",
-            Arc::new(Float64Array::from(vec![
-                Some(1.5f64),
-                None,
-                Some(2.0),
-                Some(-1.0),
-                Some(0.0),
-                Some(3.25),
-                Some(4.0),
-            ])),
-            vec![
-                Some(V::Float64(1.5)),
-                None,
-                Some(V::Float64(2.0)),
-                Some(V::Float64(-1.0)),
-                Some(V::Float64(0.0)),
-                Some(V::Float64(3.25)),
-                Some(V::Float64(4.0)),
-            ],
-        );
-        let d32 = Decimal32Array::from(vec![
-            Some(12345),
-            None,
-            Some(-1),
-            Some(0),
-            Some(7),
-            Some(8),
-            Some(9),
-        ])
-        .with_precision_and_scale(9, 2)
-        .expect("d32");
-        push(
-            "dec32",
-            Arc::new(d32),
-            vec![
-                Some(V::Decimal128 {
-                    value: 12345,
-                    precision: 9,
-                    scale: 2,
-                }),
-                None,
-                Some(V::Decimal128 {
-                    value: -1,
-                    precision: 9,
-                    scale: 2,
-                }),
-                Some(V::Decimal128 {
-                    value: 0,
-                    precision: 9,
-                    scale: 2,
-                }),
-                Some(V::Decimal128 {
-                    value: 7,
-                    precision: 9,
-                    scale: 2,
-                }),
-                Some(V::Decimal128 {
-                    value: 8,
-                    precision: 9,
-                    scale: 2,
-                }),
-                Some(V::Decimal128 {
-                    value: 9,
-                    precision: 9,
-                    scale: 2,
-                }),
-            ],
-        );
-        let d64 = Decimal64Array::from(vec![
-            Some(-5),
-            None,
-            Some(6),
-            Some(0),
-            Some(7),
-            Some(8),
-            Some(9),
-        ])
-        .with_precision_and_scale(18, 3)
-        .expect("d64");
-        push(
-            "dec64",
-            Arc::new(d64),
-            vec![
-                Some(V::Decimal128 {
-                    value: -5,
-                    precision: 18,
-                    scale: 3,
-                }),
-                None,
-                Some(V::Decimal128 {
-                    value: 6,
-                    precision: 18,
-                    scale: 3,
-                }),
-                Some(V::Decimal128 {
-                    value: 0,
-                    precision: 18,
-                    scale: 3,
-                }),
-                Some(V::Decimal128 {
-                    value: 7,
-                    precision: 18,
-                    scale: 3,
-                }),
-                Some(V::Decimal128 {
-                    value: 8,
-                    precision: 18,
-                    scale: 3,
-                }),
-                Some(V::Decimal128 {
-                    value: 9,
-                    precision: 18,
-                    scale: 3,
-                }),
-            ],
-        );
-        let d128 = Decimal128Array::from(vec![
-            Some(10i128),
-            None,
-            Some(-20),
-            Some(0),
-            Some(30),
-            Some(40),
-            Some(50),
-        ])
-        .with_precision_and_scale(38, 4)
-        .expect("d128");
-        push(
-            "dec128",
-            Arc::new(d128),
-            vec![
-                Some(V::Decimal128 {
-                    value: 10,
-                    precision: 38,
-                    scale: 4,
-                }),
-                None,
-                Some(V::Decimal128 {
-                    value: -20,
-                    precision: 38,
-                    scale: 4,
-                }),
-                Some(V::Decimal128 {
-                    value: 0,
-                    precision: 38,
-                    scale: 4,
-                }),
-                Some(V::Decimal128 {
-                    value: 30,
-                    precision: 38,
-                    scale: 4,
-                }),
-                Some(V::Decimal128 {
-                    value: 40,
-                    precision: 38,
-                    scale: 4,
-                }),
-                Some(V::Decimal128 {
-                    value: 50,
-                    precision: 38,
-                    scale: 4,
-                }),
-            ],
-        );
-        let d256 = Decimal256Array::from(vec![
-            Some(i256::from_i128(-7)),
-            None,
-            Some(i256::from_i128(8)),
-            Some(i256::from_i128(0)),
-            Some(i256::from_i128(9)),
-            Some(i256::from_i128(10)),
-            Some(i256::from_i128(11)),
-        ])
-        .with_precision_and_scale(76, 5)
-        .expect("d256");
-        let le = |v: i128| i256::from_i128(v).to_le_bytes();
-        push(
-            "dec256",
-            Arc::new(d256),
-            vec![
-                Some(V::Decimal256 {
-                    value: le(-7),
-                    precision: 76,
-                    scale: 5,
-                }),
-                None,
-                Some(V::Decimal256 {
-                    value: le(8),
-                    precision: 76,
-                    scale: 5,
-                }),
-                Some(V::Decimal256 {
-                    value: le(0),
-                    precision: 76,
-                    scale: 5,
-                }),
-                Some(V::Decimal256 {
-                    value: le(9),
-                    precision: 76,
-                    scale: 5,
-                }),
-                Some(V::Decimal256 {
-                    value: le(10),
-                    precision: 76,
-                    scale: 5,
-                }),
-                Some(V::Decimal256 {
-                    value: le(11),
-                    precision: 76,
-                    scale: 5,
-                }),
-            ],
-        );
-        push(
-            "date32",
-            Arc::new(Date32Array::from(vec![
-                Some(1),
-                None,
-                Some(-1),
-                Some(0),
-                Some(2),
-                Some(3),
-                Some(4),
-            ])),
-            vec![
-                Some(V::Date32(1)),
-                None,
-                Some(V::Date32(-1)),
-                Some(V::Date32(0)),
-                Some(V::Date32(2)),
-                Some(V::Date32(3)),
-                Some(V::Date32(4)),
-            ],
-        );
-        push(
-            "date64",
-            Arc::new(Date64Array::from(vec![
-                Some(1),
-                None,
-                Some(-1),
-                Some(0),
-                Some(2),
-                Some(3),
-                Some(4),
-            ])),
-            vec![
-                Some(V::Date64(1)),
-                None,
-                Some(V::Date64(-1)),
-                Some(V::Date64(0)),
-                Some(V::Date64(2)),
-                Some(V::Date64(3)),
-                Some(V::Date64(4)),
-            ],
-        );
-        push(
-            "time32_s",
-            Arc::new(Time32SecondArray::from(vec![
-                Some(1),
-                None,
-                Some(2),
-                Some(3),
-                Some(4),
-                Some(5),
-                Some(6),
-            ])),
-            vec![
-                Some(V::Time32 {
-                    value: 1,
-                    unit: TimeUnit::Second,
-                }),
-                None,
-                Some(V::Time32 {
-                    value: 2,
-                    unit: TimeUnit::Second,
-                }),
-                Some(V::Time32 {
-                    value: 3,
-                    unit: TimeUnit::Second,
-                }),
-                Some(V::Time32 {
-                    value: 4,
-                    unit: TimeUnit::Second,
-                }),
-                Some(V::Time32 {
-                    value: 5,
-                    unit: TimeUnit::Second,
-                }),
-                Some(V::Time32 {
-                    value: 6,
-                    unit: TimeUnit::Second,
-                }),
-            ],
-        );
-        push(
-            "time32_ms",
-            Arc::new(Time32MillisecondArray::from(vec![
-                Some(1),
-                None,
-                Some(2),
-                Some(3),
-                Some(4),
-                Some(5),
-                Some(6),
-            ])),
-            vec![
-                Some(V::Time32 {
-                    value: 1,
-                    unit: TimeUnit::Millisecond,
-                }),
-                None,
-                Some(V::Time32 {
-                    value: 2,
-                    unit: TimeUnit::Millisecond,
-                }),
-                Some(V::Time32 {
-                    value: 3,
-                    unit: TimeUnit::Millisecond,
-                }),
-                Some(V::Time32 {
-                    value: 4,
-                    unit: TimeUnit::Millisecond,
-                }),
-                Some(V::Time32 {
-                    value: 5,
-                    unit: TimeUnit::Millisecond,
-                }),
-                Some(V::Time32 {
-                    value: 6,
-                    unit: TimeUnit::Millisecond,
-                }),
-            ],
-        );
-        push(
-            "time64_us",
-            Arc::new(Time64MicrosecondArray::from(vec![
-                Some(1),
-                None,
-                Some(2),
-                Some(3),
-                Some(4),
-                Some(5),
-                Some(6),
-            ])),
-            vec![
-                Some(V::Time64 {
-                    value: 1,
-                    unit: TimeUnit::Microsecond,
-                }),
-                None,
-                Some(V::Time64 {
-                    value: 2,
-                    unit: TimeUnit::Microsecond,
-                }),
-                Some(V::Time64 {
-                    value: 3,
-                    unit: TimeUnit::Microsecond,
-                }),
-                Some(V::Time64 {
-                    value: 4,
-                    unit: TimeUnit::Microsecond,
-                }),
-                Some(V::Time64 {
-                    value: 5,
-                    unit: TimeUnit::Microsecond,
-                }),
-                Some(V::Time64 {
-                    value: 6,
-                    unit: TimeUnit::Microsecond,
-                }),
-            ],
-        );
-        push(
-            "time64_ns",
-            Arc::new(Time64NanosecondArray::from(vec![
-                Some(1),
-                None,
-                Some(2),
-                Some(3),
-                Some(4),
-                Some(5),
-                Some(6),
-            ])),
-            vec![
-                Some(V::Time64 {
-                    value: 1,
-                    unit: TimeUnit::Nanosecond,
-                }),
-                None,
-                Some(V::Time64 {
-                    value: 2,
-                    unit: TimeUnit::Nanosecond,
-                }),
-                Some(V::Time64 {
-                    value: 3,
-                    unit: TimeUnit::Nanosecond,
-                }),
-                Some(V::Time64 {
-                    value: 4,
-                    unit: TimeUnit::Nanosecond,
-                }),
-                Some(V::Time64 {
-                    value: 5,
-                    unit: TimeUnit::Nanosecond,
-                }),
-                Some(V::Time64 {
-                    value: 6,
-                    unit: TimeUnit::Nanosecond,
-                }),
-            ],
-        );
-        // `Some("")` canonicalizes to a naive timestamp on the way in.
-        let ts = TimestampMicrosecondArray::from(vec![
-            Some(10),
-            None,
-            Some(20),
-            Some(30),
-            Some(40),
-            Some(50),
-            Some(60),
-        ])
-        .with_timezone("");
-        push(
-            "ts_us",
-            Arc::new(ts),
-            vec![
-                Some(V::Timestamp {
-                    value: 10,
-                    unit: TimeUnit::Microsecond,
-                    tz: None,
-                }),
-                None,
-                Some(V::Timestamp {
-                    value: 20,
-                    unit: TimeUnit::Microsecond,
-                    tz: None,
-                }),
-                Some(V::Timestamp {
-                    value: 30,
-                    unit: TimeUnit::Microsecond,
-                    tz: None,
-                }),
-                Some(V::Timestamp {
-                    value: 40,
-                    unit: TimeUnit::Microsecond,
-                    tz: None,
-                }),
-                Some(V::Timestamp {
-                    value: 50,
-                    unit: TimeUnit::Microsecond,
-                    tz: None,
-                }),
-                Some(V::Timestamp {
-                    value: 60,
-                    unit: TimeUnit::Microsecond,
-                    tz: None,
-                }),
-            ],
-        );
-        push(
-            "duration_ms",
-            Arc::new(DurationMillisecondArray::from(vec![
-                Some(1),
-                None,
-                Some(2),
-                Some(3),
-                Some(4),
-                Some(5),
-                Some(6),
-            ])),
-            vec![
-                Some(V::Duration {
-                    value: 1,
-                    unit: TimeUnit::Millisecond,
-                }),
-                None,
-                Some(V::Duration {
-                    value: 2,
-                    unit: TimeUnit::Millisecond,
-                }),
-                Some(V::Duration {
-                    value: 3,
-                    unit: TimeUnit::Millisecond,
-                }),
-                Some(V::Duration {
-                    value: 4,
-                    unit: TimeUnit::Millisecond,
-                }),
-                Some(V::Duration {
-                    value: 5,
-                    unit: TimeUnit::Millisecond,
-                }),
-                Some(V::Duration {
-                    value: 6,
-                    unit: TimeUnit::Millisecond,
-                }),
-            ],
-        );
-        push(
-            "interval_ym",
-            Arc::new(IntervalYearMonthArray::from(vec![
-                Some(14),
-                None,
-                Some(-1),
-                Some(0),
-                Some(1),
-                Some(2),
-                Some(3),
-            ])),
-            vec![
-                Some(V::Interval(Interval {
-                    months: 14,
-                    days: 0,
-                    nanos: 0,
-                })),
-                None,
-                Some(V::Interval(Interval {
-                    months: -1,
-                    days: 0,
-                    nanos: 0,
-                })),
-                Some(V::Interval(Interval {
-                    months: 0,
-                    days: 0,
-                    nanos: 0,
-                })),
-                Some(V::Interval(Interval {
-                    months: 1,
-                    days: 0,
-                    nanos: 0,
-                })),
-                Some(V::Interval(Interval {
-                    months: 2,
-                    days: 0,
-                    nanos: 0,
-                })),
-                Some(V::Interval(Interval {
-                    months: 3,
-                    days: 0,
-                    nanos: 0,
-                })),
-            ],
-        );
-        push(
-            "interval_dt",
-            Arc::new(IntervalDayTimeArray::from(vec![
-                Some(IntervalDayTime::new(1, 500)),
-                None,
-                Some(IntervalDayTime::new(-2, 0)),
-                Some(IntervalDayTime::new(0, 0)),
-                Some(IntervalDayTime::new(3, 0)),
-                Some(IntervalDayTime::new(4, 0)),
-                Some(IntervalDayTime::new(5, 0)),
-            ])),
-            vec![
-                Some(V::Interval(Interval {
-                    months: 0,
-                    days: 1,
-                    nanos: 500_000_000,
-                })),
-                None,
-                Some(V::Interval(Interval {
-                    months: 0,
-                    days: -2,
-                    nanos: 0,
-                })),
-                Some(V::Interval(Interval {
-                    months: 0,
-                    days: 0,
-                    nanos: 0,
-                })),
-                Some(V::Interval(Interval {
-                    months: 0,
-                    days: 3,
-                    nanos: 0,
-                })),
-                Some(V::Interval(Interval {
-                    months: 0,
-                    days: 4,
-                    nanos: 0,
-                })),
-                Some(V::Interval(Interval {
-                    months: 0,
-                    days: 5,
-                    nanos: 0,
-                })),
-            ],
-        );
-        push(
-            "interval_mdn",
-            Arc::new(IntervalMonthDayNanoArray::from(vec![
-                Some(IntervalMonthDayNano::new(1, 2, 3)),
-                None,
-                Some(IntervalMonthDayNano::new(0, 0, 0)),
-                Some(IntervalMonthDayNano::new(0, 0, 0)),
-                Some(IntervalMonthDayNano::new(0, 0, 0)),
-                Some(IntervalMonthDayNano::new(0, 0, 0)),
-                Some(IntervalMonthDayNano::new(0, 0, 0)),
-            ])),
-            vec![
-                Some(V::Interval(Interval {
-                    months: 1,
-                    days: 2,
-                    nanos: 3,
-                })),
-                None,
-                Some(V::Interval(Interval {
-                    months: 0,
-                    days: 0,
-                    nanos: 0,
-                })),
-                Some(V::Interval(Interval {
-                    months: 0,
-                    days: 0,
-                    nanos: 0,
-                })),
-                Some(V::Interval(Interval {
-                    months: 0,
-                    days: 0,
-                    nanos: 0,
-                })),
-                Some(V::Interval(Interval {
-                    months: 0,
-                    days: 0,
-                    nanos: 0,
-                })),
-                Some(V::Interval(Interval {
-                    months: 0,
-                    days: 0,
-                    nanos: 0,
-                })),
-            ],
-        );
-
-        let strings = vec![
-            Some("a"),
-            Some(""),
-            None,
-            Some("é"),
-            Some("bc"),
-            Some(""),
-            None,
-        ];
-        let string_rows = vec![s("a"), s(""), None, s("é"), s("bc"), s(""), None];
-        push(
-            "utf8",
-            Arc::new(StringArray::from(strings.clone())),
-            string_rows.clone(),
-        );
-        push(
-            "large_utf8",
-            Arc::new(LargeStringArray::from(strings.clone())),
-            string_rows.clone(),
-        );
-        push(
-            "utf8_view",
-            Arc::new(StringViewArray::from(strings.clone())),
-            string_rows,
-        );
-        let bins: Vec<Option<&[u8]>> = vec![
-            Some(b"a"),
-            Some(b""),
-            None,
-            Some(b"\x00\xff"),
-            Some(b"bc"),
-            Some(b""),
-            None,
-        ];
-        let bin_rows = vec![
-            Some(V::Binary(b"a".to_vec())),
-            Some(V::Binary(Vec::new())),
-            None,
-            Some(V::Binary(vec![0, 255])),
-            Some(V::Binary(b"bc".to_vec())),
-            Some(V::Binary(Vec::new())),
-            None,
-        ];
-        push(
-            "binary",
-            Arc::new(BinaryArray::from(bins.clone())),
-            bin_rows.clone(),
-        );
-        push(
-            "large_binary",
-            Arc::new(LargeBinaryArray::from(bins.clone())),
-            bin_rows.clone(),
-        );
-        push(
-            "binary_view",
-            Arc::new(BinaryViewArray::from(bins.clone())),
-            bin_rows,
-        );
-        let fsb = FsbArray::try_from_sparse_iter_with_size(
-            vec![
-                Some(vec![1u8, 2]),
-                None,
-                Some(vec![3, 4]),
-                Some(vec![5, 6]),
-                Some(vec![7, 8]),
-                Some(vec![9, 10]),
-                Some(vec![11, 12]),
-            ]
-            .into_iter(),
-            2,
-        )
-        .expect("fsb");
-        push(
-            "fixed_binary",
-            Arc::new(fsb),
-            vec![
-                Some(V::FixedSizeBinary(vec![1, 2])),
-                None,
-                Some(V::FixedSizeBinary(vec![3, 4])),
-                Some(V::FixedSizeBinary(vec![5, 6])),
-                Some(V::FixedSizeBinary(vec![7, 8])),
-                Some(V::FixedSizeBinary(vec![9, 10])),
-                Some(V::FixedSizeBinary(vec![11, 12])),
-            ],
-        );
-
-        let list = ListArray::from_iter_primitive::<Int32Type, _, _>(vec![
-            Some(vec![Some(1), Some(2)]),
-            None,
-            Some(vec![]),
-            Some(vec![Some(3)]),
-            Some(vec![Some(4), Some(5)]),
-            Some(vec![]),
-            Some(vec![Some(6)]),
-        ]);
-        push(
-            "list_i32",
-            Arc::new(list),
-            vec![
-                Some(V::List {
-                    item_type: PhysicalType::Int32,
-                    values: vec![V::Int32(1), V::Int32(2)],
-                }),
-                None,
-                Some(V::List {
-                    item_type: PhysicalType::Int32,
-                    values: vec![],
-                }),
-                Some(V::List {
-                    item_type: PhysicalType::Int32,
-                    values: vec![V::Int32(3)],
-                }),
-                Some(V::List {
-                    item_type: PhysicalType::Int32,
-                    values: vec![V::Int32(4), V::Int32(5)],
-                }),
-                Some(V::List {
-                    item_type: PhysicalType::Int32,
-                    values: vec![],
-                }),
-                Some(V::List {
-                    item_type: PhysicalType::Int32,
-                    values: vec![V::Int32(6)],
-                }),
-            ],
-        );
-        let large_child = LargeStringArray::from(vec![Some("x"), None, Some("z")]);
-        let large_list = LargeListArray::try_new(
-            Arc::new(Field::new("item", DataType::LargeUtf8, true)),
-            OffsetBuffer::from_lengths([2usize, 0, 1, 0, 0, 0, 0]),
-            Arc::new(large_child),
-            Some(NullBuffer::from(vec![
-                true, false, true, true, true, true, true,
-            ])),
-        )
-        .expect("large list");
-        push(
-            "large_list_utf8",
-            Arc::new(large_list),
-            vec![
-                Some(V::List {
-                    item_type: PhysicalType::Utf8,
-                    values: vec![V::Utf8("x".into()), V::Null(PhysicalType::Utf8)],
-                }),
-                None,
-                Some(V::List {
-                    item_type: PhysicalType::Utf8,
-                    values: vec![V::Utf8("z".into())],
-                }),
-                Some(V::List {
-                    item_type: PhysicalType::Utf8,
-                    values: vec![],
-                }),
-                Some(V::List {
-                    item_type: PhysicalType::Utf8,
-                    values: vec![],
-                }),
-                Some(V::List {
-                    item_type: PhysicalType::Utf8,
-                    values: vec![],
-                }),
-                Some(V::List {
-                    item_type: PhysicalType::Utf8,
-                    values: vec![],
-                }),
-            ],
-        );
-        let fsl = FixedSizeListArray::from_iter_primitive::<Int32Type, _, _>(
-            vec![
-                Some(vec![Some(1), Some(2)]),
-                None,
-                Some(vec![Some(5), None]),
-                Some(vec![Some(7), Some(8)]),
-                Some(vec![Some(9), Some(10)]),
-                Some(vec![Some(11), Some(12)]),
-                Some(vec![Some(13), Some(14)]),
-            ],
-            2,
-        );
-        push(
-            "fixed_list_i32",
-            Arc::new(fsl),
-            vec![
-                Some(V::FixedSizeList {
-                    item_type: PhysicalType::Int32,
-                    len: 2,
-                    values: vec![V::Int32(1), V::Int32(2)],
-                }),
-                None,
-                Some(V::FixedSizeList {
-                    item_type: PhysicalType::Int32,
-                    len: 2,
-                    values: vec![V::Int32(5), V::Null(PhysicalType::Int32)],
-                }),
-                Some(V::FixedSizeList {
-                    item_type: PhysicalType::Int32,
-                    len: 2,
-                    values: vec![V::Int32(7), V::Int32(8)],
-                }),
-                Some(V::FixedSizeList {
-                    item_type: PhysicalType::Int32,
-                    len: 2,
-                    values: vec![V::Int32(9), V::Int32(10)],
-                }),
-                Some(V::FixedSizeList {
-                    item_type: PhysicalType::Int32,
-                    len: 2,
-                    values: vec![V::Int32(11), V::Int32(12)],
-                }),
-                Some(V::FixedSizeList {
-                    item_type: PhysicalType::Int32,
-                    len: 2,
-                    values: vec![V::Int32(13), V::Int32(14)],
-                }),
-            ],
-        );
-
-        // Map<Utf8, Utf8, value_nullable = true> (canonical MapUtf8).
-        let mut mb = MapBuilder::new(None, StringBuilder::new(), StringBuilder::new());
-        mb.keys().append_value("k1");
-        mb.values().append_value("v1");
-        mb.append(true).expect("map");
-        mb.append(false).expect("map null");
-        mb.keys().append_value("k2");
-        mb.values().append_null();
-        mb.keys().append_value("k3");
-        mb.values().append_value("");
-        mb.append(true).expect("map");
-        mb.append(true).expect("map empty");
-        mb.append(true).expect("map empty");
-        mb.append(true).expect("map empty");
-        mb.append(true).expect("map empty");
-        let map_utf8 = mb.finish();
-        let entry = |k: &str, v: Option<&str>| {
-            (
-                V::Utf8(k.into()),
-                v.map_or(V::Null(PhysicalType::Utf8), |v| V::Utf8(v.into())),
-            )
-        };
-        push(
-            "map_utf8",
-            Arc::new(map_utf8),
-            vec![
-                Some(map_value(
-                    vec![entry("k1", Some("v1"))],
-                    PhysicalType::Utf8,
-                    PhysicalType::Utf8,
-                    true,
-                )),
-                None,
-                Some(map_value(
-                    vec![entry("k2", None), entry("k3", Some(""))],
-                    PhysicalType::Utf8,
-                    PhysicalType::Utf8,
-                    true,
-                )),
-                Some(map_value(
-                    vec![],
-                    PhysicalType::Utf8,
-                    PhysicalType::Utf8,
-                    true,
-                )),
-                Some(map_value(
-                    vec![],
-                    PhysicalType::Utf8,
-                    PhysicalType::Utf8,
-                    true,
-                )),
-                Some(map_value(
-                    vec![],
-                    PhysicalType::Utf8,
-                    PhysicalType::Utf8,
-                    true,
-                )),
-                Some(map_value(
-                    vec![],
-                    PhysicalType::Utf8,
-                    PhysicalType::Utf8,
-                    true,
-                )),
-            ],
-        );
-
-        // Map<Dictionary(Int8, Utf8), RunEndEncoded(Int32, Utf8), nullable>: canonical MapUtf8 too.
-        let keys_dict = DictionaryArray::<Int8Type>::try_new(
-            Int8Array::from(vec![0i8, 1, 0, 1]),
-            Arc::new(StringArray::from(vec!["a", "b"])),
-        )
-        .expect("dict keys");
-        let values_ree = RunArray::<Int32Type>::try_new(
-            &Int32Array::from(vec![2, 3, 4]),
-            &StringArray::from(vec![Some("x"), None, Some("z")]),
-        )
-        .expect("ree values");
-        let dict_field = Field::new("keys", keys_dict.data_type().clone(), false);
-        let ree_field = Field::new("values", values_ree.data_type().clone(), true);
-        let entries = StructArray::try_new(
-            Fields::from(vec![dict_field, ree_field]),
-            vec![Arc::new(keys_dict), Arc::new(values_ree)],
-            None,
-        )
-        .expect("entries");
-        let map_dict_ree = MapArray::try_new(
-            Arc::new(Field::new("entries", entries.data_type().clone(), false)),
-            OffsetBuffer::new(vec![0i32, 2, 2, 4, 4, 4, 4, 4].into()),
-            entries,
-            Some(NullBuffer::from(vec![
-                true, false, true, true, true, true, true,
-            ])),
-            false,
-        )
-        .expect("map dict ree");
-        push(
-            "map_utf8_dict_rle",
-            Arc::new(map_dict_ree),
-            vec![
-                Some(map_value(
-                    vec![entry("a", Some("x")), entry("b", Some("x"))],
-                    PhysicalType::Utf8,
-                    PhysicalType::Utf8,
-                    true,
-                )),
-                None,
-                Some(map_value(
-                    vec![entry("a", None), entry("b", Some("z"))],
-                    PhysicalType::Utf8,
-                    PhysicalType::Utf8,
-                    true,
-                )),
-                Some(map_value(
-                    vec![],
-                    PhysicalType::Utf8,
-                    PhysicalType::Utf8,
-                    true,
-                )),
-                Some(map_value(
-                    vec![],
-                    PhysicalType::Utf8,
-                    PhysicalType::Utf8,
-                    true,
-                )),
-                Some(map_value(
-                    vec![],
-                    PhysicalType::Utf8,
-                    PhysicalType::Utf8,
-                    true,
-                )),
-                Some(map_value(
-                    vec![],
-                    PhysicalType::Utf8,
-                    PhysicalType::Utf8,
-                    true,
-                )),
-            ],
-        );
-
-        // Map<Utf8, Utf8, value_nullable = false>: plain Map.
-        let mut mn = MapBuilder::new(None, StringBuilder::new(), StringBuilder::new())
-            .with_values_field(Field::new("values", DataType::Utf8, false));
-        for (k, v) in [("p", "q"), ("r", "s")] {
-            mn.keys().append_value(k);
-            mn.values().append_value(v);
-            mn.append(true).expect("map non-null");
-        }
-        for _ in 0..5 {
-            mn.append(true).expect("map non-null empty");
-        }
-        push(
-            "map_non_null",
-            Arc::new(mn.finish()),
-            vec![
-                Some(map_value(
-                    vec![entry("p", Some("q"))],
-                    PhysicalType::Utf8,
-                    PhysicalType::Utf8,
-                    false,
-                )),
-                Some(map_value(
-                    vec![entry("r", Some("s"))],
-                    PhysicalType::Utf8,
-                    PhysicalType::Utf8,
-                    false,
-                )),
-                Some(map_value(
-                    vec![],
-                    PhysicalType::Utf8,
-                    PhysicalType::Utf8,
-                    false,
-                )),
-                Some(map_value(
-                    vec![],
-                    PhysicalType::Utf8,
-                    PhysicalType::Utf8,
-                    false,
-                )),
-                Some(map_value(
-                    vec![],
-                    PhysicalType::Utf8,
-                    PhysicalType::Utf8,
-                    false,
-                )),
-                Some(map_value(
-                    vec![],
-                    PhysicalType::Utf8,
-                    PhysicalType::Utf8,
-                    false,
-                )),
-                Some(map_value(
-                    vec![],
-                    PhysicalType::Utf8,
-                    PhysicalType::Utf8,
-                    false,
-                )),
-            ],
-        );
-
-        // Map<Int32, List<Utf8>>.
-        let mut mi = MapBuilder::new(
-            None,
-            Int32Builder::new(),
-            ListBuilder::new(StringBuilder::new()),
-        );
-        mi.keys().append_value(1);
-        mi.values().values().append_value("a");
-        mi.values().append(true);
-        mi.append(true).expect("map list");
-        for key in 2..8 {
-            mi.keys().append_value(key);
-            mi.values().append(true);
-            mi.append(true).expect("map list row");
-        }
-        let map_list = mi.finish();
-        let list_of_utf8 = |vals: Vec<&str>| V::List {
-            item_type: PhysicalType::Utf8,
-            values: vals.into_iter().map(|v| V::Utf8(v.into())).collect(),
-        };
-        let mut rows = vec![Some(map_value(
-            vec![(V::Int32(1), list_of_utf8(vec!["a"]))],
-            PhysicalType::Int32,
-            PhysicalType::List(Box::new(PhysicalType::Utf8)),
-            true,
-        ))];
-        for key in 2..8 {
-            rows.push(Some(map_value(
-                vec![(V::Int32(key), list_of_utf8(vec![]))],
-                PhysicalType::Int32,
-                PhysicalType::List(Box::new(PhysicalType::Utf8)),
-                true,
-            )));
-        }
-        push("map_int_list", Arc::new(map_list), rows);
-
-        // Dictionary with null key slots.
-        let dict_utf8 = DictionaryArray::<Int8Type>::from_iter(vec![
-            Some("a"),
-            None,
-            Some("b"),
-            Some("a"),
-            None,
-            Some("b"),
-            Some("a"),
-        ]);
-        push(
-            "dict_i8",
-            Arc::new(dict_utf8),
-            vec![s("a"), None, s("b"), s("a"), None, s("b"), s("a")],
-        );
-        let dict_large = DictionaryArray::<Int32Type>::try_new(
-            Int32Array::from(vec![
-                Some(0),
-                None,
-                Some(1),
-                Some(0),
-                None,
-                Some(1),
-                Some(0),
-            ]),
-            Arc::new(LargeStringArray::from(vec!["x", "y"])),
-        )
-        .expect("dict large");
-        push(
-            "dict_i32_large",
-            Arc::new(dict_large),
-            vec![s("x"), None, s("y"), s("x"), None, s("y"), s("x")],
-        );
-
-        // RunEndEncoded with null runs, for each run-end width.
-        push(
-            "rle_i16",
-            Arc::new(run_array::<Int16Type>(&[2, 3, 7])),
-            rle_rows(),
-        );
-        push(
-            "rle_i32",
-            Arc::new(run_array::<Int32Type>(&[2, 3, 7])),
-            rle_rows(),
-        );
-        push(
-            "rle_i64",
-            Arc::new(run_array::<Int64Type>(&[2, 3, 7])),
-            rle_rows(),
-        );
-
-        // Struct with a nullable parent and a non-nullable child.
-        let child = Int32Array::from(vec![1, 2, 3, 4, 5, 6, 7]);
-        let struct_fields = Fields::from(vec![Field::new("n", DataType::Int32, false)]);
-        let st = StructArray::try_new(
-            struct_fields,
-            vec![Arc::new(child)],
-            Some(NullBuffer::from(vec![
-                true, false, true, true, true, true, true,
-            ])),
-        )
-        .expect("struct");
-        let format_fields = vec![FormatField::new("n", PhysicalType::Int32, false)];
-        push(
-            "struct",
-            Arc::new(st),
-            (1..=7)
-                .map(|n| {
-                    if n == 2 {
-                        None
-                    } else {
-                        Some(V::Struct {
-                            fields: format_fields.clone(),
-                            values: vec![V::Int32(n)],
-                        })
-                    }
-                })
-                .collect(),
-        );
-
-        // Zero-field struct keeps its row count.
-        let st0 = StructArray::new_empty_fields(7, None);
-        push(
-            "struct_empty",
-            Arc::new(st0),
-            vec![
-                Some(V::Struct {
-                    fields: vec![],
-                    values: vec![]
-                });
-                7
-            ],
-        );
-
-        let schema = Arc::new(Schema::new(fields));
-        let batch = RecordBatch::try_new(schema.clone(), columns).expect("record batch");
-        (schema, batch, expected)
-    }
-
-    /// A `Map` scalar value for the expected-row table.
-    fn map_value(
-        entries: Vec<(ScalarValue, ScalarValue)>,
-        key_type: PhysicalType,
-        value_type: PhysicalType,
-        value_nullable: bool,
-    ) -> ScalarValue {
-        ScalarValue::Map {
-            key_type,
-            value_type,
-            value_nullable,
-            entries,
-        }
-    }
-
-    fn run_array<R: RunEndIndexType>(ends: &[i64]) -> RunArray<R>
-    where
-        R::Native: TryFrom<i64>,
-    {
-        let run_ends: PrimitiveArray<R> =
-            ends.iter().map(|&e| R::Native::try_from(e).ok()).collect();
-        let values = StringArray::from(vec![Some("p"), None, Some("q")]);
-        RunArray::<R>::try_new(&run_ends, &values).expect("run array")
-    }
-
-    fn rle_rows() -> Vec<Option<ScalarValue>> {
-        vec![s("p"), s("p"), None, s("q"), s("q"), s("q"), s("q")]
-    }
-
     #[test]
     fn full_v1_round_trip_record_batch_to_decoded_and_back() {
         let (schema, batch, _expected) = all_types_batch();
@@ -2797,6 +1382,32 @@ mod tests {
         let decoded = record_batch_to_decoded_batch(&sliced, &format).expect("decode slice");
         let back = decoded_batch_to_record_batch(decoded, &schema).expect("encode slice");
         assert_eq!(back, sliced);
+
+        // The target schema's `dict_is_ordered` flag reaches the output schema.
+        let dict_idx = schema
+            .fields()
+            .iter()
+            .position(|f| matches!(f.data_type(), DataType::Dictionary(_, _)))
+            .expect("all_types_batch has a dictionary field");
+        let ordered = Arc::new(Schema::new(
+            schema
+                .fields()
+                .iter()
+                .enumerate()
+                .map(|(idx, f)| {
+                    let f = f.as_ref().clone();
+                    if idx == dict_idx {
+                        f.with_dict_is_ordered(true)
+                    } else {
+                        f
+                    }
+                })
+                .collect::<Vec<Field>>(),
+        ));
+        let decoded = record_batch_to_decoded_batch(&batch, &format).expect("decode");
+        let back = decoded_batch_to_record_batch(decoded, &ordered).expect("encode ordered");
+        assert_eq!(back.schema().field(dict_idx).dict_is_ordered(), Some(true));
+        assert_eq!(back.columns(), batch.columns());
     }
 
     #[test]
@@ -2838,6 +1449,7 @@ mod tests {
             DecodedFlat::Int64(v) => v.as_ptr() as usize,
             other => panic!("{other:?}"),
         };
+        // Bitmap words are reused only on little-endian targets; big-endian copies them.
         let int_nulls = flat(0).nulls().expect("int nulls").words().as_ptr() as usize;
         let half_values = match flat(1).data() {
             DecodedFlat::Float16(v) => v.as_ptr() as usize,
@@ -2862,10 +1474,12 @@ mod tests {
             .downcast_ref::<Int64Array>()
             .expect("int");
         assert_eq!(int_out.values().as_ptr() as usize, int_values);
-        assert_eq!(
-            int_out.nulls().expect("nulls").inner().values().as_ptr() as usize,
-            int_nulls
-        );
+        if cfg!(target_endian = "little") {
+            assert_eq!(
+                int_out.nulls().expect("nulls").inner().values().as_ptr() as usize,
+                int_nulls
+            );
+        }
         let half_out = back
             .column(1)
             .as_any()
@@ -3003,7 +1617,8 @@ mod tests {
     fn dictionary_remaps_and_dedupes_without_key_overflow() {
         let dict = dict_type(DataType::Int8, DataType::Utf8);
 
-        // A flat column with nulls: the null rows get null keys and no entry.
+        // A flat column with nulls whose 3 non-null rows fit Int8 keys: each non-null row keeps
+        // its own key (no dedupe), and the null row gets a null key and no entry.
         let out = convert_one(
             one_field("d", dict.clone(), true),
             utf8_flat_nulls(&[Some("a"), Some("b"), None, Some("a")]),
@@ -3011,8 +1626,8 @@ mod tests {
         )
         .expect("flat with nulls");
         let expected = DictionaryArray::<Int8Type>::try_new(
-            Int8Array::from(vec![Some(0), Some(1), None, Some(0)]),
-            Arc::new(StringArray::from(vec!["a", "b"])),
+            Int8Array::from(vec![Some(0), Some(1), None, Some(2)]),
+            Arc::new(StringArray::from(vec!["a", "b", "a"])),
         )
         .expect("expected");
         assert_eq!(out.column(0).as_ref(), &expected as &dyn Array);
@@ -3106,6 +1721,78 @@ mod tests {
     }
 
     #[test]
+    fn nullable_list_dictionary_keeps_every_active_row_positionally() {
+        // 130 rows with one null: 129 non-null rows fit Int32 keys, so no value is compared.
+        let rows = 130_usize;
+        let null_row = 57_usize;
+        let items: Vec<String> = (0..rows)
+            .filter(|&row| row != null_row)
+            .map(|row| format!("r{row}"))
+            .collect();
+        let item_refs: Vec<&str> = items.iter().map(String::as_str).collect();
+        let mut offsets = vec![0_u32];
+        let mut validity = Vec::with_capacity(rows);
+        let mut end = 0_u32;
+        for row in 0..rows {
+            let valid = row != null_row;
+            if valid {
+                end += 1;
+            }
+            offsets.push(end);
+            validity.push(valid);
+        }
+        let list = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::List {
+                    item_type: PhysicalType::Utf8,
+                    offsets,
+                    values: Box::new(utf8_flat(&item_refs)),
+                },
+                Some(Bitmap::from_bools(&validity)),
+            )
+            .expect("list column"),
+        );
+        let list_utf8 = DataType::List(Arc::new(Field::new("item", DataType::Utf8, true)));
+        let out = convert_one(
+            one_field("l", dict_type(DataType::Int32, list_utf8), true),
+            list,
+            rows,
+        )
+        .expect("nullable list dictionary");
+        let dict_out = out
+            .column(0)
+            .as_any()
+            .downcast_ref::<DictionaryArray<Int32Type>>()
+            .expect("dictionary");
+        assert_eq!(dict_out.len(), rows);
+        assert_eq!(dict_out.null_count(), 1);
+        assert!(dict_out.is_null(null_row));
+        let keys = dict_out.keys();
+        // The k-th non-null row (in row order) has key k.
+        let row_of_key = |key: usize| if key < null_row { key } else { key + 1 };
+        for row in (0..rows).filter(|&row| row != null_row) {
+            let key = if row < null_row { row } else { row - 1 };
+            assert_eq!(keys.value(row), key as i32, "key of row {row}");
+        }
+        let values = dict_out
+            .values()
+            .as_any()
+            .downcast_ref::<ListArray>()
+            .expect("list values");
+        assert_eq!(values.len(), rows - 1);
+        assert_eq!(values.null_count(), 0);
+        for key in 0..values.len() {
+            let inner = values.value(key);
+            let strings = inner
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .expect("strings");
+            assert_eq!(strings.len(), 1);
+            assert_eq!(strings.value(0), format!("r{}", row_of_key(key)));
+        }
+    }
+
+    #[test]
     fn dictionary_in_list_respects_item_nullability() {
         let item_dict = dict_type(DataType::Int8, DataType::Utf8);
         let list_type = |nullable: bool| {
@@ -3193,6 +1880,15 @@ mod tests {
             .downcast_ref::<DictionaryArray<Int8Type>>()
             .expect("items");
         assert_eq!(items.null_count(), 0);
+        let keys: Vec<i8> = items.keys().iter().map(|k| k.expect("key")).collect();
+        assert_eq!(keys, (0..200).map(|i| (i % 4) as i8).collect::<Vec<i8>>());
+        let strings = items
+            .values()
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .expect("values");
+        let got: Vec<Option<&str>> = strings.iter().collect();
+        assert_eq!(got, vec![Some("a"), Some("b"), Some("c"), Some("d")]);
         let entries: Vec<Option<String>> = (0..200).map(|i| Some(format!("v{i}"))).collect();
         let entries_ref: Vec<Option<&str>> = entries.iter().map(|e| e.as_deref()).collect();
         let codes: Vec<u32> = (130..140).collect();
@@ -3217,6 +1913,19 @@ mod tests {
             .downcast_ref::<DictionaryArray<Int8Type>>()
             .expect("items");
         assert_eq!(items.null_count(), 0);
+        let keys: Vec<i8> = items.keys().iter().map(|k| k.expect("key")).collect();
+        assert_eq!(keys, (0..10).collect::<Vec<i8>>());
+        let strings = items
+            .values()
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .expect("values");
+        let names: Vec<String> = (130..140).map(|i| format!("v{i}")).collect();
+        let got: Vec<Option<&str>> = strings.iter().collect();
+        assert_eq!(
+            got,
+            names.iter().map(|n| Some(n.as_str())).collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -3238,6 +1947,200 @@ mod tests {
         let out = decoded_batch_to_record_batch(batch, &projected).expect("duplicate columns");
         assert_eq!(out.num_columns(), 2);
         assert_eq!(out.column(0), out.column(1));
+        assert!(matches!(
+            arrow_schema_to_format(&projected),
+            Err(FormatError::InvalidBatch { .. })
+        ));
+    }
+
+    fn map_utf8_type() -> DataType {
+        DataType::Map(
+            Arc::new(Field::new(
+                "entries",
+                DataType::Struct(Fields::from(vec![
+                    Field::new("keys", DataType::Utf8, false),
+                    Field::new("values", DataType::Utf8, true),
+                ])),
+                false,
+            )),
+            false,
+        )
+    }
+
+    /// One map row holding one entry, with the given raw key and value bytes.
+    fn map_utf8_column(keys: Vec<u8>, values: Vec<u8>) -> DecodedColumn {
+        let buffer = MapUtf8Buffer::try_new(
+            vec![0, 1],
+            RawUtf8Buffer::try_new(vec![0, keys.len() as u32], keys).expect("keys"),
+            RawUtf8Buffer::try_new(vec![0, values.len() as u32], values).expect("values"),
+            None,
+        )
+        .expect("map buffer");
+        DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(DecodedFlat::MapUtf8(Box::new(buffer)), None).expect("flat"),
+        )
+    }
+
+    #[test]
+    fn invalid_utf8_in_dictionary_run_end_and_map_values_is_rejected() {
+        let invalid = || {
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Utf8Raw(RawUtf8Buffer::try_new(vec![0, 1], vec![0xFF]).expect("raw")),
+                None,
+            )
+            .expect("flat")
+        };
+        let dict_target = dict_type(DataType::Int32, DataType::Utf8);
+        let dict = DecodedColumn::Dict(
+            DecodedDictColumn::try_new(Arc::new(invalid()), vec![0], None).expect("dict"),
+        );
+        let err = convert_one(one_field("d", dict_target, true), dict, 1)
+            .expect_err("invalid dictionary values");
+        assert!(matches!(err, FormatError::InvalidUtf8), "{err:?}");
+
+        let ree_target = ree_type(DataType::Int32, DataType::Utf8, true);
+        let flat = DecodedColumn::Flat(invalid());
+        let err = convert_one(one_field("r", ree_target.clone(), true), flat, 1)
+            .expect_err("invalid run-end values");
+        assert!(matches!(err, FormatError::InvalidUtf8), "{err:?}");
+        let rle = DecodedColumn::Rle(
+            DecodedRleColumn::try_new(Arc::new(invalid()), vec![1]).expect("rle"),
+        );
+        let err =
+            convert_one(one_field("r", ree_target, true), rle, 1).expect_err("invalid rle values");
+        assert!(matches!(err, FormatError::InvalidUtf8), "{err:?}");
+
+        // Map keys, then map values.
+        for (keys, values) in [(vec![0xFF], b"v".to_vec()), (b"k".to_vec(), vec![0xFF])] {
+            let column = map_utf8_column(keys, values);
+            let err = convert_one(one_field("m", map_utf8_type(), true), column, 1)
+                .expect_err("invalid map utf8");
+            assert!(matches!(err, FormatError::InvalidUtf8), "{err:?}");
+        }
+    }
+
+    #[test]
+    fn selection_over_const_dict_and_rle_columns_keeps_exact_rows() {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("c", DataType::Int64, false),
+            Field::new("d", dict_type(DataType::Int32, DataType::Utf8), false),
+            Field::new("r", DataType::Utf8, false),
+        ]));
+        let format = Arc::new(arrow_schema_to_format(schema.as_ref()).expect("format"));
+        let make_columns = || {
+            let constant = DecodedColumn::try_new_const(ScalarValue::Int64(7), 6).expect("const");
+            let dict = DecodedColumn::Dict(
+                DecodedDictColumn::try_new(
+                    utf8_dict(&[Some("x"), Some("y")]),
+                    vec![0, 1, 0, 1, 0, 1],
+                    None,
+                )
+                .expect("dict"),
+            );
+            let rle = DecodedColumn::Rle(
+                DecodedRleColumn::try_new(utf8_dict(&[Some("p"), Some("q")]), vec![2, 6])
+                    .expect("rle"),
+            );
+            vec![constant, dict, rle]
+        };
+        // Expected rows of the dictionary column are read through its values.
+        let check = |out: &RecordBatch,
+                     expected_ints: Vec<i64>,
+                     expected_dict: Vec<&str>,
+                     expected_rle: Vec<&str>| {
+            assert_eq!(
+                out.column(0).as_ref(),
+                &Int64Array::from(expected_ints) as &dyn Array
+            );
+            let dict = out
+                .column(1)
+                .as_any()
+                .downcast_ref::<DictionaryArray<Int32Type>>()
+                .expect("dictionary");
+            let values = dict
+                .values()
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .expect("values");
+            let got: Vec<&str> = dict
+                .keys()
+                .iter()
+                .map(|k| values.value(k.expect("key") as usize))
+                .collect();
+            assert_eq!(got, expected_dict);
+            assert_eq!(
+                out.column(2).as_ref(),
+                &StringArray::from(expected_rle) as &dyn Array
+            );
+        };
+
+        // Mask: rows 0, 2 and 5.
+        let mask = Selection::Mask(Bitmap::from_bools(&[true, false, true, false, false, true]));
+        let batch = DecodedBatch::try_new(format.clone(), make_columns(), 6, mask).expect("mask");
+        let out = decoded_batch_to_record_batch(batch, &schema).expect("mask rows");
+        check(
+            &out,
+            vec![7, 7, 7],
+            vec!["x", "x", "y"],
+            vec!["p", "q", "q"],
+        );
+
+        // Indices: rows 5 then 0.
+        let batch =
+            DecodedBatch::try_new(format, make_columns(), 6, Selection::Indices(vec![5, 0]))
+                .expect("indices");
+        let out = decoded_batch_to_record_batch(batch, &schema).expect("index rows");
+        check(&out, vec![7, 7], vec!["y", "x"], vec!["q", "p"]);
+    }
+
+    #[test]
+    fn zero_row_dictionary_run_end_and_map_columns_convert() {
+        let empty_utf8 = || DecodedColumn::Flat(DecodedFlatColumn::empty(&PhysicalType::Utf8));
+
+        let dict = DecodedColumn::Dict(
+            DecodedDictColumn::try_new(utf8_dict(&[]), vec![], None).expect("dict"),
+        );
+        let out = convert_one(
+            one_field("d", dict_type(DataType::Int32, DataType::Utf8), true),
+            dict,
+            0,
+        )
+        .expect("zero-row dictionary");
+        assert_eq!(out.num_rows(), 0);
+
+        let out = convert_one(
+            one_field("d", dict_type(DataType::Int8, DataType::Utf8), true),
+            empty_utf8(),
+            0,
+        )
+        .expect("zero-row flat dictionary");
+        assert_eq!(out.num_rows(), 0);
+
+        let out = convert_one(
+            one_field("r", ree_type(DataType::Int32, DataType::Utf8, true), true),
+            empty_utf8(),
+            0,
+        )
+        .expect("zero-row run-end");
+        assert_eq!(out.num_rows(), 0);
+
+        let map = DecodedColumn::Flat(DecodedFlatColumn::empty(&PhysicalType::map_utf8()));
+        let out = convert_one(one_field("m", map_utf8_type(), true), map, 0).expect("zero-row map");
+        assert_eq!(out.num_rows(), 0);
+    }
+
+    #[test]
+    fn flat_run_end_with_more_rows_than_int16_overflows() {
+        // One run per row: 32,768 rows need run end 32,768, which does not fit Int16.
+        let rows = 32_768;
+        let values = vec!["x"; rows];
+        let err = convert_one(
+            one_field("r", ree_type(DataType::Int16, DataType::Utf8, true), true),
+            utf8_flat(&values),
+            rows,
+        )
+        .expect_err("run ends exceed Int16");
+        assert!(matches!(err, FormatError::Overflow { .. }), "{err:?}");
     }
 
     #[test]
@@ -3319,6 +2222,26 @@ mod tests {
             );
             let err = convert_one(one_field("s", target.clone(), true), column, 2)
                 .expect_err("split character");
+            assert!(
+                matches!(err, FormatError::InvalidUtf8),
+                "{target:?}: {err:?}"
+            );
+        }
+
+        // The split offset 2 (inside "é") is shared only by null rows 1 and 2, and every target
+        // must still reject it: "a" "é" "b" with offsets [0, 1, 2, 3, 4].
+        for target in [DataType::Utf8, DataType::LargeUtf8, DataType::Utf8View] {
+            let raw = RawUtf8Buffer::try_new(vec![0, 1, 2, 3, 4], "aéb".as_bytes().to_vec())
+                .expect("raw");
+            let column = DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8Raw(raw),
+                    Some(Bitmap::from_bools(&[true, false, false, true])),
+                )
+                .expect("flat"),
+            );
+            let err = convert_one(one_field("s", target.clone(), true), column, 4)
+                .expect_err("split character on a null row");
             assert!(
                 matches!(err, FormatError::InvalidUtf8),
                 "{target:?}: {err:?}"

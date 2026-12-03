@@ -1669,6 +1669,97 @@ mod tests {
         )
     }
 
+    fn ree_of(values: DataType) -> DataType {
+        DataType::RunEndEncoded(
+            Arc::new(Field::new("run_ends", DataType::Int32, false)),
+            Arc::new(Field::new("values", values, true)),
+        )
+    }
+
+    fn map_with_value(value: Field) -> DataType {
+        let entries = Field::new(
+            "entries",
+            DataType::Struct(Fields::from(vec![
+                Field::new("keys", DataType::Utf8, false),
+                value,
+            ])),
+            false,
+        );
+        DataType::Map(Arc::new(entries), false)
+    }
+
+    /// `levels` Maps whose values are `RunEndEncoded(Int32, <next Map>)`, ending in a
+    /// `Dictionary(Int32, Utf8)` value field that carries field metadata.
+    fn ree_map_chain(levels: usize) -> DataType {
+        let leaf = Field::new(
+            "values",
+            DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::Utf8)),
+            true,
+        )
+        .with_metadata(md(&[("deepest", "yes")]));
+        let mut dt = map_with_value(leaf);
+        for _ in 1..levels {
+            dt = map_with_value(Field::new("values", ree_of(dt), true));
+        }
+        dt
+    }
+
+    #[test]
+    fn ree_map_chain_at_max_nesting_depth_round_trips() {
+        let schema = single(ree_map_chain(MAX_NESTING_DEPTH));
+        let format = arrow_schema_to_format(&schema).expect("worst-case depth is accepted");
+        validate_arrow_schema_compat(&schema, &format).unwrap();
+        let decoded = decode_arrow_schema_ipc(&encode_arrow_schema_ipc(&schema).unwrap()).unwrap();
+        assert_eq!(decoded, schema);
+        assert_eq!(arrow_schema_to_format(&decoded).unwrap(), format);
+        validate_arrow_schema_compat(&decoded, &format).unwrap();
+
+        // One level deeper is rejected, so the chain is exactly at the limit.
+        let too_deep = single(ree_map_chain(MAX_NESTING_DEPTH + 1));
+        assert!(arrow_schema_to_format(&too_deep).is_err());
+    }
+
+    #[test]
+    fn ipc_round_trips_schema_at_physical_node_limit() {
+        // Each column is a struct with 7 `RunEndEncoded(Int32, Utf8)` leaves: 8 physical nodes,
+        // so 1,024 columns use exactly MAX_PHYSICAL_COLUMNS nodes.
+        let column = |leaves: usize| {
+            DataType::Struct(Fields::from(
+                (0..leaves)
+                    .map(|i| Field::new(format!("leaf{i}"), ree_of(DataType::Utf8), true))
+                    .collect::<Vec<_>>(),
+            ))
+        };
+        let schema = |last_leaves: usize| {
+            Schema::new(
+                (0..MAX_LOGICAL_COLUMNS)
+                    .map(|i| {
+                        let leaves = if i + 1 == MAX_LOGICAL_COLUMNS {
+                            last_leaves
+                        } else {
+                            7
+                        };
+                        Field::new(format!("c{i}"), column(leaves), true)
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        };
+
+        let at_limit = schema(7);
+        let format = arrow_schema_to_format(&at_limit).expect("at the node limit");
+        assert_eq!(format.fields().len(), MAX_LOGICAL_COLUMNS);
+        let decoded =
+            decode_arrow_schema_ipc(&encode_arrow_schema_ipc(&at_limit).unwrap()).unwrap();
+        assert_eq!(decoded, at_limit);
+        assert_eq!(arrow_schema_to_format(&decoded).unwrap(), format);
+
+        // One more leaf is one node over MAX_PHYSICAL_COLUMNS.
+        assert!(matches!(
+            arrow_schema_to_format(&schema(8)),
+            Err(FormatError::BoundsExceeded { .. })
+        ));
+    }
+
     #[test]
     fn arrow_schema_rejects_unsupported_and_malformed_ipc_without_panicking() {
         // Unsupported types are rejected with UnsupportedType, both ways.
