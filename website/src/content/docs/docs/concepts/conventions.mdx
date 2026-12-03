@@ -1,61 +1,61 @@
 ---
-title: Semantic conventions
-description: Which instrumentation conventions cetra reads, how it recognizes each one, and which wins when a span carries several.
+title: OpenTelemetry and semantic conventions
+description: How cetra detects and normalizes nine LLM telemetry conventions into one consistent span schema, and which convention wins on overlap.
 ---
 
-Read this page to learn which instrumentation libraries cetra understands, and how it picks a value when a span carries more than one convention.
+LLM libraries and frameworks all emit OpenTelemetry spans, but they disagree on attribute names — one writes `gen_ai.usage.input_tokens`, another writes `llm.token_count.prompt`, and another writes `ai.usage.promptTokens`.
 
-Instrumentation libraries describe an LLM call with attributes, and they do not all use the same names. A convention is a naming scheme for those attributes. cetra reads the common ones, so the same field, such as the model or the input tokens, appears in the same place in the UI whatever sent the span.
+A **semantic convention** is one such naming scheme. cetra detects the conventions present on every incoming span at ingest time and maps them into one canonical schema (messages, tool calls, model, provider, tokens, cost, session, user), so the UI, filters, dashboards, evaluators, and SQL views behave identically no matter what instrumented your app.
 
-## The conventions cetra reads
+## Normalization in practice
 
-| Convention | cetra recognizes it by | What cetra reads |
+Suppose an application sends a raw OpenTelemetry GenAI span with these attributes:
+
+```json
+{
+  "gen_ai.operation.name": "chat",
+  "gen_ai.provider.name": "openai",
+  "gen_ai.request.model": "gpt-4o-mini",
+  "gen_ai.input.messages": "[{\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"content\":\"Summarize this ticket.\"}]}]",
+  "gen_ai.output.messages": "[{\"role\":\"assistant\",\"parts\":[{\"type\":\"text\",\"content\":\"Customer requested a refund.\"}]}]",
+  "gen_ai.usage.input_tokens": 24,
+  "gen_ai.usage.output_tokens": 9,
+  "custom.ticket_id": "T-9041"
+}
+```
+
+During ingestion, cetra normalizes that span into canonical fields:
+
+- `span_kind`: `llm` (mapped from `gen_ai.operation.name = "chat"`)
+- `provider`: `openai`, `model`: `gpt-4o-mini`
+- `input` / `output`: canonical message lists rendered as chat bubbles in the UI (and readable by evaluators)
+- `input_tokens`: `24`, `output_tokens`: `9`, `total_tokens`: `33`
+- `cost_total`: computed from the price table (`cost_source = "computed"`)
+- `attributes['custom.ticket_id']`: preserved untouched as `"T-9041"`
+
+## Supported conventions and precedence
+
+Many libraries write more than one convention on the same span — for example, the Vercel AI SDK emits both `ai.*` and `gen_ai.*` attributes, and the cetra SDK adds `cetra.*` overrides on top of OpenInference spans.
+
+For **each normalized field**, cetra evaluates conventions in this exact priority order and takes the first one that provides a value:
+
+| Priority | Convention | Detected by |
 |---|---|---|
-| cetra | any attribute starting with `cetra.` | Kind, input, output, session, user, tags, metadata, environment, release, time to first token, cost |
-| [OpenTelemetry GenAI](/docs/integrations/opentelemetry-genai/) | `gen_ai.*` attributes, or events named `gen_ai.*` | Operation, models, provider, messages, system instructions, tool definitions, token counts, finish reasons, conversation ID |
-| [VoltAgent](/docs/integrations/voltagent/) | `voltagent.*` attributes, or an instrumentation scope starting with `@voltagent/` | Span kind, model, input and output, token counts, session |
-| [OpenInference](/docs/integrations/openinference/) | `openinference.span.kind`, or `llm.*`, `input.value`, `output.value`, `embedding.*`, `retrieval.*`, `tool.*` | Kind, models, input and output messages, tool definitions, token counts, cost, session, user |
-| [Vercel AI SDK](/docs/integrations/vercel-ai-sdk/) | `ai.*` attributes | Operation, models, prompt, response, tool calls, token counts, telemetry metadata |
-| [OpenLLMetry](/docs/integrations/openllmetry/) | `traceloop.*`, or `gen_ai.prompt.N.*` and `gen_ai.completion.N.*` | Kind, prompt and completion messages, entity input and output, association properties |
-| [Langfuse](/docs/integrations/from-langfuse/) | `langfuse.*` attributes | Observation type, input, output, model, usage, cost, session, user, tags, metadata |
-| [Laminar](/docs/integrations/from-laminar/) | `lmnr.*` attributes | Span type, input, output, association properties |
-| [Google ADK](/docs/integrations/google-adk/) | `gcp.vertex.agent.*` attributes | Request, response, tool calls, session |
+| 1 | **cetra** | Any attribute starting with `cetra.` |
+| 2 | **[OpenTelemetry GenAI](/docs/integrations/opentelemetry-genai/)** | `gen_ai.*` attributes (excluding `gen_ai.prompt.<N>.*` / `gen_ai.completion.<N>.*`) or `gen_ai.*` span events |
+| 3 | **[VoltAgent](/docs/integrations/voltagent/)** | `voltagent.*` attributes or instrumentation scope starting with `@voltagent/` |
+| 4 | **[OpenInference](/docs/integrations/openinference/)** | `openinference.span.kind`, `input.value`, `output.value`, or `llm.*`, `embedding.*`, `retrieval.*`, `tool.*` |
+| 5 | **[Vercel AI SDK](/docs/integrations/vercel-ai-sdk/)** | `ai.*` attributes |
+| 6 | **[OpenLLMetry](/docs/integrations/openllmetry/)** | `traceloop.*`, `gen_ai.prompt.<N>.*`, `gen_ai.completion.<N>.*`, `llm.request.type`, or `llm.request.functions.<N>.*` |
+| 7 | **[Langfuse](/docs/integrations/from-langfuse/)** | `langfuse.*` attributes |
+| 8 | **[Laminar](/docs/integrations/from-laminar/)** | `lmnr.*` attributes |
+| 9 | **[Google ADK](/docs/integrations/google-adk/)** | `gcp.vertex.agent.*` attributes |
 
-[Span attributes](/docs/reference/attributes/) lists every attribute and the field it feeds.
+Resolution is **per field, never merged**: if OpenTelemetry GenAI supplies `input_messages` and OpenInference also supplies `llm.input_messages`, cetra takes the entire message list from OpenTelemetry GenAI rather than concatenating both. If OpenTelemetry GenAI omits `session_id` while `cetra.session.id` is set, `cetra` supplies the session ID while GenAI still supplies the messages.
 
-Bifrost writes the GenAI convention under the instrumentation scope `bifrost`; cetra reads its server root span as a chain, and reads its tool calls and cost keys (`bifrost.cost.*`).
+In addition to these nine general conventions, cetra recognizes scope-gated attributes from specific frameworks and gateways (such as Bifrost, Prompt Flow, Langflow, n8n, LiveKit Agents, Pipecat, OpenLIT, Promptfoo, and OpenLLMetry vector-database instrumentors) only when their matching instrumentation scope is present. For the complete attribute-by-attribute mapping, see [Span attributes](/docs/reference/attributes/) or the framework's page under [Integrations](/docs/integrations/).
 
-Some frameworks write their own keys under their instrumentation scope. cetra reads those keys only on that scope, so the same key on another scope is left as it is:
+## Unrecognized attributes and parse errors
 
-- [Prompt Flow](/docs/integrations/prompt-flow/) (scope `promptflow`): `span_type` sets the kind, and `inputs`, `output`, `llm.response.model` and `llm.usage.*` set the input, output, model and tokens.
-- [Langflow](/docs/integrations/langflow/) (scope `langflow`): `trace_type` sets the kind, and `inputs` and `outputs` set the input and output.
-- [n8n](/docs/integrations/n8n/) (scope `n8n-workflow`): the span name sets the kind, unless a GenAI operation sets it.
-- [LiveKit Agents](/docs/integrations/livekit-agents/) (scope `livekit-agents`): the `lk.pii.*` keys set the content, and a host in the provider names the endpoint.
-- [Pipecat](/docs/integrations/pipecat/) (scopes starting with `pipecat`): `input` and `output` set the content, and `conversation.id` sets the session on the turn spans.
-- [Promptfoo](/docs/integrations/promptfoo/) (scope `promptfoo.providers`): `gen_ai.evaluation.name` marks a grader span as an evaluator.
-- [OpenLIT](/docs/integrations/openlit/) (scopes starting with `openlit.instrumentation.`): `gen_ai.operation.type` sets the kind when the operation name is not a standard one, and on a vector span `db.operation.name` marks the reads as retrievers.
-- [Vector databases](/docs/integrations/vector-databases/): OpenLLMetry's Chroma, Qdrant, Milvus, Pinecone and Weaviate instrumentors (scopes `opentelemetry.instrumentation.chromadb`, `.qdrant`, `.milvus`, `.pinecone`, `.weaviate`) set the kind by span name, and the read names are retrievers.
-
-## Precedence
-
-A span can carry several conventions. The Vercel AI SDK, for example, writes both `ai.*` and `gen_ai.*` attributes. For each field, cetra reads the conventions in this order and uses the first that has a value:
-
-1. cetra
-2. OpenTelemetry GenAI
-3. VoltAgent
-4. OpenInference
-5. Vercel AI SDK
-6. OpenLLMetry
-7. Langfuse
-8. Laminar
-9. Google ADK
-
-The winner takes the whole field. cetra never merges the message lists of two conventions into one.
-
-## Attributes cetra does not use
-
-cetra keeps every attribute it does not read for a field. They are stored on the span and shown in the UI under **Attributes**, and you can filter on them with `attributes['key']`. An attribute that cetra reads for a field is removed from the attributes once it is stored, unless its value is short, so large payloads are not stored twice.
-
-## If a payload cannot be read
-
-If cetra recognizes a convention but cannot convert its input or output into messages, it keeps the raw value and adds a `cetra.normalize_error` attribute to the span. The span is still stored.
+- **Custom attributes are preserved:** Every attribute cetra does not consume into a first-class column stays on the span under **Attributes** and remains filterable with `attributes['your.key']`. Large payload attributes that *are* promoted into `input`/`output` are stripped from the raw attribute map after normalization so payloads are not stored twice.
+- **Unparseable payloads never drop the span:** If cetra recognizes a convention but cannot parse its message structure, it stores the raw payload as-is and attaches a `cetra.normalize_error` attribute so you can diagnose the upstream exporter without losing data.

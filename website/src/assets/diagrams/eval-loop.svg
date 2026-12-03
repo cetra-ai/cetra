@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 310" width="820" height="310" class="cetra-dg-eval">
+  <title>cetra offline and online evaluation loop</title>
+  <style>
+    .cetra-dg-eval .box { fill: var(--sl-color-bg); stroke: var(--sl-color-hairline-light); stroke-width: 1.25; }
+    .cetra-dg-eval .box-accent { fill: var(--sl-color-accent-low); stroke: var(--sl-color-text-accent); stroke-width: 1.25; }
+    .cetra-dg-eval .zone { fill: none; stroke: var(--sl-color-hairline-light); stroke-width: 1.25; stroke-dasharray: 5 4; }
+    .cetra-dg-eval .arrow { stroke: var(--sl-color-gray-3); stroke-width: 1.4; fill: none; }
+    .cetra-dg-eval .arrow-accent { stroke: var(--sl-color-text-accent); stroke-width: 1.5; fill: none; }
+    .cetra-dg-eval .title { font-family: var(--sl-font); font-size: 12.5px; font-weight: 600; fill: var(--sl-color-white); }
+    .cetra-dg-eval .sub { font-family: var(--sl-font-mono); font-size: 10.5px; fill: var(--sl-color-gray-3); }
+    .cetra-dg-eval .heading { font-family: var(--sl-font-mono); font-size: 10.5px; font-weight: 600; fill: var(--sl-color-text-accent); }
+    .cetra-dg-eval .pill { font-family: var(--sl-font-mono); font-size: 10.5px; fill: var(--sl-color-gray-2); }
+  </style>
+  <defs>
+    <marker id="cetra-eval-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--sl-color-gray-3)" />
+    </marker>
+    <marker id="cetra-eval-arrow-accent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--sl-color-text-accent)" />
+    </marker>
+  </defs>
+
+  <!-- Top zone: Online (production) -->
+  <rect x="16" y="12" width="788" height="120" rx="12" class="zone" />
+  <text x="32" y="32" class="heading">ONLINE · MONITOR PRODUCTION TRAFFIC</text>
+
+  <rect x="32" y="44" width="144" height="72" rx="8" class="box" />
+  <text x="104" y="70" text-anchor="middle" class="title">Live traffic</text>
+  <text x="104" y="88" text-anchor="middle" class="sub">Traces &amp; spans</text>
+  <text x="104" y="102" text-anchor="middle" class="sub">production releases</text>
+
+  <line x1="176" y1="80" x2="208" y2="80" class="arrow" marker-end="url(#cetra-eval-arrow)" />
+
+  <rect x="212" y="44" width="184" height="72" rx="8" class="box-accent" />
+  <text x="304" y="70" text-anchor="middle" class="title">Online scoring</text>
+  <text x="304" y="88" text-anchor="middle" class="sub">Online rules · judges</text>
+  <text x="304" y="102" text-anchor="middle" class="sub">Feedback · queues</text>
+
+  <line x1="396" y1="80" x2="428" y2="80" class="arrow" marker-end="url(#cetra-eval-arrow)" />
+
+  <rect x="432" y="44" width="140" height="72" rx="8" class="box" />
+  <text x="502" y="70" text-anchor="middle" class="title">Scores</text>
+  <text x="502" y="88" text-anchor="middle" class="sub">numeric · boolean</text>
+  <text x="502" y="102" text-anchor="middle" class="sub">categorical · text</text>
+
+  <line x1="572" y1="80" x2="604" y2="80" class="arrow" marker-end="url(#cetra-eval-arrow)" />
+
+  <rect x="608" y="44" width="180" height="72" rx="8" class="box" />
+  <text x="698" y="70" text-anchor="middle" class="title">Issues &amp; Alerts</text>
+  <text x="698" y="88" text-anchor="middle" class="sub">Errors · Bad scores</text>
+  <text x="698" y="102" text-anchor="middle" class="sub">Feedback · Topics</text>
+
+  <!-- Bottom zone: Offline (iterate & verify) -->
+  <rect x="16" y="178" width="788" height="120" rx="12" class="zone" />
+  <text x="32" y="198" class="heading">OFFLINE · ITERATE &amp; VERIFY BEFORE SHIPPING</text>
+
+  <rect x="32" y="210" width="144" height="72" rx="8" class="box" />
+  <text x="104" y="236" text-anchor="middle" class="title">Ship release</text>
+  <text x="104" y="254" text-anchor="middle" class="sub">Move production</text>
+  <text x="104" y="268" text-anchor="middle" class="sub">label &amp; deploy</text>
+
+  <line x1="216" y1="246" x2="180" y2="246" class="arrow" marker-end="url(#cetra-eval-arrow)" />
+
+  <rect x="216" y="210" width="160" height="72" rx="8" class="box-accent" />
+  <text x="296" y="236" text-anchor="middle" class="title">Experiments</text>
+  <text x="296" y="254" text-anchor="middle" class="sub">evaluate() + scorers</text>
+  <text x="296" y="268" text-anchor="middle" class="sub">compare vs baseline</text>
+
+  <line x1="412" y1="246" x2="380" y2="246" class="arrow" marker-end="url(#cetra-eval-arrow)" />
+
+  <rect x="412" y="210" width="164" height="72" rx="8" class="box" />
+  <text x="494" y="236" text-anchor="middle" class="title">Prompts &amp; Playground</text>
+  <text x="494" y="254" text-anchor="middle" class="sub">Versioned templates</text>
+  <text x="494" y="268" text-anchor="middle" class="sub">side-by-side testing</text>
+
+  <line x1="608" y1="246" x2="580" y2="246" class="arrow" marker-end="url(#cetra-eval-arrow)" />
+
+  <rect x="608" y="210" width="180" height="72" rx="8" class="box" />
+  <text x="698" y="236" text-anchor="middle" class="title">Datasets</text>
+  <text x="698" y="254" text-anchor="middle" class="sub">Versioned items</text>
+  <text x="698" y="268" text-anchor="middle" class="sub">from traces &amp; issues</text>
+
+  <!-- Loop connectors between online and offline -->
+  <line x1="698" y1="116" x2="698" y2="206" class="arrow-accent" marker-end="url(#cetra-eval-arrow-accent)" />
+  <text x="686" y="160" text-anchor="end" class="pill">curate failing traces</text>
+
+  <line x1="104" y1="210" x2="104" y2="120" class="arrow-accent" marker-end="url(#cetra-eval-arrow-accent)" />
+  <text x="116" y="160" text-anchor="start" class="pill">deploy &amp; monitor</text>
+</svg>

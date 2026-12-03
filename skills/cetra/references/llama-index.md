@@ -16,10 +16,17 @@ pip install "cetra-sdk[llama-index]" llama-index
 
 ```python
 import cetra
+from llama_index.core import Document, VectorStoreIndex
 
 cetra.init(instrument=["llama-index"])
 
-# Build and query your index as usual. LlamaIndex calls are traced from here on.
+index = VectorStoreIndex.from_documents(
+    [Document(text="cetra runs as a single binary with embedded storage.")]
+)
+response = index.as_query_engine().query("How does cetra deploy?")
+print(response)
+
+cetra.flush()
 ```
 
 ## What you get
@@ -33,6 +40,6 @@ cetra reads the spans of the OpenInference LlamaIndex instrumentation with the O
 
 ## Next
 
-- [Traces](https://cetra.sh/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Inspecting traces](https://cetra.sh/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](https://cetra.sh/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
-- [Online rules](https://cetra.sh/docs/evaluation/online-rules/): score these traces automatically.
+- [Online evaluation and issues](https://cetra.sh/docs/evaluation/online-evaluation-and-issues/): score these traces automatically.

@@ -146,7 +146,7 @@ mod tests {
     fn omp_args() -> SetupArgs {
         SetupArgs {
             agent: Agent::OhMyPi,
-            url: URL.to_owned(),
+            url: Some(URL.to_owned()),
             key: Token::from_str("sk-cetra-test").unwrap(),
             user: None,
             no_content: false,

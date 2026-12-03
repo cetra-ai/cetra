@@ -15,7 +15,7 @@ The telemetry comes from `hermes-otel`, a community plugin. `cetra agents setup`
 
 The setup commands and the `content_capture` values below come from the `hermes-otel` README, for version 1.33.0. The captured run did not run them as written: it installed the plugin with `uv pip install` from the plugin's git commit.
 
-1. Create a project key with the `ingest` scope in the project's [API keys](/docs/platform/api-keys/) page. Copy the `sk-cetra-…` value.
+1. Create a project key with the `ingest` scope in the project's [API keys](/docs/platform/organizations-and-access/) page. Copy the `sk-cetra-…` value.
 2. Install the plugin into Hermes's environment and enable it. Hermes 0.21 and later installs the plugin's Python dependencies itself:
 
 {/* untested: the commands come from the hermes-otel README and run against Hermes's own environment */}
@@ -24,7 +24,7 @@ hermes plugins install hermes_otel
 hermes plugins enable hermes_otel
 ```
 
-3. Write `~/.hermes/hermes_otel.yaml` with cetra's endpoint and key. The endpoint is the full traces URL, `<CETRA_URL>/v1/traces`:
+3. Write `~/.hermes/hermes_otel.yaml` with cetra's endpoint and key. Replace `<CETRA_URL>` with your cetra server URL (for example `https://eu1.cetra.sh` on cetra Cloud or `http://localhost:8080` when self-hosting); the endpoint is the full traces URL, `<CETRA_URL>/v1/traces`:
 
 {/* untested: a configuration file in your home directory */}
 ```yaml
@@ -58,7 +58,7 @@ Each trace has these fields:
 
 Hermes sends no repository, branch or person. cetra gets none of them for Hermes traces.
 
-Use the [Coding agents dashboard template](/docs/tracing/custom-dashboards/) to see API-equivalent cost per session and tool usage.
+Use the [Coding agents dashboard template](/docs/tracing/dashboards/) to see API-equivalent cost per session and tool usage.
 
 ## API-equivalent cost
 
@@ -76,6 +76,6 @@ API-equivalent cost is what the same tokens would cost at API prices. If you use
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
-- [Sessions](/docs/tracing/sessions/): the calls of one Hermes session.
-- [Custom dashboards](/docs/tracing/custom-dashboards/): build your own cost views, or start from the Coding agents template.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
+- [Sessions](/docs/tracing/sessions-and-users/): the calls of one Hermes session.
+- [Custom dashboards](/docs/tracing/dashboards/): build your own cost views, or start from the Coding agents template.

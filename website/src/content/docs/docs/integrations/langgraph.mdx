@@ -69,21 +69,14 @@ cetra.flush()
   </TabItem>
   <TabItem label="TypeScript">
 
-{/* untested: the imports of the example below */}
+{/* untested: calls OpenAI */}
 ```ts
 import { init } from "@cetra-ai/sdk";
 import { langchain } from "@cetra-ai/sdk/langchain";
 import * as callbacksManager from "@langchain/core/callbacks/manager";
-```
-
-{/* example:integration-langchain */}
-```ts
-init({ apiKey: process.env.CETRA_API_KEY, instrument: [langchain(callbacksManager)] });
-```
-
-{/* untested: calls OpenAI */}
-```ts
 import { ChatOpenAI } from "@langchain/openai";
+
+init({ apiKey: process.env.CETRA_API_KEY, instrument: [langchain(callbacksManager)] });
 
 const model = new ChatOpenAI({ model: "gpt-4o-mini" });
 await model.invoke("What is the weather in Paris?");
@@ -111,6 +104,6 @@ await model.invoke("What is the weather in Paris?");
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
-- [Online rules](/docs/evaluation/online-rules/): score these traces automatically.
+- [Online rules](/docs/evaluation/online-evaluation-and-issues/): score these traces automatically.

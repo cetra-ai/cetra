@@ -2,6 +2,8 @@
 
 The project's empty traces page and the setup's "Send your first trace" screen become the two-path first screen (D-FR-3): **Connect your app** on the left (the project's name, the `init` command, the "Copy prompt for your coding agent" button, the two migration links, and a folded **Manual setup** with the key created in place, D-FR-4) and **Explore the Demo org** on the right. The snippets stop putting the key in source code: the OTel tab keeps its env lines, and the Python, TypeScript and Vercel tabs show `export CETRA_API_KEY=…` / `export CETRA_BASE_URL=…` lines, then code that calls `init()` with no key. The same snippets show in the Settings key dialog, which uses the same component. The web's agent prompt has the agent run `init` itself and then follow the prompt that `init` prints (D-FR-3 amendment, the user's answer of 2026-12-03 and the coordinator's of the same day); `node-cli` does not change.
 
+**Note (2026-12-04, after implementation):** `main`'s docs reset (`cb25d7b`) removed `get-started/coding-agent.mdx`, `get-started/run-cetra.mdx` and `tracing/traces.mdx`. The merge put the "From the app" prompt section in `get-started/quickstart.mdx` (the coding-agent tab), and the first screen's description in `get-started/ui.mdx`; P2's page test reads `quickstart.mdx`.
+
 **Prerequisites:** `main` with M1 (#353) and M2 (#352) merged. This branch is cut from `151fb41`.
 
 **Read first:**

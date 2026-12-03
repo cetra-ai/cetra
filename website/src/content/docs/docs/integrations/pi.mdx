@@ -13,13 +13,16 @@ pi has no hook and no config file for telemetry. cetra's setup writes an extensi
 
 ## Connect pi
 
-1. Create a project key with the `ingest` scope in the project's [API keys](/docs/platform/api-keys/) page. Copy the `sk-cetra-…` value.
-2. Install the `cetra` binary and run this in a terminal, with `<SK_CETRA_KEY>` set to your key and `<CETRA_URL>` set to your server:
+1. Create a project key with the `ingest` scope in the project's [API keys](/docs/platform/organizations-and-access/) page. Copy the `sk-cetra-…` value.
+2. Install the `cetra` binary, sign in once (skip if you already ran `npx @cetra-ai/cli init` or `cetra login`), and run setup with `<SK_CETRA_KEY>` set to your key:
 
 ```bash
+cetra login
 export CETRA_INGEST_KEY=<SK_CETRA_KEY>
-cetra agents setup pi --url <CETRA_URL>
+cetra agents setup pi
 ```
+
+   `cetra login` defaults to cetra Cloud (`https://app.cetra.sh`) and saves your region URL (for example `https://eu1.cetra.sh`) in `credentials.toml`. When self-hosting, sign in with `cetra login --url http://localhost:8080` (or your server URL), or pass `--url <URL>` directly to `cetra agents setup`.
 
 3. Setup prints `export` lines, with your server and key in them. Add them to your shell profile. Setup does not edit the profile. The lines look like this:
 
@@ -68,7 +71,7 @@ Each trace has these fields:
 
 pi sends no repository, branch or person, because it has no hook. cetra gets none of them for pi traces.
 
-Use the [Coding agents dashboard template](/docs/tracing/custom-dashboards/) to see API-equivalent cost per session and tool usage.
+Use the [Coding agents dashboard template](/docs/tracing/dashboards/) to see API-equivalent cost per session and tool usage.
 
 ## API-equivalent cost
 
@@ -88,6 +91,6 @@ API-equivalent cost is what the same tokens would cost at API prices. If you use
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
-- [Sessions](/docs/tracing/sessions/): the calls of one pi session.
-- [Custom dashboards](/docs/tracing/custom-dashboards/): build your own cost views, or start from the Coding agents template.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
+- [Sessions](/docs/tracing/sessions-and-users/): the calls of one pi session.
+- [Custom dashboards](/docs/tracing/dashboards/): build your own cost views, or start from the Coding agents template.

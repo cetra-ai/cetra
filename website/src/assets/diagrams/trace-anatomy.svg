@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 320" width="760" height="320" class="cetra-dg-trace">
+  <title>Anatomy of a cetra trace</title>
+  <style>
+    .cetra-dg-trace .bg-card { fill: var(--sl-color-bg); stroke: var(--sl-color-hairline-light); stroke-width: 1.25; }
+    .cetra-dg-trace .bg-llm { fill: var(--sl-color-accent-low); stroke: var(--sl-color-text-accent); stroke-width: 1.25; }
+    .cetra-dg-trace .bg-side { fill: var(--sl-color-bg); stroke: var(--sl-color-hairline-light); stroke-width: 1.25; stroke-dasharray: 4 3; }
+    .cetra-dg-trace .line { stroke: var(--sl-color-hairline-light); stroke-width: 1.5; fill: none; }
+    .cetra-dg-trace .line-accent { stroke: var(--sl-color-text-accent); stroke-width: 1.25; stroke-dasharray: 3 3; fill: none; opacity: 0.75; }
+    .cetra-dg-trace .title { font-family: var(--sl-font); font-size: 13px; font-weight: 600; fill: var(--sl-color-white); }
+    .cetra-dg-trace .meta { font-family: var(--sl-font-mono); font-size: 11px; fill: var(--sl-color-gray-3); }
+    .cetra-dg-trace .badge { font-family: var(--sl-font-mono); font-size: 10.5px; font-weight: 600; fill: var(--sl-color-text-accent); }
+    .cetra-dg-trace .badge-muted { font-family: var(--sl-font-mono); font-size: 10.5px; font-weight: 600; fill: var(--sl-color-gray-2); }
+    .cetra-dg-trace .label { font-family: var(--sl-font); font-size: 11px; font-weight: 600; fill: var(--sl-color-gray-3); letter-spacing: 0.04em; }
+  </style>
+
+  <!-- Section headers -->
+  <text x="20" y="24" class="label">TRACE (1 REQUEST · SHARED TRACE ID)</text>
+  <text x="536" y="24" class="label">ATTACHED CONTEXT</text>
+
+  <!-- Root span -->
+  <rect x="20" y="38" width="470" height="50" rx="8" class="bg-card" />
+  <text x="36" y="60" class="title">support_agent</text>
+  <text x="150" y="60" class="badge-muted">agent</text>
+  <text x="36" y="77" class="meta">root span · 1.82 s · 2,130 tokens · $0.0007 (summed)</text>
+
+  <!-- Tree connectors -->
+  <path d="M 44 88 L 44 282" class="line" />
+  <path d="M 44 126 L 68 126" class="line" />
+  <path d="M 44 178 L 68 178" class="line" />
+  <path d="M 44 230 L 68 230" class="line" />
+  <path d="M 44 282 L 68 282" class="line" />
+
+  <!-- Child 1: retriever -->
+  <rect x="68" y="104" width="422" height="42" rx="7" class="bg-card" />
+  <text x="84" y="123" class="title">search_kb</text>
+  <text x="168" y="123" class="badge-muted">retriever</text>
+  <text x="84" y="138" class="meta">110 ms · top_k=3 passages</text>
+
+  <!-- Child 2: llm -->
+  <rect x="68" y="156" width="422" height="44" rx="7" class="bg-llm" />
+  <text x="84" y="175" class="title">draft_reply</text>
+  <text x="176" y="175" class="badge">llm</text>
+  <text x="84" y="191" class="meta">gpt-4o-mini · 780 ms · 1,240 tokens · $0.0004</text>
+
+  <!-- Child 3: tool -->
+  <rect x="68" y="208" width="422" height="42" rx="7" class="bg-card" />
+  <text x="84" y="227" class="title">lookup_order</text>
+  <text x="188" y="227" class="badge-muted">tool</text>
+  <text x="84" y="242" class="meta">95 ms · order_id="ord_8421"</text>
+
+  <!-- Child 4: llm -->
+  <rect x="68" y="260" width="422" height="44" rx="7" class="bg-llm" />
+  <text x="84" y="279" class="title">final_answer</text>
+  <text x="184" y="279" class="badge">llm</text>
+  <text x="84" y="295" class="meta">gpt-4o-mini · 810 ms · 890 tokens · $0.0003</text>
+
+  <!-- Connectors to side context -->
+  <!-- Trace-level Session/User & Trace Score attach to the trace root -->
+  <path d="M 490 56 L 536 56" class="line-accent" />
+  <path d="M 490 74 L 512 74 L 512 268 L 536 268" class="line-accent" />
+  <!-- Span-level score attaches directly to the draft_reply LLM span -->
+  <path d="M 490 178 L 536 178" class="line-accent" />
+
+  <!-- Side box 1: Session & User -->
+  <rect x="536" y="38" width="204" height="84" rx="8" class="bg-side" />
+  <text x="552" y="60" class="title">Session &amp; User</text>
+  <text x="552" y="80" class="meta">session_id: "chat-42"</text>
+  <text x="552" y="96" class="meta">user_id: "u-17"</text>
+  <text x="552" y="112" class="meta">environment: "production"</text>
+
+  <!-- Side box 2: Span score -->
+  <rect x="536" y="144" width="204" height="68" rx="8" class="bg-side" />
+  <text x="552" y="166" class="title">Span Score</text>
+  <text x="552" y="185" class="meta">faithfulness = 0.94</text>
+  <text x="552" y="201" class="meta">source: llm_judge</text>
+
+  <!-- Side box 3: Trace score -->
+  <rect x="536" y="234" width="204" height="68" rx="8" class="bg-side" />
+  <text x="552" y="256" class="title">Trace Score</text>
+  <text x="552" y="275" class="meta">helpful = true</text>
+  <text x="552" y="291" class="meta">source: end_user</text>
+</svg>

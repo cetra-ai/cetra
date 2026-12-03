@@ -1,0 +1,161 @@
+---
+title: Scores & human annotation
+description: Record programmatic scores from Python, TypeScript, or REST, collect browser user feedback with public keys, define schemas, and run annotation queues.
+---
+
+import Screenshot from "../../../../components/Screenshot.astro";
+import { Aside, TabItem, Tabs } from "@astrojs/starlight/components";
+import evalAnnotationQueue from "../../../../assets/screenshots/eval-annotation-queue.png";
+
+Scores are the shared currency of evaluation in cetra. Whether a quality signal comes from your application code, an end user clicking thumbs down, a human reviewer in an annotation queue, or an automated LLM judge, it is stored as a typed score attached to a **trace**, a **span**, or a **session** — immediately filterable in **Traces**, queryable in **SQL**, and chartable on **Dashboards**.
+
+## Score types and targets
+
+Every score carries a `name` (1–255 bytes; `issue:` is reserved), a target (`trace`, `span`, or `session`), an optional `reason` explanation, and one of four data types:
+
+| Data type | Stored values | SDK auto-inference |
+|---|---|---|
+| `numeric` | Finite float (`value_num`) | `int` / `float` / `number` |
+| `boolean` | `true` / `false` (stored as `1.0` / `0.0`) | `bool` / `boolean` |
+| `categorical` | String `label` (plus optional numeric `value`) | `str` / `string` |
+| `text` | Free-form string (`value_str`) | Explicit `data_type="text"` / `dataType: "text"` required |
+
+## Recording programmatic scores
+
+Use `cetra.score()` (Python) or `score()` (TypeScript) to attach domain checks, conversion outcomes, or custom evaluator results to any trace, span, or session. Scores batch and flush asynchronously in the background with retry and never throw into your application path.
+
+<Tabs syncKey="lang">
+  <TabItem label="Python">
+
+{/* test */}
+```python
+import cetra
+
+cetra.init()
+
+with cetra.span("answer_question", input="How do I export Parquet?") as span:
+    span.set_output("Run `cetra query --format parquet -o out.parquet ...`.")
+    trace_id = span.trace_id
+
+score_id = cetra.score(
+    name="helpfulness",
+    value=0.9,
+    trace_id=trace_id,
+    reason="Answered with the exact CLI flag",
+)
+
+# Reuse the returned UUIDv7 to update the same score later
+cetra.score(
+    score_id=score_id,
+    name="helpfulness",
+    value=1.0,
+    trace_id=trace_id,
+    reason="Verified by reviewer",
+)
+
+cetra.flush()
+```
+
+  </TabItem>
+  <TabItem label="TypeScript">
+
+{/* example:eval-score */}
+```ts
+import { flush, init, score, withSpan } from "@cetra-ai/sdk";
+
+init({ apiKey: process.env.CETRA_API_KEY });
+
+const traceId = withSpan("answer_question", { input: "How do I export Parquet?" }, (span) => {
+  span.setOutput("Run `cetra query --format parquet -o out.parquet ...`.");
+  return span.traceId;
+});
+
+const scoreId = score({
+  name: "helpfulness",
+  value: 0.9,
+  traceId,
+  reason: "Answered with the exact CLI flag",
+});
+
+// Reuse the returned UUIDv7 to update the same score later
+score({
+  scoreId,
+  name: "helpfulness",
+  value: 1.0,
+  traceId,
+  reason: "Verified by reviewer",
+});
+
+await flush();
+```
+
+  </TabItem>
+</Tabs>
+
+- **Targets:** pass `trace_id` (32 lowercase hex) for a trace score, `trace_id` + `span_id` (16 lowercase hex) for a span score, or `session_id` for a session score.
+- **User context & masking:** if `user_id` is omitted, the SDK picks up the active `cetra.context` / `withContext` `user_id`. Both `reason` and `metadata` values pass through your configured `mask` callback.
+- **Idempotency & updates:** scores are last-writer-wins by `score_id`. When you omit `score_id` in the SDK, the SDK mints and returns a UUIDv7 (`cetra.uuid7()` / `uuid7()`); passing that same `score_id` again updates the score in place. Over the [REST API](/docs/reference/api/overview/), omitting `score_id` deterministically updates the existing record for the same `(project, target, name, source, author)`.
+
+## Collecting browser user feedback
+
+To capture thumbs up/down, star ratings, or comments directly from a frontend app without exposing a secret key, use the zero-dependency `@cetra-ai/sdk/browser` entry point together with a **`pk-cetra-`** feedback public key (created in **Settings → API keys**):
+
+{/* untested: runs in a browser against a live server with a pk-cetra- public key */}
+```ts
+import { feedback } from "@cetra-ai/sdk/browser";
+
+const { ok } = await feedback({
+  baseUrl: "https://eu1.cetra.sh",
+  publicKey: "pk-cetra-<YOUR_PUBLIC_KEY>",
+  traceId: currentReply.traceId,
+  name: "user_feedback",
+  value: true,
+  comment: "Solved my CSV export question",
+});
+```
+
+- **Target scope:** `feedback()` takes `traceId` (and optional `spanId`) — sessions are not supported on the public feedback endpoint. `name` defaults to `"user_feedback"`, `comment` is stored as `reason`, and `source` is recorded as `"end_user"`.
+- **Safe for browsers:** uses `keepalive: true`, never throws or retries, supports CORS, and is rate-limited per key and client IP. Resubmitting for the same `(target, name)` with the same public key updates the user's previous feedback in place.
+
+## Score definitions
+
+Ad-hoc scores work out of the box without setup. When you want strict validation, consistent UI controls, or directional color-coding (and automatic **Bad scores** issue detection), create **Score definitions** under **Settings → Score definitions**:
+
+- **Schema fields:** unique `name`, immutable `data_type`, optional `description`, numeric `min_value` / `max_value` bounds, or categorical `{ label, value? }` entries.
+- **Direction (`higher`, `lower`, `none`):** tells dashboards, badges, and issue sources which end of the scale is good. Setting `higher` or `lower` requires `min_value` + `max_value` on numeric definitions and a numeric `value` on every category of a categorical definition (boolean allows direction; text does not).
+- **Enforcement:** once a live definition exists for a name, every write (SDK, REST, browser feedback, evaluators) is validated against its type, bounds, and categories. Archiving a definition (`DELETE`) stops enforcing it without deleting historical scores, and you can restore it later.
+
+## Manual annotation and annotation queues
+
+You can annotate any trace, span, or session directly from its detail panel using the **Annotate** tab (traces and spans share a `Trace` / `Span` toggle; sessions have an **Annotate session** sheet). Manual forms list your live score definitions and edit only your own `human` scores (`Member` role or above).
+
+When a team needs to systematically label dozens or hundreds of production traces — for example, auditing a new prompt rollout or building a ground-truth dataset — use **Annotation queues** (`g` then `r`):
+
+<Screenshot src={evalAnnotationQueue} label="Annotation queues · Relevance review" alt="Annotation queue review screen showing the trace inspection pane on the left and the rubric instructions, correctness and relevance score controls, and Complete and next button on the right." />
+
+### Creating and populating queues
+
+- **Queue setup:** give the queue a name, an immutable target (`trace`, `span`, or `session`), optional Markdown **Instructions** (shown collapsible to reviewers), and the live score definitions in review order.
+- **Adding items:**
+  - Single or checked rows from **Traces**, **Spans**, or **Sessions** (`Add to queue`, idempotent).
+  - Bulk by active filter (`Add matching to queue…` in the toolbar `⋯` menu; evaluation traces are excluded).
+  - Directly from an **Issue** detail page.
+  - Programmatically via Python `client.annotation_queues` or TypeScript `client.annotationQueues` (`create`, `add_items` / `addItems`).
+
+### Reviewing without collisions
+
+Annotation queues use a **single-completion with lease** workflow so multiple reviewers can work the same queue in parallel without duplicating effort:
+
+- Opening `/review/next` (or clicking any `pending` item) atomically claims a **5-minute lease** (renewed automatically every 60 seconds while the tab is open, and released on navigation away). Other reviewers see who currently holds the lease, and **Next** skips leased items.
+- Press **`Ctrl+Enter`** / **`⌘Enter`** to save your scores (tagged with `queue_id`), mark the item `completed`, and advance to the next free item. Press **`Ctrl+Shift+Enter`** / **`⌘⇧Enter`** to jump to the next item without completing, or **Skip** with an optional reason.
+- Completed and skipped items can still have their scores updated or be returned to `pending` via **Reopen**.
+
+<Aside>
+  Reviewer actions require `Member` role or above via browser session or read-write personal access token (API keys can populate queues with `write` scope, but cannot complete reviews).
+</Aside>
+
+## Next steps
+
+- [Evaluators & LLM judges](/docs/evaluation/evaluators/) — automate scoring with deterministic checks, LLM judges, and webhooks.
+- [Online evaluation & issues](/docs/evaluation/online-evaluation-and-issues/) — turn bad scores and user feedback into clustered issues automatically.
+- [Datasets & experiments](/docs/evaluation/datasets-and-experiments/) — turn reviewed traces into versioned benchmark datasets.

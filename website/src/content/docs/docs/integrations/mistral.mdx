@@ -3,7 +3,6 @@ title: Mistral AI
 description: "Trace Mistral AI model calls with cetra from Python, with the OpenInference Mistral instrumentation."
 ---
 
-import { Tabs, TabItem } from "@astrojs/starlight/components";
 import Backing from "../../../../components/Backing.astro";
 
 Trace Mistral AI model calls with cetra from Python, with the OpenInference Mistral instrumentation.
@@ -12,20 +11,11 @@ Trace Mistral AI model calls with cetra from Python, with the OpenInference Mist
 
 ## Install
 
-<Tabs syncKey="lang">
-  <TabItem label="Python">
-
 ```bash
 pip install "cetra-sdk[mistralai]" mistralai
 ```
 
-  </TabItem>
-</Tabs>
-
 ## Set up
-
-<Tabs syncKey="lang">
-  <TabItem label="Python">
 
 {/* untested: calls Mistral AI and needs MISTRAL_API_KEY */}
 ```python
@@ -46,9 +36,6 @@ print(response.choices[0].message.content)
 cetra.flush()
 ```
 
-  </TabItem>
-</Tabs>
-
 ## What you get
 
 - Each chat completion is an `llm` span with the provider `mistral_ai`.
@@ -62,6 +49,6 @@ cetra.flush()
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
 - [Custom model prices](/docs/tracing/cost-and-tokens/#custom-model-prices): price a model the built-in prices do not cover.

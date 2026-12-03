@@ -1,36 +1,205 @@
-/* The holding page's teal (cetra.sh), as Starlight's accent. */
+/* Cetra Brand Polish for Starlight — aligned with src/marketing/styles/tokens.css. */
+
 :root {
-  --sl-color-accent-low: #134e4a;
+  /* Fonts (loaded via @fontsource-variable/* in Header.astro) */
+  --sl-font: "Inter Variable", "Inter", ui-sans-serif, system-ui, sans-serif;
+  --sl-font-mono:
+    "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --cetra-font-display:
+    "Space Grotesk Variable", "Space Grotesk", ui-sans-serif, system-ui, sans-serif;
+
+  /* Dark mode: warm carbon surfaces & stone ink */
+  --sl-color-white: #f5f5f4;
+  --sl-color-gray-1: #e7e5e4;
+  --sl-color-gray-2: #d6d3d1;
+  --sl-color-gray-3: #a8a29e;
+  --sl-color-gray-4: #57534e;
+  --sl-color-gray-5: #2b2b2b;
+  --sl-color-gray-6: #1a1a1a;
+  --sl-color-black: #111111;
+
+  --sl-color-bg: #111111;
+  --sl-color-bg-nav: #141414;
+  --sl-color-bg-sidebar: #141414;
+  --sl-color-bg-inline-code: #1d1d1d;
+  --sl-color-hairline: #222222;
+  --sl-color-hairline-light: #2e2e2e;
+  --sl-color-hairline-shade: #0d0d0d;
+
+  /* Teal accent */
+  --sl-color-accent-low: #0a2e2b;
   --sl-color-accent: #0f766e;
-  --sl-color-accent-high: #ccfbf1;
+  --sl-color-accent-high: #2dd4bf;
+  --sl-color-text-accent: #2dd4bf;
+
+  /* Refined heading scale */
+  --sl-text-h1: 2rem;
+  --sl-text-h2: 1.45rem;
+  --sl-text-h3: 1.1875rem;
+  --sl-text-h4: 1.0625rem;
+  --sl-line-height: 1.7;
+  --sl-line-height-headings: 1.2;
 }
-/* Starlight's 45rem text column clips the reference tables; 60rem fits a four-column table.
-   "On this page" keeps the sidebar width (src/components/TwoColumnContent.astro). */
-@media (min-width: 72rem) {
+
+@media (min-width: 50em) {
   :root {
-    --sl-content-width: 60rem;
+    --sl-text-h1: 2.25rem;
+    --sl-text-h2: 1.55rem;
+    --sl-text-h3: 1.25rem;
+    --sl-text-h4: 1.0625rem;
   }
 }
+
+@media (min-width: 72rem) {
+  :root {
+    --sl-content-width: 54rem;
+  }
+}
+
 :root[data-theme="light"] {
-  --sl-color-accent-low: #ccfbf1;
+  /* Light mode: warm paper & stone ink */
+  --sl-color-white: #1c1917;
+  --sl-color-gray-1: #292524;
+  --sl-color-gray-2: #44403c;
+  --sl-color-gray-3: #57534e;
+  --sl-color-gray-4: #a8a29e;
+  --sl-color-gray-5: #d6d3d1;
+  --sl-color-gray-6: #eeedea;
+  --sl-color-gray-7: #f5f5f4;
+  --sl-color-black: #fafaf9;
+
+  --sl-color-bg: #fafaf9;
+  --sl-color-bg-nav: #ffffff;
+  --sl-color-bg-sidebar: #f5f5f4;
+  --sl-color-bg-inline-code: #eeedea;
+  --sl-color-hairline: #ecebe8;
+  --sl-color-hairline-light: #e5e4e1;
+  --sl-color-hairline-shade: #e5e4e1;
+
+  --sl-color-accent-low: #e6f7f5;
   --sl-color-accent: #0f766e;
-  --sl-color-accent-high: #134e4a;
+  --sl-color-accent-high: #115e59;
+  --sl-color-text-accent: #115e59;
+}
+
+/* Display typography for headings */
+.sl-markdown-content :is(h1, h2, h3, h4),
+h1#_top {
+  font-family: var(--cetra-font-display);
+  letter-spacing: -0.025em;
+}
+
+/* Comfortable reading measure for prose while tables, code, cards and diagrams span full width */
+.sl-markdown-content > :is(p, ul, ol) {
+  max-width: 46rem;
+}
+
+/* Inline code pill */
+.sl-markdown-content :not(pre) > code {
+  border: 1px solid var(--sl-color-hairline-light);
+  border-radius: 0.3125rem;
+  padding: 0.1rem 0.35rem;
+  font-size: 0.85em;
+}
+
+/* Sidebar: subtle accent left bar instead of solid filled pill */
+.sidebar-content a[aria-current="page"],
+.sidebar-content a[aria-current="page"]:hover,
+.sidebar-content a[aria-current="page"]:focus {
+  background-color: color-mix(in srgb, var(--sl-color-text-accent) 11%, transparent);
+  color: var(--sl-color-text-accent);
+  border-inline-start: 2px solid var(--sl-color-text-accent);
+  border-radius: 0 0.375rem 0.375rem 0;
+  font-weight: 500;
+}
+
+/* Hairline callouts */
+.starlight-aside {
+  border: 1px solid var(--sl-color-hairline-light);
+  border-inline-start: 3px solid var(--sl-color-asides-border);
+  border-radius: 0.625rem;
+  background-color: var(--sl-color-bg-nav);
+  padding: 0.9rem 1.1rem;
+}
+.starlight-aside--note {
+  --sl-color-asides-border: var(--sl-color-text-accent);
+  --sl-color-asides-text-accent: var(--sl-color-text-accent);
+}
+
+/* Link cards */
+.sl-link-card {
+  border: 1px solid var(--sl-color-hairline-light);
+  border-radius: 0.625rem;
+  background-color: var(--sl-color-bg-nav);
+  box-shadow: none;
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease;
+}
+.sl-link-card:hover {
+  border-color: var(--sl-color-gray-4);
+  background-color: var(--sl-color-gray-6);
+}
+
+/* Expressive Code frame polish */
+.expressive-code {
+  --ec-brdRad: 0.625rem;
+}
+
+/* Nested tabs: compact segmented pills inside an underlined outer tab bar */
+starlight-tabs starlight-tabs > .tablist-wrapper > [role="tablist"] {
+  display: inline-flex;
+  gap: 0.25rem;
+  padding: 0.2rem;
+  border: 1px solid var(--sl-color-hairline-light);
+  border-radius: 0.5rem;
+  background-color: var(--sl-color-bg-nav);
+}
+starlight-tabs starlight-tabs > .tablist-wrapper > [role="tablist"] .tab > [role="tab"] {
+  padding: 0.25rem 0.75rem;
+  font-size: var(--sl-text-xs);
+  border-radius: 0.35rem;
+  box-shadow: none;
+  color: var(--sl-color-gray-3);
+}
+starlight-tabs
+  starlight-tabs
+  > .tablist-wrapper
+  > [role="tablist"]
+  .tab
+  > [role="tab"][aria-selected="true"] {
+  background-color: var(--sl-color-gray-6);
+  color: var(--sl-color-white);
+  box-shadow: 0 0 0 1px var(--sl-color-hairline-light);
+  font-weight: 500;
+}
+
+/* Tables */
+.sl-markdown-content table {
+  font-size: var(--sl-text-sm);
+}
+.sl-markdown-content th {
+  font-weight: 600;
+  color: var(--sl-color-white);
 }
 
 /* The header is the site's dark bar in both themes (src/components/Header.astro): its search box,
-   theme switch and menu button take Starlight's dark colours. */
+   theme switch and menu button take the warm dark palette. */
 .page > .header,
 header.header {
-  --sl-color-white: hsl(0, 0%, 100%);
-  --sl-color-gray-1: hsl(224, 20%, 94%);
-  --sl-color-gray-2: hsl(224, 6%, 77%);
-  --sl-color-gray-3: hsl(224, 6%, 56%);
-  --sl-color-gray-4: hsl(224, 7%, 36%);
-  --sl-color-gray-5: hsl(224, 10%, 23%);
-  --sl-color-gray-6: hsl(224, 14%, 16%);
-  --sl-color-black: hsl(224, 10%, 10%);
+  --sl-color-white: #f5f5f4;
+  --sl-color-gray-1: #e7e5e4;
+  --sl-color-gray-2: #d6d3d1;
+  --sl-color-gray-3: #a8a29e;
+  --sl-color-gray-4: #57534e;
+  --sl-color-gray-5: #2b2b2b;
+  --sl-color-gray-6: #1b1b1b;
+  --sl-color-black: #141414;
+  --sl-color-bg-nav: #1b1b1b;
   --sl-color-text: var(--sl-color-gray-2);
-  --sl-color-text-accent: #ccfbf1;
+  --sl-color-text-accent: #2dd4bf;
+  --sl-color-accent-low: #0a2e2b;
+  --sl-color-accent-high: #2dd4bf;
   --sl-color-hairline: var(--sl-color-gray-6);
   --sl-color-hairline-light: var(--sl-color-gray-5);
   --sl-color-hairline-shade: #2e2e2e;

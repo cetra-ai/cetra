@@ -54,7 +54,7 @@ export LITELLM_LOCAL_MODEL_COST_MAP=True
 litellm --config config.yaml --port 4000
 ```
 
-Replace `<SK_CETRA_KEY>` with your `sk-cetra-…` API key. See [Send OpenTelemetry](/docs/get-started/opentelemetry/). The proxy appends `/v1/traces` to `OTEL_ENDPOINT` when the URL does not end in it.
+Replace `<SK_CETRA_KEY>` with your `sk-cetra-…` API key. See [Send OpenTelemetry](/docs/get-started/instrument/). The proxy appends `/v1/traces` to `OTEL_ENDPOINT` when the URL does not end in it.
 
 Keep the space in `OTEL_HEADERS` as it is. The proxy sends the value without decoding it, so LiteLLM's documented `%20` would arrive as `Bearer%20` followed by your key, and cetra would refuse it.
 
@@ -84,6 +84,6 @@ An embedding call is an `embedding` span, with its token counts and the cost the
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
 - [LiteLLM](/docs/integrations/litellm/): trace the library when you call it from your own code.

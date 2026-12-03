@@ -26,7 +26,7 @@ export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:8080
 export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer <SK_CETRA_KEY>"
 ```
 
-Replace `<SK_CETRA_KEY>` with your `sk-cetra-…` API key. See [Send OpenTelemetry](/docs/get-started/opentelemetry/).
+Replace `<SK_CETRA_KEY>` with your `sk-cetra-…` API key. See [Send OpenTelemetry](/docs/get-started/instrument/).
 
 {/* untested: shows the tracing setup only; the fixture's pipeline has a registered function and runs with the OpenAI service pointed at a fake model, and this sample needs OPENAI_API_KEY and a running cetra */}
 ```python
@@ -72,5 +72,5 @@ Run the task the way your application does. `enable_tracing=True` is needed for 
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.

@@ -22,16 +22,7 @@ The same shape exists as `@cetra-ai/sdk/anthropic` (takes the `Anthropic` class 
 
 ## Vercel AI SDK
 
-The AI SDK sends spans to the tracer it is given; `aiTelemetry()` hands out one from the cetra provider (scope `ai`) plus your context values as telemetry metadata.
-
-```ts
-// Pass `telemetry` as `experimental_telemetry` to the Vercel AI SDK; the
-// tracer it hands out is the cetra one, so AI spans land in cetra.
-const telemetry = aiTelemetry({ sessionId: "chat-42", functionId: "chat" });
-telemetry.tracer?.startSpan("ai.chat").end();
-```
-
-Full usage with the AI SDK itself:
+The AI SDK sends spans to the tracer it is given; `aiTelemetry()` hands out one from the cetra provider (scope `ai`) plus your context values as telemetry metadata. Pass it as `experimental_telemetry` to AI SDK calls such as `generateText`:
 
 ```ts
 import { aiTelemetry } from "@cetra-ai/sdk";

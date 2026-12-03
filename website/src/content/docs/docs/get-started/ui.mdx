@@ -1,0 +1,62 @@
+---
+title: Navigating the UI
+description: Get oriented in the cetra web UI — workspace layout, live status indicators, the command palette, and the keyboard shortcuts worth learning.
+---
+
+import Screenshot from "../../../../components/Screenshot.astro";
+import uiWorkspace from "../../../../assets/screenshots/ui-workspace.png";
+
+The cetra UI is organized around the workflow of shipping an LLM app: observe traffic, monitor failures, evaluate quality, and query raw data. A new organization comes with its first project and opens directly on its traces; after that, cetra returns you to the last project you opened in each organization.
+
+A project with no traces opens on its first screen until the first trace arrives. **Connect your app** gives the `npx @cetra-ai/cli@latest init` command for that project, **Copy prompt for your coding agent** (see the [quickstart](/docs/get-started/quickstart/)), the [Langfuse](/docs/integrations/from-langfuse/) and [Laminar](/docs/integrations/from-laminar/) migration guides, and **Manual setup**: **Create a secret key**, while the project has no key, and snippets that read the key from environment variables. Running `init` and creating a key need the project admin role. Beside it, or below it on a narrow screen, **Explore the Demo org** opens a sample project. After the setup page, the same screen shows the project's new secret key once.
+
+<Screenshot src={uiWorkspace} label="Workspace · Support bot" alt="The cetra workspace showing the left navigation sidebar, top breadcrumb bar with ingestion dot and command palette, and the traces list." />
+
+## Workspace layout
+
+Every project shares a fixed **left sidebar** and **top bar**:
+
+- **Left sidebar** groups pages into four areas:
+  - **Observe:** *Dashboard*, *Traces*, *Spans*, *Sessions*, *Users*
+  - **Monitor:** *Alerts*, *Issues*
+  - **Evaluate:** *Prompts*, *Playground*, *Evaluators*, *Online rules*, *Issue sources*, *Annotation queues*, *Datasets*, *Experiments*
+  - **Explore:** *SQL*
+- **Live sidebar badges** alert you without switching pages: firing alert counts on *Alerts*, a warning dot on *Online rules* if a rule paused on errors, and active run counts on *Experiments*. Below the groups, **Recent** tracks the last traces, sessions, evaluators, datasets, and experiments you opened.
+- **Top bar** holds the `org / project / page` breadcrumb (with inline switchers and saved-view / dashboard selectors), **Ask AI** (`⌘I`), a **live ingestion dot** (green when spans arrived in the last five minutes; click it to jump to Traces), the **alert bell** when a rule is firing, and the **command palette** (`⌘K`).
+- **Sidebar footer** holds **Theme** (Light/Dark/System, palette, and compact/comfortable density), **Settings** (project and organization settings), and your **account menu** (including toggling local time vs. UTC).
+
+## Jump straight to anything with `⌘K`
+
+Press `⌘K` (`Ctrl+K` on Linux and Windows) from anywhere in an organization to open the command palette:
+
+- **Switch pages, projects, or settings** without touching the mouse.
+- **Paste a trace ID (32 hex chars) or span ID (16 hex chars)** — dashes are stripped automatically — to jump straight to **Open trace** or **Find span**.
+- **Toggle appearance & time zone** (Light/Dark, palette, density, UTC vs. local time) directly from the palette.
+
+## Keyboard shortcuts worth knowing
+
+Press `?` anywhere in the UI to view the full shortcut sheet. These are the ones that save the most time day to day:
+
+| Shortcut | Action | Where |
+|---|---|---|
+| `⌘K` / `Ctrl+K` | Open the command palette | Anywhere |
+| `⌘I` / `Ctrl+I` | Open or close the in-app AI assistant | Project |
+| `?` | Show all keyboard shortcuts | Anywhere |
+| `/` | Focus full-text search | Lists |
+| `f` | Edit the filter expression as text | Lists |
+| `j` / `k` or `↓` / `↑` | Move between rows, spans, or session turns | Lists, trace tree, sessions |
+| `Enter` / `Esc` | Open selected row / close side panel | Lists |
+| `t` | Cycle **Tree**, **Timeline**, and **Transcript** views | Trace view |
+| `0` | Fit the timeline to the full trace | Trace view |
+| `⌘↵` / `Ctrl+Enter` | Run query (SQL) or complete & advance (Annotation queue) | SQL, Annotation queues |
+| `g` then a letter | Jump to any project page (e.g. `g t` Traces, `g d` Dashboard, `g q` SQL) | Project |
+
+Hover any item in the sidebar to see its `g <key>` chord.
+
+## Working in lists and panels
+
+The **Traces**, **Spans**, **Sessions**, and **Users** pages share one consistent interaction model:
+
+- Clicking a row opens a detail panel next to (or below) the list so you can step through items with `j` and `k` without losing your filter state.
+- Every filter, search term, time range, sort, and column layout is encoded in the URL — copy the link to share the exact view with a teammate, or save it under the view menu in the top bar.
+- In a trace view, press `t` to switch between **Tree** (structural nesting and cost/latency), **Timeline** (waterfall durations and parallelism), and **Transcript** (clean turn-by-turn conversation with inline tool calls).

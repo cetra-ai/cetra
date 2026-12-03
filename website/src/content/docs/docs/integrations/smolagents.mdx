@@ -3,7 +3,6 @@ title: smolagents
 description: "Trace Hugging Face smolagents runs with cetra from Python: agent steps, model calls and tools."
 ---
 
-import { Tabs, TabItem } from "@astrojs/starlight/components";
 import Backing from "../../../../components/Backing.astro";
 
 Trace Hugging Face smolagents runs with cetra from Python: agent steps, model calls and tools.
@@ -12,20 +11,11 @@ Trace Hugging Face smolagents runs with cetra from Python: agent steps, model ca
 
 ## Install
 
-<Tabs syncKey="lang">
-  <TabItem label="Python">
-
 ```bash
 pip install "cetra-sdk[smolagents]" "smolagents[openai]"
 ```
 
-  </TabItem>
-</Tabs>
-
 ## Set up
-
-<Tabs syncKey="lang">
-  <TabItem label="Python">
 
 {/* untested: calls OpenAI through smolagents and needs OPENAI_API_KEY */}
 ```python
@@ -54,9 +44,6 @@ agent.run("What is the weather in Paris?")
 cetra.flush()
 ```
 
-  </TabItem>
-</Tabs>
-
 ## What you get
 
 - The run is an `agent` span named after the agent, with a `chain` span per step (`Step 1`, `Step 2`).
@@ -72,6 +59,6 @@ cetra.flush()
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
-- [Online rules](/docs/evaluation/online-rules/): score these traces automatically.
+- [Online rules](/docs/evaluation/online-evaluation-and-issues/): score these traces automatically.

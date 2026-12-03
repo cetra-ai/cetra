@@ -1,0 +1,39 @@
+---
+interface Props {
+  /** Raw SVG markup imported with `?raw`. */
+  svg: string;
+  /** Plain-text description for screen readers, Markdown export, and docs search. */
+  alt: string;
+  /** Optional visible caption rendered beneath the diagram. */
+  caption?: string;
+}
+
+const { svg, alt, caption } = Astro.props;
+---
+
+<figure class="diagram">
+  <div class="diagram-svg" role="img" aria-label={alt} set:html={svg} />
+  {caption && <figcaption>{caption}</figcaption>}
+</figure>
+
+<style>
+  .diagram {
+    margin: 1.5rem 0;
+    padding: 1rem;
+    border: 1px solid var(--sl-color-hairline-light);
+    border-radius: 0.625rem;
+    background-color: var(--sl-color-bg-nav);
+  }
+  .diagram-svg :global(svg) {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    margin: 0 auto;
+  }
+  .diagram figcaption {
+    margin-top: 0.75rem;
+    font-size: var(--sl-text-sm);
+    color: var(--sl-color-gray-3);
+    text-align: center;
+  }
+</style>

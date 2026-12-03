@@ -32,7 +32,7 @@ export PROMPTFOO_DISABLE_SHARING=1
 npx promptfoo eval -c promptfooconfig.yaml --max-concurrency 1
 ```
 
-Replace `<SK_CETRA_KEY>` with your `sk-cetra-…` API key. See [Send OpenTelemetry](/docs/get-started/opentelemetry/).
+Replace `<SK_CETRA_KEY>` with your `sk-cetra-…` API key. See [Send OpenTelemetry](/docs/get-started/instrument/).
 
 The config file needs `tracing: { enabled: true }`. Promptfoo starts its tracing only when the config enables it.
 
@@ -63,5 +63,5 @@ Each test case of the eval is a trace with these spans:
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.

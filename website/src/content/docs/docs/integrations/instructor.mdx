@@ -3,7 +3,6 @@ title: Instructor
 description: "Trace Instructor structured outputs with cetra from Python, with the model call, its tokens and cost."
 ---
 
-import { Tabs, TabItem } from "@astrojs/starlight/components";
 import Backing from "../../../../components/Backing.astro";
 
 Trace Instructor structured outputs with cetra from Python, with the model call, its tokens and cost.
@@ -12,20 +11,11 @@ Trace Instructor structured outputs with cetra from Python, with the model call,
 
 ## Install
 
-<Tabs syncKey="lang">
-  <TabItem label="Python">
-
 ```bash
 pip install "cetra-sdk[instructor,openai]" instructor
 ```
 
-  </TabItem>
-</Tabs>
-
 ## Set up
-
-<Tabs syncKey="lang">
-  <TabItem label="Python">
 
 {/* untested: calls OpenAI through Instructor and needs OPENAI_API_KEY */}
 ```python
@@ -57,9 +47,6 @@ print(user)
 cetra.flush()
 ```
 
-  </TabItem>
-</Tabs>
-
 ## What you get
 
 - The extraction is a tree: an `instructor.create` `chain` span, with the model call as an `llm` span under it.
@@ -75,6 +62,6 @@ cetra.flush()
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
-- [Online rules](/docs/evaluation/online-rules/): score these traces automatically.
+- [Online rules](/docs/evaluation/online-evaluation-and-issues/): score these traces automatically.

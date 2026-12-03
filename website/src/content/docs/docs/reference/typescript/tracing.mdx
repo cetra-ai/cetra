@@ -22,6 +22,8 @@ Use `observe`, `withSpan` and `withLlmSpan` to turn your TypeScript code into sp
 
 {/* example:with-llm-span */}
 ```ts
+import { withLlmSpan } from "@cetra-ai/sdk";
+
 withLlmSpan(
   "chat",
   {

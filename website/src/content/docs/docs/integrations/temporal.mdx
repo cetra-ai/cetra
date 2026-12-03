@@ -3,7 +3,6 @@ title: Temporal
 description: "Trace OpenAI Agents SDK workflows on Temporal with cetra from Python, through Temporal's OpenAI Agents plugin."
 ---
 
-import { Tabs, TabItem } from "@astrojs/starlight/components";
 import Backing from "../../../../components/Backing.astro";
 
 Trace OpenAI Agents SDK workflows on Temporal with cetra from Python, through Temporal's OpenAI Agents plugin.
@@ -12,20 +11,11 @@ Trace OpenAI Agents SDK workflows on Temporal with cetra from Python, through Te
 
 ## Install
 
-<Tabs syncKey="lang">
-  <TabItem label="Python">
-
 ```bash
 pip install cetra-sdk "temporalio-openai-agents[openinference]" temporalio
 ```
 
-  </TabItem>
-</Tabs>
-
 ## Set up
-
-<Tabs syncKey="lang">
-  <TabItem label="Python">
 
 {/* untested: needs a Temporal server and an OpenAI key */}
 ```python
@@ -57,9 +47,6 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-  </TabItem>
-</Tabs>
-
 Set the tracer provider before `cetra.init()`: with `use_global_provider=True`, cetra adds its exporter to the provider you set instead of building its own.
 
 `OpenAIAgentsPlugin(use_otel_instrumentation=True)` instruments the OpenAI Agents SDK itself. `OpenTelemetryPlugin(add_temporal_spans=True)` adds Temporal's own workflow and activity spans. Define your workflows in their own module, not in the one you run: the worker re-imports it, and a workflow defined in `__main__` fails to validate.
@@ -87,6 +74,6 @@ The span shapes are those of the [OpenAI Agents](/docs/integrations/openai-agent
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
-- [Online rules](/docs/evaluation/online-rules/): score these traces automatically.
+- [Online rules](/docs/evaluation/online-evaluation-and-issues/): score these traces automatically.

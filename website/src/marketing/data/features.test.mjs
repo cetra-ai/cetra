@@ -257,6 +257,6 @@ test("groupsFor drops rows and empty groups", () => {
 });
 
 test("docHref", () => {
-  assert.equal(docHref("tracing/traces"), "/docs/tracing/traces/");
+  assert.equal(docHref("tracing/inspecting-traces"), "/docs/tracing/inspecting-traces/");
   assert.equal(docHref("integrations"), "/docs/integrations/");
 });

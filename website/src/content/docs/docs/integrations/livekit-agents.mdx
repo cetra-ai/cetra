@@ -26,7 +26,7 @@ export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:8080
 export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer <SK_CETRA_KEY>"
 ```
 
-Replace `<SK_CETRA_KEY>` with your `sk-cetra-…` API key. See [Send OpenTelemetry](/docs/get-started/opentelemetry/). The exporter reads its endpoint and headers from these variables and appends `/v1/traces`.
+Replace `<SK_CETRA_KEY>` with your `sk-cetra-…` API key. See [Send OpenTelemetry](/docs/get-started/instrument/). The exporter reads its endpoint and headers from these variables and appends `/v1/traces`.
 
 {/* untested: the fixture ran this shape in text mode with a function tool on a local stand-in for the OpenAI API; this sample needs OPENAI_API_KEY and a running cetra */}
 ```python
@@ -84,5 +84,5 @@ The provider is `openai` when the model calls go to `api.openai.com`. cetra maps
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.

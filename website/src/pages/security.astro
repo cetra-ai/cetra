@@ -37,7 +37,7 @@ const protections = [
     <SectionHeading title="Where your data lives" id="sec-where-title" />
     <div class="cards">
       <Card title="Self-hosted">
-        <p>Traces go from your app to your server. Self-hosted cetra sends only an <a href="/docs/self-hosting/telemetry/">anonymous daily heartbeat</a>, which you can turn off, and a licence key is verified offline.</p>
+        <p>Traces go from your app to your server. Self-hosted cetra sends only an <a href="/docs/self-hosting/security-and-telemetry/#telemetry-and-crash-reports">anonymous daily heartbeat</a>, which you can turn off, and a licence key is verified offline.</p>
       </Card>
       <Card title="cetra Cloud">
         <p>Your org lives on a cell in the region you pick when you create it: the EU (eu1), on Hetzner servers with object storage in the EU, or the US (us1), on an OVH server in Virginia with its object storage on that server. Backups stay in the same region.</p>
@@ -60,13 +60,13 @@ const protections = [
       lede="Single sign-on, SCIM provisioning and an audit log come with the self-hosted licence. On cetra Cloud, audit logs and SCIM come with Enterprise, and single sign-on with OpenID Connect with the Teams add-on."
     />
     <div class="cards cards--three">
-      <Card title="Single sign-on" href="/docs/platform/sso/">
+      <Card title="Single sign-on" href="/docs/platform/enterprise-sso-and-audit/#oidc-single-sign-on">
         <p>Each org brings its own identity provider, over OpenID Connect or SAML 2.0, and proves its email domains with a DNS record. Enforce single sign-on for those domains: their passwords and personal access tokens stop working at once.</p>
       </Card>
-      <Card title="SCIM provisioning" href="/docs/platform/scim/">
+      <Card title="SCIM provisioning" href="/docs/platform/enterprise-sso-and-audit/#scim-20-provisioning-okta--entra-id">
         <p>Okta, Entra ID or another identity provider adds and removes members over SCIM 2.0 and sets their roles from its groups. Deprovisioning removes the person from the org and ends their sessions and tokens.</p>
       </Card>
-      <Card title="Audit log" href="/docs/platform/audit-log/">
+      <Card title="Audit log" href="/docs/platform/enterprise-sso-and-audit/#audit-log-and-siem-streaming">
         <p>Sign-ins, members and roles, keys, single sign-on, exports, SQL runs and deletions are recorded on every plan, as ids, never prompts or secrets. Read the log, export it as CSV or NDJSON, or stream it to your SIEM over signed HTTPS.</p>
       </Card>
     </div>
@@ -81,7 +81,7 @@ const protections = [
     <div class="prose">
       <p>Delete by user, by trace, by filter, by project or by org. Deleted data disappears from every view within seconds and, by default, leaves live storage within 24 hours. The bytes are then removed from old files when cetra cleans them up.</p>
       <p>Set retention per project. Days past it are removed.</p>
-      <p><a href="/docs/platform/deletion-and-retention/">How deletion works</a></p>
+      <p><a href="/docs/platform/data-retention-and-deletion/">How deletion works</a></p>
     </div>
   </Section>
 

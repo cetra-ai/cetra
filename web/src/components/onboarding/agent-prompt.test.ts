@@ -32,11 +32,11 @@ it("never contains a key", () => {
   expect(prompt).not.toContain("CETRA_API_KEY=");
 });
 
-it("is the prompt the coding-agent page shows", () => {
+it("is the prompt the quickstart shows", () => {
   const page = readFileSync(
     join(
       dirname(fileURLToPath(import.meta.url)),
-      "../../../../website/src/content/docs/docs/get-started/coding-agent.mdx",
+      "../../../../website/src/content/docs/docs/get-started/quickstart.mdx",
     ),
     "utf8",
   );

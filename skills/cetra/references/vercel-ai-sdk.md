@@ -17,19 +17,10 @@ npm install @cetra-ai/sdk ai @ai-sdk/openai
 The AI SDK sends spans to the tracer you give it. `aiTelemetry()` hands out a tracer from cetra, and adds your session, user, tags and metadata to the telemetry metadata.
 
 ```ts
-import { aiTelemetry, init } from "@cetra-ai/sdk";
+import { aiTelemetry, flush, init } from "@cetra-ai/sdk";
 import { generateText } from "ai";
 import { openai } from "@ai-sdk/openai";
-```
 
-```ts
-// Pass `telemetry` as `experimental_telemetry` to the Vercel AI SDK; the
-// tracer it hands out is the cetra one, so AI spans land in cetra.
-const telemetry = aiTelemetry({ sessionId: "chat-42", functionId: "chat" });
-telemetry.tracer?.startSpan("ai.chat").end();
-```
-
-```ts
 init({ apiKey: process.env.CETRA_API_KEY });
 
 const result = await generateText({
@@ -37,6 +28,8 @@ const result = await generateText({
   prompt: "What is the weather in Paris?",
   experimental_telemetry: aiTelemetry({ sessionId: "chat-42", functionId: "chat" }),
 });
+
+await flush();
 ```
 
 ## Set up (AI SDK 7)
@@ -77,6 +70,6 @@ await generateText({
 
 ## Next
 
-- [Traces](https://cetra.sh/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](https://cetra.sh/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](https://cetra.sh/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
-- [Online rules](https://cetra.sh/docs/evaluation/online-rules/): score these traces automatically.
+- [Online rules](https://cetra.sh/docs/evaluation/online-evaluation-and-issues/): score these traces automatically.
