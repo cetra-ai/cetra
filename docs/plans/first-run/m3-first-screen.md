@@ -77,7 +77,7 @@ P5 docs, specs, changelog, roadmap  (parallel with P1–P4)
 
 P1, P2 and P5 can run in parallel (disjoint files). P3 needs P1 (the `SnippetTabs` props) and P2 (`initCommand`, `firstScreenPrompt`). P4 needs P3.
 
-Setup, once per worktree before the first phase: `export PATH="$HOME/.nvm/versions/node/v26.13.0/bin:$PATH"` (the nvm Node matching `.node-version`; use the installed directory under `~/.nvm/versions/node/` if the name differs), then `pnpm install --frozen-lockfile` at the repo root.
+Setup, once per worktree before the first phase: `export PATH="$HOME/.local/share/nvm/v26.13.0/bin:$PATH"` (the nvm Node matching `.node-version`), then `pnpm install --frozen-lockfile` at the repo root.
 
 Machine load rule for every phase: run only the touched tests while iterating (`pnpm --dir web exec vitest run <paths> --maxWorkers=8`), plus `pnpm --dir web exec tsc -b` and Biome on the touched files (`pnpm exec biome check <paths>` from the repo root). The full `just check` runs once at the end of the plan on the heavy-run host, not in the phases.
 
