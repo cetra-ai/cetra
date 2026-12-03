@@ -74,6 +74,7 @@ Errors use the problem-details format (RFC 7807) with the content type `applicat
 | `internal` | 500 | A server error. |
 | `busy` | 503 | The server is overloaded; retry. |
 | `restore_mode` | 503 | The server runs in restore mode, which turns off calls that leave the machine. |
+| `slug_unavailable` | 503 | An organization creation by the control plane found no free slug; retry. |
 
 ## Pagination
 
