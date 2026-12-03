@@ -12,7 +12,7 @@ use cetra_core::message::{Message, Part};
 use cetra_core::score::{Score, ScoreTarget, ScoreValue};
 use cetra_core::span::Span;
 use cetra_server::api::account::{
-    AuthConfig, Me, OrgMembership, OrgRole, Project, SetupResponse, SignupResponse,
+    AuthConfig, CreatedOrg, Me, OrgMembership, OrgRole, Project, SetupResponse, SignupResponse,
 };
 use cetra_server::api::admin::{AdminLicense, AdminSettings, AdminUser, CreatedAdminUser};
 use cetra_server::api::alerts::{AlertEvent, AlertRule, IssueAlertPreview, NotificationChannel};
@@ -410,6 +410,7 @@ fn static_files_match_their_types() {
     roundtrip::<Me>("static/me.json");
     roundtrip::<Page<OrgMembership>>("static/orgs.json");
     roundtrip::<OrgMembership>("static/org.json");
+    roundtrip::<CreatedOrg>("static/org-created.json");
     roundtrip::<OrgEntitlements>("static/org-entitlements.json");
     roundtrip::<OrgUsage>("static/org-usage.json");
     roundtrip::<ProjectsActivity>("static/projects-activity.json");
@@ -763,6 +764,7 @@ fn generated_files_roundtrip() {
             "post_api_key" => roundtrip::<CreatedApiKey>(&example.file),
             "list_personal_tokens" => roundtrip::<Page<PersonalToken>>(&example.file),
             "post_personal_token" => roundtrip::<CreatedPersonalToken>(&example.file),
+            "post_org" => roundtrip::<CreatedOrg>(&example.file),
             "post_facets" => roundtrip::<FacetsResponse>(&example.file),
             "run_sql" => roundtrip::<SqlQueryResult>(&example.file),
             "query_widget" => roundtrip::<WidgetQueryResponse>(&example.file),

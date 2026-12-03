@@ -29,6 +29,7 @@ Do not edit `responses/`, `manifest.json` or `static/sql-result.json` by hand. R
 | Org | `01900000-0000-7000-8000-000000000010`, slug `acme`, name `Acme` |
 | Project | `01900000-0000-7000-8000-000000000001`, slug `support-bot`, name `Support bot`, retention 30 days |
 | Second project | `01900000-0000-7000-8000-000000000002`, slug `playground`, name `Playground` |
+| First project | `01900000-0000-7000-8000-000000000003`, slug `default`, name `Default`. `org-created.json` uses it; it is not in the dataset |
 | User | `01900000-0000-7000-8000-000000000100`, `ada@example.com`, `Ada Example`, instance admin, org owner |
 | Member | `01900000-0000-7000-8000-000000000101`, `bob@example.com`, `Bob Example`, org member. Used by the member examples |
 | API key | `01900000-0000-7000-8000-000000000200`, prefix `sk-cetra-EXAMPL`. `api-key-created.json` uses the same synthetic `sk-cetra-EXAMPLE0…` secret as `setup-response.json`. It is not a live key |

@@ -95,6 +95,10 @@ pub(crate) enum ApiError {
     /// The org's owner cannot be that user (disabled or instance admin). Problem `owner_not_allowed`.
     #[error("owner not allowed")]
     OwnerNotAllowed,
+    /// The control plane's org creation found no free slug (503, D-FR-2). Problem
+    /// `slug_unavailable`; the control plane retries.
+    #[error("slug unavailable")]
+    SlugUnavailable,
     /// The resource does not exist.
     #[error("not found")]
     NotFound,
@@ -224,6 +228,10 @@ impl ApiError {
                 Problem::new(ProblemCode::PlanRequired, Some((*detail).to_owned()))
             }
             Self::OwnerNotAllowed => Problem::new(ProblemCode::OwnerNotAllowed, None),
+            Self::SlugUnavailable => Problem::new(
+                ProblemCode::SlugUnavailable,
+                Some("no free slug was found for the organization; retry".to_owned()),
+            ),
             Self::NotFound => not_found_problem(),
             Self::Conflict { detail } => {
                 Problem::new(ProblemCode::Conflict, Some((*detail).to_owned()))
@@ -353,6 +361,7 @@ impl ApiError {
                 headers.insert(header("ratelimit-reset"), seconds);
             }
             Self::Unavailable { .. }
+            | Self::SlugUnavailable
             | Self::Query(RunError::Busy)
             | Self::Sql(RunError::Busy)
             | Self::QueryAt {
@@ -803,6 +812,20 @@ mod tests {
             .await
             .unwrap();
         (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[tokio::test]
+    async fn slug_unavailable_is_503_with_retry_after() {
+        let response = ApiError::SlugUnavailable.into_response();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.headers().get(RETRY_AFTER).unwrap(), "1");
+        let (status, problem) = problem_of(ApiError::SlugUnavailable).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(problem.code, ProblemCode::SlugUnavailable);
+        assert_eq!(
+            problem.detail.as_deref(),
+            Some("no free slug was found for the organization; retry")
+        );
     }
 
     #[tokio::test]

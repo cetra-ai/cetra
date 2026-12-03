@@ -13,6 +13,11 @@ pub(crate) const COMPLETION_TIMEOUT_DEFAULT_S: u32 = 60;
 pub(crate) const COMPLETION_TIMEOUT_MIN_S: u32 = 10;
 pub(crate) const COMPLETION_TIMEOUT_MAX_S: u32 = 3600;
 
+/// Name of an org's first project when none is given (D-FR-1).
+pub(crate) const FIRST_PROJECT_NAME: &str = "Default";
+/// Slug of an org's first project when no name is given (D-FR-1).
+pub(crate) const FIRST_PROJECT_SLUG: &str = "default";
+
 /// A `projects` row. Of `settings`, only `trace_completion_timeout_s` is read (D-I-7).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProjectRow {

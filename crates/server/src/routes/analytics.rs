@@ -281,6 +281,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn creating_an_org_sends_org_and_project_created() {
+        // The org's first project is created with the org (D-FR-1), so both events reach
+        // PostHog from the one request.
+        let receiver = Receiver::start(200).await;
+        let app = posthog_app(&receiver).await;
+        let seeded = app.seed().await;
+        let created = app
+            .request(Method::POST, "/api/v1/orgs")
+            .header("cookie", &seeded.cookie)
+            .json(&json!({ "name": "Widgets" }))
+            .send()
+            .await;
+        assert_eq!(created.status, StatusCode::CREATED);
+        assert_eq!(
+            wait_for_named(&receiver, "org.created", 1, Duration::from_secs(2)).await,
+            1
+        );
+        assert_eq!(
+            wait_for_named(&receiver, "project.created", 1, Duration::from_secs(2)).await,
+            1
+        );
+    }
+
+    #[tokio::test]
     async fn without_posthog_events_are_dropped_without_lookups() {
         // No sink: the events are validated and answered 204, and no org or project is
         // looked up.

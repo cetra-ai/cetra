@@ -12,16 +12,19 @@ use serde::{Deserialize, Serialize};
 use crate::analytics::actor::Actor;
 use crate::analytics::catalog::Event as CatalogEvent;
 use crate::analytics::record;
-use crate::api::account::{CreateOrgRequest, OrgMembership, OrgRole, UpdateOrgRequest};
+use crate::api::account::{CreateOrgRequest, CreatedOrg, OrgMembership, OrgRole, UpdateOrgRequest};
 use crate::api::common::{FieldError, Page, PageParams, ProblemCode};
-use crate::audit::catalog::OrgAction;
+use crate::audit::catalog::{OrgAction, ProjectAction};
 use crate::audit::{self, Event, TargetKind};
 use crate::auth::principal::{self, Principal};
+use crate::auth::roles::Role;
 use crate::http::AppState;
 use crate::http::access::{Access, OrgAccess, RouteDef};
 use crate::http::error::{self, ApiError};
 use crate::meta::members::add_org_member;
 use crate::meta::orgs::{self, OrgRow, SlugError};
+use crate::meta::projects::{self, FIRST_PROJECT_NAME, FIRST_PROJECT_SLUG};
+use crate::routes::projects::project_json;
 use cetra_core::ids::OrgId;
 
 /// Org routes. Any signed-in caller may list and create orgs (spec 08).
@@ -103,10 +106,18 @@ async fn create_org(
     if let Some(slug) = &body.slug {
         orgs::validate_slug(slug).map_err(slug_error)?;
     }
+    let project_name = body
+        .project_name
+        .as_deref()
+        .map(|value| {
+            trimmed_name(value)
+                .map_err(|_| field_error("project_name", "must be 1 to 100 characters"))
+        })
+        .transpose()?;
     let user_id = user.id;
     let slug = body.slug;
     let now = state.clock.now_ns();
-    let org = state
+    let (org, project) = state
         .meta
         .write(move |conn| {
             Box::pin(async move {
@@ -118,6 +129,31 @@ async fn create_org(
                     }
                 };
                 add_org_member(conn, org.id, user_id, OrgRole::Owner, now).await?;
+                // D-FR-1: the first project is created with the org, and is not counted
+                // against `max_projects`.
+                let project = match &project_name {
+                    Some(project_name) => {
+                        projects::insert_project_with_derived_slug(
+                            conn,
+                            org.id,
+                            project_name,
+                            None,
+                            now,
+                        )
+                        .await?
+                    }
+                    None => {
+                        projects::insert_project(
+                            conn,
+                            org.id,
+                            FIRST_PROJECT_NAME,
+                            FIRST_PROJECT_SLUG,
+                            None,
+                            now,
+                        )
+                        .await?
+                    }
+                };
                 audit::record(
                     conn,
                     &ctx,
@@ -127,7 +163,17 @@ async fn create_org(
                     now,
                 )
                 .await?;
-                Ok(org)
+                audit::record(
+                    conn,
+                    &ctx,
+                    Event::new(ProjectAction::Created)
+                        .org(org.id)
+                        .project(project.id)
+                        .target(TargetKind::Project, project.id),
+                    now,
+                )
+                .await?;
+                Ok((org, project))
             })
         })
         .await?;
@@ -136,9 +182,25 @@ async fn create_org(
         &CatalogEvent::OrgCreated,
         &Actor::principal(&principal),
     );
+    // The creator is the org's owner, whose effective project role is admin.
+    record(
+        &state,
+        &CatalogEvent::ProjectCreated,
+        &Actor {
+            org_id: Some(org.id),
+            org_role: Some(OrgRole::Owner),
+            ..Actor::principal(&principal)
+        },
+    );
     Ok((
         StatusCode::CREATED,
-        error::Json(membership(&org, OrgRole::Owner)),
+        error::Json(CreatedOrg {
+            id: org.id,
+            slug: org.slug,
+            name: org.name,
+            role: OrgRole::Owner,
+            project: project_json(&project, Some(Role::Admin)),
+        }),
     )
         .into_response())
 }
@@ -283,7 +345,7 @@ mod tests {
     use crate::api::common::ProblemCode;
     use crate::auth::session::start_session;
     use crate::meta::users::{NewUser, insert_user};
-    use crate::test_support::{TestApp, capture_logs};
+    use crate::test_support::{TestApp, TestResponse, capture_logs, set_limits};
 
     fn cookie_pair(set_cookie: &axum::http::HeaderValue) -> String {
         set_cookie
@@ -598,5 +660,148 @@ mod tests {
         assert_eq!(bad.status, 400);
         assert_eq!(bad.problem().errors[0].field, "cursor");
         assert!(!String::from_utf8_lossy(&bad.body).contains("!!!"));
+    }
+
+    async fn create_org_as(app: &TestApp, cookie: &str, body: serde_json::Value) -> TestResponse {
+        app.request(Method::POST, "/api/v1/orgs")
+            .header(header::COOKIE.as_str(), cookie)
+            .json(&body)
+            .send()
+            .await
+    }
+
+    #[tokio::test]
+    async fn a_new_org_comes_with_a_default_project() {
+        let app = TestApp::new().await;
+        let (_, ada) = signed_in(&app, "ada@example.com").await;
+        let created = create_org_as(&app, &ada, serde_json::json!({ "name": "Widgets" })).await;
+        assert_eq!(created.status, 201);
+        let created: CreatedOrg = created.json();
+        assert_eq!(created.role, OrgRole::Owner);
+        assert_eq!(created.project.org_id, created.id);
+        assert_eq!(created.project.slug, "default");
+        assert_eq!(created.project.name, "Default");
+        assert_eq!(created.project.role, Some(OrgRole::Admin));
+
+        let listed = app
+            .request(Method::GET, "/api/v1/orgs/widgets/projects")
+            .header(header::COOKIE.as_str(), &ada)
+            .send()
+            .await;
+        assert_eq!(listed.status, 200);
+        let listed: Page<crate::api::account::Project> = listed.json();
+        assert_eq!(listed.data.len(), 1);
+        assert_eq!(listed.data[0].id, created.project.id);
+    }
+
+    #[tokio::test]
+    async fn the_project_name_names_the_first_project() {
+        let app = TestApp::new().await;
+        let (_, ada) = signed_in(&app, "ada@example.com").await;
+        let widgets = create_org_as(
+            &app,
+            &ada,
+            serde_json::json!({ "name": "Widgets", "project_name": "  Support bot  " }),
+        )
+        .await;
+        assert_eq!(widgets.status, 201);
+        let widgets: CreatedOrg = widgets.json();
+        assert_eq!(widgets.project.name, "Support bot");
+        assert_eq!(widgets.project.slug, "support-bot");
+
+        // `settings` is a reserved project slug (spec 11), so the derived one takes `-1`.
+        let gadgets = create_org_as(
+            &app,
+            &ada,
+            serde_json::json!({ "name": "Gadgets", "project_name": "Settings" }),
+        )
+        .await;
+        assert_eq!(gadgets.status, 201);
+        let gadgets: CreatedOrg = gadgets.json();
+        assert_eq!(gadgets.project.name, "Settings");
+        assert_eq!(gadgets.project.slug, "settings-1");
+    }
+
+    #[tokio::test]
+    async fn a_bad_project_name_is_a_field_error_and_creates_nothing() {
+        let app = TestApp::new().await;
+        let (_, ada) = signed_in(&app, "ada@example.com").await;
+        for project_name in ["   ".to_owned(), "x".repeat(101)] {
+            let bad = create_org_as(
+                &app,
+                &ada,
+                serde_json::json!({ "name": "Widgets", "project_name": project_name }),
+            )
+            .await;
+            assert_eq!(bad.status, 400);
+            assert_eq!(bad.problem().errors[0].field, "project_name");
+        }
+
+        let listed = app
+            .request(Method::GET, "/api/v1/orgs")
+            .header(header::COOKIE.as_str(), &ada)
+            .send()
+            .await;
+        let listed: Page<OrgMembership> = listed.json();
+        assert!(listed.data.is_empty());
+    }
+
+    #[tokio::test]
+    async fn org_and_project_creation_are_recorded() {
+        let app = TestApp::new().await;
+        let (_, ada) = signed_in(&app, "ada@example.com").await;
+        let (created, logs) = capture_logs(async {
+            create_org_as(
+                &app,
+                &ada,
+                serde_json::json!({ "name": "Widgets", "project_name": "Support bot" }),
+            )
+            .await
+        })
+        .await;
+        assert_eq!(created.status, 201);
+        let created: CreatedOrg = created.json();
+
+        assert_eq!(
+            audit_rows(&app, "org.created").await,
+            vec![(Some(created.id.to_string()), serde_json::json!({}))]
+        );
+        assert_eq!(
+            audit_rows(&app, "project.created").await,
+            vec![(Some(created.project.id.to_string()), serde_json::json!({}))]
+        );
+        let project_org: String =
+            sqlx::query_scalar("SELECT org_id FROM audit_events WHERE action = 'project.created'")
+                .fetch_one(app.state.meta.reader())
+                .await
+                .unwrap();
+        assert_eq!(project_org, created.id.to_string());
+        assert!(!logs.contains("Widgets"));
+        assert!(!logs.contains("Support bot"));
+        assert!(!logs.contains("ada@example.com"));
+    }
+
+    #[tokio::test]
+    async fn the_first_project_counts_toward_max_projects_afterwards() {
+        let app = TestApp::new().await;
+        let (_, ada) = signed_in(&app, "ada@example.com").await;
+        let created = create_org_as(&app, &ada, serde_json::json!({ "name": "Widgets" })).await;
+        assert_eq!(created.status, 201);
+        let created: CreatedOrg = created.json();
+
+        set_limits(
+            &app,
+            created.id,
+            "2026-01-01T00:00:00Z",
+            &serde_json::json!({"max_projects": 1}),
+        );
+        let refused = app
+            .request(Method::POST, "/api/v1/orgs/widgets/projects")
+            .header(header::COOKIE.as_str(), &ada)
+            .json(&serde_json::json!({ "name": "Second" }))
+            .send()
+            .await;
+        assert_eq!(refused.status, 403);
+        assert_eq!(refused.problem().code, ProblemCode::PlanLimit);
     }
 }

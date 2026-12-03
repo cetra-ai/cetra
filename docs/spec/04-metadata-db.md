@@ -100,6 +100,8 @@ CREATE TABLE email_verifications (
 
 A new invite for the same (org, email) replaces the pending one (D147).
 
+Every new org is created with its first project in the same transaction (D-FR-1): the control plane's provisioning call, `POST /api/v1/orgs`, the password setup and `[init]`. Its name is the one given (`POST /api/v1/orgs`'s `project_name`, the setup form, `init.project`), else "Default" with slug `default`. It is created before entitlements apply and never counts against `max_projects` at creation. Orgs created before this change may have no project.
+
 ## Keys & credentials
 
 ```sql

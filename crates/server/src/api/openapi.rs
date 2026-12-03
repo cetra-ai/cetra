@@ -24,7 +24,7 @@ use utoipa::openapi::{Content, InfoBuilder, OpenApi, OpenApiBuilder, Ref, RefOr,
 use utoipa::{IntoParams, PartialSchema, ToSchema};
 
 use super::account::{
-    AuthConfig, ChangePasswordRequest, CreateOrgRequest, CreateProjectRequest,
+    AuthConfig, ChangePasswordRequest, CreateOrgRequest, CreateProjectRequest, CreatedOrg,
     ForgotPasswordRequest, LoginRequest, Me, OrgMembership, Project, ResendVerificationRequest,
     ResetPasswordRequest, SetupRequest, SetupResponse, SignupRequest, SignupResponse,
     UpdateMeRequest, UpdateOrgRequest, UpdateProjectRequest, User, VerifyEmailRequest,
@@ -351,6 +351,7 @@ pub(crate) fn collect_schemas() -> SchemaSet {
     set.insert_page::<InternalDrop>("InternalDropPage");
     set.insert::<Feature>();
     set.insert::<OrgMembership>();
+    set.insert::<CreatedOrg>();
     set.insert::<CreateOrgRequest>();
     set.insert::<UpdateOrgRequest>();
     set.insert::<CreateProjectRequest>();
@@ -2424,10 +2425,13 @@ fn project_paths(paths: PathsBuilder) -> PathsBuilder {
         ))
         .build();
     let post_org = operation("post_org", "orgs", "Create an organization")
+        .description(Some(
+            "Creates the org and its first project in one transaction: named `project_name`, else \"Default\" with slug `default`. A derived org slug takes the first free of `<slug>`, `<slug>-2` … `<slug>-99`; an explicit slug that is taken answers 409.",
+        ))
         .request_body(Some(json_body("CreateOrgRequest")))
         .responses(responses(
             "201",
-            json_of::<OrgMembership>("The new organization. The caller is its owner."),
+            json_of::<CreatedOrg>("The new organization, with its first project. The caller is its owner."),
             &[400, 401, 403, 409, 429],
         ))
         .build();
@@ -2587,7 +2591,7 @@ fn project_paths(paths: PathsBuilder) -> PathsBuilder {
     .build();
     let post_internal_org = operation("post_internal_org", "internal", "Create an org")
         .description(Some(
-            "Needs a `control_plane` bearer token with the `orgs` scope. The id is the control plane's, and it is a UUIDv7. An existing id answers 200 with the stored org and changes nothing. A new id creates the org and makes the owner its owner: a new user is created verified without a password, and an existing user is reused. A disabled user or an instance admin cannot be the owner (422 `owner_not_allowed`). An id that is being deleted, or was deleted, answers 409 `conflict`; a deleted id is never reused.",
+            "Needs a `control_plane` bearer token with the `orgs` scope. The id is the control plane's, and it is a UUIDv7. An existing id answers 200 with the stored org and changes nothing. A new id creates the org and makes the owner its owner: a new user is created verified without a password, and an existing user is reused. A disabled user or an instance admin cannot be the owner (422 `owner_not_allowed`). An id that is being deleted, or was deleted, answers 409 `conflict`; a deleted id is never reused. The slug is derived from the name; when it is taken, or the name has no ASCII letters or digits, a random suffix is added. When no free slug is found the call answers 503 `slug_unavailable`, which may be retried. The org is created with its first project, \"Default\" (slug `default`).",
         ))
         .securities(Some(vec![SecurityRequirement::new(
             "bearer",
@@ -2602,7 +2606,7 @@ fn project_paths(paths: PathsBuilder) -> PathsBuilder {
                     json_of::<InternalOrg>("The org with this id already exists."),
                 ),
             ],
-            &[400, 401, 403, 409, 422, 429],
+            &[400, 401, 403, 409, 422, 429, 503],
         ))
         .build();
     let delete_internal_org = operation("delete_internal_org", "internal", "Drop an org")
@@ -2739,7 +2743,7 @@ fn project_paths(paths: PathsBuilder) -> PathsBuilder {
         "Look up a user's memberships",
     )
     .description(Some(
-        "Needs a `control_plane` bearer token with the `members` scope. The user is the one whose OIDC subject at the control plane's provider (`entitlements.control_plane_provider`) matches `subject`; when no identity has the subject, the user with `email`. Lists the user's active orgs sorted by slug. An unknown user answers 200 with no orgs; an invalid email answers 400 only when the subject finds no user.",
+        "Needs a `control_plane` bearer token with the `members` scope. The user is the one whose OIDC subject at the control plane's provider (`entitlements.control_plane_provider`) matches `subject`; when no identity has the subject, the user with `email`. Lists the user's active orgs sorted by slug, each with its id, slug, name and the user's role. An unknown user answers 200 with no orgs; an invalid email answers 400 only when the subject finds no user.",
     ))
     .securities(Some(internal_user_security()))
     .request_body(Some(json_body("MembershipLookupRequest")))

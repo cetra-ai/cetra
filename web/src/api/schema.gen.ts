@@ -499,7 +499,7 @@ export interface paths {
         put?: never;
         /**
          * Look up a user's memberships
-         * @description Needs a `control_plane` bearer token with the `members` scope. The user is the one whose OIDC subject at the control plane's provider (`entitlements.control_plane_provider`) matches `subject`; when no identity has the subject, the user with `email`. Lists the user's active orgs sorted by slug. An unknown user answers 200 with no orgs; an invalid email answers 400 only when the subject finds no user.
+         * @description Needs a `control_plane` bearer token with the `members` scope. The user is the one whose OIDC subject at the control plane's provider (`entitlements.control_plane_provider`) matches `subject`; when no identity has the subject, the user with `email`. Lists the user's active orgs sorted by slug, each with its id, slug, name and the user's role. An unknown user answers 200 with no orgs; an invalid email answers 400 only when the subject finds no user.
          */
         post: operations["post_internal_membership_lookup"];
         delete?: never;
@@ -519,7 +519,7 @@ export interface paths {
         put?: never;
         /**
          * Create an org
-         * @description Needs a `control_plane` bearer token with the `orgs` scope. The id is the control plane's, and it is a UUIDv7. An existing id answers 200 with the stored org and changes nothing. A new id creates the org and makes the owner its owner: a new user is created verified without a password, and an existing user is reused. A disabled user or an instance admin cannot be the owner (422 `owner_not_allowed`). An id that is being deleted, or was deleted, answers 409 `conflict`; a deleted id is never reused.
+         * @description Needs a `control_plane` bearer token with the `orgs` scope. The id is the control plane's, and it is a UUIDv7. An existing id answers 200 with the stored org and changes nothing. A new id creates the org and makes the owner its owner: a new user is created verified without a password, and an existing user is reused. A disabled user or an instance admin cannot be the owner (422 `owner_not_allowed`). An id that is being deleted, or was deleted, answers 409 `conflict`; a deleted id is never reused. The slug is derived from the name; when it is taken, or the name has no ASCII letters or digits, a random suffix is added. When no free slug is found the call answers 503 `slug_unavailable`, which may be retried. The org is created with its first project, "Default" (slug `default`).
          */
         post: operations["post_internal_org"];
         delete?: never;
@@ -1016,7 +1016,10 @@ export interface paths {
         /** List organizations */
         get: operations["list_orgs"];
         put?: never;
-        /** Create an organization */
+        /**
+         * Create an organization
+         * @description Creates the org and its first project in one transaction: named `project_name`, else "Default" with slug `default`. A derived org slug takes the first free of `<slug>`, `<slug>-2` … `<slug>-99`; an explicit slug that is taken answers 409.
+         */
         post: operations["post_org"];
         delete?: never;
         options?: never;
@@ -6015,6 +6018,11 @@ export interface components {
         CreateOrgRequest: {
             /** @description Display name. Trimmed to 1–100 characters. */
             name: string;
+            /**
+             * @description Name of the org's first project. Trimmed to 1–100 characters; its slug is derived from
+             *     it. Absent names it "Default", slug `default` (D-FR-1).
+             */
+            project_name?: string;
             /** @description URL slug. Absent derives one from the name. */
             slug?: string;
         };
@@ -6159,6 +6167,19 @@ export interface components {
             accept_url: string;
             /** @description The pending invitation. */
             invite: components["schemas"]["Invite"];
+        };
+        /** @description `POST /api/v1/orgs`: the new org, the caller's role (owner) and its first project (D-FR-1). */
+        CreatedOrg: {
+            /** @description Org id. */
+            id: components["schemas"]["OrgId"];
+            /** @description Display name. */
+            name: string;
+            /** @description The org's first project. */
+            project: components["schemas"]["Project"];
+            /** @description The caller's role: always `owner`. */
+            role: components["schemas"]["OrgRole"];
+            /** @description URL slug. */
+            slug: string;
         };
         /** @description `POST /api/v1/me/tokens`. The response is the only place the secret appears. */
         CreatedPersonalToken: {
@@ -8667,6 +8688,8 @@ export interface components {
         };
         /** @description One active org the user belongs to. */
         MembershipOrg: {
+            /** @description The org's display name (D-FR-10). */
+            name: string;
             /**
              * Format: uuid
              * @description The org id.
@@ -9697,7 +9720,7 @@ export interface components {
          *     Spec 09 § Conventions. Later endpoints add codes.
          * @enum {string}
          */
-        ProblemCode: "bad_request" | "invalid_filter" | "query_failed" | "query_timeout" | "query_too_large" | "too_many_traces" | "too_many_items" | "busy" | "restore_mode" | "unauthorized" | "forbidden" | "sso_required" | "email_not_verified" | "plan_limit" | "plan_required" | "scim_managed" | "owner_not_allowed" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "range_not_satisfiable" | "conflict" | "authorization_pending" | "slow_down" | "access_denied" | "expired_token" | "quota_exceeded" | "rate_limited" | "internal";
+        ProblemCode: "bad_request" | "invalid_filter" | "query_failed" | "query_timeout" | "query_too_large" | "too_many_traces" | "too_many_items" | "busy" | "restore_mode" | "slug_unavailable" | "unauthorized" | "forbidden" | "sso_required" | "email_not_verified" | "plan_limit" | "plan_required" | "scim_managed" | "owner_not_allowed" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "range_not_satisfiable" | "conflict" | "authorization_pending" | "slow_down" | "access_denied" | "expired_token" | "quota_exceeded" | "rate_limited" | "internal";
         /**
          * @description A project the caller can see.
          *
@@ -13933,6 +13956,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            /** @description The server is busy or a dependency is unavailable. Retry later. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
         };
     };
     delete_internal_org: {
@@ -15938,13 +15970,13 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The new organization. The caller is its owner. */
+            /** @description The new organization, with its first project. The caller is its owner. */
             201: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["OrgMembership"];
+                    "application/json": components["schemas"]["CreatedOrg"];
                 };
             };
             /** @description The request is malformed or a filter is invalid. */

@@ -1506,7 +1506,7 @@
           "internal"
         ],
         "summary": "Look up a user's memberships",
-        "description": "Needs a `control_plane` bearer token with the `members` scope. The user is the one whose OIDC subject at the control plane's provider (`entitlements.control_plane_provider`) matches `subject`; when no identity has the subject, the user with `email`. Lists the user's active orgs sorted by slug. An unknown user answers 200 with no orgs; an invalid email answers 400 only when the subject finds no user.",
+        "description": "Needs a `control_plane` bearer token with the `members` scope. The user is the one whose OIDC subject at the control plane's provider (`entitlements.control_plane_provider`) matches `subject`; when no identity has the subject, the user with `email`. Lists the user's active orgs sorted by slug, each with its id, slug, name and the user's role. An unknown user answers 200 with no orgs; an invalid email answers 400 only when the subject finds no user.",
         "operationId": "post_internal_membership_lookup",
         "requestBody": {
           "content": {
@@ -1583,7 +1583,7 @@
           "internal"
         ],
         "summary": "Create an org",
-        "description": "Needs a `control_plane` bearer token with the `orgs` scope. The id is the control plane's, and it is a UUIDv7. An existing id answers 200 with the stored org and changes nothing. A new id creates the org and makes the owner its owner: a new user is created verified without a password, and an existing user is reused. A disabled user or an instance admin cannot be the owner (422 `owner_not_allowed`). An id that is being deleted, or was deleted, answers 409 `conflict`; a deleted id is never reused.",
+        "description": "Needs a `control_plane` bearer token with the `orgs` scope. The id is the control plane's, and it is a UUIDv7. An existing id answers 200 with the stored org and changes nothing. A new id creates the org and makes the owner its owner: a new user is created verified without a password, and an existing user is reused. A disabled user or an instance admin cannot be the owner (422 `owner_not_allowed`). An id that is being deleted, or was deleted, answers 409 `conflict`; a deleted id is never reused. The slug is derived from the name; when it is taken, or the name has no ASCII letters or digits, a random suffix is added. When no free slug is found the call answers 503 `slug_unavailable`, which may be retried. The org is created with its first project, \"Default\" (slug `default`).",
         "operationId": "post_internal_org",
         "requestBody": {
           "content": {
@@ -1668,6 +1668,16 @@
           },
           "429": {
             "description": "Too many requests.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server is busy or a dependency is unavailable. Retry later.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4290,6 +4300,7 @@
           "orgs"
         ],
         "summary": "Create an organization",
+        "description": "Creates the org and its first project in one transaction: named `project_name`, else \"Default\" with slug `default`. A derived org slug takes the first free of `<slug>`, `<slug>-2` … `<slug>-99`; an explicit slug that is taken answers 409.",
         "operationId": "post_org",
         "requestBody": {
           "content": {
@@ -4303,11 +4314,11 @@
         },
         "responses": {
           "201": {
-            "description": "The new organization. The caller is its owner.",
+            "description": "The new organization, with its first project. The caller is its owner.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OrgMembership"
+                  "$ref": "#/components/schemas/CreatedOrg"
                 }
               }
             }
@@ -32482,6 +32493,10 @@
             "type": "string",
             "description": "Display name. Trimmed to 1–100 characters."
           },
+          "project_name": {
+            "type": "string",
+            "description": "Name of the org's first project. Trimmed to 1–100 characters; its slug is derived from\nit. Absent names it \"Default\", slug `default` (D-FR-1)."
+          },
           "slug": {
             "type": "string",
             "description": "URL slug. Absent derives one from the name."
@@ -32778,6 +32793,39 @@
           "invite": {
             "$ref": "#/components/schemas/Invite",
             "description": "The pending invitation."
+          }
+        }
+      },
+      "CreatedOrg": {
+        "type": "object",
+        "description": "`POST /api/v1/orgs`: the new org, the caller's role (owner) and its first project (D-FR-1).",
+        "required": [
+          "id",
+          "slug",
+          "name",
+          "role",
+          "project"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/OrgId",
+            "description": "Org id."
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name."
+          },
+          "project": {
+            "$ref": "#/components/schemas/Project",
+            "description": "The org's first project."
+          },
+          "role": {
+            "$ref": "#/components/schemas/OrgRole",
+            "description": "The caller's role: always `owner`."
+          },
+          "slug": {
+            "type": "string",
+            "description": "URL slug."
           }
         }
       },
@@ -37424,9 +37472,14 @@
         "required": [
           "org_id",
           "slug",
+          "name",
           "role"
         ],
         "properties": {
+          "name": {
+            "type": "string",
+            "description": "The org's display name (D-FR-10)."
+          },
           "org_id": {
             "type": "string",
             "format": "uuid",
@@ -39341,6 +39394,7 @@
           "too_many_items",
           "busy",
           "restore_mode",
+          "slug_unavailable",
           "unauthorized",
           "forbidden",
           "sso_required",
