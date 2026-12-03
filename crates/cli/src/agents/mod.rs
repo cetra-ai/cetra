@@ -107,9 +107,9 @@ pub(crate) enum AgentsCommand {
 #[derive(Debug, clap::Args)]
 pub(crate) struct SetupArgs {
     pub(crate) agent: Agent,
-    /// cetra server URL, for example `https://cetra.example.com`.
-    #[arg(long)]
-    pub(crate) url: String,
+    /// cetra server URL, for example `https://eu1.cetra.sh` or `http://localhost:8080`. Defaults to the server saved by `cetra login`.
+    #[arg(long, env = "CETRA_URL", value_name = "URL")]
+    pub(crate) url: Option<String>,
     /// Project secret key with the `ingest` scope. A value given as a flag is visible to other local users in the process list; prefer CETRA_INGEST_KEY.
     #[arg(long, env = "CETRA_INGEST_KEY", hide_env_values = true)]
     pub(crate) key: Token,
@@ -190,5 +190,9 @@ impl Paths {
 
     pub(crate) fn agents_file(&self) -> PathBuf {
         self.cetra_dir.join("agents.toml")
+    }
+
+    pub(crate) fn credentials_file(&self) -> PathBuf {
+        self.cetra_dir.join("credentials.toml")
     }
 }

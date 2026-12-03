@@ -12,12 +12,15 @@ This page shows how to send Oh My Pi's traces to cetra with `cetra agents setup 
 ## Connect Oh My Pi
 
 1. Create a project key with the `ingest` scope in the project's [API keys](/docs/platform/organizations-and-access/) page. Copy the `sk-cetra-…` value.
-2. Install the `cetra` binary and run this in a terminal, with `<SK_CETRA_KEY>` set to your key and `<CETRA_URL>` set to your server:
+2. Install the `cetra` binary, sign in once (skip if you already ran `npx @cetra-ai/cli init` or `cetra login`), and run setup with `<SK_CETRA_KEY>` set to your key:
 
 ```bash
+cetra login
 export CETRA_INGEST_KEY=<SK_CETRA_KEY>
-cetra agents setup oh-my-pi --url <CETRA_URL>
+cetra agents setup oh-my-pi
 ```
+
+   `cetra login` defaults to cetra Cloud (`https://app.cetra.sh`) and saves your region URL (for example `https://eu1.cetra.sh`) in `credentials.toml`. When self-hosting, sign in with `cetra login --url http://localhost:8080` (or your server URL), or pass `--url <URL>` directly to `cetra agents setup`.
 
 3. Run Oh My Pi as usual. Its traces then go to cetra. No shell profile change is needed: Oh My Pi reads its telemetry settings from its own `.env` file.
 

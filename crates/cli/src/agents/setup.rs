@@ -51,7 +51,7 @@ pub(super) const OTHER_SERVER_NOTE: &str =
 /// `cetra agents setup <agent>`. Results and notes go to `out`.
 pub(crate) fn setup(args: &SetupArgs, paths: &Paths, out: &mut dyn Write) -> anyhow::Result<()> {
     refuse_on_windows()?;
-    let url = credentials::server_url(&args.url)?;
+    let url = resolve_url(args.url.as_deref(), paths)?;
     let key = args.key.expose();
     // The error never echoes the key.
     if !is_ingest_key(key) {
@@ -100,6 +100,20 @@ pub(crate) fn setup(args: &SetupArgs, paths: &Paths, out: &mut dyn Write) -> any
         file.save(&paths.agents_file())?;
     }
     Ok(())
+}
+
+/// Resolves `--url` (or `CETRA_URL`), falling back to the single server saved by `cetra login`.
+fn resolve_url(raw: Option<&str>, paths: &Paths) -> anyhow::Result<String> {
+    if let Some(url) = raw {
+        return credentials::server_url(url);
+    }
+    let file = credentials::load(&paths.credentials_file())?;
+    if file.servers.is_empty() {
+        anyhow::bail!(
+            "no saved server; pass --url <URL> (or set CETRA_URL), or run `cetra login` first"
+        );
+    }
+    credentials::chosen_server(None, &file)
 }
 
 /// `sk-cetra-` followed by one or more of ASCII letters, digits, `_` and `-`.
@@ -884,7 +898,7 @@ mod tests {
     fn setup_args(agent: Agent) -> SetupArgs {
         SetupArgs {
             agent,
-            url: "https://cetra.example.com/".to_owned(),
+            url: Some("https://cetra.example.com/".to_owned()),
             key: Token::from_str("sk-cetra-test").unwrap(),
             user: Some("Dev@Example.com".to_owned()),
             no_content: false,
@@ -1447,7 +1461,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = paths_under(dir.path());
         let mut args = setup_args(Agent::Copilot);
-        args.url = "http://cetra.test:8080".to_owned();
+        args.url = Some("http://cetra.test:8080".to_owned());
         let out = run_setup(&args, &paths);
         assert!(
             out.contains("Copilot CLI does not export to http:// endpoints"),
@@ -1499,7 +1513,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = paths_under(dir.path());
         let mut args = setup_args(Agent::ClaudeCode);
-        args.url = "ftp://cetra.example.com".to_owned();
+        args.url = Some("ftp://cetra.example.com".to_owned());
         let error = setup(&args, &paths, &mut Vec::new())
             .unwrap_err()
             .to_string();
@@ -1517,7 +1531,7 @@ mod tests {
         assert!(!rerun.contains("agents.toml already holds"), "{rerun}");
         // Another server, then another key: the warning, and never the key itself.
         let mut args = setup_args(Agent::ClaudeCode);
-        args.url = "https://other.example.com".to_owned();
+        args.url = Some("https://other.example.com".to_owned());
         let out = run_setup(&args, &paths);
         assert!(
             out.contains(
@@ -1535,5 +1549,98 @@ mod tests {
         assert!(!out.contains("sk-cetra-other"), "{out}");
         let saved = AgentsFile::load(&paths.agents_file()).unwrap().unwrap();
         assert_eq!(saved.key, "sk-cetra-other");
+    }
+
+    fn save_credentials(paths: &Paths, urls: &[&str]) {
+        let mut file = credentials::CredentialsFile::default();
+        for url in urls {
+            file.servers.insert(
+                (*url).to_owned(),
+                credentials::SavedToken {
+                    token: "pat-cetra-EXAMPLE0EXAMPLE0EXAMPLE0EXAMPLE0".to_owned(),
+                },
+            );
+        }
+        credentials::save(&paths.credentials_file(), &file).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn setup_reuses_saved_login_server_when_url_is_omitted() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_under(dir.path());
+        save_credentials(&paths, &["https://eu1.cetra.sh"]);
+        let mut args = setup_args(Agent::ClaudeCode);
+        args.url = None;
+        run_setup(&args, &paths);
+        let settings = json_at(&claude_path(&paths));
+        assert_eq!(
+            settings["env"]["OTEL_EXPORTER_OTLP_ENDPOINT"],
+            "https://eu1.cetra.sh"
+        );
+        let agents = AgentsFile::load(&paths.agents_file()).unwrap().unwrap();
+        assert_eq!(agents.url, "https://eu1.cetra.sh");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn setup_refuses_missing_url_without_saved_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_under(dir.path());
+        let mut args = setup_args(Agent::ClaudeCode);
+        args.url = None;
+        let error = setup(&args, &paths, &mut Vec::new())
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            error,
+            "no saved server; pass --url <URL> (or set CETRA_URL), or run `cetra login` first"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn setup_refuses_missing_url_with_multiple_saved_servers() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_under(dir.path());
+        save_credentials(&paths, &["https://eu1.cetra.sh", "https://us1.cetra.sh"]);
+        let mut args = setup_args(Agent::ClaudeCode);
+        args.url = None;
+        let error = setup(&args, &paths, &mut Vec::new())
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, "more than one saved server; pass --url");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn setup_explicit_url_wins_over_multiple_saved_servers() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_under(dir.path());
+        save_credentials(&paths, &["https://eu1.cetra.sh", "https://us1.cetra.sh"]);
+        let mut args = setup_args(Agent::ClaudeCode);
+        args.url = Some("https://explicit.example.com/".to_owned());
+        run_setup(&args, &paths);
+        let settings = json_at(&claude_path(&paths));
+        assert_eq!(
+            settings["env"]["OTEL_EXPORTER_OTLP_ENDPOINT"],
+            "https://explicit.example.com"
+        );
+        let agents = AgentsFile::load(&paths.agents_file()).unwrap().unwrap();
+        assert_eq!(agents.url, "https://explicit.example.com");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn setup_refuses_saved_server_url_with_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_under(dir.path());
+        save_credentials(&paths, &["http://user:pw@h:1"]);
+        let mut args = setup_args(Agent::ClaudeCode);
+        args.url = None;
+        let error = setup(&args, &paths, &mut Vec::new())
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, "the server URL must not contain credentials");
     }
 }

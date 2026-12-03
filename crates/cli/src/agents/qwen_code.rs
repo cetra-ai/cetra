@@ -96,7 +96,7 @@ mod tests {
     fn qwen_args(no_content: bool) -> SetupArgs {
         SetupArgs {
             agent: Agent::QwenCode,
-            url: URL.to_owned(),
+            url: Some(URL.to_owned()),
             key: Token::from_str("sk-cetra-test").unwrap(),
             user: Some("dev@example.com".to_owned()),
             no_content,

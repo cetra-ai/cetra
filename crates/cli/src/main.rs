@@ -76,17 +76,17 @@ enum Command {
     ///
     /// The token expires after 90 days. Run `cetra login` again when it does.
     Login {
-        /// Server URL, for example `http://127.0.0.1:8080`.
-        #[arg(long)]
-        url: String,
+        /// Server URL, for example `http://127.0.0.1:8080`. Defaults to `CETRA_URL`, the saved server, or `https://app.cetra.sh`.
+        #[arg(long, env = "CETRA_URL", value_name = "URL")]
+        url: Option<String>,
         /// Print the sign-in URL and code, and do not open a browser.
         #[arg(long)]
         no_browser: bool,
     },
     /// Revoke the saved personal access token.
     Logout {
-        /// Server URL. Required when more than one server is saved.
-        #[arg(long)]
+        /// Server URL. Defaults to `CETRA_URL` or the only saved server.
+        #[arg(long, env = "CETRA_URL", value_name = "URL")]
         url: Option<String>,
     },
     /// Run a SQL query on a project.
@@ -332,7 +332,7 @@ async fn run_cli_inner(
         Command::Admin { command } => admin_command(command).await?,
         Command::Login { url, no_browser } => {
             login::login(
-                &url,
+                url.as_deref(),
                 no_browser,
                 &credentials::credentials_path()?,
                 io::stdout(),

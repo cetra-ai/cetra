@@ -7,7 +7,7 @@ Auggie, the command-line agent of Augment Code, has a bundled OpenTelemetry exte
 
 ## Set up
 
-Auggie starts the extension only when telemetry is on and an OTLP endpoint is set. Set these variables in the shell where you start Auggie. Replace `<CETRA_URL>` with your server, and `<SK_CETRA_KEY>` with a key that has the `ingest` scope, from the project's [API keys](/docs/platform/organizations-and-access/) page. The header value is percent-encoded, so the space after `Bearer` is `%20`:
+Auggie starts the extension only when telemetry is on and an OTLP endpoint is set. Set these variables in the shell where you start Auggie. Replace `<CETRA_URL>` with your cetra server URL (for example `https://eu1.cetra.sh` on cetra Cloud or `http://localhost:8080` when self-hosting), and `<SK_CETRA_KEY>` with a key that has the `ingest` scope, from the project's [API keys](/docs/platform/organizations-and-access/) page. The header value is percent-encoded, so the space after `Bearer` is `%20`:
 
 {/* untested: the variables are set in the user's shell, and Auggie needs an Augment login to run */}
 ```bash

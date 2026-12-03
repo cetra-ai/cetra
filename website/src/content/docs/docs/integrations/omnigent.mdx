@@ -7,7 +7,7 @@ Omnigent is an open-source (Apache-2.0) layer for building and running AI agents
 
 ## Set up
 
-Omnigent reads its telemetry settings from the environment only. Set these variables in the shell where you start `omni` or `omnigent`. Replace `<CETRA_URL>` with your server, and `<SK_CETRA_KEY>` with a key that has the `ingest` scope, from the project's [API keys](/docs/platform/organizations-and-access/) page. The header value is percent-encoded:
+Omnigent reads its telemetry settings from the environment only. Set these variables in the shell where you start `omni` or `omnigent`. Replace `<CETRA_URL>` with your cetra server URL (for example `https://eu1.cetra.sh` on cetra Cloud or `http://localhost:8080` when self-hosting), and `<SK_CETRA_KEY>` with a key that has the `ingest` scope, from the project's [API keys](/docs/platform/organizations-and-access/) page. The header value is percent-encoded:
 
 {/* untested: the variables are set in the user's shell; Omnigent was run only against a fake model endpoint */}
 ```bash

@@ -376,11 +376,13 @@ Sign in with a code you approve in the browser, and save a personal access token
 
 The token expires after 90 days. Run `cetra login` again when it does.
 
-Usage: cetra login [OPTIONS] --url <URL>
+Usage: cetra login [OPTIONS]
 
 Options:
       --url <URL>
-          Server URL, for example `http://127.0.0.1:8080`
+          Server URL, for example `http://127.0.0.1:8080`. Defaults to `CETRA_URL`, the saved server, or `https://app.cetra.sh`
+          
+          [env: CETRA_URL=]
 
       --no-browser
           Print the sign-in URL and code, and do not open a browser
@@ -398,7 +400,9 @@ Usage: cetra logout [OPTIONS]
 
 Options:
       --url <URL>
-          Server URL. Required when more than one server is saved
+          Server URL. Defaults to `CETRA_URL` or the only saved server
+          
+          [env: CETRA_URL=]
 
   -h, --help
           Print help
@@ -685,7 +689,7 @@ Options:
 ```text
 Configure an agent to send its traces to cetra (writes the agent's user settings)
 
-Usage: cetra agents setup [OPTIONS] --url <URL> --key <KEY> <AGENT>
+Usage: cetra agents setup [OPTIONS] --key <KEY> <AGENT>
 
 Arguments:
   <AGENT>
@@ -703,7 +707,9 @@ Arguments:
 
 Options:
       --url <URL>
-          cetra server URL, for example `https://cetra.example.com`
+          cetra server URL, for example `https://eu1.cetra.sh` or `http://localhost:8080`. Defaults to the server saved by `cetra login`
+          
+          [env: CETRA_URL=]
 
       --key <KEY>
           Project secret key with the `ingest` scope. A value given as a flag is visible to other local users in the process list; prefer CETRA_INGEST_KEY

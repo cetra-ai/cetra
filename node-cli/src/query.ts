@@ -1,5 +1,5 @@
 import { optionsHelp, parseOptions } from "./args.js";
-import { credentialsPath, loadCredentials, serverUrl } from "./credentials.js";
+import { chosenServer, credentialsPath, loadCredentials, serverUrl } from "./credentials.js";
 import { CliError, type Deps, Exit, type ExitCode, type Io } from "./errors.js";
 import { problemMessage, requestJson } from "./http.js";
 import { findLink, LINK_FILE, type ProjectLink } from "./link.js";
@@ -13,7 +13,7 @@ const LINES: [string, string][] = [
   ["--to <TIME>", "The window end (exclusive), RFC 3339. Needs --from"],
   ["--limit <N>", "Most rows, from 1 to 10000. Default 100"],
   ["--json", "Print {columns, rows, truncated} on stdout"],
-  ["--url <URL>", "The server. Defaults to CETRA_URL, then the project link"],
+  ["--url <URL>", "The server. Defaults to CETRA_URL, the project link, or the saved server"],
   ["--project <PROJECT>", "org/project. Defaults to CETRA_PROJECT, then the project link"],
   ["-h, --help", "Show this help"],
 ];
@@ -63,20 +63,26 @@ export async function query(args: string[], io: Io, deps: Deps = {}): Promise<Ex
   }
   const limit = parseLimit(values.limit);
 
-  // The server comes from --url or CETRA_URL, else from the project link. The project comes
-  // from --project or CETRA_PROJECT, else from the link. The link is read only when needed.
+  // The server comes from --url or CETRA_URL, else from the project link, else from the single
+  // saved server in credentials.toml. The project comes from --project or CETRA_PROJECT, else from
+  // the link. The link is read only when needed.
   const flagServer = values.url ?? nonEmpty(io.env.CETRA_URL);
   const flagProject = values.project ?? nonEmpty(io.env.CETRA_PROJECT);
   const link =
     flagServer === undefined || flagProject === undefined ? await findLink(io.cwd) : undefined;
 
+  let saved: Map<string, string> | undefined;
   let server: string;
   if (flagServer !== undefined) {
     server = serverUrl(flagServer);
   } else if (link !== undefined) {
     server = linkServer(link);
   } else {
-    throw new CliError("no server: run `cetra-cli init`, or pass --url", Exit.Usage);
+    saved = await loadCredentials(credentialsPath(io.env));
+    if (saved.size === 0) {
+      throw new CliError("no server: run `cetra-cli init`, or pass --url", Exit.Usage);
+    }
+    server = chosenServer(saved);
   }
   let project: string;
   if (flagProject !== undefined) {
@@ -88,12 +94,13 @@ export async function query(args: string[], io: Io, deps: Deps = {}): Promise<Ex
   }
 
   // CETRA_TOKEN is sent only to a server the user named (--url or CETRA_URL). A server from the
-  // link file never gets an environment token: the link can be committed, so it may name any
-  // server. Otherwise the token is the saved one for that server.
+  // link file or credentials.toml never gets an environment token: the link can be committed, so it
+  // may name any server, and a saved server already uses its own saved token.
   const fromFlag = flagServer !== undefined;
   let token = fromFlag ? nonEmpty(io.env.CETRA_TOKEN) : undefined;
   if (token === undefined) {
-    token = (await loadCredentials(credentialsPath(io.env))).get(server);
+    saved ??= await loadCredentials(credentialsPath(io.env));
+    token = saved.get(server);
   }
   if (token === undefined) {
     throw new CliError(

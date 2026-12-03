@@ -44,7 +44,7 @@ Runs one SQL statement on the linked project and prints the rows.
 npx @cetra-ai/cli query "<SQL>" [--since 1h] [--limit 100]
 ```
 
-The statement is one positional argument, in quotes. The server comes from `--url`, then `CETRA_URL`, then the project link. The project comes from `--project`, then `CETRA_PROJECT`, then the project link. A server named by `--url` or `CETRA_URL` uses `CETRA_TOKEN` when it is set. Otherwise the saved token for that server is used.
+The statement is one positional argument, in quotes. The server comes from `--url`, then `CETRA_URL`, then the project link, then the single saved server in `credentials.toml`. The project comes from `--project`, then `CETRA_PROJECT`, then the project link. A server named by `--url` or `CETRA_URL` uses `CETRA_TOKEN` when it is set. Otherwise the saved token for that server is used.
 
 | Option | What it does |
 |---|---|
@@ -75,7 +75,7 @@ Signs in again with the device flow and saves a new token. The token lasts 90 da
 npx @cetra-ai/cli login [--url <URL>]
 ```
 
-The server comes from `--url`, then `CETRA_URL`, then the only saved server. With several saved servers, pass `--url`. With none, `login` exits with a usage error (code 2) that asks for `--url`.
+The server comes from `--url`, then `CETRA_URL`, then the only saved server in `credentials.toml`, or `https://app.cetra.sh` when no server is saved (following the sign-in to your organization's region). With several saved servers, pass `--url`.
 
 | Option | What it does |
 |---|---|

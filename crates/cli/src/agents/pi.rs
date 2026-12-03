@@ -155,7 +155,7 @@ mod tests {
     fn pi_args() -> SetupArgs {
         SetupArgs {
             agent: Agent::Pi,
-            url: URL.to_owned(),
+            url: Some(URL.to_owned()),
             key: Token::from_str("sk-cetra-test").unwrap(),
             user: None,
             no_content: false,

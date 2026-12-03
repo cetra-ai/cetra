@@ -24,7 +24,7 @@ hermes plugins install hermes_otel
 hermes plugins enable hermes_otel
 ```
 
-3. Write `~/.hermes/hermes_otel.yaml` with cetra's endpoint and key. The endpoint is the full traces URL, `<CETRA_URL>/v1/traces`:
+3. Write `~/.hermes/hermes_otel.yaml` with cetra's endpoint and key. Replace `<CETRA_URL>` with your cetra server URL (for example `https://eu1.cetra.sh` on cetra Cloud or `http://localhost:8080` when self-hosting); the endpoint is the full traces URL, `<CETRA_URL>/v1/traces`:
 
 {/* untested: a configuration file in your home directory */}
 ```yaml
