@@ -1,0 +1,47 @@
+---
+title: How cetra works
+description: How a span travels from OTLP ingestion through the WAL, live memory, Parquet files, and pure-Rust query engine inside one binary.
+---
+
+import architecture from "../../../../assets/diagrams/architecture.svg?raw";
+import Diagram from "../../../../components/Diagram.astro";
+
+cetra runs as **one process on one data directory**. Instead of coordinating an external columnar database, a message broker, a search cluster, and background worker services, a single Rust binary handles OTLP ingestion, durable storage, analytical SQL queries, online evaluation, alerts, the web UI, and the MCP server.
+
+<Diagram
+  svg={architecture}
+  alt="Architecture of cetra: applications send OTLP spans to the single cetra binary, which normalizes them, commits to the WAL and live memtable before returning 200 OK, flushes Parquet files to local disk or S3 indexed by catalog.db, stores application metadata in SQLite meta.db, and serves UI, API, SQL, evaluators, alerts, and MCP through the vectorized cetra-query engine."
+  caption="End-to-end span lifecycle inside a single cetra binary."
+/>
+
+## The path of a span
+
+1. **OTLP ingestion & normalization.** Spans arrive over OTLP/HTTP (ports `8080` or `4318`) or OTLP/gRPC (port `4317`). cetra verifies the project API key, checks request limits and the `256 MiB` inflight byte budget, detects which LLM semantic conventions the span uses, extracts inline binary media (`4 KiB`–`32 MiB`) into content-addressed `media://<sha256>` blobs, truncates oversized attributes (`8 MiB` default), and computes USD cost from the price table if the span did not report one.
+2. **Media write.** Any extracted images, audio, or PDFs are written to the object store (local disk or S3) *before* the span enters the write-ahead log, so an acknowledged span never points to missing media.
+3. **WAL group commit.** Accepted spans are encoded into columnar batches and handed to the write-ahead log writer. To stay fast under high concurrency, the writer group-commits up to `8 MiB` or `2 ms` of incoming batches and calls `fdatasync` (under the default `wal.sync = "always"` setting). WAL segments rotate at `64 MiB`.
+4. **Live memtable.** Immediately after the WAL sync succeeds, the batch is inserted into the in-memory `Memtable` and the read snapshot is published — *before* cetra replies to the HTTP/gRPC request. That makes newly ingested spans visible in traces, live tail, and SQL queries with zero indexing lag.
+5. **Parquet flush & compaction.** In the background, cetra freezes the memtable (at `256 MiB` or `120 s`), writes standard Apache Parquet files to local disk (`<data_dir>/objects`) or an S3-compatible bucket, registers the files in SQLite `catalog.db`, and reclaims obsolete WAL segments. A background compactor merges small L0 files into larger L1 files (targeting `512 MiB`) and seals completed UTC days.
+6. **Unified vectorized queries.** The pure-Rust query engine (`cetra-query`) reads the live memtable and committed Parquet files together as one dataset. Every UI list filter, dashboard chart, SQL console query, CLI query, alert evaluation, and MCP tool runs on this same engine.
+
+Application metadata — organizations, users, projects, API keys, prompt versions, datasets, experiments, evaluators, alert rules, and audit logs — lives in a separate SQLite database (`meta.db`) in the same data directory.
+
+## What `200 OK` guarantees
+
+When cetra acknowledges an OTLP export with `200 OK`:
+
+- **On default settings (`wal.sync = "always"`):** Every accepted span (and its extracted media) is `fdatasync`ed to the WAL on disk and already visible to queries. A sudden process crash or machine reboot replays the WAL on startup without losing acknowledged spans.
+- **Optional interval sync:** You can configure `wal.sync` to a short duration (for example `5ms`) for higher write throughput; in that mode, `200 OK` means the OS has accepted the write (surviving a process crash), while a hard power loss can lose at most the last sync interval.
+- **No silent drops:** If cetra is overloaded (for example, when the `1 GiB` memtable cap or `256 MiB` inflight budget is reached), it responds with `503 Service Unavailable` and `Retry-After` so your SDK or Collector retries. Individual malformed spans (such as an all-zero trace ID or out-of-range timestamp) are explicitly counted in OTLP's `partial_success.rejected_spans`.
+- **Client-side batching still applies:** Both SDKs buffer spans asynchronously in memory before posting them. If a short-lived script exits without calling `flush()`, those unexported spans never reach cetra.
+
+## Data layout and portability
+
+Everything lives under one directory (`./cetra-data` by default, configurable via `CETRA_DATA_DIR`):
+
+- `LOCK` — enforces single-process ownership (run exactly one `cetra` instance per data directory).
+- `wal/` — active write-ahead log segments waiting to flush to Parquet.
+- `objects/` — Parquet data files and content-addressed media blobs (moves to your S3 bucket when S3 storage is configured, with an automatic local read cache).
+- `catalog.db` — SQLite index of committed Parquet files and pruning metadata.
+- `meta.db` — SQLite application metadata database.
+
+Because trace data is stored in open Apache Parquet files, you can also read or export your history with external tools like DuckDB, Polars, or Spark whenever you need to.

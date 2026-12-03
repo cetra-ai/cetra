@@ -250,5 +250,23 @@
       "width": 734,
       "height": 512
     }
+  },
+  {
+    "name": "quickstart-trace",
+    "path": "/acme/support-bot/traces",
+    "waitFor": "100 loaded",
+    "theme": "dark",
+    "actions": [
+      {
+        "click": "div[role=\"grid\"][aria-label=\"Traces\"] >> text=support-agent"
+      }
+    ],
+    "waitAfter": "Input / Output"
+  },
+  {
+    "name": "ui-workspace",
+    "path": "/acme/support-bot/traces",
+    "waitFor": "100 loaded",
+    "theme": "dark"
   }
 ]

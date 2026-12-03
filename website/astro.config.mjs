@@ -70,6 +70,29 @@ export default defineConfig({
               icon: "open-book",
               items: [
                 { label: "Overview", link: "/docs/" },
+                {
+                  label: "Get started",
+                  items: [
+                    { label: "Quickstart", link: "/docs/get-started/quickstart/" },
+                    {
+                      label: "Set up with a coding agent",
+                      link: "/docs/get-started/coding-agent/",
+                    },
+                    { label: "Instrument your app", link: "/docs/get-started/instrument/" },
+                    { label: "Navigating the UI", link: "/docs/get-started/ui/" },
+                  ],
+                },
+                {
+                  label: "Concepts",
+                  items: [
+                    { label: "Data model", link: "/docs/concepts/data-model/" },
+                    { label: "How cetra works", link: "/docs/concepts/how-cetra-works/" },
+                    {
+                      label: "OpenTelemetry & semantic conventions",
+                      link: "/docs/concepts/conventions/",
+                    },
+                  ],
+                },
                 { label: "Changelog", link: "/docs/platform/changelog/" },
               ],
             },

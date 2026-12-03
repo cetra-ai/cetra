@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 310" width="820" height="310">
+  <title>cetra single-binary architecture</title>
+  <style>
+    .box { fill: var(--sl-color-bg); stroke: var(--sl-color-hairline-light); stroke-width: 1.25; }
+    .box-accent { fill: var(--sl-color-accent-low); stroke: var(--sl-color-text-accent); stroke-width: 1.25; }
+    .container { fill: none; stroke: var(--sl-color-text-accent); stroke-width: 1.3; stroke-dasharray: 5 4; opacity: 0.7; }
+    .arrow { stroke: var(--sl-color-gray-3); stroke-width: 1.4; fill: none; }
+    .title { font-family: var(--sl-font); font-size: 12.5px; font-weight: 600; fill: var(--sl-color-white); }
+    .sub { font-family: var(--sl-font-mono); font-size: 10.5px; fill: var(--sl-color-gray-3); }
+    .heading { font-family: var(--sl-font-mono); font-size: 11px; font-weight: 600; fill: var(--sl-color-text-accent); }
+    .pill { font-family: var(--sl-font-mono); font-size: 10px; fill: var(--sl-color-gray-2); }
+  </style>
+  <defs>
+    <marker id="cetra-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--sl-color-gray-3)" />
+    </marker>
+  </defs>
+
+  <!-- Left: Your App -->
+  <rect x="12" y="68" width="124" height="72" rx="8" class="box" />
+  <text x="74" y="94" text-anchor="middle" class="title">Your App</text>
+  <text x="74" y="112" text-anchor="middle" class="sub">cetra SDKs or</text>
+  <text x="74" y="126" text-anchor="middle" class="sub">OTLP / Collector</text>
+
+  <!-- Arrow App -> Ingest -->
+  <line x1="136" y1="104" x2="174" y2="104" class="arrow" marker-end="url(#cetra-arrow)" />
+  <text x="155" y="94" text-anchor="middle" class="pill">OTLP</text>
+
+  <!-- Single-binary boundary -->
+  <rect x="178" y="14" width="630" height="282" rx="12" class="container" />
+  <text x="194" y="34" class="heading">cetra (single process · one data directory)</text>
+
+  <!-- Step 1: Ingest & Normalize -->
+  <rect x="194" y="54" width="144" height="98" rx="8" class="box" />
+  <text x="266" y="78" text-anchor="middle" class="title">1. Ingest &amp;</text>
+  <text x="266" y="94" text-anchor="middle" class="title">Normalize</text>
+  <text x="266" y="114" text-anchor="middle" class="sub">conventions</text>
+  <text x="266" y="128" text-anchor="middle" class="sub">media · pricing</text>
+  <text x="266" y="142" text-anchor="middle" class="sub">truncation</text>
+
+  <!-- Arrow 1 -> 2 -->
+  <line x1="338" y1="104" x2="372" y2="104" class="arrow" marker-end="url(#cetra-arrow)" />
+
+  <!-- Step 2: WAL + Memtable -->
+  <rect x="376" y="54" width="174" height="98" rx="8" class="box-accent" />
+  <text x="463" y="77" text-anchor="middle" class="title">2. WAL + Memtable</text>
+  <text x="463" y="97" text-anchor="middle" class="sub">group commit + fdatasync</text>
+  <text x="463" y="113" text-anchor="middle" class="sub">visible immediately</text>
+  <text x="463" y="137" text-anchor="middle" class="heading">200 OK acknowledged</text>
+
+  <!-- Arrow 2 -> 3 (background flush) -->
+  <line x1="550" y1="104" x2="600" y2="104" class="arrow" marker-end="url(#cetra-arrow)" />
+  <text x="575" y="94" text-anchor="middle" class="pill">flush</text>
+
+  <!-- Step 3: Parquet / S3 + catalog.db -->
+  <rect x="604" y="54" width="188" height="98" rx="8" class="box" />
+  <text x="698" y="77" text-anchor="middle" class="title">3. Parquet + Catalog</text>
+  <text x="698" y="97" text-anchor="middle" class="sub">local disk or S3 bucket</text>
+  <text x="698" y="113" text-anchor="middle" class="sub">background compaction</text>
+  <text x="698" y="129" text-anchor="middle" class="sub">catalog.db (SQLite)</text>
+
+  <!-- Step 4: Metadata DB -->
+  <rect x="194" y="196" width="194" height="80" rx="8" class="box" />
+  <text x="291" y="220" text-anchor="middle" class="title">Metadata DB (SQLite)</text>
+  <text x="291" y="239" text-anchor="middle" class="sub">meta.db: orgs, keys,</text>
+  <text x="291" y="255" text-anchor="middle" class="sub">rules, prompts, datasets</text>
+
+  <!-- Step 5: Query Engine -->
+  <rect x="424" y="196" width="368" height="80" rx="8" class="box" />
+  <text x="608" y="220" text-anchor="middle" class="title">4. Vectorized Query Engine (cetra-query)</text>
+  <text x="608" y="239" text-anchor="middle" class="sub">reads live memtable + Parquet uniformly</text>
+  <text x="608" y="257" text-anchor="middle" class="pill">UI · REST API · SQL Console · Evaluators · Alerts · MCP</text>
+
+  <!-- Arrows down into Query Engine -->
+  <line x1="463" y1="152" x2="463" y2="192" class="arrow" marker-end="url(#cetra-arrow)" />
+  <line x1="698" y1="152" x2="698" y2="192" class="arrow" marker-end="url(#cetra-arrow)" />
+  <line x1="388" y1="236" x2="420" y2="236" class="arrow" marker-end="url(#cetra-arrow)" />
+</svg>

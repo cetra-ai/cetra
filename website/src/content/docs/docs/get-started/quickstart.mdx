@@ -1,0 +1,233 @@
+---
+title: Quickstart
+description: Start cetra in the cloud or locally, send a traced LLM call, and inspect prompts, tokens, and cost in under five minutes.
+---
+
+import { Image } from "astro:assets";
+import { Aside, TabItem, Tabs } from "@astrojs/starlight/components";
+import quickstartTrace from "../../../../assets/screenshots/quickstart-trace.png";
+
+Send your first traced LLM call to cetra and inspect the span tree, messages, token usage, and computed cost in the UI.
+
+<Aside type="tip" title="Using a coding agent?">
+  Run `npx @cetra-ai/cli@latest init` in your repo to configure `.env`, install the cetra skill, and get a prompt for Claude Code, Codex, or Cursor. See [Set up with a coding agent](/docs/get-started/coding-agent/).
+</Aside>
+
+## 1. Choose where cetra runs
+
+<Tabs syncKey="deploy">
+  <TabItem label="cetra Cloud">
+
+1. Create a free account at [app.cetra.sh](https://app.cetra.sh/signup) (100,000 spans and scores per month included, no credit card required).
+2. Open your project's **Settings → API keys** and create a secret key (`sk-cetra-…`).
+3. Export your key and the Cloud URL in your shell:
+
+```bash
+export CETRA_BASE_URL=https://app.cetra.sh
+export CETRA_API_KEY=sk-cetra-<YOUR_KEY>
+```
+
+<Aside>
+  The SDKs default `CETRA_BASE_URL` to `http://localhost:8080`, so set `CETRA_BASE_URL=https://app.cetra.sh` when targeting cetra Cloud.
+</Aside>
+
+  </TabItem>
+  <TabItem label="Self-hosted">
+
+Install and start the single binary locally:
+
+```bash
+curl -fsSL https://cetra.sh/install.sh | sh
+cetra serve
+```
+
+Or run the container image:
+
+```bash
+docker run -d --name cetra \
+  -p 127.0.0.1:8080:8080 -p 127.0.0.1:4317:4317 -p 127.0.0.1:4318:4318 \
+  -v cetra-data:/data \
+  ghcr.io/cetra-ai/cetra:latest
+```
+
+On first start, cetra logs a one-time setup URL (`http://localhost:8080/setup?token=…`). Open it in your browser to create your admin account, organization, project, and first `sk-cetra-…` API key, then export the key:
+
+```bash
+export CETRA_API_KEY=sk-cetra-<YOUR_KEY>
+```
+
+By default, cetra serves the UI, API, and OTLP/HTTP on `:8080` (plus standard OTLP ports `:4317` gRPC and `:4318` HTTP) and stores all data in `./cetra-data` (`CETRA_DATA_DIR`, or `/data` in Docker). To skip the interactive setup page in scripts or CI, pass `CETRA_INIT_ADMIN_EMAIL`, `CETRA_INIT_ADMIN_PASSWORD`, `CETRA_INIT_ORG`, `CETRA_INIT_PROJECT`, and optionally `CETRA_INIT_SECRET_KEY` on first start.
+
+  </TabItem>
+</Tabs>
+
+## 2. Trace an LLM call
+
+Install the SDK with OpenAI auto-instrumentation and run a minimal script. Every completion captures messages, model parameters, token counts, latency, and computed USD cost automatically.
+
+<Tabs syncKey="lang">
+  <TabItem label="Python">
+
+```bash
+pip install "cetra-sdk[openai]" openai
+export OPENAI_API_KEY=sk-<YOUR_OPENAI_KEY>
+```
+
+{/* untested: calls the live OpenAI API with OPENAI_API_KEY */}
+```python
+import cetra
+from openai import OpenAI
+
+cetra.init(instrument=["openai"])
+
+client = OpenAI()
+
+
+@cetra.observe(name="answer_question")
+def answer(question: str) -> str:
+    response = client.chat.completions.create(
+        model="gpt-4o-mini",
+        messages=[{"role": "user", "content": question}],
+    )
+    return response.choices[0].message.content or ""
+
+
+print(answer("Why does a storage engine use a write-ahead log?"))
+cetra.flush()
+```
+
+  </TabItem>
+  <TabItem label="TypeScript">
+
+```bash
+pnpm add @cetra-ai/sdk @arizeai/openinference-instrumentation-openai openai
+export OPENAI_API_KEY=sk-<YOUR_OPENAI_KEY>
+```
+
+{/* untested: calls the live OpenAI API with OPENAI_API_KEY */}
+```ts
+import { flush, init, observe } from "@cetra-ai/sdk";
+import { openai } from "@cetra-ai/sdk/openai";
+import OpenAI from "openai";
+
+init({ instrument: [openai(OpenAI)] });
+
+const client = new OpenAI();
+
+const answer = observe(
+  async (question: string) => {
+    const response = await client.chat.completions.create({
+      model: "gpt-4o-mini",
+      messages: [{ role: "user", content: question }],
+    });
+    return response.choices[0]?.message.content ?? "";
+  },
+  { name: "answer_question" },
+);
+
+console.log(await answer("Why does a storage engine use a write-ahead log?"));
+await flush();
+```
+
+  </TabItem>
+  <TabItem label="No LLM API key">
+
+Want to test the pipeline without calling an external model provider? Record a nested tool span and a manual LLM span locally — cetra still renders the span tree, chat messages, token counts, and computed cost:
+
+**Python** (`pip install cetra-sdk`):
+
+{/* test */}
+```python
+import cetra
+
+cetra.init()
+
+
+@cetra.observe(kind="tool", name="search_docs")
+def search_docs(query: str) -> list[str]:
+    return ["WAL appends are fsynced before acknowledging writes."]
+
+
+@cetra.observe(name="answer_question")
+def answer(question: str) -> str:
+    docs = search_docs(question)
+    with cetra.llm_span(
+        "draft_answer",
+        provider="openai",
+        model="gpt-4o-mini",
+        input_messages=[{"role": "user", "content": f"{question}\nContext: {docs[0]}"}],
+    ) as span:
+        reply = f"According to the docs: {docs[0]}"
+        span.set_output_messages([{"role": "assistant", "content": reply}])
+        span.set_usage(input_tokens=42, output_tokens=18)
+        return reply
+
+
+answer("How does WAL durability work?")
+cetra.flush()
+```
+
+**TypeScript** (`pnpm add @cetra-ai/sdk`):
+
+{/* example:quickstart-nested */}
+```ts
+import { flush, init, observe, withLlmSpan } from "@cetra-ai/sdk";
+
+init({ apiKey: process.env.CETRA_API_KEY });
+
+const searchDocs = observe(
+  (query: string) => [`WAL appends are fsynced before acknowledging writes (${query}).`],
+  { kind: "tool", name: "search_docs" },
+);
+
+const answer = observe(
+  (question: string) => {
+    const docs = searchDocs(question);
+    return withLlmSpan(
+      "draft_answer",
+      {
+        provider: "openai",
+        model: "gpt-4o-mini",
+        inputMessages: [{ role: "user", content: `${question}\nContext: ${docs[0]}` }],
+      },
+      (span) => {
+        const reply = `According to the docs: ${docs[0]}`;
+        span.setOutputMessages([{ role: "assistant", content: reply }]);
+        span.setUsage({ inputTokens: 42, outputTokens: 18 });
+        return reply;
+      },
+    );
+  },
+  { name: "answer_question" },
+);
+
+answer("How does WAL durability work?");
+await flush();
+```
+
+  </TabItem>
+</Tabs>
+
+Using Anthropic, Vercel AI SDK, LangChain, Bedrock, or another stack? Pick your library under [Integrations](/docs/integrations/).
+
+## 3. Inspect the trace
+
+Open your project in the UI and go to **Traces** (`g` then `t`). Click `answer_question` to inspect the span tree on the left and the selected span's chat messages, token breakdown, and cost on the right.
+
+<Image src={quickstartTrace} alt="A trace opened in the cetra UI showing the nested span tree on the left and the selected span's messages, token counts, and cost on the right." />
+
+## Nothing showing up?
+
+The four most common causes in a first run:
+
+- **Short-lived script exited early:** SDKs batch spans in the background. Always call `cetra.flush()` (Python) or `await flush()` (TypeScript) before a CLI script or serverless handler terminates.
+- **Wrong target URL:** The SDKs default to `http://localhost:8080`. If you created your key on cetra Cloud, confirm `CETRA_BASE_URL=https://app.cetra.sh` is exported.
+- **Key mismatch or disabled flag:** Verify `CETRA_API_KEY` starts with `sk-cetra-`, belongs to the project open in the UI, and `CETRA_ENABLED` is not `false`.
+- **Rejected request:** Check the server log (`cetra serve` or `docker logs cetra`) — cetra logs the reason whenever it refuses an OTLP request.
+
+## Next steps
+
+- [Instrument your app](/docs/get-started/instrument/) — choose between auto-instrumentation, decorators, manual spans, streaming, and plain OpenTelemetry.
+- [Navigating the UI](/docs/get-started/ui/) — orient yourself in the workspace, command palette, and keyboard shortcuts.
+- [Data model](/docs/concepts/data-model/) — learn how spans, traces, sessions, users, and scores fit together.
+- [Integrations](/docs/integrations/) — connect Anthropic, Vercel AI SDK, LangChain, CrewAI, Pydantic AI, and more.

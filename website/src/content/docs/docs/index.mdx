@@ -1,26 +1,53 @@
 ---
 title: Overview
-description: cetra is an open-source LLM observability and evaluation platform running as one OpenTelemetry-native binary.
+description: Open-source LLM observability and evaluation built on OpenTelemetry, running in cetra Cloud or as a single self-hosted binary.
 ---
 
 import { CardGrid, LinkCard } from "@astrojs/starlight/components";
 
-The cetra product guides are being rewritten from scratch. Integrations and API/SDK references remain available below.
+cetra is an open-source observability and evaluation platform for LLM applications and agents. It ingests OpenTelemetry traces, normalizes prompts, tool calls, token counts, and dollar cost across frameworks, and lets you search, query with SQL, evaluate quality, and alert on regressions.
+
+You can run it two ways — **cetra Cloud** (free tier up to 100,000 spans and scores a month, zero setup) or **self-hosted** as a single MIT-licensed Rust binary with its own embedded storage and query engine. Both run the exact same binary, UI, SDKs, and APIs; only the server URL changes.
+
+## Why one binary on OpenTelemetry
+
+Most LLM observability stacks ask you to operate ClickHouse, Postgres, Redis, and object-storage workers before you inspect your first trace. cetra collapses that entire stack into one process backed by a write-ahead log, Parquet files (on local disk or S3), and SQLite for metadata.
+
+- **No vendor lock-in.** Instrument with the Python or TypeScript SDKs, or point any existing OpenTelemetry exporter, Collector, OpenInference, OpenLLMetry, or Vercel AI SDK setup straight at `/v1/traces`.
+- **Fast analytical queries.** Filter traces, inspect multi-turn transcripts, build dashboards, or run read-only SQL over millions of spans on the same pure-Rust engine.
+- **Built for the full quality loop.** Move directly from inspecting a broken production trace to curating datasets, running experiments, scoring live traffic with LLM judges, clustering recurring issues, and alerting Slack or webhooks.
+
+## Where to start
 
 <CardGrid>
   <LinkCard
+    title="Quickstart"
+    description="Connect to cetra Cloud or start a local binary and inspect your first LLM trace in five minutes."
+    href="/docs/get-started/quickstart/"
+  />
+  <LinkCard
+    title="Set up with a coding agent"
+    description="Bootstrap tracing in your repo with one command and a ready-to-paste prompt for Claude Code, Codex, or Cursor."
+    href="/docs/get-started/coding-agent/"
+  />
+  <LinkCard
+    title="Instrument your app"
+    description="Choose between auto-instrumentation, decorators, manual spans, and plain OpenTelemetry."
+    href="/docs/get-started/instrument/"
+  />
+  <LinkCard
+    title="Concepts"
+    description="Understand the data model, the single-binary storage pipeline, and semantic convention normalization."
+    href="/docs/concepts/data-model/"
+  />
+  <LinkCard
     title="Integrations"
-    description="Connect OpenAI, Anthropic, LangChain, Vercel AI SDK, and more."
+    description="Drop-in guides for OpenAI, Anthropic, LangChain, Vercel AI SDK, Claude Code, and 130+ providers and frameworks."
     href="/docs/integrations/"
   />
   <LinkCard
     title="Reference"
-    description="Python and TypeScript SDKs, REST API, OTLP endpoint, CLI, and SQL schema."
+    description="Exact specifications for the Python and TypeScript SDKs, REST API, OTLP endpoint, CLIs, and SQL schema."
     href="/docs/reference/"
-  />
-  <LinkCard
-    title="Changelog"
-    description="Every user-visible change to cetra, release by release."
-    href="/docs/platform/changelog/"
   />
 </CardGrid>
