@@ -4,6 +4,7 @@ import {
   behind,
   formatEntry,
   formatRange,
+  formatValue,
   type loadBenchmarks,
 } from "../data/benchmarks.mjs";
 
@@ -86,6 +87,7 @@ const { group, results, products } = Astro.props;
                 } else if (trail) {
                   tipParts.push(`${p.name} is ${trail} than cetra`);
                 }
+                if (v?.p95 !== undefined) tipParts.push(`p95: ${formatValue(v.p95, r.unit)}`);
                 if (range) tipParts.push(`3-run range: ${range}`);
                 const tip = tipParts.length > 0 ? tipParts.join(" · ") : undefined;
 
