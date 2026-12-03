@@ -59,7 +59,8 @@ Add cetra tracing to this app.
 5. Tell me what you changed, and give me this link: <TRACES_URL>
 ```
 
-### What `init` writes
+<details>
+<summary>What <code>init</code> writes</summary>
 
 | File | Purpose | Safe to commit? |
 |---|---|---|
@@ -68,7 +69,7 @@ Add cetra tracing to this app.
 | `~/.config/cetra/credentials.toml` | Stores a 90-day personal token for `query`. | No (outside repo) |
 | `.claude/skills/cetra/` & `.agents/skills/cetra/` | Installs the cetra skill so your agent knows exact SDK APIs. Pass `--no-skill` to skip. | Optional |
 
-You can re-run the verification query yourself any time with `npx @cetra-ai/cli query` (run `npx @cetra-ai/cli login` if your token expires). See the [cetra-cli reference](/docs/reference/cetra-cli/) for all flags, or [Claude Code](/docs/integrations/claude-code/) if you want to trace your coding agent itself instead of your app.
+</details>
 
 <Aside>
   **Two CLIs, two jobs:** `npx @cetra-ai/cli` is the Node.js helper for repo setup (`init`), authentication (`login`), and SQL checks (`query`). The `cetra` binary is the Rust server itself (`cetra serve`, admin commands, backups — see the [CLI reference](/docs/reference/cli/)).
