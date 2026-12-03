@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasherDefault;
+use std::ops::Range;
 use std::sync::Arc;
 
 use crate::column::{
@@ -29,7 +30,7 @@ use crate::format::{
     BLOCK_FLAG_ALL_NULL, BLOCK_FLAG_CONST_EMPTY_COLLECTION, BLOCK_FLAG_FSST_SUBCHUNKED,
     BLOCK_FLAG_HAS_NAN, BLOCK_FLAG_HAS_NULLS, BLOCK_FLAG_NO_INLINE_PAYLOADS,
     BLOCK_FLAG_PLAIN_SUBCHUNKED, BLOCK_FRAME_HEADER_LEN, BlockEntry, COL_FLAG_HAS_FILE_DICT,
-    COL_FLAG_IS_SHREDDED_SUBCOL, COL_FLAG_IS_VARLEN_CHILD, Encoding, LocalityGroup,
+    COL_FLAG_IS_SHREDDED_SUBCOL, COL_FLAG_IS_VARLEN_CHILD, ChunkLoc, Encoding, LocalityGroup,
     MAX_BATCH_DECODED_BYTES, MAX_BLOCK_RAW_BYTES,
 };
 use crate::hooks::CancelFlag;
@@ -37,9 +38,9 @@ use crate::parallel::{MAX_PARALLEL_THREADS, in_parallel_scope, parallel_map_in_o
 use crate::payload::PayloadRefRow;
 use crate::payload::pack::ChunkPackReader;
 use crate::payload::search::{
-    Cr01BoundaryPlan, Cr01PackPlan, FastPairHasher, NeedleMatcher, RetainedPackChunks,
-    extract_needle_trigram_probes, match_edge_pairs_for_window, match_long_needle_chunk_iter,
-    pack_short_circuits_all, prepare_cr01_pack_plan,
+    BoundaryPairFilter, Cr01BoundaryPlan, Cr01PackPlan, FastPairHasher, NeedleMatcher,
+    RetainedPackChunks, extract_needle_trigram_probes, match_edge_pairs_for_window,
+    match_long_needle_chunk_iter, pack_short_circuits_all, prepare_cr01_pack_plan,
 };
 use crate::payload::{
     FLAT_REF_NULL, FlatPayloadRefs, decode_payload_refs_flat, decode_payload_refs_selected,
@@ -731,7 +732,8 @@ impl CetraReader {
                 }
 
                 // Hoist the `.ctpk` CR01 plan ONCE per `group` across all grouped columns.
-                let mut cr01_pack_and_plan: Option<(Arc<ChunkPackReader>, Cr01PackPlan)> = None;
+                let mut cr01_pack_and_plan: Option<(Arc<ChunkPackReader>, Arc<Cr01PackPlan>)> =
+                    None;
                 if l0_local.is_none()
                     && self.meta.schema_meta.pack_ids.len() == 1
                     && !any_projected
@@ -768,7 +770,7 @@ impl CetraReader {
                                 cancel,
                             )?
                         {
-                            cr01_pack_and_plan = Some((pack, cr01_plan));
+                            cr01_pack_and_plan = Some((pack, Arc::new(cr01_plan)));
                         }
                     }
                 }
@@ -1434,74 +1436,24 @@ impl CetraReader {
         blocks: &[BlockEntry],
         read_block: &BlockCacheReader,
     ) -> Result<BlockCacheReader, FormatError> {
-        let BlockCacheReader::Map {
-            primary,
-            fallback,
-            missing_reason,
-            overflow_reason,
-        } = read_block
-        else {
-            return Ok(read_block.clone());
-        };
-
-        let mut missing_ranges: Vec<(u64, u64)> = Vec::new();
-        let mut existing_from_primary: Vec<((u64, u64), Bytes)> = Vec::new();
-        for blk in blocks {
-            if blk.stored_len == 0 {
-                continue;
-            }
-            let total = (BLOCK_FRAME_HEADER_LEN as u64)
-                .checked_add(u64::from(blk.stored_len))
-                .ok_or(FormatError::BoundsExceeded {
-                    reason: overflow_reason,
-                })?;
-            let end = blk
-                .offset
-                .checked_add(total)
-                .ok_or(FormatError::BoundsExceeded {
-                    reason: overflow_reason,
-                })?;
-            let key = (blk.offset, end);
-            if let Some(b) = primary.get(&key) {
-                if fallback.is_some() {
-                    existing_from_primary.push((key, b.clone()));
-                }
-            } else if !fallback.as_ref().is_some_and(|fb| fb.contains_key(&key)) {
-                missing_ranges.push(key);
-            }
-        }
-
-        if missing_ranges.is_empty() {
+        let plan = plan_missing_blocks_on_demand(blocks, read_block)?;
+        if plan.missing.is_empty() {
             return Ok(read_block.clone());
         }
-
-        let mut fetched = if self.staged_exact_reads {
-            fetch_exact_blocks(self.reader.as_ref(), &missing_ranges)?
+        let fetched = if self.staged_exact_reads {
+            fetch_exact_blocks(self.reader.as_ref(), &plan.missing)?
         } else {
             fetch_coalesced_blocks(
                 self.reader.as_ref(),
-                &missing_ranges,
+                &plan.missing,
                 self.retained_tail_start,
             )?
         };
-        if let Some(fb) = fallback {
-            for (k, v) in existing_from_primary {
-                fetched.insert(k, v);
-            }
-            Ok(BlockCacheReader::Map {
-                primary: Arc::new(fetched),
-                fallback: Some(Arc::clone(fb)),
-                missing_reason,
-                overflow_reason,
-            })
-        } else {
-            Ok(BlockCacheReader::Map {
-                primary: Arc::new(fetched),
-                fallback: Some(Arc::clone(primary)),
-                missing_reason,
-                overflow_reason,
-            })
-        }
+        Ok(install_blocks_on_demand(
+            read_block,
+            plan.carried_from_primary,
+            fetched,
+        ))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1510,7 +1462,7 @@ impl CetraReader {
         rg_idx: usize,
         cidx: usize,
         pack: &ChunkPackReader,
-        cr01_plan: &Cr01PackPlan,
+        cr01_plan: &Arc<Cr01PackPlan>,
         needle: &[u8],
         case_insensitive: bool,
         active: &[ActiveMiniBlock],
@@ -1597,7 +1549,7 @@ impl CetraReader {
             return Ok(());
         }
 
-        let needs_cr01 = match cr01_plan {
+        let needs_cr01 = match cr01_plan.as_ref() {
             Cr01PackPlan::Short {
                 matched_cids,
                 boundary,
@@ -1614,146 +1566,43 @@ impl CetraReader {
             });
         };
 
-        let collect_cand_masks =
-            |cand_rows: &[u32], remaining: &[Bitmap]| -> Vec<(usize, Bitmap)> {
-                let mut per_pos: HashMap<usize, Bitmap> = HashMap::new();
-                let mut span_idx = 0usize;
-                for &r in cand_rows {
-                    while span_idx < mb_spans.len() && mb_spans[span_idx].1 <= r {
-                        span_idx += 1;
-                    }
-                    if span_idx >= mb_spans.len() {
-                        break;
-                    }
-                    let (s, e, pos) = mb_spans[span_idx];
-                    if r >= s && r < e {
-                        let local_r = (r - s) as usize;
-                        if remaining[pos].get(local_r) {
-                            let mb_idx = active[pos].0;
-                            let mb_rows = rg_blocks0[mb_idx].row_count as usize;
-                            let bm = per_pos
-                                .entry(pos)
-                                .or_insert_with(|| Bitmap::new_zeroed(mb_rows));
-                            let _ = bm.set(local_r, true);
-                        }
-                    }
-                }
-                let mut out: Vec<(usize, Bitmap)> = per_pos.into_iter().collect();
-                out.sort_unstable_by_key(|(pos, _)| *pos);
-                out
-            };
-
         let (ancestor_headers, is_varlen_child) = self
             .meta
             .ancestor_headers_for_pidx(cidx)
             .unwrap_or_default();
 
-        type Cr01DecodedBlock = (usize, Vec<(usize, PayloadRefRow)>);
-        let decode_cand_blocks =
-            |cand_masks: Vec<(usize, Bitmap)>| -> Result<Vec<Cr01DecodedBlock>, FormatError> {
-                let mut needed_blks: Vec<BlockEntry> =
-                    Vec::with_capacity(cand_masks.len().saturating_mul(1 + ancestor_headers.len()));
-                for &(pos, _) in &cand_masks {
-                    let mb_idx = active[pos].0;
-                    needed_blks.push(rg_blocks[mb_idx]);
-                    for &h in &ancestor_headers {
-                        needed_blks.push(self.meta.rg_blocks(h, rg_idx)[mb_idx]);
-                    }
-                }
-                let base_reader = inline_on_demand.as_ref().unwrap_or(read_block);
-                let on_demand = self.load_blocks_on_demand(&needed_blks, base_reader)?;
-                struct CandDecodeTask {
-                    pos: usize,
-                    expected_len: usize,
-                    is_varlen: bool,
-                    top_offsets: Option<Vec<u32>>,
-                    blk: BlockEntry,
-                    cand_mask: Bitmap,
-                }
-                let mut tasks = Vec::with_capacity(cand_masks.len());
-                for (pos, cand_mask) in cand_masks {
-                    let mb_idx = active[pos].0;
-                    let blk = rg_blocks[mb_idx];
-                    let mb_row_count = rg_blocks0[mb_idx].row_count as usize;
-                    if ancestor_headers.is_empty() {
-                        tasks.push(CandDecodeTask {
-                            pos,
-                            expected_len: mb_row_count,
-                            is_varlen: false,
-                            top_offsets: None,
-                            blk,
-                            cand_mask,
-                        });
-                    } else {
-                        let anc = decode_ancestor_chain_map(
-                            &self.meta,
-                            rg_idx,
-                            mb_idx,
-                            mb_row_count,
-                            &ancestor_headers,
-                            &|b| on_demand.read_block(b),
-                        )?;
-                        let item_mask = anc.expand_top_mask(&cand_mask, true)?;
-                        if item_mask.all_zeros() {
-                            continue;
-                        }
-                        tasks.push(CandDecodeTask {
-                            pos,
-                            expected_len: anc.expected_item_count,
-                            is_varlen: is_varlen_child,
-                            top_offsets: anc.top_offsets,
-                            blk,
-                            cand_mask: item_mask,
-                        });
-                    }
-                }
-                let decode_task = |task: CandDecodeTask,
-                                   block_reader: &BlockCacheReader|
-                 -> Result<Cr01DecodedBlock, FormatError> {
-                    let raw = block_reader.read_block(&task.blk)?;
-                    let inner = if task.is_varlen {
-                        parse_varlen_payload_refs_body(&raw, task.expected_len)?.1
-                    } else {
-                        &raw
-                    };
-                    let mut selected = decode_payload_refs_selected(
-                        inner,
-                        task.expected_len,
-                        &task.cand_mask,
-                        MAX_BATCH_DECODED_BYTES,
-                    )?;
-                    if let Some(offs) = &task.top_offsets {
-                        for (item_idx, _) in &mut selected {
-                            *item_idx = top_row_for_item(offs, *item_idx);
-                        }
-                    }
-                    Ok((task.pos, selected))
-                };
-                if threads > 1 && tasks.len() >= 2 && !in_parallel_scope() {
-                    let block_reader = on_demand;
-                    let cancel_opt = cancel.map(Arc::clone);
-                    parallel_map_in_order_static(tasks, threads, move |task| {
-                        if cancel_opt.as_ref().is_some_and(|c| c.is_cancelled()) {
-                            return Err(FormatError::Cancelled);
-                        }
-                        decode_task(task, &block_reader)
-                    })
-                } else {
-                    let mut out = Vec::with_capacity(tasks.len());
-                    for task in tasks {
-                        if cancel.is_some_and(|c| c.is_cancelled()) {
-                            return Err(FormatError::Cancelled);
-                        }
-                        out.push(decode_task(task, &on_demand)?);
-                    }
-                    Ok(out)
-                }
-            };
-
         let pack_chunk_count = pack.toc().chunks.len();
         let no_edges = pack.postscript().edge_table_len == 0;
 
-        match cr01_plan {
+        let decode_cand_masks =
+            |cand_masks: Vec<(usize, Bitmap)>| -> Result<Vec<Cr01DecodedBlock>, FormatError> {
+                let cand_items: Vec<Cr01CandItem> = cand_masks
+                    .into_iter()
+                    .map(|(pos, cand_mask)| (pos, active[pos].0, cand_mask))
+                    .collect();
+                let needed_blks = collect_cr01_cand_blocks(
+                    &self.meta,
+                    rg_idx,
+                    cidx,
+                    &ancestor_headers,
+                    &cand_items,
+                );
+                let base_reader = inline_on_demand.as_ref().unwrap_or(read_block);
+                let on_demand = self.load_blocks_on_demand(&needed_blks, base_reader)?;
+                decode_cr01_cand_blocks(
+                    &self.meta,
+                    rg_idx,
+                    cidx,
+                    &ancestor_headers,
+                    is_varlen_child,
+                    cand_items,
+                    &on_demand,
+                    threads,
+                    cancel,
+                )
+            };
+
+        match cr01_plan.as_ref() {
             Cr01PackPlan::Short {
                 matched_cids,
                 boundary,
@@ -1767,23 +1616,7 @@ impl CetraReader {
                         rg_end_row,
                         !self.staged_exact_reads,
                     )?;
-                    let mut span_idx = 0usize;
-                    for r in hit_rows {
-                        while span_idx < mb_spans.len() && mb_spans[span_idx].1 <= r {
-                            span_idx += 1;
-                        }
-                        if span_idx >= mb_spans.len() {
-                            break;
-                        }
-                        let (s, e, pos) = mb_spans[span_idx];
-                        if r >= s && r < e {
-                            let local_r = (r - s) as usize;
-                            if remaining[pos].get(local_r) {
-                                let _ = clause_matched[pos].set(local_r, true);
-                                let _ = remaining[pos].set(local_r, false);
-                            }
-                        }
-                    }
+                    apply_cr01_hit_rows(&hit_rows, &mb_spans, remaining, clause_matched);
                 }
 
                 if let Cr01BoundaryPlan::Candidates { filter, cand_cids } = boundary {
@@ -1801,51 +1634,20 @@ impl CetraReader {
                         rg_end_row,
                         !self.staged_exact_reads,
                     )?;
-                    let cand_masks = collect_cand_masks(&cand_rows, remaining);
+                    let cand_masks = collect_cr01_cand_masks(&cand_rows, &mb_spans, remaining);
                     if !cand_masks.is_empty() {
-                        let decoded_blocks = decode_cand_blocks(cand_masks)?;
-                        let toc_chunks = &pack.toc().chunks;
-                        let mut distinct_pairs: HashSet<
-                            (u32, u32),
-                            BuildHasherDefault<FastPairHasher>,
-                        > = HashSet::default();
-                        type Cr01DecodedRows = Vec<(usize, usize, Vec<(u16, u32)>)>;
-                        let mut decoded_rows: Cr01DecodedRows = Vec::new();
-                        for (pos, selected) in decoded_blocks {
-                            for (local_r, row) in selected {
-                                if let PayloadRefRow::Chunks(refs) = row {
-                                    let mut prev_cid: Option<u32> = None;
-                                    let mut pack_refs = 0usize;
-                                    for &(p, cid) in &refs {
-                                        if p != 0 || (cid as usize) >= pack_chunk_count {
-                                            return Err(FormatError::Corrupt {
-                                                reason: "cr01 payload ref chunk_id out of pack bounds",
-                                            });
-                                        }
-                                        pack_refs += 1;
-                                        if no_edges && pack_refs > 1 {
-                                            return Err(FormatError::Corrupt {
-                                                reason: "multi-chunk row references pack without edge table",
-                                            });
-                                        }
-                                        if let Some(left) = prev_cid
-                                            && filter.pair_may_match(left, cid, toc_chunks)
-                                        {
-                                            distinct_pairs.insert((left, cid));
-                                        }
-                                        prev_cid = Some(cid);
-                                    }
-                                    if refs.len() > 1 {
-                                        decoded_rows.push((pos, local_r, refs));
-                                    }
-                                }
-                            }
-                        }
-
-                        if !distinct_pairs.is_empty() {
+                        let decoded_blocks = decode_cand_masks(cand_masks)?;
+                        let (pairs, decoded_rows) = collect_cr01_short_boundary_pairs(
+                            decoded_blocks,
+                            filter,
+                            &pack.toc().chunks,
+                            pack_chunk_count,
+                            no_edges,
+                        )?;
+                        if !pairs.is_empty() {
                             let matched_pairs = match_edge_pairs_for_window(
                                 pack,
-                                distinct_pairs.into_iter().collect(),
+                                pairs,
                                 needle,
                                 case_insensitive,
                                 threads,
@@ -1875,76 +1677,22 @@ impl CetraReader {
                     rg_end_row,
                     !self.staged_exact_reads,
                 )?;
-                let cand_masks = collect_cand_masks(&cand_rows, remaining);
+                let cand_masks = collect_cr01_cand_masks(&cand_rows, &mb_spans, remaining);
                 if !cand_masks.is_empty() {
-                    let decoded_blocks = decode_cand_blocks(cand_masks)?;
-                    type Cr01DecodedRows = Vec<(usize, usize, Vec<(u16, u32)>)>;
-                    let mut decoded_rows: Cr01DecodedRows = Vec::new();
-                    let mut unique_cids: Vec<u32> = Vec::new();
-                    for (pos, selected) in decoded_blocks {
-                        for (local_r, row) in selected {
-                            if let PayloadRefRow::Chunks(refs) = row {
-                                let mut pack_refs = 0usize;
-                                for &(p, cid) in &refs {
-                                    if p != 0 || (cid as usize) >= pack_chunk_count {
-                                        return Err(FormatError::Corrupt {
-                                            reason: "cr01 payload ref chunk_id out of pack bounds",
-                                        });
-                                    }
-                                    pack_refs += 1;
-                                    if no_edges && pack_refs > 1 {
-                                        return Err(FormatError::Corrupt {
-                                            reason: "multi-chunk row references pack without edge table",
-                                        });
-                                    }
-                                    unique_cids.push(cid);
-                                }
-                                decoded_rows.push((pos, local_r, refs));
-                            }
-                        }
-                    }
-
+                    let decoded_blocks = decode_cand_masks(cand_masks)?;
+                    let (unique_cids, decoded_rows) =
+                        collect_cr01_long_chunk_ids(decoded_blocks, pack_chunk_count, no_edges)?;
                     if !unique_cids.is_empty() {
-                        unique_cids.sort_unstable();
-                        unique_cids.dedup();
-                        let fetched: HashMap<u32, Bytes> = pack
-                            .read_chunks(&unique_cids)?
-                            .into_iter()
-                            .map(|(cid, bytes)| (cid, Bytes::from(bytes)))
-                            .collect();
-                        let mut matcher = NeedleMatcher::new(needle, case_insensitive);
-                        let mut scratch_buf = Vec::new();
-                        let mut seq_cache: HashMap<&[(u16, u32)], bool> = HashMap::new();
-                        for (pos, local_r, refs) in &decoded_rows {
-                            if cancel.is_some_and(|c| c.is_cancelled()) {
-                                return Err(FormatError::Cancelled);
-                            }
-                            let hit = if let Some(&cached) = seq_cache.get(refs.as_slice()) {
-                                cached
-                            } else {
-                                let res = if refs.len() == 1 {
-                                    let cid = refs[0].1;
-                                    let chunk = fetched.get(&cid).ok_or(FormatError::Corrupt {
-                                        reason: "missing fetched chunk during cr01 long-needle match",
-                                    })?;
-                                    matcher.matches(chunk)
-                                } else {
-                                    match_long_needle_chunk_iter(
-                                        refs.iter().copied(),
-                                        0,
-                                        &fetched,
-                                        &mut matcher,
-                                        &mut scratch_buf,
-                                    )?
-                                };
-                                seq_cache.insert(refs.as_slice(), res);
-                                res
-                            };
-                            if hit {
-                                let _ = clause_matched[*pos].set(*local_r, true);
-                                let _ = remaining[*pos].set(*local_r, false);
-                            }
-                        }
+                        let fetched = pack.read_chunks_as_bytes(&unique_cids)?;
+                        match_cr01_long_needle_rows(
+                            &decoded_rows,
+                            &fetched,
+                            needle,
+                            case_insensitive,
+                            cancel,
+                            remaining,
+                            clause_matched,
+                        )?;
                     }
                 }
             }
@@ -1953,22 +1701,17 @@ impl CetraReader {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn eval_inline_fast_path_blocks(
+    /// Pure range planner for `eval_inline_fast_path_blocks`: narrows `tasks` by the trigram blooms and the
+    /// inline-payload flag, plans the `full` (missing) and split-inline `prefix` reads, and performs no I/O
+    /// beyond the zero-I/O `read_block` lookups.
+    pub(crate) fn plan_inline_fast_path_blocks(
         &self,
         rg_idx: usize,
         needle: &[u8],
         case_insensitive: bool,
-        pack_chunk_counts: &[usize],
-        pack_has_edges: &[bool],
         read_block: &BlockCacheReader,
-        threads: usize,
         tasks: Vec<(usize, usize, usize, usize, BlockEntry, Bitmap)>,
-        cancel: Option<&Arc<dyn CancelFlag>>,
-    ) -> Result<(Vec<(usize, Bitmap)>, BlockCacheReader), FormatError> {
-        if tasks.is_empty() {
-            return Ok((Vec::new(), read_block.clone()));
-        }
+    ) -> Result<InlineFastPathPlan, FormatError> {
         let tri_probes = extract_needle_trigram_probes(needle, case_insensitive);
         let surviving: Vec<(usize, usize, usize, usize, BlockEntry, Bitmap)> =
             if !tri_probes.is_empty() {
@@ -2006,25 +1749,9 @@ impl CetraReader {
                     .collect()
             };
 
-        if surviving.is_empty() {
-            return Ok((Vec::new(), read_block.clone()));
-        }
-
-        struct SurvivingInlineBlock {
-            pos: usize,
-            mb_idx: usize,
-            mb_row_count: usize,
-            blk: BlockEntry,
-            mask: Bitmap,
-            split_prefix_end: Option<u64>,
-            cached_full: bool,
-            ancestor_headers: Vec<usize>,
-            is_varlen_child: bool,
-        }
-
         let mut plan_items = Vec::with_capacity(surviving.len());
         let mut full_blks = Vec::new();
-        let mut partial_ranges: Vec<std::ops::Range<u64>> = Vec::new();
+        let mut partial_ranges: Vec<Range<u64>> = Vec::new();
 
         for (pos, cidx, mb_idx, mb_row_count, blk, mask) in surviving {
             let (ancestor_headers, is_varlen_child) = self
@@ -2095,175 +1822,714 @@ impl CetraReader {
             }
         }
 
-        let on_demand = self.load_blocks_on_demand(&full_blks, read_block)?;
+        let full = plan_missing_blocks_on_demand(&full_blks, read_block)?;
+        partial_ranges.sort_unstable_by_key(|r| (r.start, r.end));
+        partial_ranges.dedup();
+        Ok(InlineFastPathPlan {
+            items: plan_items,
+            missing_full_ranges: full.missing,
+            carried_full_from_primary: full.carried_from_primary,
+            partial_ranges,
+        })
+    }
 
-        let mut partial_map: HashMap<(u64, u64), Bytes> = HashMap::new();
-        if !partial_ranges.is_empty() {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn eval_inline_fast_path_blocks(
+        &self,
+        rg_idx: usize,
+        needle: &[u8],
+        case_insensitive: bool,
+        pack_chunk_counts: &[usize],
+        pack_has_edges: &[bool],
+        read_block: &BlockCacheReader,
+        threads: usize,
+        tasks: Vec<(usize, usize, usize, usize, BlockEntry, Bitmap)>,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+    ) -> Result<(Vec<(usize, Bitmap)>, BlockCacheReader), FormatError> {
+        if tasks.is_empty() {
+            return Ok((Vec::new(), read_block.clone()));
+        }
+        let InlineFastPathPlan {
+            items,
+            missing_full_ranges,
+            carried_full_from_primary,
+            partial_ranges,
+        } =
+            self.plan_inline_fast_path_blocks(rg_idx, needle, case_insensitive, read_block, tasks)?;
+        if items.is_empty() {
+            return Ok((Vec::new(), read_block.clone()));
+        }
+
+        let on_demand = if missing_full_ranges.is_empty() {
+            read_block.clone()
+        } else {
+            let fetched = if self.staged_exact_reads {
+                fetch_exact_blocks(self.reader.as_ref(), &missing_full_ranges)?
+            } else {
+                fetch_coalesced_blocks(
+                    self.reader.as_ref(),
+                    &missing_full_ranges,
+                    self.retained_tail_start,
+                )?
+            };
+            install_blocks_on_demand(read_block, carried_full_from_primary, fetched)
+        };
+
+        let partial_map = if partial_ranges.is_empty() {
+            HashMap::new()
+        } else {
             if cancel.is_some_and(|c| c.is_cancelled()) {
                 return Err(FormatError::Cancelled);
             }
-            partial_ranges.sort_unstable_by_key(|r| (r.start, r.end));
-            partial_ranges.dedup();
             let fetched = self.reader.read_ranges(&partial_ranges)?;
-            if fetched.len() != partial_ranges.len() {
-                return Err(FormatError::Corrupt {
-                    reason: "short range count on split-inline prefix read",
-                });
-            }
-            partial_map.reserve(partial_ranges.len());
-            for (range, bytes) in partial_ranges.into_iter().zip(fetched) {
-                if bytes.len() as u64 != range.end - range.start {
-                    return Err(FormatError::Corrupt {
-                        reason: "short range read on split-inline prefix",
-                    });
-                }
-                partial_map.insert((range.start, range.end), bytes);
-            }
+            unpack_split_inline_prefixes(&partial_ranges, fetched)?
+        };
+
+        let hits = finish_inline_fast_path_blocks(
+            &self.meta,
+            rg_idx,
+            needle,
+            case_insensitive,
+            pack_chunk_counts,
+            pack_has_edges,
+            &on_demand,
+            partial_map,
+            items,
+            threads,
+            cancel,
+        )?;
+        Ok((hits, on_demand))
+    }
+}
+
+/// Owned plan of `CetraReader::plan_inline_fast_path_blocks`: the surviving inline blocks, the missing full
+/// block ranges with their carried primary entries, and the split-inline prefix ranges.
+pub(crate) struct InlineFastPathPlan {
+    pub(crate) items: Vec<SurvivingInlineBlock>,
+    pub(crate) missing_full_ranges: Vec<(u64, u64)>,
+    /// `plan_missing_blocks_on_demand(&full_blks, read_block)?.carried_from_primary` (amended: needed to
+    /// reproduce `load_blocks_on_demand` exactly in sub-wave 1a).
+    pub(crate) carried_full_from_primary: Vec<((u64, u64), Bytes)>,
+    pub(crate) partial_ranges: Vec<Range<u64>>,
+}
+
+/// One surviving inline block of `eval_inline_fast_path_blocks`.
+pub(crate) struct SurvivingInlineBlock {
+    pos: usize,
+    mb_idx: usize,
+    mb_row_count: usize,
+    blk: BlockEntry,
+    mask: Bitmap,
+    split_prefix_end: Option<u64>,
+    cached_full: bool,
+    ancestor_headers: Vec<usize>,
+    is_varlen_child: bool,
+}
+
+/// Output of [`plan_missing_blocks_on_demand`] (amended during implementation: carries the requested
+/// `primary` entries so the installer reproduces `load_blocks_on_demand` exactly).
+pub(crate) struct BlocksOnDemandPlan {
+    /// Uncached `(start, end)` block ranges, in `blocks` order (the legacy `missing_ranges`).
+    pub(crate) missing: Vec<(u64, u64)>,
+    /// Requested blocks already in `primary`, filled ONLY when `read_block` is `Map { fallback: Some(_), .. }`
+    /// (the legacy `existing_from_primary`).
+    pub(crate) carried_from_primary: Vec<((u64, u64), Bytes)>,
+}
+
+/// Pure range planner of `CetraReader::load_blocks_on_demand`, with the same `stored_len == 0` skip,
+/// `overflow_reason` errors and fallback lookup. Returns an empty plan for `BlockCacheReader::Slice`.
+pub(crate) fn plan_missing_blocks_on_demand(
+    blocks: &[BlockEntry],
+    read_block: &BlockCacheReader,
+) -> Result<BlocksOnDemandPlan, FormatError> {
+    let BlockCacheReader::Map {
+        primary,
+        fallback,
+        overflow_reason,
+        ..
+    } = read_block
+    else {
+        return Ok(BlocksOnDemandPlan {
+            missing: Vec::new(),
+            carried_from_primary: Vec::new(),
+        });
+    };
+
+    let mut missing: Vec<(u64, u64)> = Vec::new();
+    let mut carried_from_primary: Vec<((u64, u64), Bytes)> = Vec::new();
+    for blk in blocks {
+        if blk.stored_len == 0 {
+            continue;
         }
-
-        fn eval_inline_fast_path_item(
-            meta: &CetraFileMeta,
-            rg_idx: usize,
-            item: &SurvivingInlineBlock,
-            block_reader: &BlockCacheReader,
-            partial_map: &HashMap<(u64, u64), Bytes>,
-            counts: &[usize],
-            edges: &[bool],
-            matcher: &mut NeedleMatcher,
-        ) -> Result<(usize, Bitmap), FormatError> {
-            let anc_opt = if item.ancestor_headers.is_empty() {
-                None
-            } else {
-                Some(decode_ancestor_chain_map(
-                    meta,
-                    rg_idx,
-                    item.mb_idx,
-                    item.mb_row_count,
-                    &item.ancestor_headers,
-                    &|b| block_reader.read_block(b),
-                )?)
-            };
-            let (item_count, item_mask): (usize, Cow<'_, Bitmap>) = if let Some(anc) = &anc_opt {
-                (
-                    anc.expected_item_count,
-                    Cow::Owned(anc.expand_top_mask(&item.mask, true)?),
-                )
-            } else {
-                (item.mb_row_count, Cow::Borrowed(&item.mask))
-            };
-            if item_mask.all_zeros() {
-                return Ok((item.pos, Bitmap::new_zeroed(item.mb_row_count)));
-            }
-
-            let bm = if let Some(prefix_end) = item.split_prefix_end {
-                if item.is_varlen_child {
-                    return Err(FormatError::Corrupt {
-                        reason: "SplitInline is forbidden on varlen PayloadRefs",
-                    });
-                }
-                if item.cached_full {
-                    let raw = block_reader.read_block(&item.blk)?;
-                    let expected_body_prefix_len = (prefix_end - item.blk.offset)
-                        .checked_sub(BLOCK_FRAME_HEADER_LEN as u64)
-                        .and_then(|v| usize::try_from(v).ok())
-                        .ok_or(FormatError::Corrupt {
-                            reason: "invalid split-inline prefix_len in block entry",
-                        })?;
-                    scan_split_inline_body_substring(
-                        &raw,
-                        item_count,
-                        &item_mask,
-                        counts,
-                        edges,
-                        Some(expected_body_prefix_len),
-                        |bytes| matcher.matches(bytes),
-                    )?
-                } else {
-                    let framed_prefix = partial_map.get(&(item.blk.offset, prefix_end)).ok_or(
-                        FormatError::Corrupt {
-                            reason: "missing split-inline prefix slice",
-                        },
-                    )?;
-                    scan_split_inline_prefix_substring(
-                        framed_prefix,
-                        &item.blk,
-                        item_count,
-                        &item_mask,
-                        counts,
-                        edges,
-                        |bytes| matcher.matches(bytes),
-                    )?
-                }
-            } else {
-                let raw = block_reader.read_block(&item.blk)?;
-                let inner = if item.is_varlen_child {
-                    parse_varlen_payload_refs_body(&raw, item_count)?.1
-                } else {
-                    &raw
-                };
-                scan_payload_refs_inline_substring(
-                    inner,
-                    item_count,
-                    &item_mask,
-                    counts,
-                    edges,
-                    |bytes| matcher.matches(bytes),
-                )?
-            };
-            let top_bm = if let Some(anc) = &anc_opt {
-                anc.fold_item_hits_to_top(&bm, item.mb_row_count)?
-            } else {
-                bm
-            };
-            Ok((item.pos, top_bm))
-        }
-
-        if threads > 1 && plan_items.len() >= 2 {
-            let meta_arc = Arc::clone(&self.meta);
-            let needle_arc: Arc<[u8]> = Arc::from(needle);
-            let counts_arc = Arc::new(pack_chunk_counts.to_vec());
-            let edges_arc = Arc::new(pack_has_edges.to_vec());
-            let block_reader = on_demand.clone();
-            let partial_arc = Arc::new(partial_map);
-            let cancel_opt = cancel.map(Arc::clone);
-            let out = parallel_map_in_order_static(plan_items, threads, move |item| {
-                if cancel_opt.as_ref().is_some_and(|c| c.is_cancelled()) {
-                    return Err(FormatError::Cancelled);
-                }
-                let mut matcher = NeedleMatcher::new(&needle_arc, case_insensitive);
-                eval_inline_fast_path_item(
-                    &meta_arc,
-                    rg_idx,
-                    &item,
-                    &block_reader,
-                    &partial_arc,
-                    &counts_arc,
-                    &edges_arc,
-                    &mut matcher,
-                )
+        let total = (BLOCK_FRAME_HEADER_LEN as u64)
+            .checked_add(u64::from(blk.stored_len))
+            .ok_or(FormatError::BoundsExceeded {
+                reason: overflow_reason,
             })?;
-            Ok((out, on_demand))
-        } else {
-            let mut matcher = NeedleMatcher::new(needle, case_insensitive);
-            let mut out = Vec::with_capacity(plan_items.len());
-            for item in plan_items {
-                if cancel.is_some_and(|c| c.is_cancelled()) {
-                    return Err(FormatError::Cancelled);
-                }
-                out.push(eval_inline_fast_path_item(
-                    &self.meta,
-                    rg_idx,
-                    &item,
-                    &on_demand,
-                    &partial_map,
-                    pack_chunk_counts,
-                    pack_has_edges,
-                    &mut matcher,
-                )?);
+        let end = blk
+            .offset
+            .checked_add(total)
+            .ok_or(FormatError::BoundsExceeded {
+                reason: overflow_reason,
+            })?;
+        let key = (blk.offset, end);
+        if let Some(b) = primary.get(&key) {
+            if fallback.is_some() {
+                carried_from_primary.push((key, b.clone()));
             }
-            Ok((out, on_demand))
+        } else if !fallback.as_ref().is_some_and(|fb| fb.contains_key(&key)) {
+            missing.push(key);
         }
     }
+    Ok(BlocksOnDemandPlan {
+        missing,
+        carried_from_primary,
+    })
+}
+
+/// Pure installer of `CetraReader::load_blocks_on_demand`. Callers invoke it only when `plan.missing` is
+/// non-empty. Returns `read_block.clone()` for `BlockCacheReader::Slice`. When `read_block` is
+/// `Map { fallback: Some(fb), .. }`, the new `primary` is `fetched` plus `carried_from_primary` (inserted after
+/// `fetched`) and `fallback` stays `fb`; unrequested `primary` entries are dropped, as before. When `fallback`
+/// is `None`, the new map chains `fallback: Some(Arc::clone(primary))` with zero copies.
+pub(crate) fn install_blocks_on_demand(
+    read_block: &BlockCacheReader,
+    carried_from_primary: Vec<((u64, u64), Bytes)>,
+    mut fetched: HashMap<(u64, u64), Bytes>,
+) -> BlockCacheReader {
+    let BlockCacheReader::Map {
+        primary,
+        fallback,
+        missing_reason,
+        overflow_reason,
+    } = read_block
+    else {
+        return read_block.clone();
+    };
+    if let Some(fb) = fallback {
+        for (k, v) in carried_from_primary {
+            fetched.insert(k, v);
+        }
+        BlockCacheReader::Map {
+            primary: Arc::new(fetched),
+            fallback: Some(Arc::clone(fb)),
+            missing_reason,
+            overflow_reason,
+        }
+    } else {
+        BlockCacheReader::Map {
+            primary: Arc::new(fetched),
+            fallback: Some(Arc::clone(primary)),
+            missing_reason,
+            overflow_reason,
+        }
+    }
+}
+
+/// Validates the split-inline prefix reads: one fetched buffer per range, each `start <= end`, with the exact
+/// length, building the `(start, end) -> bytes` map. Performs no I/O.
+pub(crate) fn unpack_split_inline_prefixes(
+    partial_ranges: &[Range<u64>],
+    fetched: Vec<Bytes>,
+) -> Result<HashMap<(u64, u64), Bytes>, FormatError> {
+    if fetched.len() != partial_ranges.len() {
+        return Err(FormatError::Corrupt {
+            reason: "short range count on split-inline prefix read",
+        });
+    }
+    let mut map = HashMap::with_capacity(partial_ranges.len());
+    for (range, bytes) in partial_ranges.iter().zip(fetched) {
+        let Some(len) = range.end.checked_sub(range.start) else {
+            return Err(FormatError::Corrupt {
+                reason: "invalid block range with start > end",
+            });
+        };
+        if bytes.len() as u64 != len {
+            return Err(FormatError::Corrupt {
+                reason: "short range read on split-inline prefix",
+            });
+        }
+        map.insert((range.start, range.end), bytes);
+    }
+    Ok(map)
+}
+
+/// Pure post-fetch evaluator of `eval_inline_fast_path_blocks`: evaluates every planned item, sequentially or
+/// in parallel, checking `cancel` before each item.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn finish_inline_fast_path_blocks(
+    meta: &Arc<CetraFileMeta>,
+    rg_idx: usize,
+    needle: &[u8],
+    case_insensitive: bool,
+    pack_chunk_counts: &[usize],
+    pack_has_edges: &[bool],
+    on_demand: &BlockCacheReader,
+    partial_map: HashMap<(u64, u64), Bytes>,
+    plan_items: Vec<SurvivingInlineBlock>,
+    threads: usize,
+    cancel: Option<&Arc<dyn CancelFlag>>,
+) -> Result<Vec<(usize, Bitmap)>, FormatError> {
+    if threads > 1 && plan_items.len() >= 2 {
+        let meta_arc = Arc::clone(meta);
+        let needle_arc: Arc<[u8]> = Arc::from(needle);
+        let counts_arc = Arc::new(pack_chunk_counts.to_vec());
+        let edges_arc = Arc::new(pack_has_edges.to_vec());
+        let block_reader = on_demand.clone();
+        let partial_arc = Arc::new(partial_map);
+        let cancel_opt = cancel.map(Arc::clone);
+        parallel_map_in_order_static(plan_items, threads, move |item| {
+            if cancel_opt.as_ref().is_some_and(|c| c.is_cancelled()) {
+                return Err(FormatError::Cancelled);
+            }
+            let mut matcher = NeedleMatcher::new(&needle_arc, case_insensitive);
+            eval_inline_fast_path_item(
+                &meta_arc,
+                rg_idx,
+                &item,
+                &block_reader,
+                &partial_arc,
+                &counts_arc,
+                &edges_arc,
+                &mut matcher,
+            )
+        })
+    } else {
+        let mut matcher = NeedleMatcher::new(needle, case_insensitive);
+        let mut out = Vec::with_capacity(plan_items.len());
+        for item in plan_items {
+            if cancel.is_some_and(|c| c.is_cancelled()) {
+                return Err(FormatError::Cancelled);
+            }
+            out.push(eval_inline_fast_path_item(
+                meta,
+                rg_idx,
+                &item,
+                on_demand,
+                &partial_map,
+                pack_chunk_counts,
+                pack_has_edges,
+                &mut matcher,
+            )?);
+        }
+        Ok(out)
+    }
+}
+
+/// Evaluates one surviving inline block against the needle (moved out of `eval_inline_fast_path_blocks`).
+#[allow(clippy::too_many_arguments)]
+fn eval_inline_fast_path_item(
+    meta: &CetraFileMeta,
+    rg_idx: usize,
+    item: &SurvivingInlineBlock,
+    block_reader: &BlockCacheReader,
+    partial_map: &HashMap<(u64, u64), Bytes>,
+    counts: &[usize],
+    edges: &[bool],
+    matcher: &mut NeedleMatcher,
+) -> Result<(usize, Bitmap), FormatError> {
+    let anc_opt = if item.ancestor_headers.is_empty() {
+        None
+    } else {
+        Some(decode_ancestor_chain_map(
+            meta,
+            rg_idx,
+            item.mb_idx,
+            item.mb_row_count,
+            &item.ancestor_headers,
+            &|b| block_reader.read_block(b),
+        )?)
+    };
+    let (item_count, item_mask): (usize, Cow<'_, Bitmap>) = if let Some(anc) = &anc_opt {
+        (
+            anc.expected_item_count,
+            Cow::Owned(anc.expand_top_mask(&item.mask, true)?),
+        )
+    } else {
+        (item.mb_row_count, Cow::Borrowed(&item.mask))
+    };
+    if item_mask.all_zeros() {
+        return Ok((item.pos, Bitmap::new_zeroed(item.mb_row_count)));
+    }
+
+    let bm = if let Some(prefix_end) = item.split_prefix_end {
+        if item.is_varlen_child {
+            return Err(FormatError::Corrupt {
+                reason: "SplitInline is forbidden on varlen PayloadRefs",
+            });
+        }
+        if item.cached_full {
+            let raw = block_reader.read_block(&item.blk)?;
+            let expected_body_prefix_len = (prefix_end - item.blk.offset)
+                .checked_sub(BLOCK_FRAME_HEADER_LEN as u64)
+                .and_then(|v| usize::try_from(v).ok())
+                .ok_or(FormatError::Corrupt {
+                    reason: "invalid split-inline prefix_len in block entry",
+                })?;
+            scan_split_inline_body_substring(
+                &raw,
+                item_count,
+                &item_mask,
+                counts,
+                edges,
+                Some(expected_body_prefix_len),
+                |bytes| matcher.matches(bytes),
+            )?
+        } else {
+            let framed_prefix =
+                partial_map
+                    .get(&(item.blk.offset, prefix_end))
+                    .ok_or(FormatError::Corrupt {
+                        reason: "missing split-inline prefix slice",
+                    })?;
+            scan_split_inline_prefix_substring(
+                framed_prefix,
+                &item.blk,
+                item_count,
+                &item_mask,
+                counts,
+                edges,
+                |bytes| matcher.matches(bytes),
+            )?
+        }
+    } else {
+        let raw = block_reader.read_block(&item.blk)?;
+        let inner = if item.is_varlen_child {
+            parse_varlen_payload_refs_body(&raw, item_count)?.1
+        } else {
+            &raw
+        };
+        scan_payload_refs_inline_substring(inner, item_count, &item_mask, counts, edges, |bytes| {
+            matcher.matches(bytes)
+        })?
+    };
+    let top_bm = if let Some(anc) = &anc_opt {
+        anc.fold_item_hits_to_top(&bm, item.mb_row_count)?
+    } else {
+        bm
+    };
+    Ok((item.pos, top_bm))
+}
+
+/// `(pos_or_slot, mb_idx, cand_mask)`: one candidate mini-block of a CR01 column evaluation.
+pub(crate) type Cr01CandItem = (usize, usize, Bitmap);
+/// `(pos, selected rows)` of one decoded candidate mini-block.
+pub(crate) type Cr01DecodedBlock = (usize, Vec<(usize, PayloadRefRow)>);
+/// `(pos, local row, chunk refs)` of one decoded multi-chunk row.
+pub(crate) type Cr01DecodedRow = (usize, usize, Vec<(u16, u32)>);
+pub(crate) type Cr01DecodedRows = Vec<Cr01DecodedRow>;
+
+/// Clears the `remaining` bits of the RG-relative `hit_rows` that fall in a mini-block span and sets their
+/// `clause_matched` bits. `mb_spans` is sorted by start and holds `(start, end, pos)`.
+pub(crate) fn apply_cr01_hit_rows(
+    hit_rows: &[u32],
+    mb_spans: &[(u32, u32, usize)],
+    remaining: &mut [Bitmap],
+    clause_matched: &mut [Bitmap],
+) {
+    let mut span_idx = 0usize;
+    for &r in hit_rows {
+        while span_idx < mb_spans.len() && mb_spans[span_idx].1 <= r {
+            span_idx += 1;
+        }
+        if span_idx >= mb_spans.len() {
+            break;
+        }
+        let (s, e, pos) = mb_spans[span_idx];
+        if r >= s && r < e {
+            let local_r = (r - s) as usize;
+            if remaining[pos].get(local_r) {
+                let _ = clause_matched[pos].set(local_r, true);
+                let _ = remaining[pos].set(local_r, false);
+            }
+        }
+    }
+}
+
+/// Builds one candidate `Bitmap` per mini-block span that holds a still-remaining candidate row, sized by
+/// `remaining[pos].len()` (the mini-block row count). Output is sorted by `pos`.
+pub(crate) fn collect_cr01_cand_masks(
+    cand_rows: &[u32],
+    mb_spans: &[(u32, u32, usize)],
+    remaining: &[Bitmap],
+) -> Vec<(usize, Bitmap)> {
+    let mut per_pos: HashMap<usize, Bitmap> = HashMap::new();
+    let mut span_idx = 0usize;
+    for &r in cand_rows {
+        while span_idx < mb_spans.len() && mb_spans[span_idx].1 <= r {
+            span_idx += 1;
+        }
+        if span_idx >= mb_spans.len() {
+            break;
+        }
+        let (s, e, pos) = mb_spans[span_idx];
+        if r >= s && r < e {
+            let local_r = (r - s) as usize;
+            if remaining[pos].get(local_r) {
+                let bm = per_pos
+                    .entry(pos)
+                    .or_insert_with(|| Bitmap::new_zeroed(remaining[pos].len()));
+                let _ = bm.set(local_r, true);
+            }
+        }
+    }
+    let mut out: Vec<(usize, Bitmap)> = per_pos.into_iter().collect();
+    out.sort_unstable_by_key(|(pos, _)| *pos);
+    out
+}
+
+/// The blocks a CR01 candidate evaluation needs: each candidate's mini-block plus its ancestor headers' blocks.
+pub(crate) fn collect_cr01_cand_blocks(
+    meta: &CetraFileMeta,
+    rg_idx: usize,
+    cidx: usize,
+    ancestor_headers: &[usize],
+    cand_items: &[Cr01CandItem],
+) -> Vec<BlockEntry> {
+    let rg_blocks = meta.rg_blocks(cidx, rg_idx);
+    let mut needed =
+        Vec::with_capacity(cand_items.len().saturating_mul(1 + ancestor_headers.len()));
+    for &(_, mb_idx, _) in cand_items {
+        needed.push(rg_blocks[mb_idx]);
+        for &h in ancestor_headers {
+            needed.push(meta.rg_blocks(h, rg_idx)[mb_idx]);
+        }
+    }
+    needed
+}
+
+struct CandDecodeTask {
+    pos: usize,
+    expected_len: usize,
+    is_varlen: bool,
+    top_offsets: Option<Vec<u32>>,
+    blk: BlockEntry,
+    cand_mask: Bitmap,
+}
+
+fn decode_cr01_cand_task(
+    task: &CandDecodeTask,
+    block_reader: &BlockCacheReader,
+) -> Result<Cr01DecodedBlock, FormatError> {
+    let raw = block_reader.read_block(&task.blk)?;
+    let inner = if task.is_varlen {
+        parse_varlen_payload_refs_body(&raw, task.expected_len)?.1
+    } else {
+        &raw
+    };
+    let mut selected = decode_payload_refs_selected(
+        inner,
+        task.expected_len,
+        &task.cand_mask,
+        MAX_BATCH_DECODED_BYTES,
+    )?;
+    if let Some(offs) = &task.top_offsets {
+        for (item_idx, _) in &mut selected {
+            *item_idx = top_row_for_item(offs, *item_idx);
+        }
+    }
+    Ok((task.pos, selected))
+}
+
+/// Decodes the candidate mini-blocks (with their ancestor chains) from `on_demand`, in parallel when allowed.
+/// The blocks must already be loaded into `on_demand` (see [`collect_cr01_cand_blocks`]).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn decode_cr01_cand_blocks(
+    meta: &CetraFileMeta,
+    rg_idx: usize,
+    cidx: usize,
+    ancestor_headers: &[usize],
+    is_varlen_child: bool,
+    cand_items: Vec<Cr01CandItem>,
+    on_demand: &BlockCacheReader,
+    threads: usize,
+    cancel: Option<&Arc<dyn CancelFlag>>,
+) -> Result<Vec<Cr01DecodedBlock>, FormatError> {
+    let rg_blocks = meta.rg_blocks(cidx, rg_idx);
+    let rg_blocks0 = meta.rg_blocks(0, rg_idx);
+    let mut tasks = Vec::with_capacity(cand_items.len());
+    for (pos, mb_idx, cand_mask) in cand_items {
+        let blk = rg_blocks[mb_idx];
+        let mb_row_count = rg_blocks0[mb_idx].row_count as usize;
+        if ancestor_headers.is_empty() {
+            tasks.push(CandDecodeTask {
+                pos,
+                expected_len: mb_row_count,
+                is_varlen: false,
+                top_offsets: None,
+                blk,
+                cand_mask,
+            });
+        } else {
+            let anc = decode_ancestor_chain_map(
+                meta,
+                rg_idx,
+                mb_idx,
+                mb_row_count,
+                ancestor_headers,
+                &|b| on_demand.read_block(b),
+            )?;
+            let item_mask = anc.expand_top_mask(&cand_mask, true)?;
+            if item_mask.all_zeros() {
+                continue;
+            }
+            tasks.push(CandDecodeTask {
+                pos,
+                expected_len: anc.expected_item_count,
+                is_varlen: is_varlen_child,
+                top_offsets: anc.top_offsets,
+                blk,
+                cand_mask: item_mask,
+            });
+        }
+    }
+    if threads > 1 && tasks.len() >= 2 && !in_parallel_scope() {
+        let block_reader = on_demand.clone();
+        let cancel_opt = cancel.map(Arc::clone);
+        parallel_map_in_order_static(tasks, threads, move |task| {
+            if cancel_opt.as_ref().is_some_and(|c| c.is_cancelled()) {
+                return Err(FormatError::Cancelled);
+            }
+            decode_cr01_cand_task(&task, &block_reader)
+        })
+    } else {
+        let mut out = Vec::with_capacity(tasks.len());
+        for task in tasks {
+            if cancel.is_some_and(|c| c.is_cancelled()) {
+                return Err(FormatError::Cancelled);
+            }
+            out.push(decode_cr01_cand_task(&task, on_demand)?);
+        }
+        Ok(out)
+    }
+}
+
+/// Short-needle CR01 boundary step: validates the chunk refs of every decoded row, collects the distinct
+/// boundary chunk pairs that `filter` admits, and keeps the multi-chunk rows for the edge match.
+pub(crate) fn collect_cr01_short_boundary_pairs(
+    decoded_blocks: Vec<Cr01DecodedBlock>,
+    filter: &BoundaryPairFilter,
+    toc_chunks: &[ChunkLoc],
+    pack_chunk_count: usize,
+    no_edges: bool,
+) -> Result<(Vec<(u32, u32)>, Cr01DecodedRows), FormatError> {
+    let mut distinct_pairs: HashSet<(u32, u32), BuildHasherDefault<FastPairHasher>> =
+        HashSet::default();
+    let mut decoded_rows: Cr01DecodedRows = Vec::new();
+    for (pos, selected) in decoded_blocks {
+        for (local_r, row) in selected {
+            if let PayloadRefRow::Chunks(refs) = row {
+                let mut prev_cid: Option<u32> = None;
+                let mut pack_refs = 0usize;
+                for &(p, cid) in &refs {
+                    if p != 0 || (cid as usize) >= pack_chunk_count {
+                        return Err(FormatError::Corrupt {
+                            reason: "cr01 payload ref chunk_id out of pack bounds",
+                        });
+                    }
+                    pack_refs += 1;
+                    if no_edges && pack_refs > 1 {
+                        return Err(FormatError::Corrupt {
+                            reason: "multi-chunk row references pack without edge table",
+                        });
+                    }
+                    if let Some(left) = prev_cid
+                        && filter.pair_may_match(left, cid, toc_chunks)
+                    {
+                        distinct_pairs.insert((left, cid));
+                    }
+                    prev_cid = Some(cid);
+                }
+                if refs.len() > 1 {
+                    decoded_rows.push((pos, local_r, refs));
+                }
+            }
+        }
+    }
+    Ok((distinct_pairs.into_iter().collect(), decoded_rows))
+}
+
+/// Long-needle CR01 step: validates the chunk refs of every decoded row and returns the sorted, deduplicated
+/// pack chunk IDs to fetch, with the decoded rows.
+pub(crate) fn collect_cr01_long_chunk_ids(
+    decoded_blocks: Vec<Cr01DecodedBlock>,
+    pack_chunk_count: usize,
+    no_edges: bool,
+) -> Result<(Vec<u32>, Cr01DecodedRows), FormatError> {
+    let mut decoded_rows: Cr01DecodedRows = Vec::new();
+    let mut unique_cids: Vec<u32> = Vec::new();
+    for (pos, selected) in decoded_blocks {
+        for (local_r, row) in selected {
+            if let PayloadRefRow::Chunks(refs) = row {
+                let mut pack_refs = 0usize;
+                for &(p, cid) in &refs {
+                    if p != 0 || (cid as usize) >= pack_chunk_count {
+                        return Err(FormatError::Corrupt {
+                            reason: "cr01 payload ref chunk_id out of pack bounds",
+                        });
+                    }
+                    pack_refs += 1;
+                    if no_edges && pack_refs > 1 {
+                        return Err(FormatError::Corrupt {
+                            reason: "multi-chunk row references pack without edge table",
+                        });
+                    }
+                    unique_cids.push(cid);
+                }
+                decoded_rows.push((pos, local_r, refs));
+            }
+        }
+    }
+    unique_cids.sort_unstable();
+    unique_cids.dedup();
+    Ok((unique_cids, decoded_rows))
+}
+
+/// Long-needle CR01 match: a row hits when one of its chunks (or their concatenation) matches `needle`.
+/// Clears `remaining` and sets `clause_matched` for every hit row.
+pub(crate) fn match_cr01_long_needle_rows(
+    decoded_rows: &[Cr01DecodedRow],
+    fetched: &HashMap<u32, Bytes>,
+    needle: &[u8],
+    case_insensitive: bool,
+    cancel: Option<&Arc<dyn CancelFlag>>,
+    remaining: &mut [Bitmap],
+    clause_matched: &mut [Bitmap],
+) -> Result<(), FormatError> {
+    let mut matcher = NeedleMatcher::new(needle, case_insensitive);
+    let mut scratch_buf = Vec::new();
+    let mut seq_cache: HashMap<&[(u16, u32)], bool> = HashMap::new();
+    for (pos, local_r, refs) in decoded_rows {
+        if cancel.is_some_and(|c| c.is_cancelled()) {
+            return Err(FormatError::Cancelled);
+        }
+        let hit = if let Some(&cached) = seq_cache.get(refs.as_slice()) {
+            cached
+        } else {
+            let res = if refs.len() == 1 {
+                let cid = refs[0].1;
+                let chunk = fetched.get(&cid).ok_or(FormatError::Corrupt {
+                    reason: "missing fetched chunk during cr01 long-needle match",
+                })?;
+                matcher.matches(chunk)
+            } else {
+                match_long_needle_chunk_iter(
+                    refs.iter().copied(),
+                    0,
+                    fetched,
+                    &mut matcher,
+                    &mut scratch_buf,
+                )?
+            };
+            seq_cache.insert(refs.as_slice(), res);
+            res
+        };
+        if hit {
+            let _ = clause_matched[*pos].set(*local_r, true);
+            let _ = remaining[*pos].set(*local_r, false);
+        }
+    }
+    Ok(())
 }
 
 #[inline]
@@ -7450,5 +7716,174 @@ mod tests {
         let d_flat_null_b =
             DecodedDictColumn::try_new(flat_null_data, codes, Some(make_code_nulls())).unwrap();
         check_case(d_flat_null_b, &all_ones_4);
+    }
+}
+
+#[cfg(test)]
+mod on_demand_split_tests {
+    use super::*;
+    use crate::format::{Codec, Encoding};
+
+    fn blk(offset: u64, stored_len: u32) -> BlockEntry {
+        BlockEntry {
+            first_row: 0,
+            row_count: 1,
+            null_count: 0,
+            offset,
+            stored_len,
+            raw_len: 0,
+            encoding: Encoding::Const,
+            codec: Codec::None,
+            block_flags: 0,
+            min_inline_len: 0,
+            max_inline_len: 0,
+            ext_flags: 0,
+            reserved: [0; 2],
+            min_inline: [0; 16],
+            max_inline: [0; 16],
+        }
+    }
+
+    fn key(b: &BlockEntry) -> (u64, u64) {
+        (
+            b.offset,
+            b.offset + BLOCK_FRAME_HEADER_LEN as u64 + u64::from(b.stored_len),
+        )
+    }
+
+    fn map_of(entries: &[((u64, u64), &'static [u8])]) -> HashMap<(u64, u64), Bytes> {
+        entries
+            .iter()
+            .map(|&(k, v)| (k, Bytes::from_static(v)))
+            .collect()
+    }
+
+    #[test]
+    fn install_blocks_on_demand_preserves_primary_across_chained_waves() {
+        let b1 = blk(0, 4);
+        let b2 = blk(100, 4);
+        let b3 = blk(200, 4);
+        let (k1, k2, k3) = (key(&b1), key(&b2), key(&b3));
+
+        // Wave 1: no fallback, so the new map chains the old primary as its fallback.
+        let p0 = Arc::new(HashMap::new());
+        let w0 = BlockCacheReader::Map {
+            primary: Arc::clone(&p0),
+            fallback: None,
+            missing_reason: "missing",
+            overflow_reason: "overflow",
+        };
+        let plan1 = plan_missing_blocks_on_demand(&[b1, b2], &w0).expect("wave 1 plan");
+        assert_eq!(plan1.missing, vec![k1, k2]);
+        assert!(plan1.carried_from_primary.is_empty());
+        let r1 = install_blocks_on_demand(
+            &w0,
+            plan1.carried_from_primary,
+            map_of(&[(k1, b"a"), (k2, b"b")]),
+        );
+        let BlockCacheReader::Map {
+            primary: p1,
+            fallback: fb1,
+            ..
+        } = &r1
+        else {
+            panic!("wave 1 must stay a Map");
+        };
+        assert!(fb1.as_ref().is_some_and(|f| Arc::ptr_eq(f, &p0)));
+        assert_eq!(p1.len(), 2);
+
+        // Wave 2: k1 is requested and already in primary, so it is carried. k2 is not requested and is
+        // dropped from the new primary. The fallback stays the original p0.
+        let plan2 = plan_missing_blocks_on_demand(&[b1, b3], &r1).expect("wave 2 plan");
+        assert_eq!(plan2.missing, vec![k3]);
+        assert_eq!(plan2.carried_from_primary.len(), 1);
+        assert_eq!(plan2.carried_from_primary[0].0, k1);
+        let r2 = install_blocks_on_demand(&r1, plan2.carried_from_primary, map_of(&[(k3, b"c")]));
+        let BlockCacheReader::Map {
+            primary: p2,
+            fallback: fb2,
+            ..
+        } = &r2
+        else {
+            panic!("wave 2 must stay a Map");
+        };
+        assert!(fb2.as_ref().is_some_and(|f| Arc::ptr_eq(f, &p0)));
+        assert_eq!(p2.get(&k1).map(|b| b.as_ref()), Some(&b"a"[..]));
+        assert_eq!(p2.get(&k3).map(|b| b.as_ref()), Some(&b"c"[..]));
+        assert!(!p2.contains_key(&k2));
+
+        // Fallback None with a primary hit: nothing is carried, and the installer chains the primary.
+        let pa = Arc::new(map_of(&[(k1, b"a")]));
+        let wa = BlockCacheReader::Map {
+            primary: Arc::clone(&pa),
+            fallback: None,
+            missing_reason: "missing",
+            overflow_reason: "overflow",
+        };
+        let plan3 = plan_missing_blocks_on_demand(&[b1, b3], &wa).expect("chain plan");
+        assert_eq!(plan3.missing, vec![k3]);
+        assert!(plan3.carried_from_primary.is_empty());
+        let rc = install_blocks_on_demand(&wa, plan3.carried_from_primary, map_of(&[(k3, b"c")]));
+        let BlockCacheReader::Map {
+            primary: pc,
+            fallback: fbc,
+            ..
+        } = &rc
+        else {
+            panic!("chained wave must stay a Map");
+        };
+        assert!(fbc.as_ref().is_some_and(|f| Arc::ptr_eq(f, &pa)));
+        assert_eq!(pc.len(), 1);
+        assert!(pc.contains_key(&k3));
+
+        // Slice: no planning and no installing.
+        let slice = BlockCacheReader::Slice {
+            base_offset: 0,
+            bytes: Bytes::new(),
+        };
+        let plan_s = plan_missing_blocks_on_demand(&[b1], &slice).expect("slice plan");
+        assert!(plan_s.missing.is_empty() && plan_s.carried_from_primary.is_empty());
+        assert!(matches!(
+            install_blocks_on_demand(&slice, Vec::new(), HashMap::new()),
+            BlockCacheReader::Slice { .. }
+        ));
+    }
+
+    #[test]
+    fn unpack_split_inline_prefixes_validates_count_range_and_length() {
+        let reversed = Range {
+            start: 5u64,
+            end: 3,
+        };
+        assert!(matches!(
+            unpack_split_inline_prefixes(std::slice::from_ref(&(0u64..4)), Vec::new()),
+            Err(FormatError::Corrupt {
+                reason: "short range count on split-inline prefix read"
+            })
+        ));
+        assert!(matches!(
+            unpack_split_inline_prefixes(
+                std::slice::from_ref(&reversed),
+                vec![Bytes::from_static(b"abc")]
+            ),
+            Err(FormatError::Corrupt {
+                reason: "invalid block range with start > end"
+            })
+        ));
+        assert!(matches!(
+            unpack_split_inline_prefixes(
+                std::slice::from_ref(&(0u64..4)),
+                vec![Bytes::from_static(b"abc")]
+            ),
+            Err(FormatError::Corrupt {
+                reason: "short range read on split-inline prefix"
+            })
+        ));
+        let map = unpack_split_inline_prefixes(
+            std::slice::from_ref(&(0u64..4)),
+            vec![Bytes::from_static(b"abcd")],
+        )
+        .expect("exact prefix map");
+        assert_eq!(map.get(&(0, 4)).map(|b| b.as_ref()), Some(&b"abcd"[..]));
     }
 }

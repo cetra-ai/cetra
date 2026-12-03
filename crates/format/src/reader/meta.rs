@@ -188,18 +188,32 @@ impl ChunkRowIndexCache {
         }
     }
 
-    /// Looks up all RG-local row IDs (`global_row - rg_first_row`) in `rg_first_row..rg_end_row`
-    /// that reference any `(pack_idx, cid)` in `cids`, loading only uncached touched buckets.
-    /// Uncached non-inline buckets are read with one `fetch_coalesced_blocks` call when `coalesce`, else
-    /// with one `fetch_exact_blocks` call.
-    pub(crate) fn lookup_rows_in_rg(
+    /// Maps each `(bid, range)` of `missing` through `fetched` and installs the buckets. A missing fetched range
+    /// is `Corrupt`, and nothing is installed in that case.
+    pub(crate) fn install_fetched_bucket_map(
         &self,
-        reader: &dyn RangeReader,
+        missing: &[(usize, (u64, u64))],
+        fetched: &HashMap<(u64, u64), Bytes>,
+    ) -> Result<(), FormatError> {
+        let mut pairs: Vec<(usize, Bytes)> = Vec::with_capacity(missing.len());
+        for &(bid, range) in missing {
+            let bytes = fetched.get(&range).ok_or(FormatError::Corrupt {
+                reason: "missing fetched cr01 bucket",
+            })?;
+            pairs.push((bid, bytes.clone()));
+        }
+        self.install_fetched_buckets(&pairs)
+    }
+
+    /// Zero-I/O lookup of RG-local row IDs (`global_row - rg_first_row`) in `rg_first_row..rg_end_row` that
+    /// reference any `(pack_idx, cid)` in `cids`. Uncached touched buckets are decoded from the inline section
+    /// (`ChunkRowIndexCache` built with an inline section); every touched bucket must already be cached otherwise.
+    pub(crate) fn lookup_cached_rows_in_rg(
+        &self,
         pack_idx: u16,
         cids: &[u32],
         rg_first_row: u32,
         rg_end_row: u32,
-        coalesce: bool,
     ) -> Result<Vec<u32>, FormatError> {
         if cids.is_empty() || rg_first_row >= rg_end_row || self.header.entry_count == 0 {
             return Ok(Vec::new());
@@ -244,24 +258,6 @@ impl ChunkRowIndexCache {
                 }
                 self.install_decoded_buckets(decoded);
             }
-        } else {
-            let missing = self.plan_missing_bucket_ranges(pack_idx, &unique_cids)?;
-            if !missing.is_empty() {
-                let raw: Vec<(u64, u64)> = missing.iter().map(|&(_, range)| range).collect();
-                let fetched = if coalesce {
-                    fetch_coalesced_blocks(reader, &raw, None)?
-                } else {
-                    fetch_exact_blocks(reader, &raw)?
-                };
-                let mut pairs: Vec<(usize, Bytes)> = Vec::with_capacity(missing.len());
-                for &(bid, range) in &missing {
-                    let bytes = fetched.get(&range).ok_or(FormatError::Corrupt {
-                        reason: "missing fetched cr01 bucket",
-                    })?;
-                    pairs.push((bid, bytes.clone()));
-                }
-                self.install_fetched_buckets(&pairs)?;
-            }
         }
 
         let mut bucket_refs: Vec<Option<Arc<ChunkRowIndexBucket>>> = vec![None; nb];
@@ -292,6 +288,37 @@ impl ChunkRowIndexCache {
         out.sort_unstable();
         out.dedup();
         Ok(out)
+    }
+
+    /// Looks up all RG-local row IDs (`global_row - rg_first_row`) in `rg_first_row..rg_end_row`
+    /// that reference any `(pack_idx, cid)` in `cids`, loading only uncached touched buckets.
+    /// Uncached non-inline buckets are read with one `fetch_coalesced_blocks` call when `coalesce`, else
+    /// with one `fetch_exact_blocks` call.
+    pub(crate) fn lookup_rows_in_rg(
+        &self,
+        reader: &dyn RangeReader,
+        pack_idx: u16,
+        cids: &[u32],
+        rg_first_row: u32,
+        rg_end_row: u32,
+        coalesce: bool,
+    ) -> Result<Vec<u32>, FormatError> {
+        if cids.is_empty() || rg_first_row >= rg_end_row || self.header.entry_count == 0 {
+            return Ok(Vec::new());
+        }
+        if self.inline_section.is_none() {
+            let missing = self.plan_missing_bucket_ranges(pack_idx, cids)?;
+            if !missing.is_empty() {
+                let raw: Vec<(u64, u64)> = missing.iter().map(|&(_, range)| range).collect();
+                let fetched = if coalesce {
+                    fetch_coalesced_blocks(reader, &raw, None)?
+                } else {
+                    fetch_exact_blocks(reader, &raw)?
+                };
+                self.install_fetched_bucket_map(&missing, &fetched)?;
+            }
+        }
+        self.lookup_cached_rows_in_rg(pack_idx, cids, rg_first_row, rg_end_row)
     }
 }
 
@@ -2691,5 +2718,68 @@ mod tests {
 
         let err = meta.chunk_row_index(1, &sr).unwrap_err();
         assert!(matches!(err, FormatError::Corrupt { .. }));
+    }
+
+    #[test]
+    fn install_fetched_bucket_map_and_lookup_cached_rows_in_rg_paths() {
+        let header = ChunkRowIndexHeader {
+            flags: 0,
+            num_buckets: 2,
+            total_rows: 0,
+            entry_count: 2,
+            bucket_offsets: vec![0, 4, 8],
+            payloads_rel_off: 0,
+        };
+        // A non-inline cache with nothing cached and no fetched bytes.
+        let cache = ChunkRowIndexCache::new(0, header.clone(), None);
+        let missing = [(0usize, (0u64, 4u64))];
+        assert!(matches!(
+            cache.install_fetched_bucket_map(&missing, &std::collections::HashMap::new()),
+            Err(FormatError::Corrupt {
+                reason: "missing fetched cr01 bucket"
+            })
+        ));
+        // Empty `cids`, degenerate bounds and an empty index all return before any bucket lookup.
+        assert!(
+            cache
+                .lookup_cached_rows_in_rg(0, &[], 0, 10)
+                .expect("empty cids")
+                .is_empty()
+        );
+        assert!(
+            cache
+                .lookup_cached_rows_in_rg(0, &[1], 5, 5)
+                .expect("degenerate bounds")
+                .is_empty()
+        );
+        let empty_index = ChunkRowIndexCache::new(
+            0,
+            ChunkRowIndexHeader {
+                entry_count: 0,
+                ..header.clone()
+            },
+            None,
+        );
+        assert!(
+            empty_index
+                .lookup_cached_rows_in_rg(0, &[1], 0, 10)
+                .expect("empty index")
+                .is_empty()
+        );
+        // Touched but not cached and not inline: nothing was installed, so the lookup reports it.
+        assert!(matches!(
+            cache.lookup_cached_rows_in_rg(0, &[1], 0, 10),
+            Err(FormatError::Corrupt {
+                reason: "cr01 bucket missing after install"
+            })
+        ));
+        // Inline section too short for the bucket: zero-I/O decode reports the slice error.
+        let inline = ChunkRowIndexCache::new(0, header, Some(bytes::Bytes::new()));
+        assert!(matches!(
+            inline.lookup_cached_rows_in_rg(0, &[1], 0, 10),
+            Err(FormatError::Corrupt {
+                reason: "cr01 inline bucket slice out of bounds"
+            })
+        ));
     }
 }

@@ -1388,6 +1388,48 @@ pub(crate) fn fetch_coalesced_blocks(
     unpack_coalesced_blocks(&coalesced, &groups, fetched)
 }
 
+/// Planning step of `fetch_exact_blocks`: copies, sorts, and deduplicates `raw_ranges`, rejects `start > end`,
+/// and returns the exact ranges to read in sorted order. Empty input yields no ranges. Performs no I/O.
+pub(crate) fn plan_exact_blocks(raw_ranges: &[(u64, u64)]) -> Result<Vec<Range<u64>>, FormatError> {
+    let mut sorted: Vec<(u64, u64)> = raw_ranges.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    if sorted.iter().any(|&(s, e)| s > e) {
+        return Err(FormatError::Corrupt {
+            reason: "invalid block range with start > end",
+        });
+    }
+    Ok(sorted.iter().map(|&(s, e)| s..e).collect())
+}
+
+/// Unpack step of `fetch_exact_blocks`: checks the span count, then the exact length of every range, and
+/// builds the `(start, end) -> bytes` map. Performs no I/O.
+pub(crate) fn unpack_exact_blocks(
+    ranges: &[Range<u64>],
+    fetched: Vec<Bytes>,
+) -> Result<HashMap<(u64, u64), Bytes>, FormatError> {
+    if fetched.len() != ranges.len() {
+        return Err(FormatError::Corrupt {
+            reason: "read_ranges returned unexpected span count",
+        });
+    }
+    let mut map = HashMap::with_capacity(ranges.len());
+    for (range, bytes) in ranges.iter().zip(fetched) {
+        let Some(len) = range.end.checked_sub(range.start) else {
+            return Err(FormatError::Corrupt {
+                reason: "invalid block range with start > end",
+            });
+        };
+        if bytes.len() as u64 != len {
+            return Err(FormatError::Corrupt {
+                reason: "short read on exact block range",
+            });
+        }
+        map.insert((range.start, range.end), bytes);
+    }
+    Ok(map)
+}
+
 /// Exact-range reads (used when `staged_exact_reads == true`): one `read_ranges` call over the sorted, deduped
 /// ranges, with no gap-coalescing. Empty input performs no read.
 pub(crate) fn fetch_exact_blocks(
@@ -1397,31 +1439,9 @@ pub(crate) fn fetch_exact_blocks(
     if raw_ranges.is_empty() {
         return Ok(HashMap::new());
     }
-    let mut sorted: Vec<(u64, u64)> = raw_ranges.to_vec();
-    sorted.sort_unstable();
-    sorted.dedup();
-    if sorted.iter().any(|&(s, e)| s > e) {
-        return Err(FormatError::Corrupt {
-            reason: "invalid block range with start > end",
-        });
-    }
-    let ranges: Vec<Range<u64>> = sorted.iter().map(|&(s, e)| s..e).collect();
+    let ranges = plan_exact_blocks(raw_ranges)?;
     let fetched = reader.read_ranges(&ranges)?;
-    if fetched.len() != ranges.len() {
-        return Err(FormatError::Corrupt {
-            reason: "read_ranges returned unexpected span count",
-        });
-    }
-    let mut map = HashMap::with_capacity(sorted.len());
-    for (&(s, e), bytes) in sorted.iter().zip(fetched) {
-        if bytes.len() as u64 != e - s {
-            return Err(FormatError::Corrupt {
-                reason: "short read on exact block range",
-            });
-        }
-        map.insert((s, e), bytes);
-    }
-    Ok(map)
+    unpack_exact_blocks(&ranges, fetched)
 }
 
 pub(crate) fn resolve_time_column(
@@ -1467,5 +1487,59 @@ mod tests {
                 reason: "coalesced block groups and spans differ in count"
             })
         ));
+    }
+
+    #[test]
+    fn plan_and_unpack_exact_blocks_validation() {
+        let reversed = Range {
+            start: 5u64,
+            end: 3,
+        };
+        assert_eq!(
+            plan_exact_blocks(&[]).expect("empty plan"),
+            Vec::<Range<u64>>::new()
+        );
+        assert_eq!(
+            plan_exact_blocks(&[(4, 8), (0, 4), (0, 4)]).expect("sorted plan"),
+            vec![0..4, 4..8]
+        );
+        assert!(matches!(
+            plan_exact_blocks(&[(5, 3)]),
+            Err(FormatError::Corrupt {
+                reason: "invalid block range with start > end"
+            })
+        ));
+        assert!(matches!(
+            unpack_exact_blocks(std::slice::from_ref(&(0u64..4)), Vec::new()),
+            Err(FormatError::Corrupt {
+                reason: "read_ranges returned unexpected span count"
+            })
+        ));
+        assert!(matches!(
+            unpack_exact_blocks(
+                std::slice::from_ref(&reversed),
+                vec![Bytes::from_static(b"abc")]
+            ),
+            Err(FormatError::Corrupt {
+                reason: "invalid block range with start > end"
+            })
+        ));
+        assert!(matches!(
+            unpack_exact_blocks(
+                std::slice::from_ref(&(0u64..4)),
+                vec![Bytes::from_static(b"abc")]
+            ),
+            Err(FormatError::Corrupt {
+                reason: "short read on exact block range"
+            })
+        ));
+        let map = unpack_exact_blocks(
+            &[0..4, 4..6],
+            vec![Bytes::from_static(b"abcd"), Bytes::from_static(b"ef")],
+        )
+        .expect("exact map");
+        assert_eq!(map.len(), 2);
+        assert_eq!(map.get(&(0, 4)).map(|b| b.as_ref()), Some(&b"abcd"[..]));
+        assert_eq!(map.get(&(4, 6)).map(|b| b.as_ref()), Some(&b"ef"[..]));
     }
 }
