@@ -48,7 +48,8 @@ Out of scope:
 
 Choices made here from the code (no product question left):
 - **"Active key".** `GET /api/v1/projects/{project}/api-keys` returns the non-revoked keys, newest first (`meta/api_keys.rs::list_api_keys`); the first screen reads its first page (`apiKeysInit`: `limit: 50`) and counts a key active when `kind === "secret"` and (`expires_at` absent or `Date.parse(expires_at) > Date.now()`). A project with more than 50 live keys whose newest 50 are all public or expired shows the button; creating one more key is harmless. When the list fails, the area shows today's link "Create a secret key in Settings → API keys".
-- **The key leaves the mutation cache.** As `/setup/workspace` does, the new key is copied into component state in the mutation's `onSuccess` (hook options) and the mutation is `reset()`, with `gcTime: 0`; the list is invalidated. The key field stays while the component is mounted even after the refetched list shows the key as active.
+- **The key leaves the mutation cache.** As `/setup` does (`setup/index.tsx`, `onSuccess` in the hook options, then `reset()`, `gcTime: 0`), the new key is handed to React state and the mutation is reset; the list is invalidated.
+- **The key survives the panel.** The traces page unmounts the first screen while its probe refetches (`probing`, `traces/index.tsx` near line 410; the probe has `staleTime: 0`, so a window focus refetches it), which would lose a key not yet copied. So the created key is held by `TracesPage` (state `{ ref, secret }`, used only while `ref` is the current project's ref) and passed down; the key field stays until the page itself unmounts, even after the refetched list shows the key as active.
 - **Wording** not fixed by the design doc is fixed in the phases below (headings, helper lines, the Demo description).
 - **The get-started docs and SDK example tests** already keep the key out of source code (`quickstart.mdx`: Python `cetra.init()` and TypeScript `init({ apiKey: process.env.CETRA_API_KEY })` after `export CETRA_API_KEY=…`; `examples.test-helpers.ts::quickStart` matches); M3 leaves them as they are. The reference pages that pass `api_key="sk-cetra-test"` are API examples, not first-run snippets, and stay.
 
@@ -69,7 +70,7 @@ P5 docs, specs, changelog, roadmap  (parallel with P1–P4)
 | P1 | `web/src/components/onboarding/snippets.ts`, `web/src/components/onboarding/snippet-tabs.tsx`, `web/src/components/onboarding/onboarding.test.ts`, `web/src/components/secret-dialog.test.tsx` |
 | P2 | `web/src/components/onboarding/agent-prompt.ts` (new), `web/src/components/onboarding/agent-prompt.test.ts` (new) |
 | P3 | `web/src/components/onboarding/first-screen.tsx` (new), `web/src/components/onboarding/key-in-place.tsx` (new), `web/src/components/onboarding/first-screen.test.tsx` (new), `web/src/lib/demo-org.ts` |
-| P4 | `web/src/components/onboarding/panel.tsx`, `web/src/components/onboarding/first-trace.tsx`, `web/src/components/auth/auth-layout.tsx`, `web/src/components/onboarding/snippets.ts`, `web/src/routes/$org/$project/traces/index.test.tsx`, `web/src/routes/setup/index.test.tsx`, `web/src/routes/setup/workspace.test.tsx` |
+| P4 | `web/src/routes/$org/$project/traces/index.tsx`, `web/src/components/onboarding/panel.tsx`, `web/src/components/onboarding/first-trace.tsx`, `web/src/components/auth/auth-layout.tsx`, `web/src/components/onboarding/snippets.ts`, `web/src/routes/$org/$project/traces/index.test.tsx`, `web/src/routes/setup/index.test.tsx`, `web/src/routes/setup/workspace.test.tsx` |
 | P5 | `docs/plans/first-run/README.md`, `docs/mvp-decisions.md`, `docs/spec/11-ui.md`, `docs/roadmap.md`, `CHANGELOG.md`, `website/src/content/docs/docs/tracing/traces.mdx`, `website/src/content/docs/docs/get-started/run-cetra.mdx`, `website/src/content/docs/docs/get-started/coding-agent.mdx` |
 
 P1, P2 and P5 can run in parallel (disjoint files). P3 needs P1 (the `SnippetTabs` props) and P2 (`initCommand`, `firstScreenPrompt`). P4 needs P3.
@@ -172,7 +173,7 @@ const TABS = [
 - `keeps the key out of the code`: for each of `pythonSnippet()`, `typescriptSnippet()`, `vercelSnippet()`: does not contain `sk-cetra`, contains `CETRA_API_KEY` and `CETRA_BASE_URL`; `pythonSnippet()` contains `cetra.init()`; `typescriptSnippet()` contains `cetra.init();`; `vercelSnippet()` contains `experimental_telemetry: cetra.aiTelemetry()`.
 - `fills a real key into the env lines only`: `otelSnippet(ORIGIN, key)` contains `Authorization=Bearer ${key}`; `envSnippet(ORIGIN, key)` contains the key; `PLACEHOLDER_KEY` is `"sk-cetra-…"`; `API_KEY_NOTE` is `"Create a secret key in Settings → API keys"`.
 
-`secret-dialog.test.tsx`, in "shows snippets for a secret key": after clicking the "Python" tab (`user.click(screen.getByRole("tab", { name: "Python" }))`), the dialog has text `export CETRA_API_KEY=${SK_SECRET}` and `cetra.init()`, and buttons "Copy Python environment" and "Copy Python code". (The test's `setup()` returns `user`; use it.)
+`secret-dialog.test.tsx`, in "shows snippets for a secret key" (make the test `async`): after clicking the "Python" tab (`user.click(screen.getByRole("tab", { name: "Python" }))`), the dialog has text `export CETRA_API_KEY=${SK_SECRET}` and `cetra.init()`, and buttons "Copy Python environment" and "Copy Python code". (The test's `setup()` returns `user`; use it.)
 
 **Done when:** `pnpm --dir web exec vitest run src/components/onboarding src/components/secret-dialog.test.tsx src/routes/setup --maxWorkers=8` passes, `pnpm --dir web exec tsc -b` passes, Biome passes on the touched files. (`routes/setup` tests still pass: they read the key field and the waiting line, not the snippet text.)
 
@@ -267,32 +268,40 @@ export function FirstScreen(props: {
   demo: boolean;
   /** The setup screen's new key: leads the column, fills the snippets, and replaces the key area. */
   secret?: string;
-}): JSX.Element;
+  /** A key created by the key area, held by the caller so it outlives this component. */
+  createdKey?: string;
+  /** Called with the secret when the key area creates a key. Omitted with `secret`. */
+  onKeyCreated?: (secret: string) => void;
+})
 ```
 
 `key-in-place.tsx`:
 
 ```tsx
-/** D-FR-4: the key area of Manual setup, for project admins. Calls `onKey` with a key it creates. */
+/** D-FR-4: the key area of Manual setup, for project admins. Calls `onCreated` with a key it creates. */
 export function KeyInPlace(props: {
   org: string;
   project: string;
-  onKey: (secret: string) => void;
-}): JSX.Element | null;
+  /** The key it created earlier, held by the caller. Shown instead of the button. */
+  created: string | undefined;
+  onCreated: (secret: string) => void;
+})
 
 /** A secret key that is neither revoked (the list omits those) nor expired. */
 export function hasActiveKey(keys: Schema<"ApiKey">[], now: number): boolean;
 
 /** The read-only key field, its copy button and the one-time line (shared with the setup secret). */
-export function SecretKeyField({ secret }: { secret: string }): JSX.Element;
+export function SecretKeyField({ secret }: { secret: string });
 ```
+
+No return type annotations on the components (`@types/react` 19 has no global `JSX`); the signatures above show the props only.
 
 ### Steps
 
 `first-screen.tsx`, `FirstScreen`:
 1. Root: `<div className={demo ? "grid gap-8 md:grid-cols-2" : "grid gap-8"}>` containing `ConnectColumn` and, when `demo`, `DemoColumn` (both local functions).
 2. `ConnectColumn` is a `<section aria-labelledby="first-screen-connect" className="flex min-w-0 flex-col gap-4">`:
-   1. `<h3 id="first-screen-connect" className="text-body font-medium">Connect your app</h3>`.
+   1. `<h2 id="first-screen-connect" className="text-body font-medium">Connect your app</h2>` (h2: the setup screen's title is the h1, the traces page's "Send your first trace" an h2 beside it).
    2. `<p className="text-body text-muted-foreground">Project: <span className="font-medium text-foreground">{projectName}</span></p>`.
    3. When `secret` is set: `<SecretKeyField secret={secret} />`.
    4. When `canConnect`:
@@ -303,19 +312,19 @@ export function SecretKeyField({ secret }: { secret: string }): JSX.Element;
    5. When not `canConnect`: `<p className="text-body">Ask a project admin to connect the app.</p>`.
    6. The migration links: `<ul className="flex flex-col gap-1 text-body">` with one `<li><a href target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">{label}</a></li>` per `MIGRATION_LINKS` entry.
    7. Manual setup: `<details className="group rounded-md border">` with `<summary className="cursor-pointer px-3 py-2 text-body font-medium">Manual setup</summary>` and a body `<div className="flex flex-col gap-3 px-3 pb-3">`:
-      - when `canConnect && secret === undefined`: `<KeyInPlace org project onKey={setCreated} />`, where `const [created, setCreated] = useState<string>()` lives in `ConnectColumn`;
-      - `<SnippetTabs origin={origin} apiKey={secret ?? created ?? PLACEHOLDER_KEY} />`.
-3. `DemoColumn` is a `<section aria-labelledby="first-screen-demo" className="flex min-w-0 flex-col gap-4 md:border-l md:pl-8">`: `<h3 id="first-screen-demo" className="text-body font-medium">Explore the Demo org</h3>`, `<p className="text-body text-muted-foreground">Browse a sample support bot: its traces, sessions, scores and dashboards. Nothing you do there touches your project.</p>`, and `<Button asChild variant="outline" className="w-fit"><Link to="/$org/$project/traces" params={{ org: DEMO_ORG_SLUG, project: DEMO_PROJECT_SLUG }}>Open the Demo org</Link></Button>`.
+      - when `canConnect && secret === undefined && onKeyCreated !== undefined`: `<KeyInPlace org={org} project={project} created={createdKey} onCreated={onKeyCreated} />`;
+      - `<SnippetTabs origin={origin} apiKey={secret ?? createdKey ?? PLACEHOLDER_KEY} />`.
+3. `DemoColumn` is a `<section aria-labelledby="first-screen-demo" className="flex min-w-0 flex-col gap-4 md:border-l md:pl-8">`: `<h2 id="first-screen-demo" className="text-body font-medium">Explore the Demo org</h2>`, `<p className="text-body text-muted-foreground">Browse a sample support bot: its traces, sessions, scores and dashboards. Nothing you do there touches your project.</p>`, and `<Button asChild variant="outline" className="w-fit"><Link to="/$org/$project/traces" params={{ org: DEMO_ORG_SLUG, project: DEMO_PROJECT_SLUG }}>Open the Demo org</Link></Button>`.
 
 `key-in-place.tsx`:
 1. `hasActiveKey(keys, now)`: `keys.some((key) => key.kind === "secret" && (key.expires_at === undefined || Date.parse(key.expires_at) > now))`.
 2. `SecretKeyField`: the markup of today's `first-trace.tsx` key block, moved here: a `TextField id="first-run-secret" label="Secret key" value={secret} onChange={() => {}} readOnly` beside `<CopyButton value={secret} label="secret key" />`, then `<p className="text-body text-muted-foreground">Copy it now. You won't see it again.</p>`.
 3. `KeyInPlace`:
-   1. `const [secret, setSecret] = useState<string>()`.
+   1. (no local key state: `created` comes from the caller).
    2. `const keys = $api.useQuery("get", "/api/v1/projects/{project}/api-keys", apiKeysInit(org, project))`.
-   3. `const create = $api.useMutation("post", "/api/v1/projects/{project}/api-keys", { gcTime: 0, onSuccess: (response) => { setSecret(response.secret); onKey(response.secret); create.reset(); void queryClient.invalidateQueries({ queryKey: apiKeysKey(org, project) }); } })` — `onSuccess` in the hook options (not in `mutate`), as `setup/index.tsx` does; `queryClient` from `useQueryClient()`. If TypeScript refuses `create.reset()` inside its own initializer, keep the call and use a `const createRef`-free form: declare `const create = …` and call `create.reset()` — the closure runs after assignment; if the compiler still errors, stop and report.
+   3. `const create = $api.useMutation("post", "/api/v1/projects/{project}/api-keys", { gcTime: 0, onSuccess: (response) => { onCreated(response.secret); create.reset(); void queryClient.invalidateQueries({ queryKey: apiKeysKey(org, project) }); } })` — `onSuccess` in the hook options (not in `mutate`), as `setup/index.tsx` does with its `setup` mutation; `queryClient` from `useQueryClient()`.
    4. Render, first match wins:
-      - `secret !== undefined` → `<SecretKeyField secret={secret} />`.
+      - `created !== undefined` → `<SecretKeyField secret={created} />`.
       - `keys.isPending` → `null`.
       - `keys.isError` → `<p className="text-body text-muted-foreground"><Link to="/$org/$project/settings/api-keys" params={{ org, project }} className="underline underline-offset-4">{API_KEY_NOTE}</Link></p>`.
       - `hasActiveKey(keys.data.data, Date.now())` → `<p className="text-body text-muted-foreground">This project has a key; it was shown once. Create another in <Link … same link …>Settings → API keys</Link></p>`.
@@ -323,16 +332,16 @@ export function SecretKeyField({ secret }: { secret: string }): JSX.Element;
 
 ### Tests
 
-`first-screen.test.tsx` renders `FirstScreen` with a local `renderInProject`-style helper copied from `web/src/components/datasets/datasets-empty.test.tsx` (a `QueryClient` with `retry: false`, a root route whose component renders the UI, `createRouter` with `createMemoryHistory`, `await router.load()`, `userEvent.setup()`); `FirstScreen` reads no project context, so drop the `ProjectProvider`, and return the `queryClient` too (the key test reads its mutation cache). Mock endpoints with `server.use` only. Use `{ origin: "https://cell.example", org: "acme", project: "support-bot", projectName: "Support bot" }`.
+`first-screen.test.tsx` renders `FirstScreen` with a local `renderInProject`-style helper copied from `web/src/components/datasets/datasets-empty.test.tsx` (a `QueryClient` with `retry: false`, a root route whose component renders the UI, `createRouter` with `createMemoryHistory`, `await router.load()`, `userEvent.setup()`); `FirstScreen` reads no project context, so drop the `ProjectProvider`, and return the `queryClient` too (the key test reads its mutation cache). `userEvent.setup()` replaces `navigator.clipboard`, so stub the clipboard (as `index.test.tsx::stubClipboard` does, copied locally) **after** the helper returns. For the key tests, render through a small local `Harness` that holds `const [created, setCreated] = useState<string>()` and passes `createdKey={created} onKeyCreated={setCreated}`, as the traces page will. Match sentence fragments with a regex or `{ exact: false }`. Mock endpoints with `server.use` only. Use `{ origin: "https://cell.example", org: "acme", project: "support-bot", projectName: "Support bot" }`.
 
-- `shows the command and the prompt to project admins`: `canConnect`, `demo: false`. The text `npx @cetra-ai/cli@latest init --url https://cell.example --project acme/support-bot` is shown; clicking "Copy init command" writes it; clicking "Copy prompt for your coding agent" writes `firstScreenPrompt("https://cell.example", "acme", "support-bot")`. Stub the clipboard as `index.test.tsx::stubClipboard` does.
+- `shows the command and the prompt to project admins`: `canConnect`, `demo: false`. The text `npx @cetra-ai/cli@latest init --url https://cell.example --project acme/support-bot` is shown; clicking "Copy init command" writes it; clicking "Copy prompt for your coding agent" writes `firstScreenPrompt("https://cell.example", "acme", "support-bot")`. 
 - `shows the project's name`: "Project:" and "Support bot".
 - `links to the migration pages`: links "Switching from Langfuse" and "Switching from Laminar" with the two hrefs and `target="_blank"`.
 - `hides the Demo column where the Demo org is off`: `demo: false` → no heading "Explore the Demo org".
 - `opens the Demo org's support-bot project`: `demo: true` → the heading, and the link "Open the Demo org" has href `/demo/support-bot/traces`.
 - `asks members to get an admin`: `canConnect: false` → "Ask a project admin to connect the app." shown; no "Copy init command", no "Copy prompt for your coding agent", no "Create a secret key"; after opening "Manual setup" (click the summary), the OTel tab holds `Bearer sk-cetra-…`; no request to `/api-keys` was made (record requests in a `server.use` handler and assert none).
-- `creates an ingest-only key in place`: `server.use` the list → `{ data: [], next_cursor: null }` and the create → 201 `{ key: <the api-keys.json key>, secret: "sk-cetra-EXAMPLE0EXAMPLE0EXAMPLE0EXAMPLE0" }` recording its body. Open Manual setup, click "Create a secret key": the body is `{ kind: "secret", name: "First run", scopes: ["ingest"] }`; the "Secret key" field holds the secret; the OTel tab holds `Bearer sk-cetra-EXAMPLE0…`; the mutation cache does not contain `sk-cetra-EXAMPLE0` (same `cached()` check as `workspace.test.tsx`); after the list refetch answers the key (switch the list handler to the fixture after the click), the field is still shown.
-- `says when the project already has a key`: default mocks (the list holds an active secret key) → the "This project has a key; it was shown once." text and the link "Settings → API keys" to `/acme/support-bot/settings/api-keys`; no "Create a secret key".
+- `creates an ingest-only key in place`: `server.use` a list handler that answers `{ data: [], next_cursor: null }` until the create has been called and `fixtures/api/static/api-keys.json` after (a closure flag set by the create handler), and a create handler → 201 with `fixtures/api/static/api-key-created.json` (import it), recording its body. Open Manual setup, click "Create a secret key": the body is `{ kind: "secret", name: "First run", scopes: ["ingest"] }`; the "Secret key" field holds `sk-cetra-EXAMPLE0EXAMPLE0EXAMPLE0EXAMPLE0`; wait until the list handler has answered the fixture at least once (count its calls after the flag), then the field is still shown and no "Create a secret key" button is shown; the OTel tab holds `Bearer sk-cetra-EXAMPLE0…`; the mutation cache does not contain `sk-cetra-EXAMPLE0` (same `cached()` check as `workspace.test.tsx`).
+- `says when the project already has a key`: default mocks (the list holds an active secret key) → text matching `/This project has a key; it was shown once\./` and the link "Settings → API keys" to `/acme/support-bot/settings/api-keys`; no "Create a secret key".
 - `offers the button when the only keys are public or expired`: list → one public key and one secret key with `expires_at` in the past → "Create a secret key".
 - `explains a refused creation`: create → 403 problem → "Only project admins can create keys.".
 - `links to Settings when the keys cannot be listed`: list → 500 → link "Create a secret key in Settings → API keys".
@@ -349,11 +358,12 @@ export function SecretKeyField({ secret }: { secret: string }): JSX.Element;
 
 **Goal:** the empty traces page and both setup paths show the first screen.
 
-**Edit:** `web/src/components/onboarding/panel.tsx`, `web/src/components/onboarding/first-trace.tsx`, `web/src/components/auth/auth-layout.tsx`, `web/src/components/onboarding/snippets.ts` (only to delete `API_KEY_ASK_NOTE`), `web/src/routes/$org/$project/traces/index.test.tsx`, `web/src/routes/setup/index.test.tsx`, `web/src/routes/setup/workspace.test.tsx`.
+**Edit:** `web/src/routes/$org/$project/traces/index.tsx`, `web/src/components/onboarding/panel.tsx`, `web/src/components/onboarding/first-trace.tsx`, `web/src/components/auth/auth-layout.tsx`, `web/src/components/onboarding/snippets.ts` (only to delete `API_KEY_ASK_NOTE`), `web/src/routes/$org/$project/traces/index.test.tsx`, `web/src/routes/setup/index.test.tsx`, `web/src/routes/setup/workspace.test.tsx`.
 
 ### Steps
 
-1. `panel.tsx`: keep the export `OnboardingPanel({ origin }: { origin: string })` (the traces route is unchanged). Body: `const { org, project, data } = useProject();` then
+1. `traces/index.tsx`, `TracesPage`: add `const [firstRunKey, setFirstRunKey] = useState<{ ref: string; secret: string }>();` and render `<OnboardingPanel origin={window.location.origin} createdKey={firstRunKey?.ref === ref ? firstRunKey.secret : undefined} onKeyCreated={(secret) => { setFirstRunKey({ ref, secret }); }} />` in the `onboarding` branch (near line 781), where `ref` is added to the existing `const { org, project, data } = useProject();` (line 122; `ProjectContextValue.ref` is `<org>/<project>`). Nothing else in the route changes.
+   `panel.tsx`: the export becomes `OnboardingPanel({ origin, createdKey, onKeyCreated }: { origin: string; createdKey: string | undefined; onKeyCreated: (secret: string) => void })`. Body: `const { org, project, data } = useProject();` then
    ```tsx
    <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-4 py-10">
      <div className="flex flex-col gap-1">
@@ -361,13 +371,14 @@ export function SecretKeyField({ secret }: { secret: string }): JSX.Element;
        <p className="text-body text-muted-foreground">{WAITING_LINE}</p>
      </div>
      <FirstScreen origin={origin} org={org} project={project} projectName={data.name}
-       canConnect={atLeast(data.role, "admin")} demo={demoOrgEnabled()} />
+       canConnect={atLeast(data.role, "admin")} demo={demoOrgEnabled()}
+       createdKey={createdKey} onKeyCreated={onKeyCreated} />
    </div>
    ```
    Delete `ApiKeyNote` and the now-unused imports. Then delete `API_KEY_ASK_NOTE` from `snippets.ts` (grep: no other user).
 2. `auth-layout.tsx`: `width` gains `"full"`, mapped to `max-w-5xl` (narrow `max-w-sm`, wide `max-w-2xl` unchanged).
 3. `first-trace.tsx`, `FirstTraceScreen` (props unchanged): `AuthLayout width="full" title="Send your first trace"` with no `description`; children, in order: `<FirstScreen origin={window.location.origin} org={org} project={project} projectName={projectName} canConnect secret={secret} demo={demoOrgEnabled()} />`, the received / waiting status (unchanged), and the "Go to project" button (unchanged). Delete the old key block and the `SnippetTabs` call (both now inside `FirstScreen`) and unused imports.
-4. `traces/index.test.tsx`: replace the three onboarding-content tests (lines ~682–728: "shows onboarding snippets…", "links admins to the API keys page from onboarding", "asks members to get a key from an admin") with the route-level tests below. The probe and polling tests below them keep their assertions; where one waits for onboarding with `findByRole("tab", { name: "OTel env vars" })`, the tab is now inside the folded Manual setup — change those waits to `findByRole("heading", { name: "Connect your app" })` and the "not shown" checks to `queryByRole("heading", { name: "Connect your app" })`. Grep the file for `OTel env vars` and `Waiting for the first trace` and convert every use.
+4. `traces/index.test.tsx`: replace the three onboarding-content tests (lines ~682–728: "shows onboarding snippets…", "links admins to the API keys page from onboarding", "asks members to get a key from an admin") with the route-level tests below. The other tests that find or rule out the "OTel env vars" tab keep working unchanged: content inside a closed `<details>` stays in jsdom's accessibility tree (checked with the repo's jsdom). Do not change them.
 5. `setup/index.test.tsx` and `workspace.test.tsx`: the existing assertions keep working (heading "Send your first trace", the "Secret key" field, "Go to project", the waiting line). Add the tests below.
 
 ### Tests
@@ -376,9 +387,10 @@ export function SecretKeyField({ secret }: { secret: string }): JSX.Element;
 - `shows the first screen when the project has no traces`: empty list → heading "Send your first trace", "Waiting for the first trace…", heading "Connect your app", the text `npx @cetra-ai/cli@latest init --url ${window.location.origin} --project acme/support-bot`; no heading "Explore the Demo org" (the Demo org is off in tests).
 - `copies the OTel snippet from Manual setup`: open "Manual setup", click "Copy OTel env vars" → `otelSnippet(window.location.origin)` written (the default mocks have an active key, so the placeholder is used).
 - `asks members to get an admin to connect the app`: project `role: "member"` → "Ask a project admin to connect the app."; no "Copy init command".
+- `keeps a created key while the probe refetches`: list and probe empty, api-keys list empty; click "Create a secret key" (the create answers `api-key-created.json`); the "Secret key" field holds the secret; then fire a window `focus` event (or `queryClient.invalidateQueries()`) so the probe refetches; after the first screen shows again (`findByRole("heading", { name: "Connect your app" })`), the "Secret key" field still holds the secret.
 
 `setup/index.test.tsx`:
-- in "creates the admin, the org and the project, then shows the key", add: the heading "Connect your app", the text `--project acme/support-bot`, and no button "Create a secret key".
+- in "creates the admin, the org and the project, then shows the key", add: the heading "Connect your app", text matching `/--project acme\/support-bot/`, and no button "Create a secret key".
 
 `workspace.test.tsx`:
 - in "creates the org with its project and a secret key, then shows the key", add the same three assertions.
@@ -398,14 +410,14 @@ export function SecretKeyField({ secret }: { secret: string }): JSX.Element;
 ### Steps
 
 1. `README.md`:
-   - In D-FR-3's decision cell, after `a "Copy prompt for your coding agent" button;`, insert: `its prompt has the agent run that same command itself (in the background or with a long timeout, passing on the printed sign-in URL and code when no browser page opened), so the user's only step is the browser approval, then follow the prompt \`init\` prints, which alone knows the env file it wrote, whether it installed the skill and the traces URL; the copied prompt repeats none of \`init\`'s steps and never contains a key (amended 2026-12-03: the user's answer A to the open question, and the coordinator's choice D for the prompt's text);`.
+   - In D-FR-3's decision cell, after `a "Copy prompt for your coding agent" button;`, insert: `its prompt has the agent run that same command itself (in the background or with a long timeout, passing on the printed sign-in URL and code when no browser page opened), so the user's only step is the browser approval, then follow the prompt \`init\` prints, which alone knows the env file it wrote, whether it installed the skill and the traces URL; the copied prompt repeats none of \`init\`'s steps and never contains a key (amended 2026-12-03: the user's answer to the open question, and the coordinator's choice of the prompt's text);`.
    - In D-FR-3's rejected-alternatives cell, append: ` For the prompt: giving the prompt \`init\` prints, which assumes \`init\` has run (one more step for the user); repeating \`init\`'s steps in the web, shared from \`node-cli/src/prompt.ts\` or copied with a test comparing the copies (the web would fill in the env file, the skill and the traces URL that only \`init\` knows, wrong when \`init\` runs with other flags); separate wording of the same steps (a second text to keep correct by hand).`
    - § Milestones, M3 "Depends on": replace `, and the open question answered before its plan` with nothing (keep `M1 (both change \`/setup/workspace\`'s screens)`).
    - § Open questions: replace the numbered item with `None.`
-2. `mvp-decisions.md` § Track FR: add rows `D-FR-3` and `D-FR-4` after `D-FR-2`, in the table's style (`| # | Topic | **Bold summary.** Detail. Rejected: …`), condensed from the README's cells (D-FR-3 with the amendment). Keep the M3b parts in the D-FR-3 row (the inline form) as the design states them; implementation status is not recorded there.
+2. `mvp-decisions.md`: in the D-L-3 row (grep `| D-L-3 |`), append ` Amended by D-FR-3 and D-FR-4 (the setup's "Send your first trace" screen is the first screen; its snippets set the key through the environment).` In § Track FR: add rows `D-FR-3` and `D-FR-4` after `D-FR-2`, in the table's style (`| # | Topic | **Bold summary.** Detail. Rejected: …`), condensed from the README's cells (D-FR-3 with the amendment). Keep the M3b parts in the D-FR-3 row (the inline form) as the design states them; implementation status is not recorded there.
 3. `spec/11-ui.md`:
    - Line 10 (the `/setup` route line): replace `then the "Send your first trace" screen (D-L-3)` with `then the "Send your first trace" screen: the first screen with the new key leading its Connect column (D-L-3, D-FR-3)`.
-   - Line 113 (Empty state): replace `onboarding snippets (OTel env vars, Python, TS, Vercel AI SDK) with the project's key prefix, shown when` with `the first screen (D-FR-3), shown when`, and append after the polling sentence: `The first screen has two columns from the \`md\` breakpoint, Connect your app and Explore the Demo org (the second only where the Demo org is on, D-C-35). Connect your app shows the project's name; for project admins and above, \`npx @cetra-ai/cli@latest init --url <origin> --project <org>/<project>\` with a copy button and "Copy prompt for your coding agent" (a prompt that runs that command, then \`init\`'s own steps; never a key); for other roles, "Ask a project admin to connect the app."; the links "Switching from Langfuse" and "Switching from Laminar"; and a folded "Manual setup": for project admins, "Create a secret key" (an ingest-only key named "First run", shown once in a key field) while the project has no active secret key, else "This project has a key; it was shown once. Create another in Settings → API keys"; then the snippet tabs (OTel env vars, Python, TypeScript, Vercel AI SDK), which set the key only in env lines (\`OTEL_EXPORTER_OTLP_*\`, or \`export CETRA_API_KEY\` and \`CETRA_BASE_URL\` above code that calls \`init()\`), with the placeholder \`sk-cetra-…\` until a key is created (D-FR-4). The Settings key dialog shows the same tabs. Explore the Demo org has a short description and "Open the Demo org", which opens the Demo org's \`support-bot\` traces.`
+   - Line 113 (Empty state): replace `onboarding snippets (OTel env vars, Python, TS, Vercel AI SDK) with the project's key prefix, shown when` with `the first screen (D-FR-3), shown when`, and append right after the sentence that ends `does onboarding show, and it polls the list every 5 s.` (before `Otherwise the list is empty`): `The first screen has two columns from the \`md\` breakpoint, Connect your app and Explore the Demo org (the second only where the Demo org is on, D-C-35). Connect your app shows the project's name; for project admins and above, \`npx @cetra-ai/cli@latest init --url <origin> --project <org>/<project>\` with a copy button and "Copy prompt for your coding agent" (a prompt that runs that command, then \`init\`'s own steps; never a key); for other roles, "Ask a project admin to connect the app."; the links "Switching from Langfuse" and "Switching from Laminar"; and a folded "Manual setup": for project admins, "Create a secret key" (an ingest-only key named "First run", shown once in a key field) while the project has no active secret key, else "This project has a key; it was shown once. Create another in Settings → API keys"; then the snippet tabs (OTel env vars, Python, TypeScript, Vercel AI SDK), which set the key only in env lines (\`OTEL_EXPORTER_OTLP_*\`, or \`export CETRA_API_KEY\` and \`CETRA_BASE_URL\` above code that calls \`init()\`), with the placeholder \`sk-cetra-…\` until a key is created (D-FR-4). The Settings key dialog shows the same tabs. Explore the Demo org has a short description and "Open the Demo org", which opens the Demo org's \`support-bot\` traces.`
 4. `roadmap.md`, the FR row: the plan column becomes ``[`plans/first-run/`](plans/first-run/): design README (M1–M3b), `m1-plan.md`, `m2-plan.md`, `m3-first-screen.md` and `first-trace.md` (M4)``; the status column becomes `Design merged; **M1** and **M2** merged; **M3** (the first screen) in review`.
 5. `CHANGELOG.md` § `[Unreleased]` § `Added`, a line: `- A project with no traces opens on a first screen with two paths: connect your app with \`npx @cetra-ai/cli@latest init\` or a prompt for your coding agent, or explore the Demo org. Project admins can create an ingest-only key there, and the links for switching from Langfuse or Laminar are on it.` § `Changed` (create the subsection after `Added` if absent, in the file's order): `- The setup snippets set the API key through environment variables and no longer put it in code.`
 6. `traces.mdx`: replace `A project with no traces shows setup snippets until the first trace arrives.` with: `A project with no traces shows its first screen until the first trace arrives. On the left, **Connect your app** gives the \`npx @cetra-ai/cli@latest init\` command for this project, a **Copy prompt for your coding agent** button whose prompt has the agent run that command and add tracing, the [Langfuse](/docs/integrations/from-langfuse/) and [Laminar](/docs/integrations/from-laminar/) migration guides, and **Manual setup**: a **Create a secret key** button, while the project has no key, and snippets that read the key from environment variables. Creating a key and running \`init\` need the project admin role. On the right, **Explore the Demo org** opens a sample project.`
@@ -429,7 +441,7 @@ export function SecretKeyField({ secret }: { secret: string }): JSX.Element;
 
    You approve the sign-in in your browser; the agent does the rest. The prompt holds no key.
    ~~~~
-   Mark the `text` block as untested the way the page's other blocks are (read `website/scripts/check-samples.mjs` for the marker; the existing ```text block in § The prompt shows whether `text` blocks need one).
+   The `text` fence needs no marker: `check-samples.mjs` does not check `text` blocks (the page's existing `text` block has none).
 9. Run `pnpm --dir website exec node scripts/check-terms.mjs` and `node --test` for the scripts if quick; the full `just check-docs` runs at the end.
 
 ### Tests
