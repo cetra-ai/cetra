@@ -1,6 +1,6 @@
 # Track FR — M3: the first screen (plan)
 
-The project's empty traces page and the setup's "Send your first trace" screen become the two-path first screen (D-FR-3): **Connect your app** on the left (the project's name, the `init` command, the "Copy prompt for your coding agent" button, the two migration links, and a folded **Manual setup** with the key created in place, D-FR-4) and **Explore the Demo org** on the right. The snippets stop putting the key in source code: the OTel tab keeps its env lines, and the Python, TypeScript and Vercel tabs show `export CETRA_API_KEY=…` / `export CETRA_BASE_URL=…` lines, then code that calls `init()` with no key. The same snippets show in the Settings key dialog, which uses the same component. The web's agent prompt has the agent run `init` itself (D-FR-3 amendment, the user's answer of 2026-12-03), and shares its later steps with `node-cli/src/prompt.ts`.
+The project's empty traces page and the setup's "Send your first trace" screen become the two-path first screen (D-FR-3): **Connect your app** on the left (the project's name, the `init` command, the "Copy prompt for your coding agent" button, the two migration links, and a folded **Manual setup** with the key created in place, D-FR-4) and **Explore the Demo org** on the right. The snippets stop putting the key in source code: the OTel tab keeps its env lines, and the Python, TypeScript and Vercel tabs show `export CETRA_API_KEY=…` / `export CETRA_BASE_URL=…` lines, then code that calls `init()` with no key. The same snippets show in the Settings key dialog, which uses the same component. The web's agent prompt has the agent run `init` itself and then follow the prompt that `init` prints (D-FR-3 amendment, the user's answer of 2026-12-03 and the coordinator's of the same day); `node-cli` does not change.
 
 **Prerequisites:** `main` with M1 (#353) and M2 (#352) merged. This branch is cut from `151fb41`.
 
@@ -14,7 +14,7 @@ The project's empty traces page and the setup's "Send your first trace" screen b
 - `web/src/api/queries-settings.ts`: `apiKeysInit`, `apiKeysKey`.
 - `web/src/lib/demo-org.ts`: `DEMO_ORG_SLUG`, `demoOrgEnabled`.
 - `web/src/components/auth/auth-layout.tsx`, `web/src/components/copy-button.tsx`, `web/src/components/form/text-field.tsx`, `web/src/components/form/form-error.tsx`, `web/src/lib/roles.ts` (`atLeast`).
-- `node-cli/src/prompt.ts`, `node-cli/src/prompt.test.ts`, `node-cli/src/init.ts` (step 8 calls `agentPrompt`).
+- `node-cli/src/init.ts` (§ 8 prints `agentPrompt`'s text to stderr after "Paste this prompt into your coding agent:"), `node-cli/src/prompt.ts`, `node-cli/src/device.ts` (prints the URL and code before polling, up to 15 min), `node-cli/src/local.ts` (line 155: without `--yes` and without a TTY, no local server is started). Read only: `node-cli` does not change.
 - `fixtures/api/static/api-keys.json` (one active secret key) and `fixtures/api/static/project.json` (role `owner`): the default mocks.
 
 ## What it is, and what it is not
@@ -25,7 +25,7 @@ When it is done:
 - The key area: while the project has no active secret key, a "Create a secret key" button creates one (`kind: secret`, `name: "First run"`, `scopes: ["ingest"]`) and shows it once in a key field with a copy button; the snippets then carry it. With an active key: "This project has a key; it was shown once. Create another in Settings → API keys" (the last part a link).
 - Members below project admin: the project's name, "Ask a project admin to connect the app.", the migration links, and Manual setup with the snippets and the placeholder key. No command, no prompt button, no key area.
 - The setup's "Send your first trace" (`/setup` and `/setup/workspace`): the same first screen in a wider card, with the key just created leading the Connect column, the command and prompt below it, no key button, and the snippets (in Manual setup) carrying the key. The waiting / received line and "Go to project" stay under it.
-- The copied prompt has the agent run the command, then follows `init`'s own steps; it never contains a key.
+- The copied prompt has the agent run the command and then follow the prompt that `init` prints; it never contains a key.
 - The snippets everywhere (first screen, setup, Settings key dialog) put the key only in env lines.
 
 Out of scope:
@@ -38,13 +38,13 @@ Out of scope:
 | ID | Summary |
 |---|---|
 | D-FR-3 | The two-column first screen, its content and order, the members' variant, the setup variant, the Demo column hidden where the Demo org is off, shown when the probe finds no trace. |
-| D-FR-3 amendment (the user, 2026-12-03) | The agent prompt has the agent run `npx @cetra-ai/cli@latest init --url <origin> --project <org>/<project>` itself; the user's only step is the browser approval. Then `init`'s own steps. No key. |
-| D-FR-3 amendment (prompt text, see below) | The web's prompt and `init`'s share their steps from `node-cli/src/prompt.ts`. |
+| D-FR-3 amendment (the user, 2026-12-03) | The agent prompt has the agent run `npx @cetra-ai/cli@latest init --url <origin> --project <org>/<project>` itself; the user's only step is the browser approval. No key. |
+| D-FR-3 amendment (the coordinator, 2026-12-03: option D) | The web's prompt does not repeat `init`'s steps: it tells the agent to run `init` and follow the prompt `init` prints, which alone knows the env file it wrote, whether it installed the skill, and the traces URL of the grant. Rejected: sharing `init`'s steps from `node-cli/src/prompt.ts` (A) or copying them with a test comparing the copies (B): the web would fill in the env file, the skill and the traces URL that only `init` knows, and get them wrong when `init` runs with other flags; separate wording of the same steps (C): a second text to keep correct by hand. |
 | D-FR-4 | The key in place: ingest-only, named "First run", shown once; active key = secret, not revoked, not expired; the "has a key" note; snippets set the key through the environment only; the setup screen has no button. |
 | D-C-35 | The Demo org: slug `demo`, never opened by itself, off in the mock builds. |
 | D-L-5 | A secret is shown once and is never left in the query or mutation cache (`gcTime: 0` and `reset()`). |
 
-The coordinator's answer on keeping the two prompts in step (2026-12-03): **PENDING — option A assumed in this draft**: `prompt.ts` exports its steps and the numbering, the web imports them from `node-cli/src/prompt.ts` (a file with no imports) and puts its own `init` step first. One source of text; the web build already reads files outside `web/` (`vite.config.ts` reads the root `Cargo.toml`; tests import `fixtures/api`).
+`init` without a TTY (checked in the code, 2026-12-03): the key-replacement question is skipped and the existing key kept (`init.ts` § 5); a missing local server is not started without `--yes` (`local.ts:155`, an error, never a wait); the device flow prints the URL and the code to stderr before it polls, opens a browser only when it can, and waits up to 15 minutes (`device.ts:153`, `MAX_EXPIRES_IN_S`). So the prompt tells the agent to run `init` in the background or with a long timeout, and to pass the printed URL and code on when no browser page opened.
 
 Choices made here from the code (no product question left):
 - **"Active key".** `GET /api/v1/projects/{project}/api-keys` returns the non-revoked keys, newest first (`meta/api_keys.rs::list_api_keys`); the first screen reads its first page (`apiKeysInit`: `limit: 50`) and counts a key active when `kind === "secret"` and (`expires_at` absent or `Date.parse(expires_at) > Date.now()`). A project with more than 50 live keys whose newest 50 are all public or expired shows the button; creating one more key is harmless. When the list fails, the area shows today's link "Create a secret key in Settings → API keys".
@@ -60,21 +60,21 @@ No new dependency.
 
 ```
 P1 snippets ─────┐
-P2 prompt text ──┼──▶ P3 first-screen components ──▶ P4 traces page + setup wiring
+P2 agent prompt ─┼──▶ P3 first-screen components ──▶ P4 traces page + setup wiring
 P5 docs, specs, changelog, roadmap  (parallel with P1–P4)
 ```
 
 | Phase | Files |
 |---|---|
 | P1 | `web/src/components/onboarding/snippets.ts`, `web/src/components/onboarding/snippet-tabs.tsx`, `web/src/components/onboarding/onboarding.test.ts`, `web/src/components/secret-dialog.test.tsx` |
-| P2 | `node-cli/src/prompt.ts`, `node-cli/src/prompt.test.ts`, `web/src/components/onboarding/agent-prompt.ts` (new), `web/src/components/onboarding/agent-prompt.test.ts` (new) |
+| P2 | `web/src/components/onboarding/agent-prompt.ts` (new), `web/src/components/onboarding/agent-prompt.test.ts` (new) |
 | P3 | `web/src/components/onboarding/first-screen.tsx` (new), `web/src/components/onboarding/key-in-place.tsx` (new), `web/src/components/onboarding/first-screen.test.tsx` (new), `web/src/lib/demo-org.ts` |
 | P4 | `web/src/components/onboarding/panel.tsx`, `web/src/components/onboarding/first-trace.tsx`, `web/src/components/auth/auth-layout.tsx`, `web/src/components/onboarding/snippets.ts`, `web/src/routes/$org/$project/traces/index.test.tsx`, `web/src/routes/setup/index.test.tsx`, `web/src/routes/setup/workspace.test.tsx` |
 | P5 | `docs/plans/first-run/README.md`, `docs/mvp-decisions.md`, `docs/spec/11-ui.md`, `docs/roadmap.md`, `CHANGELOG.md`, `website/src/content/docs/docs/tracing/traces.mdx`, `website/src/content/docs/docs/get-started/run-cetra.mdx`, `website/src/content/docs/docs/get-started/coding-agent.mdx` |
 
 P1, P2 and P5 can run in parallel (disjoint files). P3 needs P1 (the `SnippetTabs` props) and P2 (`initCommand`, `firstScreenPrompt`). P4 needs P3.
 
-Machine load rule for every phase: run only the touched tests while iterating (`pnpm --dir web exec vitest run <paths> --maxWorkers=8`, `pnpm --dir node-cli exec vitest run <paths>`), plus `pnpm --dir web exec tsc -b` / `pnpm --dir node-cli typecheck` and Biome on the touched files (`pnpm exec biome check <paths>` from the repo root). The full `just check` runs once at the end of the plan on the heavy-run host, not in the phases.
+Machine load rule for every phase: run only the touched tests while iterating (`pnpm --dir web exec vitest run <paths> --maxWorkers=8`), plus `pnpm --dir web exec tsc -b` and Biome on the touched files (`pnpm exec biome check <paths>` from the repo root). The full `just check` runs once at the end of the plan on the heavy-run host, not in the phases.
 
 ---
 
@@ -182,90 +182,53 @@ const TABS = [
 
 ## P2 — The agent prompt for the first screen
 
-**Goal:** the web builds the `init` command and an agent prompt that runs it, sharing `init`'s steps from `node-cli/src/prompt.ts`.
+**Goal:** the web builds the `init` command and the agent prompt that runs it (D-FR-3 amendment, option D).
 
-**Edit:** `node-cli/src/prompt.ts`, `node-cli/src/prompt.test.ts`, `web/src/components/onboarding/agent-prompt.ts` (new), `web/src/components/onboarding/agent-prompt.test.ts` (new).
+**Edit:** `web/src/components/onboarding/agent-prompt.ts` (new), `web/src/components/onboarding/agent-prompt.test.ts` (new).
 
 ### Contracts
 
-`node-cli/src/prompt.ts` (keep `CHECK_QUERY` and its comment; `agentPrompt`'s signature and output are unchanged):
+`web/src/components/onboarding/agent-prompt.ts` (new), exactly:
 
 ```ts
-/** What the prompt's steps need to know. */
-export interface PromptValues {
-  envFile: string;
-  tracesUrl: string;
-  skill: boolean;
-}
-
-/** The prompt's first line. */
-export const PROMPT_TITLE = "Add cetra tracing to this app.";
-
-/** The steps of `init`'s prompt, unnumbered. A step's later lines start with three spaces. The web's
- *  first screen puts its own step first (web/src/components/onboarding/agent-prompt.ts). */
-export function agentSteps(values: PromptValues): string[];
-
-/** The title, a blank line, then the steps numbered from 1. */
-export function numberedPrompt(steps: string[]): string;
-
-/** The text `init` prints for the coding agent. */
-export function agentPrompt(values: PromptValues): string {
-  return numberedPrompt(agentSteps(values));
-}
-```
-
-`agentSteps` returns, in order (the same text as today without the `N. ` prefixes; step 4's three lines joined by `"\n"`):
-1. the skill step (`values.skill` picks the same two texts as today),
-2. the SDK step with `${values.envFile}`,
-3. the run step,
-4. `"Check that traces arrived:\n" + `   npx @cetra-ai/cli query "${CHECK_QUERY}" --since 15m --json` + "\n   If it returns no rows, follow the troubleshooting steps of the skill."`,
-5. `` `Tell me what you changed, and give me this link: ${values.tracesUrl}` ``.
-
-`numberedPrompt(steps)` = `[PROMPT_TITLE, "", ...steps.map((step, index) => `${index + 1}. ${step}`)].join("\n")`.
-
-`web/src/components/onboarding/agent-prompt.ts` (new):
-
-```ts
-import { agentSteps, numberedPrompt } from "../../../../node-cli/src/prompt";
-
 /** The first screen's command (D-FR-3). `origin` is the browser's origin. */
 export function initCommand(origin: string, org: string, project: string): string {
   return `npx @cetra-ai/cli@latest init --url ${origin} --project ${org}/${project}`;
 }
 
-/** The prompt the first screen copies (D-FR-3 amendment): the agent runs `init`, the user approves
- *  it in the browser, then `init`'s own steps. It never contains a key. */
+/**
+ * The prompt the first screen copies (D-FR-3 amendment): the agent runs `init`, the user approves it
+ * in the browser, and the agent follows the prompt `init` prints (`node-cli/src/prompt.ts`), which
+ * alone knows the env file, the skill and the traces URL. It never contains a key.
+ */
 export function firstScreenPrompt(origin: string, org: string, project: string): string {
-  return numberedPrompt([
-    `Run this in the app's directory:\n   ${initCommand(origin, org, project)}\n   It opens a page in my browser. Ask me to approve it there, and wait until the command ends. It writes CETRA_API_KEY and CETRA_BASE_URL to .env and installs the cetra skill.`,
-    ...agentSteps({ envFile: ".env", tracesUrl: `${origin}/${org}/${project}/traces`, skill: true }),
-  ]);
+  return [
+    "Add cetra tracing to this app.",
+    "",
+    "1. Run this in the app's directory:",
+    `   ${initCommand(origin, org, project)}`,
+    "   It waits until I approve it in my browser, for up to 15 minutes: run it in the background or with a long timeout, and read its output. If no browser page opened, give me the URL and the code it prints.",
+    "2. When it ends, it prints a prompt for you. Follow it.",
+    "",
+    "Never paste the API key into code or chat.",
+  ].join("\n");
 }
 ```
 
-The relative import is the only one from `web/src` into `node-cli`; `prompt.ts` must keep having no imports (state it in a comment at the top of `prompt.ts`: `// No imports: the web imports this file (web/src/components/onboarding/agent-prompt.ts).`).
-
 ### Steps
 
-1. Rewrite `node-cli/src/prompt.ts` to the contract; `init.ts` is unchanged (it calls `agentPrompt`).
-2. Create `agent-prompt.ts` as above.
-3. Check that `pnpm --dir web exec tsc -b` and `pnpm --dir web exec vite build` resolve the import (Vite allows files under the workspace root; if `tsc -b` refuses the file for being outside `include`, stop and report — do not change `tsconfig.app.json`).
+1. Create the file as above (no imports).
 
 ### Tests
 
-`node-cli/src/prompt.test.ts`: the existing two `agentPrompt` tests stay unchanged (they prove the output did not move). Add:
-- `numbers the steps under the title`: `numberedPrompt(["a", "b\n   c"])` is `"Add cetra tracing to this app.\n\n1. a\n2. b\n   c"`.
-- `agentSteps has the five steps of the prompt`: `agentSteps({...VALUES, skill: true})` has length 5 and `agentSteps(...)[3]` starts with `"Check that traces arrived:\n"`.
+`agent-prompt.test.ts` (new), with `ORIGIN = "https://cell.example"`, org `acme`, project `support-bot`:
+- `builds the init command`: `initCommand(ORIGIN, "acme", "support-bot")` is `"npx @cetra-ai/cli@latest init --url https://cell.example --project acme/support-bot"`.
+- `has the agent run init and follow its prompt`: the prompt's lines: line 0 `"Add cetra tracing to this app."`, line 2 `"1. Run this in the app's directory:"`, line 3 `"   npx @cetra-ai/cli@latest init --url https://cell.example --project acme/support-bot"`, line 5 `"2. When it ends, it prints a prompt for you. Follow it."`, last line `"Never paste the API key into code or chat."`.
+- `never contains a key`: the prompt does not match `/sk-cetra-/` and does not contain `CETRA_API_KEY=`.
 
-`web/src/components/onboarding/agent-prompt.test.ts` (new):
-- `builds the init command`: `initCommand("https://cell.example", "acme", "support-bot")` is `"npx @cetra-ai/cli@latest init --url https://cell.example --project acme/support-bot"`.
-- `runs init first, then init's own steps`: the prompt for those values: line 0 is `"Add cetra tracing to this app."`, line 2 is `"1. Run this in the app's directory:"`, line 3 is `"   npx @cetra-ai/cli@latest init --url https://cell.example --project acme/support-bot"`; the text contains `"2. Read the cetra skill (.claude/skills/cetra or .agents/skills/cetra)"`, `"CETRA_API_KEY and CETRA_BASE_URL in .env:"`, `"5. Check that traces arrived:"`, and ends with `"6. Tell me what you changed, and give me this link: https://cell.example/acme/support-bot/traces"`.
-- `matches init's prompt after its first step`: the prompt with its first step removed and renumbered equals `agentPrompt({ envFile: ".env", tracesUrl: "https://cell.example/acme/support-bot/traces", skill: true })` — compute by comparing `firstScreenPrompt(...)` with `numberedPrompt([FIRST, ...agentSteps(...)])` is circular, so instead assert: every line of `agentPrompt(...)` after its first two lines, with its leading step number `N.` replaced by `N+1.`, appears in `firstScreenPrompt(...)` in the same order (implement with a small loop over lines; numbered lines match `/^(\d+)\. /`).
-- `never contains a key`: the prompt does not match `/sk-cetra-/`.
+**Done when:** `pnpm --dir web exec vitest run src/components/onboarding/agent-prompt.test.ts --maxWorkers=8` and `pnpm --dir web exec tsc -b` pass; Biome passes on the touched files.
 
-**Done when:** `pnpm --dir node-cli exec vitest run src/prompt.test.ts src/init.test.ts` and `pnpm --dir node-cli typecheck` pass; `pnpm --dir web exec vitest run src/components/onboarding/agent-prompt.test.ts --maxWorkers=8` and `pnpm --dir web exec tsc -b` pass; Biome passes on the touched files.
-
-**Commit:** `Share init's prompt steps with the first screen's agent prompt`
+**Commit:** `Add the first screen's agent prompt`
 
 ---
 
@@ -435,8 +398,8 @@ export function SecretKeyField({ secret }: { secret: string }): JSX.Element;
 ### Steps
 
 1. `README.md`:
-   - In D-FR-3's decision cell, after `a "Copy prompt for your coding agent" button;`, insert: `the prompt has the agent run that same command itself, so the user's only step is the browser approval, then follows \`init\`'s own steps (read the skill or llms.txt, install the SDK, load \`CETRA_API_KEY\` and \`CETRA_BASE_URL\` from the \`.env\` that \`init\` wrote, run the app once, check with \`cetra-cli query\`, return the traces link), never contains a key, and shares those steps' text with \`init\`'s prompt (\`node-cli/src/prompt.ts\`, imported by the web) (amended 2026-12-03, the user's answer A to the open question);`.
-   - In D-FR-3's rejected-alternatives cell, append: ` The same prompt \`init\` prints, which assumes \`init\` has run: one more step for the user. A copy of \`init\`'s steps in the web, or a test comparing two copies: the text drifts, or needs a test to say so.`
+   - In D-FR-3's decision cell, after `a "Copy prompt for your coding agent" button;`, insert: `its prompt has the agent run that same command itself (in the background or with a long timeout, passing on the printed sign-in URL and code when no browser page opened), so the user's only step is the browser approval, then follow the prompt \`init\` prints, which alone knows the env file it wrote, whether it installed the skill and the traces URL; the copied prompt repeats none of \`init\`'s steps and never contains a key (amended 2026-12-03: the user's answer A to the open question, and the coordinator's choice D for the prompt's text);`.
+   - In D-FR-3's rejected-alternatives cell, append: ` For the prompt: giving the prompt \`init\` prints, which assumes \`init\` has run (one more step for the user); repeating \`init\`'s steps in the web, shared from \`node-cli/src/prompt.ts\` or copied with a test comparing the copies (the web would fill in the env file, the skill and the traces URL that only \`init\` knows, wrong when \`init\` runs with other flags); separate wording of the same steps (a second text to keep correct by hand).`
    - § Milestones, M3 "Depends on": replace `, and the open question answered before its plan` with nothing (keep `M1 (both change \`/setup/workspace\`'s screens)`).
    - § Open questions: replace the numbered item with `None.`
 2. `mvp-decisions.md` § Track FR: add rows `D-FR-3` and `D-FR-4` after `D-FR-2`, in the table's style (`| # | Topic | **Bold summary.** Detail. Rejected: …`), condensed from the README's cells (D-FR-3 with the amendment). Keep the M3b parts in the D-FR-3 row (the inline form) as the design states them; implementation status is not recorded there.
@@ -447,20 +410,25 @@ export function SecretKeyField({ secret }: { secret: string }): JSX.Element;
 5. `CHANGELOG.md` § `[Unreleased]` § `Added`, a line: `- A project with no traces opens on a first screen with two paths: connect your app with \`npx @cetra-ai/cli@latest init\` or a prompt for your coding agent, or explore the Demo org. Project admins can create an ingest-only key there, and the links for switching from Langfuse or Laminar are on it.` § `Changed` (create the subsection after `Added` if absent, in the file's order): `- The setup snippets set the API key through environment variables and no longer put it in code.`
 6. `traces.mdx`: replace `A project with no traces shows setup snippets until the first trace arrives.` with: `A project with no traces shows its first screen until the first trace arrives. On the left, **Connect your app** gives the \`npx @cetra-ai/cli@latest init\` command for this project, a **Copy prompt for your coding agent** button whose prompt has the agent run that command and add tracing, the [Langfuse](/docs/integrations/from-langfuse/) and [Laminar](/docs/integrations/from-laminar/) migration guides, and **Manual setup**: a **Create a secret key** button, while the project has no key, and snippets that read the key from environment variables. Creating a key and running \`init\` need the project admin role. On the right, **Explore the Demo org** opens a sample project.`
 7. `run-cetra.mdx` § First start: after the sentence that ends `organization and project.`, add: `The next screen shows the project's new secret key once, the \`init\` command and the prompt for your coding agent ([Set up with your coding agent](/docs/get-started/coding-agent/)), and snippets for the SDKs and OpenTelemetry.`
-8. `coding-agent.mdx`: after § The prompt (before § Self-hosted), add a section:
-   ```md
+8. `coding-agent.mdx`: after § The prompt (before § Self-hosted), add a section (the outer `~~~~` fence is the plan's, not the page's):
+   ~~~~md
    ## From the app
 
-   A project with no traces shows **Copy prompt for your coding agent** on its traces page. That prompt starts with a step that runs `init` for you, with the server and the project filled in:
+   A project with no traces shows **Copy prompt for your coding agent** on its traces page. That prompt asks the agent to run `init` for you, with the server and the project filled in, and then to follow the prompt that `init` prints:
 
    ```text
+   Add cetra tracing to this app.
+
    1. Run this in the app's directory:
       npx @cetra-ai/cli@latest init --url <SERVER_URL> --project <ORG>/<PROJECT>
-      It opens a page in my browser. Ask me to approve it there, and wait until the command ends. It writes CETRA_API_KEY and CETRA_BASE_URL to .env and installs the cetra skill.
+      It waits until I approve it in my browser, for up to 15 minutes: run it in the background or with a long timeout, and read its output. If no browser page opened, give me the URL and the code it prints.
+   2. When it ends, it prints a prompt for you. Follow it.
+
+   Never paste the API key into code or chat.
    ```
 
-   Its next steps are the steps of [the prompt](#the-prompt) above. You approve the sign-in in your browser; the agent does the rest. The prompt holds no key.
-   ```
+   You approve the sign-in in your browser; the agent does the rest. The prompt holds no key.
+   ~~~~
    Mark the `text` block as untested the way the page's other blocks are (read `website/scripts/check-samples.mjs` for the marker; the existing ```text block in § The prompt shows whether `text` blocks need one).
 9. Run `pnpm --dir website exec node scripts/check-terms.mjs` and `node --test` for the scripts if quick; the full `just check-docs` runs at the end.
 
