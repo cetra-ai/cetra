@@ -41,7 +41,7 @@ A **span** represents one unit of work: a model call, a tool invocation, a vecto
 A **trace** is the tree of all spans sharing one trace ID. You never send a trace object separately — cetra builds the trace view from its spans:
 
 - The span without a parent is the **root span**, which supplies the trace's name and top-level preview. If a root span never arrives, cetra falls back to the earliest span as the entry point (and renders orphaned spans whose parent is missing as roots of their own so nothing is hidden).
-- Only `llm` and `embedding` spans record token counts and USD cost. Trace totals sum those leaf spans, so wrapping an LLM call inside an `agent` or `chain` span never double-counts spend.
+- Only `llm` and `embedding` spans record token counts and USD cost. Trace totals sum those spans, so wrapping an LLM call inside an `agent` or `chain` span never double-counts spend.
 
 ### Span kinds
 
@@ -76,6 +76,6 @@ Every span carries one of ten canonical kinds, inferred from instrumentation att
 | **Entity IDs** (orgs, projects, scores, datasets, experiments) | UUIDv7 (36-character lowercase hyphenated strings). |
 | **Timestamps** | Stored internally as `i64` UTC nanoseconds since the Unix epoch; serialized in JSON and SQL as RFC 3339 UTC with 9 fractional digits (e.g. `2026-11-09T10:12:03.123456789Z`). |
 | **Durations** | Integer nanoseconds (e.g. `ttft_ns`), with millisecond helpers (`duration_ms`) in views and filters. |
-| **Cost** | USD as 64-bit floating-point (`f64`). Unknown cost is stored as empty (`none`), never `0`. |
+| **Cost** | USD as 64-bit floating-point (`f64`). Unknown cost is stored as `null` (`cost_source = "none"`), never `0`. |
 
 The UI renders timestamps in your browser's local time zone by default; switch to UTC from the account menu or command palette (`⌘K`).

@@ -259,9 +259,19 @@
     "actions": [
       {
         "click": "div[role=\"grid\"][aria-label=\"Traces\"] >> text=support-agent"
+      },
+      {
+        "click": "button[aria-pressed=\"true\"]:has-text(\"Filters\")"
+      },
+      {
+        "click": "div[role=\"grid\"][aria-label=\"Trace\"] >> text=plan"
       }
     ],
-    "waitAfter": "Input / Output"
+    "storage": {
+      "cetra.split.traces": "{\"traces-list\":26,\"traces-detail\":74}",
+      "cetra.split.trace": "{\"trace-tree\":44,\"trace-detail\":56}"
+    },
+    "waitAfter": "Call check_export_limits"
   },
   {
     "name": "ui-workspace",

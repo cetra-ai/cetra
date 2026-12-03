@@ -1,14 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 310" width="820" height="310">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 330" width="820" height="330" class="cetra-dg-arch">
   <title>cetra single-binary architecture</title>
   <style>
-    .box { fill: var(--sl-color-bg); stroke: var(--sl-color-hairline-light); stroke-width: 1.25; }
-    .box-accent { fill: var(--sl-color-accent-low); stroke: var(--sl-color-text-accent); stroke-width: 1.25; }
-    .container { fill: none; stroke: var(--sl-color-text-accent); stroke-width: 1.3; stroke-dasharray: 5 4; opacity: 0.7; }
-    .arrow { stroke: var(--sl-color-gray-3); stroke-width: 1.4; fill: none; }
-    .title { font-family: var(--sl-font); font-size: 12.5px; font-weight: 600; fill: var(--sl-color-white); }
-    .sub { font-family: var(--sl-font-mono); font-size: 10.5px; fill: var(--sl-color-gray-3); }
-    .heading { font-family: var(--sl-font-mono); font-size: 11px; font-weight: 600; fill: var(--sl-color-text-accent); }
-    .pill { font-family: var(--sl-font-mono); font-size: 10px; fill: var(--sl-color-gray-2); }
+    .cetra-dg-arch .box { fill: var(--sl-color-bg); stroke: var(--sl-color-hairline-light); stroke-width: 1.25; }
+    .cetra-dg-arch .box-accent { fill: var(--sl-color-accent-low); stroke: var(--sl-color-text-accent); stroke-width: 1.25; }
+    .cetra-dg-arch .container { fill: none; stroke: var(--sl-color-text-accent); stroke-width: 1.3; stroke-dasharray: 5 4; opacity: 0.7; }
+    .cetra-dg-arch .arrow { stroke: var(--sl-color-gray-3); stroke-width: 1.4; fill: none; }
+    .cetra-dg-arch .title { font-family: var(--sl-font); font-size: 12.5px; font-weight: 600; fill: var(--sl-color-white); }
+    .cetra-dg-arch .sub { font-family: var(--sl-font-mono); font-size: 10.5px; fill: var(--sl-color-gray-3); }
+    .cetra-dg-arch .heading { font-family: var(--sl-font-mono); font-size: 11px; font-weight: 600; fill: var(--sl-color-text-accent); }
+    .cetra-dg-arch .pill { font-family: var(--sl-font-mono); font-size: 10px; fill: var(--sl-color-gray-2); }
   </style>
   <defs>
     <marker id="cetra-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
@@ -27,7 +27,7 @@
   <text x="155" y="94" text-anchor="middle" class="pill">OTLP</text>
 
   <!-- Single-binary boundary -->
-  <rect x="178" y="14" width="630" height="282" rx="12" class="container" />
+  <rect x="178" y="14" width="630" height="302" rx="12" class="container" />
   <text x="194" y="34" class="heading">cetra (single process · one data directory)</text>
 
   <!-- Step 1: Ingest & Normalize -->
@@ -52,27 +52,30 @@
   <line x1="550" y1="104" x2="600" y2="104" class="arrow" marker-end="url(#cetra-arrow)" />
   <text x="575" y="94" text-anchor="middle" class="pill">flush</text>
 
-  <!-- Step 3: Parquet / S3 + catalog.db -->
+  <!-- Step 3: Columnar Storage + Catalog -->
   <rect x="604" y="54" width="188" height="98" rx="8" class="box" />
-  <text x="698" y="77" text-anchor="middle" class="title">3. Parquet + Catalog</text>
-  <text x="698" y="97" text-anchor="middle" class="sub">local disk or S3 bucket</text>
+  <text x="698" y="77" text-anchor="middle" class="title">3. Columnar + Catalog</text>
+  <text x="698" y="97" text-anchor="middle" class="sub">.statam / .stpk on disk/S3</text>
   <text x="698" y="113" text-anchor="middle" class="sub">background compaction</text>
   <text x="698" y="129" text-anchor="middle" class="sub">catalog.db (SQLite)</text>
 
-  <!-- Step 4: Metadata DB -->
-  <rect x="194" y="196" width="194" height="80" rx="8" class="box" />
-  <text x="291" y="220" text-anchor="middle" class="title">Metadata DB (SQLite)</text>
-  <text x="291" y="239" text-anchor="middle" class="sub">meta.db: orgs, keys,</text>
-  <text x="291" y="255" text-anchor="middle" class="sub">rules, prompts, datasets</text>
+  <!-- Step 4a: Metadata DB (read by server layer, not cetra-query) -->
+  <rect x="194" y="182" width="196" height="58" rx="8" class="box" />
+  <text x="292" y="206" text-anchor="middle" class="title">Metadata DB (meta.db)</text>
+  <text x="292" y="224" text-anchor="middle" class="sub">SQLite: orgs, keys, rules</text>
 
-  <!-- Step 5: Query Engine -->
-  <rect x="424" y="196" width="368" height="80" rx="8" class="box" />
-  <text x="608" y="220" text-anchor="middle" class="title">4. Vectorized Query Engine (cetra-query)</text>
-  <text x="608" y="239" text-anchor="middle" class="sub">reads live memtable + Parquet uniformly</text>
-  <text x="608" y="257" text-anchor="middle" class="pill">UI · REST API · SQL Console · Evaluators · Alerts · MCP</text>
+  <!-- Step 4b: Vectorized Query Engine -->
+  <rect x="424" y="182" width="368" height="58" rx="8" class="box" />
+  <text x="608" y="206" text-anchor="middle" class="title">4. Vectorized Query Engine (cetra-query)</text>
+  <text x="608" y="224" text-anchor="middle" class="sub">reads live memtable + .statam files uniformly</text>
 
-  <!-- Arrows down into Query Engine -->
-  <line x1="463" y1="152" x2="463" y2="192" class="arrow" marker-end="url(#cetra-arrow)" />
-  <line x1="698" y1="152" x2="698" y2="192" class="arrow" marker-end="url(#cetra-arrow)" />
-  <line x1="388" y1="236" x2="420" y2="236" class="arrow" marker-end="url(#cetra-arrow)" />
+  <!-- Step 5: Server Layer -->
+  <rect x="194" y="264" width="598" height="38" rx="8" class="box" />
+  <text x="493" y="287" text-anchor="middle" class="pill">cetra-server: UI · REST API · SQL Console · Parquet/CSV Exports · Evaluators · Alerts · MCP</text>
+
+  <!-- Arrows -->
+  <line x1="463" y1="152" x2="463" y2="178" class="arrow" marker-end="url(#cetra-arrow)" />
+  <line x1="698" y1="152" x2="698" y2="178" class="arrow" marker-end="url(#cetra-arrow)" />
+  <line x1="292" y1="240" x2="292" y2="260" class="arrow" marker-end="url(#cetra-arrow)" />
+  <line x1="608" y1="240" x2="608" y2="260" class="arrow" marker-end="url(#cetra-arrow)" />
 </svg>

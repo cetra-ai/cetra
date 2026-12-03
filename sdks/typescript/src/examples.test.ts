@@ -169,6 +169,9 @@ const EXAMPLES_BY_NAME: Record<string, Example> = {
       expect(llm?.attributes["gen_ai.request.temperature"]).toBe(0.2);
       expect(llm?.attributes["gen_ai.usage.input_tokens"]).toBe(180);
       expect(llm?.attributes["gen_ai.usage.output_tokens"]).toBe(12);
+      const ttft = llm?.attributes["cetra.ttft_ns"];
+      expect(typeof ttft).toBe("number");
+      expect(ttft as number).toBeGreaterThanOrEqual(0);
     },
   },
 };

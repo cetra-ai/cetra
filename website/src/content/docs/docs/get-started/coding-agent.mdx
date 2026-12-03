@@ -19,7 +19,7 @@ Run `init` from the root of your application repository:
 npx @cetra-ai/cli@latest init
 ```
 
-With no `--url`, `init` opens your browser to sign in to **cetra Cloud** (`https://app.cetra.sh`), lets you pick a project, and asks you to approve the short device code shown in the terminal (e.g. `ABCD-EFGH`). If no browser can be opened, it prints the URL instead.
+On a new repo with no `--url` (or `CETRA_URL`), `init` opens your browser to sign in to **cetra Cloud** (`https://app.cetra.sh`), lets you pick a project, and asks you to approve the short device code shown in the terminal (e.g. `ABCD-EFGH`). If no browser can be opened, it prints the URL instead.
 
 ### Targeting a self-hosted or local server
 
@@ -37,9 +37,9 @@ If nothing responds at a `localhost` URL, `init` offers to start a local server 
 
 | File | Purpose | Safe to commit? |
 |---|---|---|
-| `.env` (`0600`) | Appends `CETRA_BASE_URL` and `CETRA_API_KEY` without touching existing lines. | No (added to `.gitignore` automatically) |
+| `.env` (`0600`) | Sets `CETRA_BASE_URL` and `CETRA_API_KEY` without disturbing other lines or comments. | No (added to `.gitignore` automatically) |
 | `.cetra/project.json` | Links the repo directory to your server, org, and project slug. Contains no secrets. | Yes |
-| `~/.config/cetra/credentials.toml` (`0600`) | Stores a 90-day read-only personal token for `query` (shared with the `cetra` binary). | No (outside repo) |
+| `~/.config/cetra/credentials.toml` (`0600`, Linux; OS config dir on macOS/Windows) | Stores a 90-day read-only personal token for `query` (shared with the `cetra` binary). | No (outside repo) |
 | `.claude/skills/cetra/` & `.agents/skills/cetra/` | Installs the cetra agent skill so your coding agent knows exact SDK APIs and conventions. Pass `--no-skill` to skip. | Optional |
 
 ## 3. Paste the prompt into your coding agent

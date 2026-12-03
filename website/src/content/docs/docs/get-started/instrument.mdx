@@ -13,7 +13,7 @@ Most LLM applications combine two layers of tracing: **auto-instrumentation** fo
 |---|---|---|
 | **Auto-instrumentation** (`instrument=[…]`) | Calling OpenAI, Anthropic, LangChain, Vercel AI SDK, Bedrock, etc. | Prompts, completions, tool calls, model, tokens, TTFT, and cost automatically. |
 | **`@observe` / `observe()`** | Wrapping your own functions, tools, retrievers, or agent entry points. | Arguments as input, return value (or streamed chunks) as output, duration, and errors. Default kind: `chain`. |
-| **`cetra.span` / `withSpan()`** | You need explicit control over inputs, outputs, or mid-span metadata inside a block. | Whatever you attach via `set_input` / `set_output` / `set_metadata`. Body return value is not auto-captured. |
+| **`cetra.span` / `withSpan()`** | You need explicit control over inputs, outputs, or mid-span metadata inside a block. | Optional initial `input` plus whatever you attach via `set_input` / `set_output` / `set_metadata` (`setInput` / `setOutput` / `setMetadata`). Body return value is not auto-captured. |
 | **`cetra.llm_span` / `withLlmSpan()`** | Calling a custom, internal, or uninstrumented model endpoint. | Structured chat messages, system instructions, parameters, token usage, TTFT, and optional cost (`kind="llm"`). |
 | **Plain OpenTelemetry** | Your app already has an OTel setup, or runs in Go, Java, Rust, .NET, or Ruby. | Standard OTLP spans normalized automatically from `gen_ai.*`, OpenInference, and other conventions. |
 
@@ -215,7 +215,7 @@ If your service is written in Go, Java, Rust, .NET, or already exports through a
 | OTLP/HTTP | `http://<HOST>:8080/v1/traces` or `http://<HOST>:4318/v1/traces` | `Authorization: Bearer sk-cetra-…` |
 | OTLP/gRPC | `<HOST>:4317` | Metadata header `authorization: Bearer sk-cetra-…` |
 
-cetra accepts protobuf and JSON payloads with gzip, zstd, or deflate compression. It stores traces only (`/v1/logs` and `/v1/metrics` return `200 OK` and drop payloads).
+OTLP/HTTP accepts protobuf and JSON payloads with gzip, zstd, or deflate compression; OTLP/gRPC accepts protobuf with optional gzip compression. cetra stores traces only (`/v1/logs` and `/v1/metrics` return `200 OK` and drop payloads).
 
 To make raw OpenTelemetry spans render as rich LLM calls (chat bubbles, tokens, and computed cost), set the standard `gen_ai.*` attributes — including `gen_ai.input.messages` and `gen_ai.output.messages`:
 
