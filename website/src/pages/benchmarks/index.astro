@@ -7,12 +7,11 @@ import SearchChart from "../../marketing/components/SearchChart.astro";
 import Section from "../../marketing/components/Section.astro";
 import SectionHeading from "../../marketing/components/SectionHeading.astro";
 import VisibilityCurve from "../../marketing/components/VisibilityCurve.astro";
-import { competitorNames, findResult, loadBenchmarks } from "../../marketing/data/benchmarks.mjs";
+import { findResult, loadBenchmarks } from "../../marketing/data/benchmarks.mjs";
 import { formatDate } from "../../marketing/data/compare.mjs";
 import MarketingLayout from "../../marketing/layouts/MarketingLayout.astro";
 
 const b = loadBenchmarks();
-const names = competitorNames(b);
 const headline = b.headline.map((id) => findResult(b, id));
 
 const HERO_PROFILES = {
@@ -202,9 +201,9 @@ const heroProfilesJson = JSON.stringify(HERO_PROFILES);
         <SectionHeading
           level={1}
           eyebrow="Benchmarks"
-          title="Faster than clusters. Smaller than a container."
+          title="One binary. 40× faster than seven containers."
           id="bench-hero-title"
-          lede={`Head-to-head against ${names} on the same 6-core machine with 1 million real traces.`}
+          lede="Langfuse, Laminar and Phoenix glue ClickHouse, Quickwit, Postgres, Redis, RabbitMQ and MinIO together across containers. cetra replaces the entire stack with a from-scratch Rust engine in one process — tested head-to-head on the same 6-core machine and 1 million real traces."
         />
         <div class="hero-actions">
           <Button href="#bench-setup-title" variant="secondary">How it was run</Button>
@@ -328,21 +327,6 @@ const heroProfilesJson = JSON.stringify(HERO_PROFILES);
               </div>
             </details>
           )}
-          {group.id === "search" && (
-            <details class="proof-box">
-              <summary class="proof-summary">
-                Why Langfuse and Laminar returned 0 hits on Chinese (and missed non-ASCII matches)
-              </summary>
-              <div class="proof-body prose">
-                <p class="muted">
-                  Both Laminar and Langfuse returned 0 matches for <code>人工智能</code> (299 matching spans exist in the 1M-span dataset). Laminar configures Quickwit with <code>tokenizer: default</code> in <code>spans_v2.yaml</code>, which splits on whitespace and punctuation rather than segmenting unspaced CJK text; Langfuse translates its <code>matches</code> filter in <code>fts.ts</code> into ClickHouse <code>tokens()</code> and <code>hasAllTokens</code>, which likewise skips unspaced CJK sequences.
-                </p>
-                <p class="muted">
-                  Langfuse also searches only <code>input</code> on this path (missing 13–16 matches on the 75-byte, Spanish and Cyrillic queries). Phoenix has no full-text index on Postgres 17 and timed out past 120 s on all 12 queries. cetra indexes UTF-8 byte trigrams across input, output, span name and system instructions without a whitespace tokenizer, returning all 299 Chinese matches in 52.0 ms.
-                </p>
-              </div>
-            </details>
-          )}
           {group.id === "resources" && (
             <details class="proof-box">
               <summary class="proof-summary">Per-component disk breakdown on 1 million spans</summary>
@@ -410,15 +394,11 @@ const heroProfilesJson = JSON.stringify(HERO_PROFILES);
           </tbody>
         </table>
       </div>
-      <details class="proof-box">
-        <summary class="proof-summary">Copy-paste reproduction commands</summary>
-        <div class="proof-body">
-          <p class="muted">
-            Run one product at a time on an otherwise idle Linux host with Docker Compose, Rust and <code>uv</code> installed.
-          </p>
-          <pre class="repro-code" tabindex="0"><code>{REPRODUCE_CMD}</code></pre>
-        </div>
-      </details>
+      <h3 class="repro-title">Reproduce every number</h3>
+      <p class="muted repro-intro">
+        Run one product at a time on an otherwise idle Linux host with Docker Compose, Rust and <code>uv</code> installed.
+      </p>
+      <pre class="repro-code" tabindex="0"><code>{REPRODUCE_CMD}</code></pre>
 
       <div class="actions">
         <Button href={b.reproduce} variant="secondary" external>Browse tools/bench on GitHub</Button>
@@ -684,6 +664,14 @@ const heroProfilesJson = JSON.stringify(HERO_PROFILES);
     font-family: var(--font-mono);
     font-size: var(--text-xs);
     white-space: nowrap;
+  }
+  .repro-title {
+    margin-top: var(--space-7);
+    font-size: var(--text-lg);
+  }
+  .repro-intro {
+    margin-top: var(--space-2);
+    font-size: var(--text-sm);
   }
   .repro-code {
     margin: var(--space-4) 0 0;
