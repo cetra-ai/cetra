@@ -1,0 +1,129 @@
+---
+title: Prompts & Playground
+description: Version text and chat prompts with protected labels, fetch and link them in Python or TypeScript with cached fallbacks, and compare variants in the Playground.
+---
+
+import { Image } from "astro:assets";
+import { Aside, TabItem, Tabs } from "@astrojs/starlight/components";
+import evalPlayground from "../../../../assets/screenshots/eval-playground.png";
+
+Hardcoding prompts in application source ties every wording tweak to a full code deploy and makes it hard to correlate which prompt revision produced which traces in production. cetra's **Prompts** registry (`g` then `m`) stores immutable prompt versions with deployment labels, links every LLM call back to the exact prompt version that rendered it, and pairs with the **Playground** (`g` then `l`) for side-by-side testing.
+
+## Versioned prompts and labels
+
+Each project can store up to **5,000 prompts** (with up to **10,000 immutable versions** and **50 labels** per prompt):
+
+- **Two prompt types (immutable after creation):**
+  - **`text`** — a single template string.
+  - **`chat`** — an ordered list of 1–200 entries, each either a message (`{ "role": "system" | "user" | "assistant", "content": "..." }`) or a dynamic message list placeholder (`{ "type": "placeholder", "name": "history" }`).
+- **Template variables (`{{ name }}`):** plain variable substitution only (`[A-Za-z_][A-Za-z0-9_]*`, up to 100 combined variables and placeholders). There is no Jinja logic (`{%` and `{#` are rejected), values are inserted verbatim with no HTML escaping, placeholder messages are inserted verbatim without re-rendering, and missing variables raise an explicit compile error rather than silently rendering empty strings.
+- **Immutable versions & model config:** every save creates the next sequential integer (`1`, `2`, `3`…) with an optional `commit_message` and optional `config` JSON (up to 64 KiB storing `model`, `connection_id`, `params` like `temperature`/`max_tokens`/`reasoning_effort`, `tools`, `tool_choice`, and `response_format`). Open the **Versions** tab to view line-by-line **Diff** comparisons of template and config changes, or **Metrics** to compare span volume, cost, p50/p95 latency, and scores per version.
+- **Labels & protection:** point labels like `production` or `staging` to any version to roll changes out or back without redeploying code.
+  - `latest` is reserved and computed automatically (always points to the highest version).
+  - `production` is the default label fetched by SDKs and is **protected by default** (`prompt_settings.protected_labels`) — only a project **Admin** or a `write`-scope API key can move or delete protected labels (`Member`s can still create versions and move unprotected labels like `staging`).
+
+## Fetching, caching, and linking prompts in code
+
+Use `cetra.get_prompt()` (Python) or `getPrompt()` (TypeScript) to fetch a prompt by label (defaults to `"production"`) or pinned `version`, render it with `.compile(...)`, and attach its name and version to your traces.
+
+<Tabs syncKey="lang">
+  <TabItem label="Python">
+
+{/* untested: fetches a versioned prompt from a live cetra server */}
+```python
+import cetra
+from openai import OpenAI
+
+cetra.init(instrument=["openai"])
+client = OpenAI()
+
+prompt = cetra.get_prompt(
+    "support-reply",
+    label="production",
+    cache_ttl_s=60.0,
+    fallback=[
+        {"role": "system", "content": "You are a concise {{ product }} support assistant."},
+        {"role": "user", "content": "{{ question }}"},
+    ],
+)
+
+with cetra.context(prompt=prompt):
+    messages = prompt.compile(
+        product="cetra",
+        question="Can I schedule weekly CSV exports?",
+    )
+    response = client.chat.completions.create(
+        model=prompt.config.get("model", "gpt-4o-mini"),
+        messages=messages,
+    )
+```
+
+  </TabItem>
+  <TabItem label="TypeScript">
+
+{/* untested: fetches a versioned prompt from a live cetra server */}
+```ts
+import { getPrompt, init, withContext } from "@cetra-ai/sdk";
+import { openai } from "@cetra-ai/sdk/openai";
+import OpenAI from "openai";
+
+init({ apiKey: process.env.CETRA_API_KEY, instrument: [openai(OpenAI)] });
+const client = new OpenAI();
+
+const prompt = await getPrompt("support-reply", {
+  label: "production",
+  cacheTtlS: 60,
+  fallback: [
+    { role: "system", content: "You are a concise {{ product }} support assistant." },
+    { role: "user", content: "{{ question }}" },
+  ],
+});
+
+await withContext({ prompt }, async () => {
+  const messages = prompt.compile({
+    product: "cetra",
+    question: "Can I schedule weekly CSV exports?",
+  });
+  await client.chat.completions.create({
+    model: (prompt.config.model as string | undefined) ?? "gpt-4o-mini",
+    messages: messages as OpenAI.ChatCompletionMessageParam[],
+  });
+});
+```
+
+  </TabItem>
+</Tabs>
+
+### Caching, stale-while-revalidate, and offline resilience
+
+Prompt fetches never stall or fail your application when the cetra server is momentarily unreachable:
+
+- **In-process LRU cache (up to 1,000 entries):** label lookups default to a **60-second** TTL (`cache_ttl_s` / `cacheTtlS`; pass `0` to disable caching). Pinned `version` lookups are immutable and **never expire**.
+- **Stale-while-revalidate with ETags:** once a cached label passes its TTL, `get_prompt` / `getPrompt` returns the cached prompt immediately without blocking your request and refreshes once in the background using `If-None-Match` (`304 Not Modified` resets the TTL).
+- **Fallback on cold miss:** cold fetches time out after 5 s with up to 3 attempts on network/`429`/`5xx` errors. If still unreachable, cetra serves a stale cached entry if one exists, otherwise builds a fallback `Prompt` (`is_fallback` / `isFallback` true, `version` unset) from your `fallback` template, or raises `PromptNotAvailable` if no fallback was given.
+- **Automatic trace linking:** cetra stamps `cetra.prompt.name` and `cetra.prompt.version` automatically in two places — on every span created inside `cetra.context(prompt=...)` / `withContext({ prompt })`, and on the currently active span whenever `prompt.compile(...)` succeeds. (Fallback prompts stamp `cetra.prompt.name` only.)
+- **Programmatic management:** use `client.prompts` (`list`, `get`, `create`, `create_version` / `createVersion`, `set_label` / `setLabel`) for uncached CI/CD sync scripts.
+
+## Iterating side-by-side in the Playground
+
+Open **Playground** (`g` then `l`) to test prompt edits, compare models, or debug a specific production span interactively using your [organization LLM connections](/docs/evaluation/evaluators/#organization-llm-provider-connections).
+
+<Image src={evalPlayground} alt="Playground comparing support-reply version 2 and version 3 side by side with shared template variables, streamed responses, and latency and cost readouts." />
+
+- **Up to 4 side-by-side columns:** vary the connection, model, pinned prompt version, `temperature`, and `max_tokens` (up to 65,536) per column while sharing one draft panel for messages, `variables`, `placeholders`, `tools` / `tool_choice` (displayed without executing tool calls), and `response_format` JSON Schema. Additional sampling parameters (`top_p`, `stop`, penalties, `seed`, OpenAI `reasoning_effort`) are supported on stored prompt `config` and `POST /api/v1/projects/{project}/playground/runs`.
+- **Three ways to load a starting point:**
+  1. Start blank in the Playground.
+  2. Click **Open in playground** from any prompt (or compare two versions side-by-side via `?prompt=<name>&version=2&compare=3`).
+  3. Click **Open in playground** from any `llm` span in **Traces** to replay a real production failure with its exact messages and model settings.
+- **Save directly to Prompts:** click **Save as new version** to commit your edited messages and first column's model config back into an existing **chat** prompt (or as a new chat prompt; `text` prompts must be saved as a new chat prompt).
+- **Isolated tracing & history:** every run streams over SSE and records a trace in the reserved `cetra-playground` environment (not billed, hidden from default trace lists, excluded from online rules). Open **Recent runs** to revisit your own runs from the last 90 days.
+
+<Aside>
+  Playground runs require `Member` role or above (browser session or read-write PAT; API keys are refused) and are rate-limited to 60 runs/minute per user (4 in-flight per user, 16 per org). Playground is built for interactive single-input comparison — to run a prompt across an entire dataset, use [Datasets & experiments](/docs/evaluation/datasets-and-experiments/).
+</Aside>
+
+## Next steps
+
+- [Datasets & experiments](/docs/evaluation/datasets-and-experiments/) — benchmark two prompt versions across hundreds of curated test cases with `evaluate()`.
+- [Inspecting traces](/docs/tracing/inspecting-traces/) — filter traces by `prompts` or open any production LLM span directly in the Playground.
+- [Evaluators & LLM judges](/docs/evaluation/evaluators/) — manage the organization LLM connections shared by Playground and judges.

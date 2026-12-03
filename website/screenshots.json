@@ -408,5 +408,93 @@
       "cetra.split.trace": "{\"trace-tree\":40,\"trace-detail\":60}"
     },
     "clip": "main"
+  },
+  {
+    "name": "eval-annotation-queue",
+    "path": "/acme/support-bot/annotation-queues/01900000-0000-7000-8000-000000000a01/review/01900000-0000-7000-8000-000000000a11",
+    "waitFor": "Relevance review",
+    "waitAfter": "Complete and next",
+    "theme": "dark",
+    "viewport": {
+      "width": 1440,
+      "height": 820
+    },
+    "clip": "main"
+  },
+  {
+    "name": "eval-evaluators",
+    "path": "/acme/support-bot/evaluators/01900000-0000-7000-8000-000000000500?tab=config",
+    "waitFor": "Relevance",
+    "waitAfter": "Include reason",
+    "theme": "dark",
+    "viewport": {
+      "width": 1440,
+      "height": 860
+    },
+    "clip": "main"
+  },
+  {
+    "name": "eval-online-rules",
+    "path": "/acme/support-bot/online-rules?rule=01900000-0000-7000-8000-000000000700",
+    "waitFor": "Relevance on answers",
+    "waitAfter": "$0.42 / $5.00 today",
+    "theme": "dark",
+    "viewport": {
+      "width": 1440,
+      "height": 820
+    },
+    "clip": "main"
+  },
+  {
+    "name": "eval-issue-detail",
+    "path": "/acme/support-bot/issues/01900000-0000-7000-8000-000000570105",
+    "waitFor": "Answer contradicts its sources",
+    "theme": "dark",
+    "viewport": {
+      "width": 1440,
+      "height": 840
+    },
+    "clip": "main"
+  },
+  {
+    "name": "eval-playground",
+    "path": "/acme/support-bot/playground?prompt=support-reply&version=2&compare=3",
+    "waitFor": "Run all",
+    "actions": [
+      {
+        "click": "input[aria-label=\"product\"]",
+        "type": "cetra"
+      },
+      {
+        "click": "input[aria-label=\"language\"]",
+        "type": "English"
+      },
+      {
+        "click": "input[aria-label=\"question\"]",
+        "type": "Can I schedule it every week?"
+      },
+      {
+        "click": "button:has-text('Run all')"
+      }
+    ],
+    "waitAfter": "can't schedule exports yet",
+    "theme": "dark",
+    "viewport": {
+      "width": 1440,
+      "height": 800
+    },
+    "clip": "main"
+  },
+  {
+    "name": "eval-experiment-compare",
+    "path": "/acme/support-bot/experiments/compare?ids=01900000-0000-7000-8000-0000000e0009,01900000-0000-7000-8000-0000000e000a",
+    "waitFor": "nightly-10",
+    "waitAfter": "nightly-11",
+    "theme": "dark",
+    "viewport": {
+      "width": 1440,
+      "height": 860
+    },
+    "clip": "main"
   }
 ]

@@ -1,0 +1,71 @@
+---
+title: Evaluation overview
+description: How scores, human annotation, evaluators, online rules, issues, prompts, datasets, and experiments form a continuous LLM quality loop.
+---
+
+import { CardGrid, LinkCard } from "@astrojs/starlight/components";
+import Diagram from "../../../../components/Diagram.astro";
+import evalLoopSvg from "../../../../assets/diagrams/eval-loop.svg?raw";
+
+Tracing tells you what your LLM application did; evaluation tells you whether it was good — and whether your next prompt or model change made it better or worse.
+
+cetra connects **online evaluation** (measuring live production traffic, clustering recurring failure modes, and alerting on regressions) with **offline evaluation** (curating real failure cases into versioned datasets, iterating in the Playground, and running reproducible experiments before you ship).
+
+<Diagram
+  svg={evalLoopSvg}
+  alt="Closed evaluation loop: online production traces flow through online rules, judges, user feedback, and annotation queues into scores, issues, and alerts; failing traces are curated into versioned datasets, refined in Prompts and Playground, tested with evaluate() experiments against a baseline, and deployed back into production."
+  caption="The offline + online evaluation loop in cetra."
+/>
+
+## How the building blocks fit together
+
+Every piece of cetra's evaluation workflow produces or consumes the same core primitives — **traces** and **scores**:
+
+| Building block | Role in the loop | Runs where |
+|---|---|---|
+| **Scores & definitions** | Uniform quality signals (`numeric`, `boolean`, `categorical`, `text`) attached to a trace, span, or session | SDKs, REST API, browser feedback, UI annotation, evaluators |
+| **Annotation queues** | Structured human review queues with lease coordination so teams can label real traffic without colliding | Web UI (`Member`+) |
+| **Evaluators** | Reusable deterministic checks, LLM-as-a-judge rubrics, and signed webhooks | Server (ad-hoc, online rules, backfills) |
+| **Online rules** | Automatic evaluation over live traffic using Filter DSL, deterministic sampling, and USD spend caps | Server background worker |
+| **Issues & issue sources** | Groups repeating errors (deterministic fingerprinting) or bad scores, user feedback, and topics (LLM clustering) into triaged issues | Server background worker |
+| **Prompts & Playground** | Versioned text/chat prompt registry with protected labels (`production`) and a 4-column side-by-side test bench | Web UI + SDK `get_prompt` / `getPrompt` |
+| **Datasets & experiments** | Versioned test sets curated from production traces or issues, run via SDK `evaluate()` with local scorers and side-by-side regression diffs | SDK + Web UI |
+
+## A practical adoption order
+
+You do not need to set up every piece on day one. Most teams adopt evaluation in four incremental steps:
+
+1. **Collect real signals first.** Capture end-user thumbs up/down with `@cetra-ai/sdk/browser`, write programmatic domain checks with `cetra.score()`, or queue 50 production traces in an annotation queue so you know what "good" actually looks like.
+2. **Automate online monitoring.** Turn your highest-signal checks into deterministic evaluators or budgeted LLM judges, attach them to **Online rules**, and enable an **Errors** or **Bad scores** issue source so recurring failures surface automatically.
+3. **Turn failures into regression tests.** Export failing traces from **Traces** or **Issues** straight into a versioned **Dataset** so every production bug you fix stays covered.
+4. **Gate changes before shipping.** Iterate on prompts and models in the **Playground**, run `evaluate()` against your pinned dataset version, compare score, error, latency, and cost deltas against your baseline, and move the `production` prompt label once numbers improve.
+
+## Explore the Evaluation guides
+
+<CardGrid>
+  <LinkCard
+    title="Scores & human annotation"
+    description="Record programmatic scores, collect browser user feedback, enforce score definitions, and review traces in annotation queues."
+    href="/docs/evaluation/scores-and-annotation/"
+  />
+  <LinkCard
+    title="Evaluators & LLM judges"
+    description="Configure deterministic checks, MiniJinja LLM-as-a-judge rubrics, signed webhooks, and organization LLM connections."
+    href="/docs/evaluation/evaluators/"
+  />
+  <LinkCard
+    title="Online evaluation & issues"
+    description="Score live traffic with sampling and USD budgets, and cluster Errors, Bad scores, User feedback, and Topics into triaged issues."
+    href="/docs/evaluation/online-evaluation-and-issues/"
+  />
+  <LinkCard
+    title="Prompts & Playground"
+    description="Manage immutable prompt versions and labels with cached SDK resolution, and compare models side-by-side in the Playground."
+    href="/docs/evaluation/prompts-and-playground/"
+  />
+  <LinkCard
+    title="Datasets & experiments"
+    description="Curate versioned datasets from traces, issues, or CSV/JSONL, run SDK experiments with evaluate(), and compare regressions."
+    href="/docs/evaluation/datasets-and-experiments/"
+  />
+</CardGrid>

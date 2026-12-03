@@ -112,6 +112,29 @@ export default defineConfig({
                     },
                   ],
                 },
+                {
+                  label: "Evaluation",
+                  items: [
+                    { label: "Evaluation overview", link: "/docs/evaluation/" },
+                    {
+                      label: "Scores & human annotation",
+                      link: "/docs/evaluation/scores-and-annotation/",
+                    },
+                    { label: "Evaluators & LLM judges", link: "/docs/evaluation/evaluators/" },
+                    {
+                      label: "Online evaluation & issues",
+                      link: "/docs/evaluation/online-evaluation-and-issues/",
+                    },
+                    {
+                      label: "Prompts & Playground",
+                      link: "/docs/evaluation/prompts-and-playground/",
+                    },
+                    {
+                      label: "Datasets & experiments",
+                      link: "/docs/evaluation/datasets-and-experiments/",
+                    },
+                  ],
+                },
                 { label: "Changelog", link: "/docs/platform/changelog/" },
               ],
             },
