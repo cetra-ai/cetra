@@ -2643,6 +2643,19 @@ impl CetraReader {
         guard.packs.insert(pack_id, Arc::clone(&pack));
         Ok(pack)
     }
+
+    /// Registers an already-opened [`ChunkPackReader`] directly into `self.caches.packs`, so
+    /// `resolve_pack` hits the cache with zero I/O (including for embedded `.ctpk` packs after
+    /// `StagedRangeReader::clear_staged()` runs).
+    pub(crate) fn insert_cached_pack(&self, pack_id: [u8; 16], pack: Arc<ChunkPackReader>) {
+        let mut guard = self.caches.lock().unwrap_or_else(|p| p.into_inner());
+        guard.packs.insert(pack_id, pack);
+    }
+
+    /// The shared metadata this reader was opened with.
+    pub(crate) fn shared_meta(&self) -> &Arc<CetraFileMeta> {
+        &self.meta
+    }
 }
 
 fn decode_narrow_trigram_section(

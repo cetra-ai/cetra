@@ -564,7 +564,7 @@ impl CetraReader {
         }
     }
 
-    pub(super) fn ensure_rg_payload_refs_decoded(
+    pub(crate) fn ensure_rg_payload_refs_decoded(
         &self,
         rg_idx: usize,
         active_mbs: &mut [ActiveMiniBlock],
@@ -1208,7 +1208,7 @@ impl CetraReader {
     }
 
     #[allow(clippy::type_complexity)]
-    pub(super) fn split_payload_waves_multi(
+    pub(crate) fn split_payload_waves_multi(
         &self,
         rg_idx: usize,
         active_mbs: &[ActiveMiniBlock],
@@ -3257,7 +3257,7 @@ impl CetraReader {
 
     /// Collects all unique `(pack_idx, chunk_id)` references for `active_mbs` across
     /// `proj_payload_cols`, separated into external `.ctpk` chunks and local L0 chunks.
-    pub(super) fn collect_chunk_refs_for_mbs(
+    pub(crate) fn collect_chunk_refs_for_mbs(
         &self,
         rg_idx: usize,
         active_mbs: &[ActiveMiniBlock],
@@ -3329,7 +3329,7 @@ impl CetraReader {
 
     /// Computes cumulative unique `(chunk_bytes, frame_bytes)` for `ext_by_pack`, validating
     /// every pack index and chunk ID against pack TOC bounds.
-    pub(super) fn measure_external_pack_bytes(
+    pub(crate) fn measure_external_pack_bytes(
         &self,
         ext_by_pack: &BTreeMap<u16, BTreeSet<u32>>,
     ) -> Result<(usize, usize), FormatError> {
@@ -3366,7 +3366,7 @@ impl CetraReader {
     /// pairs in `active_mbs` (summing inline + referenced chunk `raw_len` for active rows).
     /// Used by `take_rows` to detect CDC-deduplicated RGs whose unique physical chunk bytes fit
     /// in <= 128 MiB but whose logical reconstructed column exceeds `PHASE2_PAYLOAD_WAVE_TARGET_BYTES`.
-    pub(super) fn max_mb_col_decoded_bytes(
+    pub(crate) fn max_mb_col_decoded_bytes(
         &self,
         rg_idx: usize,
         active_mbs: &[ActiveMiniBlock],
@@ -3481,7 +3481,7 @@ impl CetraReader {
 
     /// Resolves all external `.ctpk` chunks in `ext_by_pack` in **ONE** coalesced read wave per
     /// pack (preserving `read_threads` parallelism and enforcing `MAX_BATCH_DECODED_BYTES`).
-    pub(super) fn resolve_external_pack_chunks(
+    pub(crate) fn resolve_external_pack_chunks(
         &self,
         ext_by_pack: BTreeMap<u16, BTreeSet<u32>>,
         read_threads: usize,
@@ -4065,7 +4065,7 @@ pub(super) fn eval_l0_local_chunks_substring(
     Ok(())
 }
 
-pub(super) fn clone_decoded_p1_for_wave(
+pub(crate) fn clone_decoded_p1_for_wave(
     src: &HashMap<usize, DecodedPhase1>,
 ) -> HashMap<usize, DecodedPhase1> {
     let mut out = HashMap::with_capacity(src.len());

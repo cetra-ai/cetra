@@ -1,0 +1,4086 @@
+//! Shared Sans-I/O step types and the staged pack resolver used by `TakeRowsMachine` and
+//! `ScanMachine`.
+//!
+//! Two coordinate spaces meet here: `.cetra` file offsets (for the primary file and for an
+//! embedded `.ctpk` region) and pack-relative offsets (for every `.ctpk` pack). The helpers below
+//! translate between them, and never mix them in one staged buffer.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::fmt;
+use std::ops::Range;
+use std::sync::{Arc, Mutex};
+
+use bytes::Bytes;
+
+use super::{OpenedPackToc, PackOpenMachine, PackOpenStep};
+use crate::FormatError;
+use crate::bitmap::Bitmap;
+use crate::column::DecodedBatch;
+use crate::format::{BLOCK_FRAME_HEADER_LEN, COL_FLAG_HAS_FILE_DICT, Encoding, LocalityGroup};
+use crate::hooks::{CancelFlag, MemoryBudget};
+use crate::io::{PackLocation, RangeReader, StagedRangeReader, resolve_pack_location};
+use crate::parallel::{MAX_PARALLEL_THREADS, TaskExecutor, enter_executor_scope};
+use crate::payload::pack::{ChunkPackReader, PackToc, plan_pack_coalesced_ranges};
+use crate::reader::materialize::mask_from_indices;
+use crate::reader::meta::ProjectedStructNode;
+use crate::reader::payload::{
+    L0PayloadDir, L0PayloadSource, PHASE2_PAYLOAD_WAVE_TARGET_BYTES, ResolvedChunks,
+    clone_decoded_p1_for_wave,
+};
+use crate::reader::plan::{
+    ActiveMiniBlock, BlockCacheReader, RgIoPlan, TouchedMbRows, fetch_exact_blocks,
+    plan_coalesced_blocks,
+};
+use crate::reader::{
+    CetraFileMeta, CetraReader, IO_WAVE_MAX_BYTES, MapReadMode, PackResolver, ScanRequest,
+    TAKE_COALESCE_MAX_BYTES, TAKE_COALESCE_MAX_ROWS, TimeRange, estimate_batch_bytes,
+    flush_take_run,
+};
+use crate::types::FormatSchema;
+
+/// Target file for a Sans-I/O range request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IoTarget {
+    /// The primary `.cetra` file (also used transparently for embedded `.ctpk` regions).
+    Cetra,
+    /// An external `.ctpk` pack identified by its 128-bit `pack_id`.
+    Pack([u8; 16]),
+}
+
+/// Step yielded by [`TakeRowsMachine::poll`] and [`ScanMachine::poll`].
+#[derive(Debug)]
+pub enum ScanStep {
+    /// Driver must attempt to open the external `.ctpk` pack (`pack_id`) via [`PackOpenMachine`]
+    /// and call `feed_pack_open(pack_id, Some(opened))`, or `feed_pack_open(pack_id, None)` when
+    /// the pack is unavailable. Never emitted for embedded `.ctpk` packs.
+    NeedPackOpen {
+        pack_id: [u8; 16],
+        /// Validated relative path (`<uuid>.ctpk` or `pack_paths[i]`).
+        relative_path: String,
+    },
+    /// Driver must fetch `ranges` from `target` and pass the returned `Vec<Bytes>` (exact 1:1
+    /// length match) to `feed_ranges(target, bufs)`. `prefetch_packs` lists external packs the
+    /// driver MAY open speculatively; prefetch failures are ignored.
+    NeedRanges {
+        target: IoTarget,
+        ranges: Vec<Range<u64>>,
+        prefetch_packs: Vec<([u8; 16], String)>,
+    },
+    /// One materialized batch (with optional file-global `u64` row IDs).
+    Batch {
+        batch: DecodedBatch,
+        row_ids: Option<Vec<u64>>,
+    },
+    /// Take or scan complete.
+    Done,
+}
+
+/// Per-pack state held by [`StagedPackResolver`].
+enum StagedPack {
+    /// The pack is open; `staged` holds its transient bytes plus its retained tail.
+    Open {
+        staged: Arc<StagedRangeReader>,
+        pack: Arc<ChunkPackReader>,
+    },
+    /// The driver reported the pack as unavailable.
+    Missing,
+}
+
+/// Pure-sync staged [`PackResolver`] holding, per pack, an `is_remote = false`
+/// [`StagedRangeReader`] (pack-relative coordinates) and the opened [`ChunkPackReader`] built on it,
+/// plus `Missing` markers for packs the driver could not open.
+pub(super) struct StagedPackResolver {
+    packs: Mutex<HashMap<[u8; 16], StagedPack>>,
+}
+
+impl StagedPackResolver {
+    pub(super) fn new() -> Self {
+        Self {
+            packs: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<[u8; 16], StagedPack>> {
+        self.packs.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Whether `pack_id` has been opened (`insert_open`).
+    pub(super) fn is_known(&self, pack_id: [u8; 16]) -> bool {
+        matches!(self.lock().get(&pack_id), Some(StagedPack::Open { .. }))
+    }
+
+    /// Whether `pack_id` was marked unavailable (`mark_missing`).
+    pub(super) fn is_missing(&self, pack_id: [u8; 16]) -> bool {
+        matches!(self.lock().get(&pack_id), Some(StagedPack::Missing))
+    }
+
+    /// The staged reader and the opened pack for `pack_id`, when it is open.
+    pub(super) fn get_open(
+        &self,
+        pack_id: [u8; 16],
+    ) -> Option<(Arc<StagedRangeReader>, Arc<ChunkPackReader>)> {
+        match self.lock().get(&pack_id) {
+            Some(StagedPack::Open { staged, pack }) => Some((Arc::clone(staged), Arc::clone(pack))),
+            _ => None,
+        }
+    }
+
+    /// Registers an opened pack. Validates `opened.toc.postscript.pack_id == pack_id` (`Corrupt`
+    /// on mismatch, for external and embedded packs alike), rejects a pack that is already
+    /// registered (`Corrupt`), normalizes an empty retained tail to `None`, builds the pack over an
+    /// `is_remote = false` [`StagedRangeReader`] seeded with that tail, and registers the pack with
+    /// `inner_reader` so `CetraReader::resolve_pack` hits its cache.
+    pub(super) fn insert_open(
+        &self,
+        pack_id: [u8; 16],
+        opened: OpenedPackToc,
+        inner_reader: &CetraReader,
+    ) -> Result<(Arc<StagedRangeReader>, Arc<ChunkPackReader>), FormatError> {
+        if opened.toc.postscript.pack_id != pack_id {
+            return Err(FormatError::Corrupt {
+                reason: "opened pack id does not match the requested pack id",
+            });
+        }
+        let mut packs = self.lock();
+        if packs.contains_key(&pack_id) {
+            return Err(FormatError::Corrupt {
+                reason: "pack is already registered in the staged resolver",
+            });
+        }
+        let staged = Arc::new(StagedRangeReader::new(
+            opened.file_len,
+            false,
+            opened.retained_tail.clone(),
+        )?);
+        let opened = OpenedPackToc {
+            retained_tail: opened.retained_tail.filter(|(_, tail)| !tail.is_empty()),
+            ..opened
+        };
+        let reader: Arc<dyn RangeReader> = staged.clone();
+        let pack = Arc::new(ChunkPackReader::from_opened_with_reader(reader, opened)?);
+        inner_reader.insert_cached_pack(pack_id, Arc::clone(&pack));
+        packs.insert(
+            pack_id,
+            StagedPack::Open {
+                staged: Arc::clone(&staged),
+                pack: Arc::clone(&pack),
+            },
+        );
+        Ok((staged, pack))
+    }
+
+    /// Marks `pack_id` unavailable. Never overwrites an opened pack.
+    pub(super) fn mark_missing(&self, pack_id: [u8; 16]) {
+        self.lock().entry(pack_id).or_insert(StagedPack::Missing);
+    }
+
+    /// Evicts transient staged ranges across every opened pack (each retained tail is kept).
+    pub(super) fn clear_staged(&self) {
+        for entry in self.lock().values() {
+            if let StagedPack::Open { staged, .. } = entry {
+                staged.clear_staged();
+            }
+        }
+    }
+}
+
+impl PackResolver for StagedPackResolver {
+    fn resolve(&self, pack_id: [u8; 16]) -> Result<Arc<ChunkPackReader>, FormatError> {
+        match self.get_open(pack_id) {
+            Some((_, pack)) => Ok(pack),
+            None => Err(FormatError::MissingPack { pack_id }),
+        }
+    }
+
+    fn cached_toc(&self, pack_id: [u8; 16]) -> Option<Arc<PackToc>> {
+        self.get_open(pack_id)
+            .map(|(_, pack)| Arc::clone(pack.toc_arc()))
+    }
+}
+
+/// Returns the part of an embedded pack's tail that is available in `staged_cetra`, rebased to
+/// pack-relative coordinates, merged with `opened_tail`.
+///
+/// `off..off + len` is the embedded pack's span in the `.cetra` file. A staged slice is used only
+/// when it reaches the end of that span, because a pack's retained tail is always a suffix
+/// (`ChunkPackReader::retained_tail_start`). The longer of the two tails wins; a tie keeps
+/// `opened_tail`.
+pub(super) fn embedded_pack_tail(
+    staged_cetra: &StagedRangeReader,
+    off: u64,
+    len: u64,
+    opened_tail: Option<(u64, Bytes)>,
+) -> Option<(u64, Bytes)> {
+    let emb_end = off.checked_add(len)?;
+    let rebased =
+        staged_cetra
+            .retained_tail_slice(&(off..emb_end))
+            .and_then(|(ov_start, ov_bytes)| {
+                let ov_end = ov_start.checked_add(ov_bytes.len() as u64)?;
+                let rel_start = ov_start.checked_sub(off)?;
+                (ov_end == emb_end).then_some((rel_start, ov_bytes))
+            });
+    match (opened_tail, rebased) {
+        (Some(opened), Some(rebased)) => {
+            if rebased.1.len() > opened.1.len() {
+                Some(rebased)
+            } else {
+                Some(opened)
+            }
+        }
+        (Some(opened), None) => Some(opened),
+        (None, rebased) => rebased,
+    }
+}
+
+/// External packs a driver may open speculatively: the deduplicated uncached, non-missing
+/// `(pack_id, relative_path)` pairs. Only for a remote query on a file with 1 to 4 external packs
+/// and no embedded pack, when `eligible_query` is set.
+pub(super) fn eligible_prefetch_packs(
+    meta: &CetraFileMeta,
+    is_remote: bool,
+    eligible_query: bool,
+    staged_packs: &StagedPackResolver,
+) -> Result<Vec<([u8; 16], String)>, FormatError> {
+    let pack_count = meta.schema_meta.pack_ids.len();
+    if !(eligible_query && is_remote && !meta.has_embedded_pack() && (1..=4).contains(&pack_count))
+    {
+        return Ok(Vec::new());
+    }
+    let mut out: Vec<([u8; 16], String)> = Vec::with_capacity(pack_count);
+    for &pack_id in &meta.schema_meta.pack_ids {
+        if out.iter().any(|(id, _)| *id == pack_id)
+            || staged_packs.is_known(pack_id)
+            || staged_packs.is_missing(pack_id)
+        {
+            continue;
+        }
+        match resolve_pack_location(meta, pack_id)? {
+            PackLocation::RelativePath(path) => out.push((pack_id, path)),
+            PackLocation::Embedded { .. } => {
+                return Err(FormatError::Corrupt {
+                    reason: "embedded pack listed as an external prefetch",
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Translates pack-relative `ranges` into the target that serves them.
+///
+/// For an embedded pack (`embedded == Some((off, len))`) each range must satisfy
+/// `start <= end <= len` (`Corrupt` otherwise) and is shifted by `off` into `.cetra` coordinates
+/// (`BoundsExceeded` on overflow), targeting [`IoTarget::Cetra`]. Otherwise the ranges are returned
+/// unchanged for [`IoTarget::Pack`]`(pack_id)`.
+pub(super) fn translate_pack_ranges(
+    embedded: Option<(u64, u64)>,
+    pack_id: [u8; 16],
+    ranges: Vec<Range<u64>>,
+) -> Result<(IoTarget, Vec<Range<u64>>), FormatError> {
+    let Some((off, len)) = embedded else {
+        return Ok((IoTarget::Pack(pack_id), ranges));
+    };
+    let mut translated = Vec::with_capacity(ranges.len());
+    for r in ranges {
+        if r.start > r.end || r.end > len {
+            return Err(FormatError::Corrupt {
+                reason: "pack range out of embedded pack bounds",
+            });
+        }
+        let start = off
+            .checked_add(r.start)
+            .ok_or(FormatError::BoundsExceeded {
+                reason: "embedded pack range start overflows u64",
+            })?;
+        let end = off.checked_add(r.end).ok_or(FormatError::BoundsExceeded {
+            reason: "embedded pack range end overflows u64",
+        })?;
+        translated.push(start..end);
+    }
+    Ok((IoTarget::Cetra, translated))
+}
+
+/// Where the bytes of a [`ScanStep::NeedRanges`] request are staged when fed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Dest {
+    /// The `.cetra` staging reader (`StagedRangeReader` over `.cetra` coordinates).
+    Cetra,
+    /// The staging reader of one pack (pack-relative coordinates).
+    Pack([u8; 16]),
+}
+
+/// The I/O request a machine waits on. Polling again while awaiting returns the same request.
+enum Awaiting {
+    Ranges {
+        target: IoTarget,
+        /// Ranges in `target` coordinates, sent to the driver.
+        wire: Vec<Range<u64>>,
+        prefetch: Vec<([u8; 16], String)>,
+        dest: Dest,
+        /// The same ranges in the coordinates of `dest` (equal to `wire` except for embedded packs).
+        dest_ranges: Vec<Range<u64>>,
+    },
+    PackOpen {
+        pack_id: [u8; 16],
+        relative_path: String,
+    },
+}
+
+impl Awaiting {
+    fn step(&self) -> ScanStep {
+        match self {
+            Self::Ranges {
+                target,
+                wire,
+                prefetch,
+                ..
+            } => ScanStep::NeedRanges {
+                target: *target,
+                ranges: wire.clone(),
+                prefetch_packs: prefetch.clone(),
+            },
+            Self::PackOpen {
+                pack_id,
+                relative_path,
+            } => ScanStep::NeedPackOpen {
+                pack_id: *pack_id,
+                relative_path: relative_path.clone(),
+            },
+        }
+    }
+}
+
+/// One touched row group of a take, planned from the metadata alone (no I/O).
+struct TouchedRg {
+    rg_idx: usize,
+    mb_rows: Vec<(usize, Vec<usize>)>,
+    plan: Arc<RgIoPlan>,
+    ranges: Vec<(u64, u64)>,
+    rg_bytes: u64,
+    need_l0_payload: bool,
+    dict_cols: Vec<usize>,
+}
+
+/// A row group whose payload references are decoded and whose L0 directory is loaded.
+struct PreparedRg {
+    rg_idx: usize,
+    mb_rows: Vec<(usize, Vec<usize>)>,
+    plan: Arc<RgIoPlan>,
+    l0_dir: Option<Arc<L0PayloadDir>>,
+    active_mbs: Vec<ActiveMiniBlock>,
+    ext_by_pack: BTreeMap<u16, BTreeSet<u32>>,
+    l0_cids: BTreeSet<u32>,
+    l0_chunk_bytes: usize,
+    l0_frame_bytes: usize,
+}
+
+/// One `.cetra` I/O wave: the row groups whose blocks are fetched together.
+struct WaveCtx {
+    rgs: VecDeque<TouchedRg>,
+    wave_ranges: Vec<(u64, u64)>,
+    wave_dict_cols: Vec<usize>,
+    eligible_prefetch: bool,
+    block_cache: Option<Arc<HashMap<(u64, u64), Bytes>>>,
+    prepared: VecDeque<PreparedRg>,
+    /// The embedded pack being opened by a [`PackOpenMachine`], with its `pack_id`.
+    open: Option<(PackOpenMachine, [u8; 16])>,
+    /// The payload units of the wave, planned once its row groups are prepared.
+    units: Option<VecDeque<PayloadUnit>>,
+    /// The unit being materialized (kept across `Need` requests).
+    unit: Option<PayloadUnit>,
+    out: Vec<DecodedBatch>,
+}
+
+/// One payload unit of a wave, in `take_rows_inner`'s order: row groups that share one
+/// external-pack resolve, or one row group split into payload sub-waves.
+enum PayloadUnit {
+    Group(GroupUnit),
+    Split(Box<SplitUnit>),
+}
+
+/// Row groups materialized together after one external-pack resolve (`flush_sub_rgs`).
+struct GroupUnit {
+    rgs: VecDeque<PreparedRg>,
+    ext: BTreeMap<u16, BTreeSet<u32>>,
+    ext_bytes: (usize, usize),
+    resolved: Option<ResolvedChunks>,
+}
+
+/// One row group larger than the payload target, materialized in `pwaves` order.
+struct SplitUnit {
+    rg_idx: usize,
+    plan: Arc<RgIoPlan>,
+    l0_dir: Option<Arc<L0PayloadDir>>,
+    /// The row group's mini-blocks, moved out by the last sub-wave that references them.
+    slots: Vec<Option<ActiveMiniBlock>>,
+    /// For each slot, the index of the last sub-wave that references it.
+    last_wave: Vec<usize>,
+    pwaves: VecDeque<Vec<(usize, Bitmap)>>,
+    /// The index of the next sub-wave in `pwaves`.
+    next: usize,
+    sub: Option<SubWave>,
+}
+
+/// The state of one payload sub-wave of a split row group, kept across `Need` requests.
+struct SubWave {
+    wave_mbs: Vec<ActiveMiniBlock>,
+    ext: BTreeMap<u16, BTreeSet<u32>>,
+    ext_bytes: (usize, usize),
+    l0_cids: BTreeSet<u32>,
+    resolved: Option<ResolvedChunks>,
+}
+
+/// Result of advancing one wave: either an I/O request or the wave's batches are complete.
+enum Progress {
+    Need(Awaiting),
+    Done,
+}
+
+/// Result of preparing one row group.
+enum PrepStep {
+    Need(Awaiting),
+    Ready(PreparedRg),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Running,
+    Done,
+    Failed,
+}
+
+/// Pure-sync state machine for random-access `take_rows` (also reused by `ScanMachine` for `top_k`).
+///
+/// Honors `req.projection`, `req.map_projections`, `req.field_paths`, `req.read_threads`, and
+/// `req.executor`, and ignores the filter, limit, and `top_k` fields (matching
+/// `CetraReader::take_rows_with_limits_and_map_proj`). It never performs I/O: `poll` reports the
+/// ranges to read as [`ScanStep::NeedRanges`], and `feed_ranges` takes the bytes back.
+///
+/// Manual privacy-safe `fmt::Debug` (logs the state, wave count, projection length, and batch counts only).
+pub struct TakeRowsMachine {
+    meta: Arc<CetraFileMeta>,
+    is_remote: bool,
+    read_threads: usize,
+    executor: Option<Arc<dyn TaskExecutor>>,
+    proj_indices: Vec<usize>,
+    proj_schema: Arc<FormatSchema>,
+    projected_structs: Arc<HashMap<usize, ProjectedStructNode>>,
+    map_proj: Arc<HashMap<usize, MapReadMode>>,
+    proj_payload_cols: Vec<usize>,
+    has_payload_proj: bool,
+    staged_cetra: Arc<StagedRangeReader>,
+    staged_packs: Arc<StagedPackResolver>,
+    inner_reader: Arc<CetraReader>,
+    waves: VecDeque<WaveCtx>,
+    wave: Option<WaveCtx>,
+    awaiting: Option<Awaiting>,
+    ready: VecDeque<(DecodedBatch, usize)>,
+    ready_reserved: usize,
+    run: Vec<DecodedBatch>,
+    run_rows: usize,
+    run_bytes: usize,
+    run_reserved: usize,
+    phase: Phase,
+}
+
+impl fmt::Debug for TakeRowsMachine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TakeRowsMachine")
+            .field("phase", &self.phase)
+            .field("waves_pending", &self.waves.len())
+            .field("awaiting", &self.awaiting.is_some())
+            .field("projection_len", &self.proj_indices.len())
+            .field("ready_batches", &self.ready.len())
+            .field("run_batches", &self.run.len())
+            .finish()
+    }
+}
+
+impl TakeRowsMachine {
+    /// Plans a take of `row_ids` from `meta` (validating `req` before any early return).
+    ///
+    /// `retained_tail` is the `.cetra` tail already held by the caller (its start offset and bytes),
+    /// and `is_remote` is the reader's remote flag. Stages nothing and performs no I/O.
+    pub fn new(
+        meta: Arc<CetraFileMeta>,
+        is_remote: bool,
+        retained_tail: Option<(u64, Bytes)>,
+        row_ids: &[u64],
+        req: ScanRequest,
+    ) -> Result<Self, FormatError> {
+        let staged_cetra = Arc::new(StagedRangeReader::new(
+            meta.file_len,
+            is_remote,
+            retained_tail,
+        )?);
+        let retained_tail_start = staged_cetra.retained_tail_start();
+        let reader: Arc<dyn RangeReader> = Arc::clone(&staged_cetra) as Arc<dyn RangeReader>;
+        let inner_reader = Arc::new(CetraReader::open_with_shared_meta_staged(
+            reader,
+            meta,
+            None,
+            retained_tail_start,
+            true,
+        )?);
+        Self::new_with_shared_staged(
+            staged_cetra,
+            Arc::new(StagedPackResolver::new()),
+            inner_reader,
+            is_remote,
+            row_ids,
+            req,
+        )
+    }
+
+    /// Shared-state constructor called by [`Self::new`] (and by `ScanMachine::TopKTake`) so that
+    /// already-opened packs, cached `PackToc`s, dicts, and `L0P2` dirs are reused.
+    pub(super) fn new_with_shared_staged(
+        staged_cetra: Arc<StagedRangeReader>,
+        staged_packs: Arc<StagedPackResolver>,
+        inner_reader: Arc<CetraReader>,
+        is_remote: bool,
+        row_ids: &[u64],
+        req: ScanRequest,
+    ) -> Result<Self, FormatError> {
+        let meta = Arc::clone(inner_reader.shared_meta());
+        let num_logical = meta.schema_meta.schema.len();
+        let proj_indices: Vec<usize> = match req.projection {
+            Some(v) => {
+                for &idx in &v {
+                    if idx >= num_logical {
+                        return Err(FormatError::SchemaMismatch {
+                            reason: "projection column index out of bounds",
+                        });
+                    }
+                }
+                v
+            }
+            None => (0..num_logical).collect(),
+        };
+        let (proj_schema, projected_structs) =
+            meta.resolve_field_paths_and_proj_schema(&proj_indices, &req.field_paths)?;
+        let proj_schema = Arc::new(proj_schema);
+        let projected_structs = Arc::new(projected_structs);
+
+        let mut map_proj: HashMap<usize, MapReadMode> = HashMap::new();
+        for (col_name, mode) in req.map_projections {
+            let cidx =
+                meta.schema_meta
+                    .schema
+                    .index_of(&col_name)
+                    .ok_or(FormatError::SchemaMismatch {
+                        reason: "map_projections column not found in schema",
+                    })?;
+            if !meta.schema_meta.schema.fields()[cidx]
+                .data_type
+                .is_map_utf8()
+            {
+                return Err(FormatError::SchemaMismatch {
+                    reason: "map_projections specified for non-Map<Utf8, Utf8, nullable> column",
+                });
+            }
+            match mode {
+                MapReadMode::Full => {}
+                MapReadMode::KeysOnly => {
+                    map_proj.insert(cidx, MapReadMode::KeysOnly);
+                }
+                MapReadMode::Keys(mut keys) => {
+                    keys.sort_unstable();
+                    keys.dedup();
+                    map_proj.insert(cidx, MapReadMode::Keys(keys));
+                }
+            }
+        }
+        let map_proj = Arc::new(map_proj);
+        let proj_payload_cols = meta.collect_proj_payload_cols(&proj_indices, &projected_structs);
+        let has_payload_proj = !proj_payload_cols.is_empty();
+        let read_threads = if cfg!(target_arch = "wasm32") {
+            1
+        } else {
+            req.read_threads.clamp(1, MAX_PARALLEL_THREADS)
+        };
+
+        let waves = plan_take_waves(
+            &meta,
+            &inner_reader,
+            row_ids,
+            &proj_indices,
+            &projected_structs,
+            &map_proj,
+            &proj_payload_cols,
+        )?;
+
+        Ok(Self {
+            meta,
+            is_remote,
+            read_threads,
+            executor: req.executor,
+            proj_indices,
+            proj_schema,
+            projected_structs,
+            map_proj,
+            proj_payload_cols,
+            has_payload_proj,
+            staged_cetra,
+            staged_packs,
+            inner_reader,
+            waves,
+            wave: None,
+            awaiting: None,
+            ready: VecDeque::new(),
+            ready_reserved: 0,
+            run: Vec::new(),
+            run_rows: 0,
+            run_bytes: 0,
+            run_reserved: 0,
+            phase: Phase::Running,
+        })
+    }
+
+    /// The projected output schema.
+    pub fn proj_schema(&self) -> &Arc<FormatSchema> {
+        &self.proj_schema
+    }
+
+    /// Advances the take. Returns the next [`ScanStep`]: a read request, a batch, or `Done`.
+    ///
+    /// `budget` reserves each queued batch's bytes; an error rolls the machine into a sticky
+    /// `Failed` state and shrinks the reservation it holds.
+    pub fn poll(
+        &mut self,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+        mut budget: Option<&mut (dyn MemoryBudget + '_)>,
+    ) -> Result<ScanStep, FormatError> {
+        let _exec_guard = enter_executor_scope(self.executor.as_ref());
+        match self.phase {
+            Phase::Failed => {
+                self.release_reserved(budget.as_deref_mut());
+                return Err(FormatError::Corrupt {
+                    reason: "take_rows machine is in a failed state",
+                });
+            }
+            Phase::Done => return Ok(ScanStep::Done),
+            Phase::Running => {}
+        }
+        if let Some(awaiting) = &self.awaiting {
+            return Ok(awaiting.step());
+        }
+        match self.run_steps(cancel, budget.as_deref_mut()) {
+            Ok(step) => Ok(step),
+            Err(err) => {
+                self.fail(budget);
+                Err(err)
+            }
+        }
+    }
+
+    /// Supplies the bytes of the pending [`ScanStep::NeedRanges`] request (`bufs` are in the order
+    /// of its `ranges`, each of exactly that range's length). Any mismatch makes the machine fail.
+    pub fn feed_ranges(&mut self, target: IoTarget, bufs: Vec<Bytes>) -> Result<(), FormatError> {
+        let (want, dest, dest_ranges) = match &self.awaiting {
+            Some(Awaiting::Ranges {
+                target,
+                dest,
+                dest_ranges,
+                ..
+            }) => (*target, *dest, dest_ranges.clone()),
+            _ => {
+                self.fail_without_budget();
+                return Err(FormatError::Corrupt {
+                    reason: "feed_ranges without a pending range request",
+                });
+            }
+        };
+        if want != target {
+            self.fail_without_budget();
+            return Err(FormatError::Corrupt {
+                reason: "feed_ranges target does not match the pending request",
+            });
+        }
+        let staged = match dest {
+            Dest::Cetra => Arc::clone(&self.staged_cetra),
+            Dest::Pack(pack_id) => match self.staged_packs.get_open(pack_id) {
+                Some((staged, _)) => staged,
+                None => {
+                    self.fail_without_budget();
+                    return Err(FormatError::MissingPack { pack_id });
+                }
+            },
+        };
+        if let Err(err) = staged.insert_ranges(&dest_ranges, bufs) {
+            self.fail_without_budget();
+            return Err(err);
+        }
+        self.awaiting = None;
+        Ok(())
+    }
+
+    /// Supplies an opened external pack (`Some`, validated and registered by
+    /// `StagedPackResolver::insert_open`) or reports it unavailable (`None`, which makes the next
+    /// `poll` fail with `FormatError::MissingPack`).
+    pub fn feed_pack_open(
+        &mut self,
+        pack_id: [u8; 16],
+        opened: Option<OpenedPackToc>,
+    ) -> Result<(), FormatError> {
+        match &self.awaiting {
+            Some(Awaiting::PackOpen { pack_id: want, .. }) if *want == pack_id => {}
+            _ => {
+                self.fail_without_budget();
+                return Err(FormatError::Corrupt {
+                    reason: "feed_pack_open without a pending pack open",
+                });
+            }
+        }
+        self.awaiting = None;
+        match opened {
+            Some(opened) => {
+                if let Err(err) = self
+                    .staged_packs
+                    .insert_open(pack_id, opened, &self.inner_reader)
+                {
+                    self.fail_without_budget();
+                    return Err(err);
+                }
+            }
+            None => self.staged_packs.mark_missing(pack_id),
+        }
+        Ok(())
+    }
+
+    /// Runs the steps until an I/O request, a batch, or the end of the take.
+    fn run_steps(
+        &mut self,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+        mut budget: Option<&mut (dyn MemoryBudget + '_)>,
+    ) -> Result<ScanStep, FormatError> {
+        loop {
+            check_cancel(cancel)?;
+            if let Some(batch) = self.emit_ready(budget.as_deref_mut())? {
+                return Ok(ScanStep::Batch {
+                    batch,
+                    row_ids: None,
+                });
+            }
+            if self.wave.is_none()
+                && let Some(next) = self.waves.pop_front()
+            {
+                // Each wave stages its own bytes: evict the previous wave's transient ranges.
+                self.evict_staged();
+                self.wave = Some(next);
+            }
+            let Some(mut wave) = self.wave.take() else {
+                if let Some(batch) = self.flush_run(budget.as_deref_mut())? {
+                    return Ok(ScanStep::Batch {
+                        batch,
+                        row_ids: None,
+                    });
+                }
+                self.phase = Phase::Done;
+                return Ok(ScanStep::Done);
+            };
+            match self.advance_wave(&mut wave, cancel)? {
+                Progress::Need(awaiting) => {
+                    let step = awaiting.step();
+                    self.wave = Some(wave);
+                    self.awaiting = Some(awaiting);
+                    return Ok(step);
+                }
+                Progress::Done => {
+                    self.evict_staged();
+                    let out = std::mem::take(&mut wave.out);
+                    self.queue_ready(out, budget.as_deref_mut())?;
+                }
+            }
+        }
+    }
+
+    /// Advances one wave as far as its staged bytes allow.
+    fn advance_wave(
+        &self,
+        wave: &mut WaveCtx,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+    ) -> Result<Progress, FormatError> {
+        if wave.block_cache.is_none() {
+            if let Some(awaiting) = self.stage_blocks(wave)? {
+                return Ok(Progress::Need(awaiting));
+            }
+            let fetched = self.inner_reader.fetch_blocks_and_lazy(
+                &wave.wave_ranges,
+                &[],
+                &[],
+                &wave.wave_dict_cols,
+            )?;
+            wave.block_cache = Some(Arc::new(fetched));
+        }
+        let primary = wave
+            .block_cache
+            .as_ref()
+            .map(Arc::clone)
+            .ok_or(FormatError::Corrupt {
+                reason: "missing take_rows block cache",
+            })?;
+        let block_reader = BlockCacheReader::Map {
+            primary,
+            fallback: None,
+            missing_reason: "missing take_rows fetched block",
+            overflow_reason: "take_rows block key overflow",
+        };
+
+        if !self.has_payload_proj {
+            let empty_chunks = ResolvedChunks::empty();
+            while let Some(rg) = wave.rgs.pop_front() {
+                check_cancel(cancel)?;
+                let take_mbs = rg
+                    .mb_rows
+                    .into_iter()
+                    .map(|(mb_idx, local)| (mb_idx, local, None, HashMap::new()))
+                    .collect();
+                let mut batches = self.inner_reader.materialize_take_mbs(
+                    rg.rg_idx,
+                    take_mbs,
+                    &rg.plan,
+                    &self.proj_indices,
+                    &self.proj_schema,
+                    &self.map_proj,
+                    &self.projected_structs,
+                    &empty_chunks,
+                    &block_reader,
+                    self.read_threads,
+                )?;
+                wave.out.append(&mut batches);
+            }
+            return Ok(Progress::Done);
+        }
+
+        // Payload stage: decode references and load L0 directories, RG by RG.
+        while let Some(rg) = wave.rgs.front() {
+            check_cancel(cancel)?;
+            match self.prepare_rg(rg, &block_reader)? {
+                PrepStep::Need(awaiting) => return Ok(Progress::Need(awaiting)),
+                PrepStep::Ready(prepared) => {
+                    wave.rgs.pop_front();
+                    wave.prepared.push_back(prepared);
+                }
+            }
+        }
+
+        // Open every external pack the wave references (embedded packs are staged in `.cetra`).
+        let merged = merged_ext_by_pack(&wave.prepared);
+        for &pidx in merged.keys() {
+            let pack_id = self.pack_id(pidx)?;
+            if self.staged_packs.is_missing(pack_id) {
+                return Err(FormatError::MissingPack { pack_id });
+            }
+            if self.staged_packs.is_known(pack_id) {
+                continue;
+            }
+            match resolve_pack_location(&self.meta, pack_id)? {
+                PackLocation::RelativePath(relative_path) => {
+                    return Ok(Progress::Need(Awaiting::PackOpen {
+                        pack_id,
+                        relative_path,
+                    }));
+                }
+                PackLocation::Embedded { offset, len } => {
+                    if let Some(awaiting) = self.embedded_open_need(wave, pack_id, offset, len)? {
+                        return Ok(Progress::Need(awaiting));
+                    }
+                }
+            }
+        }
+
+        if wave.units.is_none() {
+            // Measured after the pack opens, like `take_rows_inner`: `max_mb_col_decoded_bytes` resolves packs.
+            let units = self.plan_payload_units(&mut wave.prepared, &block_reader)?;
+            wave.units = Some(units);
+        }
+
+        loop {
+            if wave.unit.is_none() {
+                let Some(next) = wave.units.as_mut().and_then(|units| units.pop_front()) else {
+                    return Ok(Progress::Done);
+                };
+                wave.unit = Some(next);
+            }
+            let Some(mut unit) = wave.unit.take() else {
+                return Err(FormatError::Corrupt {
+                    reason: "missing take payload unit",
+                });
+            };
+            match self.advance_unit(&mut unit, &mut wave.out, &block_reader, cancel)? {
+                Progress::Need(awaiting) => {
+                    wave.unit = Some(unit);
+                    return Ok(Progress::Need(awaiting));
+                }
+                // Each unit stages its own bytes: evict the finished unit's transient ranges.
+                Progress::Done => self.evict_staged(),
+            }
+        }
+    }
+
+    /// Splits the prepared row groups of a wave into payload units, as `take_rows_inner` does:
+    /// one group when the wave fits in 128 MiB, otherwise groups of row groups that fit together
+    /// and one split unit per row group larger than the target. Drains `prepared`.
+    fn plan_payload_units(
+        &self,
+        prepared: &mut VecDeque<PreparedRg>,
+        block_reader: &BlockCacheReader,
+    ) -> Result<VecDeque<PayloadUnit>, FormatError> {
+        let merged = merged_ext_by_pack(prepared);
+        let (ext_c, ext_f) = self.inner_reader.measure_external_pack_bytes(&merged)?;
+        let mut total_c = ext_c;
+        let mut total_f = ext_f;
+        let mut max_mbs = Vec::with_capacity(prepared.len());
+        for prep in prepared.iter() {
+            total_c = total_c.saturating_add(prep.l0_chunk_bytes);
+            total_f = total_f.saturating_add(prep.l0_frame_bytes);
+            let l0_src = prep.l0_dir.as_deref().map(|dir| L0PayloadSource::DirOnly {
+                dir,
+                rg_idx: prep.rg_idx,
+                l0_offset: self.meta.rg_dir[prep.rg_idx].l0_payload_offset,
+            });
+            max_mbs.push(self.inner_reader.max_mb_col_decoded_bytes(
+                prep.rg_idx,
+                &prep.active_mbs,
+                &self.proj_payload_cols,
+                l0_src,
+                block_reader,
+            )?);
+        }
+        let max_col = max_mbs.iter().copied().max().unwrap_or(0);
+
+        let mut units = VecDeque::new();
+        if total_c <= PHASE2_PAYLOAD_WAVE_TARGET_BYTES
+            && total_f <= PHASE2_PAYLOAD_WAVE_TARGET_BYTES
+            && max_col <= PHASE2_PAYLOAD_WAVE_TARGET_BYTES
+        {
+            units.push_back(PayloadUnit::Group(GroupUnit {
+                rgs: std::mem::take(prepared),
+                ext: merged,
+                ext_bytes: (ext_c, ext_f),
+                resolved: None,
+            }));
+            return Ok(units);
+        }
+
+        // Wave-bounded fallback: row groups that fit together share a group; a row group that
+        // does not fit alone is split into sub-waves.
+        let mut sub_rgs: VecDeque<PreparedRg> = VecDeque::new();
+        let mut sub_ext: BTreeMap<u16, BTreeSet<u32>> = BTreeMap::new();
+        let mut sub_l0_c = 0usize;
+        let mut sub_l0_f = 0usize;
+        for (prep, max_mb) in std::mem::take(prepared).into_iter().zip(max_mbs) {
+            let (rg_ext_c, rg_ext_f) = self
+                .inner_reader
+                .measure_external_pack_bytes(&prep.ext_by_pack)?;
+            let rg_total_c = rg_ext_c.saturating_add(prep.l0_chunk_bytes);
+            let rg_total_f = rg_ext_f.saturating_add(prep.l0_frame_bytes);
+            if rg_total_c > PHASE2_PAYLOAD_WAVE_TARGET_BYTES
+                || rg_total_f > PHASE2_PAYLOAD_WAVE_TARGET_BYTES
+                || max_mb > PHASE2_PAYLOAD_WAVE_TARGET_BYTES
+            {
+                self.flush_sub_group(&mut sub_rgs, &mut sub_ext, &mut units)?;
+                sub_l0_c = 0;
+                sub_l0_f = 0;
+                units.push_back(PayloadUnit::Split(Box::new(
+                    self.split_unit(prep, block_reader)?,
+                )));
+                continue;
+            }
+            if !sub_rgs.is_empty() {
+                let mut trial = sub_ext.clone();
+                for (&pidx, cids) in &prep.ext_by_pack {
+                    trial.entry(pidx).or_default().extend(cids);
+                }
+                let (tc, tf) = self.inner_reader.measure_external_pack_bytes(&trial)?;
+                let trial_c = tc
+                    .saturating_add(sub_l0_c)
+                    .saturating_add(prep.l0_chunk_bytes);
+                let trial_f = tf
+                    .saturating_add(sub_l0_f)
+                    .saturating_add(prep.l0_frame_bytes);
+                if trial_c > PHASE2_PAYLOAD_WAVE_TARGET_BYTES
+                    || trial_f > PHASE2_PAYLOAD_WAVE_TARGET_BYTES
+                {
+                    self.flush_sub_group(&mut sub_rgs, &mut sub_ext, &mut units)?;
+                    sub_l0_c = 0;
+                    sub_l0_f = 0;
+                }
+            }
+            for (&pidx, cids) in &prep.ext_by_pack {
+                sub_ext.entry(pidx).or_default().extend(cids);
+            }
+            sub_l0_c = sub_l0_c.saturating_add(prep.l0_chunk_bytes);
+            sub_l0_f = sub_l0_f.saturating_add(prep.l0_frame_bytes);
+            sub_rgs.push_back(prep);
+        }
+        self.flush_sub_group(&mut sub_rgs, &mut sub_ext, &mut units)?;
+        Ok(units)
+    }
+
+    /// Queues the pending row groups as one group unit, if there are any.
+    fn flush_sub_group(
+        &self,
+        rgs: &mut VecDeque<PreparedRg>,
+        ext: &mut BTreeMap<u16, BTreeSet<u32>>,
+        units: &mut VecDeque<PayloadUnit>,
+    ) -> Result<(), FormatError> {
+        if rgs.is_empty() {
+            return Ok(());
+        }
+        let ext = std::mem::take(ext);
+        let ext_bytes = self.inner_reader.measure_external_pack_bytes(&ext)?;
+        units.push_back(PayloadUnit::Group(GroupUnit {
+            rgs: std::mem::take(rgs),
+            ext,
+            ext_bytes,
+            resolved: None,
+        }));
+        Ok(())
+    }
+
+    /// Builds the split unit of one row group: its sub-waves come from `split_payload_waves_multi`.
+    fn split_unit(
+        &self,
+        prep: PreparedRg,
+        block_reader: &BlockCacheReader,
+    ) -> Result<SplitUnit, FormatError> {
+        let l0_offset = self.meta.rg_dir[prep.rg_idx].l0_payload_offset;
+        let l0_src = prep.l0_dir.as_deref().map(|dir| L0PayloadSource::DirOnly {
+            dir,
+            rg_idx: prep.rg_idx,
+            l0_offset,
+        });
+        let pwaves: VecDeque<Vec<(usize, Bitmap)>> = self
+            .inner_reader
+            .split_payload_waves_multi(
+                prep.rg_idx,
+                &prep.active_mbs,
+                &self.proj_payload_cols,
+                l0_src,
+                block_reader,
+            )?
+            .into();
+        let mut last_wave = vec![0usize; prep.active_mbs.len()];
+        for (wi, pw) in pwaves.iter().enumerate() {
+            for &(pos, _) in pw {
+                last_wave[pos] = wi;
+            }
+        }
+        Ok(SplitUnit {
+            rg_idx: prep.rg_idx,
+            plan: prep.plan,
+            l0_dir: prep.l0_dir,
+            slots: prep.active_mbs.into_iter().map(Some).collect(),
+            last_wave,
+            pwaves,
+            next: 0,
+            sub: None,
+        })
+    }
+
+    /// Advances one payload unit; `Done` means its batches are in `out`.
+    fn advance_unit(
+        &self,
+        unit: &mut PayloadUnit,
+        out: &mut Vec<DecodedBatch>,
+        block_reader: &BlockCacheReader,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+    ) -> Result<Progress, FormatError> {
+        match unit {
+            PayloadUnit::Group(group) => self.advance_group(group, out, block_reader, cancel),
+            PayloadUnit::Split(split) => self.advance_split(split, out, block_reader, cancel),
+        }
+    }
+
+    /// Stages and resolves a group's external packs, then materializes its row groups.
+    fn advance_group(
+        &self,
+        group: &mut GroupUnit,
+        out: &mut Vec<DecodedBatch>,
+        block_reader: &BlockCacheReader,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+    ) -> Result<Progress, FormatError> {
+        if group.resolved.is_none() {
+            if let Some(awaiting) = self.stage_ext_packs(&group.ext)? {
+                return Ok(Progress::Need(awaiting));
+            }
+            group.resolved = Some(
+                self.inner_reader
+                    .resolve_external_pack_chunks(group.ext.clone(), self.read_threads)?,
+            );
+        }
+        let ext = group.resolved.as_mut().ok_or(FormatError::Corrupt {
+            reason: "missing resolved external chunks",
+        })?;
+        match self.materialize_prepared(
+            &mut group.rgs,
+            out,
+            ext,
+            group.ext_bytes,
+            block_reader,
+            cancel,
+        )? {
+            Some(awaiting) => Ok(Progress::Need(awaiting)),
+            None => Ok(Progress::Done),
+        }
+    }
+
+    /// Materializes a split row group one payload sub-wave at a time, as `take_rows_inner` does.
+    fn advance_split(
+        &self,
+        split: &mut SplitUnit,
+        out: &mut Vec<DecodedBatch>,
+        block_reader: &BlockCacheReader,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+    ) -> Result<Progress, FormatError> {
+        loop {
+            if split.sub.is_none() {
+                let Some(pw) = split.pwaves.pop_front() else {
+                    return Ok(Progress::Done);
+                };
+                check_cancel(cancel)?;
+                let wi = split.next;
+                split.next += 1;
+                let mut wave_mbs: Vec<ActiveMiniBlock> = Vec::with_capacity(pw.len());
+                for (pos, sub_mask) in pw {
+                    if split.last_wave[pos] == wi {
+                        if let Some((mb_idx, _, p1)) = split.slots[pos].take() {
+                            wave_mbs.push((mb_idx, sub_mask, p1));
+                        }
+                    } else if let Some((mb_idx, _, p1)) = split.slots[pos].as_ref() {
+                        wave_mbs.push((*mb_idx, sub_mask, clone_decoded_p1_for_wave(p1)));
+                    }
+                }
+                self.inner_reader.ensure_rg_payload_refs_decoded(
+                    split.rg_idx,
+                    &mut wave_mbs,
+                    &self.proj_payload_cols,
+                    block_reader,
+                    self.read_threads,
+                )?;
+                let (ext, l0_cids) = self.inner_reader.collect_chunk_refs_for_mbs(
+                    split.rg_idx,
+                    &wave_mbs,
+                    &self.proj_payload_cols,
+                    block_reader,
+                )?;
+                let ext_bytes = self.inner_reader.measure_external_pack_bytes(&ext)?;
+                split.sub = Some(SubWave {
+                    wave_mbs,
+                    ext,
+                    ext_bytes,
+                    l0_cids,
+                    resolved: None,
+                });
+            }
+            let Some(sub) = split.sub.as_mut() else {
+                return Err(FormatError::Corrupt {
+                    reason: "missing take sub-wave",
+                });
+            };
+            if sub.resolved.is_none() {
+                if let Some(awaiting) = self.stage_ext_packs(&sub.ext)? {
+                    return Ok(Progress::Need(awaiting));
+                }
+                sub.resolved = Some(
+                    self.inner_reader
+                        .resolve_external_pack_chunks(sub.ext.clone(), self.read_threads)?,
+                );
+            }
+            if !sub.l0_cids.is_empty() {
+                let l0 = split.l0_dir.as_deref().ok_or(FormatError::Corrupt {
+                    reason: "missing L0 local payload region",
+                })?;
+                let ext = sub.resolved.as_mut().ok_or(FormatError::Corrupt {
+                    reason: "missing resolved external chunks",
+                })?;
+                if let Some(awaiting) =
+                    self.stage_l0_into(split.rg_idx, l0, &sub.l0_cids, sub.ext_bytes, ext)?
+                {
+                    return Ok(Progress::Need(awaiting));
+                }
+            }
+            let Some(SubWave {
+                wave_mbs, resolved, ..
+            }) = split.sub.take()
+            else {
+                return Err(FormatError::Corrupt {
+                    reason: "missing take sub-wave",
+                });
+            };
+            let ext = resolved.ok_or(FormatError::Corrupt {
+                reason: "missing resolved external chunks",
+            })?;
+            let take_mbs = wave_mbs
+                .into_iter()
+                .map(|(mb_idx, sub_mask, p1)| {
+                    let idxs: Vec<usize> = sub_mask.iter_ones().collect();
+                    (mb_idx, idxs, Some(sub_mask), p1)
+                })
+                .collect();
+            let mut batches = self.inner_reader.materialize_take_mbs(
+                split.rg_idx,
+                take_mbs,
+                &split.plan,
+                &self.proj_indices,
+                &self.proj_schema,
+                &self.map_proj,
+                &self.projected_structs,
+                &ext,
+                block_reader,
+                self.read_threads,
+            )?;
+            out.append(&mut batches);
+            self.evict_staged();
+        }
+    }
+
+    /// Stages the uncovered pack ranges of every pack in `ext`, or `None` when all are staged.
+    fn stage_ext_packs(
+        &self,
+        ext: &BTreeMap<u16, BTreeSet<u32>>,
+    ) -> Result<Option<Awaiting>, FormatError> {
+        for (&pidx, cids) in ext {
+            let pack_id = self.pack_id(pidx)?;
+            let (staged, pack) = self
+                .staged_packs
+                .get_open(pack_id)
+                .ok_or(FormatError::MissingPack { pack_id })?;
+            let cids: Vec<u32> = cids.iter().copied().collect();
+            let (mut chunk_bytes, mut frame_bytes) = (0usize, 0usize);
+            pack.check_chunks_budget(&cids, &mut chunk_bytes, &mut frame_bytes)?;
+            let (_, ranges, _, _) = pack.prepare_frame_chunk_groups(&cids)?;
+            if let Some(awaiting) = self.pack_need(pack_id, &staged, &pack, ranges)? {
+                return Ok(Some(awaiting));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Stages the missing L0 frames of `l0_cids`, installs them, and sets them on `ext`.
+    /// Returns the pending request, or `None` once the L0 chunks are installed.
+    fn stage_l0_into(
+        &self,
+        rg_idx: usize,
+        l0: &L0PayloadDir,
+        l0_cids: &BTreeSet<u32>,
+        ext_bytes: (usize, usize),
+        ext: &mut ResolvedChunks,
+    ) -> Result<Option<Awaiting>, FormatError> {
+        let rg_entry = &self.meta.rg_dir[rg_idx];
+        let l0_vec: Vec<u32> = l0_cids.iter().copied().collect();
+        let (mut combined_c, mut combined_f) = ext_bytes;
+        l0.check_chunks_budget(&l0_vec, &mut combined_c, &mut combined_f)?;
+        let plan = l0.plan_missing_frame_ranges(
+            &self.inner_reader.caches,
+            rg_idx,
+            rg_entry.l0_payload_offset,
+            &l0_vec,
+        )?;
+        let raw: Vec<(u64, u64)> = plan
+            .missing
+            .iter()
+            .map(|&(_, start, end, _)| (start, end))
+            .collect();
+        if !raw.is_empty() {
+            let (spans, _) = plan_coalesced_blocks(
+                &raw,
+                self.is_remote,
+                self.staged_cetra.retained_tail_start(),
+            )?;
+            if let Some(awaiting) = self.cetra_need(&spans, Vec::new())? {
+                return Ok(Some(awaiting));
+            }
+        }
+        let fetched = fetch_exact_blocks(self.staged_cetra.as_ref(), &raw)?;
+        let entries =
+            l0.install_fetched_frames(&self.inner_reader.caches, rg_idx, plan, &fetched)?;
+        ext.set_l0(entries);
+        Ok(None)
+    }
+
+    /// Stages the `.cetra` blocks and lazy indexes of a wave (coalesced like `fetch_blocks_and_lazy`).
+    fn stage_blocks(&self, wave: &WaveCtx) -> Result<Option<Awaiting>, FormatError> {
+        let lazy =
+            self.inner_reader
+                .collect_missing_lazy_entries(&[], &[], &wave.wave_dict_cols)?;
+        let mut all: Vec<(u64, u64)> = wave.wave_ranges.clone();
+        for entry in &lazy {
+            let end = entry.offset.checked_add(u64::from(entry.len)).ok_or(
+                FormatError::BoundsExceeded {
+                    reason: "lazy index end offset overflow",
+                },
+            )?;
+            all.push((entry.offset, end));
+        }
+        if all.is_empty() {
+            return Ok(None);
+        }
+        let (spans, _) = plan_coalesced_blocks(
+            &all,
+            self.is_remote,
+            self.staged_cetra.retained_tail_start(),
+        )?;
+        let prefetch = eligible_prefetch_packs(
+            &self.meta,
+            self.is_remote,
+            wave.eligible_prefetch,
+            &self.staged_packs,
+        )?;
+        self.cetra_need(&spans, prefetch)
+    }
+
+    /// Decodes the payload references of one row group and loads its L0 directory when needed.
+    fn prepare_rg(
+        &self,
+        rg: &TouchedRg,
+        block_reader: &BlockCacheReader,
+    ) -> Result<PrepStep, FormatError> {
+        let rg_idx = rg.rg_idx;
+        let mut active_mbs: Vec<ActiveMiniBlock> = Vec::with_capacity(rg.mb_rows.len());
+        for (mb_idx, local_indices) in &rg.mb_rows {
+            let mb_row_count = self.meta.rg_blocks(0, rg_idx)[*mb_idx].row_count as usize;
+            let mask = mask_from_indices(mb_row_count, local_indices);
+            active_mbs.push((*mb_idx, mask, HashMap::new()));
+        }
+        self.inner_reader.ensure_rg_payload_refs_decoded(
+            rg_idx,
+            &mut active_mbs,
+            &self.proj_payload_cols,
+            block_reader,
+            self.read_threads,
+        )?;
+        let (ext_by_pack, l0_cids) = self.inner_reader.collect_chunk_refs_for_mbs(
+            rg_idx,
+            &active_mbs,
+            &self.proj_payload_cols,
+            block_reader,
+        )?;
+        let l0_dir = if rg.need_l0_payload && !l0_cids.is_empty() {
+            if let Some(awaiting) = self.l0_header_need(rg_idx)? {
+                return Ok(PrepStep::Need(awaiting));
+            }
+            Some(self.inner_reader.load_l0_dir(rg_idx)?)
+        } else {
+            None
+        };
+        let rg_entry = &self.meta.rg_dir[rg_idx];
+        let l0_src = l0_dir.as_deref().map(|dir| L0PayloadSource::DirOnly {
+            dir,
+            rg_idx,
+            l0_offset: rg_entry.l0_payload_offset,
+        });
+        let (l0_chunk_bytes, l0_frame_bytes) = if l0_cids.is_empty() {
+            (0, 0)
+        } else {
+            let l0 = l0_src.ok_or(FormatError::Corrupt {
+                reason: "missing L0 local payload region",
+            })?;
+            l0.measure_chunks_bytes(&l0_cids)?
+        };
+        Ok(PrepStep::Ready(PreparedRg {
+            rg_idx,
+            mb_rows: rg.mb_rows.clone(),
+            plan: Arc::clone(&rg.plan),
+            l0_dir,
+            active_mbs,
+            ext_by_pack,
+            l0_cids,
+            l0_chunk_bytes,
+            l0_frame_bytes,
+        }))
+    }
+
+    /// Stages the `.cetra` header and directory bytes that `load_l0_dir` reads, unless it is cached.
+    fn l0_header_need(&self, rg_idx: usize) -> Result<Option<Awaiting>, FormatError> {
+        let cached = self
+            .inner_reader
+            .caches
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .l0_dirs
+            .contains_key(&rg_idx);
+        if cached {
+            return Ok(None);
+        }
+        let rg = &self.meta.rg_dir[rg_idx];
+        let region_len = u64::from(rg.l0_payload_len);
+        if region_len < 16 {
+            return Err(FormatError::Corrupt {
+                reason: "truncated L0 payload header",
+            });
+        }
+        let init_len = region_len.min(64 * 1024);
+        let init_end =
+            rg.l0_payload_offset
+                .checked_add(init_len)
+                .ok_or(FormatError::BoundsExceeded {
+                    reason: "L0 dir init range overflow",
+                })?;
+        let init_range = rg.l0_payload_offset..init_end;
+        if let Some(awaiting) = self.cetra_need(std::slice::from_ref(&init_range), Vec::new())? {
+            return Ok(Some(awaiting));
+        }
+        let init = self.staged_cetra.read_range(init_range)?;
+        if init.len() as u64 != init_len {
+            return Err(FormatError::Corrupt {
+                reason: "short read on L0 payload directory",
+            });
+        }
+        let info = L0PayloadDir::parse_header(&init, region_len)?;
+        if info.frame_blooms_off > init.len() {
+            let tail_end = rg
+                .l0_payload_offset
+                .checked_add(info.frame_blooms_off as u64)
+                .ok_or(FormatError::BoundsExceeded {
+                    reason: "L0 dir tail range overflow",
+                })?;
+            let tail_range = init_end..tail_end;
+            if let Some(awaiting) =
+                self.cetra_need(std::slice::from_ref(&tail_range), Vec::new())?
+            {
+                return Ok(Some(awaiting));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Opens an embedded pack with a [`PackOpenMachine`] over `.cetra` bytes staged in `staged_cetra`
+    /// (Rule A). Returns the pending request, or `None` once the pack is registered.
+    fn embedded_open_need(
+        &self,
+        wave: &mut WaveCtx,
+        pack_id: [u8; 16],
+        off: u64,
+        len: u64,
+    ) -> Result<Option<Awaiting>, FormatError> {
+        if wave.open.is_none() {
+            wave.open = Some((PackOpenMachine::new(len, self.is_remote, None)?, pack_id));
+        }
+        loop {
+            let Some((machine, open_id)) = wave.open.as_mut() else {
+                return Err(FormatError::Corrupt {
+                    reason: "missing embedded pack open",
+                });
+            };
+            if *open_id != pack_id {
+                return Err(FormatError::Corrupt {
+                    reason: "embedded pack open does not match the pack being opened",
+                });
+            }
+            match machine.poll()? {
+                PackOpenStep::NeedRange(range) => {
+                    let (_, mut translated) =
+                        translate_pack_ranges(Some((off, len)), pack_id, vec![range])?;
+                    let cetra_range = translated.pop().ok_or(FormatError::Corrupt {
+                        reason: "embedded pack range translation is empty",
+                    })?;
+                    if let Some(awaiting) =
+                        self.cetra_need(std::slice::from_ref(&cetra_range), Vec::new())?
+                    {
+                        return Ok(Some(awaiting));
+                    }
+                    let buf = self.staged_cetra.read_range(cetra_range)?;
+                    machine.feed(buf)?;
+                }
+                PackOpenStep::Done(opened) => {
+                    wave.open = None;
+                    let opened = OpenedPackToc {
+                        retained_tail: embedded_pack_tail(
+                            &self.staged_cetra,
+                            off,
+                            len,
+                            opened.retained_tail.clone(),
+                        ),
+                        ..opened
+                    };
+                    self.staged_packs
+                        .insert_open(pack_id, opened, &self.inner_reader)?;
+                    return Ok(None);
+                }
+            }
+        }
+    }
+
+    /// Stages the pack-relative frame ranges of one external or embedded pack (Rule B).
+    fn pack_need(
+        &self,
+        pack_id: [u8; 16],
+        staged: &StagedRangeReader,
+        pack: &ChunkPackReader,
+        ranges: Vec<Range<u64>>,
+    ) -> Result<Option<Awaiting>, FormatError> {
+        if ranges.is_empty() {
+            return Ok(None);
+        }
+        // Mirrors `ChunkPackReader`'s remote coalescing: only a remote reader with several ranges
+        // coalesces, and the staged bytes cover the coalesced spans the pack then reads exactly.
+        let spans = if self.is_remote && ranges.len() > 1 {
+            plan_pack_coalesced_ranges(&ranges, pack.retained_tail_start())?.spans
+        } else {
+            ranges
+        };
+        let missing = staged.missing_subranges(&spans)?;
+        if missing.is_empty() {
+            return Ok(None);
+        }
+        let (target, wire) =
+            translate_pack_ranges(self.meta.embedded_pack(), pack_id, missing.clone())?;
+        Ok(Some(Awaiting::Ranges {
+            target,
+            wire,
+            prefetch: Vec::new(),
+            dest: Dest::Pack(pack_id),
+            dest_ranges: missing,
+        }))
+    }
+
+    /// Reads the missing L0 frames, installs them, and materializes every prepared row group of the
+    /// wave in order. Returns the pending request, or `None` once every row group is materialized.
+    fn materialize_prepared(
+        &self,
+        prepared: &mut VecDeque<PreparedRg>,
+        out: &mut Vec<DecodedBatch>,
+        ext: &mut ResolvedChunks,
+        ext_bytes: (usize, usize),
+        block_reader: &BlockCacheReader,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+    ) -> Result<Option<Awaiting>, FormatError> {
+        while let Some(prep) = prepared.front() {
+            check_cancel(cancel)?;
+            ext.clear_l0();
+            if !prep.l0_cids.is_empty() {
+                let l0 = prep.l0_dir.as_deref().ok_or(FormatError::Corrupt {
+                    reason: "missing L0 local payload region",
+                })?;
+                if let Some(awaiting) =
+                    self.stage_l0_into(prep.rg_idx, l0, &prep.l0_cids, ext_bytes, ext)?
+                {
+                    return Ok(Some(awaiting));
+                }
+            }
+            let prep = prepared.pop_front().ok_or(FormatError::Corrupt {
+                reason: "missing prepared take row group",
+            })?;
+            let take_mbs = prep
+                .mb_rows
+                .into_iter()
+                .zip(prep.active_mbs)
+                .map(|((mb_idx, local), (_, mask, p1))| (mb_idx, local, Some(mask), p1))
+                .collect();
+            let mut batches = self.inner_reader.materialize_take_mbs(
+                prep.rg_idx,
+                take_mbs,
+                &prep.plan,
+                &self.proj_indices,
+                &self.proj_schema,
+                &self.map_proj,
+                &self.projected_structs,
+                ext,
+                block_reader,
+                self.read_threads,
+            )?;
+            ext.clear_l0();
+            out.append(&mut batches);
+        }
+        Ok(None)
+    }
+
+    /// Stages the uncovered `.cetra` spans of `spans` as one request, or `None` when all are staged.
+    fn cetra_need(
+        &self,
+        spans: &[Range<u64>],
+        prefetch: Vec<([u8; 16], String)>,
+    ) -> Result<Option<Awaiting>, FormatError> {
+        let missing = self.staged_cetra.missing_subranges(spans)?;
+        if missing.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(Awaiting::Ranges {
+            target: IoTarget::Cetra,
+            wire: missing.clone(),
+            prefetch,
+            dest: Dest::Cetra,
+            dest_ranges: missing,
+        }))
+    }
+
+    fn pack_id(&self, pidx: u16) -> Result<[u8; 16], FormatError> {
+        self.meta
+            .schema_meta
+            .pack_ids
+            .get(usize::from(pidx))
+            .copied()
+            .ok_or(FormatError::Corrupt {
+                reason: "payload ref pack_idx out of bounds",
+            })
+    }
+
+    /// Moves batches of a finished wave into the ready queue, reserving their bytes on `budget`.
+    fn queue_ready(
+        &mut self,
+        batches: Vec<DecodedBatch>,
+        mut budget: Option<&mut (dyn MemoryBudget + '_)>,
+    ) -> Result<(), FormatError> {
+        for batch in batches {
+            let reserved = match budget.as_deref_mut() {
+                Some(bud) => {
+                    let bytes = batch.memory_bytes();
+                    bud.try_grow(bytes)
+                        .map_err(|_| FormatError::MemoryExceeded)?;
+                    bytes
+                }
+                None => 0,
+            };
+            self.ready_reserved = self.ready_reserved.saturating_add(reserved);
+            self.ready.push_back((batch, reserved));
+        }
+        Ok(())
+    }
+
+    /// Moves ready batches into the coalescing run; returns a merged batch when the run is full.
+    fn emit_ready(
+        &mut self,
+        budget: Option<&mut (dyn MemoryBudget + '_)>,
+    ) -> Result<Option<DecodedBatch>, FormatError> {
+        loop {
+            let Some((front, _)) = self.ready.front() else {
+                return Ok(None);
+            };
+            let rows = front.num_rows();
+            let bytes = estimate_batch_bytes(front);
+            let exceeds = !self.run.is_empty()
+                && !self.proj_indices.is_empty()
+                && (self
+                    .run_rows
+                    .checked_add(rows)
+                    .is_none_or(|r| r > TAKE_COALESCE_MAX_ROWS)
+                    || self
+                        .run_bytes
+                        .checked_add(bytes)
+                        .is_none_or(|n| n > TAKE_COALESCE_MAX_BYTES));
+            if exceeds {
+                return self.flush_run(budget);
+            }
+            let Some((batch, reserved)) = self.ready.pop_front() else {
+                return Ok(None);
+            };
+            self.ready_reserved = self.ready_reserved.saturating_sub(reserved);
+            self.run_reserved = self.run_reserved.saturating_add(reserved);
+            self.run_rows = self.run_rows.saturating_add(rows);
+            self.run_bytes = self.run_bytes.saturating_add(bytes);
+            self.run.push(batch);
+        }
+    }
+
+    /// Merges the coalescing run into one batch (`coalesce_take_batches`'s rule) and resizes its
+    /// reservation to the merged batch's bytes.
+    fn flush_run(
+        &mut self,
+        budget: Option<&mut (dyn MemoryBudget + '_)>,
+    ) -> Result<Option<DecodedBatch>, FormatError> {
+        if self.run.is_empty() {
+            return Ok(None);
+        }
+        let mut out = Vec::with_capacity(1);
+        flush_take_run(&self.proj_schema, &mut self.run, self.run_rows, &mut out)?;
+        let merged = out.pop().ok_or(FormatError::Corrupt {
+            reason: "take run produced no batch",
+        })?;
+        if let Some(bud) = budget {
+            let final_bytes = merged.memory_bytes();
+            if final_bytes > self.run_reserved {
+                bud.try_grow(final_bytes - self.run_reserved)
+                    .map_err(|_| FormatError::MemoryExceeded)?;
+            } else {
+                bud.shrink(self.run_reserved - final_bytes);
+            }
+        }
+        self.run_rows = 0;
+        self.run_bytes = 0;
+        self.run_reserved = 0;
+        Ok(Some(merged))
+    }
+
+    /// Drops the transient staged bytes of `.cetra` and of every pack (retained tails are kept).
+    fn evict_staged(&self) {
+        self.staged_cetra.clear_staged();
+        self.staged_packs.clear_staged();
+    }
+
+    /// Drops every queued batch and makes the machine sticky-`Failed`; the reservation is kept
+    /// until the next `poll` (or `release_reserved`) gives it back.
+    fn fail_without_budget(&mut self) {
+        self.phase = Phase::Failed;
+        self.ready.clear();
+        self.run.clear();
+        self.run_rows = 0;
+        self.run_bytes = 0;
+        self.wave = None;
+        self.waves.clear();
+        self.awaiting = None;
+    }
+
+    fn fail(&mut self, budget: Option<&mut (dyn MemoryBudget + '_)>) {
+        self.fail_without_budget();
+        self.release_reserved(budget);
+    }
+
+    /// Gives back every byte this machine still holds on `budget`.
+    fn release_reserved(&mut self, budget: Option<&mut (dyn MemoryBudget + '_)>) {
+        let total = self.run_reserved.saturating_add(self.ready_reserved);
+        if let Some(bud) = budget
+            && total > 0
+        {
+            bud.shrink(total);
+        }
+        self.run_reserved = 0;
+        self.ready_reserved = 0;
+    }
+}
+
+fn check_cancel(cancel: Option<&Arc<dyn CancelFlag>>) -> Result<(), FormatError> {
+    if cancel.is_some_and(|c| c.is_cancelled()) {
+        Err(FormatError::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+
+/// External pack reads of every prepared row group of a wave, merged per pack index.
+fn merged_ext_by_pack(prepared: &VecDeque<PreparedRg>) -> BTreeMap<u16, BTreeSet<u32>> {
+    let mut merged: BTreeMap<u16, BTreeSet<u32>> = BTreeMap::new();
+    for prep in prepared {
+        for (&pidx, cids) in &prep.ext_by_pack {
+            merged.entry(pidx).or_default().extend(cids);
+        }
+    }
+    merged
+}
+
+/// Partitions the touched row groups of `row_ids` into `.cetra` I/O waves of at most
+/// [`IO_WAVE_MAX_BYTES`] each, following `CetraReader::take_rows_inner`.
+fn plan_take_waves(
+    meta: &CetraFileMeta,
+    inner: &CetraReader,
+    row_ids: &[u64],
+    proj_indices: &[usize],
+    projected_structs: &Arc<HashMap<usize, ProjectedStructNode>>,
+    map_proj: &Arc<HashMap<usize, MapReadMode>>,
+    proj_payload_cols: &[usize],
+) -> Result<VecDeque<WaveCtx>, FormatError> {
+    let total_rows = meta.postscript.row_count;
+    if row_ids.is_empty() || total_rows == 0 || meta.col_dir.is_empty() || meta.rg_dir.is_empty() {
+        return Ok(VecDeque::new());
+    }
+    let mut sorted_rows: Vec<u64> = row_ids
+        .iter()
+        .copied()
+        .filter(|&r| r < total_rows)
+        .collect();
+    sorted_rows.sort_unstable();
+    sorted_rows.dedup();
+
+    // Map each sorted global row index -> (rg_idx, mb_idx, local_row) via binary search.
+    let mut touched_rgs: Vec<(usize, Vec<TouchedMbRows>)> = Vec::new();
+    for row_idx in sorted_rows {
+        let rg_idx = meta
+            .rg_dir
+            .partition_point(|rg| u64::from(rg.first_row) <= row_idx)
+            .saturating_sub(1);
+        let mb_blks = meta.rg_blocks(0, rg_idx);
+        let mb_idx = mb_blks
+            .partition_point(|b| u64::from(b.first_row) <= row_idx)
+            .saturating_sub(1);
+        let mb_blk = mb_blks.get(mb_idx).ok_or(FormatError::Corrupt {
+            reason: "mini-block index out of bounds during take_rows",
+        })?;
+        let local_row = row_idx
+            .checked_sub(u64::from(mb_blk.first_row))
+            .and_then(|v| usize::try_from(v).ok())
+            .ok_or(FormatError::Corrupt {
+                reason: "row index precedes mini-block first_row",
+            })?;
+        if local_row >= mb_blk.row_count as usize {
+            return Err(FormatError::Corrupt {
+                reason: "row index exceeds mini-block row_count",
+            });
+        }
+        if touched_rgs.last().is_none_or(|(r, _)| *r != rg_idx) {
+            touched_rgs.push((rg_idx, Vec::new()));
+        }
+        let Some((_, mb_list)) = touched_rgs.last_mut() else {
+            return Err(FormatError::Corrupt {
+                reason: "missing touched row group entry",
+            });
+        };
+        if mb_list.last().is_none_or(|(m, _)| *m != mb_idx) {
+            mb_list.push((mb_idx, Vec::new()));
+        }
+        let Some((_, local_indices)) = mb_list.last_mut() else {
+            return Err(FormatError::Corrupt {
+                reason: "missing touched mini-block entry",
+            });
+        };
+        local_indices.push(local_row);
+    }
+
+    let mut touched_with_plans: Vec<TouchedRg> = Vec::with_capacity(touched_rgs.len());
+    for (rg_idx, mb_rows) in touched_rgs {
+        let surviving_mbs: Vec<usize> = mb_rows.iter().map(|(mb, _)| *mb).collect();
+        let plan = Arc::new(inner.build_rg_io_plan(
+            rg_idx,
+            &surviving_mbs,
+            proj_indices,
+            projected_structs,
+            map_proj,
+            None,
+            &TimeRange::unbounded(),
+            &[],
+            &[],
+            &[],
+            &[],
+        ));
+        let mut dict_cols = Vec::new();
+        for &pidx in plan.all_phys_cols() {
+            if (meta.col_dir[pidx].col_flags & COL_FLAG_HAS_FILE_DICT) != 0 {
+                let blks = meta.rg_blocks(pidx, rg_idx);
+                if surviving_mbs
+                    .iter()
+                    .any(|&mb| blks[mb].encoding == Encoding::Dict)
+                {
+                    dict_cols.push(pidx);
+                }
+            }
+        }
+
+        let rg = &meta.rg_dir[rg_idx];
+        let mut ranges = Vec::new();
+        let mut rg_bytes = 0u64;
+        let mut need_l0_payload = false;
+        for &mb_idx in &surviving_mbs {
+            for &pidx in plan.all_phys_cols() {
+                let blk = &meta.rg_blocks(pidx, rg_idx)[mb_idx];
+                if blk.stored_len > 0 {
+                    let total = (BLOCK_FRAME_HEADER_LEN as u64)
+                        .checked_add(u64::from(blk.stored_len))
+                        .ok_or(FormatError::BoundsExceeded {
+                            reason: "take_rows block length overflow",
+                        })?;
+                    let end = blk
+                        .offset
+                        .checked_add(total)
+                        .ok_or(FormatError::BoundsExceeded {
+                            reason: "take_rows block end overflow",
+                        })?;
+                    ranges.push((blk.offset, end));
+                    rg_bytes = rg_bytes.saturating_add(total);
+                }
+                if meta.col_dir[pidx].locality_group == LocalityGroup::ExternalPayload
+                    && rg.l0_payload_len > 0
+                {
+                    need_l0_payload = true;
+                }
+            }
+        }
+        let _ = rg
+            .l0_payload_offset
+            .checked_add(u64::from(rg.l0_payload_len))
+            .ok_or(FormatError::BoundsExceeded {
+                reason: "take_rows L0 payload end overflow",
+            })?;
+
+        touched_with_plans.push(TouchedRg {
+            rg_idx,
+            mb_rows,
+            plan,
+            ranges,
+            rg_bytes,
+            need_l0_payload,
+            dict_cols,
+        });
+    }
+
+    let mut groups: Vec<Vec<TouchedRg>> = Vec::new();
+    let mut cur_wave: Vec<TouchedRg> = Vec::new();
+    let mut cur_wave_bytes = 0u64;
+    for item in touched_with_plans {
+        if !cur_wave.is_empty() && cur_wave_bytes.saturating_add(item.rg_bytes) > IO_WAVE_MAX_BYTES
+        {
+            groups.push(std::mem::take(&mut cur_wave));
+            cur_wave_bytes = 0;
+        }
+        cur_wave_bytes = cur_wave_bytes.saturating_add(item.rg_bytes);
+        cur_wave.push(item);
+    }
+    if !cur_wave.is_empty() {
+        groups.push(cur_wave);
+    }
+
+    let mut waves = VecDeque::with_capacity(groups.len());
+    for group in groups {
+        let mut wave_ranges = Vec::new();
+        let mut wave_dict_cols = Vec::new();
+        for item in &group {
+            wave_ranges.extend_from_slice(&item.ranges);
+            wave_dict_cols.extend_from_slice(&item.dict_cols);
+        }
+        let eligible_prefetch = !proj_payload_cols.is_empty()
+            && group.iter().any(|item| {
+                proj_payload_cols.iter().any(|&cidx| {
+                    let blks = meta.rg_blocks(cidx, item.rg_idx);
+                    item.mb_rows
+                        .iter()
+                        .any(|(mb_idx, _)| blks[*mb_idx].encoding != Encoding::ConstNull)
+                })
+            });
+        waves.push_back(WaveCtx {
+            rgs: group.into(),
+            wave_ranges,
+            wave_dict_cols,
+            eligible_prefetch,
+            block_cache: None,
+            prepared: VecDeque::new(),
+            open: None,
+            units: None,
+            unit: None,
+            out: Vec::new(),
+        });
+    }
+    Ok(waves)
+}
+
+/// Drives a [`TakeRowsMachine`] to completion over a [`RangeReader`] and an optional
+/// [`PackResolver`] of already-opened packs.
+///
+/// `NeedRanges` reads `Cetra` ranges from `reader` and `Pack` ranges from the pack (opened earlier
+/// through `packs`). `NeedPackOpen` takes the pack from `packs` (`MissingPack` or no resolver means
+/// unavailable). Non-`MissingPack` errors propagate. On any error the collected batches are dropped
+/// and `budget` shrinks back to its size on entry. Zero async, zero `block_on`.
+pub fn drive_take_sync(
+    machine: &mut TakeRowsMachine,
+    reader: &dyn RangeReader,
+    packs: Option<&dyn PackResolver>,
+    cancel: Option<&Arc<dyn CancelFlag>>,
+    mut budget: Option<&mut (dyn MemoryBudget + '_)>,
+) -> Result<Vec<DecodedBatch>, FormatError> {
+    let res_before = budget.as_ref().map(|b| b.size());
+    let outcome = drive_take_loop(machine, reader, packs, cancel, budget.as_deref_mut());
+    if outcome.is_err()
+        && let (Some(bud), Some(before)) = (budget, res_before)
+        && bud.size() > before
+    {
+        bud.shrink(bud.size() - before);
+    }
+    outcome
+}
+
+fn drive_take_loop(
+    machine: &mut TakeRowsMachine,
+    reader: &dyn RangeReader,
+    packs: Option<&dyn PackResolver>,
+    cancel: Option<&Arc<dyn CancelFlag>>,
+    mut budget: Option<&mut (dyn MemoryBudget + '_)>,
+) -> Result<Vec<DecodedBatch>, FormatError> {
+    let mut batches = Vec::new();
+    let mut opened: HashMap<[u8; 16], Arc<ChunkPackReader>> = HashMap::new();
+    loop {
+        match machine.poll(cancel, budget.as_deref_mut())? {
+            ScanStep::NeedPackOpen { pack_id, .. } => {
+                let resolved = match packs {
+                    Some(resolver) => match resolver.resolve(pack_id) {
+                        Ok(pack) => Some(pack),
+                        Err(FormatError::MissingPack { .. }) => None,
+                        Err(err) => return Err(err),
+                    },
+                    None => None,
+                };
+                match resolved {
+                    Some(pack) => {
+                        machine.feed_pack_open(pack_id, Some(pack.opened_pack_toc()))?;
+                        opened.insert(pack_id, pack);
+                    }
+                    None => machine.feed_pack_open(pack_id, None)?,
+                }
+            }
+            ScanStep::NeedRanges { target, ranges, .. } => {
+                let bufs = match target {
+                    IoTarget::Cetra => reader.read_ranges(&ranges)?,
+                    IoTarget::Pack(pack_id) => {
+                        let pack = match opened.get(&pack_id) {
+                            Some(pack) => Arc::clone(pack),
+                            None => match packs {
+                                Some(resolver) => resolver.resolve(pack_id)?,
+                                None => return Err(FormatError::MissingPack { pack_id }),
+                            },
+                        };
+                        pack.read_pack_ranges_raw(&ranges)?
+                    }
+                };
+                machine.feed_ranges(target, bufs)?;
+            }
+            ScanStep::Batch { batch, .. } => batches.push(batch),
+            ScanStep::Done => return Ok(batches),
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::single_range_in_vec_init,
+    reason = "the range helpers take slices of ranges; single-range calls are the point"
+)]
+mod tests {
+    use super::*;
+    use crate::hooks::{AtomicCancelFlag, FixedMemoryBudget};
+    use crate::io::{SliceReader, format_pack_uuid};
+    use crate::payload::pack::tests::pass13a_style_pack_bytes;
+    use crate::sans_io::{PackOpenMachine, PackOpenStep};
+
+    /// Drives a [`PackOpenMachine`] over `bytes` and returns the opened TOC.
+    fn open_pack_toc(bytes: &[u8], is_remote: bool) -> OpenedPackToc {
+        open_pack_toc_hinted(bytes, is_remote, None)
+    }
+
+    /// Like [`open_pack_toc`], with an explicit tail-read hint.
+    fn open_pack_toc_hinted(
+        bytes: &[u8],
+        is_remote: bool,
+        tail_hint: Option<u32>,
+    ) -> OpenedPackToc {
+        let reader = SliceReader::new(bytes.to_vec());
+        let mut machine =
+            PackOpenMachine::new(bytes.len() as u64, is_remote, tail_hint).expect("machine");
+        loop {
+            match machine.poll().expect("poll") {
+                PackOpenStep::NeedRange(range) => {
+                    let buf = reader.read_range(range).expect("read");
+                    machine.feed(buf).expect("feed");
+                }
+                PackOpenStep::Done(opened) => return opened,
+            }
+        }
+    }
+
+    fn bytes_of(data: &[u8], r: Range<u64>) -> Bytes {
+        Bytes::copy_from_slice(&data[r.start as usize..r.end as usize])
+    }
+
+    #[test]
+    fn staged_pack_resolver_missing_and_unknown_packs_resolve_to_missing_pack() {
+        let resolver = StagedPackResolver::new();
+        let id = [7u8; 16];
+        assert!(!resolver.is_known(id));
+        assert!(!resolver.is_missing(id));
+        assert!(resolver.get_open(id).is_none());
+        assert!(matches!(
+            resolver.resolve(id),
+            Err(FormatError::MissingPack { pack_id }) if pack_id == id
+        ));
+        assert!(resolver.cached_toc(id).is_none());
+
+        resolver.mark_missing(id);
+        assert!(resolver.is_missing(id));
+        assert!(!resolver.is_known(id));
+        assert!(matches!(
+            resolver.resolve(id),
+            Err(FormatError::MissingPack { pack_id }) if pack_id == id
+        ));
+        // Clearing staged bytes with no open pack is a no-op.
+        resolver.clear_staged();
+        assert!(resolver.is_missing(id));
+    }
+
+    #[cfg(feature = "write")]
+    fn small_cetra_reader() -> CetraReader {
+        let bytes = crate::sans_io::tests::small_cetra_bytes();
+        CetraReader::open(Arc::new(SliceReader::new(bytes)), None).expect("open cetra")
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn staged_pack_resolver_insert_open_registers_pack_and_rejects_id_mismatch() {
+        let pack_bytes = pass13a_style_pack_bytes();
+        let pack_id = [0xA5u8; 16];
+        let inner = small_cetra_reader();
+        let resolver = StagedPackResolver::new();
+
+        // A mismatched id is rejected before anything is registered.
+        let opened = open_pack_toc(&pack_bytes, false);
+        assert!(matches!(
+            resolver.insert_open([0x11u8; 16], opened.clone(), &inner),
+            Err(FormatError::Corrupt { .. })
+        ));
+        assert!(!resolver.is_known([0x11u8; 16]));
+
+        let (staged, pack) = resolver
+            .insert_open(pack_id, opened.clone(), &inner)
+            .expect("insert");
+        assert!(resolver.is_known(pack_id));
+        assert_eq!(staged.file_len(), pack_bytes.len() as u64);
+        assert!(!staged.is_remote());
+        assert!(Arc::ptr_eq(
+            &resolver.resolve(pack_id).expect("resolve"),
+            &pack
+        ));
+        // The cetra reader serves the pack from its cache with zero I/O.
+        assert!(Arc::ptr_eq(
+            &inner.resolve_pack(pack_id).expect("cached pack"),
+            &pack
+        ));
+        assert!(resolver.cached_toc(pack_id).is_some());
+
+        // Registering the same pack again is rejected.
+        assert!(matches!(
+            resolver.insert_open(pack_id, opened, &inner),
+            Err(FormatError::Corrupt { .. })
+        ));
+        // A later mark_missing never overwrites an opened pack.
+        resolver.mark_missing(pack_id);
+        assert!(resolver.is_known(pack_id));
+        assert!(!resolver.is_missing(pack_id));
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn staged_pack_resolver_normalizes_empty_retained_tail() {
+        let pack_bytes = pass13a_style_pack_bytes();
+        let file_len = pack_bytes.len() as u64;
+        let inner = small_cetra_reader();
+        let resolver = StagedPackResolver::new();
+        let mut opened = open_pack_toc(&pack_bytes, false);
+        // An empty tail at file_len is valid to validate but must normalize to no tail.
+        opened.retained_tail = Some((file_len, Bytes::new()));
+        let (staged, pack) = resolver
+            .insert_open([0xA5u8; 16], opened, &inner)
+            .expect("insert");
+        assert_eq!(staged.retained_tail_start(), None);
+        assert_eq!(pack.retained_tail_start(), None);
+
+        // An empty tail that is out of bounds is still rejected.
+        let resolver = StagedPackResolver::new();
+        let mut bad = open_pack_toc(&pack_bytes, false);
+        bad.retained_tail = Some((file_len + 1, Bytes::new()));
+        assert!(matches!(
+            resolver.insert_open([0xA5u8; 16], bad, &inner),
+            Err(FormatError::Corrupt { .. })
+        ));
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn staged_pack_resolver_clear_staged_keeps_retained_tail() {
+        let pack_bytes = pass13a_style_pack_bytes();
+        let file_len = pack_bytes.len() as u64;
+        let inner = small_cetra_reader();
+        let resolver = StagedPackResolver::new();
+        // A small hint keeps the pack's head outside the retained tail.
+        let opened = open_pack_toc_hinted(&pack_bytes, true, Some(4096));
+        let tail_start = opened.retained_tail.as_ref().expect("remote tail").0;
+        let (staged, pack) = resolver
+            .insert_open([0xA5u8; 16], opened, &inner)
+            .expect("insert");
+        assert_eq!(staged.retained_tail_start(), Some(tail_start));
+        assert_eq!(pack.retained_tail_start(), Some(tail_start));
+
+        assert!(
+            tail_start > 16,
+            "the head must lie outside the retained tail"
+        );
+        // The pack's own view carries the same retained tail and file length.
+        let view = pack.opened_pack_toc();
+        assert_eq!(view.file_len, file_len);
+        assert_eq!(
+            view.retained_tail.as_ref().map(|(s, _)| *s),
+            Some(tail_start)
+        );
+
+        assert!(
+            tail_start > 16,
+            "the head must lie outside the retained tail"
+        );
+        staged
+            .insert_ranges(&[0..16], vec![bytes_of(&pack_bytes, 0..16)])
+            .expect("stage head");
+        assert_eq!(
+            staged.read_range(0..16).expect("staged head"),
+            bytes_of(&pack_bytes, 0..16)
+        );
+
+        resolver.clear_staged();
+        assert!(matches!(
+            staged.read_range(0..16),
+            Err(FormatError::Corrupt {
+                reason: "unstaged byte range"
+            })
+        ));
+        assert_eq!(
+            staged.read_range(tail_start..file_len).expect("tail"),
+            bytes_of(&pack_bytes, tail_start..file_len)
+        );
+        assert_eq!(staged.retained_tail_start(), Some(tail_start));
+    }
+
+    #[test]
+    fn embedded_pack_tail_without_any_tail_is_none() {
+        let staged = StagedRangeReader::new(1000, false, None).expect("staged");
+        assert_eq!(embedded_pack_tail(&staged, 100, 50, None), None);
+    }
+
+    #[test]
+    fn embedded_pack_tail_rebases_a_suffix_slice() {
+        let data: Vec<u8> = (0..1000u32).map(|i| (i % 251) as u8).collect();
+        // The `.cetra` tail covers 120..150, which is the suffix of the embedded span 100..150.
+        let staged = StagedRangeReader::new(1000, false, Some((120, bytes_of(&data, 120..150))))
+            .expect("staged");
+        let (start, tail) = embedded_pack_tail(&staged, 100, 50, None).expect("tail");
+        assert_eq!(start, 20);
+        assert_eq!(tail, bytes_of(&data, 120..150));
+    }
+
+    #[test]
+    fn embedded_pack_tail_rejects_a_slice_that_is_not_a_suffix() {
+        let data: Vec<u8> = (0..1000u32).map(|i| (i % 251) as u8).collect();
+        // The staged tail ends at 140, before the embedded span ends at 150.
+        let staged = StagedRangeReader::new(1000, false, Some((120, bytes_of(&data, 120..140))))
+            .expect("staged");
+        assert_eq!(embedded_pack_tail(&staged, 100, 50, None), None);
+        // A non-suffix staged slice never replaces an opened tail either.
+        let opened = Some((5u64, bytes_of(&data, 5..10)));
+        assert_eq!(embedded_pack_tail(&staged, 100, 50, opened.clone()), opened);
+    }
+
+    #[test]
+    fn embedded_pack_tail_clips_to_the_embedded_span() {
+        let data: Vec<u8> = (0..1000u32).map(|i| (i % 251) as u8).collect();
+        // The staged tail starts before the embedded span and runs past its end.
+        let staged = StagedRangeReader::new(1000, false, Some((90, bytes_of(&data, 90..160))))
+            .expect("staged");
+        let (start, tail) = embedded_pack_tail(&staged, 100, 50, None).expect("tail");
+        assert_eq!(start, 0);
+        assert_eq!(tail, bytes_of(&data, 100..150));
+    }
+
+    #[test]
+    fn embedded_pack_tail_prefers_the_strictly_longer_tail() {
+        let data: Vec<u8> = (0..1000u32).map(|i| (i % 251) as u8).collect();
+        // The rebased staged tail is 30 bytes starting at pack offset 20.
+        let staged = StagedRangeReader::new(1000, false, Some((120, bytes_of(&data, 120..150))))
+            .expect("staged");
+
+        // An opened tail that is longer wins.
+        let longer = Some((5u64, bytes_of(&data, 5..45)));
+        assert_eq!(embedded_pack_tail(&staged, 100, 50, longer.clone()), longer);
+        // A shorter opened tail loses to the rebased staged tail.
+        let (start, tail) =
+            embedded_pack_tail(&staged, 100, 50, Some((5, bytes_of(&data, 5..15)))).expect("tail");
+        assert_eq!(start, 20);
+        assert_eq!(tail.len(), 30);
+        // A tie keeps the opened tail.
+        let tie = Some((7u64, bytes_of(&data, 7..37)));
+        assert_eq!(embedded_pack_tail(&staged, 100, 50, tie.clone()), tie);
+    }
+
+    #[test]
+    fn embedded_pack_tail_returns_none_when_the_span_overflows() {
+        let staged = StagedRangeReader::new(1000, false, None).expect("staged");
+        assert_eq!(embedded_pack_tail(&staged, u64::MAX, 1, None), None);
+    }
+
+    #[test]
+    fn scan_step_names_the_io_target_and_ranges() {
+        let step = ScanStep::NeedRanges {
+            target: IoTarget::Pack([1u8; 16]),
+            ranges: vec![0..4],
+            prefetch_packs: Vec::new(),
+        };
+        let ScanStep::NeedRanges {
+            target,
+            ranges,
+            prefetch_packs,
+        } = step
+        else {
+            panic!("expected NeedRanges");
+        };
+        assert_eq!(target, IoTarget::Pack([1u8; 16]));
+        assert_eq!(ranges, vec![0..4]);
+        assert!(prefetch_packs.is_empty());
+        assert_eq!(format!("{:?}", ScanStep::Done), "Done");
+
+        let pack_open = ScanStep::NeedPackOpen {
+            pack_id: [2u8; 16],
+            relative_path: "pack.ctpk".to_owned(),
+        };
+        let ScanStep::NeedPackOpen {
+            pack_id,
+            relative_path,
+        } = pack_open
+        else {
+            panic!("expected NeedPackOpen");
+        };
+        assert_eq!(pack_id, [2u8; 16]);
+        assert_eq!(relative_path, "pack.ctpk");
+        let schema = Arc::new(FormatSchema::try_new(Vec::new()).expect("schema"));
+        let batch = DecodedBatch::try_new(schema, Vec::new(), 0, crate::column::Selection::All)
+            .expect("batch");
+        let ScanStep::Batch { batch, row_ids } = (ScanStep::Batch {
+            batch,
+            row_ids: None,
+        }) else {
+            panic!("expected Batch");
+        };
+        assert_eq!(batch.num_rows(), 0);
+        assert_eq!(row_ids, None);
+    }
+
+    #[test]
+    fn translate_pack_ranges_shifts_embedded_ranges_into_cetra_coordinates() {
+        let id = [3u8; 16];
+        let (target, ranges) =
+            translate_pack_ranges(Some((100, 50)), id, vec![0..10, 40..50]).expect("translate");
+        assert_eq!(target, IoTarget::Cetra);
+        assert_eq!(ranges, vec![100..110, 140..150]);
+
+        let (target, ranges) =
+            translate_pack_ranges(Some((100, 50)), id, vec![0..0]).expect("empty");
+        assert_eq!(target, IoTarget::Cetra);
+        assert_eq!(ranges, vec![100..100]);
+    }
+
+    #[test]
+    fn translate_pack_ranges_keeps_external_ranges_for_the_pack() {
+        let id = [3u8; 16];
+        let (target, ranges) =
+            translate_pack_ranges(None, id, vec![5..9, 0..2]).expect("translate");
+        assert_eq!(target, IoTarget::Pack(id));
+        assert_eq!(ranges, vec![5..9, 0..2]);
+    }
+
+    #[test]
+    fn translate_pack_ranges_rejects_out_of_bounds_ranges_as_corrupt() {
+        let id = [3u8; 16];
+        // Built at run time so the reversed range is not a literal the lints reject.
+        let reversed = (5u64, 3u64);
+        assert!(matches!(
+            translate_pack_ranges(Some((100, 50)), id, vec![45..51]),
+            Err(FormatError::Corrupt { .. })
+        ));
+        assert!(matches!(
+            translate_pack_ranges(Some((100, 50)), id, vec![reversed.0..reversed.1]),
+            Err(FormatError::Corrupt { .. })
+        ));
+    }
+
+    #[test]
+    fn translate_pack_ranges_reports_offset_overflow_as_bounds_exceeded() {
+        let id = [3u8; 16];
+        assert!(matches!(
+            translate_pack_ranges(Some((u64::MAX - 5, 100)), id, vec![0..10]),
+            Err(FormatError::BoundsExceeded { .. })
+        ));
+    }
+
+    #[cfg(feature = "write")]
+    /// Reads `meta` from a small `.cetra` file with no packs, then adds the given pack ids.
+    fn meta_with_packs(pack_ids: Vec<[u8; 16]>, embedded: Option<(u64, u64)>) -> CetraFileMeta {
+        let bytes = crate::sans_io::tests::small_cetra_bytes();
+        let (mut meta, _, _) =
+            CetraFileMeta::read_from_with_tail(&SliceReader::new(bytes), None).expect("meta");
+        meta.schema_meta.pack_ids = pack_ids;
+        meta.schema_meta.embedded_pack = embedded;
+        meta
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn eligible_prefetch_packs_requires_a_remote_external_query() {
+        let resolver = StagedPackResolver::new();
+        let ids = vec![[1u8; 16], [2u8; 16]];
+        let external = meta_with_packs(ids, None);
+
+        // Not an eligible query, not remote, no packs, too many packs, and embedded packs.
+        assert!(
+            eligible_prefetch_packs(&external, true, false, &resolver)
+                .expect("ok")
+                .is_empty()
+        );
+        assert!(
+            eligible_prefetch_packs(&external, false, true, &resolver)
+                .expect("ok")
+                .is_empty()
+        );
+        let none = meta_with_packs(Vec::new(), None);
+        assert!(
+            eligible_prefetch_packs(&none, true, true, &resolver)
+                .expect("ok")
+                .is_empty()
+        );
+        let five = meta_with_packs((0..5u8).map(|i| [i; 16]).collect(), None);
+        assert!(
+            eligible_prefetch_packs(&five, true, true, &resolver)
+                .expect("ok")
+                .is_empty()
+        );
+        let embedded = meta_with_packs(vec![[9u8; 16]], Some((0, 10)));
+        assert!(
+            eligible_prefetch_packs(&embedded, true, true, &resolver)
+                .expect("ok")
+                .is_empty()
+        );
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn eligible_prefetch_packs_deduplicates_and_skips_missing_packs() {
+        let resolver = StagedPackResolver::new();
+        let a = [1u8; 16];
+        let b = [2u8; 16];
+        let meta = meta_with_packs(vec![a, b, a], None);
+
+        let packs = eligible_prefetch_packs(&meta, true, true, &resolver).expect("ok");
+        assert_eq!(
+            packs,
+            vec![
+                (a, format!("{}.ctpk", format_pack_uuid(a))),
+                (b, format!("{}.ctpk", format_pack_uuid(b))),
+            ]
+        );
+
+        resolver.mark_missing(a);
+        let packs = eligible_prefetch_packs(&meta, true, true, &resolver).expect("ok");
+        assert_eq!(packs, vec![(b, format!("{}.ctpk", format_pack_uuid(b)))]);
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn eligible_prefetch_packs_skips_opened_packs() {
+        let pack_bytes = pass13a_style_pack_bytes();
+        let inner = small_cetra_reader();
+        let resolver = StagedPackResolver::new();
+        let a = [0xA5u8; 16];
+        let b = [2u8; 16];
+        resolver
+            .insert_open(a, open_pack_toc(&pack_bytes, false), &inner)
+            .expect("insert");
+        let meta = meta_with_packs(vec![a, b], None);
+        let packs = eligible_prefetch_packs(&meta, true, true, &resolver).expect("ok");
+        assert_eq!(packs, vec![(b, format!("{}.ctpk", format_pack_uuid(b)))]);
+    }
+
+    /// Incompressible bytes for `seed`, so the file and the packs exceed the 1 MiB retained tail
+    /// and the GET counts measure real reads (a compressible payload would shrink under zstd).
+    #[cfg(feature = "write")]
+    fn noise_bytes(seed: usize, len: usize) -> Vec<u8> {
+        let mut state = (seed as u64).wrapping_mul(0x2545_F491_4F6C_DD1D);
+        let mut out = Vec::with_capacity(len + 8);
+        while out.len() < len {
+            // splitmix64
+            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^= z >> 31;
+            out.extend_from_slice(&z.to_le_bytes());
+        }
+        out.truncate(len);
+        out
+    }
+
+    /// Fixture shape. `big_blobs` sizes the non-null blobs so the file and its packs exceed the 1 MiB
+    /// retained tail (about 2 MiB of incompressible bytes); the small shape keeps every blob at 16
+    /// bytes, so the whole file is retained and the take issues no GETs.
+    #[cfg(feature = "write")]
+    #[derive(Clone, Copy)]
+    struct Shape {
+        big_blobs: bool,
+        /// Adds a nullable `meta` Map<Utf8, Utf8> column (a non-payload column).
+        with_map: bool,
+        row_group_size: Option<usize>,
+        spill_threshold: Option<usize>,
+    }
+
+    #[cfg(feature = "write")]
+    const DEFAULT_SHAPE: Shape = Shape {
+        big_blobs: true,
+        with_map: false,
+        row_group_size: None,
+        spill_threshold: None,
+    };
+
+    /// A 40-row file: `id` Int64, `uid` Utf8, `blob` Binary (nullable, mixed sizes incl. NULL and empty).
+    #[cfg(feature = "write")]
+    fn take_fixture(shape: Shape) -> (Arc<FormatSchema>, DecodedBatch) {
+        use crate::bitmap::Bitmap;
+        use crate::column::{
+            BinaryBuffer, DecodedColumn, DecodedFlat, DecodedFlatColumn, MapUtf8Buffer,
+            RawUtf8Buffer, Utf8Buffer,
+        };
+        use crate::types::{FormatField, PhysicalType};
+
+        let (small_len, big_len) = if shape.big_blobs {
+            (12 * 1024, 200 * 1024)
+        } else {
+            (16, 16)
+        };
+        let mut fields = vec![
+            FormatField::new("id", PhysicalType::Int64, false),
+            FormatField::new("uid", PhysicalType::Utf8, false),
+            FormatField::new("blob", PhysicalType::Binary, true),
+        ];
+        if shape.with_map {
+            fields.push(FormatField::new("meta", PhysicalType::map_utf8(), true));
+        }
+        let schema = Arc::new(FormatSchema::try_new(fields).expect("schema"));
+        let rows = 40usize;
+        let mut ids = Vec::with_capacity(rows);
+        let mut uid_offs = vec![0u32];
+        let mut uid_bytes = Vec::new();
+        let mut blob_offs = vec![0u32];
+        let mut blob_bytes = Vec::new();
+        let mut blob_nulls = Bitmap::new_ones(rows);
+        for r in 0..rows {
+            ids.push(r as i64);
+            let uid = if r % 2 == 0 { "u_keep" } else { "u_erase" };
+            uid_bytes.extend_from_slice(uid.as_bytes());
+            uid_offs.push(uid_bytes.len() as u32);
+            match r % 4 {
+                0 => blob_bytes.extend(noise_bytes(r, small_len)),
+                1 => {}
+                2 => {
+                    let _ = blob_nulls.set(r, false);
+                }
+                _ => blob_bytes.extend(noise_bytes(r, big_len)),
+            }
+            blob_offs.push(blob_bytes.len() as u32);
+        }
+        let mut columns = vec![
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(DecodedFlat::Int64(ids), None).expect("ids"),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(Utf8Buffer::try_new(uid_offs, uid_bytes).expect("uid")),
+                    None,
+                )
+                .expect("uid column"),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Binary(
+                        BinaryBuffer::try_new(blob_offs, blob_bytes).expect("blob"),
+                    ),
+                    Some(blob_nulls),
+                )
+                .expect("blob column"),
+            ),
+        ];
+        if shape.with_map {
+            // Rows carry `env` and `region`, and every tenth row also a `rare` key.
+            let mut offsets = vec![0u32];
+            let mut keys: Vec<String> = Vec::new();
+            let mut vals: Vec<String> = Vec::new();
+            for r in 0..rows {
+                keys.push("env".to_owned());
+                vals.push(if r % 2 == 0 { "prod" } else { "dev" }.to_owned());
+                keys.push("region".to_owned());
+                vals.push(format!("r{}", r % 4));
+                if r % 10 == 0 {
+                    keys.push("rare".to_owned());
+                    vals.push(format!("v_{r}"));
+                }
+                offsets.push(keys.len() as u32);
+            }
+            let kd = RawUtf8Buffer::try_from_slices(keys.iter().map(String::as_str)).expect("keys");
+            let vd = RawUtf8Buffer::try_from_slices(vals.iter().map(String::as_str)).expect("vals");
+            columns.push(DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::MapUtf8(Box::new(
+                        MapUtf8Buffer::try_new(offsets, kd, vd, None).expect("map"),
+                    )),
+                    None,
+                )
+                .expect("map column"),
+            ));
+        }
+        let batch = DecodedBatch::try_new_all(Arc::clone(&schema), columns, rows).expect("batch");
+        (schema, batch)
+    }
+
+    /// Writes an `L1Compact` `.cetra` with `blob` in the external pack `pack_id`; returns both files.
+    #[cfg(feature = "write")]
+    fn write_l1_external_with(pack_id: [u8; 16], shape: Shape) -> (Vec<u8>, Vec<u8>) {
+        use crate::WriteProfile;
+        use crate::payload::pack::{ChunkPackBuilder, PackWriteOptions};
+        use crate::writer::{CetraWriter, WriteOptions};
+        let (schema, batch) = take_fixture(shape);
+        let mut pack_builder = ChunkPackBuilder::new(pack_id, PackWriteOptions::default());
+        let mut opts = WriteOptions::new(WriteProfile::L1Compact);
+        opts.payload_cols = vec!["blob".to_owned()];
+        opts.pack_id = Some(pack_id);
+        if let Some(rg) = shape.row_group_size {
+            opts.row_group_size = rg;
+        }
+        let mut file = Vec::new();
+        {
+            let mut writer = CetraWriter::new(
+                std::io::Cursor::new(&mut file),
+                schema,
+                opts,
+                Some(&mut pack_builder),
+            )
+            .expect("writer");
+            writer.write_batch(&batch).expect("write");
+            writer.finish().expect("finish");
+        }
+        let mut pack = Vec::new();
+        pack_builder.finish(&mut pack).expect("pack");
+        (file, pack)
+    }
+
+    #[cfg(feature = "write")]
+    fn write_l1_external(pack_id: [u8; 16]) -> (Vec<u8>, Vec<u8>) {
+        write_l1_external_with(pack_id, DEFAULT_SHAPE)
+    }
+
+    /// Writes an `L1Compact` `.cetra` with `blob` in an embedded `.ctpk` region.
+    #[cfg(feature = "write")]
+    fn write_l1_embedded_with(pack_id: [u8; 16], shape: Shape) -> Vec<u8> {
+        use crate::WriteProfile;
+        use crate::payload::pack::PackWriteOptions;
+        use crate::writer::{CetraWriter, EmbeddedPackOptions, PackMode, WriteOptions};
+        let (schema, batch) = take_fixture(shape);
+        let mut opts = WriteOptions::new(WriteProfile::L1Compact);
+        opts.payload_cols = vec!["blob".to_owned()];
+        opts.pack_id = Some(pack_id);
+        if let Some(rg) = shape.row_group_size {
+            opts.row_group_size = rg;
+        }
+        opts.pack_mode = PackMode::Embedded(EmbeddedPackOptions {
+            pack_options: PackWriteOptions::default(),
+            spill_threshold_bytes: shape.spill_threshold.unwrap_or(32 * 1024 * 1024),
+        });
+        let mut file = Vec::new();
+        {
+            let mut writer = CetraWriter::new(std::io::Cursor::new(&mut file), schema, opts, None)
+                .expect("writer");
+            writer.write_batch(&batch).expect("write");
+            writer.finish().expect("finish");
+        }
+        file
+    }
+
+    #[cfg(feature = "write")]
+    fn write_l1_embedded(pack_id: [u8; 16]) -> Vec<u8> {
+        write_l1_embedded_with(pack_id, DEFAULT_SHAPE)
+    }
+
+    /// Writes an `L0Fast` `.cetra` with `blob` in local `L0P2` frames.
+    #[cfg(feature = "write")]
+    fn write_l0_with(shape: Shape, opts_fn: fn(&mut crate::writer::WriteOptions)) -> Vec<u8> {
+        use crate::WriteProfile;
+        use crate::writer::{CetraWriter, WriteOptions};
+        let (schema, batch) = take_fixture(shape);
+        let mut opts = WriteOptions::new(WriteProfile::L0Fast);
+        opts.payload_cols = vec!["blob".to_owned()];
+        if let Some(rg) = shape.row_group_size {
+            opts.row_group_size = rg;
+        }
+        opts_fn(&mut opts);
+        let mut file = Vec::new();
+        {
+            let mut writer = CetraWriter::new(std::io::Cursor::new(&mut file), schema, opts, None)
+                .expect("writer");
+            writer.write_batch(&batch).expect("write");
+            writer.finish().expect("finish");
+        }
+        file
+    }
+
+    #[cfg(feature = "write")]
+    fn write_l0(opts_fn: fn(&mut crate::writer::WriteOptions)) -> Vec<u8> {
+        write_l0_with(DEFAULT_SHAPE, opts_fn)
+    }
+
+    /// Writes an `L0Fast` `.cetra` of `rows` rows, each with a 1 KiB nullable `blob`, so that the
+    /// L0 payload directory grows past 64 KiB (its tables are per frame and per chunk).
+    #[cfg(feature = "write")]
+    fn write_l0_wide(rows: usize) -> Vec<u8> {
+        use crate::WriteProfile;
+        use crate::column::{BinaryBuffer, DecodedColumn, DecodedFlat, DecodedFlatColumn};
+        use crate::types::{FormatField, PhysicalType};
+        use crate::writer::{CetraWriter, WriteOptions};
+        let schema = Arc::new(
+            FormatSchema::try_new(vec![
+                FormatField::new("id", PhysicalType::Int64, false),
+                FormatField::new("blob", PhysicalType::Binary, true),
+            ])
+            .expect("schema"),
+        );
+        let ids: Vec<i64> = (0..rows as i64).collect();
+        let mut blob_offs = vec![0u32];
+        let mut blob_bytes = Vec::new();
+        for r in 0..rows {
+            blob_bytes.extend(noise_bytes(r, 1024));
+            blob_offs.push(blob_bytes.len() as u32);
+        }
+        let batch = DecodedBatch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Int64(ids), None).expect("ids"),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Binary(
+                            BinaryBuffer::try_new(blob_offs, blob_bytes).expect("blob"),
+                        ),
+                        Some(Bitmap::new_ones(rows)),
+                    )
+                    .expect("blob column"),
+                ),
+            ],
+            rows,
+        )
+        .expect("batch");
+        let mut opts = WriteOptions::new(WriteProfile::L0Fast);
+        opts.payload_cols = vec!["blob".to_owned()];
+        let mut file = Vec::new();
+        {
+            let mut writer = CetraWriter::new(std::io::Cursor::new(&mut file), schema, opts, None)
+                .expect("writer");
+            writer.write_batch(&batch).expect("write");
+            writer.finish().expect("finish");
+        }
+        file
+    }
+
+    /// Opens a remote-hinted [`SimulatedS3Reader`] over `bytes` and the pack over `pack_bytes`.
+    #[cfg(feature = "write")]
+    fn s3_pair(bytes: &[u8]) -> (Arc<crate::io::SimulatedS3Reader>, Arc<dyn RangeReader>) {
+        let s3 = Arc::new(
+            crate::io::SimulatedS3Reader::from_bytes(
+                bytes.to_vec(),
+                crate::io::SimulatedS3Config {
+                    mode: crate::io::SimulatedS3Mode::Direct {
+                        coalesce_gap_bytes: 0,
+                    },
+                    ..crate::io::SimulatedS3Config::default()
+                },
+            )
+            .with_remote_hint(true),
+        );
+        let dyn_reader: Arc<dyn RangeReader> = Arc::clone(&s3) as Arc<dyn RangeReader>;
+        (s3, dyn_reader)
+    }
+
+    /// One side of a parity pair: the take's outcome and the GETs it issued (data and pack reads).
+    #[cfg(feature = "write")]
+    struct Side {
+        result: Result<Vec<DecodedBatch>, FormatError>,
+        gets: u64,
+        budget_after: Option<usize>,
+    }
+
+    /// Opens a counted pack reader over `bytes` and registers it as `pack_id` in a fresh resolver.
+    #[cfg(feature = "write")]
+    fn open_pack_side(
+        pack_id: [u8; 16],
+        bytes: &[u8],
+    ) -> (
+        Arc<crate::io::SimulatedS3Reader>,
+        Arc<crate::reader::InMemoryPackResolver>,
+    ) {
+        use crate::reader::InMemoryPackResolver;
+        let (s3, reader) = s3_pair(bytes);
+        let pack = Arc::new(ChunkPackReader::open(reader).expect("open pack"));
+        let mut resolver = InMemoryPackResolver::new();
+        resolver.insert(pack_id, pack);
+        (s3, Arc::new(resolver))
+    }
+
+    /// Runs one take through `CetraReader::take_rows_with_limits_and_map_proj` (the reference).
+    #[cfg(feature = "write")]
+    fn reference_side(
+        file: &[u8],
+        pack: Option<([u8; 16], &[u8])>,
+        rows: &[u64],
+        req: &ScanRequest,
+        read_threads: usize,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+        budget_limit: Option<usize>,
+    ) -> Side {
+        use crate::io::SimulatedS3Reader;
+        use crate::reader::CetraReader;
+        let (ref_s3, ref_dyn) = s3_pair(file);
+        let ref_pack = pack.map(|(id, bytes)| (id, open_pack_side(id, bytes)));
+        let ref_packs: Option<Arc<dyn PackResolver>> = ref_pack
+            .as_ref()
+            .map(|(_, (_, resolver))| Arc::clone(resolver) as Arc<dyn PackResolver>);
+        let reader = CetraReader::open(ref_dyn, ref_packs).expect("open reader");
+        let ref_pack_s3: Option<Arc<SimulatedS3Reader>> =
+            ref_pack.as_ref().map(|(_, (s3, _))| Arc::clone(s3));
+        ref_s3.reset_counters();
+        if let Some(s3) = &ref_pack_s3 {
+            s3.reset_counters();
+        }
+        let schema = &reader.shared_meta().schema_meta.schema;
+        let map_proj: HashMap<usize, MapReadMode> = req
+            .map_projections
+            .iter()
+            .map(|(name, mode)| {
+                let cidx = schema.index_of(name).expect("map_projections column");
+                (cidx, mode.clone())
+            })
+            .collect();
+        let mut budget = budget_limit.map(FixedMemoryBudget::new);
+        let result = reader.take_rows_with_limits_and_map_proj(
+            rows,
+            req.projection.as_deref(),
+            &Arc::new(map_proj),
+            &req.field_paths,
+            read_threads,
+            cancel,
+            budget.as_mut().map(|b| b as &mut dyn MemoryBudget),
+        );
+        Side {
+            result,
+            gets: ref_s3.counters().gets + ref_pack_s3.as_ref().map_or(0, |s3| s3.counters().gets),
+            budget_after: budget.as_ref().map(MemoryBudget::size),
+        }
+    }
+
+    /// Runs one take through `TakeRowsMachine` + `drive_take_sync` over fresh counted readers.
+    /// `retain_tail` hands the machine the `.cetra` tail the way `CetraReader` retains it on remote.
+    #[cfg(feature = "write")]
+    fn machine_side(
+        file: &[u8],
+        pack: Option<([u8; 16], &[u8])>,
+        rows: &[u64],
+        req: &ScanRequest,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+        budget_limit: Option<usize>,
+        retain_tail: bool,
+    ) -> Side {
+        use crate::io::SimulatedS3Reader;
+        let (m_s3, m_dyn) = s3_pair(file);
+        let (meta, tail_start, tail) =
+            CetraFileMeta::read_from_with_tail(m_dyn.as_ref(), None).expect("meta");
+        let retained = (retain_tail
+            && m_s3.is_remote()
+            && tail_start < meta.hot_tail_start
+            && tail.len() <= crate::io::MAX_RETAINED_TAIL_BYTES)
+            .then_some((tail_start, tail));
+        let m_pack = pack.map(|(id, bytes)| (id, open_pack_side(id, bytes)));
+        let m_packs: Option<Arc<dyn PackResolver>> = m_pack
+            .as_ref()
+            .map(|(_, (_, resolver))| Arc::clone(resolver) as Arc<dyn PackResolver>);
+        let m_pack_s3: Option<Arc<SimulatedS3Reader>> =
+            m_pack.as_ref().map(|(_, (s3, _))| Arc::clone(s3));
+        m_s3.reset_counters();
+        if let Some(s3) = &m_pack_s3 {
+            s3.reset_counters();
+        }
+        let mut machine = TakeRowsMachine::new(
+            Arc::new(meta),
+            m_s3.is_remote(),
+            retained,
+            rows,
+            req.clone(),
+        )
+        .expect("machine");
+        let mut budget = budget_limit.map(FixedMemoryBudget::new);
+        let result = drive_take_sync(
+            &mut machine,
+            m_s3.as_ref(),
+            m_packs.as_deref(),
+            cancel,
+            budget.as_mut().map(|b| b as &mut dyn MemoryBudget),
+        );
+        Side {
+            result,
+            gets: m_s3.counters().gets + m_pack_s3.as_ref().map_or(0, |s3| s3.counters().gets),
+            budget_after: budget.as_ref().map(MemoryBudget::size),
+        }
+    }
+
+    /// Asserts that the machine and the reference have the same outcome: bit-identical batches,
+    /// or the same error, and that the machine issues no more GETs than the reference.
+    #[cfg(feature = "write")]
+    fn assert_same_outcome(machine: &Side, reference: &Side) {
+        match (&machine.result, &reference.result) {
+            (Ok(m), Ok(r)) => assert_eq!(m, r, "machine batches must equal the reader's"),
+            (Err(m), Err(r)) => assert_eq!(
+                format!("{m:?}"),
+                format!("{r:?}"),
+                "machine error must equal the reader's"
+            ),
+            (m, r) => panic!("outcomes differ: machine {m:?} vs reader {r:?}"),
+        }
+        assert!(
+            machine.gets <= reference.gets,
+            "machine GETs ({}) must not exceed the reader's ({})",
+            machine.gets,
+            reference.gets
+        );
+    }
+
+    /// Runs `rows` through both sides with `req` and `read_threads`, asserts the same outcome, and
+    /// returns the pair `(machine, reference)` for further checks. `pack` is the `(pack_id, bytes)`
+    /// of an external pack.
+    #[cfg(feature = "write")]
+    fn run_parity(
+        file: &[u8],
+        pack: Option<([u8; 16], &[u8])>,
+        rows: &[u64],
+        req: ScanRequest,
+        read_threads: usize,
+    ) -> (Side, Side) {
+        let mut reference = reference_side(file, pack, rows, &req, read_threads, None, None);
+        let mut machine_req = req;
+        machine_req.read_threads = read_threads;
+        let machine = machine_side(file, pack, rows, &machine_req, None, None, true);
+        assert_same_outcome(&machine, &reference);
+        let _ = &mut reference;
+        (machine, reference)
+    }
+
+    /// Runs `rows` through both sides with the default request and one read thread, asserts the same
+    /// outcome, and that the reference issued GETs (the fixture reads payload).
+    #[cfg(feature = "write")]
+    fn assert_take_machine_parity(file: &[u8], pack: Option<([u8; 16], &[u8])>, rows: &[u64]) {
+        let (machine, reference) = run_parity(file, pack, rows, ScanRequest::default(), 1);
+        assert!(
+            reference.result.as_ref().is_ok_and(|b| !b.is_empty()),
+            "the fixture take must return rows"
+        );
+        assert!(reference.gets > 0, "the reference must issue GETs");
+        assert!(machine.gets > 0, "the machine must issue GETs");
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn take_rows_machine_matches_cetra_reader_for_l1_external_pack() {
+        let pack_id = [0xB1u8; 16];
+        let (file, pack) = write_l1_external(pack_id);
+        assert_take_machine_parity(
+            &file,
+            Some((pack_id, &pack)),
+            &[39, 3, 17, 3, 0, 8, 25, 31, 12],
+        );
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn take_rows_machine_matches_cetra_reader_for_l0_payload() {
+        let file = write_l0(|_| {});
+        assert_take_machine_parity(&file, None, &[39, 3, 17, 3, 0, 8, 25, 31, 12]);
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn take_rows_machine_matches_cetra_reader_for_embedded_pack() {
+        let file = write_l1_embedded([0xE7u8; 16]);
+        assert_take_machine_parity(&file, None, &[39, 3, 17, 3, 0, 8, 25, 31, 12]);
+    }
+
+    /// The machine is `Send` on native targets, and its manual `Debug` names its state and sizes only,
+    /// never the payload bytes.
+    #[cfg(feature = "write")]
+    #[test]
+    fn take_rows_machine_is_send_and_debug_is_privacy_safe() {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            fn assert_send<T: Send>() {}
+            assert_send::<TakeRowsMachine>();
+        }
+        let file = write_l0(|_| {});
+        let (s3, dyn_reader) = s3_pair(&file);
+        let (meta, _, _) =
+            CetraFileMeta::read_from_with_tail(dyn_reader.as_ref(), None).expect("meta");
+        let machine = TakeRowsMachine::new(
+            Arc::new(meta),
+            s3.is_remote(),
+            None,
+            &[0, 1, 2],
+            ScanRequest::default(),
+        )
+        .expect("machine");
+        let debug = format!("{machine:?}");
+        assert!(debug.starts_with("TakeRowsMachine"), "{debug}");
+        assert!(!debug.contains("u_keep"), "{debug}");
+    }
+
+    /// Every row of the fixture, in the mixed order the smoke tests use.
+    #[cfg(feature = "write")]
+    const MIXED_ROWS: [u64; 9] = [39, 3, 17, 3, 0, 8, 25, 31, 12];
+
+    /// A cancel flag that is cancelled by the test, shared with the reader side as a trait object.
+    #[cfg(feature = "write")]
+    fn cancelled_flag() -> Arc<dyn CancelFlag> {
+        let flag = Arc::new(AtomicCancelFlag::new());
+        flag.cancel();
+        flag
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn take_rows_machine_matches_cetra_reader_with_four_read_threads() {
+        let pack_id = [0xB1u8; 16];
+        let (file, pack) = write_l1_external(pack_id);
+        let (m, r) = run_parity(
+            &file,
+            Some((pack_id, &pack)),
+            &MIXED_ROWS,
+            ScanRequest::default(),
+            4,
+        );
+        assert!(r.result.as_ref().is_ok_and(|b| !b.is_empty()));
+        assert!(m.gets > 0 && r.gets > 0, "the take must read the pack");
+        let (m, r) = run_parity(&file, None, &MIXED_ROWS, ScanRequest::default(), 4);
+        assert!(m.result.is_err() && r.result.is_err());
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn take_rows_machine_zero_columns_issues_no_data_gets() {
+        let pack_id = [0xB2u8; 16];
+        let (file, pack) = write_l1_external(pack_id);
+        let req = ScanRequest {
+            projection: Some(Vec::new()),
+            ..ScanRequest::default()
+        };
+        let (m, r) = run_parity(&file, Some((pack_id, &pack)), &MIXED_ROWS, req.clone(), 1);
+        assert_eq!((m.gets, r.gets), (0, 0), "a 0-column take reads no data");
+        let rows: usize = m.result.expect("ok").iter().map(|b| b.num_rows()).sum();
+        // The take drops duplicate row ids, so the 9 requested rows hold 8 distinct rows.
+        let distinct: BTreeSet<u64> = MIXED_ROWS.iter().copied().collect();
+        assert_eq!(rows, distinct.len());
+        let file_l0 = write_l0(|_| {});
+        let (m, r) = run_parity(&file_l0, None, &MIXED_ROWS, req, 1);
+        assert_eq!((m.gets, r.gets), (0, 0));
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn take_rows_machine_empty_row_ids_issue_no_gets() {
+        let file = write_l0(|_| {});
+        let (m, r) = run_parity(&file, None, &[], ScanRequest::default(), 1);
+        assert_eq!((m.gets, r.gets), (0, 0));
+        assert!(m.result.is_ok_and(|b| b.is_empty()));
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn take_rows_machine_out_of_bounds_row_ids_are_dropped_like_the_reader() {
+        // The reader drops row ids past the file's row count and reads nothing when none is left.
+        let file = write_l0(|_| {});
+        let (m, r) = run_parity(&file, None, &[5, 40], ScanRequest::default(), 1);
+        let rows: usize = m
+            .result
+            .as_ref()
+            .expect("ok")
+            .iter()
+            .map(|b| b.num_rows())
+            .sum();
+        assert_eq!(rows, 1, "only row 5 is in the file");
+        assert!(r.gets > 0);
+        let (m, r) = run_parity(&file, None, &[40, 1000], ScanRequest::default(), 1);
+        assert!(m.result.is_ok_and(|b| b.is_empty()) && r.result.is_ok_and(|b| b.is_empty()));
+        assert_eq!((m.gets, r.gets), (0, 0), "no in-range row, no read");
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn take_rows_machine_duplicate_and_unsorted_row_ids_match_the_reader() {
+        let file = write_l0(|_| {});
+        let (m, r) = run_parity(
+            &file,
+            None,
+            &[39, 3, 3, 17, 0, 39],
+            ScanRequest::default(),
+            1,
+        );
+        assert!(m.result.is_ok() && r.result.is_ok());
+        assert!(r.gets > 0);
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn take_rows_machine_duplicate_projection_indices_match_the_reader() {
+        let pack_id = [0xB3u8; 16];
+        let (file, pack) = write_l1_external(pack_id);
+        let req = ScanRequest {
+            projection: Some(vec![2, 2, 1]),
+            ..ScanRequest::default()
+        };
+        let (m, r) = run_parity(&file, Some((pack_id, &pack)), &MIXED_ROWS, req, 1);
+        assert!(m.result.is_ok() && r.result.is_ok());
+        assert!(r.gets > 0);
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn take_rows_machine_all_null_payload_rows_read_no_payload() {
+        // Rows 2 mod 4 have a NULL blob, so their L0P2 frames are never read.
+        let file = write_l0(|_| {});
+        let null_rows: Vec<u64> = (0..40).filter(|r| r % 4 == 2).collect();
+        let (m, r) = run_parity(&file, None, &null_rows, ScanRequest::default(), 1);
+        assert!(m.result.is_ok() && r.result.is_ok());
+        let ids_only = ScanRequest {
+            projection: Some(vec![0, 1]),
+            ..ScanRequest::default()
+        };
+        let with_blob = machine_side(
+            &file,
+            None,
+            &null_rows,
+            &ScanRequest::default(),
+            None,
+            None,
+            true,
+        );
+        let without_blob = machine_side(&file, None, &null_rows, &ids_only, None, None, true);
+        assert_eq!(
+            with_blob.gets, without_blob.gets,
+            "a take of NULL blobs must read no L0P2 frames"
+        );
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn take_rows_machine_multi_row_group_takes_match_the_reader() {
+        let shape = Shape {
+            row_group_size: Some(8),
+            ..DEFAULT_SHAPE
+        };
+        let file_l0 = write_l0_with(shape, |_| {});
+        let (m, r) = run_parity(&file_l0, None, &MIXED_ROWS, ScanRequest::default(), 1);
+        assert!(m.result.is_ok() && r.gets > 0);
+
+        let pack_id = [0xB4u8; 16];
+        let (file, pack) = write_l1_external_with(pack_id, shape);
+        let (m, r) = run_parity(
+            &file,
+            Some((pack_id, &pack)),
+            &MIXED_ROWS,
+            ScanRequest::default(),
+            1,
+        );
+        assert!(m.result.is_ok() && r.gets > 0);
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn take_rows_machine_two_step_l0_directory_matches_the_reader() {
+        let file = write_l0_wide(6000);
+        // The directory header must point past the first 64 KiB, so the reader fetches the tables in
+        // two steps; the machine must do the same and read the same bytes.
+        let (meta, _, _) =
+            CetraFileMeta::read_from_with_tail(&SliceReader::new(file.clone()), None)
+                .expect("meta");
+        let rg = &meta.rg_dir[0];
+        let start = rg.l0_payload_offset as usize;
+        let len = rg.l0_payload_len as usize;
+        let info =
+            L0PayloadDir::parse_header(&file[start..start + (64 * 1024).min(len)], len as u64)
+                .expect("header");
+        assert!(
+            info.frame_blooms_off > 64 * 1024,
+            "the directory must exceed 64 KiB"
+        );
+        let (m, r) = run_parity(
+            &file,
+            None,
+            &[5999, 0, 4096, 65, 3000],
+            ScanRequest::default(),
+            1,
+        );
+        assert!(m.result.is_ok() && r.gets > 0);
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn take_rows_machine_embedded_pack_inside_retained_tail_costs_no_gets() {
+        // A small file is retained whole, so the embedded pack is covered by the tail.
+        let file = write_l1_embedded_with(
+            [0xE8u8; 16],
+            Shape {
+                big_blobs: false,
+                ..DEFAULT_SHAPE
+            },
+        );
+        let (m, r) = run_parity(&file, None, &MIXED_ROWS, ScanRequest::default(), 1);
+        assert!(m.result.is_ok());
+        assert_eq!((m.gets, r.gets), (0, 0), "covered by the retained tail");
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn take_rows_machine_map_projections_match_the_reader() {
+        use crate::reader::MapReadMode;
+        let shape = Shape {
+            with_map: true,
+            ..DEFAULT_SHAPE
+        };
+        let file = write_l0_with(shape, |_| {});
+        for mode in [
+            MapReadMode::KeysOnly,
+            MapReadMode::Keys(vec!["region".to_owned()]),
+            MapReadMode::Full,
+        ] {
+            let mut req = ScanRequest {
+                projection: Some(vec![0, 3]),
+                ..ScanRequest::default()
+            };
+            req.map_projections.insert("meta".to_owned(), mode);
+            let (m, r) = run_parity(&file, None, &MIXED_ROWS, req, 1);
+            assert!(m.result.is_ok_and(|b| !b.is_empty()));
+            assert!(r.gets > 0, "the Map column is read from the file");
+        }
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn take_rows_machine_retained_tail_never_adds_gets_to_an_embedded_pack() {
+        let file = write_l1_embedded([0xE9u8; 16]);
+        let with_tail = machine_side(
+            &file,
+            None,
+            &MIXED_ROWS,
+            &ScanRequest::default(),
+            None,
+            None,
+            true,
+        );
+        let without_tail = machine_side(
+            &file,
+            None,
+            &MIXED_ROWS,
+            &ScanRequest::default(),
+            None,
+            None,
+            false,
+        );
+        assert!(with_tail.result.is_ok() && without_tail.result.is_ok());
+        assert_eq!(
+            with_tail.result.as_ref().ok(),
+            without_tail.result.as_ref().ok()
+        );
+        assert!(
+            with_tail.gets <= without_tail.gets,
+            "the retained tail ({}) must not add GETs over no tail ({})",
+            with_tail.gets,
+            without_tail.gets
+        );
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn take_rows_machine_spilled_embedded_pack_matches_the_reader() {
+        let shape = Shape {
+            spill_threshold: Some(1024),
+            ..DEFAULT_SHAPE
+        };
+        let file = write_l1_embedded_with([0xEAu8; 16], shape);
+        let (m, r) = run_parity(&file, None, &MIXED_ROWS, ScanRequest::default(), 1);
+        assert!(m.result.is_ok() && r.gets > 0);
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn take_rows_machine_embedded_pack_id_mismatch_is_corrupt() {
+        let file = write_l1_embedded([0xE7u8; 16]);
+        let (s3, dyn_reader) = s3_pair(&file);
+        let (mut meta, _, _) =
+            CetraFileMeta::read_from_with_tail(dyn_reader.as_ref(), None).expect("meta");
+        // The embedded pack's own postscript says E7; the metadata now claims another id.
+        for id in meta.schema_meta.pack_ids.iter_mut() {
+            *id = [0x11u8; 16];
+        }
+        let mut machine = TakeRowsMachine::new(
+            Arc::new(meta),
+            true,
+            None,
+            &MIXED_ROWS,
+            ScanRequest::default(),
+        )
+        .expect("machine");
+        let err = drive_take_sync(&mut machine, s3.as_ref(), None, None, None)
+            .expect_err("mismatched pack id");
+        assert!(matches!(err, FormatError::Corrupt { .. }), "{err:?}");
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn take_rows_machine_missing_pack_fails_like_the_reader() {
+        let pack_id = [0xB5u8; 16];
+        let (file, _pack) = write_l1_external(pack_id);
+        let (m, r) = (
+            machine_side(
+                &file,
+                None,
+                &MIXED_ROWS,
+                &ScanRequest::default(),
+                None,
+                None,
+                true,
+            ),
+            reference_side(
+                &file,
+                None,
+                &MIXED_ROWS,
+                &ScanRequest::default(),
+                1,
+                None,
+                None,
+            ),
+        );
+        assert_same_outcome(&m, &r);
+        assert!(
+            format!("{:?}", m.result).contains("MissingPack"),
+            "{:?}",
+            m.result
+        );
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn take_rows_machine_cancelled_at_start_reads_nothing() {
+        let pack_id = [0xB6u8; 16];
+        let (file, pack) = write_l1_external(pack_id);
+        let cancel = cancelled_flag();
+        let m = machine_side(
+            &file,
+            Some((pack_id, &pack)),
+            &MIXED_ROWS,
+            &ScanRequest::default(),
+            Some(&cancel),
+            None,
+            true,
+        );
+        let r = reference_side(
+            &file,
+            Some((pack_id, &pack)),
+            &MIXED_ROWS,
+            &ScanRequest::default(),
+            1,
+            Some(&cancel),
+            None,
+        );
+        assert_same_outcome(&m, &r);
+        assert!(matches!(m.result, Err(FormatError::Cancelled)));
+        assert_eq!(m.gets, 0);
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn take_rows_machine_cancelled_between_waves_stops_before_the_next_wave() {
+        let shape = Shape {
+            row_group_size: Some(8),
+            ..DEFAULT_SHAPE
+        };
+        let file = write_l0_with(shape, |_| {});
+        let (s3, dyn_reader) = s3_pair(&file);
+        let (meta, _, _) =
+            CetraFileMeta::read_from_with_tail(dyn_reader.as_ref(), None).expect("meta");
+        let mut machine = TakeRowsMachine::new(
+            Arc::new(meta),
+            true,
+            None,
+            &MIXED_ROWS,
+            ScanRequest::default(),
+        )
+        .expect("machine");
+        let flag = Arc::new(AtomicCancelFlag::new());
+        let cancel: Arc<dyn CancelFlag> = Arc::clone(&flag) as Arc<dyn CancelFlag>;
+        let mut fed = 0usize;
+        let err = loop {
+            match machine.poll(Some(&cancel), None) {
+                Ok(ScanStep::NeedRanges { target, ranges, .. }) => {
+                    let bufs: Vec<Bytes> = ranges
+                        .iter()
+                        .map(|r| dyn_reader.read_range(r.clone()).expect("read"))
+                        .collect();
+                    machine.feed_ranges(target, bufs).expect("feed");
+                    fed += 1;
+                    if fed == 1 {
+                        flag.cancel();
+                    }
+                }
+                Ok(ScanStep::Batch { .. }) => {}
+                Ok(other) => panic!("the take finished before the cancel: {other:?}"),
+                Err(err) => break err,
+            }
+        };
+        assert!(matches!(err, FormatError::Cancelled), "{err:?}");
+        assert_eq!(fed, 1, "no wave is read after the cancel");
+        let full = machine_side(
+            &file,
+            None,
+            &MIXED_ROWS,
+            &ScanRequest::default(),
+            None,
+            None,
+            true,
+        );
+        assert!(full.result.is_ok());
+        assert!(
+            s3.counters().gets < full.gets,
+            "the cancelled take ({}) must read less than the whole take ({})",
+            s3.counters().gets,
+            full.gets
+        );
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn take_rows_machine_budget_exhaustion_rolls_back_the_reservation() {
+        let pack_id = [0xB7u8; 16];
+        let (file, pack) = write_l1_external(pack_id);
+        let m = machine_side(
+            &file,
+            Some((pack_id, &pack)),
+            &MIXED_ROWS,
+            &ScanRequest::default(),
+            None,
+            Some(16),
+            true,
+        );
+        let r = reference_side(
+            &file,
+            Some((pack_id, &pack)),
+            &MIXED_ROWS,
+            &ScanRequest::default(),
+            1,
+            None,
+            Some(16),
+        );
+        assert_same_outcome(&m, &r);
+        assert!(
+            matches!(m.result, Err(FormatError::MemoryExceeded)),
+            "{:?}",
+            m.result
+        );
+        assert_eq!(
+            m.budget_after,
+            Some(0),
+            "the budget returns to its start size"
+        );
+        assert_eq!(r.budget_after, Some(0));
+    }
+
+    /// Drives `machine` to its end with the sync driver's rules, returning the batches.
+    #[cfg(feature = "write")]
+    fn drive_by_hand(machine: &mut TakeRowsMachine, reader: &dyn RangeReader) -> Vec<DecodedBatch> {
+        let mut batches = Vec::new();
+        loop {
+            match machine.poll(None, None).expect("poll") {
+                ScanStep::NeedRanges { target, ranges, .. } => {
+                    let bufs: Vec<Bytes> = ranges
+                        .iter()
+                        .map(|r| reader.read_range(r.clone()).expect("read"))
+                        .collect();
+                    machine.feed_ranges(target, bufs).expect("feed");
+                }
+                ScanStep::Batch { batch, .. } => batches.push(batch),
+                ScanStep::Done => return batches,
+                ScanStep::NeedPackOpen { .. } => panic!("the L0 take opens no pack"),
+            }
+        }
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn take_rows_machine_polls_are_idempotent_while_awaiting_and_after_done() {
+        let file = write_l0(|_| {});
+        let (s3, dyn_reader) = s3_pair(&file);
+        let (meta, _, _) =
+            CetraFileMeta::read_from_with_tail(dyn_reader.as_ref(), None).expect("meta");
+        let mut machine = TakeRowsMachine::new(
+            Arc::new(meta),
+            true,
+            None,
+            &MIXED_ROWS,
+            ScanRequest::default(),
+        )
+        .expect("machine");
+        let first = machine.poll(None, None).expect("poll");
+        let again = machine.poll(None, None).expect("re-poll");
+        assert_eq!(
+            format!("{first:?}"),
+            format!("{again:?}"),
+            "a pending request is re-reported"
+        );
+        let ScanStep::NeedRanges { target, ranges, .. } = first else {
+            panic!("the first step must request ranges");
+        };
+        let bufs: Vec<Bytes> = ranges
+            .iter()
+            .map(|r| dyn_reader.read_range(r.clone()).expect("read"))
+            .collect();
+        machine.feed_ranges(target, bufs).expect("feed");
+        let batches = drive_by_hand(&mut machine, dyn_reader.as_ref());
+        assert!(!batches.is_empty());
+        assert!(matches!(machine.poll(None, None), Ok(ScanStep::Done)));
+        assert!(matches!(machine.poll(None, None), Ok(ScanStep::Done)));
+        assert!(s3.counters().gets > 0);
+    }
+
+    /// A machine polled to its first `NeedRanges` over the L0 fixture.
+    #[cfg(feature = "write")]
+    fn l0_machine_awaiting() -> (
+        TakeRowsMachine,
+        Arc<dyn RangeReader>,
+        IoTarget,
+        Vec<Range<u64>>,
+    ) {
+        let file = write_l0(|_| {});
+        let (_s3, dyn_reader) = s3_pair(&file);
+        let (meta, _, _) =
+            CetraFileMeta::read_from_with_tail(dyn_reader.as_ref(), None).expect("meta");
+        let mut machine = TakeRowsMachine::new(
+            Arc::new(meta),
+            true,
+            None,
+            &MIXED_ROWS,
+            ScanRequest::default(),
+        )
+        .expect("machine");
+        let ScanStep::NeedRanges { target, ranges, .. } = machine.poll(None, None).expect("poll")
+        else {
+            panic!("the first step must request ranges");
+        };
+        // Keep the machine by moving it out with its reader.
+        std::mem::forget(machine.poll(None, None));
+        (machine, dyn_reader, target, ranges)
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn take_rows_machine_mismatched_feeds_are_corrupt_and_then_the_machine_fails() {
+        let (mut machine, reader, target, ranges) = l0_machine_awaiting();
+        let bufs: Vec<Bytes> = ranges
+            .iter()
+            .map(|r| reader.read_range(r.clone()).expect("read"))
+            .collect();
+        let wrong_target = IoTarget::Pack([0x77u8; 16]);
+        assert_ne!(wrong_target, target);
+        let err = machine
+            .feed_ranges(wrong_target, bufs)
+            .expect_err("wrong target");
+        assert!(matches!(err, FormatError::Corrupt { .. }), "{err:?}");
+        let err = machine.poll(None, None).expect_err("post-failure poll");
+        assert!(matches!(err, FormatError::Corrupt { .. }), "{err:?}");
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn take_rows_machine_feeds_with_wrong_count_or_length_are_corrupt() {
+        let (mut machine, reader, target, ranges) = l0_machine_awaiting();
+        let mut bufs: Vec<Bytes> = ranges
+            .iter()
+            .map(|r| reader.read_range(r.clone()).expect("read"))
+            .collect();
+        bufs.pop();
+        let err = machine
+            .feed_ranges(target, bufs)
+            .expect_err("missing buffer");
+        assert!(matches!(err, FormatError::Corrupt { .. }), "{err:?}");
+
+        let (mut machine, reader, target, ranges) = l0_machine_awaiting();
+        let mut bufs: Vec<Bytes> = ranges
+            .iter()
+            .map(|r| reader.read_range(r.clone()).expect("read"))
+            .collect();
+        bufs[0] = bufs[0].slice(..bufs[0].len() - 1);
+        let err = machine.feed_ranges(target, bufs).expect_err("short buffer");
+        assert!(matches!(err, FormatError::Corrupt { .. }), "{err:?}");
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn take_rows_machine_feed_without_a_request_is_corrupt() {
+        let file = write_l0(|_| {});
+        let (_s3, dyn_reader) = s3_pair(&file);
+        let (meta, _, _) =
+            CetraFileMeta::read_from_with_tail(dyn_reader.as_ref(), None).expect("meta");
+        let mut machine = TakeRowsMachine::new(
+            Arc::new(meta),
+            true,
+            None,
+            &MIXED_ROWS,
+            ScanRequest::default(),
+        )
+        .expect("machine");
+        let err = machine
+            .feed_ranges(IoTarget::Cetra, Vec::new())
+            .expect_err("no request");
+        assert!(matches!(err, FormatError::Corrupt { .. }), "{err:?}");
+        let err = machine.poll(None, None).expect_err("failed");
+        assert!(matches!(err, FormatError::Corrupt { .. }), "{err:?}");
+        let err = machine
+            .feed_pack_open([0u8; 16], None)
+            .expect_err("no open");
+        assert!(matches!(err, FormatError::Corrupt { .. }), "{err:?}");
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn take_rows_machine_wrong_pack_open_id_is_corrupt() {
+        let pack_id = [0xB8u8; 16];
+        let (file, _pack) = write_l1_external(pack_id);
+        let (_s3, dyn_reader) = s3_pair(&file);
+        let (meta, _, _) =
+            CetraFileMeta::read_from_with_tail(dyn_reader.as_ref(), None).expect("meta");
+        let mut machine = TakeRowsMachine::new(
+            Arc::new(meta),
+            true,
+            None,
+            &MIXED_ROWS,
+            ScanRequest::default(),
+        )
+        .expect("machine");
+        // Step until the machine asks for the external pack, then answer with another id.
+        loop {
+            match machine.poll(None, None).expect("poll") {
+                ScanStep::NeedRanges { target, ranges, .. } => {
+                    let bufs: Vec<Bytes> = ranges
+                        .iter()
+                        .map(|r| dyn_reader.read_range(r.clone()).expect("read"))
+                        .collect();
+                    machine.feed_ranges(target, bufs).expect("feed");
+                }
+                ScanStep::NeedPackOpen { pack_id: asked, .. } => {
+                    assert_eq!(asked, pack_id);
+                    let err = machine
+                        .feed_pack_open([0x42u8; 16], None)
+                        .expect_err("wrong pack id");
+                    assert!(matches!(err, FormatError::Corrupt { .. }), "{err:?}");
+                    break;
+                }
+                other => panic!("unexpected step {other:?}"),
+            }
+        }
+    }
+
+    /// Builds a `(id: Int64, input: Utf8?)` batch, the shape the reference's large-payload tests use.
+    #[cfg(feature = "write")]
+    fn id_input_batch(schema: &Arc<FormatSchema>, payloads: &[&str]) -> DecodedBatch {
+        use crate::column::{DecodedColumn, DecodedFlat, DecodedFlatColumn, Utf8Buffer};
+        let n = payloads.len();
+        DecodedBatch::try_new_all(
+            Arc::clone(schema),
+            vec![
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Int64((0..n as i64).collect()), None)
+                        .expect("id column"),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(payloads.iter().copied())
+                                .expect("utf8 buffer"),
+                        ),
+                        None,
+                    )
+                    .expect("input column"),
+                ),
+            ],
+            n,
+        )
+        .expect("batch")
+    }
+
+    /// Port of `pass13_fix_n2_take_rows_cdc_dedup_over_128_mib_splits_waves`: 160 rows of one
+    /// 1 MiB payload dedup to a tiny pack, but the logical column is over the 128 MiB target.
+    #[cfg(feature = "write")]
+    #[test]
+    fn take_rows_machine_cdc_dedup_over_128_mib_splits_waves() {
+        use crate::WriteProfile;
+        use crate::payload::pack::{ChunkPackBuilder, PackWriteOptions};
+        use crate::types::{FormatField, PhysicalType};
+        use crate::writer::{CetraWriter, test_spans_write_options};
+
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("id", PhysicalType::Int64, false),
+            FormatField::new("input", PhysicalType::Utf8, true),
+        ])
+        .expect("schema");
+        let base = "The quick brown fox jumps over the lazy dog in a structured observability span trace payload. ";
+        let mut one_mb = String::with_capacity(1024 * 1024 + 128);
+        let mut seq = 0u32;
+        while one_mb.len() < 1024 * 1024 {
+            one_mb.push_str(base);
+            one_mb.push_str(&format!("seg_{seq:05} "));
+            seq += 1;
+        }
+        one_mb.truncate(1024 * 1024);
+        let n_rows = 160usize;
+        let pack_id = [0x92u8; 16];
+        let mut opts = test_spans_write_options(WriteProfile::L1Compact);
+        opts.row_group_size = n_rows;
+        opts.mini_block_size = n_rows;
+        opts.pack_id = Some(pack_id);
+        let mut pack_builder = ChunkPackBuilder::new(pack_id, PackWriteOptions::default());
+        let mut file = Vec::new();
+        {
+            let payloads: Vec<&str> = vec![one_mb.as_str(); n_rows];
+            let batch = id_input_batch(&schema, &payloads);
+            let mut w = CetraWriter::new(
+                std::io::Cursor::new(&mut file),
+                Arc::clone(&schema),
+                opts,
+                Some(&mut pack_builder),
+            )
+            .expect("writer");
+            w.write_batch(&batch).expect("write");
+            w.finish().expect("finish");
+        }
+        let mut pack = Vec::new();
+        pack_builder.finish(&mut pack).expect("pack");
+        assert!(
+            pack.len() < 4 * 1024 * 1024,
+            "expected a CDC-deduplicated pack, got {} bytes",
+            pack.len()
+        );
+
+        let row_ids: Vec<u64> = (0..n_rows as u64).collect();
+        let (machine, reference) = run_parity(
+            &file,
+            Some((pack_id, &pack)),
+            &row_ids,
+            ScanRequest::default(),
+            1,
+        );
+        let waves = reference.result.as_ref().map_or(0, Vec::len);
+        assert!(waves >= 2, "expected a split take, got {waves} batch(es)");
+        // The tiny pack and file are cached whole on both sides: 0 GETs each, so compare exactly.
+        assert_eq!(machine.gets, reference.gets, "GETs must match the reader");
+    }
+
+    /// Port of `pass13_fix_m3_take_rows_large_l0_payload_splits_waves`: ~288 MiB of L0 payload in
+    /// one row group must split into sub-waves with the same batches and GETs as the reader.
+    #[cfg(feature = "write")]
+    #[test]
+    fn take_rows_machine_large_l0_payload_splits_waves() {
+        use crate::WriteProfile;
+        use crate::format::MAX_BATCH_DECODED_BYTES;
+        use crate::types::{FormatField, PhysicalType};
+        use crate::writer::{CetraWriter, test_spans_write_options};
+
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("id", PhysicalType::Int64, false),
+            FormatField::new("input", PhysicalType::Utf8, true),
+        ])
+        .expect("schema");
+        let n_rows = 180usize;
+        let mut rng = 0x1234_5678_9abc_def0u64;
+        let mut seed_block = String::with_capacity(32 * 1024);
+        for _ in 0..(32 * 1024) {
+            rng = rng
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            seed_block.push((b'a' + ((rng >> 56) as u8 % 26)) as char);
+        }
+        let payload_body = seed_block.repeat(50);
+        let payloads: Vec<String> = (0..n_rows)
+            .map(|i| format!("L0_ROW_{i:04}_{payload_body}"))
+            .collect();
+        let mut opts = test_spans_write_options(WriteProfile::L0Fast);
+        opts.row_group_size = 256;
+        opts.mini_block_size = 256;
+        opts.max_row_group_bytes = MAX_BATCH_DECODED_BYTES / 2;
+        let mut file = Vec::new();
+        {
+            let refs: Vec<&str> = payloads.iter().map(String::as_str).collect();
+            let batch = id_input_batch(&schema, &refs);
+            let mut w = CetraWriter::new(
+                std::io::Cursor::new(&mut file),
+                Arc::clone(&schema),
+                opts,
+                None,
+            )
+            .expect("writer");
+            w.write_batch(&batch).expect("write");
+            w.finish().expect("finish");
+        }
+        let row_ids: Vec<u64> = (0..n_rows as u64).collect();
+        let (machine, reference) = run_parity(&file, None, &row_ids, ScanRequest::default(), 1);
+        let waves = reference.result.as_ref().map_or(0, Vec::len);
+        assert!(waves >= 2, "expected a split take, got {waves} batch(es)");
+        assert!(reference.gets > 0, "the reference must issue GETs");
+        assert!(
+            machine.gets <= reference.gets,
+            "the machine must not add GETs"
+        );
+    }
+
+    /// Port of `field_paths_prunes_unreferenced_struct_children_io`: `messages` is a
+    /// `List<Struct<role, content>>` whose `content` is an external payload. The take matches the
+    /// reader with the full projection and with `field_paths` pruning `content`.
+    #[cfg(feature = "write")]
+    #[test]
+    fn take_rows_machine_nested_list_struct_payload_matches_reader_with_field_paths() {
+        use crate::WriteProfile;
+        use crate::bitmap::Bitmap;
+        use crate::column::{DecodedColumn, DecodedFlat, DecodedFlatColumn, Utf8Buffer};
+        use crate::payload::pack::{ChunkPackBuilder, PackWriteOptions};
+        use crate::types::{FormatField, PhysicalType};
+        use crate::writer::{CetraWriter, WriteOptions};
+
+        let msg_fields = vec![
+            FormatField::new("role", PhysicalType::Utf8, false),
+            FormatField::new("content", PhysicalType::Utf8, true),
+        ];
+        let msg_struct_dt = PhysicalType::Struct(msg_fields.clone());
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("id", PhysicalType::Int64, false),
+            FormatField::new(
+                "messages",
+                PhysicalType::List(Box::new(msg_struct_dt.clone())),
+                true,
+            ),
+        ])
+        .expect("schema");
+
+        // Rows 0..16 are NULL lists, rows 16..32 are empty lists, rows 32..48 hold one message each.
+        let n = 48usize;
+        let mut list_nulls = Bitmap::new_ones(n);
+        for r in 0..16 {
+            list_nulls.set(r, false).expect("null bit");
+        }
+        let mut offsets = Vec::with_capacity(n + 1);
+        offsets.push(0u32);
+        let mut roles: Vec<&str> = Vec::new();
+        let mut contents: Vec<String> = Vec::new();
+        for r in 0..n {
+            if r >= 32 {
+                roles.push(if r % 2 == 0 { "user" } else { "assistant" });
+                // 96 KiB of pseudo-random letters per row: most chunks lie outside the pack's retained tail.
+                let body: String = noise_bytes(r, 96 * 1024)
+                    .iter()
+                    .map(|b| char::from(b'a' + b % 26))
+                    .collect();
+                contents.push(format!("LARGE_PAYLOAD_BODY_{r}_{body}"));
+            }
+            offsets.push(roles.len() as u32);
+        }
+        let content_refs: Vec<&str> = contents.iter().map(String::as_str).collect();
+        let content_nulls = Bitmap::new_ones(contents.len());
+        let struct_col = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Struct {
+                    fields: msg_fields,
+                    columns: vec![
+                        DecodedColumn::Flat(
+                            DecodedFlatColumn::try_new(
+                                DecodedFlat::Utf8(
+                                    Utf8Buffer::try_from_slices(roles).expect("role buffer"),
+                                ),
+                                None,
+                            )
+                            .expect("role column"),
+                        ),
+                        DecodedColumn::Flat(
+                            DecodedFlatColumn::try_new(
+                                DecodedFlat::Utf8(
+                                    Utf8Buffer::try_from_slices(content_refs)
+                                        .expect("content buffer"),
+                                ),
+                                Some(content_nulls),
+                            )
+                            .expect("content column"),
+                        ),
+                    ],
+                    row_count: contents.len(),
+                },
+                None,
+            )
+            .expect("struct column"),
+        );
+        let batch = DecodedBatch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Int64((0..n as i64).collect()), None)
+                        .expect("id column"),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::List {
+                            item_type: msg_struct_dt,
+                            offsets,
+                            values: Box::new(struct_col),
+                        },
+                        Some(list_nulls),
+                    )
+                    .expect("list column"),
+                ),
+            ],
+            n,
+        )
+        .expect("batch");
+
+        let pack_id = [0x51u8; 16];
+        let mut pack_builder = ChunkPackBuilder::new(pack_id, PackWriteOptions::default());
+        let mut opts = WriteOptions::new(WriteProfile::L1Compact);
+        opts.pack_id = Some(pack_id);
+        opts.mini_block_size = 16;
+        opts.row_group_size = n;
+        opts.payload_cols = vec!["messages.content".to_owned()];
+        let mut file = Vec::new();
+        {
+            let mut w = CetraWriter::new(
+                std::io::Cursor::new(&mut file),
+                Arc::clone(&schema),
+                opts,
+                Some(&mut pack_builder),
+            )
+            .expect("writer");
+            w.write_batch(&batch).expect("write");
+            w.finish().expect("finish");
+        }
+        let mut pack = Vec::new();
+        pack_builder.finish(&mut pack).expect("pack");
+        let rows: Vec<u64> = vec![40, 3, 20, 33, 47, 0, 16, 45];
+
+        let (machine, reference) = run_parity(
+            &file,
+            Some((pack_id, &pack)),
+            &rows,
+            ScanRequest::default(),
+            1,
+        );
+        assert!(reference.result.as_ref().is_ok_and(|b| !b.is_empty()));
+        assert!(reference.gets > 0, "the reference must read the payload");
+        assert!(machine.gets > 0, "the machine must read the payload");
+
+        let pruned = ScanRequest {
+            field_paths: HashMap::from([("messages".to_owned(), vec!["role".to_owned()])]),
+            ..ScanRequest::default()
+        };
+        let (machine, reference) = run_parity(&file, Some((pack_id, &pack)), &rows, pruned, 1);
+        assert!(reference.result.as_ref().is_ok_and(|b| !b.is_empty()));
+        assert!(
+            machine.gets <= reference.gets,
+            "the machine must not add GETs"
+        );
+    }
+
+    /// Port of the writer's spilled-lazy-index layout (writer/tests.rs, the prefetch-floor case): a
+    /// `Dict` index spills before the tail prefetch floor and a `NarrowTrigram` index lies inside it.
+    /// The take projects the dict-encoded column and must match the reader with the same GETs.
+    #[cfg(feature = "write")]
+    #[test]
+    fn take_rows_machine_spilled_lazy_dict_matches_reader() {
+        use crate::WriteProfile;
+        use crate::column::{DecodedColumn, DecodedFlat, DecodedFlatColumn, Utf8Buffer};
+        use crate::format::{DEFAULT_TAIL_HINT, LazyIndexKind};
+        use crate::types::{FormatField, PhysicalType};
+        use crate::writer::{CetraWriter, WriteOptions};
+
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("big_dict", PhysicalType::Utf8, false),
+            FormatField::new("trigram_col", PhysicalType::Utf8, false),
+        ])
+        .expect("schema");
+        // 7,500 distinct incompressible 60-character strings, each repeated 4 times.
+        let distinct_count = 7_500usize;
+        let rows_count = distinct_count * 4;
+        let distinct: Vec<String> = (0..distinct_count)
+            .map(|i| {
+                noise_bytes(i, 30)
+                    .iter()
+                    .flat_map(|b| {
+                        [b >> 4, b & 0xF].map(|d| char::from_digit(u32::from(d), 16).unwrap_or('0'))
+                    })
+                    .collect()
+            })
+            .collect();
+        let dict_vals: Vec<&str> = (0..rows_count)
+            .map(|i| distinct[i % distinct_count].as_str())
+            .collect();
+        let trigram_vals: Vec<String> = (0..rows_count)
+            .map(|i| {
+                format!(
+                    "worker.op_{i}_svc_{}_reg_{}_xyz",
+                    i.wrapping_mul(2_654_435_761) % 1_000,
+                    i % 37
+                )
+            })
+            .collect();
+        let batch = DecodedBatch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(Utf8Buffer::try_from_slices(dict_vals).expect("dict")),
+                        None,
+                    )
+                    .expect("dict column"),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(trigram_vals.iter().map(String::as_str))
+                                .expect("trigram"),
+                        ),
+                        None,
+                    )
+                    .expect("trigram column"),
+                ),
+            ],
+            rows_count,
+        )
+        .expect("batch");
+
+        let mut opts = WriteOptions::new(WriteProfile::L1Compact);
+        opts.bloom_cols.clear();
+        opts.hot_bloom_col = None;
+        opts.narrow_trigram_cols = vec!["trigram_col".to_owned()];
+        let mut file = Vec::new();
+        let mut writer = CetraWriter::new(
+            std::io::Cursor::new(&mut file),
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .expect("writer");
+        writer.write_batch(&batch).expect("write");
+        let (_, stats, written_meta, _) = writer.finish_with_meta().expect("finish");
+
+        // The placement facts of the writer's prefetch-floor case.
+        assert!(stats.lazy_index_bytes > u64::from(DEFAULT_TAIL_HINT));
+        let floor = written_meta
+            .file_len
+            .saturating_sub(u64::from(DEFAULT_TAIL_HINT));
+        let dict_idx = written_meta
+            .lazy_dir
+            .iter()
+            .position(|e| e.kind == LazyIndexKind::Dict)
+            .expect("spilled Dict entry");
+        let trigram_idx = written_meta
+            .lazy_dir
+            .iter()
+            .position(|e| e.kind == LazyIndexKind::NarrowTrigram)
+            .expect("NarrowTrigram entry");
+        assert!(written_meta.lazy_dir[dict_idx].offset < floor);
+        assert!(written_meta.lazy_dir[trigram_idx].offset >= floor);
+        assert!(!written_meta.inline_lazy.contains_key(&dict_idx));
+
+        let rows: Vec<u64> = (0..rows_count as u64)
+            .step_by(997)
+            .chain([5, 7, 5])
+            .collect();
+        let (machine, reference) = run_parity(&file, None, &rows, ScanRequest::default(), 1);
+        assert!(reference.result.as_ref().is_ok_and(|b| !b.is_empty()));
+        assert!(reference.gets > 0, "the reference must read the blocks");
+        assert_eq!(
+            machine.gets, reference.gets,
+            "the dict bytes must ride the same waves as the blocks"
+        );
+    }
+}

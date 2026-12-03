@@ -103,6 +103,7 @@ pub use reader::{
     InMemoryPackResolver, MapReadMode, PackResolver, Predicate, ScanRequest, SubstringQuery,
     TimeRange, TopKSpec,
 };
+pub use sans_io::{IoTarget, ScanStep, TakeRowsMachine, drive_take_sync};
 pub use sans_io::{
     OpenMachine, OpenStep, OpenedCetraMeta, OpenedPackToc, PackFetchMachine, PackFetchStep,
     PackOpenMachine, PackOpenStep, PackSearchMachine, PackSearchOutput, PackSearchStep,

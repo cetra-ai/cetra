@@ -3142,7 +3142,7 @@ pub struct ChunkPackReader {
     reader: Arc<dyn RangeReader>,
     toc: Arc<PackToc>,
     data_end: u64,
-    retained_tail_start: Option<u64>,
+    retained_tail: Option<(u64, Bytes)>,
     inline_dict_framed: Option<Bytes>,
     inline_posting: Option<Bytes>,
     inline_trigram: Option<Bytes>,
@@ -3673,7 +3673,7 @@ impl ChunkPackReader {
             inline_trigram,
             inline_edge_table,
         } = opened;
-        let retained_tail_start = retained_tail.as_ref().map(|(s, _)| *s);
+        let retained_tail_kept = retained_tail.clone();
         let (reader, copy_inline): (Arc<dyn RangeReader>, bool) = match retained_tail {
             Some((tail_start, tail)) => (
                 Arc::new(crate::io::TailCachedReader::new(reader, tail_start, tail)?),
@@ -3692,7 +3692,7 @@ impl ChunkPackReader {
             reader,
             toc,
             data_end,
-            retained_tail_start,
+            retained_tail: retained_tail_kept,
             inline_dict_framed: own(inline_dict_framed),
             inline_posting: own(inline_posting),
             inline_trigram: own(inline_trigram),
@@ -3726,7 +3726,7 @@ impl ChunkPackReader {
             reader,
             toc,
             data_end,
-            retained_tail_start: None,
+            retained_tail: None,
             inline_dict_framed: None,
             inline_posting: None,
             inline_trigram: None,
@@ -3757,7 +3757,7 @@ impl ChunkPackReader {
         &self,
         ranges: &[Range<u64>],
     ) -> Result<Vec<Bytes>, FormatError> {
-        let plan = plan_pack_coalesced_ranges(ranges, self.retained_tail_start)?;
+        let plan = plan_pack_coalesced_ranges(ranges, self.retained_tail_start())?;
         if plan.spans.is_empty() {
             return Ok(vec![Bytes::new(); ranges.len()]);
         }
@@ -4109,7 +4109,21 @@ impl ChunkPackReader {
 
     /// Start of the retained pack tail, when the pack keeps one (`None` otherwise).
     pub(crate) fn retained_tail_start(&self) -> Option<u64> {
-        self.retained_tail_start
+        self.retained_tail.as_ref().map(|(start, _)| *start)
+    }
+
+    /// Reconstructs an [`OpenedPackToc`] view (O(1) `Arc`/`Bytes` clones) for Sans-I/O sync drivers.
+    pub(crate) fn opened_pack_toc(&self) -> OpenedPackToc {
+        OpenedPackToc {
+            toc: Arc::clone(&self.toc),
+            file_len: self.reader.file_len(),
+            data_end: self.data_end,
+            retained_tail: self.retained_tail.clone(),
+            inline_dict_framed: self.inline_dict_framed.clone(),
+            inline_posting: self.inline_posting.clone(),
+            inline_trigram: self.inline_trigram.clone(),
+            inline_edge_table: self.inline_edge_table.clone(),
+        }
     }
 
     /// The inline `PB02` posting section, when the pack carries one in its tail.
@@ -8375,7 +8389,7 @@ pub(crate) mod tests {
 
     /// The `pass13a` pack: a posting index, trigram skip section, EB01 and edge table all sit inside the
     /// default tail hint, with boundary tracking so the EB01 section is present.
-    fn pass13a_style_pack_bytes() -> Vec<u8> {
+    pub(crate) fn pass13a_style_pack_bytes() -> Vec<u8> {
         let opts = PackWriteOptions {
             codec: test_codec(),
             zstd_level: 1,
@@ -9095,7 +9109,7 @@ pub(crate) mod tests {
         let remote_pack =
             ChunkPackReader::open_with_tail_hint(rec_remote.clone(), Some(256 * 1024)).unwrap();
         let tail_start = remote_pack
-            .retained_tail_start
+            .retained_tail_start()
             .expect("remote pack must retain tail_start");
         rec_remote.take_calls();
 
@@ -9206,7 +9220,7 @@ pub(crate) mod tests {
         let rec_local = Arc::new(RecordingPackReader::new(pack_bytes.clone(), false));
         let local_pack =
             ChunkPackReader::open_with_tail_hint(rec_local.clone(), Some(256 * 1024)).unwrap();
-        assert!(local_pack.retained_tail_start.is_none());
+        assert!(local_pack.retained_tail_start().is_none());
         rec_local.take_calls();
         let (local_out, _) = local_pack
             .fetch_frames_and_dict(&[r_a.clone(), r_b.clone()], 2, None, false)
@@ -9351,14 +9365,14 @@ pub(crate) mod tests {
         let p_rem_small = ChunkPackReader::open(rec_rem_small.clone()).unwrap();
         let expected_384 = (small_len - u64::from(PACK_REMOTE_SMALL_TAIL_HINT))..small_len;
         assert_eq!(rec_rem_small.take_calls(), vec![expected_384.clone()]);
-        assert_eq!(p_rem_small.retained_tail_start, Some(expected_384.start));
+        assert_eq!(p_rem_small.retained_tail_start(), Some(expected_384.start));
 
         // 2. Non-remote + tail_hint=None + file_len <= 4 MiB -> keeps 256 KiB default hint!
         let rec_loc_small = Arc::new(TailRecorder::new(small_pack.clone(), false));
         let p_loc_small = ChunkPackReader::open(rec_loc_small.clone()).unwrap();
         let expected_256_small = (small_len - u64::from(PACK_DEFAULT_TAIL_HINT))..small_len;
         assert_eq!(rec_loc_small.take_calls(), vec![expected_256_small]);
-        assert_eq!(p_loc_small.retained_tail_start, None);
+        assert_eq!(p_loc_small.retained_tail_start(), None);
 
         // 3. Remote + explicit Some(128 KiB) + file_len <= 4 MiB -> honors explicit 128 KiB hint!
         let rec_rem_explicit = Arc::new(TailRecorder::new(small_pack, true));
@@ -9367,7 +9381,10 @@ pub(crate) mod tests {
                 .unwrap();
         let expected_128 = (small_len - 128 * 1024)..small_len;
         assert_eq!(rec_rem_explicit.take_calls(), vec![expected_128.clone()]);
-        assert_eq!(p_rem_explicit.retained_tail_start, Some(expected_128.start));
+        assert_eq!(
+            p_rem_explicit.retained_tail_start(),
+            Some(expected_128.start)
+        );
 
         // 4. Remote + tail_hint=None + file_len > 4 MiB -> keeps 256 KiB default hint!
         let large_pack = build_uncompressed_pack(17, 256 * 1024);
@@ -9378,7 +9395,7 @@ pub(crate) mod tests {
         let expected_256_large = (large_len - u64::from(PACK_DEFAULT_TAIL_HINT))..large_len;
         assert_eq!(rec_rem_large.take_calls(), vec![expected_256_large.clone()]);
         assert_eq!(
-            p_rem_large.retained_tail_start,
+            p_rem_large.retained_tail_start(),
             Some(expected_256_large.start)
         );
     }
@@ -10040,7 +10057,7 @@ pub(crate) mod tests {
         });
         let p_small = ChunkPackReader::open(rec_small.clone()).unwrap();
         assert_eq!(*rec_small.calls.lock().unwrap(), vec![0..slen]);
-        assert_eq!(p_small.retained_tail_start, Some(0));
+        assert_eq!(p_small.retained_tail_start(), Some(0));
         let _ = p_small.read_chunks(&[0, 3]).unwrap();
         assert_eq!(rec_small.calls.lock().unwrap().len(), 1);
 
@@ -12275,7 +12292,7 @@ pub(crate) mod tests {
             local_default.clone(),
         )
         .unwrap();
-        assert!(local_pack.retained_tail_start.is_none());
+        assert!(local_pack.retained_tail_start().is_none());
         let got = local_pack.read_chunks(&all_ids).unwrap();
         for (i, exp) in expected.iter().enumerate() {
             assert_eq!(got[&(i as u32)], *exp);

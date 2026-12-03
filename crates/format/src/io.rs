@@ -337,6 +337,282 @@ impl RangeReader for TailCachedReader {
 }
 
 /// Zero-copy in-memory [`RangeReader`] backed by [`Bytes`].
+/// In-memory [`RangeReader`] serving exact pre-staged byte ranges and an optional immutable
+/// `retained_tail`, failing with `FormatError::Corrupt { reason: "unstaged byte range" }` on any
+/// un-staged read. Always reports `supports_parallel_local_reads() == false`.
+///
+/// Manual privacy-safe `fmt::Debug` logs `file_len`, `is_remote`, `retained_tail_len` and
+/// `staged_count` only, never the byte contents.
+pub(crate) struct StagedRangeReader {
+    file_len: u64,
+    is_remote: bool,
+    retained_tail: Option<(u64, Bytes)>,
+    staged: Mutex<Vec<(Range<u64>, Bytes)>>,
+}
+
+impl fmt::Debug for StagedRangeReader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let staged_count = self.staged.lock().unwrap_or_else(|p| p.into_inner()).len();
+        f.debug_struct("StagedRangeReader")
+            .field("file_len", &self.file_len)
+            .field("is_remote", &self.is_remote)
+            .field(
+                "retained_tail_len",
+                &self.retained_tail.as_ref().map(|(_, t)| t.len()),
+            )
+            .field("staged_count", &staged_count)
+            .finish()
+    }
+}
+
+/// Sorts `intervals` by start and merges overlapping or adjacent ones.
+fn merge_intervals(mut intervals: Vec<Range<u64>>) -> Vec<Range<u64>> {
+    intervals.sort_by_key(|r| r.start);
+    let mut merged: Vec<Range<u64>> = Vec::with_capacity(intervals.len());
+    for r in intervals {
+        match merged.last_mut() {
+            Some(last) if r.start <= last.end => last.end = last.end.max(r.end),
+            _ => merged.push(r),
+        }
+    }
+    merged
+}
+
+impl StagedRangeReader {
+    /// Validates that `retained_tail` (if `Some((tail_start, tail))`) does not overflow `u64`
+    /// (`BoundsExceeded`) and satisfies `tail_start + tail.len() <= file_len` (`Corrupt`, matching
+    /// `TailCachedReader::new`). Normalizes an empty `tail` to `None` so `retained_tail_start()`
+    /// never returns `Some` for 0 bytes.
+    pub(crate) fn new(
+        file_len: u64,
+        is_remote: bool,
+        retained_tail: Option<(u64, Bytes)>,
+    ) -> Result<Self, FormatError> {
+        let retained_tail = match retained_tail {
+            Some((tail_start, tail)) => {
+                let tail_end = tail_start.checked_add(tail.len() as u64).ok_or(
+                    FormatError::BoundsExceeded {
+                        reason: "staged tail end overflows u64",
+                    },
+                )?;
+                if tail_end > file_len {
+                    return Err(FormatError::Corrupt {
+                        reason: "staged tail extends past file_len",
+                    });
+                }
+                if tail.is_empty() {
+                    None
+                } else {
+                    Some((tail_start, tail))
+                }
+            }
+            None => None,
+        };
+        Ok(Self {
+            file_len,
+            is_remote,
+            retained_tail,
+            staged: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// Start of the retained tail, when one is held (never `Some` for an empty tail).
+    pub(crate) fn retained_tail_start(&self) -> Option<u64> {
+        self.retained_tail.as_ref().map(|(start, _)| *start)
+    }
+
+    /// Returns the clipped overlap of the retained tail with `range` as `(overlap_start, slice)`.
+    /// Uses the exact `tail_start..tail_start + tail.len()` extent, never assuming the tail ends
+    /// at `file_len`. Returns `None` when there is no tail or the overlap is empty.
+    pub(crate) fn retained_tail_slice(&self, range: &Range<u64>) -> Option<(u64, Bytes)> {
+        let (tail_start, tail) = self.retained_tail.as_ref()?;
+        // `tail_start + tail.len()` was checked in `new`, so this cannot overflow.
+        let tail_end = *tail_start + tail.len() as u64;
+        let ov_start = range.start.max(*tail_start);
+        let ov_end = range.end.min(tail_end);
+        if ov_start >= ov_end {
+            return None;
+        }
+        let rel_start = usize::try_from(ov_start - *tail_start).ok()?;
+        let rel_end = usize::try_from(ov_end - *tail_start).ok()?;
+        Some((ov_start, tail.slice(rel_start..rel_end)))
+    }
+
+    /// Sorted, merged intervals covered by the retained tail and every staged range.
+    fn covered_intervals(&self, staged: &[(Range<u64>, Bytes)]) -> Vec<Range<u64>> {
+        let mut covered: Vec<Range<u64>> = Vec::with_capacity(staged.len() + 1);
+        if let Some((tail_start, tail)) = &self.retained_tail {
+            covered.push(*tail_start..*tail_start + tail.len() as u64);
+        }
+        covered.extend(staged.iter().map(|(r, _)| r.clone()));
+        merge_intervals(covered)
+    }
+
+    /// Validates every range against `0..=file_len` and returns the sorted, non-overlapping
+    /// sub-ranges not covered by the retained tail or any staged range. Missing sub-ranges that
+    /// overlap or touch are merged, and uncovered gaps are never bridged.
+    pub(crate) fn missing_subranges(
+        &self,
+        ranges: &[Range<u64>],
+    ) -> Result<Vec<Range<u64>>, FormatError> {
+        let staged = self.staged.lock().unwrap_or_else(|p| p.into_inner());
+        let covered = self.covered_intervals(&staged);
+        let mut missing: Vec<Range<u64>> = Vec::new();
+        for r in ranges {
+            validate_range(r, self.file_len)?;
+            if r.start == r.end {
+                continue;
+            }
+            let mut cursor = r.start;
+            let first = covered.partition_point(|c| c.end <= r.start);
+            for c in &covered[first..] {
+                if c.start >= r.end || cursor >= r.end {
+                    break;
+                }
+                if c.start > cursor {
+                    missing.push(cursor..c.start);
+                }
+                cursor = cursor.max(c.end);
+            }
+            if cursor < r.end {
+                missing.push(cursor..r.end);
+            }
+        }
+        Ok(merge_intervals(missing))
+    }
+
+    /// Atomically validates `ranges.len() == bufs.len()`, every range against `0..=file_len`, and
+    /// `buf.len() == range.len()` (`Corrupt` on mismatch) before mutating the staged set. Then
+    /// appends each non-empty `(range, buf)`.
+    pub(crate) fn insert_ranges(
+        &self,
+        ranges: &[Range<u64>],
+        bufs: Vec<Bytes>,
+    ) -> Result<(), FormatError> {
+        if ranges.len() != bufs.len() {
+            return Err(FormatError::Corrupt {
+                reason: "staged range and buffer counts differ",
+            });
+        }
+        for (r, buf) in ranges.iter().zip(&bufs) {
+            validate_range(r, self.file_len)?;
+            if buf.len() as u64 != r.end - r.start {
+                return Err(FormatError::Corrupt {
+                    reason: "staged buffer length does not match its range",
+                });
+            }
+        }
+        let mut staged = self.staged.lock().unwrap_or_else(|p| p.into_inner());
+        for (r, buf) in ranges.iter().zip(bufs) {
+            if r.start < r.end {
+                staged.push((r.clone(), buf));
+            }
+        }
+        Ok(())
+    }
+
+    /// Drops all transient staged ranges while preserving the retained tail.
+    pub(crate) fn clear_staged(&self) {
+        self.staged
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+    }
+}
+
+impl RangeReader for StagedRangeReader {
+    fn file_len(&self) -> u64 {
+        self.file_len
+    }
+
+    fn is_remote(&self) -> bool {
+        self.is_remote
+    }
+
+    fn supports_parallel_local_reads(&self) -> bool {
+        false
+    }
+
+    fn read_range(&self, range: Range<u64>) -> Result<Bytes, FormatError> {
+        validate_range(&range, self.file_len)?;
+        if range.start == range.end {
+            return Ok(Bytes::new());
+        }
+        let len =
+            usize::try_from(range.end - range.start).map_err(|_| FormatError::BoundsExceeded {
+                reason: "staged range length overflows usize",
+            })?;
+        // Zero-copy hit inside the retained tail.
+        if let Some((tail_start, tail)) = &self.retained_tail {
+            let tail_end = *tail_start + tail.len() as u64;
+            if range.start >= *tail_start && range.end <= tail_end {
+                let rel_start = usize::try_from(range.start - *tail_start).map_err(|_| {
+                    FormatError::BoundsExceeded {
+                        reason: "tail slice start overflows usize",
+                    }
+                })?;
+                return Ok(tail.slice(rel_start..rel_start + len));
+            }
+        }
+        let staged = self.staged.lock().unwrap_or_else(|p| p.into_inner());
+        // Zero-copy hit inside one staged buffer.
+        for (r, buf) in staged.iter() {
+            if range.start >= r.start && range.end <= r.end {
+                let rel_start = usize::try_from(range.start - r.start).map_err(|_| {
+                    FormatError::BoundsExceeded {
+                        reason: "staged slice start overflows usize",
+                    }
+                })?;
+                if rel_start + len > buf.len() {
+                    return Err(FormatError::Corrupt {
+                        reason: "unstaged byte range",
+                    });
+                }
+                return Ok(buf.slice(rel_start..rel_start + len));
+            }
+        }
+        // Straddling or adjacent pieces: walk the sorted pieces and assemble the bytes.
+        let mut pieces: Vec<(u64, &Bytes)> = Vec::with_capacity(staged.len() + 1);
+        if let Some((tail_start, tail)) = &self.retained_tail {
+            pieces.push((*tail_start, tail));
+        }
+        pieces.extend(staged.iter().map(|(r, buf)| (r.start, buf)));
+        pieces.sort_by_key(|(start, _)| *start);
+        let mut buf = BytesMut::with_capacity(len);
+        let mut cursor = range.start;
+        for (piece_start, piece) in pieces {
+            if cursor >= range.end || piece_start > cursor {
+                break;
+            }
+            let piece_end = piece_start + piece.len() as u64;
+            if piece_end <= cursor {
+                continue;
+            }
+            let take_end = piece_end.min(range.end);
+            let rel_start =
+                usize::try_from(cursor - piece_start).map_err(|_| FormatError::BoundsExceeded {
+                    reason: "staged piece offset overflows usize",
+                })?;
+            let rel_end = usize::try_from(take_end - piece_start).map_err(|_| {
+                FormatError::BoundsExceeded {
+                    reason: "staged piece offset overflows usize",
+                }
+            })?;
+            let bytes = piece.get(rel_start..rel_end).ok_or(FormatError::Corrupt {
+                reason: "unstaged byte range",
+            })?;
+            buf.extend_from_slice(bytes);
+            cursor = take_end;
+        }
+        if cursor < range.end {
+            return Err(FormatError::Corrupt {
+                reason: "unstaged byte range",
+            });
+        }
+        Ok(buf.freeze())
+    }
+}
+
 #[derive(Clone)]
 pub struct SliceReader {
     data: Bytes,
@@ -1421,6 +1697,127 @@ mod tests {
             out.push(((i * 31 + (i >> 8) * 17) & 0xFF) as u8);
         }
         out
+    }
+
+    #[test]
+    #[allow(
+        clippy::single_range_in_vec_init,
+        reason = "the staged reader takes slices of ranges; single-range calls are the point"
+    )]
+    fn staged_range_reader_serves_tail_staged_straddling_missing_and_rejects_unstaged() {
+        let data: Vec<u8> = (0..100u8).collect();
+        let whole = |r: Range<u64>| Bytes::copy_from_slice(&data[r.start as usize..r.end as usize]);
+
+        // Bounds validation: tail past file_len, and u64 overflow.
+        let past_end = StagedRangeReader::new(100, false, Some((95, Bytes::from(vec![0u8; 10]))));
+        assert!(matches!(past_end, Err(FormatError::Corrupt { .. })));
+        let overflow =
+            StagedRangeReader::new(100, false, Some((u64::MAX, Bytes::from_static(b"ab"))));
+        assert!(matches!(overflow, Err(FormatError::BoundsExceeded { .. })));
+
+        // An empty tail normalizes to None, even when it sits at file_len.
+        let empty = StagedRangeReader::new(100, false, Some((100, Bytes::new()))).unwrap();
+        assert_eq!(empty.retained_tail_start(), None);
+
+        // Tail covering 60..100 (ends at file_len).
+        let r = StagedRangeReader::new(100, true, Some((60, whole(60..100)))).unwrap();
+        assert_eq!(r.file_len(), 100);
+        assert!(r.is_remote());
+        assert!(!r.supports_parallel_local_reads());
+        assert_eq!(r.retained_tail_start(), Some(60));
+        // Zero-copy tail hit, and empty range without any staging.
+        assert_eq!(r.read_range(62..70).unwrap(), whole(62..70));
+        assert_eq!(r.read_range(5..5).unwrap(), Bytes::new());
+
+        // Tail slice clipping uses the exact tail extent.
+        assert_eq!(r.retained_tail_slice(&(50..70)), Some((60, whole(60..70))));
+        assert_eq!(r.retained_tail_slice(&(0..60)), None);
+        assert_eq!(
+            r.retained_tail_slice(&(90..200)),
+            Some((90, whole(90..100)))
+        );
+
+        // A tail that ends before file_len is clipped at its own end, not at file_len.
+        let short_tail = StagedRangeReader::new(100, false, Some((20, whole(20..30)))).unwrap();
+        assert_eq!(
+            short_tail.retained_tail_slice(&(25..40)),
+            Some((25, whole(25..30)))
+        );
+
+        // Missing sub-ranges: the tail covers 60..100 and nothing else is staged.
+        assert_eq!(
+            r.missing_subranges(&[0..10, 55..65, 70..80]).unwrap(),
+            vec![0..10, 55..60]
+        );
+        assert!(matches!(
+            r.missing_subranges(&[90..101]),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // Atomic insert: a bad buffer length leaves the staged set unchanged.
+        r.insert_ranges(&[10..20], vec![whole(10..20)]).unwrap();
+        let bad = r.insert_ranges(
+            &[30..35, 40..45],
+            vec![whole(30..35), Bytes::from_static(b"ab")],
+        );
+        assert!(matches!(bad, Err(FormatError::Corrupt { .. })));
+        assert_eq!(r.missing_subranges(&[30..35]).unwrap(), vec![30..35]);
+        assert!(matches!(
+            r.insert_ranges(&[10..20, 30..35], vec![whole(10..20)]),
+            Err(FormatError::Corrupt { .. })
+        ));
+        assert!(matches!(
+            r.insert_ranges(&[90..120], vec![Bytes::new()]),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // Staged pieces 40..55 and 55..60 plus the tail 60..100 serve a straddling read.
+        r.insert_ranges(&[40..55, 55..60], vec![whole(40..55), whole(55..60)])
+            .unwrap();
+        assert_eq!(r.read_range(50..70).unwrap(), whole(50..70));
+        assert_eq!(r.read_range(41..45).unwrap(), whole(41..45));
+        // Covered: staged 10..20, staged 40..60 (two pieces) and the tail 60..100.
+        assert_eq!(r.missing_subranges(&[0..100]).unwrap(), vec![0..10, 20..40]);
+        // Gaps are never bridged: two separate missing sub-ranges stay separate.
+        assert_eq!(
+            r.missing_subranges(&[0..10, 20..30]).unwrap(),
+            vec![0..10, 20..30]
+        );
+
+        // An uncovered byte inside the request is rejected, never zero-filled.
+        assert!(matches!(
+            r.read_range(35..45),
+            Err(FormatError::Corrupt {
+                reason: "unstaged byte range"
+            })
+        ));
+        assert!(matches!(
+            r.read_range(0..10),
+            Err(FormatError::Corrupt {
+                reason: "unstaged byte range"
+            })
+        ));
+        assert!(matches!(
+            r.read_range(90..101),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // Debug logs counts only, never the bytes.
+        let debug = format!("{r:?}");
+        assert!(debug.contains("staged_count: 3"));
+        assert!(debug.contains("retained_tail_len: Some(40)"));
+
+        // clear_staged drops transient bytes and keeps the retained tail.
+        r.clear_staged();
+        assert_eq!(r.retained_tail_start(), Some(60));
+        assert_eq!(r.read_range(62..70).unwrap(), whole(62..70));
+        assert!(matches!(
+            r.read_range(45..50),
+            Err(FormatError::Corrupt {
+                reason: "unstaged byte range"
+            })
+        ));
+        assert_eq!(r.missing_subranges(&[40..60]).unwrap(), vec![40..60]);
     }
 
     #[test]
