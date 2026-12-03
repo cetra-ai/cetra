@@ -89,6 +89,29 @@ export default defineConfig({
                     },
                   ],
                 },
+                {
+                  label: "Tracing & Analytics",
+                  items: [
+                    { label: "Inspecting traces", link: "/docs/tracing/inspecting-traces/" },
+                    { label: "Sessions & users", link: "/docs/tracing/sessions-and-users/" },
+                    {
+                      label: "Metadata, tags & releases",
+                      link: "/docs/tracing/metadata-tags-releases/",
+                    },
+                    {
+                      label: "Search, filters & saved views",
+                      link: "/docs/tracing/search-and-filters/",
+                    },
+                    { label: "SQL analytics", link: "/docs/tracing/sql-analytics/" },
+                    { label: "Dashboards", link: "/docs/tracing/dashboards/" },
+                    { label: "Cost & tokens", link: "/docs/tracing/cost-and-tokens/" },
+                    { label: "Media", link: "/docs/tracing/media/" },
+                    {
+                      label: "Privacy, masking & sampling",
+                      link: "/docs/tracing/privacy-and-sampling/",
+                    },
+                  ],
+                },
                 { label: "Changelog", link: "/docs/platform/changelog/" },
               ],
             },

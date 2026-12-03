@@ -1,0 +1,99 @@
+---
+title: Dashboards
+description: Monitor volume, latency, errors, scores, and spend using the built-in Overview dashboard and custom visual dashboards with drill-down to traces.
+---
+
+import { Image } from "astro:assets";
+import { Aside } from "@astrojs/starlight/components";
+import dashboardCustom from "../../../../assets/screenshots/dashboard-custom.png";
+import dashboardOverview from "../../../../assets/screenshots/dashboard-overview.png";
+
+Dashboards give your team a live operational view of a project — volume, error rates, p95 latency, time to first token, evaluation scores, and USD spend — with one-click drill-down back to the underlying traces and spans. Every project starts with a ready-to-use **Overview** dashboard, and Members can customize it or build additional project dashboards from templates or from scratch.
+
+## The built-in Overview dashboard
+
+Open **Dashboard** (`g` then `d`) to see the default 17-widget Overview layout:
+
+<Image src={dashboardOverview} alt="Built-in Overview dashboard showing five top KPI number tiles with period-over-period deltas and time-series charts for traces, tokens, error rate, and scores." />
+
+- **Top KPI strip (5 Number tiles):** `Traces`, `Error rate`, `p95 latency`, `Cost`, and `Tokens`. Each tile shows a sparkline and a percentage delta against the immediately preceding period of the same length (hover for the prior period's exact figure; rising error rate, latency, or cost highlights as a warning).
+- **Operational & quality charts (12 widgets):** `Traces & errors`, `Tokens by type` (input, output, cache read, cache write), `Error rate` (with low-volume bucket fading below 5 traces), `Scores` (small multiples by score name), `Latency` (p50/p95/p99), `LLM latency by model`, `TTFT` (p50/p95), `Cost by model`, `Evaluation cost` (tracking `cetra-eval` spend separately), `Top models by cost` (table with cost share), `Top users by cost`, and `Top trace names by cost`.
+
+The Overview dashboard is not locked. Members can edit its layout or widgets in place, **Duplicate** it into a new custom dashboard, or choose **Reset to default** from the `⋯` menu at any time.
+
+## Slicing, zooming, and drilling down
+
+Every dashboard shares a top toolbar that scopes all widgets simultaneously:
+
+- **Time range:** pick a preset (`15m`, `1h`, `6h`, `24h` default, `7d`, `30d`), a custom relative duration, or an absolute interval. Bucket widths choose automatically from `1m` to `1d` (targeting at most 60 buckets in the UI).
+- **Filter bar:** enter any `traces` [Filter DSL](/docs/tracing/search-and-filters/) expression (for example `environment = 'production' AND tags @> ['rag-v2']`). cetra applies it directly to `traces` widgets and via `trace_id` semi-join to `spans` and `scores` widgets.
+- **Group by:** slice the entire dashboard by `model`, `environment`, or `release` on the fly (up to 20 series; ignored by KPI number tiles, score widgets, and widgets that already define their own breakdown).
+- **Include menu:** toggle **Evaluation traces** (`cetra-eval`, `cetra-playground`, `cetra-assistant`) and **Experiment traces**, which are hidden by default.
+
+Charts are interactive entry points into debugging:
+
+- **Drag** across any time-series chart (`traces` or `spans`) to zoom the dashboard into that exact interval.
+- **Click** a time bucket on a `traces` or `spans` chart to open **Traces** or **Spans** pre-filtered to that bucket's time window, widget filter, and clicked group.
+- **Click** a model row in a `Table` widget to jump to **Traces** filtered with `models @> ['<model>']`.
+
+## Building custom dashboards
+
+Unlike the [SQL console](/docs/tracing/sql-analytics/), dashboard widgets are built with a structured visual query builder rather than raw SQL. That keeps every widget fast, cached (10-second single-flight cache), and safe to filter or group dynamically from the dashboard toolbar.
+
+Open the dashboard switcher and click **New dashboard** to start from **Blank** or from one of four built-in templates: **Cost**, **Latency**, **Quality**, or **Coding agents**.
+
+<Image src={dashboardCustom} alt="Custom dashboard titled Prompt quality by version showing multi-widget score and latency comparisons across releases." />
+
+### Widget types and chart options
+
+Dashboards use a **60-column grid** where Members can drag and resize widgets directly (changes save automatically outside Edit mode) or enter **Edit** mode to add, configure, duplicate, and save multiple widget changes atomically.
+
+Two widget kinds are available:
+
+1. **Heading** — a plain-text section label (1–100 characters) to separate groups of charts.
+2. **Chart** — backed by a structured query with live preview across six chart types:
+
+| Chart type | Shape | Best for | Notable options |
+|---|---|---|---|
+| **Line** | Time series | Latency percentiles, scores, error trends | **Split** (small multiples, up to 6 series) |
+| **Bar** | Time series | Request counts, error counts, discrete intervals | **Stacked**, **Fade below** (fades buckets with `< N` items) |
+| **Area** | Time series | Token or spend mix over time | **Stacked** |
+| **Horizontal bar** | Totals | Ranking top users, trace names, or customers | Requires a breakdown |
+| **Number** | Total + sparkline | Top-row KPIs with period-over-period delta | Exactly 1 measure, no breakdown |
+| **Table** | Totals | Multi-metric rankings (cost + calls + tokens) | **Share** (% of first measure's total) |
+
+### Configuring a widget query
+
+Every chart widget combines four parts:
+
+- **Source:** `traces`, `spans`, or `scores` (live non-session scores).
+- **Filter:** an optional Filter DSL expression scoped to that widget's source (for example `span_kind = 'llm'` or `environment = 'production'`).
+- **Measures (1–6):** choose an aggregation (`count`, `count_distinct`, `sum`, `avg`, `min`, `max`, `p50`, `p75`, `p90`, `p95`, `p99`, or `rate`), a target field, an optional per-measure `where` filter (required for `rate`, such as `status = 'error'`), and a short label.
+- **Breakdown (optional):** group by a top-level dimension (`model`, `environment`, `release`, `name`, `user_id`, `status`, `provider`, etc.) or by a map key (`metadata['customer']`, `attributes['http.route']`, `resource_attributes['service.name']`), keeping the top 1–20 values with an optional `Other` bucket.
+
+### Worked example: tracking cost and latency per release
+
+To monitor whether a new release raised cost or slowed down LLM responses:
+
+1. Create a **Blank** dashboard named `Release health` and click **Edit** → **Add widget**.
+2. Add a **Line** chart titled `p95 LLM latency by release`: set **Source** to `spans`, **Filter** to `span_kind = 'llm'`, **Measure** to `p95(duration_ns)`, and **Breakdown** to `release` (limit 5).
+3. Add a **Stacked bar** chart titled `Spend by release`: set **Source** to `traces`, **Measure** to `sum(cost_total)`, and **Breakdown** to `release`.
+4. Add a **Table** widget titled `Release summary`: set **Source** to `traces`, **Measures** to `sum(cost_total)`, `count`, and `rate` (`where`: `status = 'error'`), **Breakdown** to `release`, and enable **Share**.
+5. Save the dashboard. Anyone on the team can now filter it by `environment = 'production'` or click any release bucket to inspect its traces.
+
+## Permissions and limits
+
+All dashboards are **project-wide** — there are no private dashboards. **Viewers** and read API keys can view and query any dashboard; **Members** and **Admins** (using a browser session or read-write personal access token) can create, edit, duplicate, rename, and delete dashboards or customize/reset the Overview. Concurrent edits are guarded with optimistic versioning (`409` on conflict), and every dashboard change is written to the audit log.
+
+- Up to **100 dashboards** per project and **50 widgets** per dashboard (256 KiB definition JSON limit).
+- Widget queries share the standard **30-second** read timeout.
+
+<Aside>
+  Need a join across views, custom ratios, or a downloadable CSV/Parquet export? Use [SQL analytics](/docs/tracing/sql-analytics/) — its **Chart** view also plots line and bar charts directly from arbitrary SQL results.
+</Aside>
+
+## Next steps
+
+- [SQL analytics](/docs/tracing/sql-analytics/) — run custom SQL queries, joins, and exports when you outgrow the widget builder.
+- [Cost & tokens](/docs/tracing/cost-and-tokens/) — learn how model prices, cache tokens, and reported costs feed dashboard spend charts.
+- [Search, filters & saved views](/docs/tracing/search-and-filters/) — write the Filter DSL expressions used in dashboard filters and widget `where` clauses.

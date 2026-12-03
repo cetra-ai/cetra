@@ -282,5 +282,131 @@
     "path": "/acme/support-bot/traces",
     "waitFor": "100 loaded",
     "theme": "dark"
+  },
+  {
+    "name": "trace-timeline",
+    "path": "/acme/support-bot/traces/a000000000000000000000000000000b?mode=timeline",
+    "waitFor": "Input / Output",
+    "theme": "dark",
+    "viewport": {
+      "width": 1440,
+      "height": 760
+    },
+    "storage": {
+      "cetra.split.trace": "{\"trace-tree\":52,\"trace-detail\":48}"
+    },
+    "clip": "main"
+  },
+  {
+    "name": "trace-transcript",
+    "path": "/acme/code-agent/traces/a0000000000000000000000000000004?mode=transcript",
+    "waitFor": "coding-agent",
+    "theme": "dark",
+    "viewport": {
+      "width": 1440,
+      "height": 760
+    },
+    "clip": "main"
+  },
+  {
+    "name": "session-detail",
+    "path": "/acme/support-bot/sessions/sess-0142",
+    "waitFor": "Can I schedule it every week?",
+    "actions": [
+      {
+        "click": "text=Can I schedule it every week?"
+      }
+    ],
+    "waitAfter": "Input / Output",
+    "theme": "dark",
+    "viewport": {
+      "width": 1440,
+      "height": 800
+    },
+    "clip": "main"
+  },
+  {
+    "name": "traces-filters",
+    "path": "/acme/support-bot/traces?filter=status+%3D+%27error%27",
+    "waitFor": "loaded",
+    "theme": "dark",
+    "viewport": {
+      "width": 1440,
+      "height": 800
+    },
+    "clip": "main"
+  },
+  {
+    "name": "sql-console",
+    "path": "/acme/support-bot/sql",
+    "waitFor": "Run a query to see results",
+    "actions": [
+      {
+        "click": ".cm-content",
+        "type": "SELECT span_kind, count(*) AS spans, min(start_time) AS first_start FROM spans GROUP BY span_kind ORDER BY spans DESC"
+      },
+      {
+        "click": "button[title^=\"Format (\"]"
+      },
+      {
+        "click": "button[title^=\"Run (\"]"
+      }
+    ],
+    "waitAfter": "4 rows",
+    "theme": "dark",
+    "viewport": {
+      "width": 1440,
+      "height": 820
+    },
+    "clip": "main"
+  },
+  {
+    "name": "dashboard-overview",
+    "path": "/acme/support-bot/dashboard",
+    "waitFor": "Traces & errors",
+    "waitAfter": "Scores",
+    "theme": "dark",
+    "viewport": {
+      "width": 1440,
+      "height": 900
+    },
+    "clip": "main"
+  },
+  {
+    "name": "dashboard-custom",
+    "path": "/acme/support-bot/dashboard/01900000-0000-7000-8000-000000570401",
+    "waitFor": "Prompt quality by version",
+    "theme": "dark",
+    "viewport": {
+      "width": 1440,
+      "height": 840
+    },
+    "clip": "main"
+  },
+  {
+    "name": "model-prices",
+    "path": "/acme/support-bot/settings/models",
+    "waitFor": "gpt-4o (negotiated)",
+    "waitAfter": "Which price applies?",
+    "theme": "dark",
+    "viewport": {
+      "width": 1440,
+      "height": 1040
+    },
+    "clip": "main"
+  },
+  {
+    "name": "media-audio",
+    "path": "/acme/voice-desk/traces/a000000000000000000000000000006e?span=0000006e00000008",
+    "waitFor": "Friday at 9:30 is free",
+    "theme": "dark",
+    "viewport": {
+      "width": 1440,
+      "height": 760
+    },
+    "storage": {
+      "cetra.split.trace": "{\"trace-tree\":40,\"trace-detail\":60}"
+    },
+    "clip": "main"
   }
 ]
