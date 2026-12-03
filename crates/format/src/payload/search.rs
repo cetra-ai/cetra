@@ -2525,6 +2525,19 @@ pub(crate) fn search_pack_rows_flat_multi_chunk_rows_with_threads(
     retain: Option<([u8; 16], &RetainedPackChunks)>,
     cancel: Option<&Arc<dyn CancelFlag>>,
 ) -> Result<Vec<Bitmap>, FormatError> {
+    if !pack.supports_parallel_local_reads() {
+        return drive_pack_row_search(
+            pack,
+            mb_refs,
+            mb_chunk_rows,
+            pack_idx,
+            needle,
+            case_insensitive,
+            read_threads,
+            retain,
+            cancel,
+        );
+    }
     if cancel.is_some_and(|c| c.is_cancelled()) {
         return Err(FormatError::Cancelled);
     }
@@ -5437,6 +5450,9 @@ fn postscript_can_short_circuit_needle(
     case_insensitive: bool,
 ) -> bool {
     if ps.trigram_len == 0 {
+        return false;
+    }
+    if needle.len() < 3 {
         return false;
     }
     if ps.edge_table_len > 0 {
@@ -8548,6 +8564,1544 @@ impl Cr01PackPlanStepper {
                 Ok(self.set_boundary(Cr01BoundaryPlan::Candidates { filter, cand_cids }))
             }
             SievedBoundary::Fallback => Ok(Cr01Flow::Done(None)),
+        }
+    }
+}
+
+/// One frame wave's continuation: what the stepper computes from the frames it fetched.
+enum PrFramesKind {
+    /// Short-needle interior scan: the matched chunk bitset feeds the row scatter.
+    ShortInterior,
+    /// Long needle, single-chunk rows only (`scan_long_needle_unified_wave` Case 2).
+    LongSingle,
+    /// Long needle, multi-chunk rows only (`fetch_chunks_for_long_needle`, Case 3).
+    LongMulti { expected: usize },
+    /// Long needle, single and multi-chunk rows in one wave (Case 4).
+    LongUnified(Box<LongNeedleUnifiedPlan>),
+}
+
+/// A frame wave awaited by a [`PackRowSearchStepper`].
+struct PrFramesWait {
+    frame_groups: Vec<(u32, Vec<u32>)>,
+    dict: Option<Arc<PackDecoderDict>>,
+    has_trailing_dict: bool,
+    kind: PrFramesKind,
+}
+
+/// Long-needle `PB02` prefetch awaited for the single-chunk and disjoint probes.
+struct PrLongPostingWait {
+    plan: LongNeedlePostingPlan,
+    bucket_plan: PostingBucketPlan,
+}
+
+/// Step B state awaiting the `FlatEdgeTable` that matches the adjacent chunk pairs.
+struct PrEdgeWait {
+    out: Vec<Bitmap>,
+    slice_multi_remaining: Vec<Vec<usize>>,
+    distinct_pairs: Vec<(u32, u32)>,
+}
+
+/// Where a [`PackRowSearchStepper`] resumes. Waves are awaited from the working stages; the resume
+/// variants consume the bytes of the wave they await. Every payload that holds more than one value is
+/// boxed.
+enum PrStage {
+    /// Validate the input, handle the trivial cases, and run Step 0 (CPU only).
+    Start,
+    /// `pack_short_circuits_all`: `TS03` (when the postscript allows a short circuit), then its check.
+    ShortCircuit,
+    /// The `TS03` short circuit check, once the section is loaded.
+    ShortCircuitCheck,
+    /// Resume: install the `TS03` bytes, then continue with the boxed stage.
+    Trigram(Box<PrStage>),
+    /// Choose the short branch or the long branch.
+    Branch,
+    /// Short Wave S1: `TS03` when needed, then the skip-boundary decision and the interior posting plan.
+    ShortS1,
+    /// Short Wave S1 plan over the loaded `TS03`.
+    ShortS1Plan,
+    /// Resume: decode the interior `PB02` buckets into the surviving chunk ids.
+    ShortPosting(Box<PostingWait>),
+    /// Short Wave S2: the `EB01` boundary filter (the main `PB02` filter never runs on remote packs).
+    ShortS2,
+    /// Resume: decode the `EB01` buckets and evaluate the boundary splits.
+    ShortEb01(Box<Eb01Wait>),
+    /// Short Wave S3: the frame wave of the surviving chunks.
+    ShortS3,
+    /// Resume of a frame wave, dispatched by its kind.
+    Frames(Box<PrFramesWait>),
+    /// Short scatter and the Step B pair matching.
+    ShortS4,
+    /// Resume: install the `FlatEdgeTable` for the Step B pair matching.
+    EdgeTable(Box<PrEdgeWait>),
+    /// Long Step L1 posting pruning: `TS03` when needed.
+    LongPrune,
+    /// Long Step L1 posting pruning over the loaded `TS03`.
+    LongPosting,
+    /// Resume: install the prefetched long-needle `PB02` buckets.
+    LongPostingResume(Box<PrLongPostingWait>),
+    /// Long Step L2: the disjoint pruning, the multi-row bitsets, and the unified frame wave.
+    LongAfterPrune,
+}
+
+/// Outcome of one stage: the next stage, a wave to await (resuming into a stage), or the final bitmaps.
+enum PrFlow {
+    Next(PrStage),
+    Wait(PackWaveStart, PrStage),
+    Done(Vec<Bitmap>),
+}
+
+struct AwaitingPr {
+    wave: PendingPackWave,
+    resume: PrStage,
+}
+
+enum PrState {
+    /// The next `step` runs the stage with no fetched bytes.
+    Working(PrStage),
+    /// The stepper is waiting for `feed` with the bytes of `wave`.
+    Awaiting(Box<AwaitingPr>),
+    /// The fetched bytes are ready, resumed by the next `step`.
+    Fed(Vec<Bytes>, PrStage),
+    Done(Vec<Bitmap>),
+    /// Sticky after any error or misuse that leaves the stepper unable to continue.
+    Failed,
+}
+
+/// Owned `'static + Send` wave driver for the `!supports_parallel_local_reads()` path of
+/// `search_pack_rows_flat_multi_chunk_rows_with_threads`: the same reads, in the same order, with the
+/// same bitmaps and errors, yielding each pack wave to the caller. A single call covers every multi-MB
+/// slice of the row group (single-MB callers pass one-element `Vec`s).
+/// Manual privacy-safe `fmt::Debug`: it never prints the needle or any payload.
+pub(crate) struct PackRowSearchStepper {
+    mb_refs: Vec<Arc<FlatPayloadRefs>>,
+    mb_chunk_rows: Vec<Arc<Vec<usize>>>,
+    pack_idx: u16,
+    needle: Vec<u8>,
+    case_insensitive: bool,
+    read_threads: usize,
+    coalesce_remote: bool,
+    retained_tail_start: Option<u64>,
+    /// Whether the needle's longest haystack match fits `MAX_EDGE_NEEDLE_LEN` (the short branch).
+    is_short: bool,
+    no_edges: bool,
+    pack_chunk_count: usize,
+    bitset_words: usize,
+    /// Chunk ids needed by the rows of every slice (Step 0).
+    needed_bits: Vec<u64>,
+    slice_has_multi_chunk: Vec<bool>,
+    any_multi_chunk: bool,
+    skip_boundary: bool,
+    /// Chunk ids that survive the interior probes (short branch).
+    surviving: Vec<u32>,
+    boundary_filter: Option<Arc<BoundaryPairFilter>>,
+    matched_bits: Vec<u64>,
+    any_matched: bool,
+    /// Long branch: chunk ids needed by single-chunk rows, the single-chunk rows, and the multi-chunk rows.
+    single_needed_bits: Vec<u64>,
+    any_single: bool,
+    single_rows: Vec<(usize, usize, u32)>,
+    multi_rows: Vec<(usize, usize)>,
+    surviving_single_cids: Vec<u32>,
+    disjoint_probe: Option<DisjointPostingProbe>,
+    multi_needed_bits: Vec<u64>,
+    any_multi_needed: bool,
+    state: PrState,
+}
+
+impl fmt::Debug for PackRowSearchStepper {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let state = match &self.state {
+            PrState::Working(_) => "working",
+            PrState::Awaiting(_) => "awaiting",
+            PrState::Fed(..) => "fed",
+            PrState::Done(_) => "done",
+            PrState::Failed => "failed",
+        };
+        f.debug_struct("PackRowSearchStepper")
+            .field("state", &state)
+            .field("slices", &self.mb_refs.len())
+            .field("needle_len", &self.needle.len())
+            .field("case_insensitive", &self.case_insensitive)
+            .field("read_threads", &self.read_threads)
+            .field("coalesce_remote", &self.coalesce_remote)
+            .field("is_short", &self.is_short)
+            .finish()
+    }
+}
+
+impl PackRowSearchStepper {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        mb_refs: Vec<Arc<FlatPayloadRefs>>,
+        mb_chunk_rows: Vec<Arc<Vec<usize>>>,
+        pack_idx: u16,
+        needle: Vec<u8>,
+        case_insensitive: bool,
+        read_threads: usize,
+        coalesce_remote: bool,
+        retained_tail_start: Option<u64>,
+    ) -> Self {
+        Self {
+            mb_refs,
+            mb_chunk_rows,
+            pack_idx,
+            needle,
+            case_insensitive,
+            read_threads,
+            coalesce_remote,
+            retained_tail_start,
+            is_short: false,
+            no_edges: false,
+            pack_chunk_count: 0,
+            bitset_words: 0,
+            needed_bits: Vec::new(),
+            slice_has_multi_chunk: Vec::new(),
+            any_multi_chunk: false,
+            skip_boundary: false,
+            surviving: Vec::new(),
+            boundary_filter: None,
+            matched_bits: Vec::new(),
+            any_matched: false,
+            single_needed_bits: Vec::new(),
+            any_single: false,
+            single_rows: Vec::new(),
+            multi_rows: Vec::new(),
+            surviving_single_cids: Vec::new(),
+            disjoint_probe: None,
+            multi_needed_bits: Vec::new(),
+            any_multi_needed: false,
+            state: PrState::Working(PrStage::Start),
+        }
+    }
+
+    /// Advances to the next pack wave or to `Done`. While a wave is awaiting `feed`, returns the same
+    /// wave again without re-running any work. An error leaves the stepper `Failed`.
+    pub(crate) fn step(
+        &mut self,
+        pack: &ChunkPackReader,
+        retain: Option<([u8; 16], &RetainedPackChunks)>,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+    ) -> Result<PackSearchWave, FormatError> {
+        match &self.state {
+            PrState::Awaiting(aw) => {
+                return Ok(PackSearchWave::NeedRanges(aw.wave.spans.clone()));
+            }
+            PrState::Done(_) => return Ok(PackSearchWave::Done),
+            PrState::Failed => {
+                return Err(FormatError::Corrupt {
+                    reason: "pack row search stepper already failed",
+                });
+            }
+            PrState::Working(_) | PrState::Fed(..) => {}
+        }
+        let (mut stage, mut input) = match std::mem::replace(&mut self.state, PrState::Failed) {
+            PrState::Working(stage) => (stage, None),
+            PrState::Fed(bufs, stage) => (stage, Some(bufs)),
+            other => {
+                // Unreachable: the states that are not `Working` or `Fed` returned above.
+                self.state = other;
+                return Err(FormatError::Corrupt {
+                    reason: "pack row search stepper cannot step in this state",
+                });
+            }
+        };
+        loop {
+            // Every stage entry checks `cancel`, so a cancel lands between any two waves.
+            if cancel.is_some_and(|c| c.is_cancelled()) {
+                return Err(FormatError::Cancelled);
+            }
+            match self.run(pack, retain, cancel, stage, input.take())? {
+                PrFlow::Next(next) => stage = next,
+                PrFlow::Wait(PackWaveStart::Ready(bufs), resume) => {
+                    stage = resume;
+                    input = Some(bufs);
+                }
+                PrFlow::Wait(PackWaveStart::Need(wave), resume) => {
+                    let spans = wave.spans.clone();
+                    self.state = PrState::Awaiting(Box::new(AwaitingPr { wave, resume }));
+                    return Ok(PackSearchWave::NeedRanges(spans));
+                }
+                PrFlow::Done(bitmaps) => {
+                    self.state = PrState::Done(bitmaps);
+                    return Ok(PackSearchWave::Done);
+                }
+            }
+        }
+    }
+
+    /// Delivers the bytes of the wave last returned by `step`. Feeding when no wave is awaiting restores
+    /// the previous state and returns `Corrupt`; wrong buffers make the stepper `Failed`.
+    pub(crate) fn feed(&mut self, bufs: Vec<Bytes>) -> Result<(), FormatError> {
+        match std::mem::replace(&mut self.state, PrState::Failed) {
+            PrState::Awaiting(aw) => {
+                let AwaitingPr { wave, resume } = *aw;
+                let out = wave.finish(bufs)?;
+                self.state = PrState::Fed(out, resume);
+                Ok(())
+            }
+            other => {
+                self.state = other;
+                Err(FormatError::Corrupt {
+                    reason: "pack row search stepper is not awaiting pack ranges",
+                })
+            }
+        }
+    }
+
+    /// The result bitmaps when `Done`, or an empty `Vec` otherwise.
+    pub(crate) fn into_bitmaps(self) -> Vec<Bitmap> {
+        match self.state {
+            PrState::Done(bitmaps) => bitmaps,
+            _ => Vec::new(),
+        }
+    }
+
+    fn run(
+        &mut self,
+        pack: &ChunkPackReader,
+        retain: Option<([u8; 16], &RetainedPackChunks)>,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+        stage: PrStage,
+        input: Option<Vec<Bytes>>,
+    ) -> Result<PrFlow, FormatError> {
+        match stage {
+            PrStage::Start => self.start(pack, cancel),
+            PrStage::ShortCircuit => {
+                if !postscript_can_short_circuit_needle(
+                    pack.postscript(),
+                    &self.needle,
+                    self.case_insensitive,
+                ) {
+                    return Ok(PrFlow::Next(PrStage::Branch));
+                }
+                self.ensure_trigram(pack, PrStage::ShortCircuitCheck)
+            }
+            PrStage::ShortCircuitCheck => {
+                let ts = pack.trigram_section_cached()?;
+                if trigram_section_short_circuits_all(
+                    pack.postscript(),
+                    ts,
+                    &self.needle,
+                    self.case_insensitive,
+                ) {
+                    if self.no_edges && self.any_multi_chunk {
+                        return Err(FormatError::Corrupt {
+                            reason: "multi-chunk row references pack without edge table",
+                        });
+                    }
+                    return Ok(PrFlow::Done(self.zero_bitmaps()));
+                }
+                Ok(PrFlow::Next(PrStage::Branch))
+            }
+            PrStage::Trigram(then) => {
+                let bufs = take_wave_input(input)?;
+                let first = bufs.first().ok_or(FormatError::Corrupt {
+                    reason: "pack row search trigram wave returned no buffer",
+                })?;
+                pack.install_trigram_section(Some(first.as_ref()))?;
+                Ok(PrFlow::Next(*then))
+            }
+            PrStage::Branch => {
+                if self.is_short {
+                    Ok(PrFlow::Next(PrStage::ShortS1))
+                } else {
+                    self.classify_long_rows();
+                    Ok(PrFlow::Next(PrStage::LongPrune))
+                }
+            }
+            PrStage::ShortS1 => {
+                let probes = extract_needle_trigram_probes(&self.needle, self.case_insensitive);
+                let needs_trigram = pack.postscript().trigram_len > 0
+                    && (self.needle.len() >= 5 || !probes.is_empty());
+                if needs_trigram {
+                    self.ensure_trigram(pack, PrStage::ShortS1Plan)
+                } else {
+                    Ok(PrFlow::Next(PrStage::ShortS1Plan))
+                }
+            }
+            PrStage::ShortS1Plan => self.short_s1_plan(pack),
+            PrStage::ShortPosting(w) => {
+                let PostingWait {
+                    plan,
+                    bids,
+                    exact,
+                    disj,
+                } = *w;
+                let bufs = take_wave_input(input)?;
+                let buckets = pack.install_posting_buckets(plan, bufs)?;
+                self.short_s1_finish(pack, &buckets, &bids, &exact, &disj)
+            }
+            PrStage::ShortS2 => self.short_s2(pack),
+            PrStage::ShortEb01(w) => {
+                let Eb01Wait { plan, bids } = *w;
+                let bufs = take_wave_input(input)?;
+                let ts = pack.trigram_section_cached()?;
+                let ep = ts.edge_posting.as_ref().ok_or(FormatError::Corrupt {
+                    reason: "pack row search stepper lost the edge posting index",
+                })?;
+                let buckets = pack.install_edge_posting_buckets(plan, bufs)?;
+                self.eb01_eval(pack, ep, bids, buckets)
+            }
+            PrStage::ShortS3 => {
+                if self.surviving.is_empty() {
+                    self.matched_bits = vec![0u64; self.bitset_words];
+                    self.any_matched = false;
+                    return Ok(self.after_short_scan());
+                }
+                let (frame_groups, ranges, dict, has_trailing_dict) =
+                    pack.prepare_frame_chunk_groups(&self.surviving)?;
+                self.wait(
+                    ranges,
+                    PrStage::Frames(Box::new(PrFramesWait {
+                        frame_groups,
+                        dict,
+                        has_trailing_dict,
+                        kind: PrFramesKind::ShortInterior,
+                    })),
+                )
+            }
+            PrStage::Frames(w) => self.frames(pack, retain, cancel, *w, input),
+            PrStage::ShortS4 => self.short_s4(pack, cancel),
+            PrStage::EdgeTable(w) => {
+                let bufs = take_wave_input(input)?;
+                let et = pack.install_edge_table(bufs.into_iter().next())?;
+                self.edge_finish(et, *w, cancel)
+            }
+            PrStage::LongPrune => {
+                if pack.postscript().trigram_len == 0 {
+                    self.set_long_no_posting();
+                    return Ok(PrFlow::Next(PrStage::LongAfterPrune));
+                }
+                self.ensure_trigram(pack, PrStage::LongPosting)
+            }
+            PrStage::LongPosting => self.long_posting(pack),
+            PrStage::LongPostingResume(w) => {
+                let PrLongPostingWait { plan, bucket_plan } = *w;
+                let bufs = take_wave_input(input)?;
+                let buckets = pack.install_posting_buckets(bucket_plan, bufs)?;
+                self.long_posting_finish(pack, &plan, &buckets)
+            }
+            PrStage::LongAfterPrune => self.long_after_prune(pack, retain, cancel),
+        }
+    }
+
+    /// Step 0 (CPU only): validates the input, handles the trivial cases, and builds `needed_bits`,
+    /// `any_pack_row` and the per-slice multi-chunk flags.
+    fn start(
+        &mut self,
+        pack: &ChunkPackReader,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+    ) -> Result<PrFlow, FormatError> {
+        if self.mb_refs.len() != self.mb_chunk_rows.len() {
+            return Err(FormatError::Corrupt {
+                reason: "multi-mb payload search refs/chunk_rows length mismatch",
+            });
+        }
+        if self.mb_refs.is_empty() {
+            return Ok(PrFlow::Done(Vec::new()));
+        }
+        if self.needle.is_empty() {
+            let mut out = self.zero_bitmaps();
+            for (m, chunk_rows) in self.mb_chunk_rows.iter().enumerate() {
+                for &r in chunk_rows.iter() {
+                    if r < self.mb_refs[m].len() {
+                        let _ = out[m].set(r, true);
+                    }
+                }
+            }
+            return Ok(PrFlow::Done(out));
+        }
+        let total_chunk_rows: usize = self.mb_chunk_rows.iter().map(|v| v.len()).sum();
+        if total_chunk_rows == 0 {
+            return Ok(PrFlow::Done(self.zero_bitmaps()));
+        }
+
+        let max_match_bytes = max_haystack_match_bytes(&self.needle, self.case_insensitive);
+        self.is_short = max_match_bytes <= MAX_EDGE_NEEDLE_LEN;
+        self.pack_chunk_count = pack.toc().chunks.len();
+        self.no_edges = pack.postscript().edge_table_len == 0;
+        self.bitset_words = self.pack_chunk_count.div_ceil(64);
+        self.needed_bits = vec![0u64; self.bitset_words];
+        self.slice_has_multi_chunk = vec![false; self.mb_refs.len()];
+        let any_pack_row = self.collect_step0(cancel)?;
+        if !any_pack_row {
+            return Ok(PrFlow::Done(self.zero_bitmaps()));
+        }
+        self.any_multi_chunk = self.slice_has_multi_chunk.iter().any(|&b| b);
+        Ok(PrFlow::Next(PrStage::ShortCircuit))
+    }
+
+    /// Step 0 over every slice, as the reference does: in parallel over slice groups when the thread
+    /// budget and the row count allow it, otherwise slice by slice. Returns `any_pack_row`.
+    fn collect_step0(&mut self, cancel: Option<&Arc<dyn CancelFlag>>) -> Result<bool, FormatError> {
+        let total_chunk_rows: usize = self.mb_chunk_rows.iter().map(|v| v.len()).sum();
+        let threads = self
+            .read_threads
+            .clamp(1, crate::parallel::MAX_PARALLEL_THREADS);
+        let bitset_bytes = self.bitset_words.saturating_mul(8).max(1);
+        let max_step0_workers = (STEP0_BITSET_PARALLEL_BUDGET_BYTES / bitset_bytes)
+            .min(threads)
+            .min(self.mb_refs.len());
+        let mut any_pack_row = false;
+        if max_step0_workers > 1
+            && !crate::parallel::in_parallel_scope()
+            && total_chunk_rows >= MULTI_MB_PARALLEL_MIN_ROWS
+        {
+            let mut groups: Vec<Vec<usize>> = vec![Vec::new(); max_step0_workers];
+            let mut group_loads: Vec<usize> = vec![0usize; max_step0_workers];
+            for (m, rows) in self.mb_chunk_rows.iter().enumerate() {
+                if rows.is_empty() {
+                    continue;
+                }
+                let min_idx = group_loads
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|&(_, load)| *load)
+                    .map_or(0, |(idx, _)| idx);
+                group_loads[min_idx] = group_loads[min_idx].saturating_add(rows.len());
+                groups[min_idx].push(m);
+            }
+            groups.retain(|g| !g.is_empty());
+
+            let refs_arc: Arc<[Arc<FlatPayloadRefs>]> = Arc::from(self.mb_refs.as_slice());
+            let rows_arc: Arc<[Arc<Vec<usize>>]> = Arc::from(self.mb_chunk_rows.as_slice());
+            let cancel_opt = cancel.map(Arc::clone);
+            let workers = groups.len();
+            let pack_idx = self.pack_idx;
+            let pack_chunk_count = self.pack_chunk_count;
+            let is_short = self.is_short;
+            let no_edges = self.no_edges;
+            let bitset_words = self.bitset_words;
+            let worker_results = crate::parallel::parallel_map_in_order_static_with_ctx(
+                (refs_arc, rows_arc, cancel_opt),
+                groups,
+                workers,
+                move |(refs_ctx, rows_ctx, cancel_ctx), worker| {
+                    worker.run_with_init(
+                        || Ok(()),
+                        |(), m_group| {
+                            if cancel_ctx.as_ref().is_some_and(|c| c.is_cancelled()) {
+                                return Err(FormatError::Cancelled);
+                            }
+                            let mut local_needed = vec![0u64; bitset_words];
+                            let mut local_any_pack_row = false;
+                            let mut slice_flags = Vec::with_capacity(m_group.len());
+                            for m in m_group {
+                                if cancel_ctx.as_ref().is_some_and(|c| c.is_cancelled()) {
+                                    return Err(FormatError::Cancelled);
+                                }
+                                let has_multi = collect_slice_step0(
+                                    &refs_ctx[m],
+                                    &rows_ctx[m],
+                                    pack_idx,
+                                    pack_chunk_count,
+                                    is_short,
+                                    no_edges,
+                                    &mut local_needed,
+                                    &mut local_any_pack_row,
+                                )?;
+                                slice_flags.push((m, has_multi));
+                            }
+                            Ok((local_needed, local_any_pack_row, slice_flags))
+                        },
+                    )
+                },
+            )?;
+
+            let mut needed_bits_opt: Option<Vec<u64>> = None;
+            for (local_needed, local_any, slice_flags) in worker_results {
+                any_pack_row |= local_any;
+                match &mut needed_bits_opt {
+                    None => needed_bits_opt = Some(local_needed),
+                    Some(dst_bits) => {
+                        for (dst, src) in dst_bits.iter_mut().zip(local_needed.iter()) {
+                            *dst |= *src;
+                        }
+                    }
+                }
+                for (m, has_multi) in slice_flags {
+                    self.slice_has_multi_chunk[m] = has_multi;
+                }
+            }
+            self.needed_bits = needed_bits_opt.unwrap_or_else(|| vec![0u64; bitset_words]);
+        } else {
+            for m in 0..self.mb_refs.len() {
+                if cancel.is_some_and(|c| c.is_cancelled()) {
+                    return Err(FormatError::Cancelled);
+                }
+                self.slice_has_multi_chunk[m] = collect_slice_step0(
+                    &self.mb_refs[m],
+                    &self.mb_chunk_rows[m],
+                    self.pack_idx,
+                    self.pack_chunk_count,
+                    self.is_short,
+                    self.no_edges,
+                    &mut self.needed_bits,
+                    &mut any_pack_row,
+                )?;
+            }
+        }
+        Ok(any_pack_row)
+    }
+
+    /// The row scatter of Short Step S4 over every slice, as the reference does: in parallel over the
+    /// slices when the thread budget and the row count allow it, otherwise slice by slice. Consumes the
+    /// matched bitset and the boundary filter when it runs in parallel (they are not read afterwards).
+    fn scatter_all(
+        &mut self,
+        pack: &ChunkPackReader,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+        need_boundary: bool,
+    ) -> Result<Vec<ScatterResult>, FormatError> {
+        let total_chunk_rows: usize = self.mb_chunk_rows.iter().map(|v| v.len()).sum();
+        let threads = self
+            .read_threads
+            .clamp(1, crate::parallel::MAX_PARALLEL_THREADS);
+        if threads > 1
+            && !crate::parallel::in_parallel_scope()
+            && self.mb_refs.len() >= 2
+            && total_chunk_rows >= MULTI_MB_PARALLEL_MIN_ROWS
+        {
+            let tasks: Vec<(Arc<FlatPayloadRefs>, Arc<Vec<usize>>, bool)> = (0..self.mb_refs.len())
+                .map(|m| {
+                    (
+                        Arc::clone(&self.mb_refs[m]),
+                        Arc::clone(&self.mb_chunk_rows[m]),
+                        self.slice_has_multi_chunk[m],
+                    )
+                })
+                .collect();
+            let matched_bits = Arc::new(std::mem::take(&mut self.matched_bits));
+            let boundary_filter = self.boundary_filter.take();
+            let cancel_opt = cancel.map(Arc::clone);
+            let toc_arc = Arc::clone(pack.toc_arc());
+            let workers = threads.min(tasks.len());
+            let pack_idx = self.pack_idx;
+            let any_matched = self.any_matched;
+            crate::parallel::parallel_map_in_order_static_with_ctx(
+                (matched_bits, boundary_filter, toc_arc, cancel_opt),
+                tasks,
+                workers,
+                move |(matched_ctx, bf_ctx, toc_ctx, cancel_ctx), worker| {
+                    worker.run_with_init(
+                        || Ok(()),
+                        |(), (refs, chunk_rows, has_multi)| {
+                            if cancel_ctx.as_ref().is_some_and(|c| c.is_cancelled()) {
+                                return Err(FormatError::Cancelled);
+                            }
+                            Ok(scatter_slice_hits_and_pairs(
+                                &refs,
+                                &chunk_rows,
+                                pack_idx,
+                                any_matched,
+                                matched_ctx,
+                                need_boundary,
+                                has_multi,
+                                bf_ctx.as_deref(),
+                                &toc_ctx.chunks,
+                            ))
+                        },
+                    )
+                },
+            )
+        } else {
+            let toc_chunks = &pack.toc().chunks;
+            let mut res = Vec::with_capacity(self.mb_refs.len());
+            for m in 0..self.mb_refs.len() {
+                if cancel.is_some_and(|c| c.is_cancelled()) {
+                    return Err(FormatError::Cancelled);
+                }
+                res.push(scatter_slice_hits_and_pairs(
+                    &self.mb_refs[m],
+                    &self.mb_chunk_rows[m],
+                    self.pack_idx,
+                    self.any_matched,
+                    &self.matched_bits,
+                    need_boundary,
+                    self.slice_has_multi_chunk[m],
+                    self.boundary_filter.as_deref(),
+                    toc_chunks,
+                ));
+            }
+            Ok(res)
+        }
+    }
+
+    /// Long Step L2 disjoint pruning of the multi-chunk rows, as the reference does: in parallel over
+    /// row ranges when the row count and thread budget allow it, otherwise row by row.
+    fn disjoint_prune(
+        &mut self,
+        pack: &ChunkPackReader,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+    ) -> Result<(), FormatError> {
+        let Some(probe) = self.disjoint_probe.take() else {
+            return Ok(());
+        };
+        let threads = self
+            .read_threads
+            .clamp(1, crate::parallel::MAX_PARALLEL_THREADS);
+        let pack_idx = self.pack_idx;
+        if self.multi_rows.len() >= MULTI_MB_PARALLEL_MIN_ROWS
+            && threads > 1
+            && !crate::parallel::in_parallel_scope()
+        {
+            let probe_arc = Arc::new(probe);
+            let toc_arc = Arc::clone(pack.toc_arc());
+            let refs_arc: Arc<[Arc<FlatPayloadRefs>]> = Arc::from(self.mb_refs.as_slice());
+            let rows_arc: Arc<[(usize, usize)]> = Arc::from(std::mem::take(&mut self.multi_rows));
+            let cancel_opt = cancel.map(Arc::clone);
+            let num_tasks = (threads * 4).min(rows_arc.len()).max(1);
+            let chunk_size = rows_arc.len().div_ceil(num_tasks);
+            let ranges: Vec<Range<usize>> = (0..rows_arc.len())
+                .step_by(chunk_size)
+                .map(|start| start..(start + chunk_size).min(rows_arc.len()))
+                .collect();
+            let workers = threads.min(ranges.len());
+            let per_chunk = crate::parallel::parallel_map_in_order_static_with_ctx(
+                (probe_arc, toc_arc, refs_arc, rows_arc, cancel_opt),
+                ranges,
+                workers,
+                move |(probe_ctx, toc_ctx, refs_ctx, rows_ctx, cancel_ctx), worker| {
+                    worker.run_with_init(
+                        || Ok(()),
+                        |(), range| {
+                            if cancel_ctx.as_ref().is_some_and(|c| c.is_cancelled()) {
+                                return Err(FormatError::Cancelled);
+                            }
+                            let ts =
+                                toc_ctx
+                                    .cached_trigram_section()
+                                    .ok_or(FormatError::Corrupt {
+                                        reason:
+                                            "trigram section missing during parallel disjoint filter",
+                                    })?;
+                            let toc_chunks = &toc_ctx.chunks;
+                            let mut local_kept = Vec::new();
+                            for (local_i, &(m, r)) in rows_ctx[range].iter().enumerate() {
+                                if (local_i & 0xFFF) == 0
+                                    && cancel_ctx.as_ref().is_some_and(|c| c.is_cancelled())
+                                {
+                                    return Err(FormatError::Cancelled);
+                                }
+                                let (ps, cs) = refs_ctx[m].chunk_refs(r);
+                                let survive = if ps.iter().all(|&p| p == pack_idx) {
+                                    multi_chunk_row_survives_disjoint_postings(
+                                        ts,
+                                        probe_ctx,
+                                        toc_chunks,
+                                        cs.iter().copied(),
+                                    )?
+                                } else {
+                                    true
+                                };
+                                if survive {
+                                    local_kept.push((m, r));
+                                }
+                            }
+                            Ok(local_kept)
+                        },
+                    )
+                },
+            )?;
+            let total_kept: usize = per_chunk.iter().map(Vec::len).sum();
+            let mut kept = Vec::with_capacity(total_kept);
+            for chunk_kept in per_chunk {
+                kept.extend(chunk_kept);
+            }
+            self.multi_rows = kept;
+        } else {
+            let ts = pack.trigram_section_cached()?;
+            let toc_chunks = &pack.toc().chunks;
+            let mut kept = Vec::with_capacity(self.multi_rows.len());
+            for &(m, r) in &self.multi_rows {
+                if cancel.is_some_and(|c| c.is_cancelled()) {
+                    return Err(FormatError::Cancelled);
+                }
+                let (ps, cs) = self.mb_refs[m].chunk_refs(r);
+                let survive = if ps.iter().all(|&p| p == pack_idx) {
+                    multi_chunk_row_survives_disjoint_postings(
+                        ts,
+                        &probe,
+                        toc_chunks,
+                        cs.iter().copied(),
+                    )?
+                } else {
+                    true
+                };
+                if survive {
+                    kept.push((m, r));
+                }
+            }
+            self.multi_rows = kept;
+        }
+        Ok(())
+    }
+
+    /// Short Wave S1 plan: the skip-boundary decision, then the surviving chunks from the interior
+    /// `PB02` probes (one wave at most).
+    fn short_s1_plan(&mut self, pack: &ChunkPackReader) -> Result<PrFlow, FormatError> {
+        let ps = pack.postscript();
+        let ci = self.case_insensitive;
+        let skip_boundary = self.no_edges
+            || (self.needle.len() >= 5 && ps.trigram_len > 0 && {
+                let ts = pack.trigram_section_cached()?;
+                pack_rejects_boundary_pigeonhole(ts.edge_blooms.as_ref(), &self.needle, ci)
+            });
+        self.skip_boundary = skip_boundary;
+
+        let probes = extract_needle_trigram_probes(&self.needle, ci);
+        if self.pack_chunk_count == 0 {
+            self.surviving = Vec::new();
+            return Ok(PrFlow::Next(PrStage::ShortS2));
+        }
+        if ps.trigram_len == 0 || probes.is_empty() {
+            self.surviving = collect_set_bits(&self.needed_bits);
+            return Ok(PrFlow::Next(PrStage::ShortS2));
+        }
+        let ts = pack.trigram_section_cached()?;
+        match plan_needed_bits_trigram_postings(ts, &probes, false) {
+            NeededBitsTrigramPlan::SkipAll => {
+                self.surviving = Vec::new();
+                Ok(PrFlow::Next(PrStage::ShortS2))
+            }
+            NeededBitsTrigramPlan::KeepAll => {
+                self.surviving = collect_set_bits(&self.needed_bits);
+                Ok(PrFlow::Next(PrStage::ShortS2))
+            }
+            NeededBitsTrigramPlan::NeedBuckets {
+                exact,
+                disjunctive,
+                bucket_ids,
+            } => {
+                let plan = pack.plan_posting_bucket_ranges(ts, &bucket_ids)?;
+                if plan.missing.is_empty() {
+                    let buckets = pack.install_posting_buckets(plan, Vec::new())?;
+                    return self.short_s1_finish(pack, &buckets, &bucket_ids, &exact, &disjunctive);
+                }
+                if let Some(inline) = pack.inline_posting() {
+                    let fetched = slice_inline_buckets(
+                        inline,
+                        plan.missing.iter().map(|m| m.rel.clone()),
+                        "inline posting bucket out of bounds",
+                    )?;
+                    let buckets = pack.install_posting_buckets(plan, fetched)?;
+                    return self.short_s1_finish(pack, &buckets, &bucket_ids, &exact, &disjunctive);
+                }
+                let ranges = plan.missing.iter().map(|m| m.range.clone()).collect();
+                self.wait(
+                    ranges,
+                    PrStage::ShortPosting(Box::new(PostingWait {
+                        plan,
+                        bids: bucket_ids,
+                        exact,
+                        disj: disjunctive,
+                    })),
+                )
+            }
+        }
+    }
+
+    /// Post-load half of Short Wave S1: intersects the loaded buckets with the probes.
+    fn short_s1_finish(
+        &mut self,
+        pack: &ChunkPackReader,
+        buckets: &[Arc<PostingBucket>],
+        bids: &[u16],
+        exact: &[u32],
+        disj: &[TrigramAlt],
+    ) -> Result<PrFlow, FormatError> {
+        let ts = pack.trigram_section_cached()?;
+        let meta = posting_meta_of(ts)?;
+        self.surviving = finish_needed_bits_trigram_postings(
+            pack.toc(),
+            ts,
+            meta,
+            &self.needed_bits,
+            self.pack_chunk_count,
+            bids,
+            buckets,
+            exact,
+            disj,
+        )?;
+        Ok(PrFlow::Next(PrStage::ShortS2))
+    }
+
+    /// Short Wave S2: the `EB01` boundary filter. A boundary is built only when the branch needs it, and
+    /// the main `PB02` boundary filter is never built on a remote pack (its planner returns `None`).
+    fn short_s2(&mut self, pack: &ChunkPackReader) -> Result<PrFlow, FormatError> {
+        self.boundary_filter = None;
+        let ps = pack.postscript();
+        if self.skip_boundary
+            || !self.any_multi_chunk
+            || ps.trigram_len == 0
+            || self.needle.len() < 6
+        {
+            return self.after_boundary();
+        }
+        // `TS03` is loaded by Wave S1: a 6-byte needle has `trigram_len > 0` and `needle.len() >= 5`.
+        let ts = pack.trigram_section_cached()?;
+        let Some(ep) = ts.edge_posting.as_ref() else {
+            return self.after_boundary();
+        };
+        match plan_edge_posting_boundary(ps, ts, ep, &self.needle, self.case_insensitive, false) {
+            EdgePostingBoundaryPlan::Skip => {
+                self.skip_boundary = true;
+                self.after_boundary()
+            }
+            EdgePostingBoundaryPlan::Fallback => self.after_boundary(),
+            EdgePostingBoundaryPlan::NeedBuckets {
+                probe_splits,
+                split_plans,
+                tail_bids,
+                head_bids,
+            } => {
+                let bids = Eb01Bids {
+                    splits: BoundarySplits {
+                        probe_splits,
+                        split_plans,
+                    },
+                    tail_bids,
+                    head_bids,
+                };
+                self.eb01_fetch(pack, ts, ep, bids)
+            }
+        }
+    }
+
+    /// The `EB01` bucket fetch of Short Wave S2, or its evaluation when no bucket is missing.
+    fn eb01_fetch(
+        &mut self,
+        pack: &ChunkPackReader,
+        ts: &TrigramSectionData,
+        ep: &EdgePostingMeta,
+        bids: Eb01Bids,
+    ) -> Result<PrFlow, FormatError> {
+        if bids.tail_bids.is_empty() && bids.head_bids.is_empty() {
+            return self.eb01_eval(pack, ep, bids, (Vec::new(), Vec::new()));
+        }
+        let plan = pack.plan_edge_posting_bucket_ranges(ts, &bids.tail_bids, &bids.head_bids)?;
+        if plan.missing.is_empty() {
+            let buckets = pack.install_edge_posting_buckets(plan, Vec::new())?;
+            return self.eb01_eval(pack, ep, bids, buckets);
+        }
+        if let Some(inline) = pack.inline_posting() {
+            let fetched = slice_inline_buckets(
+                inline,
+                plan.missing.iter().map(|m| m.rel.clone()),
+                "inline EB01 posting bucket out of bounds",
+            )?;
+            let buckets = pack.install_edge_posting_buckets(plan, fetched)?;
+            return self.eb01_eval(pack, ep, bids, buckets);
+        }
+        let ranges = plan.missing.iter().map(|m| m.range.clone()).collect();
+        self.wait(
+            ranges,
+            PrStage::ShortEb01(Box::new(Eb01Wait { plan, bids })),
+        )
+    }
+
+    /// Scores the `EB01` splits over the loaded buckets. With `max_out_cids = 0` the best split is never
+    /// refined by the `FlatEdgeTable`, so no table is read here.
+    fn eb01_eval(
+        &mut self,
+        pack: &ChunkPackReader,
+        ep: &EdgePostingMeta,
+        bids: Eb01Bids,
+        buckets: (Vec<Arc<PostingBucket>>, Vec<Arc<PostingBucket>>),
+    ) -> Result<PrFlow, FormatError> {
+        let Eb01Bids {
+            splits:
+                BoundarySplits {
+                    probe_splits,
+                    split_plans,
+                },
+            tail_bids,
+            head_bids,
+        } = bids;
+        let (tail_buckets, head_buckets) = buckets;
+        match eval_edge_posting_boundary_buckets(
+            pack.toc(),
+            ep,
+            probe_splits,
+            split_plans,
+            &tail_bids,
+            &head_bids,
+            &tail_buckets,
+            &head_buckets,
+        )? {
+            EdgePostingBucketsEval::Skip => self.skip_boundary = true,
+            EdgePostingBucketsEval::Fallback => {}
+            EdgePostingBucketsEval::Scored {
+                sides,
+                aligned_splits,
+                best_est,
+            } => match finish_edge_posting_boundary(
+                pack.toc(),
+                sides,
+                aligned_splits,
+                best_est,
+                self.case_insensitive,
+                0,
+                None,
+            ) {
+                EdgePostingBoundary::Skip => self.skip_boundary = true,
+                EdgePostingBoundary::Candidates { filter, .. } => {
+                    self.boundary_filter = Some(Arc::new(filter));
+                }
+                EdgePostingBoundary::Fallback => {}
+            },
+        }
+        self.after_boundary()
+    }
+
+    /// Stops with zero bitmaps when no chunk survives and no boundary can add a match; otherwise goes on
+    /// to the interior scan.
+    fn after_boundary(&mut self) -> Result<PrFlow, FormatError> {
+        if self.surviving.is_empty() && (self.skip_boundary || !self.any_multi_chunk) {
+            return Ok(PrFlow::Done(self.zero_bitmaps()));
+        }
+        Ok(PrFlow::Next(PrStage::ShortS3))
+    }
+
+    /// Stops with zero bitmaps when the interior scan matched nothing and no boundary can add a match.
+    fn after_short_scan(&mut self) -> PrFlow {
+        if !self.any_matched && (self.skip_boundary || !self.any_multi_chunk) {
+            return PrFlow::Done(self.zero_bitmaps());
+        }
+        PrFlow::Next(PrStage::ShortS4)
+    }
+
+    /// Resume of a frame wave: installs any trailing dictionary, then computes the wave's result.
+    fn frames(
+        &mut self,
+        pack: &ChunkPackReader,
+        retain: Option<([u8; 16], &RetainedPackChunks)>,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+        wait: PrFramesWait,
+        input: Option<Vec<Bytes>>,
+    ) -> Result<PrFlow, FormatError> {
+        let PrFramesWait {
+            frame_groups,
+            dict,
+            has_trailing_dict,
+            kind,
+        } = wait;
+        let mut bufs = take_wave_input(input)?;
+        let dict = if has_trailing_dict {
+            let dict_framed = bufs.pop().ok_or(FormatError::Corrupt {
+                reason: "read_ranges missing trailing pack dict range",
+            })?;
+            Some(pack.install_decoder_dict_from_framed(&dict_framed)?)
+        } else {
+            dict
+        };
+        let ci = self.case_insensitive;
+        match kind {
+            PrFramesKind::ShortInterior => {
+                let (matched, any) = scan_short_needle_fetched_frames(
+                    pack,
+                    frame_groups,
+                    bufs,
+                    dict,
+                    self.bitset_words,
+                    &self.needle,
+                    ci,
+                    self.read_threads,
+                    retain,
+                    cancel,
+                    |toc_chunks| {
+                        if self.any_multi_chunk {
+                            SameFrameSiblings::build_multi_flat(
+                                &self.mb_refs,
+                                &self.mb_chunk_rows,
+                                &self.slice_has_multi_chunk,
+                                self.pack_idx,
+                                toc_chunks,
+                            )
+                        } else {
+                            SameFrameSiblings::empty()
+                        }
+                    },
+                )?;
+                self.matched_bits = matched;
+                self.any_matched = any;
+                Ok(self.after_short_scan())
+            }
+            PrFramesKind::LongSingle => {
+                let (matched, any) = scan_short_needle_fetched_frames(
+                    pack,
+                    frame_groups,
+                    bufs,
+                    dict,
+                    self.bitset_words,
+                    &self.needle,
+                    ci,
+                    self.read_threads,
+                    retain,
+                    cancel,
+                    |_| SameFrameSiblings::empty(),
+                )?;
+                let wave = UnifiedLongNeedleWave {
+                    matched_single_bits: matched,
+                    any_single_matched: any,
+                    fetched_multi: HashMap::new(),
+                };
+                self.long_finish(wave, retain, cancel)
+            }
+            PrFramesKind::LongMulti { expected } => {
+                let fetched = extract_fetched_chunks_for_long_needle(
+                    pack,
+                    frame_groups,
+                    bufs,
+                    dict,
+                    expected,
+                    self.read_threads,
+                    cancel,
+                )?;
+                let wave = UnifiedLongNeedleWave {
+                    matched_single_bits: Vec::new(),
+                    any_single_matched: false,
+                    fetched_multi: fetched,
+                };
+                self.long_finish(wave, retain, cancel)
+            }
+            PrFramesKind::LongUnified(plan) => {
+                let wave = scan_long_needle_unified_fetched_frames(
+                    pack,
+                    frame_groups,
+                    bufs,
+                    dict,
+                    *plan,
+                    &self.multi_needed_bits,
+                    self.bitset_words,
+                    &self.needle,
+                    ci,
+                    self.read_threads,
+                    retain,
+                    cancel,
+                )?;
+                self.long_finish(wave, retain, cancel)
+            }
+        }
+    }
+
+    /// Step B (CPU scatter, then the pair match): the scatter collects the adjacent chunk pairs of the
+    /// rows that still need a boundary check, then the `FlatEdgeTable` decides them.
+    fn short_s4(
+        &mut self,
+        pack: &ChunkPackReader,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+    ) -> Result<PrFlow, FormatError> {
+        let need_boundary = !self.skip_boundary && self.any_multi_chunk;
+        let mut out = Vec::with_capacity(self.mb_refs.len());
+        let mut slice_multi_remaining = Vec::with_capacity(self.mb_refs.len());
+        let mut merged_pairs: HashSet<(u32, u32), BuildHasherDefault<FastPairHasher>> =
+            HashSet::default();
+        for (bm, multi_rem, pairs) in self.scatter_all(pack, cancel, need_boundary)? {
+            out.push(bm);
+            slice_multi_remaining.push(multi_rem);
+            merged_pairs.extend(pairs);
+        }
+        if !need_boundary || merged_pairs.is_empty() {
+            return Ok(PrFlow::Done(out));
+        }
+        let wait = PrEdgeWait {
+            out,
+            slice_multi_remaining,
+            distinct_pairs: merged_pairs.into_iter().collect(),
+        };
+        match pack.plan_edge_table_range()? {
+            Some(range) => self.wait(vec![range], PrStage::EdgeTable(Box::new(wait))),
+            None => {
+                let et = pack.install_edge_table(None)?;
+                self.edge_finish(et, wait, cancel)
+            }
+        }
+    }
+
+    /// Matches the distinct pairs against the loaded `FlatEdgeTable` and marks the rows they complete.
+    fn edge_finish(
+        &self,
+        et: Arc<FlatEdgeTable>,
+        wait: PrEdgeWait,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+    ) -> Result<PrFlow, FormatError> {
+        let PrEdgeWait {
+            mut out,
+            slice_multi_remaining,
+            distinct_pairs,
+        } = wait;
+        let matched = match_edge_pairs_with_table(
+            et,
+            distinct_pairs,
+            &self.needle,
+            self.case_insensitive,
+            self.read_threads,
+            cancel,
+        )?;
+        if !matched.is_empty() {
+            for (m, multi_rem) in slice_multi_remaining.iter().enumerate() {
+                for &r in multi_rem {
+                    let (ps, cs) = self.mb_refs[m].chunk_refs(r);
+                    if ps.len() > 1
+                        && (0..ps.len() - 1).any(|i| {
+                            ps[i] == self.pack_idx
+                                && ps[i + 1] == self.pack_idx
+                                && matched.contains(&(cs[i], cs[i + 1]))
+                        })
+                    {
+                        let _ = out[m].set(r, true);
+                    }
+                }
+            }
+        }
+        Ok(PrFlow::Done(out))
+    }
+
+    /// Long Step L1 (CPU): splits the rows of every slice into single-chunk and multi-chunk rows.
+    fn classify_long_rows(&mut self) {
+        self.single_needed_bits = vec![0u64; self.bitset_words];
+        self.any_single = false;
+        self.single_rows = Vec::new();
+        self.multi_rows = Vec::new();
+        for (m, refs) in self.mb_refs.iter().enumerate() {
+            for &r in self.mb_chunk_rows[m].iter() {
+                if r >= refs.len() {
+                    continue;
+                }
+                let (ps, cs) = refs.chunk_refs(r);
+                if ps.len() == 1 {
+                    if ps[0] == self.pack_idx {
+                        let cid = cs[0];
+                        bitset_set(&mut self.single_needed_bits, cid as usize);
+                        self.any_single = true;
+                        self.single_rows.push((m, r, cid));
+                    }
+                } else if ps.contains(&self.pack_idx) {
+                    self.multi_rows.push((m, r));
+                }
+            }
+        }
+    }
+
+    /// The long-needle posting pruning when the pack has no posting index: every single-chunk row's chunk
+    /// survives, and no disjoint probe applies.
+    fn set_long_no_posting(&mut self) {
+        self.surviving_single_cids = if self.any_single {
+            collect_set_bits(&self.single_needed_bits)
+        } else {
+            Vec::new()
+        };
+        self.disjoint_probe = None;
+    }
+
+    /// Long Step L1 posting plan over the loaded `TS03`: one `PB02` wave at most.
+    fn long_posting(&mut self, pack: &ChunkPackReader) -> Result<PrFlow, FormatError> {
+        let ts = pack.trigram_section_cached()?;
+        let Some(meta) = ts.posting_meta.as_ref() else {
+            self.set_long_no_posting();
+            return Ok(PrFlow::Next(PrStage::LongAfterPrune));
+        };
+        let plan = plan_long_needle_posting_pruning(
+            ts,
+            meta,
+            false,
+            self.any_single,
+            !self.multi_rows.is_empty(),
+            self.pack_chunk_count,
+            &self.needle,
+            self.case_insensitive,
+        );
+        if plan.prefetch_bids.is_empty() {
+            return self.long_posting_finish(pack, &plan, &[]);
+        }
+        let bucket_plan = pack.plan_posting_bucket_ranges(ts, &plan.prefetch_bids)?;
+        if bucket_plan.missing.is_empty() {
+            let buckets = pack.install_posting_buckets(bucket_plan, Vec::new())?;
+            return self.long_posting_finish(pack, &plan, &buckets);
+        }
+        if let Some(inline) = pack.inline_posting() {
+            let fetched = slice_inline_buckets(
+                inline,
+                bucket_plan.missing.iter().map(|m| m.rel.clone()),
+                "inline posting bucket out of bounds",
+            )?;
+            let buckets = pack.install_posting_buckets(bucket_plan, fetched)?;
+            return self.long_posting_finish(pack, &plan, &buckets);
+        }
+        let ranges = bucket_plan
+            .missing
+            .iter()
+            .map(|m| m.range.clone())
+            .collect();
+        self.wait(
+            ranges,
+            PrStage::LongPostingResume(Box::new(PrLongPostingWait { plan, bucket_plan })),
+        )
+    }
+
+    /// Post-load half of the long posting pruning: the surviving single-chunk ids and the disjoint probe.
+    fn long_posting_finish(
+        &mut self,
+        pack: &ChunkPackReader,
+        plan: &LongNeedlePostingPlan,
+        buckets: &[Arc<PostingBucket>],
+    ) -> Result<PrFlow, FormatError> {
+        let ts = pack.trigram_section_cached()?;
+        let meta = posting_meta_of(ts)?;
+        let (surviving, disjoint) = finish_long_needle_posting_pruning(
+            pack.toc(),
+            ts,
+            meta,
+            plan,
+            buckets,
+            &self.single_needed_bits,
+            self.pack_chunk_count,
+        )?;
+        self.surviving_single_cids = surviving;
+        self.disjoint_probe = disjoint;
+        Ok(PrFlow::Next(PrStage::LongAfterPrune))
+    }
+
+    /// Long Step L2: the disjoint pruning of the multi-chunk rows, then the one frame wave the surviving
+    /// chunks need (or none), chosen by the same four cases as `scan_long_needle_unified_wave`.
+    fn long_after_prune(
+        &mut self,
+        pack: &ChunkPackReader,
+        retain: Option<([u8; 16], &RetainedPackChunks)>,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+    ) -> Result<PrFlow, FormatError> {
+        self.disjoint_prune(pack, cancel)?;
+
+        // The short-window prefilter of the reference runs only on local-parallel readers, so on this
+        // path it is its cancel check and nothing else.
+        if cancel.is_some_and(|c| c.is_cancelled()) {
+            return Err(FormatError::Cancelled);
+        }
+
+        self.multi_needed_bits = if self.multi_rows.is_empty() {
+            Vec::new()
+        } else {
+            vec![0u64; self.bitset_words]
+        };
+        self.any_multi_needed = false;
+        for &(m, r) in &self.multi_rows {
+            let (ps, cs) = self.mb_refs[m].chunk_refs(r);
+            for (&p, &cid) in ps.iter().zip(cs.iter()) {
+                if p == self.pack_idx {
+                    bitset_set(&mut self.multi_needed_bits, cid as usize);
+                    self.any_multi_needed = true;
+                }
+            }
+        }
+
+        if self.surviving_single_cids.is_empty() && !self.any_multi_needed {
+            // Case 1: nothing to read.
+            let wave = UnifiedLongNeedleWave {
+                matched_single_bits: Vec::new(),
+                any_single_matched: false,
+                fetched_multi: HashMap::new(),
+            };
+            return self.long_finish(wave, retain, cancel);
+        }
+        if !self.any_multi_needed {
+            // Case 2: single-chunk rows only.
+            let (frame_groups, ranges, dict, has_trailing_dict) =
+                pack.prepare_frame_chunk_groups(&self.surviving_single_cids)?;
+            return self.wait(
+                ranges,
+                PrStage::Frames(Box::new(PrFramesWait {
+                    frame_groups,
+                    dict,
+                    has_trailing_dict,
+                    kind: PrFramesKind::LongSingle,
+                })),
+            );
+        }
+        if self.surviving_single_cids.is_empty() {
+            // Case 3: multi-chunk rows only. The budget is checked before the cancel check.
+            let all_needed = collect_set_bits(&self.multi_needed_bits);
+            let mut total_chunk_bytes = 0usize;
+            let mut total_frame_bytes = 0usize;
+            pack.check_chunks_budget(&all_needed, &mut total_chunk_bytes, &mut total_frame_bytes)?;
+            if cancel.is_some_and(|c| c.is_cancelled()) {
+                return Err(FormatError::Cancelled);
+            }
+            if all_needed.is_empty() {
+                let wave = UnifiedLongNeedleWave {
+                    matched_single_bits: Vec::new(),
+                    any_single_matched: false,
+                    fetched_multi: HashMap::new(),
+                };
+                return self.long_finish(wave, retain, cancel);
+            }
+            let expected = all_needed.len();
+            let (frame_groups, ranges, dict, has_trailing_dict) =
+                pack.prepare_frame_chunk_groups(&all_needed)?;
+            return self.wait(
+                ranges,
+                PrStage::Frames(Box::new(PrFramesWait {
+                    frame_groups,
+                    dict,
+                    has_trailing_dict,
+                    kind: PrFramesKind::LongMulti { expected },
+                })),
+            );
+        }
+        // Case 4: single-chunk and multi-chunk rows in one frame wave. The budget covers the
+        // multi-chunk ids only, and is checked before the cancel check.
+        let plan = plan_long_needle_unified_wave_cids(
+            pack.toc(),
+            &self.surviving_single_cids,
+            &self.multi_needed_bits,
+            self.bitset_words,
+        )?;
+        if cancel.is_some_and(|c| c.is_cancelled()) {
+            return Err(FormatError::Cancelled);
+        }
+        if plan.combined_cids.is_empty() {
+            let wave = collect_unified_long_needle_wave(
+                Vec::new(),
+                self.bitset_words,
+                plan.multi_cids_len,
+            );
+            return self.long_finish(wave, retain, cancel);
+        }
+        let (frame_groups, ranges, dict, has_trailing_dict) =
+            pack.prepare_frame_chunk_groups(&plan.combined_cids)?;
+        self.wait(
+            ranges,
+            PrStage::Frames(Box::new(PrFramesWait {
+                frame_groups,
+                dict,
+                has_trailing_dict,
+                kind: PrFramesKind::LongUnified(Box::new(plan)),
+            })),
+        )
+    }
+
+    /// Long scatter: marks the single-chunk rows that matched, then checks each multi-chunk row's
+    /// reconstructed payload against the needle, retaining matched chunks while the budget lasts.
+    fn long_finish(
+        &self,
+        wave: UnifiedLongNeedleWave,
+        retain: Option<([u8; 16], &RetainedPackChunks)>,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+    ) -> Result<PrFlow, FormatError> {
+        let mut out = self.zero_bitmaps();
+        let UnifiedLongNeedleWave {
+            matched_single_bits,
+            any_single_matched,
+            fetched_multi,
+        } = wave;
+        if any_single_matched {
+            for &(m, r, cid) in &self.single_rows {
+                if bitset_get(&matched_single_bits, cid as usize) {
+                    let _ = out[m].set(r, true);
+                }
+            }
+        }
+        if !fetched_multi.is_empty() {
+            let mut matcher = NeedleMatcher::new(&self.needle, self.case_insensitive);
+            let mut seq_cache: HashMap<(&[u16], &[u32]), bool> = HashMap::new();
+            let mut scratch_buf = Vec::new();
+            for &(m, r) in &self.multi_rows {
+                if cancel.is_some_and(|c| c.is_cancelled()) {
+                    return Err(FormatError::Cancelled);
+                }
+                let key = self.mb_refs[m].chunk_refs(r);
+                if let Some(&cached) = seq_cache.get(&key) {
+                    if cached {
+                        let _ = out[m].set(r, true);
+                    }
+                    continue;
+                }
+                let (ps, cs) = key;
+                let hit = match_long_needle_chunk_iter(
+                    ps.iter().copied().zip(cs.iter().copied()),
+                    self.pack_idx,
+                    &fetched_multi,
+                    &mut matcher,
+                    &mut scratch_buf,
+                )?;
+                seq_cache.insert(key, hit);
+                if hit {
+                    let _ = out[m].set(r, true);
+                    retain_matched_long_needle_chunks(
+                        retain,
+                        self.pack_idx,
+                        ps.iter().copied().zip(cs.iter().copied()),
+                        &fetched_multi,
+                    );
+                }
+            }
+        }
+        Ok(PrFlow::Done(out))
+    }
+
+    /// Makes `then` run after `TS03` is installed: a wave when the section is not loaded yet, a direct
+    /// install from the inline section, or nothing at all when the postscript has no trigram section.
+    fn ensure_trigram(&self, pack: &ChunkPackReader, then: PrStage) -> Result<PrFlow, FormatError> {
+        if pack.postscript().trigram_len == 0 || pack.toc().cached_trigram_section().is_some() {
+            return Ok(PrFlow::Next(then));
+        }
+        match pack.plan_trigram_range()? {
+            Some(range) => self.wait(vec![range], PrStage::Trigram(Box::new(then))),
+            None => {
+                pack.install_trigram_section(None)?;
+                Ok(PrFlow::Next(then))
+            }
+        }
+    }
+
+    fn wait(&self, ranges: Vec<Range<u64>>, resume: PrStage) -> Result<PrFlow, FormatError> {
+        Ok(PrFlow::Wait(
+            PendingPackWave::begin(ranges, self.coalesce_remote, self.retained_tail_start)?,
+            resume,
+        ))
+    }
+
+    /// One empty `Vec<Bitmap>` per slice, sized to its rows.
+    fn zero_bitmaps(&self) -> Vec<Bitmap> {
+        self.mb_refs
+            .iter()
+            .map(|refs| Bitmap::new_zeroed(refs.len()))
+            .collect()
+    }
+}
+
+/// Drives a [`PackRowSearchStepper`] to completion over `pack` on the `!supports_parallel_local_reads()`
+/// path of `search_pack_rows_flat_multi_chunk_rows_with_threads`: each wave is read as the stepper
+/// planned it.
+#[allow(clippy::too_many_arguments)]
+fn drive_pack_row_search(
+    pack: &ChunkPackReader,
+    mb_refs: &[Arc<FlatPayloadRefs>],
+    mb_chunk_rows: &[Arc<Vec<usize>>],
+    pack_idx: u16,
+    needle: &[u8],
+    case_insensitive: bool,
+    read_threads: usize,
+    retain: Option<([u8; 16], &RetainedPackChunks)>,
+    cancel: Option<&Arc<dyn CancelFlag>>,
+) -> Result<Vec<Bitmap>, FormatError> {
+    let mut stepper = PackRowSearchStepper::new(
+        mb_refs.to_vec(),
+        mb_chunk_rows.to_vec(),
+        pack_idx,
+        needle.to_vec(),
+        case_insensitive,
+        read_threads,
+        pack.is_remote(),
+        pack.retained_tail_start(),
+    );
+    loop {
+        match stepper.step(pack, retain, cancel)? {
+            PackSearchWave::NeedRanges(ranges) => {
+                let bufs = pack.read_pack_ranges_raw(&ranges)?;
+                stepper.feed(bufs)?;
+            }
+            PackSearchWave::Done => return Ok(stepper.into_bitmaps()),
         }
     }
 }
@@ -17242,6 +18796,1312 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    // ---- PackRowSearchStepper parity, wave-count and misuse tests (Phase 2b-c.2) ----
+
+    /// Compile-time check: the row stepper is `Send + 'static` (no borrows, no lock held across a yield).
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    const _: fn() = || {
+        fn assert_send_static<T: Send + 'static>() {}
+        assert_send_static::<PackRowSearchStepper>();
+    };
+
+    fn row_flat(rows: &[PayloadRefRow]) -> Arc<FlatPayloadRefs> {
+        let mut encoded = Vec::new();
+        crate::payload::encode_payload_refs(rows, &mut encoded).unwrap();
+        Arc::new(
+            crate::payload::decode_payload_refs_flat(&encoded, rows.len(), 4 * 1024 * 1024)
+                .unwrap(),
+        )
+    }
+
+    /// The set bits of each bitmap, for comparing results.
+    fn row_ones(bms: &[Bitmap]) -> Vec<Vec<usize>> {
+        bms.iter().map(|bm| bm.iter_ones().collect()).collect()
+    }
+
+    /// Drives a `PackRowSearchStepper` to completion over `pack`, reading each wave as planned.
+    fn drive_row_stepper(
+        pack: &ChunkPackReader,
+        slices: &[Arc<FlatPayloadRefs>],
+        chunk_rows: &[Arc<Vec<usize>>],
+        needle: &[u8],
+        case_insensitive: bool,
+        read_threads: usize,
+        retain: Option<([u8; 16], &RetainedPackChunks)>,
+    ) -> Result<Vec<Bitmap>, FormatError> {
+        let mut stepper = PackRowSearchStepper::new(
+            slices.to_vec(),
+            chunk_rows.to_vec(),
+            0,
+            needle.to_vec(),
+            case_insensitive,
+            read_threads,
+            pack.is_remote(),
+            pack.retained_tail_start(),
+        );
+        let mut wave = stepper.step(pack, retain, None)?;
+        while let PackSearchWave::NeedRanges(ranges) = wave {
+            let bufs = pack.read_pack_ranges_raw(&ranges)?;
+            stepper.feed(bufs)?;
+            wave = stepper.step(pack, retain, None)?;
+        }
+        Ok(stepper.into_bitmaps())
+    }
+
+    /// The local-parallel reference: `search_pack_rows_flat_multi_chunk_rows_with_threads` over a local
+    /// reader that reports `supports_parallel_local_reads = true`.
+    #[allow(clippy::too_many_arguments)]
+    fn row_reference(
+        data: &Bytes,
+        toc: &PackToc,
+        slices: &[Arc<FlatPayloadRefs>],
+        chunk_rows: &[Arc<Vec<usize>>],
+        needle: &[u8],
+        case_insensitive: bool,
+        read_threads: usize,
+        retain: Option<([u8; 16], &RetainedPackChunks)>,
+    ) -> Vec<Bitmap> {
+        row_reference_result(
+            data,
+            toc,
+            slices,
+            chunk_rows,
+            needle,
+            case_insensitive,
+            read_threads,
+            retain,
+        )
+        .unwrap()
+    }
+
+    /// [`row_reference`] without the unwrap, for the error paths.
+    #[allow(clippy::too_many_arguments)]
+    fn row_reference_result(
+        data: &Bytes,
+        toc: &PackToc,
+        slices: &[Arc<FlatPayloadRefs>],
+        chunk_rows: &[Arc<Vec<usize>>],
+        needle: &[u8],
+        case_insensitive: bool,
+        read_threads: usize,
+        retain: Option<([u8; 16], &RetainedPackChunks)>,
+    ) -> Result<Vec<Bitmap>, FormatError> {
+        let reader = Arc::new(Cr01CountingReader::new(data.clone(), false, true, 0..0));
+        let pack = ChunkPackReader::open_with_toc(reader, Arc::new(toc.clone())).unwrap();
+        search_pack_rows_flat_multi_chunk_rows_with_threads(
+            &pack,
+            slices,
+            chunk_rows,
+            0,
+            needle,
+            case_insensitive,
+            read_threads,
+            retain,
+            None,
+        )
+    }
+
+    /// A cold remote reader over `data` with `toc`, with its read counters reset after the open.
+    fn remote_row_pack(
+        data: &Bytes,
+        toc: &PackToc,
+        edge: &Range<u64>,
+    ) -> (ChunkPackReader, Arc<Cr01CountingReader>) {
+        let reader = Arc::new(Cr01CountingReader::new(
+            data.clone(),
+            true,
+            false,
+            edge.clone(),
+        ));
+        let pack = ChunkPackReader::open_with_toc(reader.clone(), Arc::new(toc.clone())).unwrap();
+        reader.reset();
+        (pack, reader)
+    }
+
+    /// Chunk ids of the short-needle fixture (`row_fixture`).
+    struct RowIds {
+        hit: u32,
+        miss: [u32; 3],
+        left: u32,
+        right: u32,
+        decoy_photo: u32,
+        decoy_thesis: u32,
+    }
+
+    /// A pack with an edge table when `boundary`: an interior hit chunk, misses, a boundary pair
+    /// (`photosyn` | `thesis`) and decoys whose text puts the `XX` boundary needles' trigrams in the pack.
+    fn row_fixture(boundary: bool) -> (Bytes, PackToc, Range<u64>, RowIds) {
+        let mut builder = ChunkPackBuilder::new(
+            [0xE1u8; 16],
+            PackWriteOptions {
+                codec: Codec::Zstd,
+                zstd_level: 1,
+                target_frame_raw_bytes: 2 * 1024,
+                enable_trigram_skip: true,
+                compress_toc_lz4: false,
+                write_threads: 1,
+                ..PackWriteOptions::default()
+            },
+        );
+        // Boundary tracking without any marked boundary chunk gives a pack with no edge table.
+        builder.enable_boundary_tracking();
+        let hit = builder
+            .intern_chunk(
+                format!("{}INTERIOR_SHORT_HIT{}", "a".repeat(200), "b".repeat(200)).as_bytes(),
+            )
+            .unwrap();
+        let mut miss = [0u32; 3];
+        for (i, slot) in miss.iter_mut().enumerate() {
+            *slot = builder
+                .intern_chunk(format!("miss_{i}_{}", "z".repeat(240)).as_bytes())
+                .unwrap();
+        }
+        let decoy_thesis = builder
+            .intern_chunk(format!("XXthesis_{}", "d".repeat(200)).as_bytes())
+            .unwrap();
+        let decoy_photo = builder
+            .intern_chunk(format!("{}photosynXX", "c".repeat(200)).as_bytes())
+            .unwrap();
+        let left = builder
+            .intern_chunk(format!("{}photosyn", "p".repeat(200)).as_bytes())
+            .unwrap();
+        let right = builder
+            .intern_chunk(format!("thesis{}", "q".repeat(200)).as_bytes())
+            .unwrap();
+        if boundary {
+            builder.mark_boundary_chunks(&[left, right]);
+        }
+        let mut data = Vec::new();
+        builder.finish(&mut data).unwrap();
+        let data = Bytes::from(data);
+        let base = ChunkPackReader::open(Arc::new(SliceReader::new(data.to_vec()))).unwrap();
+        let ps = *base.postscript();
+        let edge = ps.edge_table_off..ps.edge_table_off + u64::from(ps.edge_table_len);
+        let toc = base.toc().clone();
+        (
+            data,
+            toc,
+            edge,
+            RowIds {
+                hit,
+                miss,
+                left,
+                right,
+                decoy_photo,
+                decoy_thesis,
+            },
+        )
+    }
+
+    /// The short-needle slice: interior hit, misses, a boundary pair, decoys, an inline row and a NULL row.
+    fn row_fixture_slices(ids: &RowIds) -> (Vec<Arc<FlatPayloadRefs>>, Vec<Arc<Vec<usize>>>) {
+        let rows = vec![
+            PayloadRefRow::Chunks(vec![(0, ids.hit)]),
+            PayloadRefRow::Chunks(vec![(0, ids.miss[0])]),
+            PayloadRefRow::Chunks(vec![(0, ids.left), (0, ids.right)]),
+            PayloadRefRow::Chunks(vec![(0, ids.miss[1]), (0, ids.miss[2])]),
+            PayloadRefRow::Chunks(vec![(0, ids.decoy_photo)]),
+            PayloadRefRow::Chunks(vec![(0, ids.decoy_thesis)]),
+            PayloadRefRow::Chunks(vec![(0, ids.decoy_photo), (0, ids.decoy_thesis)]),
+            PayloadRefRow::Inline(b"inline TOKEN_INTERIOR ok".to_vec()),
+            PayloadRefRow::Null,
+        ];
+        // The caller passes only the chunk rows (rows 0..=6 of the slice above).
+        (vec![row_flat(&rows)], vec![Arc::new((0..7).collect())])
+    }
+
+    /// The same slice without the decoy pair row: the photosyn | thesis boundary is the only adjacent pair.
+    fn row_fixture_pair_only_slices(
+        ids: &RowIds,
+    ) -> (Vec<Arc<FlatPayloadRefs>>, Vec<Arc<Vec<usize>>>) {
+        let rows = vec![
+            PayloadRefRow::Chunks(vec![(0, ids.hit)]),
+            PayloadRefRow::Chunks(vec![(0, ids.left), (0, ids.right)]),
+            PayloadRefRow::Chunks(vec![(0, ids.decoy_thesis)]),
+            PayloadRefRow::Chunks(vec![(0, ids.decoy_photo)]),
+            PayloadRefRow::Chunks(vec![(0, ids.miss[0])]),
+        ];
+        (vec![row_flat(&rows)], vec![Arc::new((0..5).collect())])
+    }
+
+    fn sh(s: &[u8]) -> String {
+        String::from_utf8_lossy(s).into_owned()
+    }
+
+    #[test]
+    #[allow(clippy::type_complexity)]
+    fn pack_row_search_stepper_short_needle_parity_and_wave_counts() {
+        let (data, toc, edge, ids) = row_fixture(true);
+        let (slices, chunk_rows) = row_fixture_slices(&ids);
+
+        // (needle, case_insensitive, expected hit rows, expected (gets, waves, edge_reads) on a cold remote
+        // reader). The waves: TS03 (`trigram` 1 wave), posting buckets, boundary metadata, frames, and the
+        // Step B edge table, as each case reaches them.
+        let cases: &[(&[u8], bool, &[usize], (usize, usize, usize))] = &[
+            // Interior hit: TS03, one interior PB02 bucket wave, one frame wave; the boundary is skipped.
+            (b"INTERIOR_SHORT_HIT", false, &[0], (3, 3, 0)),
+            // Cold miss: TS03 alone, the bloom rejects every probe.
+            (b"NOT_IN_THIS_PACK", false, &[], (1, 1, 0)),
+            // Cross-chunk hit: no interior survivor, so Step B reads the edge table once.
+            (b"photosynthesis", false, &[2], (3, 3, 1)),
+            (b"photosynXXthesis", false, &[], (5, 5, 1)),
+            // Under 3 bytes: no TS03 read; the frame wave and the Step B edge table.
+            (b"ph", false, &[2, 4, 6], (2, 2, 1)),
+            // 3..=4 bytes: TS03 is read in Wave S1.
+            (b"INT", false, &[0], (4, 4, 1)),
+            (b"interior_short_hit", true, &[0], (3, 3, 0)),
+        ];
+        for &(needle, ci, expected_hits, expected_counts) in cases {
+            let (remote, reader) = remote_row_pack(&data, &toc, &edge);
+            let stepped =
+                drive_row_stepper(&remote, &slices, &chunk_rows, needle, ci, 4, None).unwrap();
+            let counts = reader.counts();
+            let reference = row_reference(&data, &toc, &slices, &chunk_rows, needle, ci, 4, None);
+            assert_eq!(
+                row_ones(&stepped),
+                row_ones(&reference),
+                "parity for {:?}",
+                sh(needle)
+            );
+            assert_eq!(
+                row_ones(&reference)[0],
+                expected_hits.to_vec(),
+                "hits for {:?}",
+                sh(needle)
+            );
+            assert_eq!(
+                counts,
+                expected_counts,
+                "(gets, waves, edge) for {:?}",
+                sh(needle)
+            );
+        }
+    }
+
+    #[test]
+    fn pack_row_search_stepper_boundary_pair_edge_table_cold_and_cached() {
+        let (data, toc, edge, ids) = row_fixture(true);
+        let (slices, chunk_rows) = row_fixture_pair_only_slices(&ids);
+        let needle: &[u8] = b"XXthesis";
+        let reference = row_reference(&data, &toc, &slices, &chunk_rows, needle, false, 4, None);
+        assert_eq!(
+            row_ones(&reference)[0],
+            vec![2],
+            "reference hits for XXthesis"
+        );
+
+        // Cold: the boundary pair (photosyn | thesis) reads the FlatEdgeTable once (Step B).
+        let (remote, reader) = remote_row_pack(&data, &toc, &edge);
+        let stepped =
+            drive_row_stepper(&remote, &slices, &chunk_rows, needle, false, 4, None).unwrap();
+        assert_eq!(row_ones(&stepped), row_ones(&reference));
+        assert_eq!(
+            reader.counts(),
+            (5, 5, 1),
+            "cold counts (gets, waves, edge)"
+        );
+
+        // Pre-cached edge table: the same result with no edge-table read.
+        let (remote, reader) = remote_row_pack(&data, &toc, &edge);
+        remote.read_edge_table_flat().unwrap();
+        reader.reset();
+        let stepped =
+            drive_row_stepper(&remote, &slices, &chunk_rows, needle, false, 4, None).unwrap();
+        assert_eq!(row_ones(&stepped), row_ones(&reference));
+        assert_eq!(
+            reader.counts(),
+            (4, 4, 0),
+            "pre-cached counts (gets, waves, edge)"
+        );
+    }
+
+    #[test]
+    fn pack_row_search_stepper_small_needle_without_trigram_or_edge_table_reads_no_ts03() {
+        // An edge-table-free pack: `< 3 B` needles skip the TS03 read, and single-chunk rows never
+        // need the edge table.
+        let (data, toc, edge, ids) = row_fixture(false);
+        let rows = vec![
+            PayloadRefRow::Chunks(vec![(0, ids.hit)]),
+            PayloadRefRow::Chunks(vec![(0, ids.miss[0])]),
+            PayloadRefRow::Chunks(vec![(0, ids.decoy_photo)]),
+            PayloadRefRow::Inline(b"inline TOKEN_INTERIOR ok".to_vec()),
+            PayloadRefRow::Null,
+        ];
+        let slices = vec![row_flat(&rows)];
+        // Rows 0..=2 are chunk rows; the inline and NULL rows are not searched here.
+        let chunk_rows = vec![Arc::new((0..3usize).collect::<Vec<usize>>())];
+        assert_eq!(
+            edge.start, edge.end,
+            "no-edge fixture has an empty edge table"
+        );
+        for (needle, expected_hits) in [(&b"ph"[..], vec![2usize]), (&b"IN"[..], vec![0])] {
+            let (remote, reader) = remote_row_pack(&data, &toc, &edge);
+            let stepped =
+                drive_row_stepper(&remote, &slices, &chunk_rows, needle, false, 4, None).unwrap();
+            let reference =
+                row_reference(&data, &toc, &slices, &chunk_rows, needle, false, 4, None);
+            assert_eq!(
+                row_ones(&stepped),
+                row_ones(&reference),
+                "parity for {:?}",
+                sh(needle)
+            );
+            assert_eq!(
+                row_ones(&reference)[0],
+                expected_hits,
+                "hits for {:?}",
+                sh(needle)
+            );
+            assert_eq!(
+                reader.counts(),
+                (1, 1, 0),
+                "no TS03 read for {:?}",
+                sh(needle)
+            );
+        }
+    }
+
+    /// The long-needle fixture: a single-chunk hit, a two-chunk hit (`split_a` | `split_b`), and misses.
+    const ROW_LONG_NEEDLE: &[u8] = b"LONG_BOUNDARY_PREFIX_0123456789_ABCDEFGHIJ_KLMNOPQRSTUVWXYZ_0123456789_LONG_BOUNDARY_SUFFIX";
+
+    struct LongIds {
+        single_hit: u32,
+        split_a: u32,
+        split_b: u32,
+        miss: [u32; 3],
+    }
+
+    fn long_fixture() -> (Bytes, PackToc, Range<u64>, LongIds) {
+        long_fixture_with(true)
+    }
+
+    /// The long-needle pack; `mark` marks the split pair as boundary chunks (an edge table), otherwise the
+    /// pack has no edge table. Without an edge table the local reference skips its short-window prefilter,
+    /// which would otherwise scan the inflated chunks before the budget check.
+    fn long_fixture_with(mark: bool) -> (Bytes, PackToc, Range<u64>, LongIds) {
+        let mut builder = ChunkPackBuilder::new(
+            [0xE2u8; 16],
+            PackWriteOptions {
+                codec: Codec::Zstd,
+                zstd_level: 1,
+                target_frame_raw_bytes: 2 * 1024,
+                enable_trigram_skip: true,
+                compress_toc_lz4: false,
+                write_threads: 1,
+                ..PackWriteOptions::default()
+            },
+        );
+        builder.enable_boundary_tracking();
+        let single_hit = builder
+            .intern_chunk(
+                format!(
+                    "{}{}{}",
+                    "s".repeat(120),
+                    sh(ROW_LONG_NEEDLE),
+                    "t".repeat(120)
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        let split_a = builder
+            .intern_chunk(
+                format!(
+                    "{}LONG_BOUNDARY_PREFIX_0123456789_ABCDEFGHIJ_",
+                    "u".repeat(150)
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        let split_b = builder
+            .intern_chunk(
+                format!(
+                    "KLMNOPQRSTUVWXYZ_0123456789_LONG_BOUNDARY_SUFFIX{}",
+                    "v".repeat(150)
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        let mut miss = [0u32; 3];
+        for (i, slot) in miss.iter_mut().enumerate() {
+            *slot = builder
+                .intern_chunk(format!("miss_long_{i}_{}", "m".repeat(260)).as_bytes())
+                .unwrap();
+        }
+        if mark {
+            builder.mark_boundary_chunks(&[split_a, split_b]);
+        }
+        let mut data = Vec::new();
+        builder.finish(&mut data).unwrap();
+        let data = Bytes::from(data);
+        let base = ChunkPackReader::open(Arc::new(SliceReader::new(data.to_vec()))).unwrap();
+        let ps = *base.postscript();
+        let edge = ps.edge_table_off..ps.edge_table_off + u64::from(ps.edge_table_len);
+        let toc = base.toc().clone();
+        (
+            data,
+            toc,
+            edge,
+            LongIds {
+                single_hit,
+                split_a,
+                split_b,
+                miss,
+            },
+        )
+    }
+
+    /// Slices for the long-needle fixture: the mixed slice (single and multi rows in one wave), the
+    /// single-chunk-only slice, and the multi-chunk-only slice.
+    #[allow(clippy::type_complexity)]
+    fn long_slices(ids: &LongIds) -> [(Vec<Arc<FlatPayloadRefs>>, Vec<Arc<Vec<usize>>>); 3] {
+        let mixed = vec![
+            PayloadRefRow::Chunks(vec![(0, ids.single_hit)]),
+            PayloadRefRow::Chunks(vec![(0, ids.miss[0])]),
+            PayloadRefRow::Chunks(vec![(0, ids.split_a), (0, ids.split_b)]),
+            PayloadRefRow::Chunks(vec![(0, ids.miss[1]), (0, ids.miss[2])]),
+        ];
+        let single = vec![
+            PayloadRefRow::Chunks(vec![(0, ids.single_hit)]),
+            PayloadRefRow::Chunks(vec![(0, ids.miss[0])]),
+        ];
+        let multi = vec![
+            PayloadRefRow::Chunks(vec![(0, ids.split_a), (0, ids.split_b)]),
+            PayloadRefRow::Chunks(vec![(0, ids.miss[1]), (0, ids.miss[2])]),
+        ];
+        let slice = |rows: Vec<PayloadRefRow>| {
+            let n = rows.len();
+            (
+                vec![row_flat(&rows)],
+                vec![Arc::new((0..n).collect::<Vec<usize>>())],
+            )
+        };
+        [slice(mixed), slice(single), slice(multi)]
+    }
+
+    #[test]
+    fn pack_row_search_stepper_long_needle_parity_and_wave_counts() {
+        let (data, toc, edge, ids) = long_fixture();
+        let slices = long_slices(&ids);
+        let absent = b"LONG_NOT_IN_THIS_PACK_0123456789_ABCDEFGHIJ_KLMNOPQRSTUVWXYZ_0123456789_LONG_NOT_IN_THIS_PACK_SUFFIX";
+        assert!(ROW_LONG_NEEDLE.len() > MAX_EDGE_NEEDLE_LEN && absent.len() > MAX_EDGE_NEEDLE_LEN);
+
+        // Retention of the mixed slice: the matched single-chunk row and the matched multi-chunk row's
+        // chunks are all retained (`RetainedPackChunks` populated for both kinds of row).
+        {
+            let (slice_refs, slice_rows) = &slices[0];
+            let pack_id = [0xE2u8; 16];
+            let ref_retained = RetainedPackChunks::new(usize::MAX / 4);
+            let reference = row_reference(
+                &data,
+                &toc,
+                slice_refs,
+                slice_rows,
+                ROW_LONG_NEEDLE,
+                false,
+                4,
+                Some((pack_id, &ref_retained)),
+            );
+            let ref_keys: std::collections::BTreeSet<u32> = ref_retained
+                .into_map()
+                .keys()
+                .map(|&(_, cid)| cid)
+                .collect();
+            let (remote, _reader) = remote_row_pack(&data, &toc, &edge);
+            let retained = RetainedPackChunks::new(usize::MAX / 4);
+            let stepped = drive_row_stepper(
+                &remote,
+                slice_refs,
+                slice_rows,
+                ROW_LONG_NEEDLE,
+                false,
+                4,
+                Some((pack_id, &retained)),
+            )
+            .unwrap();
+            let keys: std::collections::BTreeSet<u32> =
+                retained.into_map().keys().map(|&(_, cid)| cid).collect();
+            assert_eq!(
+                row_ones(&stepped),
+                row_ones(&reference),
+                "mixed retention parity"
+            );
+            assert_eq!(keys, ref_keys, "mixed retention keys match the reference");
+            for cid in [ids.single_hit, ids.split_a, ids.split_b] {
+                assert!(keys.contains(&cid), "chunk {cid} retained");
+            }
+        }
+
+        // (slice index, needle, expected hit rows)
+        let cases: &[(usize, &[u8], &[usize])] = &[
+            (0, ROW_LONG_NEEDLE, &[0, 2]),
+            (1, ROW_LONG_NEEDLE, &[0]),
+            (2, ROW_LONG_NEEDLE, &[0]),
+            (0, absent, &[]),
+        ];
+        // Expected (gets, waves) for a cold remote reader: TS03, the long posting prefetch, one frame
+        // wave for the mixed (Case 4) and single-only (Case 2) and multi-only (Case 3) slices; the absent
+        // needle reads TS03 only.
+        let expected_counts = [(3usize, 3usize, 0usize), (3, 3, 0), (3, 3, 0), (1, 1, 0)];
+        for (case_index, &(which, needle, expected_hits)) in cases.iter().enumerate() {
+            let (slice_refs, slice_rows) = &slices[which];
+            let (remote, reader) = remote_row_pack(&data, &toc, &edge);
+            let stepped =
+                drive_row_stepper(&remote, slice_refs, slice_rows, needle, false, 4, None).unwrap();
+            let counts = reader.counts();
+            let reference =
+                row_reference(&data, &toc, slice_refs, slice_rows, needle, false, 4, None);
+            assert_eq!(
+                row_ones(&stepped),
+                row_ones(&reference),
+                "parity slice {which}"
+            );
+            assert_eq!(
+                row_ones(&reference)[0],
+                expected_hits.to_vec(),
+                "hits slice {which}"
+            );
+            assert_eq!(
+                counts, expected_counts[case_index],
+                "(gets, waves, edge) for case {case_index}"
+            );
+        }
+    }
+
+    #[test]
+    fn pack_row_search_stepper_dictionary_pack_long_needle_parity() {
+        // Dictionary-compressed frames: the stepper must install the trailing dictionary (when the
+        // reader does not have it cached) before scanning them.
+        let dict_opts = PackWriteOptions {
+            codec: Codec::Zstd,
+            target_frame_raw_bytes: 16 * 1024,
+            enable_trigram_skip: true,
+            ..PackWriteOptions::default()
+        };
+        let mut dict_builder = ChunkPackBuilder::new_with_dict([0xC4u8; 16], dict_opts);
+        let mut rows = Vec::new();
+        for i in 0..2_600u32 {
+            let needle_text = if i % 97 == 0 {
+                sh(ROW_LONG_NEEDLE)
+            } else {
+                String::new()
+            };
+            let body = format!(
+                "{{\"row\":{i},\"model\":\"gpt-trace\",\"text\":\"{}{needle_text}{}\"}}",
+                "lorem ipsum dolor sit amet consectetur ".repeat(24),
+                "y".repeat((i % 7) as usize)
+            );
+            let cid = dict_builder.intern_chunk(body.as_bytes()).unwrap();
+            rows.push((i, cid));
+        }
+        let mut dict_bytes = Vec::new();
+        dict_builder.finish(&mut dict_bytes).unwrap();
+        let data = Bytes::from(dict_bytes);
+        let base = ChunkPackReader::open(Arc::new(SliceReader::new(data.to_vec()))).unwrap();
+        assert!(
+            base.toc()
+                .frames
+                .iter()
+                .any(|f| f.flags & crate::format::PACK_FRAME_FLAG_USES_DICT != 0),
+            "dictionary fixture must have frames that use the dictionary"
+        );
+        let ps = *base.postscript();
+        let edge = ps.edge_table_off..ps.edge_table_off + u64::from(ps.edge_table_len);
+        let toc = base.toc().clone();
+        let row_list: Vec<PayloadRefRow> = rows
+            .iter()
+            .map(|&(_, cid)| PayloadRefRow::Chunks(vec![(0, cid)]))
+            .collect();
+        let slices = vec![row_flat(&row_list)];
+        let chunk_rows = vec![Arc::new((0..row_list.len()).collect::<Vec<usize>>())];
+
+        let (remote, reader) = remote_row_pack(&data, &toc, &edge);
+        let stepped = drive_row_stepper(
+            &remote,
+            &slices,
+            &chunk_rows,
+            ROW_LONG_NEEDLE,
+            false,
+            4,
+            None,
+        )
+        .unwrap();
+        let counts = reader.counts();
+        let reference = row_reference(
+            &data,
+            &toc,
+            &slices,
+            &chunk_rows,
+            ROW_LONG_NEEDLE,
+            false,
+            4,
+            None,
+        );
+        assert_eq!(
+            row_ones(&stepped),
+            row_ones(&reference),
+            "dictionary parity"
+        );
+        let expected: Vec<usize> = (0..2_600usize).filter(|i| i % 97 == 0).collect();
+        assert_eq!(row_ones(&reference)[0], expected, "dictionary hit rows");
+        // TS03, one PB02 bucket, and one frame wave carrying the frame and its trailing dictionary.
+        assert_eq!(
+            counts,
+            (4, 3, 0),
+            "(gets, waves, edge) of the dictionary pack"
+        );
+    }
+
+    #[test]
+    fn pack_row_search_stepper_no_eb01_toc_parity_and_no_boundary_pb02_reads() {
+        // The TOC of `row_fixture(true)` without its EB01 edge posting index: on a remote pack the
+        // main PB02 boundary filter is never built, so the boundary decision adds no bucket reads.
+        let (data, toc, edge, ids) = row_fixture(true);
+        let (slices, chunk_rows) = row_fixture_pair_only_slices(&ids);
+        let base = ChunkPackReader::open(Arc::new(SliceReader::new(data.to_vec()))).unwrap();
+        let toc_no_eb = toc_without_edge_posting(&base, &toc);
+        for needle in [&b"photosynthesis"[..], &b"XXthesis"[..]] {
+            let reference = row_reference(
+                &data,
+                &toc_no_eb,
+                &slices,
+                &chunk_rows,
+                needle,
+                false,
+                4,
+                None,
+            );
+            let (remote, reader) = remote_row_pack(&data, &toc_no_eb, &edge);
+            let stepped =
+                drive_row_stepper(&remote, &slices, &chunk_rows, needle, false, 4, None).unwrap();
+            assert_eq!(
+                row_ones(&stepped),
+                row_ones(&reference),
+                "no-EB01 parity for {:?}",
+                sh(needle)
+            );
+            let expected = if needle == b"photosynthesis" {
+                (1, 1, 1)
+            } else {
+                (3, 3, 1)
+            };
+            assert_eq!(
+                reader.counts(),
+                expected,
+                "no-EB01 (gets, waves, edge) for {:?}",
+                sh(needle)
+            );
+        }
+    }
+
+    #[test]
+    fn pack_row_search_stepper_retained_chunks_match_reference_and_exact_used_bytes() {
+        let (data, toc, edge, ids) = row_fixture(true);
+        let (slices, chunk_rows) = row_fixture_slices(&ids);
+        let needle: &[u8] = b"INTERIOR_SHORT_HIT";
+        let pack_id = [0xE1u8; 16];
+        for cap in [usize::MAX / 4, 418usize, 300usize] {
+            let ref_retained = RetainedPackChunks::new(cap);
+            let reference = row_reference(
+                &data,
+                &toc,
+                &slices,
+                &chunk_rows,
+                needle,
+                false,
+                1,
+                Some((pack_id, &ref_retained)),
+            );
+            let ref_used = ref_retained.used_bytes();
+            let ref_map = ref_retained.into_map();
+
+            let (remote, reader) = remote_row_pack(&data, &toc, &edge);
+            let retained = RetainedPackChunks::new(cap);
+            let stepped = drive_row_stepper(
+                &remote,
+                &slices,
+                &chunk_rows,
+                needle,
+                false,
+                1,
+                Some((pack_id, &retained)),
+            )
+            .unwrap();
+            let used = retained.used_bytes();
+            let map = retained.into_map();
+
+            assert_eq!(
+                row_ones(&stepped),
+                row_ones(&reference),
+                "retained parity cap={cap}"
+            );
+            assert!(used <= cap, "used {used} over cap {cap}");
+            let total: usize = map.values().map(Bytes::len).sum();
+            assert_eq!(
+                used, total,
+                "used_bytes equals the retained bytes (cap={cap})"
+            );
+            let mut keys: Vec<_> = map.keys().copied().collect();
+            let mut ref_keys: Vec<_> = ref_map.keys().copied().collect();
+            keys.sort_unstable();
+            ref_keys.sort_unstable();
+            assert_eq!(
+                keys, ref_keys,
+                "retained chunk ids match the reference (cap={cap})"
+            );
+            assert_eq!(used, ref_used, "used_bytes match the reference (cap={cap})");
+            let expected_used = match cap {
+                418 => 418,
+                300 => 0,
+                _ => 418,
+            };
+            assert_eq!(used, expected_used, "used_bytes for cap {cap}");
+            assert_eq!(
+                keys.len(),
+                usize::from(used > 0),
+                "retained chunks for cap {cap}"
+            );
+            assert_eq!(
+                reader.counts(),
+                (3, 3, 0),
+                "(gets, waves, edge) for cap {cap}"
+            );
+        }
+    }
+
+    #[test]
+    fn pack_row_search_stepper_rejects_bad_input_and_misuse_without_payload_in_errors() {
+        let (data, toc, edge, ids) = row_fixture(true);
+        let (slices, chunk_rows) = row_fixture_slices(&ids);
+        let needle: &[u8] = b"INTERIOR_SHORT_HIT";
+
+        // 1. refs and chunk-row lists of different lengths: Corrupt, then sticky Failed.
+        let (remote, _reader) = remote_row_pack(&data, &toc, &edge);
+        let mut bad = PackRowSearchStepper::new(
+            slices.clone(),
+            Vec::new(),
+            0,
+            needle.to_vec(),
+            false,
+            1,
+            true,
+            None,
+        );
+        assert!(matches!(
+            bad.step(&remote, None, None),
+            Err(FormatError::Corrupt { .. })
+        ));
+        assert!(matches!(
+            bad.step(&remote, None, None),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // 2. out-of-bounds chunk id on a non-empty needle.
+        let oob = vec![row_flat(&[PayloadRefRow::Chunks(vec![(0, 9_999)])])];
+        let oob_rows = vec![Arc::new(vec![0usize])];
+        let (remote, _reader) = remote_row_pack(&data, &toc, &edge);
+        assert!(matches!(
+            drive_row_stepper(&remote, &oob, &oob_rows, needle, false, 1, None),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // 3. the empty needle skips chunk-id validation, as the reference does.
+        let (remote, reader) = remote_row_pack(&data, &toc, &edge);
+        let empty = drive_row_stepper(&remote, &oob, &oob_rows, b"", false, 1, None).unwrap();
+        let reference = row_reference(&data, &toc, &oob, &oob_rows, b"", false, 1, None);
+        assert_eq!(row_ones(&empty), row_ones(&reference));
+        assert_eq!(reader.counts(), (0, 0, 0), "the empty needle reads nothing");
+
+        // 4. a multi-chunk row on a pack without an edge table, for a short needle.
+        let (no_edge_data, no_edge_toc, no_edge_edge, no_edge_ids) = row_fixture(false);
+        let multi = vec![row_flat(&[PayloadRefRow::Chunks(vec![
+            (0, no_edge_ids.decoy_photo),
+            (0, no_edge_ids.decoy_thesis),
+        ])])];
+        let multi_rows = vec![Arc::new(vec![0usize])];
+        let (remote, _reader) = remote_row_pack(&no_edge_data, &no_edge_toc, &no_edge_edge);
+        assert!(matches!(
+            drive_row_stepper(&remote, &multi, &multi_rows, needle, false, 1, None),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // 5. a cancel between waves: the next step is Cancelled, and the stepper stays Failed.
+        let (remote, _reader) = remote_row_pack(&data, &toc, &edge);
+        let flag = Arc::new(crate::hooks::AtomicCancelFlag::new());
+        let flag_dyn: Arc<dyn CancelFlag> = flag.clone();
+        let mut stepper = PackRowSearchStepper::new(
+            slices.clone(),
+            chunk_rows.clone(),
+            0,
+            needle.to_vec(),
+            false,
+            1,
+            true,
+            None,
+        );
+        let PackSearchWave::NeedRanges(first_ranges) =
+            stepper.step(&remote, None, Some(&flag_dyn)).unwrap()
+        else {
+            panic!("expected a pack wave");
+        };
+        // 6. step() while awaiting returns the same wave without reading again.
+        let again = stepper.step(&remote, None, Some(&flag_dyn)).unwrap();
+        assert!(matches!(&again, PackSearchWave::NeedRanges(r) if *r == first_ranges));
+        let bufs = remote.read_pack_ranges_raw(&first_ranges).unwrap();
+        stepper.feed(bufs).unwrap();
+        // Feeding again while the bytes are ready is misuse: it is Corrupt and leaves the stepper usable.
+        assert!(matches!(
+            stepper.feed(Vec::new()),
+            Err(FormatError::Corrupt { .. })
+        ));
+        flag.cancel();
+        assert!(matches!(
+            stepper.step(&remote, None, Some(&flag_dyn)),
+            Err(FormatError::Cancelled)
+        ));
+        assert!(matches!(
+            stepper.step(&remote, None, None),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // 8. feeding before any wave is awaited is Corrupt, and the stepper keeps working.
+        let mut fresh = PackRowSearchStepper::new(
+            slices.clone(),
+            chunk_rows.clone(),
+            0,
+            needle.to_vec(),
+            false,
+            1,
+            true,
+            None,
+        );
+        assert!(matches!(
+            fresh.feed(Vec::new()),
+            Err(FormatError::Corrupt { .. })
+        ));
+        assert!(matches!(
+            fresh.step(&remote, None, None),
+            Ok(PackSearchWave::NeedRanges(_))
+        ));
+
+        // 9. wrong buffer count makes the stepper Failed (sticky).
+        assert!(matches!(
+            fresh.feed(Vec::new()),
+            Err(FormatError::Corrupt { .. })
+        ));
+        assert!(matches!(
+            fresh.step(&remote, None, None),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // 10. wrong buffer length makes the stepper Failed (sticky).
+        let mut short_len = PackRowSearchStepper::new(
+            slices.clone(),
+            chunk_rows.clone(),
+            0,
+            needle.to_vec(),
+            false,
+            1,
+            true,
+            None,
+        );
+        let PackSearchWave::NeedRanges(ranges) = short_len.step(&remote, None, None).unwrap()
+        else {
+            panic!("expected a pack wave");
+        };
+        let wrong: Vec<Bytes> = ranges.iter().map(|_| Bytes::from_static(b"x")).collect();
+        assert!(matches!(
+            short_len.feed(wrong),
+            Err(FormatError::Corrupt { .. })
+        ));
+        assert!(matches!(
+            short_len.step(&remote, None, None),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // 11. Debug never prints the needle or payload bytes.
+        let secret = PackRowSearchStepper::new(
+            slices.clone(),
+            chunk_rows.clone(),
+            0,
+            b"SECRET_NEEDLE_TOKEN".to_vec(),
+            false,
+            1,
+            true,
+            None,
+        );
+        let dbg = format!("{secret:?}");
+        assert!(dbg.contains("PackRowSearchStepper"));
+        assert!(
+            !dbg.contains("SECRET"),
+            "debug output leaked the needle: {dbg}"
+        );
+
+        // 12. a cancel flag already set when the stepper starts: Cancelled before any read.
+        let (remote, reader) = remote_row_pack(&data, &toc, &edge);
+        let mut early = PackRowSearchStepper::new(
+            slices.clone(),
+            chunk_rows.clone(),
+            0,
+            needle.to_vec(),
+            false,
+            1,
+            true,
+            None,
+        );
+        let cancelled = crate::hooks::AtomicCancelFlag::new();
+        cancelled.cancel();
+        let cancelled: Arc<dyn CancelFlag> = Arc::new(cancelled);
+        assert!(matches!(
+            early.step(&remote, None, Some(&cancelled)),
+            Err(FormatError::Cancelled)
+        ));
+        assert_eq!(reader.counts().1, 0, "no wave read after an early cancel");
+
+        // 13. Done is sticky and carries the bitmaps.
+        let (remote, _reader) = remote_row_pack(&data, &toc, &edge);
+        let bms = drive_row_stepper(&remote, &slices, &chunk_rows, b"", false, 1, None).unwrap();
+        assert_eq!(bms.len(), 1);
+    }
+
+    /// EB01 reject fixture: the needle `mnopqr` is in an interior chunk, its left probe `mno` is in the
+    /// tail of a boundary chunk `X` (not of the adjacent pair), and its right probe `pqr` is in the head
+    /// of the pair's right chunk `R`. The pair `(L, R)` therefore fails the EB01 left side.
+    struct EbIds {
+        hit: u32,
+        left: u32,
+        right: u32,
+        tail_x: u32,
+        head_y: u32,
+    }
+
+    fn eb01_reject_fixture() -> (Bytes, PackToc, Range<u64>, EbIds) {
+        let mut builder = ChunkPackBuilder::new(
+            [0xE3u8; 16],
+            PackWriteOptions {
+                codec: Codec::Zstd,
+                zstd_level: 1,
+                target_frame_raw_bytes: 2 * 1024,
+                enable_trigram_skip: true,
+                compress_toc_lz4: false,
+                write_threads: 1,
+                ..PackWriteOptions::default()
+            },
+        );
+        builder.enable_boundary_tracking();
+        let hit = builder
+            .intern_chunk(
+                format!("{}aaaa mnopqr bbbb{}", "a".repeat(200), "b".repeat(200)).as_bytes(),
+            )
+            .unwrap();
+        let tail_x = builder
+            .intern_chunk(format!("{}mno", "c".repeat(200)).as_bytes())
+            .unwrap();
+        let left = builder
+            .intern_chunk(format!("{}xyz", "d".repeat(200)).as_bytes())
+            .unwrap();
+        let right = builder
+            .intern_chunk(format!("eee{}", "e".repeat(200)).as_bytes())
+            .unwrap();
+        let head_y = builder
+            .intern_chunk(format!("pqr{}", "f".repeat(200)).as_bytes())
+            .unwrap();
+        builder.mark_boundary_chunks(&[tail_x, left, right, head_y]);
+        let mut data = Vec::new();
+        builder.finish(&mut data).unwrap();
+        let data = Bytes::from(data);
+        let base = ChunkPackReader::open(Arc::new(SliceReader::new(data.to_vec()))).unwrap();
+        let ps = *base.postscript();
+        let edge = ps.edge_table_off..ps.edge_table_off + u64::from(ps.edge_table_len);
+        let toc = base.toc().clone();
+        (
+            data,
+            toc,
+            edge,
+            EbIds {
+                hit,
+                left,
+                right,
+                tail_x,
+                head_y,
+            },
+        )
+    }
+
+    #[test]
+    fn pack_row_search_stepper_eb01_reject_reads_no_edge_table_cold_or_cached() {
+        let (data, toc, edge, ids) = eb01_reject_fixture();
+        let rows = vec![
+            PayloadRefRow::Chunks(vec![(0, ids.hit)]),
+            PayloadRefRow::Chunks(vec![(0, ids.left), (0, ids.right)]),
+            PayloadRefRow::Chunks(vec![(0, ids.tail_x)]),
+            PayloadRefRow::Chunks(vec![(0, ids.head_y)]),
+        ];
+        let slices = vec![row_flat(&rows)];
+        let chunk_rows = vec![Arc::new(vec![0usize, 1, 2, 3])];
+        for ci in [false, true] {
+            let needle: &[u8] = b"mnopqr";
+            let reference = row_reference(&data, &toc, &slices, &chunk_rows, needle, ci, 4, None);
+            assert_eq!(row_ones(&reference)[0], vec![0], "reference hits (ci={ci})");
+
+            // Cold: EB01 rejects the (left, right) pair on both of its sides, so no edge-table read.
+            let (remote, reader) = remote_row_pack(&data, &toc, &edge);
+            let stepped =
+                drive_row_stepper(&remote, &slices, &chunk_rows, needle, ci, 4, None).unwrap();
+            assert_eq!(
+                row_ones(&stepped),
+                row_ones(&reference),
+                "cold parity (ci={ci})"
+            );
+            assert_eq!(
+                reader.counts(),
+                (4, 4, 0),
+                "cold (gets, waves, edge) (ci={ci})"
+            );
+
+            // Pre-cached edge table: the same reads, and still no edge-table refinement.
+            let (remote, reader) = remote_row_pack(&data, &toc, &edge);
+            remote.read_edge_table_flat().unwrap();
+            reader.reset();
+            let stepped =
+                drive_row_stepper(&remote, &slices, &chunk_rows, needle, ci, 4, None).unwrap();
+            assert_eq!(
+                row_ones(&stepped),
+                row_ones(&reference),
+                "cached parity (ci={ci})"
+            );
+            assert_eq!(
+                reader.counts(),
+                (4, 4, 0),
+                "pre-cached (gets, waves, edge) (ci={ci})"
+            );
+        }
+    }
+
+    #[test]
+    fn pack_row_search_stepper_budget_rejections_match_reference_before_frame_reads() {
+        // `check_chunks_budget` reads the decoded sizes from the TOC: the TOC clone's `raw_len` is inflated
+        // past `MAX_BATCH_DECODED_BYTES`, so the rejection is reached before any frame is read.
+        let (data, toc, edge, ids) = long_fixture_with(false);
+        let slices = long_slices(&ids);
+        let inflated = |cids: &[u32]| {
+            let mut t = toc.clone();
+            for &cid in cids {
+                t.chunks[cid as usize].raw_len =
+                    u32::try_from(crate::format::MAX_BATCH_DECODED_BYTES + 1).unwrap();
+            }
+            t
+        };
+        let outcome = |r: &Result<Vec<Bitmap>, FormatError>| match r {
+            Ok(v) => format!("ok {:?}", row_ones(v)),
+            Err(e) => format!("err {e:?}"),
+        };
+
+        // Case 3: multi-chunk rows only. TS03 and the PB02 prefetch are read; no frame wave.
+        let (slice_refs, slice_rows) = &slices[2];
+        let multi_toc = inflated(&[ids.split_a]);
+        let reference = row_reference_result(
+            &data,
+            &multi_toc,
+            slice_refs,
+            slice_rows,
+            ROW_LONG_NEEDLE,
+            false,
+            4,
+            None,
+        );
+        let (remote, reader) = remote_row_pack(&data, &multi_toc, &edge);
+        let stepped = drive_row_stepper(
+            &remote,
+            slice_refs,
+            slice_rows,
+            ROW_LONG_NEEDLE,
+            false,
+            4,
+            None,
+        );
+        assert!(
+            matches!(stepped, Err(FormatError::BoundsExceeded { .. })),
+            "Case 3 rejects on the budget"
+        );
+        assert_eq!(outcome(&stepped), outcome(&reference), "Case 3 parity");
+        assert_eq!(
+            reader.counts().1,
+            2,
+            "Case 3: TS03 and the PB02 prefetch only, no frame wave"
+        );
+
+        // Case 4: single and multi rows in one wave. An inflated multi chunk rejects before the frame wave.
+        let (slice_refs, slice_rows) = &slices[0];
+        let multi_toc = inflated(&[ids.split_b]);
+        let reference = row_reference_result(
+            &data,
+            &multi_toc,
+            slice_refs,
+            slice_rows,
+            ROW_LONG_NEEDLE,
+            false,
+            4,
+            None,
+        );
+        let (remote, reader) = remote_row_pack(&data, &multi_toc, &edge);
+        let stepped = drive_row_stepper(
+            &remote,
+            slice_refs,
+            slice_rows,
+            ROW_LONG_NEEDLE,
+            false,
+            4,
+            None,
+        );
+        assert!(
+            matches!(stepped, Err(FormatError::BoundsExceeded { .. })),
+            "Case 4 multi rejects on the budget"
+        );
+        assert_eq!(
+            outcome(&stepped),
+            outcome(&reference),
+            "Case 4 multi parity"
+        );
+        assert_eq!(
+            reader.counts().1,
+            2,
+            "Case 4 multi: no frame wave before the rejection"
+        );
+
+        // Case 4 with only a single-row chunk inflated: the budget counts the multi-chunk ids only, so the
+        // stepper does not reject on the budget, and it matches the reference outcome.
+        let single_toc = inflated(&[ids.single_hit]);
+        let reference = row_reference_result(
+            &data,
+            &single_toc,
+            slice_refs,
+            slice_rows,
+            ROW_LONG_NEEDLE,
+            false,
+            4,
+            None,
+        );
+        let (remote, _reader) = remote_row_pack(&data, &single_toc, &edge);
+        let stepped = drive_row_stepper(
+            &remote,
+            slice_refs,
+            slice_rows,
+            ROW_LONG_NEEDLE,
+            false,
+            4,
+            None,
+        );
+        assert!(
+            !matches!(stepped, Err(FormatError::BoundsExceeded { .. })),
+            "single chunks are not budgeted"
+        );
+        assert_eq!(
+            outcome(&stepped),
+            outcome(&reference),
+            "single-only inflation parity"
+        );
+    }
+
+    #[test]
+    fn pack_row_search_stepper_same_frame_sibling_is_retained_with_parity() {
+        // The hit shares its frame with `miss[0]`, and both sit in one multi-chunk row: a matched hit
+        // retains its same-frame sibling as well.
+        let (data, toc, edge, ids) = row_fixture(true);
+        let rows = vec![
+            PayloadRefRow::Chunks(vec![(0, ids.hit), (0, ids.miss[0])]),
+            PayloadRefRow::Chunks(vec![(0, ids.miss[1])]),
+        ];
+        let slices = vec![row_flat(&rows)];
+        let chunk_rows = vec![Arc::new(vec![0usize, 1])];
+        assert_eq!(
+            toc.chunks[ids.hit as usize].frame_id,
+            toc.chunks[ids.miss[0] as usize].frame_id
+        );
+        let pack_id = [0xE1u8; 16];
+
+        let ref_retained = RetainedPackChunks::new(usize::MAX / 4);
+        let reference = row_reference(
+            &data,
+            &toc,
+            &slices,
+            &chunk_rows,
+            b"INTERIOR_SHORT_HIT",
+            false,
+            1,
+            Some((pack_id, &ref_retained)),
+        );
+        let ref_keys: std::collections::BTreeSet<u32> = ref_retained
+            .into_map()
+            .keys()
+            .map(|&(_, cid)| cid)
+            .collect();
+
+        let (remote, _reader) = remote_row_pack(&data, &toc, &edge);
+        let retained = RetainedPackChunks::new(usize::MAX / 4);
+        let stepped = drive_row_stepper(
+            &remote,
+            &slices,
+            &chunk_rows,
+            b"INTERIOR_SHORT_HIT",
+            false,
+            1,
+            Some((pack_id, &retained)),
+        )
+        .unwrap();
+        let keys: std::collections::BTreeSet<u32> =
+            retained.into_map().keys().map(|&(_, cid)| cid).collect();
+
+        assert_eq!(row_ones(&stepped), row_ones(&reference), "sibling parity");
+        assert_eq!(keys, ref_keys, "retained key set matches the reference");
+        assert!(
+            keys.contains(&ids.hit) && keys.contains(&ids.miss[0]),
+            "hit and same-frame sibling retained: {keys:?}"
+        );
+    }
+
+    #[test]
+    fn pack_row_search_stepper_large_slices_drive_parallel_cpu_branches_with_parity() {
+        // 12 slices x 2,000 rows = 24,000 rows (>= MULTI_MB_PARALLEL_MIN_ROWS): Step 0 and the scatter run
+        // in parallel, and the all-multi-chunk long-needle slices run the disjoint pruning in parallel.
+        let (data, toc, edge, ids) = row_fixture(true);
+        let mut short_slices = Vec::new();
+        let mut short_rows = Vec::new();
+        let mut long_slices = Vec::new();
+        let mut long_rows = Vec::new();
+        for s in 0..12usize {
+            let mut mixed = Vec::with_capacity(2_000);
+            let mut all_multi = Vec::with_capacity(2_000);
+            for local in 0..2_000usize {
+                let g = s * 2_000 + local;
+                mixed.push(match g % 3 {
+                    0 => PayloadRefRow::Chunks(vec![(0, ids.hit)]),
+                    1 => PayloadRefRow::Chunks(vec![(0, ids.left), (0, ids.right)]),
+                    _ => PayloadRefRow::Chunks(vec![(0, ids.miss[0])]),
+                });
+                all_multi.push(PayloadRefRow::Chunks(vec![(0, ids.left), (0, ids.right)]));
+            }
+            short_slices.push(row_flat(&mixed));
+            short_rows.push(Arc::new((0..2_000usize).collect::<Vec<usize>>()));
+            long_slices.push(row_flat(&all_multi));
+            long_rows.push(Arc::new((0..2_000usize).collect::<Vec<usize>>()));
+        }
+        for (needle, slices, rows) in [
+            (&b"INTERIOR_SHORT_HIT"[..], &short_slices, &short_rows),
+            (&b"photosynthesis"[..], &short_slices, &short_rows),
+            (ROW_LONG_NEEDLE, &long_slices, &long_rows),
+        ] {
+            let reference = row_reference(&data, &toc, slices, rows, needle, false, 4, None);
+            let (remote, _reader) = remote_row_pack(&data, &toc, &edge);
+            let stepped = drive_row_stepper(&remote, slices, rows, needle, false, 4, None).unwrap();
+            assert_eq!(
+                row_ones(&stepped),
+                row_ones(&reference),
+                "large parity for {:?}",
+                sh(needle)
+            );
         }
     }
 }
