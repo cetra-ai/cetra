@@ -4660,7 +4660,9 @@ impl ChunkPackReader {
 
     /// Post-fetch half of [`Self::scan_frames_parallel_static_cancellable`]: runs `init` and `f`
     /// over frames that are already fetched (`fetched_frames[i]` belongs to `frame_groups[i]`),
-    /// sequentially or with ordered parallel decompression. Performs no I/O.
+    /// sequentially or with ordered parallel decompression. Performs no I/O. Like the old fused
+    /// function, it does not check `cancel` before `init`: callers check it before their fetch, and
+    /// the per-frame checks below run after `init`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn scan_fetched_frames_parallel_static_cancellable<S, T, Init, F>(
         &self,
@@ -4677,9 +4679,6 @@ impl ChunkPackReader {
         Init: Fn() -> Result<S, FormatError> + Send + Sync + 'static,
         F: Fn(&mut S, u32, &[u8], &[u32]) -> Result<Option<T>, FormatError> + Send + Sync + 'static,
     {
-        if cancel.is_some_and(|c| c.is_cancelled()) {
-            return Err(FormatError::Cancelled);
-        }
         if fetched_frames.len() != frame_groups.len() {
             return Err(FormatError::Corrupt {
                 reason: "fetched frame count mismatch",

@@ -1634,7 +1634,10 @@ impl CetraReader {
                         rg_end_row,
                         !self.staged_exact_reads,
                     )?;
-                    let cand_masks = collect_cr01_cand_masks(&cand_rows, &mb_spans, remaining);
+                    let cand_masks =
+                        collect_cr01_cand_masks(&cand_rows, &mb_spans, remaining, |pos| {
+                            rg_blocks0[active[pos].0].row_count as usize
+                        });
                     if !cand_masks.is_empty() {
                         let decoded_blocks = decode_cand_masks(cand_masks)?;
                         let (pairs, decoded_rows) = collect_cr01_short_boundary_pairs(
@@ -1677,7 +1680,9 @@ impl CetraReader {
                     rg_end_row,
                     !self.staged_exact_reads,
                 )?;
-                let cand_masks = collect_cr01_cand_masks(&cand_rows, &mb_spans, remaining);
+                let cand_masks = collect_cr01_cand_masks(&cand_rows, &mb_spans, remaining, |pos| {
+                    rg_blocks0[active[pos].0].row_count as usize
+                });
                 if !cand_masks.is_empty() {
                     let decoded_blocks = decode_cand_masks(cand_masks)?;
                     let (unique_cids, decoded_rows) =
@@ -2246,12 +2251,14 @@ pub(crate) fn apply_cr01_hit_rows(
     }
 }
 
-/// Builds one candidate `Bitmap` per mini-block span that holds a still-remaining candidate row, sized by
-/// `remaining[pos].len()` (the mini-block row count). Output is sorted by `pos`.
+/// Builds one candidate `Bitmap` per mini-block span that holds a still-remaining candidate row. Each bitmap
+/// is sized by `mb_row_count(pos)`, the mini-block's row count from the `(cidx 0)` block header (as at
+/// `f073ea6`). Output is sorted by `pos`.
 pub(crate) fn collect_cr01_cand_masks(
     cand_rows: &[u32],
     mb_spans: &[(u32, u32, usize)],
     remaining: &[Bitmap],
+    mb_row_count: impl Fn(usize) -> usize,
 ) -> Vec<(usize, Bitmap)> {
     let mut per_pos: HashMap<usize, Bitmap> = HashMap::new();
     let mut span_idx = 0usize;
@@ -2268,7 +2275,7 @@ pub(crate) fn collect_cr01_cand_masks(
             if remaining[pos].get(local_r) {
                 let bm = per_pos
                     .entry(pos)
-                    .or_insert_with(|| Bitmap::new_zeroed(remaining[pos].len()));
+                    .or_insert_with(|| Bitmap::new_zeroed(mb_row_count(pos)));
                 let _ = bm.set(local_r, true);
             }
         }

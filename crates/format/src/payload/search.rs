@@ -14701,6 +14701,24 @@ mod tests {
         assert_eq!(unified.combined_cids, vec![3, 6, 9, 12]);
         assert_eq!(collect_set_bits(&unified.surviving_single_bits), vec![3, 6]);
 
+        // The unified plan budgets the multi chunks only. A surviving single chunk whose `raw_len`
+        // alone exceeds the budget does not fail the plan; an oversized multi chunk fails it with the
+        // same `BoundsExceeded` as the pre-split `check_chunks_budget` call (`f073ea6`).
+        let over_budget = u32::try_from(crate::format::MAX_BATCH_DECODED_BYTES + 1).unwrap();
+        let mut single_over = local.toc().clone();
+        single_over.chunks[3].raw_len = over_budget;
+        assert!(
+            plan_long_needle_unified_wave_cids(&single_over, &[3, 6], &multi_bits, words).is_ok()
+        );
+        let mut multi_over = local.toc().clone();
+        multi_over.chunks[9].raw_len = over_budget;
+        assert!(matches!(
+            plan_long_needle_unified_wave_cids(&multi_over, &[3, 6], &multi_bits, words),
+            Err(FormatError::BoundsExceeded {
+                reason: "requested pack chunk bytes exceed MAX_BATCH_DECODED_BYTES",
+            })
+        ));
+
         // Chunk fetch: local (parallel and sequential) and non-local readers return the same bytes,
         // and the non-local path goes through `extract_fetched_chunks_for_long_needle`.
         let local_seq = fetch_chunks_for_long_needle(&local, &needed, 1, None).unwrap();
@@ -14765,6 +14783,70 @@ mod tests {
             remote_wave.any_single_matched
         );
         assert_eq!(local_wave.fetched_multi, remote_wave.fetched_multi);
+
+        // Retained-chunk parity: with `retain` set, the non-local branches of step A and of the
+        // unified wave return the same matches, retain the same chunk ids and keep the same bytes as
+        // the local parallel branches.
+        let retain_pack_id = [0x5Bu8; 16];
+        let retain_cap = 1024 * 1024usize;
+        let surviving: Vec<u32> = (100..130).collect();
+        let step_a = |pack: &ChunkPackReader, threads: usize| {
+            let retained = RetainedPackChunks::new(retain_cap);
+            let (bits, any) = scan_short_needle_step_a(
+                pack,
+                &surviving,
+                words,
+                needle,
+                false,
+                threads,
+                Some((retain_pack_id, &retained)),
+                None,
+                |_| SameFrameSiblings::empty(),
+            )
+            .unwrap();
+            (bits, any, retained.into_map())
+        };
+        let (local_bits, local_any, local_retained) = step_a(&local, 4);
+        let (remote_bits, remote_any, remote_retained) = step_a(&remote, 1);
+        assert!(local_any && !local_retained.is_empty());
+        assert_eq!(local_bits, remote_bits);
+        assert_eq!(local_any, remote_any);
+        let mut local_ids: Vec<_> = local_retained.keys().copied().collect();
+        let mut remote_ids: Vec<_> = remote_retained.keys().copied().collect();
+        local_ids.sort_unstable();
+        remote_ids.sort_unstable();
+        assert_eq!(local_ids, remote_ids);
+        assert_eq!(local_retained, remote_retained);
+
+        let unified = |pack: &ChunkPackReader, threads: usize| {
+            let retained = RetainedPackChunks::new(retain_cap);
+            let wave = scan_long_needle_unified_wave(
+                pack,
+                &[present_cid],
+                &multi_wave_bits,
+                true,
+                words,
+                needle,
+                false,
+                threads,
+                Some((retain_pack_id, &retained)),
+                None,
+            )
+            .unwrap();
+            (
+                wave.matched_single_bits,
+                wave.any_single_matched,
+                wave.fetched_multi,
+                retained.into_map(),
+            )
+        };
+        let (l_bits, l_any, l_multi, l_retained) = unified(&local, 4);
+        let (r_bits, r_any, r_multi, r_retained) = unified(&remote, 1);
+        assert!(l_any && !l_retained.is_empty());
+        assert_eq!(l_bits, r_bits);
+        assert_eq!(l_any, r_any);
+        assert_eq!(l_multi, r_multi);
+        assert_eq!(l_retained, r_retained);
     }
 
     #[test]
