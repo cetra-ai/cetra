@@ -163,6 +163,18 @@ export default defineConfig({
                     { label: "Changelog", link: "/docs/platform/changelog/" },
                   ],
                 },
+                {
+                  label: "Self-hosting",
+                  items: [
+                    { label: "Deploy", link: "/docs/self-hosting/deploy/" },
+                    { label: "Configure", link: "/docs/self-hosting/configure/" },
+                    { label: "Operate", link: "/docs/self-hosting/operate/" },
+                    {
+                      label: "Security & telemetry",
+                      link: "/docs/self-hosting/security-and-telemetry/",
+                    },
+                  ],
+                },
               ],
             },
             {

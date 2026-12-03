@@ -1,0 +1,127 @@
+---
+title: Operate
+description: Run online backups and safe restore drills, upgrade cetra cleanly, monitor health and metrics, rotate encryption keys, and size CPU, RAM, and disk.
+---
+
+import { Aside } from "@astrojs/starlight/components";
+
+Operating cetra in production comes down to four routines: scheduled backups (tested in restore mode), clean stop-backup-upgrade cycles, health and metric monitoring, and sizing memory budgets to match your host.
+
+## Backup and restore
+
+### Online backups (`cetra admin backup`)
+
+Run `cetra admin backup` while `cetra serve` is running (communicates over `<data_dir>/admin.sock` as the server UID or root; target directory must be an absolute path outside `data_dir` and either empty or nonexistent):
+
+```bash
+cetra admin backup --to /var/backups/cetra/2026-12-03 --config /etc/cetra/cetra.toml
+```
+
+What happens atomically:
+1. Flushes both memtables so no un-flushed WAL data is needed (`wal/` is never copied).
+2. Snapshots `meta.db` and `catalog.db` via SQLite `VACUUM INTO` while pinning live storage objects against GC.
+3. **Local object store (`full`):** hard-links or copies every live data file and media blob into `<backup>/objects/` (`--meta-only` is refused in local mode).
+4. **S3 object store (`meta-only`):** backs up metadata and catalog only — objects stay in the bucket and remain restorable for `storage.gc.grace` (default `5m`; raise up to `30d` if you rely on point-in-time `meta-only` restores against a live bucket).
+5. Copies `secret.key` (`0600`) if file-based encryption is used (omits it if `CETRA_ENCRYPTION_KEY` is configured), then writes `manifest.json` with SHA-256 checksums last.
+
+For a **cold backup** (or full S3 bucket snapshot), stop `cetra serve` (allow up to 60 s for graceful drain and flush), copy `data_dir` (and sync the S3 prefix during the same stop), then start again.
+
+### Restoring a backup
+
+1. **Stop `cetra serve`** and keep a copy of the current `data_dir` (or at least its `meta.db`) so GDPR deletions recorded since the backup are not lost.
+2. **Restore files:** place `meta.db`, `catalog.db`, `secret.key` (if file-based), and `objects/` (local mode) into `data_dir`. Delete any old `wal/` files when restoring an online backup.
+3. **Check object completeness and clean orphans:**
+   ```bash
+   cetra admin gc-orphans --dry-run --config /etc/cetra/cetra.toml
+   cetra admin gc-orphans --config /etc/cetra/cetra.toml
+   ```
+   *(In S3 mode, pass `--rollback-bucket` when deleting post-backup objects. The command exits non-zero if any catalog-referenced object is missing from the store.)*
+4. **Migrate if restoring an older release:** `cetra admin migrate --config /etc/cetra/cetra.toml`.
+5. **Re-apply GDPR deletions recorded after the backup:**
+   ```bash
+   cetra admin reapply-deletions --from /path/to/kept-data-dir --config /etc/cetra/cetra.toml
+   ```
+   *(The `--from` directory is opened by SQLite WAL, so copy read-only snapshots somewhere writable first.)*
+6. **Start `cetra serve`.**
+
+### Safe restore drills (`restore_mode`)
+
+When testing a restored backup on a staging host, start with **`CETRA_RESTORE_MODE=true`** (`restore_mode = true` in `cetra.toml`). Restore mode keeps the UI, API, SQL, and operator `[self_monitoring]` running while safely blocking:
+
+- All object deletions (`ObjectError::DeletionOff`)
+- All outbound HTTP/SMTP/DNS traffic (evaluators, webhooks, Slack, email, OAuth/OIDC/SAML, SIEM streams, PostHog analytics, and telemetry/crash reports)
+- Background alert, evaluation, issue, backfill, and audit-purge loops (user-triggered outbound API endpoints return `503 restore_mode`, `/readyz` includes `"restore_mode": true`, and Prometheus `cetra_restore_mode` is `1`)
+
+## Upgrades and maintenance
+
+### Upgrading
+
+1. Stop `cetra serve` cleanly (give it up to 60 seconds).
+2. Take a backup (or run `cetra admin backup` before stopping).
+3. Replace the binary, Docker image tag, or Helm chart version.
+4. Start `cetra serve`. SQLite migrations for `meta.db` and `catalog.db` run automatically on startup (saving pre-migration `meta.db.pre-m<N>` and `catalog.db.pre-m<N>` copies — delete those copies once the upgrade is verified so they do not hold previously erased GDPR data).
+
+In-place downgrades are refused (`FormatTooNew` / `SchemaTooNew` preflight check protects your files). To roll back a release, restore the pre-upgrade backup and run `cetra admin reapply-deletions --from <newer_data_dir>`.
+
+### Rotating the encryption key
+
+Stop `cetra serve` and run `cetra admin rotate-encryption-key`:
+
+- **File-based key (`secret.key`):** run `cetra admin rotate-encryption-key` to generate a fresh 32-byte key, re-encrypt all six sealed secret columns in `meta.db` atomically, and swap `secret.key` safely.
+- **Environment-variable key (`CETRA_ENCRYPTION_KEY`):** pipe a new 32-byte base64 key via `--new-from-stdin`, then update `CETRA_ENCRYPTION_KEY` before starting the server again.
+
+## Health checks, Prometheus, and self-monitoring
+
+- **`GET /healthz`** (`:8080`, unauthenticated): liveness probe — fails with `503` **only** on sticky storage failures needing a restart (low disk or unreachable S3 do not fail `/healthz`). `cetra serve` also self-exits with code `1` on sticky failures or dead listeners.
+- **`GET /readyz`** (`:8080`, unauthenticated): readiness probe checking `meta.db`, sticky storage health, free disk above `storage.min_free_bytes` (`2GiB`), and object-store reachability (2 s timeout, cached 10 s). Use `cetra health` as a container `HEALTHCHECK`.
+- **Prometheus `/metrics`:** enable by setting `CETRA_METRICS_ADDR=127.0.0.1:9464` (separate unauthenticated listener, fixed low-cardinality labels). Key series to alert on: `cetra_storage_failed`, `cetra_storage_disk_free_bytes` vs `cetra_storage_disk_min_free_bytes`, `cetra_storage_memtable_bytes` vs `cetra_storage_memtable_hard_limit_bytes`, `cetra_storage_flushes_total{outcome="failed"}`, `cetra_task_restarts_total`, `cetra_eval_jobs{status}`, and `cetra_alert_deliveries_total`.
+- **Self-monitoring OTLP (`[self_monitoring]`):** export cetra's own internal logs (`level = "warn"` default) and 13 operational spans (`http.request`, `otlp.export`, `query`, `eval.job`, `storage.flush`, `storage.compaction`, `backup`, etc.) to an external OTLP/HTTP collector without reading `OTEL_*` variables:
+  ```toml
+  [self_monitoring]
+  otlp_endpoint = "https://otel-collector.internal:4318"
+  otlp_headers = "authorization=Bearer%20..."
+  trace_sample_ratio = 0.1
+  ```
+
+## WAL durability and resource sizing
+
+### WAL sync modes
+
+`storage.wal.sync` (`CETRA_STORAGE__WAL__SYNC`) defaults to **`"always"`** (`fdatasync` on every group commit — zero data loss on acknowledged writes). For higher write throughput when losing a few milliseconds on sudden power loss is acceptable, set a positive duration string such as `"5ms"` (process crashes still do not lose data). `"none"`, `"never"`, and `"0ms"` are rejected.
+
+### Memory budgets and host sizing
+
+Peak memory is bounded by `2 × memtable.hard_limit` + `2 × flush.max_bytes` + `compaction.max_memory` + `query.metadata_cache_bytes` + `query.max_memory_total` + `ingest.max_inflight_bytes` (~256 MiB) + ~200 MiB base:
+
+- **Default configuration:** requires **at least 8 GiB RAM** (measured peak ~7.4 GiB under load; `storage.query.max_memory` defaults to `2GiB`, `max_memory_total` defaults to half of host/cgroup RAM capped at `8GiB`, and `metadata_cache_bytes` defaults to `512MiB`).
+- **Production target:** **8 vCPU / 32 GiB RAM** handles sustained ~5,000 spans/s and bursts up to ~50,000 spans/s (pair with S3 for multi-terabyte retention). Set `ulimit -n` to at least **4,096** (`65536` recommended) and keep `storage.min_free_bytes` (`2GiB` default) above 1 second of peak writes.
+- **Small host profile (~4–4.5 GiB RAM):**
+  ```toml
+  [storage.memtable]
+  hard_limit = "128MiB"
+
+  [storage.flush]
+  max_bytes = "32MiB"
+  upload_concurrency = 2
+
+  [storage.compaction]
+  max_memory = "128MiB"
+  threads = 1
+
+  [storage.query]
+  max_memory_total = "256MiB"
+  max_memory = "128MiB"
+  initial_memory = "16MiB"
+  metadata_cache_bytes = "64MiB"
+  target_partitions = 2
+  ```
+
+<Aside>
+  If free disk falls below `storage.min_free_bytes` (`2GiB`), `/readyz` returns `503` and ingest/media writes are refused (`503 busy`), while compaction, deletion, and GC keep running so you can reclaim space without restarting.
+</Aside>
+
+## Next steps
+
+- [Security & telemetry](/docs/self-hosting/security-and-telemetry/) — lock down network boundaries, secrets, crash reports, and telemetry.
+- [Troubleshooting & support](/docs/platform/troubleshooting-and-support/) — collect a redacted `cetra debug-bundle` and interpret HTTP error codes.
+- [Data retention & deletion](/docs/platform/data-retention-and-deletion/) — bound disk growth with project retention policies.
