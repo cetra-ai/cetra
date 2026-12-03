@@ -53,19 +53,33 @@ const { group, results, products } = Astro.props;
                     : null;
                 const trail = behind(r, p.id);
                 const isTimeout = v?.timeoutSecs !== undefined;
-                const missedZero =
+                const missedHits =
                   !isOurs &&
                   !isTimeout &&
                   cetraHits !== undefined &&
                   cetraHits > 0 &&
-                  v?.hits === 0;
+                  v?.hits !== undefined &&
+                  v.hits < cetraHits;
+                const missingCount =
+                  missedHits && cetraHits !== undefined && v?.hits !== undefined
+                    ? cetraHits - v.hits
+                    : 0;
+                const missedPill = missedHits
+                  ? v?.hits === 0
+                    ? `missed all ${cetraHits}`
+                    : `missed ${missingCount} of ${cetraHits}`
+                  : null;
                 const barW =
                   v && v.value !== undefined ? barPercent(v.value, rowMax) : isTimeout ? 100 : 0;
 
                 const tipParts: string[] = [];
-                if (missedZero) {
+                if (missedHits && v?.hits === 0) {
                   tipParts.push(
                     `${p.name} incorrectly returned 0 matches (${cetraHits} matching spans exist)`,
+                  );
+                } else if (missedHits) {
+                  tipParts.push(
+                    `${p.name} incorrectly missed ${missingCount} of ${cetraHits} matching spans`,
                   );
                 } else if (isTimeout && v?.timeoutSecs !== undefined) {
                   tipParts.push(`Timed out after ${v.timeoutSecs} s`);
@@ -93,14 +107,16 @@ const { group, results, products } = Astro.props;
                                 "micro-fill",
                                 isOurs && "micro-fill--ours",
                                 isTimeout && "micro-fill--timeout",
+                                missedHits && "micro-fill--miss",
                               ]}
                               style={`width: ${barW}%`}
                             />
                           </span>
                         )}
                         {trail !== null && <span class="behind-pill">{trail}</span>}
+                        {missedPill !== null && <span class="warn-pill">{missedPill}</span>}
                         {v.hits !== undefined && (
-                          <span class:list={["sub muted", missedZero && "sub--warn"]}>
+                          <span class:list={["sub sub--hits muted", missedHits && "sub--warn"]}>
                             {v.hits} returned
                           </span>
                         )}
@@ -148,7 +164,7 @@ const { group, results, products } = Astro.props;
     background: color-mix(in srgb, var(--accent) 5%, transparent);
   }
 
-  /* H1 Head-to-Head Row Spotlight: hovering a rival dims other rivals and highlights cetra + hovered cell */
+  /* H1 Head-to-Head Row Spotlight (transform-only micro-bar scale so rows never shift height) */
   tbody tr:has(td[data-col]:not(.ours):hover) td[data-col]:not(.ours):not(:hover) {
     opacity: 0.3;
   }
@@ -158,13 +174,13 @@ const { group, results, products } = Astro.props;
   }
   tbody tr:has(td[data-col]:not(.ours):hover) td.ours .micro-track,
   tbody td[data-col]:hover .micro-track {
-    height: 6px;
+    transform: scaleY(1.5);
   }
   tbody tr:has(td[data-col]:not(.ours):hover) td.ours .micro-fill--ours,
   tbody td.ours:hover .micro-fill--ours {
     box-shadow: 0 0 12px rgb(45 212 191 / 0.8);
   }
-  tbody td[data-col]:hover .micro-fill:not(.micro-fill--ours):not(.micro-fill--timeout) {
+  tbody td[data-col]:hover .micro-fill:not(.micro-fill--ours):not(.micro-fill--timeout):not(.micro-fill--miss) {
     background: var(--fg);
   }
   tbody td[data-col]:hover .behind-pill {
@@ -188,7 +204,8 @@ const { group, results, products } = Astro.props;
     border-radius: 999px;
     background: var(--line);
     overflow: hidden;
-    transition: height 0.16s ease;
+    transform-origin: center;
+    transition: transform 0.16s ease;
   }
   .micro-fill {
     display: block;
@@ -201,6 +218,9 @@ const { group, results, products } = Astro.props;
   .micro-fill--ours {
     background: var(--accent);
     box-shadow: 0 0 8px rgb(45 212 191 / 0.5);
+  }
+  .micro-fill--miss {
+    background: rgb(251 191 36 / 0.55);
   }
   .micro-fill--timeout {
     background: repeating-linear-gradient(
@@ -219,18 +239,27 @@ const { group, results, products } = Astro.props;
     transform: scaleX(1);
     transition: transform 0.65s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.16s ease, box-shadow 0.16s ease;
   }
-  .behind-pill {
+  .behind-pill,
+  .warn-pill {
     display: inline-block;
     margin-top: 0.3rem;
     padding: 0.08rem 0.45rem;
     border-radius: 999px;
-    border: 1px solid var(--line-strong);
-    background: var(--surface);
-    color: var(--fg-muted);
     font-size: 0.7rem;
     font-weight: 500;
     line-height: 1.4;
+    white-space: nowrap;
+  }
+  .behind-pill {
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
+    color: var(--fg-muted);
     transition: border-color 0.16s ease, color 0.16s ease;
+  }
+  .warn-pill {
+    border: 1px solid rgb(252 211 77 / 0.45);
+    background: rgb(252 211 77 / 0.1);
+    color: #fcd34d;
   }
   .method,
   .sub {
@@ -242,6 +271,9 @@ const { group, results, products } = Astro.props;
   .sub {
     white-space: normal;
     max-width: 14rem;
+  }
+  .sub--hits {
+    white-space: nowrap;
   }
   .sub--warn {
     color: #fcd34d;
