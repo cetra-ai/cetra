@@ -1096,6 +1096,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "url",
  "zstd 0.14.4",
 ]
 

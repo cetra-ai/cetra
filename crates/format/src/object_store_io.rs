@@ -3,6 +3,9 @@
 //! Compiled only with the `object_store` feature. The store is supplied by the caller (S3, R2,
 //! GCS, Azure, HTTP, local files or in-memory); this module adds no cloud, TLS or runtime
 //! dependency of its own.
+//!
+//! It also parses case-preserving `hf://` URLs ([`HfUrl`]) and resolves Hugging Face bearer
+//! tokens ([`resolve_hf_bearer_token`]).
 
 use std::fmt;
 use std::ops::Range;
@@ -232,6 +235,236 @@ fn map_store_error(err: &object_store::Error, fallback_reason: &'static str) -> 
             reason: fallback_reason,
         },
     }
+}
+
+const HF_BASE_URL: &str = "https://huggingface.co";
+
+/// Returns `true` for characters that never belong in an `hf://` URL.
+fn is_rejected_hf_char(c: char) -> bool {
+    c.is_ascii_control() || c.is_ascii_whitespace() || matches!(c, '\\' | '?' | '#')
+}
+
+fn invalid_resolved_url() -> FormatError {
+    FormatError::Corrupt {
+        reason: "invalid resolved huggingface https url",
+    }
+}
+
+/// Validates one `/`-separated segment of an `hf://` URL or a sibling path.
+fn validate_hf_segment(seg: &str) -> Result<(), FormatError> {
+    if seg.is_empty() {
+        return Err(FormatError::Corrupt {
+            reason: "hf url contains an empty segment",
+        });
+    }
+    if seg.chars().any(is_rejected_hf_char) {
+        return Err(FormatError::Corrupt {
+            reason: "hf url segment contains a forbidden character",
+        });
+    }
+    if seg == "." || seg == ".." {
+        return Err(FormatError::Corrupt {
+            reason: "hf url segment is a dot segment",
+        });
+    }
+    // WHATWG URL parsing collapses encoded dot segments, so reject them too.
+    let lower = seg.to_ascii_lowercase();
+    if matches!(lower.as_str(), "%2e" | "%2e%2e" | ".%2e" | "%2e.") {
+        return Err(FormatError::Corrupt {
+            reason: "hf url segment is an encoded dot segment",
+        });
+    }
+    Ok(())
+}
+
+/// Checks that `https_url` is exactly the canonical form of `object_path` under `huggingface.co`,
+/// so that `url::Url` neither strips, re-encodes nor collapses any part of it.
+fn validate_resolved_hf_https_url(https_url: &str, object_path: &str) -> Result<(), FormatError> {
+    let parsed = url::Url::parse(https_url).map_err(|_| invalid_resolved_url())?;
+    let canonical = parsed.scheme() == "https"
+        && parsed.host_str() == Some("huggingface.co")
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.port().is_none()
+        && parsed.query().is_none()
+        && parsed.fragment().is_none()
+        && parsed.path() == format!("/{object_path}")
+        && parsed.as_str() == https_url;
+    if canonical {
+        Ok(())
+    } else {
+        Err(invalid_resolved_url())
+    }
+}
+
+/// Parsed Hugging Face Hub URL (case-preserving: NEVER passes `<org>` through `url::Url` host
+/// lowercasing!).
+///
+/// Supported forms:
+/// - `hf://datasets/<org>/<repo>[@<rev>]/<path>` -> `https://huggingface.co/datasets/<org>/<repo>/resolve/<rev_or_main>/<path>`
+/// - `hf://spaces/<org>/<repo>[@<rev>]/<path>`   -> `https://huggingface.co/spaces/<org>/<repo>/resolve/<rev_or_main>/<path>`
+/// - `hf://<org>/<repo>[@<rev>]/<path>` (models) -> `https://huggingface.co/<org>/<repo>/resolve/<rev_or_main>/<path>`
+///
+/// Rejects empty segments, `.`/`..` and percent-encoded dot-segment traversal (`%2e`, `%2e%2e`,
+/// `.%2e`, `%2e.`, case-insensitive), backslashes, ASCII control characters, ASCII whitespace,
+/// `?` queries, `#` fragments, empty `<rev>`, empty `<path>`, and any URL where `url::Url::parse`
+/// normalizes or rejects the resolved HTTPS URL (`parsed.as_str() != https_url`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HfUrl {
+    /// Base HTTPS origin (`"https://huggingface.co"`).
+    pub base_url: String,
+    /// Object path relative to `base_url` (e.g. `"datasets/OpenAssistant/oasst2/resolve/main/data/part-0.cetra"`).
+    pub object_path: String,
+    /// Full HTTPS URL (`format!("{}/{}", base_url, object_path)`), guaranteed equal to `url::Url::parse(&https_url)?.as_str()`.
+    pub https_url: String,
+}
+
+impl HfUrl {
+    /// Parses an `hf://` URL while preserving exact case of `<org>`, `<repo>`, `<rev>`, and `<path>`.
+    pub fn parse(raw: &str) -> Result<Self, FormatError> {
+        let rest = raw.strip_prefix("hf://").ok_or(FormatError::Corrupt {
+            reason: "hf url must start with hf://",
+        })?;
+        if rest.chars().any(is_rejected_hf_char) {
+            return Err(FormatError::Corrupt {
+                reason: "hf url contains a forbidden character",
+            });
+        }
+
+        let segs: Vec<&str> = rest.split('/').collect();
+        let (bucket, body): (Option<&str>, &[&str]) = match segs.first().copied() {
+            Some("datasets") => (Some("datasets"), &segs[1..]),
+            Some("spaces") => (Some("spaces"), &segs[1..]),
+            _ => (None, &segs[..]),
+        };
+        let [org, repo_and_rev, path_segments @ ..] = body else {
+            return Err(FormatError::Corrupt {
+                reason: "hf url must have an org, a repo and a path",
+            });
+        };
+        if path_segments.is_empty() {
+            return Err(FormatError::Corrupt {
+                reason: "hf url must have a path inside the repo",
+            });
+        }
+
+        validate_hf_segment(org)?;
+        if org.contains('@') {
+            return Err(FormatError::Corrupt {
+                reason: "hf org cannot contain @",
+            });
+        }
+        let (repo, rev) = match repo_and_rev.split_once('@') {
+            Some((repo, rev)) => {
+                validate_hf_segment(repo)?;
+                validate_hf_segment(rev)?;
+                if rev.contains('@') {
+                    return Err(FormatError::Corrupt {
+                        reason: "hf revision cannot contain @",
+                    });
+                }
+                (repo, rev)
+            }
+            None => {
+                validate_hf_segment(repo_and_rev)?;
+                (*repo_and_rev, "main")
+            }
+        };
+        for seg in path_segments.iter().copied() {
+            validate_hf_segment(seg)?;
+        }
+
+        let mut parts: Vec<&str> = Vec::with_capacity(body.len() + 3);
+        parts.extend(bucket);
+        parts.extend([*org, repo, "resolve", rev]);
+        parts.extend(path_segments.iter().copied());
+        let object_path = parts.join("/");
+        let https_url = format!("{HF_BASE_URL}/{object_path}");
+        validate_resolved_hf_https_url(&https_url, &object_path)?;
+        Ok(Self {
+            base_url: HF_BASE_URL.to_owned(),
+            object_path,
+            https_url,
+        })
+    }
+
+    /// Resolves `relative_path` against this `HfUrl`'s parent directory.
+    /// Structurally validates `self.base_url == "https://huggingface.co"` and `self.object_path`
+    /// (`[datasets|spaces, ] <org>, <repo>, "resolve", <rev>, <path_segments...>`, `path_segments.len() >= 1`),
+    /// validates `relative_path` via `validate_relative_pack_path` PLUS the `HfUrl` segment/character
+    /// rules (rejecting ASCII control chars, ASCII whitespace, `?`, `#`, percent-encoded dot
+    /// segments `%2e`/`%2e%2e`/`.%2e`/`%2e.`, and encoded slashes/backslashes `%2f`/`%5c`), joins onto
+    /// the parent path, and re-validates via `url::Url::parse` (`parsed.as_str() == https_url`).
+    pub fn resolve_sibling(&self, relative_path: &str) -> Result<Self, FormatError> {
+        if self.base_url != HF_BASE_URL {
+            return Err(FormatError::Corrupt {
+                reason: "invalid hf base_url",
+            });
+        }
+
+        let segs: Vec<&str> = self.object_path.split('/').collect();
+        let idx = usize::from(matches!(segs.first().copied(), Some("datasets" | "spaces")));
+        if segs.len() < idx + 5
+            || segs[idx + 2] != "resolve"
+            || segs[idx].contains('@')
+            || segs[idx + 1].contains('@')
+            || segs[idx + 3].contains('@')
+        {
+            return Err(FormatError::Corrupt {
+                reason: "invalid hf object_path",
+            });
+        }
+        for seg in segs.iter().copied() {
+            validate_hf_segment(seg)?;
+        }
+
+        validate_relative_pack_path(relative_path)?;
+        for seg in relative_path.split('/') {
+            validate_hf_segment(seg)?;
+            // Defense in depth: an encoded separator must never turn one segment into several.
+            let lower = seg.to_ascii_lowercase();
+            if lower.contains("%2f") || lower.contains("%5c") {
+                return Err(FormatError::Corrupt {
+                    reason: "relative hf path contains an encoded separator",
+                });
+            }
+        }
+
+        let parent = segs[..segs.len() - 1].join("/");
+        let object_path = format!("{parent}/{relative_path}");
+        let https_url = format!("{HF_BASE_URL}/{object_path}");
+        validate_resolved_hf_https_url(&https_url, &object_path)?;
+        Ok(Self {
+            base_url: self.base_url.clone(),
+            object_path,
+            https_url,
+        })
+    }
+}
+
+/// Resolves a Hugging Face bearer token from `explicit_token`, falling back to `HF_TOKEN`, then
+/// `HUGGING_FACE_HUB_TOKEN`, trimming whitespace and ignoring empty/whitespace-only values so
+/// `HF_TOKEN=""` falls through cleanly to `None`.
+pub fn resolve_hf_bearer_token(explicit_token: Option<&str>) -> Option<String> {
+    resolve_hf_bearer_token_from(
+        explicit_token,
+        std::env::var("HF_TOKEN").ok().as_deref(),
+        std::env::var("HUGGING_FACE_HUB_TOKEN").ok().as_deref(),
+    )
+}
+
+/// Pure precedence logic behind [`resolve_hf_bearer_token`]: the first non-empty trimmed value wins.
+fn resolve_hf_bearer_token_from(
+    explicit_token: Option<&str>,
+    hf_token: Option<&str>,
+    legacy_token: Option<&str>,
+) -> Option<String> {
+    [explicit_token, hf_token, legacy_token]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|token| !token.is_empty())
+        .map(str::to_owned)
 }
 
 #[cfg(test)]
@@ -541,6 +774,233 @@ mod tests {
         let resolver_debug = format!("{resolver:?}");
         assert!(resolver_debug.contains("is_remote"));
         assert!(!resolver_debug.contains("Acme") && !resolver_debug.contains("private"));
+    }
+
+    fn ok<T>(result: Result<T, FormatError>) -> T {
+        match result {
+            Ok(value) => value,
+            Err(err) => panic!("unexpected error: {err}"),
+        }
+    }
+
+    fn raw_hf(base_url: &str, object_path: &str) -> HfUrl {
+        HfUrl {
+            base_url: base_url.to_owned(),
+            object_path: object_path.to_owned(),
+            https_url: format!("{base_url}/{object_path}"),
+        }
+    }
+
+    #[test]
+    fn hf_url_parse_case_preservation_and_sibling_resolution() {
+        // datasets, default revision, case preserved.
+        let hf = ok(HfUrl::parse(
+            "hf://datasets/OpenAssistant/oasst2/dir/part.cetra",
+        ));
+        assert_eq!(hf.base_url, "https://huggingface.co");
+        assert_eq!(
+            hf.object_path,
+            "datasets/OpenAssistant/oasst2/resolve/main/dir/part.cetra"
+        );
+        assert_eq!(
+            hf.https_url,
+            "https://huggingface.co/datasets/OpenAssistant/oasst2/resolve/main/dir/part.cetra"
+        );
+        let sib = ok(hf.resolve_sibling("packs/p0.ctpk"));
+        assert_eq!(
+            sib.object_path,
+            "datasets/OpenAssistant/oasst2/resolve/main/dir/packs/p0.ctpk"
+        );
+
+        // Branch, commit SHA, and a percent-encoded revision.
+        let branch = ok(HfUrl::parse("hf://datasets/Org/Repo@v1.2/sub/f.cetra"));
+        assert_eq!(
+            branch.object_path,
+            "datasets/Org/Repo/resolve/v1.2/sub/f.cetra"
+        );
+        let sha = ok(HfUrl::parse(
+            "hf://datasets/Org/Repo@0123456789abcdef0123456789abcdef01234567/f.cetra",
+        ));
+        assert_eq!(
+            sha.object_path,
+            "datasets/Org/Repo/resolve/0123456789abcdef0123456789abcdef01234567/f.cetra"
+        );
+        let pr = ok(HfUrl::parse(
+            "hf://datasets/Org/Repo@refs%2Fpr%2F1/part-0.cetra",
+        ));
+        assert_eq!(
+            pr.object_path,
+            "datasets/Org/Repo/resolve/refs%2Fpr%2F1/part-0.cetra"
+        );
+        // The object_path is a valid object_store path, kept verbatim.
+        let path = ok(
+            Path::parse(&pr.object_path).map_err(|_| FormatError::Corrupt {
+                reason: "object_store rejected the hf object path",
+            }),
+        );
+        assert_eq!(path.as_ref(), pr.object_path);
+        // The pack resolver keeps the encoded `refs%2Fpr%2F1` parent verbatim.
+        let resolver =
+            ObjectStorePackResolver::for_cetra_location(Arc::new(InMemory::new()), &path, true);
+        assert_eq!(
+            resolver.parent.as_ref(),
+            "datasets/Org/Repo/resolve/refs%2Fpr%2F1"
+        );
+
+        // Spaces and models (no bucket prefix).
+        let space = ok(HfUrl::parse("hf://spaces/Org/Space/f.cetra"));
+        assert_eq!(space.object_path, "spaces/Org/Space/resolve/main/f.cetra");
+        let model = ok(HfUrl::parse("hf://Org/Model/f.cetra"));
+        assert_eq!(model.object_path, "Org/Model/resolve/main/f.cetra");
+
+        // A file inside a literal `resolve/` subdirectory.
+        let nested = ok(HfUrl::parse("hf://Org/Repo/resolve/sub/part.cetra"));
+        assert_eq!(
+            nested.object_path,
+            "Org/Repo/resolve/main/resolve/sub/part.cetra"
+        );
+        let nested_sib = ok(nested.resolve_sibling("x.ctpk"));
+        assert_eq!(
+            nested_sib.object_path,
+            "Org/Repo/resolve/main/resolve/sub/x.ctpk"
+        );
+
+        // A root-in-repo file: sibling is a bare UUID-named pack.
+        let root = ok(HfUrl::parse("hf://Org/Model/part.cetra"));
+        let uuid_sib = ok(root.resolve_sibling("0190a1b2-3c4d-7e5f-8a9b-0c1d2e3f4a5b.ctpk"));
+        assert_eq!(
+            uuid_sib.object_path,
+            "Org/Model/resolve/main/0190a1b2-3c4d-7e5f-8a9b-0c1d2e3f4a5b.ctpk"
+        );
+
+        // Malformed `hf://` inputs are rejected by parse.
+        let bad_parse = [
+            "https://huggingface.co/Org/Repo/f.cetra",
+            "hf://",
+            "hf:///Repo/f.cetra",
+            "hf://Org//f.cetra",
+            "hf://Org/Repo",
+            "hf://Org/Repo/",
+            "hf://Org/Repo@/f.cetra",
+            "hf://Org/Repo@a@b/f.cetra",
+            "hf://Or@g/Repo/f.cetra",
+            "hf://Org/Repo/.",
+            "hf://Org/Repo/..",
+            "hf://Org/Repo/%2e",
+            "hf://Org/Repo/%2E",
+            "hf://Org/Repo/%2e%2e",
+            "hf://Org/Repo/%2E%2E",
+            "hf://Org/Repo/.%2e",
+            "hf://Org/Repo/%2e.",
+            "hf://Org/Repo\\f.cetra",
+            "hf://Org/Repo/f\0.cetra",
+            "hf://Org/Repo/f\r.cetra",
+            "hf://Org/Repo/f\n.cetra",
+            "hf://Org/Repo/f\t.cetra",
+            "hf://Org/Repo/my file.cetra",
+            "hf://Org/Repo/f.cetra?x=1",
+            "hf://Org/Repo/f.cetra#frag",
+        ];
+        for raw in bad_parse {
+            assert!(
+                matches!(HfUrl::parse(raw), Err(FormatError::Corrupt { .. })),
+                "parse must reject {raw:?}"
+            );
+        }
+
+        // Malformed relative paths are rejected by resolve_sibling.
+        let base = ok(HfUrl::parse("hf://datasets/Org/Repo/dir/f.cetra"));
+        let bad_sibling = [
+            "",
+            "/abs.ctpk",
+            "a/../b.ctpk",
+            "a/./b.ctpk",
+            "a\\b.ctpk",
+            "a\0b.ctpk",
+            "a\nb.ctpk",
+            "a b.ctpk",
+            "a?q.ctpk",
+            "a#f.ctpk",
+            "%2e%2e",
+            "%2E%2E",
+            ".%2e",
+            "%2e.",
+            "%2e%2e%2fother",
+            "a/%2F.ctpk",
+            "a/%2f.ctpk",
+            "x%5cy.ctpk",
+            "a%2Fb.ctpk",
+        ];
+        for rel in bad_sibling {
+            assert!(
+                matches!(base.resolve_sibling(rel), Err(FormatError::Corrupt { .. })),
+                "resolve_sibling must reject {rel:?}"
+            );
+        }
+
+        // Manually constructed HfUrls with a bad base_url or object_path are rejected.
+        for bad_base in [
+            "https://evil@huggingface.co",
+            "https://huggingface.co:8443",
+            "https://huggingface.co/",
+        ] {
+            let hf = raw_hf(bad_base, "Org/Repo/resolve/main/f.cetra");
+            assert!(
+                matches!(
+                    hf.resolve_sibling("x.ctpk"),
+                    Err(FormatError::Corrupt { .. })
+                ),
+                "resolve_sibling must reject base_url {bad_base:?}"
+            );
+        }
+        for bad_object in [
+            "resolve/main/f.cetra",
+            "Org/Repo/resolve//f.cetra",
+            "Org/../resolve/main/f.cetra",
+        ] {
+            let hf = raw_hf(HF_BASE_URL, bad_object);
+            assert!(
+                matches!(
+                    hf.resolve_sibling("x.ctpk"),
+                    Err(FormatError::Corrupt { .. })
+                ),
+                "resolve_sibling must reject object_path {bad_object:?}"
+            );
+        }
+        // Sanity check: the well-formed manual HfUrl resolves.
+        let good = raw_hf(HF_BASE_URL, "Org/Repo/resolve/main/f.cetra");
+        assert_eq!(
+            ok(good.resolve_sibling("x.ctpk")).object_path,
+            "Org/Repo/resolve/main/x.ctpk"
+        );
+
+        // Token precedence: explicit, then HF_TOKEN, then HUGGING_FACE_HUB_TOKEN; trimmed;
+        // empty and whitespace-only values fall through.
+        assert_eq!(
+            resolve_hf_bearer_token(Some("  hf_explicit  ")),
+            Some("hf_explicit".to_owned())
+        );
+        assert_eq!(
+            resolve_hf_bearer_token_from(Some("explicit"), Some("hf"), Some("legacy")),
+            Some("explicit".to_owned())
+        );
+        assert_eq!(
+            resolve_hf_bearer_token_from(None, Some("  hf  "), Some("legacy")),
+            Some("hf".to_owned())
+        );
+        assert_eq!(
+            resolve_hf_bearer_token_from(None, None, Some(" legacy ")),
+            Some("legacy".to_owned())
+        );
+        assert_eq!(
+            resolve_hf_bearer_token_from(Some("   "), Some(""), Some("legacy")),
+            Some("legacy".to_owned())
+        );
+        assert_eq!(
+            resolve_hf_bearer_token_from(Some(""), Some("  "), None),
+            None
+        );
+        assert_eq!(resolve_hf_bearer_token_from(None, None, None), None);
     }
 
     #[cfg(feature = "write")]

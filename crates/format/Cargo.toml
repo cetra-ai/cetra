@@ -34,7 +34,7 @@ inefficient_to_string = "warn"
 [features]
 default = ["write"]
 write = []
-object_store = ["dep:object_store"]
+object_store = ["dep:object_store", "dep:url"]
 
 [dependencies]
 crc32c.workspace = true
@@ -45,6 +45,7 @@ memchr.workspace = true
 bytes.workspace = true
 thiserror.workspace = true
 object_store = { workspace = true, optional = true }
+url = { workspace = true, optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 zstd = { workspace = true, features = ["zdict_builder"] }

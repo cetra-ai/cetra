@@ -90,7 +90,9 @@ pub use io::{
 };
 pub use io::{PackLocation, format_pack_uuid, resolve_pack_location};
 #[cfg(feature = "object_store")]
-pub use object_store_io::{ObjectStorePackResolver, ObjectStoreRangeReader};
+pub use object_store_io::{
+    HfUrl, ObjectStorePackResolver, ObjectStoreRangeReader, resolve_hf_bearer_token,
+};
 pub use parallel::{ExecutorScopeGuard, TaskExecutor, enter_executor_scope};
 pub use payload::{
     PayloadRefRow, decode_payload_refs,
