@@ -358,6 +358,8 @@ async fn fetch_ranges_for_target(
     match target {
         IoTarget::Cetra => reader.read_ranges(ranges).await,
         IoTarget::Pack(pack_id) => {
+            // The machines only request pack ranges after a `NeedPackOpen` answered with `Some`,
+            // so this is unreachable from them.
             let Some(pack_reader) = cached_reader(pack_cache, pack_id) else {
                 return Err(FormatError::Corrupt {
                     reason: "ranges requested for unopened pack",
@@ -870,7 +872,7 @@ mod tests {
     async fn prefetch_failures_are_isolated_from_the_range_read() {
         let reader = AsyncSliceReader::new(Bytes::from_static(b"0123456789"));
         let mut packs = AsyncInMemoryPackResolver::new();
-        // A mismatched pack: its header never matches the id it is registered under.
+        // An unparseable pack: its bytes are not a `.ctpk` at all, so `PackOpenMachine` fails.
         packs.insert_bytes([3; 16], Bytes::from_static(b"not a pack"));
         let cache: PackCache = Mutex::new(HashMap::new());
         let prefetch = vec![
@@ -894,7 +896,10 @@ mod tests {
 
     #[tokio::test]
     async fn cancelled_fetch_returns_cancelled_without_reading() {
-        let reader = AsyncSliceReader::new(Bytes::from_static(b"0123456789"));
+        let reader = CountingReader {
+            inner: AsyncSliceReader::new(Bytes::from_static(b"0123456789")),
+            reads: AtomicUsize::new(0),
+        };
         let packs = AsyncInMemoryPackResolver::new();
         let cache: PackCache = Mutex::new(HashMap::new());
         let flag = Arc::new(AtomicCancelFlag::default());
@@ -913,6 +918,82 @@ mod tests {
         .await
         .unwrap_err();
         assert!(matches!(err, FormatError::Cancelled));
+        assert_eq!(reader.reads.load(Ordering::SeqCst), 0);
+        assert!(lock_cache(&cache).is_empty());
+    }
+
+    /// Completes each read only after returning `Pending` `yields` times, waking the waker each
+    /// time, so the drivers must poll their futures more than once.
+    struct YieldingReader {
+        inner: AsyncSliceReader,
+        yields: usize,
+    }
+
+    /// Returns `Pending` `0` more times, then `Ready`.
+    struct YieldN(usize);
+
+    impl Future for YieldN {
+        type Output = ();
+
+        fn poll(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<()> {
+            if self.0 == 0 {
+                Poll::Ready(())
+            } else {
+                self.0 -= 1;
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }
+        }
+    }
+
+    impl AsyncRangeReader for YieldingReader {
+        fn file_len(&self) -> u64 {
+            self.inner.file_len()
+        }
+
+        fn read_range(&self, range: Range<u64>) -> BoxFuture<'_, Result<Bytes, FormatError>> {
+            let yields = self.yields;
+            let read = self.inner.read_range(range);
+            Box::pin(async move {
+                YieldN(yields).await;
+                read.await
+            })
+        }
+
+        fn is_remote(&self) -> bool {
+            self.inner.is_remote()
+        }
+    }
+
+    #[tokio::test]
+    async fn prefetch_failure_while_the_range_read_is_pending_still_returns_ok() {
+        let reader = YieldingReader {
+            inner: AsyncSliceReader::new(Bytes::from_static(b"0123456789")),
+            yields: 3,
+        };
+        let mut packs = AsyncInMemoryPackResolver::new();
+        // The unparseable pack fails after one yield, while the range read is still pending.
+        packs.insert(
+            [3; 16],
+            Arc::new(YieldingReader {
+                inner: AsyncSliceReader::new(Bytes::from_static(b"not a pack")),
+                yields: 1,
+            }),
+        );
+        let cache: PackCache = Mutex::new(HashMap::new());
+        let bufs = fetch_ranges_and_prefetch(
+            &reader,
+            Some(&packs),
+            &cache,
+            IoTarget::Cetra,
+            std::slice::from_ref(&(1..3)),
+            vec![([3; 16], "bad.ctpk".to_owned())],
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(&bufs[0][..], b"12");
+        assert!(lock_cache(&cache).is_empty());
     }
 
     #[cfg(feature = "write")]
@@ -1521,6 +1602,124 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, FormatError::Cancelled), "got {err:?}");
         assert_eq!(budget.size(), 0);
+    }
+
+    /// A valid pack registered under an id it does not carry: the header check fails, the
+    /// prefetch is dropped, and the range read still succeeds with no cache entry.
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn prefetch_of_a_pack_registered_under_the_wrong_id_is_isolated() {
+        let fx = fixture(Some(PACK_ID));
+        let (_, pack_bytes) = fx.pack.clone().unwrap();
+        let wrong_id = [9; 16];
+        let mut packs = AsyncInMemoryPackResolver::new();
+        packs.insert_bytes(wrong_id, pack_bytes);
+        let reader = AsyncSliceReader::new(fx.bytes.clone());
+        let cache: PackCache = Mutex::new(HashMap::new());
+        let bufs = fetch_ranges_and_prefetch(
+            &reader,
+            Some(&packs),
+            &cache,
+            IoTarget::Cetra,
+            std::slice::from_ref(&(1..3)),
+            vec![(wrong_id, "wrong.ctpk".to_owned())],
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(&bufs[0][..], &fx.bytes[1..3]);
+        assert!(lock_cache(&cache).is_empty());
+    }
+
+    /// The prefetch and the range read both return `Pending` before completing. The call must not
+    /// return until the prefetched pack is cached, and the range bytes must be correct.
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn range_read_and_prefetch_that_yield_are_both_awaited() {
+        let fx = fixture(Some(PACK_ID));
+        let (_, pack_bytes) = fx.pack.clone().unwrap();
+        let mut packs = AsyncInMemoryPackResolver::new();
+        packs.insert(
+            PACK_ID,
+            Arc::new(YieldingReader {
+                inner: AsyncSliceReader::new(pack_bytes),
+                yields: 1,
+            }),
+        );
+        let reader = YieldingReader {
+            inner: AsyncSliceReader::new(fx.bytes.clone()),
+            yields: 3,
+        };
+        let cache: PackCache = Mutex::new(HashMap::new());
+        let ranges = [1..3, 10..12];
+        let bufs = fetch_ranges_and_prefetch(
+            &reader,
+            Some(&packs),
+            &cache,
+            IoTarget::Cetra,
+            &ranges,
+            vec![(PACK_ID, "p.ctpk".to_owned())],
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(&bufs[0][..], &fx.bytes[1..3]);
+        assert_eq!(&bufs[1][..], &fx.bytes[10..12]);
+        assert!(lock_cache(&cache).contains_key(&PACK_ID));
+    }
+
+    /// The budget admits the first batch but not the second. The failing call rolls back to the
+    /// first batch's reservation, and the stream then stays sticky.
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn scan_stream_budget_exhaustion_rolls_back_and_sticks() {
+        let fx = fixture(None);
+        let reader = AsyncCetraReader::open(async_file(&fx, false), None)
+            .await
+            .unwrap();
+        let req = ScanRequest::default();
+
+        // Measure the reservation of the first two batches with an unlimited budget.
+        let mut measure = FixedMemoryBudget::new(usize::MAX / 2);
+        let mut stream = reader.scan_stream(req.clone()).unwrap();
+        assert!(
+            stream
+                .next_batch(None, Some(&mut measure))
+                .await
+                .unwrap()
+                .is_some()
+        );
+        let first = measure.size();
+        assert!(
+            stream
+                .next_batch(None, Some(&mut measure))
+                .await
+                .unwrap()
+                .is_some()
+        );
+        let second_delta = measure.size() - first;
+        assert!(first > 0 && second_delta > 0, "no split between batches");
+
+        // A budget that admits the first batch but not the second.
+        let mut budget = FixedMemoryBudget::new(first + second_delta - 1);
+        let mut stream = reader.scan_stream(req).unwrap();
+        assert!(
+            stream
+                .next_batch(None, Some(&mut budget))
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(budget.size(), first);
+        let err = stream
+            .next_batch(None, Some(&mut budget))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, FormatError::MemoryExceeded), "got {err:?}");
+        assert_eq!(budget.size(), first, "a failed call must roll back");
+        assert!(is_corrupt(
+            &stream.next_batch(None, None).await.unwrap_err()
+        ));
     }
 
     #[cfg(all(feature = "write", not(target_arch = "wasm32")))]

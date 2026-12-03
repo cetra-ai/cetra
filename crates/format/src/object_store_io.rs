@@ -196,6 +196,11 @@ impl AsyncPackResolver for ObjectStorePackResolver {
     ) -> BoxFuture<'a, Result<Arc<dyn AsyncRangeReader>, FormatError>> {
         Box::pin(async move {
             validate_relative_pack_path(relative_path)?;
+            if relative_path.split('/').any(is_encoded_dot_segment) {
+                return Err(FormatError::Corrupt {
+                    reason: "invalid relative pack path segment",
+                });
+            }
             // Each segment is parsed on its own: a whole `"packs/p0.ctpk"` string is not one
             // path part, and `PathPart::from` would re-encode `%` and `~`.
             let mut pack_path = self.parent.clone();
@@ -250,6 +255,34 @@ fn invalid_resolved_url() -> FormatError {
     }
 }
 
+/// `true` for a percent-encoded dot segment (`%2e`, `%2e%2e`, `.%2e`, `%2e.`, case-insensitive).
+/// WHATWG URL parsing collapses these, so they are rejected wherever a path part is built.
+fn is_encoded_dot_segment(seg: &str) -> bool {
+    matches!(
+        seg.to_ascii_lowercase().as_str(),
+        "%2e" | "%2e%2e" | ".%2e" | "%2e."
+    )
+}
+
+/// `true` for a percent-encoded `/` or `\` (`%2f`, `%5c`, case-insensitive). An encoded separator
+/// must never turn one segment into several.
+fn has_encoded_separator(seg: &str) -> bool {
+    let lower = seg.to_ascii_lowercase();
+    lower.contains("%2f") || lower.contains("%5c")
+}
+
+/// [`validate_hf_segment`] plus the encoded-separator rule, for org, repo and path segments.
+/// A revision is exempt: `refs%2Fpr%2F1` is a valid ref name.
+fn validate_hf_name_segment(seg: &str) -> Result<(), FormatError> {
+    validate_hf_segment(seg)?;
+    if has_encoded_separator(seg) {
+        return Err(FormatError::Corrupt {
+            reason: "hf url segment contains an encoded separator",
+        });
+    }
+    Ok(())
+}
+
 /// Validates one `/`-separated segment of an `hf://` URL or a sibling path.
 fn validate_hf_segment(seg: &str) -> Result<(), FormatError> {
     if seg.is_empty() {
@@ -268,8 +301,7 @@ fn validate_hf_segment(seg: &str) -> Result<(), FormatError> {
         });
     }
     // WHATWG URL parsing collapses encoded dot segments, so reject them too.
-    let lower = seg.to_ascii_lowercase();
-    if matches!(lower.as_str(), "%2e" | "%2e%2e" | ".%2e" | "%2e.") {
+    if is_encoded_dot_segment(seg) {
         return Err(FormatError::Corrupt {
             reason: "hf url segment is an encoded dot segment",
         });
@@ -348,7 +380,7 @@ impl HfUrl {
             });
         }
 
-        validate_hf_segment(org)?;
+        validate_hf_name_segment(org)?;
         if org.contains('@') {
             return Err(FormatError::Corrupt {
                 reason: "hf org cannot contain @",
@@ -356,7 +388,7 @@ impl HfUrl {
         }
         let (repo, rev) = match repo_and_rev.split_once('@') {
             Some((repo, rev)) => {
-                validate_hf_segment(repo)?;
+                validate_hf_name_segment(repo)?;
                 validate_hf_segment(rev)?;
                 if rev.contains('@') {
                     return Err(FormatError::Corrupt {
@@ -366,12 +398,12 @@ impl HfUrl {
                 (repo, rev)
             }
             None => {
-                validate_hf_segment(repo_and_rev)?;
+                validate_hf_name_segment(repo_and_rev)?;
                 (*repo_and_rev, "main")
             }
         };
         for seg in path_segments.iter().copied() {
-            validate_hf_segment(seg)?;
+            validate_hf_name_segment(seg)?;
         }
 
         let mut parts: Vec<&str> = Vec::with_capacity(body.len() + 3);
@@ -422,8 +454,7 @@ impl HfUrl {
         for seg in relative_path.split('/') {
             validate_hf_segment(seg)?;
             // Defense in depth: an encoded separator must never turn one segment into several.
-            let lower = seg.to_ascii_lowercase();
-            if lower.contains("%2f") || lower.contains("%5c") {
+            if has_encoded_separator(seg) {
                 return Err(FormatError::Corrupt {
                     reason: "relative hf path contains an encoded separator",
                 });
@@ -488,6 +519,12 @@ mod tests {
         FailGet,
         /// Ranged reads return one byte fewer than requested.
         ShortGet,
+        /// `get_ranges` returns one element fewer than asked for.
+        DropLastRange,
+        /// `get_ranges` returns the second element one byte short.
+        ShortSecondRange,
+        /// Every read is `NotFound`.
+        NotFound,
     }
 
     /// Wraps an [`InMemory`] store and injects the failures in [`MockMode`].
@@ -522,13 +559,48 @@ mod tests {
             self.inner.put_multipart_opts(location, opts).await
         }
 
+        async fn get_ranges(
+            &self,
+            location: &Path,
+            ranges: &[Range<u64>],
+        ) -> object_store::Result<Vec<Bytes>> {
+            match self.mode {
+                MockMode::DropLastRange => {
+                    let mut out = self.inner.get_ranges(location, ranges).await?;
+                    out.pop();
+                    Ok(out)
+                }
+                MockMode::ShortSecondRange => {
+                    let mut out = self.inner.get_ranges(location, ranges).await?;
+                    if let Some(second) = out.get_mut(1) {
+                        *second = second.slice(..second.len().saturating_sub(1));
+                    }
+                    Ok(out)
+                }
+                _ => {
+                    // Sequential reads go through `get_opts`, so the per-read modes apply.
+                    let mut out = Vec::with_capacity(ranges.len());
+                    for range in ranges {
+                        out.push(self.get_range(location, range.clone()).await?);
+                    }
+                    Ok(out)
+                }
+            }
+        }
+
         async fn get_opts(
             &self,
             location: &Path,
             options: GetOptions,
         ) -> object_store::Result<GetResult> {
             match self.mode {
-                MockMode::Passthrough => self.inner.get_opts(location, options).await,
+                MockMode::Passthrough | MockMode::DropLastRange | MockMode::ShortSecondRange => {
+                    self.inner.get_opts(location, options).await
+                }
+                MockMode::NotFound => Err(object_store::Error::NotFound {
+                    path: "secret/object.cetra".to_owned(),
+                    source: "not in the mock".into(),
+                }),
                 MockMode::FailGet => Err(object_store::Error::Generic {
                     store: "MockStore",
                     source: "injected failure for secret/object.cetra".into(),
@@ -774,6 +846,133 @@ mod tests {
         let resolver_debug = format!("{resolver:?}");
         assert!(resolver_debug.contains("is_remote"));
         assert!(!resolver_debug.contains("Acme") && !resolver_debug.contains("private"));
+    }
+
+    #[tokio::test]
+    async fn object_store_range_reads_reject_short_results_and_missing_objects() {
+        let inner = InMemory::new();
+        let location = Path::from("datasets/Acme-Org/private/part-0.cetra");
+        inner
+            .put(&location, PutPayload::from(b"0123456789".to_vec()))
+            .await
+            .unwrap();
+
+        // `get_ranges` answers one element fewer than asked: a single short range and a
+        // multi-range batch both fail.
+        let dropped = ObjectStoreRangeReader::with_len(
+            store_with(MockMode::DropLastRange, &inner),
+            location.clone(),
+            10,
+            true,
+        );
+        assert!(matches!(
+            dropped.read_ranges(std::slice::from_ref(&(2..5))).await,
+            Err(FormatError::Corrupt {
+                reason: "short object store range read"
+            })
+        ));
+        assert!(matches!(
+            dropped.read_ranges(&[0..2, 4..6]).await,
+            Err(FormatError::Corrupt {
+                reason: "short object store range read"
+            })
+        ));
+
+        // A multi-range batch whose second range comes back one byte short.
+        let second_short = ObjectStoreRangeReader::with_len(
+            store_with(MockMode::ShortSecondRange, &inner),
+            location.clone(),
+            10,
+            true,
+        );
+        assert!(matches!(
+            second_short.read_ranges(&[0..2, 4..6]).await,
+            Err(FormatError::Corrupt {
+                reason: "short object store range read"
+            })
+        ));
+
+        // NotFound through the range reads maps to `Corrupt`, with no object name.
+        let missing = ObjectStoreRangeReader::with_len(
+            store_with(MockMode::NotFound, &inner),
+            location.clone(),
+            10,
+            true,
+        );
+        assert!(matches!(
+            missing.read_range(0..2).await,
+            Err(FormatError::Corrupt {
+                reason: "object not found"
+            })
+        ));
+        assert!(matches!(
+            missing.read_ranges(std::slice::from_ref(&(0..2))).await,
+            Err(FormatError::Corrupt {
+                reason: "object not found"
+            })
+        ));
+        let multi_err = err_of(missing.read_ranges(&[0..2, 4..6]).await);
+        assert!(matches!(
+            multi_err,
+            FormatError::Corrupt {
+                reason: "object not found"
+            }
+        ));
+        assert!(!multi_err.to_string().contains("secret"));
+    }
+
+    #[test]
+    fn hf_url_rejects_encoded_separators_and_dot_segments_outside_the_revision() {
+        for raw in [
+            "hf://Org/Repo/%2e%2e%2fother",
+            "hf://Org/Re%2Fpo/f.cetra",
+            "hf://Org/Repo/a%5cb.cetra",
+            "hf://Or%5cg/Repo/f.cetra",
+            "hf://Org/Repo%2f1/f.cetra",
+            "hf://Org/Repo@v1/a%2Fb.cetra",
+        ] {
+            assert!(
+                matches!(
+                    HfUrl::parse(raw),
+                    Err(FormatError::Corrupt {
+                        reason: "hf url segment contains an encoded separator"
+                    })
+                ),
+                "parse must reject {raw:?}"
+            );
+        }
+        // The revision may carry an encoded separator.
+        let pr = ok(HfUrl::parse(
+            "hf://datasets/Org/Repo@refs%2Fpr%2F1/part-0.cetra",
+        ));
+        assert_eq!(
+            pr.object_path,
+            "datasets/Org/Repo/resolve/refs%2Fpr%2F1/part-0.cetra"
+        );
+    }
+
+    #[tokio::test]
+    async fn pack_paths_reject_encoded_dot_segments_before_building_the_path() {
+        let location = Path::from("datasets/Acme-Org/private/part-0.cetra");
+        let resolver =
+            ObjectStorePackResolver::for_cetra_location(Arc::new(InMemory::new()), &location, true);
+        for bad in [
+            "packs/%2e%2e/x.ctpk",
+            "%2E/x.ctpk",
+            ".%2e/x.ctpk",
+            "%2e./x.ctpk",
+            "packs/%2E%2e/x.ctpk",
+        ] {
+            assert!(
+                matches!(
+                    resolver.open_pack([9; 16], bad).await,
+                    Err(FormatError::Corrupt {
+                        reason: "invalid relative pack path segment"
+                    })
+                ),
+                "{bad:?} must be rejected"
+            );
+        }
     }
 
     fn ok<T>(result: Result<T, FormatError>) -> T {

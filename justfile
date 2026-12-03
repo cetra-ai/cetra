@@ -442,7 +442,8 @@ check-format-boundary:
     grep -q '^license = "Apache-2.0"$' crates/format/Cargo.toml
     grep -q '^publish = true$' crates/format/Cargo.toml
     grep -q '^rust-version = "1.88"$' crates/format/Cargo.toml
-    ws_deps=$(cargo tree --locked -p cetra-format --edges normal,build --prefix none | awk '{print $1}' | grep -E '^cetra-' | grep -vx 'cetra-format' || true)
+    ws_tree=$(cargo tree --locked -p cetra-format --edges normal,build --prefix none)
+    ws_deps=$(printf '%s\n' "$ws_tree" | awk '{print $1}' | grep -E '^cetra-' | grep -vx 'cetra-format' || true)
     if [ -n "$ws_deps" ]; then
       echo "cetra-format must not depend on workspace crates: $ws_deps" >&2
       exit 1
@@ -452,17 +453,20 @@ check-format-boundary:
       echo "Elastic-2.0 file found inside crates/format/: $ee_files" >&2
       exit 1
     fi
-    cli_arrow=$(cargo tree --locked -p cetra-cli --edges normal --prefix none | awk '{print $1}' | grep -E '^arrow(-|$)' || true)
+    cli_tree=$(cargo tree --locked -p cetra-cli --edges normal --prefix none)
+    cli_arrow=$(printf '%s\n' "$cli_tree" | awk '{print $1}' | grep -E '^arrow(-|$)' || true)
     if [ -n "$cli_arrow" ]; then
       echo "cetra-cli default features must not pull arrow crates (D-ST-1): $cli_arrow" >&2
       exit 1
     fi
-    native_ruzstd=$(cargo tree --locked -p cetra-format --edges normal --prefix none | awk '{print $1}' | grep -x 'ruzstd' || true)
+    native_tree=$(cargo tree --locked -p cetra-format --edges normal --prefix none)
+    native_ruzstd=$(printf '%s\n' "$native_tree" | awk '{print $1}' | grep -x 'ruzstd' || true)
     if [ -n "$native_ruzstd" ]; then
       echo "cetra-format must not pull ruzstd on native targets (wasm32-only decoder)" >&2
       exit 1
     fi
-    object_store_cloud=$(cargo tree --locked -p cetra-format --features object_store --edges normal --prefix none | awk '{print $1}' | grep -E '^(tokio|reqwest|walkdir|rustls)(-|$)' || true)
+    object_store_tree=$(cargo tree --locked -p cetra-format --features object_store --edges normal --prefix none)
+    object_store_cloud=$(printf '%s\n' "$object_store_tree" | awk '{print $1}' | grep -E '^(tokio|reqwest|walkdir|rustls)(-|$)' || true)
     if [ -n "$object_store_cloud" ]; then
       echo "cetra-format's object_store feature must not pull tokio, reqwest, walkdir or rustls (00-design.md § 2.1): $object_store_cloud" >&2
       exit 1
