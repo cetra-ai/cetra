@@ -5,6 +5,8 @@ compile_error!(
     "cetra-format does not support the `write` feature on wasm32 targets; disable default features (`default-features = false`) for read-only WASM builds"
 );
 
+#[cfg(feature = "arrow")]
+pub mod arrow;
 pub mod async_io;
 pub mod bitmap;
 pub mod codec;
@@ -31,6 +33,11 @@ pub mod writer;
 #[cfg(all(feature = "write", any(test, fuzzing)))]
 pub mod fuzz_entry;
 
+#[cfg(feature = "arrow")]
+pub use arrow::{
+    arrow_schema_to_format, decode_arrow_schema_ipc, encode_arrow_schema_ipc,
+    format_schema_to_arrow, project_arrow_schema, validate_arrow_schema_compat,
+};
 pub use async_io::{
     AsyncCetraReader, AsyncCetraScanStream, AsyncInMemoryPackResolver, AsyncMemoryBudget,
     AsyncPackResolver, AsyncRangeReader, AsyncSliceReader, BoxFuture,

@@ -1060,10 +1060,16 @@ name = "cetra-format"
 version = "0.1.0"
 dependencies = [
  "arrow",
+ "arrow-array",
+ "arrow-buffer",
+ "arrow-data",
+ "arrow-ipc",
+ "arrow-schema",
  "async-trait",
  "blake3",
  "bytes",
  "crc32c",
+ "flatbuffers",
  "flate2",
  "foldhash",
  "futures",

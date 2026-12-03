@@ -35,6 +35,14 @@ inefficient_to_string = "warn"
 default = ["write"]
 write = []
 object_store = ["dep:object_store", "dep:url"]
+arrow = [
+    "dep:arrow-array",
+    "dep:arrow-buffer",
+    "dep:arrow-data",
+    "dep:arrow-ipc",
+    "dep:arrow-schema",
+    "dep:flatbuffers",
+]
 
 [dependencies]
 crc32c.workspace = true
@@ -46,6 +54,12 @@ bytes.workspace = true
 thiserror.workspace = true
 object_store = { workspace = true, optional = true }
 url = { workspace = true, optional = true }
+arrow-array = { workspace = true, optional = true }
+arrow-buffer = { workspace = true, optional = true }
+arrow-data = { workspace = true, optional = true }
+arrow-ipc = { workspace = true, optional = true }
+arrow-schema = { workspace = true, optional = true }
+flatbuffers = { workspace = true, optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 zstd = { workspace = true, features = ["zdict_builder"] }

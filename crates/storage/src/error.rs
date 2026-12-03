@@ -1206,6 +1206,13 @@ mod tests {
             "offset overflow"
         );
         assert_eq!(
+            FileWriteError::format(FormatError::UnsupportedType {
+                reason: "arrow Union type is unsupported in wire format v1",
+            })
+            .source_label(),
+            "arrow Union type is unsupported in wire format v1"
+        );
+        assert_eq!(
             FileWriteError::format(FormatError::Cancelled).source_label(),
             "cancelled"
         );
@@ -1399,6 +1406,7 @@ impl FileWriteError {
                 cetra_format::FormatError::InvalidUtf8 => "invalid_utf8",
                 cetra_format::FormatError::InvalidBatch { reason } => reason,
                 cetra_format::FormatError::Overflow { reason } => reason,
+                cetra_format::FormatError::UnsupportedType { reason } => reason,
             },
         }
     }

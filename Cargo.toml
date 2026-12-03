@@ -55,6 +55,15 @@ arrow = { version = "59.2", default-features = false }
 # parquet 59 has no `flate2` feature. `flate2-zlib-rs` is that release's deflate backend.
 parquet = { version = "59.2", default-features = false }
 object_store = { version = "0.13", default-features = false }
+# cetra-format's optional `arrow` feature depends on these five crates directly, never on the umbrella
+# `arrow` crate (Milestone 2d-1, D-CF-7). They stay on `arrow`'s 59.x line.
+arrow-array = { version = "59.2", default-features = false }
+arrow-buffer = { version = "59.2", default-features = false }
+arrow-data = { version = "59.2", default-features = false }
+arrow-ipc = { version = "59.2", default-features = false }
+arrow-schema = { version = "59.2", default-features = false }
+# Must stay on `arrow-ipc`'s `25.x` major (`arrow-ipc 59.3.3` depends on `flatbuffers 25.x`).
+flatbuffers = "25.12.19"
 # Structured fuzz inputs (track R M3). Storage uses it under cfg(fuzzing) and in tests.
 arbitrary = { version = "1.5.0", features = ["derive"] }
 # Bounded LZ4 block decompression (pure-Rust decode of untrusted bytes).

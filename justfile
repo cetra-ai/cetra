@@ -441,15 +441,26 @@ check-format-boundary:
       exit 1
     fi
     cli_tree=$(cargo tree --locked -p cetra-cli --edges normal --prefix none)
-    cli_arrow=$(printf '%s\n' "$cli_tree" | awk '{print $1}' | grep -E '^arrow(-|$)' || true)
+    cli_arrow=$(printf '%s\n' "$cli_tree" | awk '{print $1}' | grep -E '^(arrow|flatbuffers)(-|$)' || true)
     if [ -n "$cli_arrow" ]; then
-      echo "cetra-cli default features must not pull arrow crates (D-ST-1): $cli_arrow" >&2
+      echo "cetra-cli default features must not pull arrow or flatbuffers crates (D-ST-1): $cli_arrow" >&2
       exit 1
     fi
     native_tree=$(cargo tree --locked -p cetra-format --edges normal --prefix none)
     native_ruzstd=$(printf '%s\n' "$native_tree" | awk '{print $1}' | grep -x 'ruzstd' || true)
     if [ -n "$native_ruzstd" ]; then
       echo "cetra-format must not pull ruzstd on native targets (wasm32-only decoder)" >&2
+      exit 1
+    fi
+    native_arrow=$(printf '%s\n' "$native_tree" | awk '{print $1}' | grep -E '^(arrow|flatbuffers)(-|$)' || true)
+    if [ -n "$native_arrow" ]; then
+      echo "cetra-format default features must not pull arrow or flatbuffers crates (D-CF-7): $native_arrow" >&2
+      exit 1
+    fi
+    arrow_tree=$(cargo tree --locked -p cetra-format --features arrow --edges normal --prefix none)
+    arrow_umbrella=$(printf '%s\n' "$arrow_tree" | awk '{print $1}' | grep -E '^(arrow|parquet)$' || true)
+    if [ -n "$arrow_umbrella" ]; then
+      echo "cetra-format's arrow feature must depend on arrow-{array,buffer,data,ipc,schema}, never the umbrella arrow or parquet (D-CF-7): $arrow_umbrella" >&2
       exit 1
     fi
     object_store_tree=$(cargo tree --locked -p cetra-format --features object_store --edges normal --prefix none)
@@ -475,11 +486,17 @@ check-format-msrv:
     RUSTFLAGS="" cargo +1.88.0 check --locked -p cetra-format --features object_store --lib --tests
     RUSTFLAGS="" cargo +1.88.0 check --locked -p cetra-format --no-default-features --features object_store --lib
     RUSTFLAGS="" cargo +1.88.0 check --locked --target wasm32-unknown-unknown -p cetra-format --no-default-features --lib
+    RUSTFLAGS="" cargo +1.88.0 check --locked -p cetra-format --features arrow --lib --tests
+    RUSTFLAGS="" cargo +1.88.0 check --locked -p cetra-format --no-default-features --features arrow --lib
+    RUSTFLAGS="" cargo +1.88.0 check --locked -p cetra-format --features arrow,object_store --lib --tests
+    RUSTFLAGS="" cargo +1.88.0 check --locked --target wasm32-unknown-unknown -p cetra-format --no-default-features --features arrow --lib
 
 # Check cetra-format's read-only wasm32 build and its native no-write build with warnings denied.
 check-format-wasm:
     RUSTFLAGS="-D warnings" cargo check --locked --target wasm32-unknown-unknown -p cetra-format --no-default-features --lib
     RUSTFLAGS="-D warnings" cargo check --locked -p cetra-format --no-default-features --lib
+    RUSTFLAGS="-D warnings" cargo check --locked --target wasm32-unknown-unknown -p cetra-format --no-default-features --features arrow --lib
+    RUSTFLAGS="-D warnings" cargo check --locked -p cetra-format --no-default-features --features arrow --lib
 
 # Re-sign fixtures/license/payloads with the dev key (D-P-6)
 license-fixtures:

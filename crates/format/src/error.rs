@@ -101,6 +101,13 @@ pub enum FormatError {
         /// Static diagnostic reason.
         reason: &'static str,
     },
+
+    /// Arrow or schema type is unsupported by wire format v1 (e.g., Union, ListView, LargeListView).
+    #[error("unsupported type: {reason}")]
+    UnsupportedType {
+        /// Static diagnostic reason (never payload bytes).
+        reason: &'static str,
+    },
 }
 
 impl FormatError {
@@ -131,7 +138,8 @@ impl FormatError {
             | Self::MemoryExceeded
             | Self::EncryptionRequired
             | Self::InvalidBatch { .. }
-            | Self::Overflow { .. } => false,
+            | Self::Overflow { .. }
+            | Self::UnsupportedType { .. } => false,
         }
     }
 }
@@ -185,6 +193,17 @@ mod tests {
         };
         assert!(!overflow.is_store_error());
         assert!(!overflow.is_corrupt());
+
+        let unsupported = FormatError::UnsupportedType {
+            reason: "arrow Union type is unsupported in wire format v1",
+        };
+        assert!(!unsupported.is_store_error());
+        assert!(!unsupported.is_corrupt());
+        assert!(
+            unsupported
+                .to_string()
+                .contains("arrow Union type is unsupported in wire format v1")
+        );
 
         let corrupt_variants = [
             FormatError::Corrupt {
