@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   barPercent,
+  behind,
   competitorNames,
   findResult,
   formatEntry,
@@ -420,4 +421,51 @@ test("runs and whereOthersLead validation", () => {
   const d5 = data();
   d5.whereOthersLead[0].detail = "Cetra uses less disk";
   assert.ok(validate(d5, today()).includes("whereOthersLead[0].detail: write cetra in lower case"));
+});
+
+test("behind says how far a competitor trails cetra, in the unit's words", () => {
+  const result = (unit, better, cetra, other) => ({
+    id: "x",
+    group: "g",
+    label: "l",
+    method: "m",
+    unit,
+    better,
+    values: { cetra, rival: other },
+  });
+  assert.equal(
+    behind(result("ms", "lower", { value: 16.7 }, { value: 1100 }), "rival"),
+    "65.9× slower",
+  );
+  assert.equal(
+    behind(result("s", "lower", { value: 0.5 }, { value: 47.3 }), "rival"),
+    "94.6× slower",
+  );
+  assert.equal(
+    behind(result("MiB", "lower", { value: 86.7 }, { value: 2970 }), "rival"),
+    "34.3× more",
+  );
+  assert.equal(
+    behind(result("spans/s", "higher", { value: 40281 }, { value: 150 }), "rival"),
+    "269× less",
+  );
+});
+
+test("behind is null when the values cannot be compared or cetra does not lead", () => {
+  const result = (cetra, other) => ({
+    id: "x",
+    group: "g",
+    label: "l",
+    method: "m",
+    unit: "ms",
+    better: "lower",
+    values: { cetra, rival: other },
+  });
+  assert.equal(behind(result({ value: 10 }, { timeoutSecs: 120 }), "rival"), null);
+  assert.equal(behind(result({ value: 10 }, { value: 50, note: "n" }), "rival"), null);
+  assert.equal(behind(result({ value: 10, hits: 3 }, { value: 50, hits: 2 }), "rival"), null);
+  assert.equal(behind(result({ value: 10 }, { value: 10.4 }), "rival"), null);
+  assert.equal(behind(result({ value: 10 }, { value: 5 }), "rival"), null);
+  assert.equal(behind(result({ value: 10 }, { value: 50 }), "missing"), null);
+  assert.equal(behind(result({ value: 10 }, { value: 50 }), "cetra"), null);
 });

@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import type { PageContext } from "@/lib/assistant/context";
 import { fieldLabel, PAGE_LABEL, placeholderOf } from "@/lib/assistant/starters";
+import { isEmbedMode, notifyEmbedBlocked } from "@/lib/embed";
 
 export const MESSAGE_MAX_BYTES = 16384;
 const COUNT_FROM_BYTES = 15000;
@@ -49,13 +50,22 @@ export function Composer({
   const tooLong = bytes > MESSAGE_MAX_BYTES;
   const canSend = !streaming && value.trim() !== "" && !tooLong;
 
+  // The website's previews show the assistant read-only: Send only tells the parent frame.
+  function send() {
+    if (isEmbedMode()) {
+      notifyEmbedBlocked();
+      return;
+    }
+    onSend();
+  }
+
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) {
       return;
     }
     event.preventDefault();
     if (canSend) {
-      onSend();
+      send();
     }
   }
 
@@ -122,7 +132,7 @@ export function Composer({
               aria-label="Send"
               title="Send (Enter) · Shift+Enter for a new line"
               disabled={!canSend}
-              onClick={onSend}
+              onClick={send}
             >
               <SendHorizontal />
             </Button>

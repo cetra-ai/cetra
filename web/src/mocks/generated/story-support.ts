@@ -430,7 +430,7 @@ const HERO_ERROR_ANSWER = [
 
 /**
  * The homepage hero support trace (`a000000000000000000000000000000b`): the primary LLM call
- * (`draft answer (claude-sonnet-4-5)`, span `0000000b00000009`) hits `429 rate_limit_exceeded`
+ * (`draft answer (sonnet-4-5)`, span `0000000b00000009`) hits `429 rate_limit_exceeded`
  * after 1.12 s, triggering `draft answer (fallback, gpt-4.1)` which succeeds and adds ~2.2 s of
  * silent latency.
  */
@@ -487,7 +487,7 @@ export const SUPPORT_HERO_ERROR_SHOWCASE: Showcase = {
     },
     { name: "check_export_limits", kind: "tool", parent: 0, from: 2_280, to: 2_890 },
     {
-      name: "draft answer (claude-sonnet-4-5)",
+      name: "draft answer (sonnet-4-5)",
       kind: "llm",
       parent: 0,
       from: 2_910,
