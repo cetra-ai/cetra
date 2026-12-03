@@ -9,6 +9,8 @@
 //! callers share one implementation.
 
 mod scan;
+#[cfg(all(test, feature = "write"))]
+mod scan_tests;
 mod take;
 
 pub use scan::{ScanMachine, drive_scan_sync};
