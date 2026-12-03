@@ -8,8 +8,10 @@
 //! `payload::pack`; the machines only sequence them, so blocking, `Send` async and `wasm32`
 //! callers share one implementation.
 
+mod scan;
 mod take;
 
+pub use scan::{ScanMachine, drive_scan_sync};
 pub use take::{IoTarget, ScanStep, TakeRowsMachine, drive_take_sync};
 
 use std::collections::HashMap;

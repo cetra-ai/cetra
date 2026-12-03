@@ -720,7 +720,7 @@ impl CetraReader {
         Ok(())
     }
 
-    pub(super) fn plan_payload_waves(
+    pub(crate) fn plan_payload_waves(
         &self,
         rg_idx: usize,
         active_mbs: &[ActiveMiniBlock],
@@ -3128,7 +3128,7 @@ impl CetraReader {
         }
     }
 
-    pub(super) fn resolve_rg_payload_chunks_from_by_pack(
+    pub(crate) fn resolve_rg_payload_chunks_from_by_pack(
         &self,
         by_pack: Vec<(u16, Vec<u32>)>,
         l0_local: Option<L0PayloadSource<'_>>,
@@ -3730,7 +3730,7 @@ impl CetraReader {
     }
 }
 
-fn scan_mb_pass1(
+pub(crate) fn scan_mb_pass1(
     refs: &FlatPayloadRefs,
     active_mask: &Bitmap,
     needle: &[u8],
@@ -3897,7 +3897,7 @@ fn scan_l0_single_frame(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn eval_l0_local_chunks_substring(
+pub(crate) fn eval_l0_local_chunks_substring(
     l0: &ParsedL0Payload,
     mb_refs: &[Arc<FlatPayloadRefs>],
     active_chunk_rows: &[Arc<Vec<usize>>],

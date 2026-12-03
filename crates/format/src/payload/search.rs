@@ -5444,7 +5444,7 @@ where
 }
 
 #[inline]
-fn postscript_can_short_circuit_needle(
+pub(crate) fn postscript_can_short_circuit_needle(
     ps: &PackPostscript,
     needle: &[u8],
     case_insensitive: bool,
