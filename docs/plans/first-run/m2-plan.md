@@ -14,7 +14,7 @@ A project's slug can change while no API key was ever created for the project (D
 - `crates/server/src/api/account.rs`: `Project`, `UpdateProjectRequest`.
 - `crates/server/src/audit/catalog/project.rs`, `crates/server/src/audit/tests.rs` (`samples`).
 - `crates/server/src/http/error.rs`: `ApiError::ConflictWith`.
-- `crates/server/src/api/openapi.rs`: `patch_project`.
+- `crates/server/src/api/openapi.rs`: the `let patch_project = operation(…)` binding (near line 2494); `crates/server/tests/openapi.rs`: the error-code lint (near line 1544).
 - `web/src/routes/$org/$project/settings/general.tsx` and its test; `web/src/lib/deletions.ts` (`removeProjectReads`); `web/src/components/settings/unsaved-changes.tsx`.
 
 ## What it is, and what it is not
@@ -59,7 +59,7 @@ P1 server ──▶ P2 contract + fixture ──▶ P3 web
 
 | Phase | Files |
 |---|---|
-| P1 | `crates/server/src/api/account.rs`, `crates/server/src/meta/projects.rs`, `crates/server/src/routes/projects.rs`, `crates/server/src/routes/auth.rs`, `crates/server/src/audit/catalog/project.rs`, `crates/server/src/audit/tests.rs`, `crates/server/src/api/openapi.rs` |
+| P1 | `crates/server/src/api/account.rs`, `crates/server/src/meta/projects.rs`, `crates/server/src/routes/projects.rs`, `crates/server/src/routes/auth.rs`, `crates/server/src/audit/catalog/project.rs`, `crates/server/src/audit/tests.rs`, `crates/server/src/api/openapi.rs`, `crates/server/tests/openapi.rs` |
 | P2 | `crates/server/openapi.json`, `web/src/api/schema.gen.ts`, `fixtures/api/static/project.json` |
 | P3 | `web/src/lib/project-slug.ts` (new), `web/src/lib/project-slug.test.ts` (new), `web/src/routes/$org/$project/settings/general.tsx`, `web/src/routes/$org/$project/settings/general.test.tsx` |
 | P4 | `docs/spec/08-auth.md`, `docs/spec/09-api.md`, `docs/spec/11-ui.md`, `docs/plans/ea-enterprise-admin/README.md`, `website/src/content/docs/docs/platform/organizations.mdx`, `website/src/content/docs/docs/platform/audit-log.mdx`, `CHANGELOG.md`, `docs/roadmap.md` |
@@ -72,7 +72,7 @@ Machine load rule for every phase: run only the touched tests while iterating (`
 
 **Goal:** the server reports whether a project's slug can change and changes it on `PATCH` under D-FR-6, with its audit record.
 
-**Edit:** `crates/server/src/api/account.rs`, `crates/server/src/meta/projects.rs`, `crates/server/src/routes/projects.rs`, `crates/server/src/routes/auth.rs`, `crates/server/src/audit/catalog/project.rs`, `crates/server/src/audit/tests.rs`, `crates/server/src/api/openapi.rs`.
+**Edit:** `crates/server/src/api/account.rs`, `crates/server/src/meta/projects.rs`, `crates/server/src/routes/projects.rs`, `crates/server/src/routes/auth.rs`, `crates/server/src/audit/catalog/project.rs`, `crates/server/src/audit/tests.rs`, `crates/server/src/api/openapi.rs`, `crates/server/tests/openapi.rs`.
 
 ### Contracts
 
@@ -99,7 +99,7 @@ Machine load rule for every phase: run only the touched tests while iterating (`
     pub slug: Option<String>,
 ```
 
-Also update the `UpdateProjectRequest` struct doc's first line block to keep `/// \`PATCH /api/v1/projects/{project}\`.` and leave the rest. Every `Project { … }` literal gains `slug_changeable: None` — there are exactly three: `routes/projects.rs` `project_json`, `routes/auth.rs` (setup response, around line 205), and the test in `api/account.rs` (around line 451). `grep -rn "last_ingest_at: None," crates/server/src` must show each of them next to the new field (the hit in `routes/project_activity.rs` is another struct and does not change).
+Every `Project { … }` literal gains `slug_changeable: None` — there are exactly three: `routes/projects.rs` `project_json`, `routes/auth.rs` (setup response, around line 205), and the test in `api/account.rs` (around line 451). `grep -rn "last_ingest_at: None," crates/server/src` must show each of them next to the new field (the hit in `routes/project_activity.rs` is another struct and does not change).
 
 `crates/server/src/audit/catalog/project.rs`, a new variant after `Renamed`:
 
@@ -208,7 +208,7 @@ const SLUG_FIXED_MESSAGE: &str = "cannot change once an API key was created for 
       ```
 8. Inside the transaction:
    1. Extend the `old` query to read `slug` too: `SELECT name, slug, retention_days, CAST(…) FROM projects WHERE id = ?`, typed `Option<(String, String, Option<i64>, Option<i64>)>`. No row returns `Ok(ProjectUpdate::Missing)` (today's `return Ok(())`).
-   2. Before any other write: `let slug_changed = match slug.as_deref() { Some(new) if new != old_slug => match projects::change_project_slug(conn, id, new, now).await? { SlugChange::Changed => true, SlugChange::Fixed => return Ok(ProjectUpdate::SlugFixed), SlugChange::Taken => return Ok(ProjectUpdate::SlugTaken) }, _ => false };`. Returning `Ok` commits a transaction that has written nothing.
+   2. Add `SlugChange` to the `use crate::meta::projects::{…}` import at the top of the file. Before any other write: `let slug_changed = match slug.as_deref() { Some(new) if new != old_slug => match projects::change_project_slug(conn, id, new, now).await? { SlugChange::Changed => true, SlugChange::Fixed => return Ok(ProjectUpdate::SlugFixed), SlugChange::Taken => return Ok(ProjectUpdate::SlugTaken) }, _ => false };`. Returning `Ok` commits a transaction that has written nothing.
    3. Keep the existing `update_project`, `Renamed`, `RetentionChanged` and `CompletionTimeoutChanged` code unchanged.
    4. After the `Renamed` record and before `RetentionChanged`: if `slug_changed`, record `Event::new(ProjectAction::SlugChanged).org(org_id).project(id).target(TargetKind::Project, id)` at `now`, the same way as `Renamed`.
    5. Return `Ok(ProjectUpdate::Updated)`.
@@ -227,7 +227,8 @@ const SLUG_FIXED_MESSAGE: &str = "cannot change once an API key was created for 
         }
     }
     ```
-11. `api/openapi.rs`, `patch_project`: responses `&[400, 401, 403, 404, 409, 429]`, and add `.description(Some("A slug change is accepted while no API key was ever created for the project (`slug_changeable` on the project read); afterwards it is `409` with detail `slug fixed`. A slug another project of the org uses is `409` with detail `slug taken`. Both carry a `slug` field error."))` before `.parameters`. Check how other operations in this file chain `.description` (e.g. `delete_org`) and follow that order.
+11. `api/openapi.rs`, `patch_project`: responses `&[400, 401, 403, 404, 409, 429]`, and add `.description(Some("A slug change is accepted while no API key was ever created for the project (`slug_changeable` on the project read); afterwards it is `409` with detail `slug fixed`. A slug another project of the org uses is `409` with detail `slug taken`. Both carry a `slug` field error."))` before `.parameters`. Follow the order of the `let delete_org = operation(…)` binding just below it (`.description` before `.securities`/`.parameters`); `patch_project` and `delete_org` are local `let` bindings near line 2494 and 2513, not functions.
+12. `crates/server/tests/openapi.rs`, the error-code lint (around line 1544): remove `|| *id == "patch_project"` from the branch that expects `["400", "401", "403", "404", "429"]`, and add it to the branch `else if *id == "post_org_invite" || *id == "post_project"` (which expects `["400", "401", "403", "404", "409", "429"]`), so it reads `*id == "post_org_invite" || *id == "post_project" || *id == "patch_project"`.
 
 ### Tests
 
@@ -243,7 +244,7 @@ In `meta/projects.rs` tests (use `test_db`, `insert_org`, `insert_project`, `api
 In `routes/projects.rs` tests (use `support_bot` and `signed_in`; create a key with `POST /api/v1/projects/{id}/api-keys` body `{"kind": "secret"}`, revoke with `DELETE /api/v1/projects/{id}/api-keys/{key_id}`):
 - `get_project_says_the_slug_can_change_until_a_key_exists`: `GET` → `slug_changeable == Some(true)`; after creating a key → `Some(false)`; after revoking it → still `Some(false)`.
 - `slug_changeable_is_only_on_an_admin_read`: an org member (`add_member` with `OrgRole::Member`) reads `GET /projects/{id}` → `None`; the org owner's `GET /orgs/acme/projects` items → `None`; the `POST` answer and a `PATCH` answer → `None`; a `GET` with a `read`-scoped secret API key (`Authorization: Bearer <secret>`, from the key-create answer, with `"scopes": ["read"]`) → `None`.
-- `patch_changes_the_slug_and_records_it`: `PATCH {"slug": "bot"}` → `200`, `slug == "bot"`; `GET /api/v1/projects/acme%2Fbot` → `200`; `GET /api/v1/projects/acme%2Fsupport-bot` → `404`; `audit_rows(&app, "project.slug_changed")` is `vec![(Some(id), json!({}))]`; no `project.renamed` row.
+- `patch_changes_the_slug_and_records_it`: `PATCH {"slug": "bot"}` → `200`, `slug == "bot"`; `GET /api/v1/projects/acme%2Fbot` → `200`; `GET /api/v1/projects/acme%2Fsupport-bot` → `404`; `audit_rows(&app, "project.slug_changed")` is `vec![(Some(project.id.to_string()), serde_json::json!({}))]` (`project` is the `support_bot` answer); no `project.renamed` row.
 - `patch_changes_the_name_and_slug_together`: `{"name": "Bot", "slug": "bot"}` → both changed, one `project.renamed` and one `project.slug_changed`.
 - `patch_refuses_a_slug_once_a_key_was_created`: after a key, `PATCH {"slug": "bot", "name": "Other"}` → `409`, `problem().code == ProblemCode::Conflict`, detail `slug fixed`, `errors[0].field == "slug"`; a `GET` shows the old name and slug; no `project.renamed` and no `project.slug_changed` row.
 - `patch_refuses_a_taken_slug`: a second project `playground`; `PATCH support-bot {"slug": "playground", "trace_completion_timeout_s": 120}` → `409`, detail `slug taken`, field `slug`; timeout unchanged (`GET` gives 60); no audit rows for either action.
@@ -258,6 +259,7 @@ In `audit/tests.rs`: the sample is added; `every_action_name_is_group_dot_snake`
 
 ```
 cargo test -p cetra-server --lib -- meta::projects routes::projects audit:: assistant::tools::reads api::account
+cargo test -p cetra-server --test openapi -- --skip contract_file_is_up_to_date
 cargo clippy -p cetra-server --all-targets -- -D warnings
 cargo fmt --all -- --check
 ```
@@ -289,7 +291,7 @@ The existing checks cover the change: `crates/server/tests/api_examples.rs` roun
 ```
 cargo test -p cetra-server --test openapi
 cargo test -p cetra-server --test api_examples
-pnpm --dir web exec tsc --noEmit
+pnpm --dir web run typecheck
 ```
 
 pass, and `git status` shows only the three files.
@@ -366,7 +368,7 @@ export function projectSlugError(slug: string): string | undefined {
 
 `general.test.tsx` (use `savingProject`, which merges the body into the next read; give the fixture `slug_changeable: true` where needed, e.g. `let current = { ...projectFixture, slug_changeable: true }` through a small variant `savingProject(onPatch, overrides)` with an optional second argument merged into `current`; existing callers keep working):
 - `shows the slug read-only when it cannot change`: the fixture (`slug_changeable: false`) shows the `support-bot` code chip and the fixed-slug description, and no Slug textbox.
-- `shows the slug read-only to a member`: `projectAs("member")` with `slug_changeable` absent → code chip.
+- `shows the slug read-only to a member`: a `GET` handler answering the fixture without `slug_changeable` (`const { slug_changeable: _omit, ...rest } = projectFixture;` then `{ ...rest, role: "member" }`) → code chip, no Slug textbox.
 - `saves only the name from the Project card` (existing): still sends `{ name }` only, also with `slug_changeable: true` and the slug untouched.
 - `changes the slug and moves to the new URL`: with `slug_changeable: true` and the `GET` handler answering any `:project` param from `current`, type `bot` in Slug, Save → body `{ slug: "bot" }`, `router.state.location.pathname` becomes `/acme/bot/settings/general`.
 - `saves the name and slug together`: body `{ name: "Bot", slug: "bot" }`.
@@ -378,7 +380,7 @@ export function projectSlugError(slug: string): string | undefined {
 
 ```
 pnpm --dir web exec vitest run src/lib/project-slug.test.ts 'src/routes/$org/$project/settings/general.test.tsx' --maxWorkers=8
-pnpm --dir web exec tsc --noEmit
+pnpm --dir web run typecheck
 pnpm --dir web exec biome check src/lib/project-slug.ts src/lib/project-slug.test.ts 'src/routes/$org/$project/settings/general.tsx' 'src/routes/$org/$project/settings/general.test.tsx'
 ```
 
