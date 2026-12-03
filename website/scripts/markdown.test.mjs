@@ -217,3 +217,64 @@ test("toMarkdown converts the OpenAI integration page", () => {
   assert.doesNotMatch(out, /<Backing/);
   assert.doesNotMatch(out, /<Tab/);
 });
+
+test("prepass converts a one-line Diagram into a bold summary", () => {
+  const out = prepass('Before.\n<Diagram svg={arch} alt="Architecture overview" />\nAfter.');
+  assert.equal(out, "Before.\n**Diagram:** Architecture overview\nAfter.");
+});
+
+test("prepass converts a multi-line Diagram into a bold summary", () => {
+  const out = prepass(
+    [
+      "Before.",
+      "<Diagram",
+      "  svg={arch}",
+      '  alt="Architecture overview"',
+      '  caption="End to end"',
+      "/>",
+      "After.",
+    ].join("\n"),
+  );
+  assert.equal(out, "Before.\n**Diagram:** Architecture overview\nAfter.");
+});
+
+test("prepass throws when Diagram alt is omitted or empty", () => {
+  assert.throws(
+    () => prepass("Before.\n<Diagram svg={arch} />"),
+    /missing alt on <Diagram> at line 2/,
+  );
+  assert.throws(
+    () => prepass('Before.\n<Diagram svg={arch} alt="" />'),
+    /missing alt on <Diagram> at line 2/,
+  );
+  assert.throws(
+    () => prepass('Before.\n<Diagram svg={arch} alt="   " />'),
+    /missing alt on <Diagram> at line 2/,
+  );
+});
+
+test("prepass throws on a Diagram that is never closed", () => {
+  assert.throws(
+    () => prepass('Text.\n<Diagram\n  svg={arch}\n  alt="Architecture overview"\nMore text.'),
+    /unclosed <Diagram> at line 2/,
+  );
+});
+
+test("toMarkdown strips Diagram imports and converts Diagram cleanly", () => {
+  const out = toMarkdown(
+    [
+      "---",
+      "title: T",
+      "---",
+      "",
+      'import archSvg from "../../assets/diagrams/arch.svg?raw";',
+      'import Diagram from "../../components/Diagram.astro";',
+      "",
+      '<Diagram svg={archSvg} alt="Architecture overview" caption="End to end" />',
+      "",
+    ].join("\n"),
+  );
+  assert.doesNotMatch(out, /import /);
+  assert.doesNotMatch(out, /<Diagram/);
+  assert.ok(out.includes("**Diagram:** Architecture overview"));
+});

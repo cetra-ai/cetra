@@ -1,4 +1,4 @@
-// Terminology and frontmatter check for the docs content (website/STYLE.md, D-W-15).
+// Terminology and frontmatter check for the docs content (D-W-15).
 // Prints `path:line: message` per finding and exits 1 when there is any.
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
