@@ -145,6 +145,23 @@ describe("loadPeaks", () => {
       expect(peaks).toHaveLength(WAVEFORM_BARS);
     });
 
+    it("decodes in-memory bytes without fetching src", async () => {
+      stubContext();
+      const fetchSpy = vi.fn<typeof fetch>();
+      vi.stubGlobal("fetch", fetchSpy);
+      const peaks = await loadPeaks("blob:demo-1", undefined, new Blob([new Uint8Array(4)]));
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(decodeAudioData).toHaveBeenCalledTimes(1);
+      expect(peaks).toHaveLength(WAVEFORM_BARS);
+    });
+
+    it("refuses in-memory bytes over the cap", async () => {
+      stubContext();
+      const oversized = new Blob([new Uint8Array(WAVEFORM_MAX_BYTES + 1)]);
+      await expect(loadPeaks("blob:demo-2", undefined, oversized)).resolves.toBeNull();
+      expect(decodeAudioData).not.toHaveBeenCalled();
+    });
+
     it("returns null when decoding fails", async () => {
       vi.stubGlobal(
         "OfflineAudioContext",

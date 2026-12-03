@@ -4,6 +4,7 @@ import { HttpResponse, http } from "msw";
 import { expect, it } from "vitest";
 import { authConfigQuery } from "@/api/auth";
 import type { Schema } from "@/api/types";
+import { DEMO_MEMBERSHIP } from "@/lib/demo-org";
 import { server } from "@/mocks/node";
 import { problemResponse } from "@/test/problem";
 import { renderApp } from "@/test/render";
@@ -41,7 +42,6 @@ it("creates an organization and opens it", async () => {
         slug: "beta",
         name: "Beta",
         role: "owner",
-        demo: false,
       };
       orgs.push(created);
       return HttpResponse.json(created, { status: 201 });
@@ -61,49 +61,51 @@ it("creates an organization and opens it", async () => {
   expect(await screen.findByRole("heading", { name: "Beta" })).toBeInTheDocument();
 });
 
-it("lists the demo org last, badged", async () => {
-  const demo = {
-    id: "01900000-0000-7000-8000-000000000020",
-    slug: "cetra-demo",
-    name: "cetra Demo",
-    role: "viewer",
-    demo: true,
-  };
+it("lists the Demo org last, badged", async () => {
   server.use(
     http.get("/api/auth/me", () =>
-      HttpResponse.json({ user: meFixture.user, orgs: [demo, ...meFixture.orgs] }),
+      HttpResponse.json({
+        user: meFixture.user,
+        orgs: [DEMO_MEMBERSHIP, ...meFixture.orgs],
+      }),
     ),
   );
 
   const { user } = await openOrgHome();
   await user.click(screen.getByRole("button", { name: "Acme" }));
   const items = screen.getAllByRole("menuitemradio");
-  expect(items.map((item) => item.textContent)).toEqual(["Acme", "cetra DemoDemo"]);
+  expect(items.map((item) => item.textContent)).toEqual(["Acme", "AcmeDemo"]);
   expect(items[1]).toHaveTextContent("Demo");
-  // One separator before the demo org, one before "New organization".
+  // One separator before the Demo org, one before "New organization".
   expect(within(screen.getByRole("menu")).getAllByRole("separator")).toHaveLength(2);
 });
 
-it("puts no separator above the demo org when it is the user's only org", async () => {
-  const demo = {
-    id: "01900000-0000-7000-8000-000000000020",
-    slug: "cetra-demo",
-    name: "cetra Demo",
-    role: "viewer",
-    demo: true,
-  };
+it("badges the trigger in the Demo org", async () => {
   server.use(
-    http.get("/api/auth/me", () => HttpResponse.json({ user: meFixture.user, orgs: [demo] })),
+    http.get("/api/auth/me", () =>
+      HttpResponse.json({ user: meFixture.user, orgs: [...meFixture.orgs, DEMO_MEMBERSHIP] }),
+    ),
   );
 
-  const { user } = await renderApp("/cetra-demo");
-  await user.click(screen.getByRole("button", { name: "cetra Demo" }));
+  await renderApp("/demo");
+  expect(await screen.findByRole("button", { name: "Acme" })).toHaveTextContent("Demo");
+});
+
+it("puts no separator above the Demo org when it is the only org", async () => {
+  server.use(
+    http.get("/api/auth/me", () =>
+      HttpResponse.json({ user: meFixture.user, orgs: [DEMO_MEMBERSHIP] }),
+    ),
+  );
+
+  const { user } = await renderApp("/demo");
+  await user.click(await screen.findByRole("button", { name: "Acme" }));
   const menu = screen.getByRole("menu");
   expect(
     within(menu)
       .getAllByRole("menuitemradio")
       .map((item) => item.textContent),
-  ).toEqual(["cetra DemoDemo"]);
+  ).toEqual(["AcmeDemo"]);
   // Only the separator before "New organization".
   expect(within(menu).getAllByRole("separator")).toHaveLength(1);
 });

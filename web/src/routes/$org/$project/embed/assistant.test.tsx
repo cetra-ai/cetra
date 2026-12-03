@@ -50,7 +50,7 @@ it('renders AssistantPanel with layout="embed", hides the Close button, selects 
   ).toBeNull();
 });
 
-it("does not render TopBar, DemoBanner, or ProjectSidebar in embed mode", async () => {
+it("does not render TopBar or ProjectSidebar in embed mode", async () => {
   resetEmbedModeForTests(true);
   server.use(
     ...assistantHandlers(0),
@@ -68,7 +68,6 @@ it("does not render TopBar, DemoBanner, or ProjectSidebar in embed mode", async 
             slug: "acme",
             name: "Acme",
             role: "viewer",
-            demo: true,
           },
         ],
       }),
@@ -79,7 +78,6 @@ it("does not render TopBar, DemoBanner, or ProjectSidebar in embed mode", async 
 
   await screen.findByRole("region", { name: "Assistant" });
   expect(screen.queryByRole("navigation", { name: "Breadcrumb" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("status", { name: "Demo" })).not.toBeInTheDocument();
   expect(document.querySelector("[data-slot='sidebar']")).not.toBeInTheDocument();
   expect(screen.queryByRole("link", { name: "Traces" })).not.toBeInTheDocument();
 });
@@ -99,9 +97,10 @@ it("blocks New chat in embed mode without creating a conversation", async () => 
   await renderApp(`/acme/support-bot/embed/assistant?conversation=${STORY_CONVERSATION_ID}`);
 
   const region = await screen.findByRole("region", { name: "Assistant" });
+  // The question can show twice while the story conversation loads (its message and its title).
   expect(
-    await within(region).findByText("Which of our prompts got worse this week?"),
-  ).toBeInTheDocument();
+    (await within(region).findAllByText("Which of our prompts got worse this week?")).length,
+  ).toBeGreaterThan(0);
 
   await user.click(within(region).getByRole("button", { name: "New chat" }));
 

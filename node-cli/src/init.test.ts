@@ -439,7 +439,7 @@ describe.skipIf(process.platform !== "linux")("cetra-cli init on a local first s
         status: 200,
         body: {
           user: {},
-          orgs: [{ id: "o1", slug: "acme", name: "Acme", role: "owner", demo: false }],
+          orgs: [{ id: "o1", slug: "acme", name: "Acme", role: "owner" }],
         },
       },
       {

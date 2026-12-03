@@ -21,7 +21,6 @@ use crate::audit::{self, Event, TargetKind};
 use crate::auth::principal::{self, Principal};
 use crate::auth::roles::{self, OrgPerm, OrgRole};
 use crate::auth::secret::{hash_token, is_opaque_token, new_opaque_token};
-use crate::demo::is_demo_org;
 use crate::ee::scim::domains::{in_domains, scim_domains_tx};
 use crate::ee::scim::store as scim_store;
 use crate::email::Email;
@@ -425,14 +424,12 @@ async fn accept_invite(
                     )
                     .await?;
                 }
-                let demo = is_demo_org(&limits_state.config, org.id);
                 Ok(Accepted::Done {
                     membership: OrgMembership {
                         id: org.id,
                         slug: org.slug,
                         name: org.name,
                         role,
-                        demo,
                     },
                 })
             })

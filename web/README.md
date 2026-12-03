@@ -25,7 +25,7 @@ MSW reads `fixtures/api/manifest.json`. An entry's path params must match. A mis
 
 ## Production build
 
-`pnpm --dir web run check` lints, typechecks, tests, builds, and checks `dist/` for mock code, fixture paths, and the example email.
+`pnpm --dir web run check` lints, typechecks, tests, builds, and checks `dist/` for mock code, fixture paths and the example email outside the lazy `demo-org` chunk (D-C-35).
 
 ## Demo build
 

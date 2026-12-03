@@ -33,6 +33,9 @@ jobs:
       }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write # the Preview comment
     environment:
       # One environment for production and Previews: both would hold the same token (D-C-22).
       name: web-demo
@@ -60,3 +63,13 @@ jobs:
         env:
           URL: ${{ steps.deploy.outputs.url }}
         run: echo "Deployed to $URL" >> "$GITHUB_STEP_SUMMARY"
+      - name: Comment
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          URL: ${{ steps.deploy.outputs.url }}
+        run: >-
+          just preview-comment web-demo-deploy "Demo preview: $URL, built from $SHA."

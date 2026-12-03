@@ -30,7 +30,10 @@ const rows = products.flatMap((product) => {
 ---
 
 <article class="bench-card">
-  <h3 class="label">{result.label}</h3>
+  <div class="card-top">
+    <h3 class="label">{result.label}</h3>
+    {best && <span class="ratio-pill">{formatRatio(best.ratio)}</span>}
+  </div>
   <p class="figure"><span class="visually-hidden">cetra: </span>{formatEntry(cetra, result.unit)}</p>
   {
     best && (
@@ -46,7 +49,10 @@ const rows = products.flatMap((product) => {
       rows.map(({ product, v }) => {
         const sub = [v.context, v.note].filter(Boolean).join(" · ");
         return (
-          <li class:list={["bar-row", product.id === "cetra" && "bar-row--ours"]}>
+          <li
+            class:list={["bar-row", product.id === "cetra" && "bar-row--ours"]}
+            data-product={product.id}
+          >
             <span class="name">{product.name}</span>
             <span class="track" aria-hidden="true">
               {v.value === undefined ? (
@@ -55,7 +61,9 @@ const rows = products.flatMap((product) => {
                 <span class="fill" style={`width: ${barPercent(v.value, max)}%`} />
               )}
             </span>
-            <span class="value">{formatEntry(v, result.unit)}</span>
+            <span class:list={["value", v.timeoutSecs !== undefined && "value--timeout"]}>
+              {formatEntry(v, result.unit)}
+            </span>
             {sub !== "" && <span class="note">{sub}</span>}
           </li>
         );
@@ -73,6 +81,19 @@ const rows = products.flatMap((product) => {
     border: 1px solid var(--line);
     border-radius: var(--radius-lg);
     background: var(--surface);
+    display: flex;
+    flex-direction: column;
+    transition: border-color 0.2s ease, transform 0.2s ease;
+  }
+  .bench-card:hover {
+    border-color: color-mix(in srgb, var(--accent) 45%, var(--line-strong));
+    transform: translateY(-2px);
+  }
+  .card-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: var(--space-3);
   }
   .label {
     font-family: var(--font-mono);
@@ -82,19 +103,33 @@ const rows = products.flatMap((product) => {
     color: var(--fg-muted);
     font-weight: 400;
   }
+  .ratio-pill {
+    flex-shrink: 0;
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    font-weight: 700;
+    color: var(--accent);
+    padding: 0.15rem 0.55rem;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    font-variant-numeric: tabular-nums;
+  }
   .figure {
     font-family: var(--font-display);
     font-size: var(--text-2xl);
     margin-top: var(--space-2);
+    font-variant-numeric: tabular-nums;
   }
   .lead {
     color: var(--accent);
     margin-top: var(--space-2);
+    font-size: var(--text-sm);
   }
   .bars {
     list-style: none;
-    margin: var(--space-5) 0 0;
-    padding: 0;
+    margin: auto 0 0;
+    padding: var(--space-5) 0 0;
     display: grid;
     grid-template-columns: 6.5rem minmax(0, 1fr) auto;
     column-gap: var(--space-3);
@@ -106,6 +141,7 @@ const rows = products.flatMap((product) => {
     grid-template-columns: subgrid;
     align-items: center;
     font-size: var(--text-sm);
+    transition: opacity 0.2s ease;
   }
   .track {
     height: 0.5rem;
@@ -116,20 +152,21 @@ const rows = products.flatMap((product) => {
   .fill {
     display: block;
     height: 100%;
+    border-radius: 999px;
     background: var(--fg-muted);
   }
   .fill--timeout {
-    opacity: 0.45;
     background: repeating-linear-gradient(
       -45deg,
-      var(--fg-muted),
-      var(--fg-muted) 4px,
-      transparent 4px,
-      transparent 8px
+      rgb(251 113 133 / 0.45),
+      rgb(251 113 133 / 0.45) 4px,
+      rgb(251 113 133 / 0.15) 4px,
+      rgb(251 113 133 / 0.15) 8px
     );
   }
   .bar-row--ours .fill {
     background: var(--accent);
+    box-shadow: 0 0 10px rgb(45 212 191 / 0.45);
   }
   .bar-row--ours .name,
   .bar-row--ours .value {
@@ -140,6 +177,10 @@ const rows = products.flatMap((product) => {
     font-family: var(--font-mono);
     font-size: var(--text-xs);
     text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+  .value--timeout {
+    color: #fca5a5;
   }
   .note {
     grid-column: 2 / -1;

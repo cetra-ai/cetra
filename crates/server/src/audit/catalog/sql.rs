@@ -1,6 +1,5 @@
 //! `sql.*` actions: SQL console runs and exports. The query text is never recorded; only its
-//! lowercase hex SHA-256. Written before any data is read (D-EA-6). Demo-org visitors are not
-//! recorded (D-EA-23).
+//! lowercase hex SHA-256. Written before any data is read (D-EA-6).
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(tag = "action", content = "details")]

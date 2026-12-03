@@ -155,19 +155,52 @@ class GenRunner:
 
 
 def wait_trace_visible(
-    adapter: ToolAdapter, trace_id: str, *, timeout_secs: float = 60.0
+    adapter: ToolAdapter,
+    trace_id: str,
+    *,
+    timeout_secs: float | None = 60.0,
+    progress_interval_secs: float = 30.0,
 ) -> float | None:
-    """Poll trace-list until `trace_id` appears; return elapsed ms or None on timeout."""
+    """Poll trace-list until `trace_id` appears; return elapsed ms or None on timeout.
+
+    Pass `timeout_secs=None` to wait until the trace becomes visible with no timeout.
+    """
     t0 = time.perf_counter()
-    deadline = t0 + timeout_secs
-    while time.perf_counter() < deadline:
-        res = adapter.list_traces(limit=100)
-        if res.status == 200 and trace_id in res.trace_ids:
-            return (time.perf_counter() - t0) * 1000.0
-        detail = adapter.get_trace(trace_id)
-        if detail.status == 200 and detail.item_count > 0:
-            return (time.perf_counter() - t0) * 1000.0
-        time.sleep(0.2)
+    deadline = None if timeout_secs is None else t0 + timeout_secs
+    last_log = t0
+    while deadline is None or time.perf_counter() < deadline:
+        list_status: int | str = 0
+        detail_status: int | str = 0
+        detail_items = 0
+        try:
+            res = adapter.list_traces(limit=100)
+            list_status = res.status
+            if res.status == 200 and trace_id in res.trace_ids:
+                return (time.perf_counter() - t0) * 1000.0
+        except Exception as exc:
+            list_status = f"err:{type(exc).__name__}"
+        try:
+            detail = adapter.get_trace(trace_id)
+            detail_status = detail.status
+            detail_items = detail.item_count
+            if detail.status == 200 and detail.item_count > 0:
+                return (time.perf_counter() - t0) * 1000.0
+        except Exception as exc:
+            detail_status = f"err:{type(exc).__name__}"
+        elapsed = time.perf_counter() - t0
+        if progress_interval_secs > 0 and elapsed - (last_log - t0) >= progress_interval_secs:
+            print(
+                f"  [wait_trace_visible] {elapsed:.0f}s elapsed for {trace_id[:12]} "
+                f"(list={list_status} detail={detail_status}/{detail_items})",
+                flush=True,
+            )
+            last_log = time.perf_counter()
+        if elapsed < 2.0:
+            time.sleep(0.05)
+        elif elapsed < 30.0:
+            time.sleep(0.2)
+        else:
+            time.sleep(1.0)
     return None
 
 

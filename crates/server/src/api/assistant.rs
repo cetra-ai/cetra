@@ -253,7 +253,7 @@ pub struct AssistantTestRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AssistantUnavailable {
-    /// The caller is a viewer, or an implicit demo visitor.
+    /// The caller is a viewer.
     Forbidden,
     /// The server runs in restore mode (D-AS-16).
     RestoreMode,

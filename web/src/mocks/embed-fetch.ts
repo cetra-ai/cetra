@@ -116,15 +116,16 @@ function withAbortableBody(response: Response, signal: AbortSignal | undefined):
   });
 }
 
+/** Answers one request from the mocks, or `undefined` when no handler matches it. */
+export type EmbedDispatch = (request: Request) => Promise<Response | undefined>;
+
 /**
- * Replaces `globalThis.fetch` with an in-memory MSW dispatcher for same-origin `/api/` requests,
- * lazily building each story project's large dataset on its first request. Returns a cleanup
- * function that restores the original `globalThis.fetch`.
+ * The demo.cetra.sh mock layer as one function: the story projects' large datasets (built on
+ * each project's first request, anchored at `now`), `projectHandlers` and the base browser
+ * handlers. Throws the signal's reason when `request.signal` is already aborted or aborts before
+ * the answer; the answer's body follows the signal.
  */
-export function installEmbedFetch(options?: EmbedFetchOptions): () => void {
-  const originalFetch = options?.baseFetch ?? globalThis.fetch.bind(globalThis);
-  const previousGlobalFetch = globalThis.fetch;
-  const now = options?.now ?? Date.now();
+export function createEmbedDispatcher(now: number): EmbedDispatch {
   const baseHandlers = [...projectHandlers, ...createBaseBrowserHandlers()];
   const projectCache = new Map<StoryId, HttpHandler[]>();
 
@@ -151,22 +152,41 @@ export function installEmbedFetch(options?: EmbedFetchOptions): () => void {
     return [...cached, ...baseHandlers];
   };
 
+  return async (request) => {
+    if (request.signal.aborted) {
+      throw abortError(request.signal);
+    }
+    const response = await getResponse(handlersFor(new URL(request.url).pathname), request, {
+      baseUrl: window.location.origin,
+      quiet: true,
+    });
+    if (response === undefined) {
+      return undefined;
+    }
+    if (request.signal.aborted) {
+      void response.body?.cancel().catch(() => {});
+      throw abortError(request.signal);
+    }
+    return withAbortableBody(response, request.signal);
+  };
+}
+
+/**
+ * Replaces `globalThis.fetch` with an in-memory MSW dispatcher for same-origin `/api/` requests,
+ * lazily building each story project's large dataset on its first request. Returns a cleanup
+ * function that restores the original `globalThis.fetch`.
+ */
+export function installEmbedFetch(options?: EmbedFetchOptions): () => void {
+  const originalFetch = options?.baseFetch ?? globalThis.fetch.bind(globalThis);
+  const previousGlobalFetch = globalThis.fetch;
+  const dispatch = createEmbedDispatcher(options?.now ?? Date.now());
+
   globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const rawUrl =
       typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     const url = new URL(rawUrl, window.location.href);
     if (url.origin !== window.location.origin || !url.pathname.startsWith("/api/")) {
       return originalFetch(input, init);
-    }
-
-    const signal =
-      init?.signal !== undefined
-        ? (init.signal ?? undefined)
-        : input instanceof Request
-          ? input.signal
-          : undefined;
-    if (signal?.aborted) {
-      throw abortError(signal);
     }
 
     const request =
@@ -176,18 +196,8 @@ export function installEmbedFetch(options?: EmbedFetchOptions): () => void {
           : new Request(input, init)
         : new Request(url.href, init);
 
-    const response = await getResponse(handlersFor(url.pathname), request, {
-      baseUrl: window.location.origin,
-      quiet: true,
-    });
-    if (response !== undefined) {
-      if (signal?.aborted) {
-        void response.body?.cancel().catch(() => {});
-        throw abortError(signal);
-      }
-      return withAbortableBody(response, signal);
-    }
-    return originalFetch(request);
+    const response = await dispatch(request);
+    return response ?? originalFetch(request);
   };
 
   return () => {

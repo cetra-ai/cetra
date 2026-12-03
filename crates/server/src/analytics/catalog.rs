@@ -170,7 +170,6 @@ pub(crate) const PAGE_ROUTES: &[&str] = &[
     "/admin/audit-log",
     "/admin/settings",
     "/admin/users",
-    "/demo",
     "/device",
     "/setup/workspace",
     "/sso/no-seat",
@@ -710,7 +709,7 @@ mod tests {
 
     #[test]
     fn page_routes_are_sorted_unique_templates() {
-        assert_eq!(PAGE_ROUTES.len(), 68);
+        assert_eq!(PAGE_ROUTES.len(), 67);
         for pair in PAGE_ROUTES.windows(2) {
             assert!(pair[0] < pair[1], "{} < {}", pair[0], pair[1]);
         }

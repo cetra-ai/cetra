@@ -1,0 +1,856 @@
+---
+import {
+  formatCompactCount,
+  formatRateLabel,
+  formatSweepDuration,
+  type Product,
+  type VisibilitySweep,
+} from "../data/benchmarks.mjs";
+
+interface Props {
+  sweep: VisibilitySweep;
+  products: Product[];
+}
+
+const { sweep, products } = Astro.props;
+
+const COLORS: Record<string, string> = {
+  cetra: "#2dd4bf",
+  langfuse: "#f59e0b",
+  laminar: "#a78bfa",
+  phoenix: "#fb7185",
+};
+
+const W = 860;
+const H = 350;
+const PAD = { top: 28, right: 32, bottom: 52, left: 72 };
+const PW = W - PAD.left - PAD.right;
+const PH = H - PAD.top - PAD.bottom;
+
+const minLogX = Math.log10(sweep.rates[0]);
+const maxLogX = Math.log10(sweep.rates[sweep.rates.length - 1]);
+const xOf = (r: number) => PAD.left + ((Math.log10(r) - minLogX) / (maxLogX - minLogX)) * PW;
+
+const LOG_MIN_Y = 5;
+const LOG_MAX_Y = 1_000_000;
+const yLog = (ms: number) => {
+  const clamped = Math.max(LOG_MIN_Y, Math.min(LOG_MAX_Y, ms));
+  const t =
+    (Math.log10(clamped) - Math.log10(LOG_MIN_Y)) / (Math.log10(LOG_MAX_Y) - Math.log10(LOG_MIN_Y));
+  return PAD.top + PH * (1 - t);
+};
+
+const LOG_TICKS = [
+  { ms: 10, label: "10 ms" },
+  { ms: 50, label: "50 ms", ref: true },
+  { ms: 100, label: "100 ms" },
+  { ms: 1000, label: "1 s" },
+  { ms: 10_000, label: "10 s" },
+  { ms: 60_000, label: "1m" },
+  { ms: 600_000, label: "10m" },
+];
+
+const defaultRate = sweep.defaultRate;
+
+const fmtTick = (r: number) => {
+  if (r >= 1000) return `${(r / 1000).toFixed(r % 1000 === 0 ? 0 : 1)}k/s`;
+  return `${r}/s`;
+};
+
+const fmtAchieved = (n: number) =>
+  `${new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }).format(Math.round(n))}/s`;
+
+const columns = sweep.rates.map((r, idx) => {
+  const x = xOf(r);
+  const prevX = idx === 0 ? PAD.left : (xOf(sweep.rates[idx - 1]) + x) / 2;
+  const nextX =
+    idx === sweep.rates.length - 1 ? PAD.left + PW : (x + xOf(sweep.rates[idx + 1])) / 2;
+  return { rate: r, x, hitX: prevX, hitW: nextX - prevX, label: fmtTick(r) };
+});
+
+const seriesPaths = products.map((product) => {
+  const pts = sweep.series[product.id] ?? [];
+  const color = COLORS[product.id] ?? "#a8a29e";
+  const ours = product.id === "cetra";
+  const measured = pts
+    .filter((p) => !p.rejected && p.ms !== undefined)
+    .map((p) => ({ rate: p.rate, ms: p.ms as number, x: xOf(p.rate), y: yLog(p.ms as number) }));
+  const firstRejected = pts.find((p) => p.rejected);
+  const d = measured
+    .map((p, i) => `${i === 0 ? "M" : "L"} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
+    .join(" ");
+  const cliff =
+    firstRejected && measured.length > 0
+      ? {
+          fromX: measured[measured.length - 1].x,
+          fromY: measured[measured.length - 1].y,
+          toX: xOf(firstRejected.rate),
+          toY: PAD.top + 8,
+        }
+      : null;
+  return { product, color, ours, measured, d, cliff };
+});
+
+const defaultCards = products.map((product) => {
+  const pt = (sweep.series[product.id] ?? []).find((p) => p.rate === defaultRate);
+  const color = COLORS[product.id] ?? "#a8a29e";
+  const ours = product.id === "cetra";
+  const valueText = pt?.rejected
+    ? "Rejected"
+    : pt?.ms !== undefined
+      ? formatSweepDuration(pt.ms)
+      : "—";
+  const detailParts: string[] = [];
+  if (pt) {
+    detailParts.push(`${fmtAchieved(pt.achieved)} achieved`);
+    detailParts.push(pt.errors > 0 ? `${formatCompactCount(pt.errors)} errors` : "0 errors");
+  }
+  return {
+    product,
+    color,
+    ours,
+    rejected: Boolean(pt?.rejected),
+    valueText,
+    detail: detailParts.join(" · "),
+  };
+});
+
+const payloadJson = JSON.stringify({
+  holdSecs: sweep.holdSecs,
+  runs: sweep.runs,
+  defaultRate: sweep.defaultRate,
+  rates: sweep.rates,
+  products: products.map((p) => ({
+    id: p.id,
+    name: p.name,
+    color: COLORS[p.id] ?? "#a8a29e",
+    ours: p.id === "cetra",
+  })),
+  series: sweep.series,
+});
+---
+
+<div class="sweep-block" data-visibility-curve>
+  <div class="sweep-head">
+    <div>
+      <p class="eyebrow">Equal-rate 120-second burst sweep</p>
+      <h3 class="sweep-title">Under 29 ms from 100 to 40,000 spans/s</h3>
+      <p class="muted sweep-lede">
+        Identical {sweep.holdSecs}-second burst sent to every product with no visibility timeout ({sweep.runs} run per rate, clean reset between points).
+        Move your cursor across the chart to inspect exact lag, achieved throughput, and errors at each rate.
+      </p>
+    </div>
+    <div class="sweep-actions">
+      <div class="scale-toggle" role="group" aria-label="Vertical axis scale">
+        <button type="button" class="scale-btn" data-curve-scale="log" aria-pressed="true">Log Y</button>
+        <button type="button" class="scale-btn" data-curve-scale="linear" aria-pressed="false">Linear Y</button>
+      </div>
+      <button type="button" class="replay-btn" data-curve-replay>Replay draw</button>
+    </div>
+  </div>
+
+  <div class="sweep-legend" aria-label="Chart legend">
+    {
+      products.map((p) => (
+        <span class="legend-item" data-series-id={p.id}>
+          <span class="legend-swatch" style={`background: ${COLORS[p.id] ?? "#a8a29e"}`} aria-hidden="true" />
+          <span>{p.name}</span>
+        </span>
+      ))
+    }
+    <span class="legend-item legend-item--muted">
+      <span class="legend-x" aria-hidden="true">×</span>
+      <span>Endpoint rejected spans</span>
+    </span>
+  </div>
+
+  <div class="svg-wrap" data-curve-svg>
+    <svg viewBox={`0 0 ${W} ${H}`} class="curve-svg" role="img" aria-label="Visibility lag versus ingest rate from 100 to 40,000 spans per second">
+      {
+        LOG_TICKS.map((t) => {
+          const y = yLog(t.ms);
+          return (
+            <g>
+              <line
+                x1={PAD.left}
+                y1={y.toFixed(1)}
+                x2={PAD.left + PW}
+                y2={y.toFixed(1)}
+                stroke={t.ref ? "rgb(45 212 191 / 0.35)" : "rgb(255 255 255 / 0.08)"}
+                stroke-dasharray={t.ref ? "4 4" : undefined}
+              />
+              <text
+                x={PAD.left - 10}
+                y={(y + 4).toFixed(1)}
+                text-anchor="end"
+                fill={t.ref ? "#5eead4" : "#a8a29e"}
+                font-size="12"
+                font-family="var(--font-mono)"
+              >
+                {t.label}
+              </text>
+            </g>
+          );
+        })
+      }
+
+      {
+        columns.map((col) => {
+          const active = col.rate === defaultRate;
+          return (
+            <g>
+              <rect
+                class="col-hit"
+                data-curve-rate={col.rate}
+                data-col-bg={col.rate}
+                x={col.hitX.toFixed(1)}
+                y={PAD.top}
+                width={col.hitW.toFixed(1)}
+                height={PH}
+                fill={active ? "rgb(45 212 191 / 0.1)" : "transparent"}
+              />
+              <line
+                data-col-line={col.rate}
+                x1={col.x.toFixed(1)}
+                y1={PAD.top}
+                x2={col.x.toFixed(1)}
+                y2={PAD.top + PH}
+                stroke={active ? "rgb(45 212 191 / 0.55)" : "rgb(255 255 255 / 0.05)"}
+                stroke-dasharray={active ? "3 3" : undefined}
+                pointer-events="none"
+              />
+              <text
+                data-col-label={col.rate}
+                x={col.x.toFixed(1)}
+                y={H - 24}
+                text-anchor="middle"
+                fill={active ? "#2dd4bf" : "#a8a29e"}
+                font-weight={active ? "700" : "400"}
+                font-size="12"
+                font-family="var(--font-mono)"
+                pointer-events="none"
+              >
+                {col.label}
+              </text>
+            </g>
+          );
+        })
+      }
+
+      <text x={PAD.left + PW / 2} y={H - 5} text-anchor="middle" fill="#a8a29e" font-size="12">
+        Offered ingest rate (spans/s, log scale · 120 s burst)
+      </text>
+
+      {
+        seriesPaths.map((s) => (
+          <g class="series-group" data-series-id={s.product.id} pointer-events="none">
+            {s.ours && (
+              <path
+                class="draw-path"
+                d={s.d}
+                fill="none"
+                stroke="rgb(45 212 191 / 0.24)"
+                stroke-width="8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            )}
+            {s.cliff && (
+              <g class="cliff-mark">
+                <line
+                  x1={s.cliff.fromX.toFixed(1)}
+                  y1={s.cliff.fromY.toFixed(1)}
+                  x2={s.cliff.toX.toFixed(1)}
+                  y2={s.cliff.toY.toFixed(1)}
+                  stroke={s.color}
+                  stroke-width="2"
+                  stroke-dasharray="4 4"
+                  opacity="0.75"
+                />
+                <g transform={`translate(${s.cliff.toX.toFixed(1)}, ${s.cliff.toY.toFixed(1)})`}>
+                  <circle r="7.5" fill="#1b1b1b" stroke="#fb7185" stroke-width="1.5" />
+                  <line x1="-3.2" y1="-3.2" x2="3.2" y2="3.2" stroke="#fb7185" stroke-width="2" />
+                  <line x1="3.2" y1="-3.2" x2="-3.2" y2="3.2" stroke="#fb7185" stroke-width="2" />
+                </g>
+              </g>
+            )}
+            <path
+              class="draw-path"
+              d={s.d}
+              fill="none"
+              stroke={s.color}
+              stroke-width={s.ours ? 3 : 2.2}
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+            {s.measured.map((pt) => {
+              const sel = pt.rate === defaultRate;
+              return (
+                <circle
+                  data-pt-rate={pt.rate}
+                  data-pt-ours={s.ours ? "1" : "0"}
+                  data-pt-color={s.color}
+                  cx={pt.x.toFixed(1)}
+                  cy={pt.y.toFixed(1)}
+                  r={sel ? 5.5 : s.ours ? 4.2 : 3.4}
+                  fill={sel ? "#f5f5f4" : s.color}
+                  stroke={s.color}
+                  stroke-width={sel ? 2.2 : 1}
+                />
+              );
+            })}
+          </g>
+        ))
+      }
+    </svg>
+  </div>
+
+  <div class="rate-bar" role="group" aria-label="Inspect ingest rate" data-curve-pills>
+    {
+      sweep.rates.map((r) => (
+        <button
+          type="button"
+          class="rate-pill"
+          data-curve-pill={r}
+          aria-pressed={r === defaultRate ? "true" : "false"}
+        >
+          {formatRateLabel(r)}
+        </button>
+      ))
+    }
+  </div>
+
+  <div class="readouts" data-curve-readouts>
+    {
+      defaultCards.map((card) => (
+        <div
+          class:list={["readout", card.ours && "readout--ours"]}
+          data-product={card.product.id}
+        >
+          <div class="readout-top">
+            <span class="readout-name" style={`color: ${card.color}`}>{card.product.name}</span>
+            <span class="readout-rate muted">{formatRateLabel(defaultRate)}</span>
+          </div>
+          <p class:list={["readout-val", card.rejected && "readout-val--bad"]}>{card.valueText}</p>
+          <p class="readout-sub muted">{card.detail}</p>
+        </div>
+      ))
+    }
+  </div>
+
+  <p class="muted sweep-footnote">
+    Above 5,000 spans/s, Langfuse and Laminar hit their HTTP intake ceilings (~3.6k/s and ~4.6k/s), so their backlog plateaus around 5 and 11–13 minutes while cetra ingests up to 38,341 spans/s with zero errors.
+  </p>
+
+  <script type="application/json" data-curve-payload set:html={payloadJson} />
+</div>
+
+<style>
+  .sweep-block {
+    margin-top: var(--space-6);
+    padding: var(--space-6);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+  }
+  .sweep-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: var(--space-4);
+  }
+  .sweep-title {
+    margin-top: var(--space-1);
+    font-size: var(--text-xl);
+  }
+  .sweep-lede {
+    margin-top: var(--space-2);
+    max-width: 66ch;
+    font-size: var(--text-sm);
+  }
+  .sweep-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    flex-shrink: 0;
+  }
+  .scale-toggle {
+    display: inline-flex;
+    padding: 2px;
+    border-radius: 999px;
+    border: 1px solid var(--line-strong);
+    background: var(--band-bg);
+  }
+  .scale-btn {
+    font: inherit;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--fg-muted);
+    background: transparent;
+    border: 0;
+    border-radius: 999px;
+    padding: 0.3rem 0.75rem;
+    cursor: pointer;
+  }
+  .scale-btn[aria-pressed="true"] {
+    background: var(--surface-2);
+    color: var(--fg);
+    font-weight: 600;
+  }
+  .replay-btn {
+    font: inherit;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--accent);
+    background: transparent;
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
+    border-radius: 999px;
+    padding: 0.32rem 0.8rem;
+    cursor: pointer;
+    transition: background-color 0.15s ease;
+  }
+  .replay-btn:hover {
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+  }
+  .sweep-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-4);
+    margin-top: var(--space-4);
+    font-size: var(--text-xs);
+  }
+  .legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    transition: opacity 0.2s ease;
+  }
+  .legend-item--muted {
+    color: var(--fg-muted);
+  }
+  .legend-swatch {
+    width: 0.8rem;
+    height: 0.25rem;
+    border-radius: 999px;
+  }
+  .legend-x {
+    color: #fb7185;
+    font-family: var(--font-mono);
+    font-weight: 700;
+  }
+  .svg-wrap {
+    margin-top: var(--space-4);
+    overflow-x: auto;
+  }
+  .svg-wrap :global(.curve-svg) {
+    display: block;
+    width: 100%;
+    min-width: 560px;
+    height: auto;
+    user-select: none;
+  }
+  .svg-wrap :global(.series-group) {
+    transition: opacity 0.2s ease;
+  }
+  .svg-wrap :global(.col-hit) {
+    cursor: crosshair;
+  }
+  .rate-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    margin-top: var(--space-4);
+  }
+  .rate-pill {
+    font: inherit;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    padding: 0.3rem 0.7rem;
+    border-radius: 999px;
+    border: 1px solid var(--line-strong);
+    background: var(--band-bg);
+    color: var(--fg-muted);
+    cursor: pointer;
+    transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+  }
+  .rate-pill:hover {
+    border-color: var(--accent);
+    color: var(--fg);
+  }
+  .rate-pill[aria-pressed="true"] {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-fg);
+    font-weight: 700;
+  }
+  .readouts {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: var(--space-3);
+    margin-top: var(--space-4);
+  }
+  .readouts :global(.readout) {
+    padding: var(--space-3) var(--space-4);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--band-bg);
+    transition: opacity 0.2s ease, border-color 0.2s ease;
+  }
+  .readouts :global(.readout--ours) {
+    border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  }
+  .readouts :global(.readout-top) {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: var(--space-2);
+  }
+  .readouts :global(.readout-name) {
+    font-size: var(--text-xs);
+    font-weight: 600;
+  }
+  .readouts :global(.readout-rate) {
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+  }
+  .readouts :global(.readout-val) {
+    margin-top: var(--space-1);
+    font-family: var(--font-mono);
+    font-size: var(--text-lg);
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+  .readouts :global(.readout--ours .readout-val) {
+    color: var(--accent);
+  }
+  .readouts :global(.readout-val--bad) {
+    color: #fca5a5;
+  }
+  .readouts :global(.readout-sub) {
+    margin-top: 0.15rem;
+    font-size: 0.75rem;
+    font-family: var(--font-mono);
+  }
+  .sweep-footnote {
+    margin-top: var(--space-4);
+    font-size: var(--text-xs);
+  }
+  @media (max-width: 900px) {
+    .readouts {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (max-width: 600px) {
+    .sweep-block {
+      padding: var(--space-4);
+    }
+    .readouts {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>
+
+<script>
+  interface SweepPoint {
+    rate: number;
+    achieved: number;
+    ms?: number;
+    rejected?: boolean;
+    errors: number;
+  }
+  interface CurveProduct {
+    id: string;
+    name: string;
+    color: string;
+    ours: boolean;
+  }
+  interface CurvePayload {
+    holdSecs: number;
+    defaultRate: number;
+    rates: number[];
+    products: CurveProduct[];
+    series: Record<string, SweepPoint[]>;
+  }
+
+  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const root = document.querySelector<HTMLElement>("[data-visibility-curve]");
+  const payloadEl = root?.querySelector<HTMLScriptElement>("[data-curve-payload]");
+  if (root && payloadEl?.textContent) {
+    const data = JSON.parse(payloadEl.textContent) as CurvePayload;
+    const svgHost = root.querySelector<HTMLElement>("[data-curve-svg]");
+    const readoutsHost = root.querySelector<HTMLElement>("[data-curve-readouts]");
+    const scaleBtns = Array.from(root.querySelectorAll<HTMLButtonElement>("[data-curve-scale]"));
+    const rateBtns = Array.from(root.querySelectorAll<HTMLButtonElement>("[data-curve-pill]"));
+    const replayBtn = root.querySelector<HTMLButtonElement>("[data-curve-replay]");
+
+    const W = 860;
+    const H = 350;
+    const PAD = { top: 28, right: 32, bottom: 52, left: 72 };
+    const PW = W - PAD.left - PAD.right;
+    const PH = H - PAD.top - PAD.bottom;
+
+    const minLogX = Math.log10(data.rates[0]);
+    const maxLogX = Math.log10(data.rates[data.rates.length - 1]);
+    const xOf = (r: number) => PAD.left + ((Math.log10(r) - minLogX) / (maxLogX - minLogX)) * PW;
+
+    const fmtNum = (n: number) =>
+      new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }).format(Math.round(n));
+    const fmtTick = (r: number) =>
+      r >= 1000 ? `${(r / 1000).toFixed(r % 1000 === 0 ? 0 : 1)}k/s` : `${r}/s`;
+    const fmtRate = (r: number) =>
+      r >= 10_000 && r % 1000 === 0 ? `${r / 1000}k/s` : `${fmtNum(r)}/s`;
+    const fmtErr = (n: number) => {
+      if (n >= 100_000) return `${Math.round(n / 1000)}k`;
+      if (n >= 1000) return `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k`;
+      return fmtNum(n);
+    };
+    const fmtDuration = (ms: number) => {
+      if (Math.round(ms * 10) / 10 < 1000) {
+        return ms >= 100 ? `${Math.round(ms)} ms` : `${(Math.round(ms * 10) / 10).toFixed(1)} ms`;
+      }
+      const secs = ms / 1000;
+      if (secs < 60) {
+        return `${secs >= 100 ? Math.round(secs) : (Math.round(secs * 10) / 10).toFixed(1)} s`;
+      }
+      const total = Math.round(secs);
+      const mins = Math.floor(total / 60);
+      const rem = total % 60;
+      return `${mins}m ${String(rem).padStart(2, "0")}s`;
+    };
+
+    let scale: "log" | "linear" = "log";
+    let selectedRate = data.defaultRate;
+
+    const LOG_MIN_Y = 5;
+    const LOG_MAX_Y = 1_000_000;
+    const LIN_MAX_Y = 840_000;
+
+    const yOf = (ms: number) => {
+      if (scale === "log") {
+        const clamped = Math.max(LOG_MIN_Y, Math.min(LOG_MAX_Y, ms));
+        const t =
+          (Math.log10(clamped) - Math.log10(LOG_MIN_Y)) /
+          (Math.log10(LOG_MAX_Y) - Math.log10(LOG_MIN_Y));
+        return PAD.top + PH * (1 - t);
+      }
+      const clamped = Math.max(0, Math.min(LIN_MAX_Y, ms));
+      return PAD.top + PH * (1 - clamped / LIN_MAX_Y);
+    };
+
+    // Fast in-place highlight update (no SVG rebuild on cursor hover).
+    const updateActiveRate = (rate: number) => {
+      if (rate === selectedRate) return;
+      selectedRate = rate;
+
+      if (svgHost) {
+        svgHost.querySelectorAll<SVGRectElement>("[data-col-bg]").forEach((el) => {
+          const active = Number(el.dataset.colBg) === rate;
+          el.setAttribute("fill", active ? "rgb(45 212 191 / 0.1)" : "transparent");
+        });
+        svgHost.querySelectorAll<SVGLineElement>("[data-col-line]").forEach((el) => {
+          const active = Number(el.dataset.colLine) === rate;
+          el.setAttribute(
+            "stroke",
+            active ? "rgb(45 212 191 / 0.55)" : "rgb(255 255 255 / 0.05)",
+          );
+          if (active) el.setAttribute("stroke-dasharray", "3 3");
+          else el.removeAttribute("stroke-dasharray");
+        });
+        svgHost.querySelectorAll<SVGTextElement>("[data-col-label]").forEach((el) => {
+          const active = Number(el.dataset.colLabel) === rate;
+          el.setAttribute("fill", active ? "#2dd4bf" : "#a8a29e");
+          el.setAttribute("font-weight", active ? "700" : "400");
+        });
+        svgHost.querySelectorAll<SVGCircleElement>("[data-pt-rate]").forEach((el) => {
+          const active = Number(el.dataset.ptRate) === rate;
+          const ours = el.dataset.ptOurs === "1";
+          const color = el.dataset.ptColor ?? "#a8a29e";
+          el.setAttribute("r", active ? "5.5" : ours ? "4.2" : "3.4");
+          el.setAttribute("fill", active ? "#f5f5f4" : color);
+          el.setAttribute("stroke-width", active ? "2.2" : "1");
+        });
+      }
+
+      for (const btn of rateBtns) {
+        btn.setAttribute("aria-pressed", String(Number(btn.dataset.curvePill) === rate));
+      }
+
+      if (readoutsHost) {
+        readoutsHost.innerHTML = data.products
+          .map((prod) => {
+            const pt = (data.series[prod.id] ?? []).find((p) => p.rate === rate);
+            const valText = pt?.rejected
+              ? "Rejected"
+              : pt?.ms !== undefined
+                ? fmtDuration(pt.ms)
+                : "—";
+            const detail = pt
+              ? `${fmtNum(pt.achieved)}/s achieved · ${pt.errors > 0 ? `${fmtErr(pt.errors)} errors` : "0 errors"}`
+              : "";
+            return `<div class="readout${prod.ours ? " readout--ours" : ""}" data-product="${prod.id}">
+              <div class="readout-top">
+                <span class="readout-name" style="color: ${prod.color}">${prod.name}</span>
+                <span class="readout-rate muted">${fmtRate(rate)}</span>
+              </div>
+              <p class="readout-val${pt?.rejected ? " readout-val--bad" : ""}">${valText}</p>
+              <p class="readout-sub muted">${detail}</p>
+            </div>`;
+          })
+          .join("");
+      }
+    };
+
+    const bindColumnListeners = () => {
+      svgHost?.querySelectorAll<SVGElement>("[data-curve-rate]").forEach((el) => {
+        const rate = Number(el.dataset.curveRate ?? data.defaultRate);
+        el.addEventListener("pointerenter", () => updateActiveRate(rate));
+        el.addEventListener("click", () => updateActiveRate(rate));
+      });
+    };
+
+    const animatePaths = () => {
+      if (reduced || !svgHost) return;
+      const paths = Array.from(svgHost.querySelectorAll<SVGPathElement>(".draw-path"));
+      for (const path of paths) {
+        const len = path.getTotalLength();
+        path.style.transition = "none";
+        path.style.strokeDasharray = `${len}`;
+        path.style.strokeDashoffset = `${len}`;
+      }
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => {
+          for (const path of paths) {
+            path.style.transition = "stroke-dashoffset 1.35s cubic-bezier(0.22, 1, 0.36, 1)";
+            path.style.strokeDashoffset = "0";
+          }
+        });
+      });
+    };
+
+    // Full SVG rebuild only when changing Y-axis scale (Log Y <-> Linear Y).
+    const rebuildSvg = (shouldAnimate = false) => {
+      const ticks =
+        scale === "log"
+          ? [
+              { ms: 10, label: "10 ms", ref: false },
+              { ms: 50, label: "50 ms", ref: true },
+              { ms: 100, label: "100 ms", ref: false },
+              { ms: 1000, label: "1 s", ref: false },
+              { ms: 10_000, label: "10 s", ref: false },
+              { ms: 60_000, label: "1m", ref: false },
+              { ms: 600_000, label: "10m", ref: false },
+            ]
+          : [
+              { ms: 0, label: "0 s", ref: false },
+              { ms: 120_000, label: "2m", ref: false },
+              { ms: 240_000, label: "4m", ref: false },
+              { ms: 360_000, label: "6m", ref: false },
+              { ms: 480_000, label: "8m", ref: false },
+              { ms: 600_000, label: "10m", ref: false },
+              { ms: 720_000, label: "12m", ref: false },
+              { ms: 840_000, label: "14m", ref: false },
+            ];
+
+      let out = `<svg viewBox="0 0 ${W} ${H}" class="curve-svg" role="img" aria-label="Visibility lag versus ingest rate from 100 to 40,000 spans per second">`;
+
+      for (const t of ticks) {
+        const y = t.ms === 0 ? PAD.top + PH : yOf(t.ms);
+        out += `<line x1="${PAD.left}" y1="${y.toFixed(1)}" x2="${PAD.left + PW}" y2="${y.toFixed(1)}" stroke="${t.ref ? "rgb(45 212 191 / 0.35)" : "rgb(255 255 255 / 0.08)"}" ${t.ref ? 'stroke-dasharray="4 4"' : ""} />`;
+        out += `<text x="${PAD.left - 10}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="${t.ref ? "#5eead4" : "#a8a29e"}" font-size="12" font-family="var(--font-mono)">${t.label}</text>`;
+      }
+
+      data.rates.forEach((r, idx) => {
+        const x = xOf(r);
+        const prevX = idx === 0 ? PAD.left : (xOf(data.rates[idx - 1]) + x) / 2;
+        const nextX =
+          idx === data.rates.length - 1 ? PAD.left + PW : (x + xOf(data.rates[idx + 1])) / 2;
+        const active = r === selectedRate;
+        out += `<rect class="col-hit" data-curve-rate="${r}" data-col-bg="${r}" x="${prevX.toFixed(1)}" y="${PAD.top}" width="${(nextX - prevX).toFixed(1)}" height="${PH}" fill="${active ? "rgb(45 212 191 / 0.1)" : "transparent"}" />`;
+        out += `<line data-col-line="${r}" x1="${x.toFixed(1)}" y1="${PAD.top}" x2="${x.toFixed(1)}" y2="${PAD.top + PH}" stroke="${active ? "rgb(45 212 191 / 0.55)" : "rgb(255 255 255 / 0.05)"}" ${active ? 'stroke-dasharray="3 3"' : ""} pointer-events="none" />`;
+        out += `<text data-col-label="${r}" x="${x.toFixed(1)}" y="${H - 24}" text-anchor="middle" fill="${active ? "#2dd4bf" : "#a8a29e"}" font-weight="${active ? "700" : "400"}" font-size="12" font-family="var(--font-mono)" pointer-events="none">${fmtTick(r)}</text>`;
+      });
+
+      out += `<text x="${PAD.left + PW / 2}" y="${H - 5}" text-anchor="middle" fill="#a8a29e" font-size="12">Offered ingest rate (spans/s, log scale · ${data.holdSecs} s burst)</text>`;
+
+      for (const prod of data.products) {
+        const pts = data.series[prod.id] ?? [];
+        const measured = pts
+          .filter((p) => !p.rejected && p.ms !== undefined)
+          .map((p) => ({
+            rate: p.rate,
+            ms: p.ms as number,
+            x: xOf(p.rate),
+            y: yOf(p.ms as number),
+          }));
+        const d = measured
+          .map((p, i) => `${i === 0 ? "M" : "L"} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
+          .join(" ");
+
+        out += `<g class="series-group" data-series-id="${prod.id}" pointer-events="none">`;
+        if (prod.ours) {
+          out += `<path class="draw-path" d="${d}" fill="none" stroke="rgb(45 212 191 / 0.24)" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" />`;
+        }
+
+        const firstRej = pts.find((p) => p.rejected);
+        if (firstRej && measured.length > 0) {
+          const last = measured[measured.length - 1];
+          const cx = xOf(firstRej.rate);
+          const cy = PAD.top + 8;
+          out += `<line x1="${last.x.toFixed(1)}" y1="${last.y.toFixed(1)}" x2="${cx.toFixed(1)}" y2="${cy.toFixed(1)}" stroke="${prod.color}" stroke-width="2" stroke-dasharray="4 4" opacity="0.75" />`;
+          out += `<g transform="translate(${cx.toFixed(1)}, ${cy.toFixed(1)})"><circle r="7.5" fill="#1b1b1b" stroke="#fb7185" stroke-width="1.5" /><line x1="-3.2" y1="-3.2" x2="3.2" y2="3.2" stroke="#fb7185" stroke-width="2" /><line x1="3.2" y1="-3.2" x2="-3.2" y2="3.2" stroke="#fb7185" stroke-width="2" /></g>`;
+        }
+
+        out += `<path class="draw-path" d="${d}" fill="none" stroke="${prod.color}" stroke-width="${prod.ours ? 3 : 2.2}" stroke-linecap="round" stroke-linejoin="round" />`;
+
+        for (const pt of measured) {
+          const sel = pt.rate === selectedRate;
+          out += `<circle data-pt-rate="${pt.rate}" data-pt-ours="${prod.ours ? "1" : "0"}" data-pt-color="${prod.color}" cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${sel ? 5.5 : prod.ours ? 4.2 : 3.4}" fill="${sel ? "#f5f5f4" : prod.color}" stroke="${prod.color}" stroke-width="${sel ? 2.2 : 1}" />`;
+        }
+        out += "</g>";
+      }
+
+      out += "</svg>";
+      if (svgHost) {
+        svgHost.innerHTML = out;
+        bindColumnListeners();
+      }
+      if (shouldAnimate) animatePaths();
+    };
+
+    for (const btn of scaleBtns) {
+      btn.addEventListener("click", () => {
+        scale = btn.dataset.curveScale === "linear" ? "linear" : "log";
+        for (const other of scaleBtns) {
+          other.setAttribute("aria-pressed", String(other === btn));
+        }
+        rebuildSvg(true);
+      });
+    }
+
+    for (const btn of rateBtns) {
+      const rate = Number(btn.dataset.curvePill ?? data.defaultRate);
+      btn.addEventListener("pointerenter", () => updateActiveRate(rate));
+      btn.addEventListener("click", () => updateActiveRate(rate));
+    }
+
+    replayBtn?.addEventListener("click", () => animatePaths());
+    bindColumnListeners();
+
+    if (!reduced && "IntersectionObserver" in window) {
+      let drawn = false;
+      const observer = new IntersectionObserver(
+        (entries) => {
+          if (!drawn && entries.some((entry) => entry.isIntersecting)) {
+            drawn = true;
+            observer.disconnect();
+            animatePaths();
+          }
+        },
+        { threshold: 0.25 },
+      );
+      observer.observe(root);
+    }
+  }
+</script>

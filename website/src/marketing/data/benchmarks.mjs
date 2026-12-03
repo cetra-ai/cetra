@@ -22,6 +22,20 @@ import { textProblems } from "./compare.mjs";
  * @typedef {"spans/s" | "req/s" | "ms" | "s" | "MiB" | "services"} Unit
  * @typedef {{ title: string, detail: string }} Caveat
  * @typedef {{
+ *   rate: number,
+ *   achieved: number,
+ *   ms?: number,
+ *   rejected?: boolean,
+ *   errors: number,
+ * }} SweepPoint
+ * @typedef {{
+ *   holdSecs: number,
+ *   runs: number,
+ *   defaultRate: number,
+ *   rates: number[],
+ *   series: Record<string, SweepPoint[]>,
+ * }} VisibilitySweep
+ * @typedef {{
  *   date: string,
  *   runs: number,
  *   machine: string,
@@ -33,11 +47,12 @@ import { textProblems } from "./compare.mjs";
  *   headline: string[],
  *   home: string[],
  *   whereOthersLead: Caveat[],
+ *   visibilitySweep: VisibilitySweep,
  * }} Benchmarks
  */
 
 export const UNITS = ["spans/s", "req/s", "ms", "s", "MiB", "services"];
-export const HEADLINE_COUNT = 5;
+export const HEADLINE_COUNT = 6;
 export const HOME_COUNT = 3;
 /** A headline lead must still read above "1×" once rounded to one decimal. */
 export const MIN_HEADLINE_LEAD = 1.05;
@@ -84,6 +99,34 @@ export function formatEntry(v, unit) {
   if (v.timeoutSecs !== undefined) return `Timed out (> ${v.timeoutSecs} s)`;
   if (v.value === undefined) throw new Error("benchmarks: entry has neither value nor timeoutSecs");
   return formatValue(v.value, unit);
+}
+
+/**
+ * Formats a visibility-sweep duration in milliseconds for races and charts:
+ * "13.6 ms", "713 ms", "41.9 s", "1m 54s", "12m 58s".
+ * @param {number} ms
+ */
+export function formatSweepDuration(ms) {
+  if (round(ms) < 1000) return `${num(ms)} ms`;
+  const secs = ms / 1000;
+  if (secs < 60) return `${num(secs)} s`;
+  const totalSecs = Math.round(secs);
+  const mins = Math.floor(totalSecs / 60);
+  const rem = totalSecs % 60;
+  return `${mins}m ${String(rem).padStart(2, "0")}s`;
+}
+
+/** Formats an ingest rate for pills and chart ticks: "100/s", "1,500/s", "20k/s", "40k/s". @param {number} rate */
+export function formatRateLabel(rate) {
+  if (rate >= 10_000 && rate % 1000 === 0) return `${rate / 1000}k/s`;
+  return `${fmt(rate, 0)}/s`;
+}
+
+/** Compact error count for sub-labels: "22.5k", "146k", "568k". @param {number} count */
+export function formatCompactCount(count) {
+  if (count >= 100_000) return `${Math.round(count / 1000)}k`;
+  if (count >= 1000) return `${(count / 1000).toFixed(1).replace(/\.0$/, "")}k`;
+  return fmt(count, 0);
 }
 
 /** @param {number} min @param {number} max @param {Unit} unit @returns {string | null} */
@@ -177,6 +220,39 @@ export function lead(result) {
   const bestValue = /** @type {number} */ (best.value);
   const ratio = higher ? ownValue / bestValue : bestValue / ownValue;
   return { id, value: bestValue, ratio };
+}
+
+/** The word after a competitor's ratio, by unit: "66× slower", "34× more". @param {Unit} unit */
+export function behindWords(unit) {
+  switch (unit) {
+    case "ms":
+    case "s":
+      return "slower";
+    case "MiB":
+    case "services":
+      return "more";
+    default:
+      return "less";
+  }
+}
+
+/**
+ * How far a competitor is behind cetra on a result, as the table's note says it ("66× slower");
+ * null when its value cannot be compared with cetra's or cetra's lead is under
+ * `MIN_HEADLINE_LEAD`.
+ * @param {Result} result @param {string} id
+ * @returns {string | null}
+ */
+export function behind(result, id) {
+  const own = result.values.cetra;
+  const other = result.values[id];
+  if (id === "cetra" || !own || !other || !comparable(own, other)) return null;
+  const ownValue = /** @type {number} */ (own.value);
+  const otherValue = /** @type {number} */ (other.value);
+  if (ownValue === 0 || otherValue === 0) return null;
+  const ratio = result.better === "higher" ? ownValue / otherValue : otherValue / ownValue;
+  if (ratio < MIN_HEADLINE_LEAD) return null;
+  return `${formatRatio(ratio)} ${behindWords(result.unit)}`;
 }
 
 /** @param {Benchmarks} b @param {string} id @returns {Result} */
@@ -490,6 +566,61 @@ export function validate(b, now) {
         );
       }
     });
+  }
+
+  // Visibility sweep across ingest rates (equal-rate 120 s bursts, no visibility timeout).
+  const sw = b.visibilitySweep;
+  if (!sw || typeof sw !== "object") {
+    problems.push("visibilitySweep is required");
+  } else {
+    if (!Number.isInteger(sw.holdSecs) || sw.holdSecs < 1) {
+      problems.push("visibilitySweep.holdSecs must be a positive integer");
+    }
+    if (!Number.isInteger(sw.runs) || sw.runs < 1) {
+      problems.push("visibilitySweep.runs must be a positive integer");
+    }
+    const rates = Array.isArray(sw.rates) ? sw.rates : [];
+    if (
+      rates.length < 2 ||
+      !rates.every((r, i) => Number.isFinite(r) && r > 0 && (i === 0 || r > rates[i - 1]))
+    ) {
+      problems.push("visibilitySweep.rates must be a strictly increasing list of rates");
+    } else if (!rates.includes(sw.defaultRate)) {
+      problems.push("visibilitySweep.defaultRate must be one of visibilitySweep.rates");
+    }
+    if (!sw.series || typeof sw.series !== "object") {
+      problems.push("visibilitySweep.series must be an object");
+    } else {
+      for (const pid of productIds) {
+        const pts = sw.series[pid];
+        if (!Array.isArray(pts) || pts.length !== rates.length) {
+          problems.push(`visibilitySweep.series.${pid} must have one point per rate`);
+          continue;
+        }
+        pts.forEach((pt, idx) => {
+          const prefix = `visibilitySweep.series.${pid}[${idx}]`;
+          if (!pt || typeof pt !== "object") {
+            problems.push(`${prefix}: must be an object`);
+            return;
+          }
+          if (pt.rate !== rates[idx]) {
+            problems.push(`${prefix}: rate must match visibilitySweep.rates[${idx}]`);
+          }
+          if (!Number.isFinite(pt.achieved) || pt.achieved < 0) {
+            problems.push(`${prefix}: achieved must be a non-negative number`);
+          }
+          if (!Number.isInteger(pt.errors) || pt.errors < 0) {
+            problems.push(`${prefix}: errors must be a non-negative integer`);
+          }
+          if (pt.rejected === true) {
+            if (pid === "cetra") problems.push(`${prefix}: cetra cannot be rejected`);
+            if (pt.ms !== undefined) problems.push(`${prefix}: rejected cannot also set ms`);
+          } else if (!Number.isFinite(pt.ms) || pt.ms <= 0) {
+            problems.push(`${prefix}: ms must be a number above 0 when not rejected`);
+          }
+        });
+      }
+    }
   }
 
   return problems;

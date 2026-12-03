@@ -16,6 +16,7 @@ import {
   ThemeProvider,
 } from "@/components/theme-provider";
 import { installAnalytics } from "@/lib/analytics-install";
+import { demoOrgEnabled, installDemoOrg } from "@/lib/demo-org";
 import { isEmbedMode } from "@/lib/embed";
 import { createAppRouter } from "@/router";
 import "./styles.css";
@@ -24,6 +25,10 @@ async function main(): Promise<void> {
   applyResolvedTheme(resolveTheme(readStoredTheme()));
   applyPalette(readStoredPalette());
   applyDensity(readStoredDensity());
+  // The Demo org's requests are answered in the browser (D-C-35). The mock builds already mock every org.
+  if (demoOrgEnabled()) {
+    installDemoOrg();
+  }
 
   const isMockBuild =
     import.meta.env.MODE === "demo" || (import.meta.env.DEV && import.meta.env.MODE !== "server");

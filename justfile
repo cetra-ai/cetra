@@ -285,19 +285,6 @@ check-release: build-release
 run *args:
     cargo run -p cetra-cli -- {{args}}
 
-# Run the demo data generator (tools/demo), e.g. `just demo -- --help`
-demo *args:
-    cargo run -q -p cetra-demo -- {{args}}
-
-# Build the cetra-demo image (D187): a static musl binary and the fixtures, staged in target/demo-image, then the image from that directory (tools/demo/Dockerfile)
-demo-image tag="cetra-demo:dev":
-    CC_x86_64_unknown_linux_musl=musl-gcc cargo build --release --locked -p cetra-demo --target x86_64-unknown-linux-musl
-    rm -rf target/demo-image
-    mkdir -p target/demo-image/fixtures
-    cp "${CARGO_TARGET_DIR:-target}/x86_64-unknown-linux-musl/release/cetra-demo" target/demo-image/
-    cp -r fixtures/otlp target/demo-image/fixtures/otlp
-    docker build -f tools/demo/Dockerfile -t {{tag}} target/demo-image
-
 # Rust checks: format, lint, tests, licence headers, format boundary, golden directories, cargo deny's bans, licences and sources (D196)
 check-rust: fmt-check lint test check-ee check-format-boundary check-golden deny-policy
 
@@ -530,6 +517,21 @@ docs-deploy branch: js-install
     fi
     test -n "$url" || { echo "no workers.dev URL in the wrangler output" >&2; exit 1; }
     echo "url=$url/"
+
+# Post or update the PR comment that carries a Preview's URL: one comment per `key`, edited on
+# every push. Needs GH_TOKEN (pull-requests: write), REPO and PR; the deploy workflows run it.
+preview-comment key body:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    marker="<!-- preview:{{key}} -->"
+    body="$(printf '%s\n%s' "$marker" "{{body}}")"
+    id="$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
+      --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id" | head -n1)"
+    if [ -n "$id" ]; then
+      gh api -X PATCH "repos/$REPO/issues/comments/$id" -f body="$body" > /dev/null
+    else
+      gh api "repos/$REPO/issues/$PR/comments" -f body="$body" > /dev/null
+    fi
 
 # Needs CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID (or a `wrangler login`); the
 # last line printed is `url=<deployed URL>`.

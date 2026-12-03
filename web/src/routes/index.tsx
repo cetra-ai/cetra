@@ -4,12 +4,14 @@ import { meQuery } from "@/api/queries";
 import { useSignOut } from "@/components/auth/use-sign-out";
 import { EmptyState } from "@/components/empty-state";
 import { Button } from "@/components/ui/button";
+import { isDemoOrg } from "@/lib/demo-org";
 
 export const Route = createFileRoute("/")({
   loader: async ({ context }) => {
     const me = await context.queryClient.ensureQueryData(meQuery);
-    // The demo org opens only when the user has no other org (D187).
-    const org = me.orgs.find((item) => !item.demo) ?? me.orgs[0];
+    // The Demo org never opens by itself: a user without an org of their own sees the empty
+    // state (D-C-35).
+    const org = me.orgs.find((item) => !isDemoOrg(item.slug));
     if (org) {
       throw redirect({ to: "/$org", params: { org: org.slug } });
     }

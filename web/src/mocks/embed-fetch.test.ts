@@ -17,7 +17,7 @@ vi.mock("./generated/dataset", async (importOriginal) => {
   };
 });
 
-import { installEmbedFetch } from "./embed-fetch";
+import { createEmbedDispatcher, installEmbedFetch } from "./embed-fetch";
 
 const FIXED_NOW = Date.UTC(2026, 10, 20, 12, 0, 0);
 
@@ -99,7 +99,7 @@ describe("installEmbedFetch", () => {
     expect(heroErrorBody.trace.error_count).toBe(1);
     expect(
       heroErrorBody.spans.find((row) => row.span.span_id === "0000000b00000009")?.span,
-    ).toMatchObject({ name: "draft answer (claude-sonnet-4-5)", status: "error" });
+    ).toMatchObject({ name: "draft answer (sonnet-4-5)", status: "error" });
     expect(
       heroErrorBody.spans.find((row) => row.span.span_id === "0000000b0000000a")?.span,
     ).toMatchObject({ name: "draft answer (fallback, gpt-4.1)", status: "ok" });
@@ -254,5 +254,15 @@ describe("installEmbedFetch", () => {
 
     cleanup();
     expect(globalThis.fetch).toBe(before);
+  });
+});
+
+describe("createEmbedDispatcher", () => {
+  it("answers a matching request and returns undefined for a path no handler matches", async () => {
+    const dispatch = createEmbedDispatcher(FIXED_NOW);
+    const answered = await dispatch(new Request(`${location.origin}/api/v1/orgs/acme/projects`));
+    expect(answered?.status).toBe(200);
+    const unmatched = await dispatch(new Request(`${location.origin}/api/v1/no-such-route`));
+    expect(unmatched).toBeUndefined();
   });
 });

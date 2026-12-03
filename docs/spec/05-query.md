@@ -105,7 +105,7 @@ Later (post-MVP): Tantivy index per partition built at compaction.
 
 `POST /api/v1/projects/{p}/sql` with `{query, params?, from?, to?, limit?, timeout_ms?}` (09).
 
-Each run and each export writes an audit record before the query runs: it holds a SHA-256 of the query text, never the text. If the record cannot be written, the query does not run. A demo visitor's run is not recorded (D-EA-6, D-EA-23).
+Each run and each export writes an audit record before the query runs: it holds a SHA-256 of the query text, never the text. If the record cannot be written, the query does not run (D-EA-6).
 
 ### Sandbox
 

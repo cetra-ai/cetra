@@ -67,6 +67,27 @@ it("adds a trace after 2s, updates it 1s later, and serves it", async () => {
   expect(page.data.some((trace) => trace.trace_id === id)).toBe(true);
 });
 
+it("the live trace stream pings every 15 s until its cleanup", async () => {
+  vi.useFakeTimers();
+  const dataset = createDataset({ seed: 1, now: Date.now(), traces: 2 });
+  const pings: number[] = [];
+  const stop = liveTraceSource(dataset)(
+    emit({
+      ping: () => {
+        pings.push(pings.length + 1);
+      },
+    }),
+  );
+  try {
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(pings).toEqual([1]);
+  } finally {
+    stop?.();
+  }
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(pings).toEqual([1]);
+});
+
 it("emits three child spans for a recent trace and only pings for an old one", async () => {
   vi.useFakeTimers();
   const dataset = createDataset({ seed: 1, now: Date.now(), traces: 2 });

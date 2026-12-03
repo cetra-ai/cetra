@@ -47,8 +47,8 @@ use crate::auth::secret::{self, KeyKind, NewKey};
 use crate::auth::session::{SessionOrigin, start_session};
 use crate::clock::Clock;
 use crate::config::{
-    AlertsConfig, AnalyticsConfig, AuthSettings, DemoConfig, EntitlementsConfig, EvalConfig,
-    IngestConfig, InitConfig, LogConfig, MediaConfig, OrgsConfig, PublicUrl, SecurityConfig,
+    AlertsConfig, AnalyticsConfig, AuthSettings, EntitlementsConfig, EvalConfig, IngestConfig,
+    InitConfig, LogConfig, MediaConfig, OrgsConfig, PublicUrl, SecurityConfig,
     SelfMonitoringConfig, ServerConfig, TelemetryConfig,
 };
 use crate::http::access::RouteDef;
@@ -403,7 +403,7 @@ impl TestApp {
             crate::ee::org_sso::dns::TxtResolver::fixed(),
         )
         .expect("org SSO state");
-        let limits = Limits::new(&config.demo);
+        let limits = Limits::new();
         let (analytics, analytics_worker) =
             crate::analytics::Analytics::with_flush_interval(&config, Duration::from_millis(50));
         if let Some(worker) = analytics_worker {
@@ -1317,7 +1317,6 @@ pub(crate) fn default_config(data_dir: &std::path::Path) -> ServerConfig {
         },
         orgs: OrgsConfig::default(),
         alerts: AlertsConfig::default(),
-        demo: DemoConfig::default(),
         encryption_key: None,
         license_key: None,
         auth: AuthSettings::default(),
@@ -2180,7 +2179,6 @@ pub(crate) fn config(data_dir: &std::path::Path) -> ServerConfig {
         entitlements: EntitlementsConfig::default(),
         orgs: OrgsConfig::default(),
         alerts: AlertsConfig::default(),
-        demo: DemoConfig::default(),
         encryption_key: None,
         license_key: None,
         auth: AuthSettings::default(),
