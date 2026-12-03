@@ -4102,6 +4102,55 @@ impl ChunkPackReader {
         self.reader.supports_parallel_local_reads()
     }
 
+    /// Whether the backing reader is a high-latency remote store (`RangeReader::is_remote`).
+    pub(crate) fn is_remote(&self) -> bool {
+        self.reader.is_remote()
+    }
+
+    /// Start of the retained pack tail, when the pack keeps one (`None` otherwise).
+    pub(crate) fn retained_tail_start(&self) -> Option<u64> {
+        self.retained_tail_start
+    }
+
+    /// The inline `PB02` posting section, when the pack carries one in its tail.
+    pub(crate) fn inline_posting(&self) -> Option<&Bytes> {
+        self.inline_posting.as_ref()
+    }
+
+    /// Reads `ranges` as given, one wave, without any coalescing (the caller has already planned it).
+    pub(crate) fn read_pack_ranges_raw(
+        &self,
+        ranges: &[Range<u64>],
+    ) -> Result<Vec<Bytes>, FormatError> {
+        self.reader.read_ranges(ranges)
+    }
+
+    /// Stepper form of [`Self::trigram_section_cached`]'s install: fast-paths the cache, otherwise decodes
+    /// `fetched` (else the inline bytes) under `trigram_init`, which is held only during the install.
+    pub(crate) fn install_trigram_section(
+        &self,
+        fetched: Option<&[u8]>,
+    ) -> Result<&TrigramSectionData, FormatError> {
+        install_trigram_section_for_toc(&self.toc, self.inline_trigram.as_deref(), fetched)
+    }
+
+    /// Stepper form of [`Self::read_edge_table_flat`]'s install: fast-paths `edge_table_cache`, otherwise
+    /// decodes `fetched` (else the inline bytes) under `edge_table_init`, held only during the install.
+    pub(crate) fn install_edge_table(
+        &self,
+        fetched: Option<Bytes>,
+    ) -> Result<Arc<FlatEdgeTable>, FormatError> {
+        if let Some(cached) = self.toc.edge_table_cache.get() {
+            return Ok(Arc::clone(cached));
+        }
+        let guard = self
+            .toc
+            .edge_table_init
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        self.install_edge_table_locked(&guard, fetched)
+    }
+
     fn decompress_and_visit_frame<'a, F>(
         &self,
         fid: u32,
