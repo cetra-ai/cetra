@@ -60,7 +60,7 @@ In the UI, keys default to **Ingest, read and write** or **Ingest only** (the AP
 
 ### 2. Project public keys (`pk-cetra-…`)
 
-Scoped to one project with the single **`feedback`** scope. Safe to embed in frontend web or mobile bundles for end-user thumbs up/down via `@cetra-ai/sdk/browser` (`POST /api/public/feedback`, 4 KiB body cap, 10 req/s per `(key, IP)`). Cannot read data or ingest traces.
+Scoped to one project with the single **`feedback`** scope. Safe to embed in frontend web or mobile bundles for end-user thumbs up/down via `@cetra-ai/sdk/browser` (`POST /api/public/feedback`). Cannot read data or ingest traces.
 
 ### 3. Personal Access Tokens (`pat-cetra-…`)
 
@@ -68,7 +68,7 @@ Act as your user account across every organization and project you belong to, cr
 
 - **`read`:** safe `GET`/`HEAD` reads, SQL queries/exports, and **`POST /mcp`** (PATs are the only credential accepted by `/mcp`).
 - **`read, write`:** all API mutations your role permits **except session-only operations** (such as managing API keys, PATs, members/invites/role overrides, SSO, SCIM, audit streams, Assistant chat/settings, issue triage, device approvals, or deleting projects/orgs). A PAT can revoke itself via `DELETE /api/v1/me/tokens/current`.
-- **CLI device-code login:** running `cetra login --url <URL>` or `npx @cetra-ai/cli login` completes an RFC 8628 browser device approval (`XXXX-XXXX`, 10-minute expiry) and saves a 90-day `read, write` PAT to `~/.config/cetra/credentials.toml` (`0600`). `npx @cetra-ai/cli init` mints a 90-day `read` PAT plus an `ingest`-only project secret key.
+- **CLI device-code login:** running `cetra login` or `npx @cetra-ai/cli login` completes a browser device-code login and saves a 90-day `read, write` PAT to `~/.config/cetra/credentials.toml`. `npx @cetra-ai/cli init` mints a 90-day `read` PAT plus an `ingest`-only project secret key.
 
 <Aside>
   When an organization enforces SSO or an account is disabled, PATs are rejected immediately on the next request with `401 unauthorized`. Project `sk-cetra-…` API keys keep working for application ingestion.

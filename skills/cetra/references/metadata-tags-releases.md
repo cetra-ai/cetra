@@ -82,8 +82,8 @@ await flush();
 ## Validation and limits
 
 - **Metadata key syntax:** keys must match `^[A-Za-z0-9_.-]+$` in the SDKs; invalid keys are skipped with a debug log (never logged by value).
-- **Value serialization:** strings, booleans, finite floats, and safe integers are stored directly. Nested objects and arrays are JSON-serialized up to a depth of 32 (`[cetra: max depth]`) with cycle detection (`[cetra: cycle]`).
-- **Size caps:** the SDKs pre-truncate individual serialized metadata values above 1 MiB, and the server enforces `ingest.max_attribute_bytes` (default 8 MiB) on `environment`, `release`, each tag, and every metadata value (keys are never truncated). There is no separate hard cap on tag count or metadata key count beyond OTel's attribute limit (raised to 10,000 by the cetra SDKs).
+- **Value serialization:** strings, booleans, finite floats, and safe integers are stored directly. Nested objects and arrays are JSON-serialized safely with depth and cycle guards.
+- **Size caps:** the SDKs pre-truncate individual serialized metadata values above 1 MiB, and the server enforces `ingest.max_attribute_bytes` (default 8 MiB) on `environment`, `release`, each tag, and every metadata value (keys are never truncated).
 - **Empty values:** empty strings in `tags` or `metadata` are dropped at ingest.
 
 ## Plain OpenTelemetry and framework conventions

@@ -48,7 +48,7 @@ For a **cold backup** (or full S3 bucket snapshot), stop `cetra serve` (allow up
 
 When testing a restored backup on a staging host, start with **`CETRA_RESTORE_MODE=true`** (`restore_mode = true` in `cetra.toml`). Restore mode keeps the UI, API, SQL, and operator `[self_monitoring]` running while safely blocking:
 
-- All object deletions (`ObjectError::DeletionOff`)
+- All object deletions
 - All outbound HTTP/SMTP/DNS traffic (evaluators, webhooks, Slack, email, OAuth/OIDC/SAML, SIEM streams, PostHog analytics, and telemetry/crash reports)
 - Background alert, evaluation, issue, backfill, and audit-purge loops (user-triggered outbound API endpoints return `503 restore_mode`, `/readyz` includes `"restore_mode": true`, and Prometheus `cetra_restore_mode` is `1`)
 
@@ -61,13 +61,13 @@ When testing a restored backup on a staging host, start with **`CETRA_RESTORE_MO
 3. Replace the binary, Docker image tag, or Helm chart version.
 4. Start `cetra serve`. SQLite migrations for `meta.db` and `catalog.db` run automatically on startup (saving pre-migration `meta.db.pre-m<N>` and `catalog.db.pre-m<N>` copies — delete those copies once the upgrade is verified so they do not hold previously erased GDPR data).
 
-In-place downgrades are refused (`FormatTooNew` / `SchemaTooNew` preflight check protects your files). To roll back a release, restore the pre-upgrade backup and run `cetra admin reapply-deletions --from <newer_data_dir>`.
+In-place downgrades are refused at startup to protect your data files. To roll back a release, restore the pre-upgrade backup and run `cetra admin reapply-deletions --from <newer_data_dir>`.
 
 ### Rotating the encryption key
 
 Stop `cetra serve` and run `cetra admin rotate-encryption-key`:
 
-- **File-based key (`secret.key`):** run `cetra admin rotate-encryption-key` to generate a fresh 32-byte key, re-encrypt all six sealed secret columns in `meta.db` atomically, and swap `secret.key` safely.
+- **File-based key (`secret.key`):** run `cetra admin rotate-encryption-key` to generate a fresh 32-byte key, re-encrypt all stored secrets in `meta.db` atomically, and swap `secret.key` safely.
 - **Environment-variable key (`CETRA_ENCRYPTION_KEY`):** pipe a new 32-byte base64 key via `--new-from-stdin`, then update `CETRA_ENCRYPTION_KEY` before starting the server again.
 
 ## Health checks, Prometheus, and self-monitoring
@@ -75,7 +75,7 @@ Stop `cetra serve` and run `cetra admin rotate-encryption-key`:
 - **`GET /healthz`** (`:8080`, unauthenticated): liveness probe — fails with `503` **only** on sticky storage failures needing a restart (low disk or unreachable S3 do not fail `/healthz`). `cetra serve` also self-exits with code `1` on sticky failures or dead listeners.
 - **`GET /readyz`** (`:8080`, unauthenticated): readiness probe checking `meta.db`, sticky storage health, free disk above `storage.min_free_bytes` (`2GiB`), and object-store reachability (2 s timeout, cached 10 s). Use `cetra health` as a container `HEALTHCHECK`.
 - **Prometheus `/metrics`:** enable by setting `CETRA_METRICS_ADDR=127.0.0.1:9464` (separate unauthenticated listener, fixed low-cardinality labels). Key series to alert on: `cetra_storage_failed`, `cetra_storage_disk_free_bytes` vs `cetra_storage_disk_min_free_bytes`, `cetra_storage_memtable_bytes` vs `cetra_storage_memtable_hard_limit_bytes`, `cetra_storage_flushes_total{outcome="failed"}`, `cetra_task_restarts_total`, `cetra_eval_jobs{status}`, and `cetra_alert_deliveries_total`.
-- **Self-monitoring OTLP (`[self_monitoring]`):** export cetra's own internal logs (`level = "warn"` default) and 13 operational spans (`http.request`, `otlp.export`, `query`, `eval.job`, `storage.flush`, `storage.compaction`, `backup`, etc.) to an external OTLP/HTTP collector without reading `OTEL_*` variables:
+- **Self-monitoring OTLP (`[self_monitoring]`):** export cetra's own internal logs (`level = "warn"` default) and operational spans (`http.request`, `otlp.export`, `query`, `eval.job`, `storage.flush`, `storage.compaction`, `backup`, etc.) to an external OTLP/HTTP collector without reading `OTEL_*` variables:
   ```toml
   [self_monitoring]
   otlp_endpoint = "https://otel-collector.internal:4318"

@@ -26,13 +26,13 @@ Three environment names are reserved for cetra's own internal traces:
 
 | Environment | Written by | Behavior |
 |---|---|---|
-| `cetra-eval` | Online and manual evaluator / LLM judge runs | Hidden from default lists, excluded from online rules, not billed as units. |
-| `cetra-playground` | Prompt playground executions | Hidden from default lists, excluded from online rules, not billed as units. |
-| `cetra-assistant` | In-app AI assistant turns | Hidden from default lists, excluded from online rules, not billed as units. |
+| `cetra-eval` | Online and manual evaluator / LLM judge runs | Hidden from default lists and excluded from online rules. |
+| `cetra-playground` | Prompt playground executions | Hidden from default lists and excluded from online rules. |
+| `cetra-assistant` | In-app AI assistant turns | Hidden from default lists and excluded from online rules. |
 
-The Python and TypeScript SDKs reject these three names in `init()`. If external OTLP traffic sends them, cetra rewrites them to `cetra-eval-external`, `cetra-playground-external`, and `cetra-assistant-external` with a `reserved_environment` normalization warning (and bills them normally).
+The Python and TypeScript SDKs reject these three names in `init()`. If external OTLP traffic sends them, cetra rewrites them to `cetra-eval-external`, `cetra-playground-external`, and `cetra-assistant-external` with a `reserved_environment` normalization warning.
 
-A fourth convention, `experiment`, is stamped automatically by the SDKs on traces produced inside `evaluate()` runs. Unlike the three reserved names, `experiment` is allowed externally and billed normally, though UI lists hide experiment traces until you opt in.
+A fourth convention, `experiment`, is stamped automatically by the SDKs on traces produced inside `evaluate()` runs. Unlike the three reserved names, `experiment` is allowed externally, though UI lists hide experiment traces until you opt in.
 
 ## Traces and spans
 

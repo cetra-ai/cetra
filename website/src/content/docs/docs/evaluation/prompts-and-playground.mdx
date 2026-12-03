@@ -11,13 +11,11 @@ Hardcoding prompts in application source ties every wording tweak to a full code
 
 ## Versioned prompts and labels
 
-Each project can store up to **5,000 prompts** (with up to **10,000 immutable versions** and **50 labels** per prompt):
-
 - **Two prompt types (immutable after creation):**
   - **`text`** — a single template string.
-  - **`chat`** — an ordered list of 1–200 entries, each either a message (`{ "role": "system" | "user" | "assistant", "content": "..." }`) or a dynamic message list placeholder (`{ "type": "placeholder", "name": "history" }`).
-- **Template variables (`{{ name }}`):** plain variable substitution only (`[A-Za-z_][A-Za-z0-9_]*`, up to 100 combined variables and placeholders). There is no Jinja logic (`{%` and `{#` are rejected), values are inserted verbatim with no HTML escaping, placeholder messages are inserted verbatim without re-rendering, and missing variables raise an explicit compile error rather than silently rendering empty strings.
-- **Immutable versions & model config:** every save creates the next sequential integer (`1`, `2`, `3`…) with an optional `commit_message` and optional `config` JSON (up to 64 KiB storing `model`, `connection_id`, `params` like `temperature`/`max_tokens`/`reasoning_effort`, `tools`, `tool_choice`, and `response_format`). Open the **Versions** tab to view line-by-line **Diff** comparisons of template and config changes, or **Metrics** to compare span volume, cost, p50/p95 latency, and scores per version.
+  - **`chat`** — an ordered list of messages (`{ "role": "system" | "user" | "assistant", "content": "..." }`) and dynamic message-list placeholders (`{ "type": "placeholder", "name": "history" }`).
+- **Template variables (`{{ name }}`):** plain variable substitution only. There is no Jinja logic (`{%` and `{#` are rejected), values are inserted verbatim with no HTML escaping, placeholder messages are inserted verbatim without re-rendering, and missing variables raise an explicit compile error rather than silently rendering empty strings.
+- **Immutable versions & model config:** every save creates the next sequential integer (`1`, `2`, `3`…) with an optional `commit_message` and optional `config` JSON (`model`, `connection_id`, `params` like `temperature`/`max_tokens`/`reasoning_effort`, `tools`, `tool_choice`, and `response_format`). Open the **Versions** tab to view line-by-line **Diff** comparisons of template and config changes, or **Metrics** to compare span volume, cost, p50/p95 latency, and scores per version.
 - **Labels & protection:** point labels like `production` or `staging` to any version to roll changes out or back without redeploying code.
   - `latest` is reserved and computed automatically (always points to the highest version).
   - `production` is the default label fetched by SDKs and is **protected by default** (`prompt_settings.protected_labels`) — only a project **Admin** or a `write`-scope API key can move or delete protected labels (`Member`s can still create versions and move unprotected labels like `staging`).
@@ -110,16 +108,16 @@ Open **Playground** (`g` then `l`) to test prompt edits, compare models, or debu
 
 <Screenshot src={evalPlayground} label="Playground · support-reply v2 vs v3" alt="Playground comparing support-reply version 2 and version 3 side by side with shared template variables, streamed responses, and latency and cost readouts." />
 
-- **Up to 4 side-by-side columns:** vary the connection, model, pinned prompt version, `temperature`, and `max_tokens` (up to 65,536) per column while sharing one draft panel for messages, `variables`, `placeholders`, `tools` / `tool_choice` (displayed without executing tool calls), and `response_format` JSON Schema. Additional sampling parameters (`top_p`, `stop`, penalties, `seed`, OpenAI `reasoning_effort`) are supported on stored prompt `config` and `POST /api/v1/projects/{project}/playground/runs`.
+- **Up to 4 side-by-side columns:** vary the connection, model, pinned prompt version, `temperature`, and `max_tokens` per column while sharing one draft panel for messages, `variables`, `placeholders`, `tools` / `tool_choice` (displayed without executing tool calls), and `response_format` JSON Schema. Additional sampling parameters (`top_p`, `stop`, penalties, `seed`, OpenAI `reasoning_effort`) are supported via stored prompt `config` and the [REST API](/docs/reference/api/overview/).
 - **Three ways to load a starting point:**
   1. Start blank in the Playground.
-  2. Click **Open in playground** from any prompt (or compare two versions side-by-side via `?prompt=<name>&version=2&compare=3`).
+  2. Click **Open in playground** from any prompt (or compare two versions side-by-side).
   3. Click **Open in playground** from any `llm` span in **Traces** to replay a real production failure with its exact messages and model settings.
 - **Save directly to Prompts:** click **Save as new version** to commit your edited messages and first column's model config back into an existing **chat** prompt (or as a new chat prompt; `text` prompts must be saved as a new chat prompt).
-- **Isolated tracing & history:** every run streams over SSE and records a trace in the reserved `cetra-playground` environment (not billed, hidden from default trace lists, excluded from online rules). Open **Recent runs** to revisit your own runs from the last 90 days.
+- **Isolated tracing & history:** every run streams over SSE and records a trace in the reserved `cetra-playground` environment (hidden from default trace lists and excluded from online rules). Open **Recent runs** to revisit your own runs from the last 90 days.
 
 <Aside>
-  Playground runs require `Member` role or above (browser session or read-write PAT; API keys are refused) and are rate-limited to 60 runs/minute per user (4 in-flight per user, 16 per org). Playground is built for interactive single-input comparison — to run a prompt across an entire dataset, use [Datasets & experiments](/docs/evaluation/datasets-and-experiments/).
+  Playground runs require `Member` role or above (browser session or read-write PAT; API keys are refused). Playground is built for interactive single-input comparison — to run a prompt across an entire dataset, use [Datasets & experiments](/docs/evaluation/datasets-and-experiments/).
 </Aside>
 
 ## Next steps

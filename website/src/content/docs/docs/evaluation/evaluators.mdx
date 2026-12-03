@@ -7,7 +7,7 @@ import Screenshot from "../../../../components/Screenshot.astro";
 import { Aside } from "@astrojs/starlight/components";
 import evalEvaluators from "../../../../assets/screenshots/eval-evaluators.png";
 
-Evaluators turn quality criteria into reusable, versioned scorers that run on demand from any trace, continuously on live traffic through [Online rules](/docs/evaluation/online-evaluation-and-issues/), or over historical windows via backfills. Open **Evaluators** (`g` then `e`) to manage up to 500 evaluators per project (every config, output-score, or secret edit increments `version`).
+Evaluators turn quality criteria into reusable, versioned scorers that run on demand from any trace, continuously on live traffic through [Online rules](/docs/evaluation/online-evaluation-and-issues/), or over historical windows via backfills. Open **Evaluators** (`g` then `e`) to manage your project's evaluators.
 
 <Screenshot src={evalEvaluators} label="Evaluators · Relevance" alt="LLM judge evaluator configuration tab showing the model and connection settings, variable mapping, MiniJinja rubric prompt, output schema, and live test panel." />
 
@@ -38,7 +38,7 @@ When a mapped `output` is a canonical `messages` array, text checks (`exact_matc
 
 ## Variable mapping and prompt templates
 
-Before running a check, LLM judge, or webhook, cetra resolves 1–32 named variables (expressions up to 1,024 bytes) from the target trace or span:
+Before running a check, LLM judge, or webhook, cetra resolves named variables from the target trace or span:
 
 | Expression | What it resolves |
 |---|---|
@@ -51,13 +51,13 @@ Before running a check, LLM judge, or webhook, cetra resolves 1–32 named varia
 - **JSONPath extraction:** append an RFC 9535 JSONPath directly after any field except `trace.transcript` — for example `trace.output$.answer` or `span[kind="tool"].output$.items[0]`.
 - **Optional fields (`?`):** append `?` (for example `span[kind="retriever"].output?`) so an absent span or field resolves to `null` (rendered as empty string in templates) instead of failing the run.
 
-LLM judge prompts render with **MiniJinja** (`{{ input }}`, `{% if context %}...{% endif %}`, `{% for ... %}`), with strict undefined variables, no HTML escaping, a 64 KiB template cap, and a 2 MiB rendered limit. Canonical `messages` arrays render cleanly as readable `role: content` lines (with `[image]` / `[audio: <transcript>]` and `tool_call name(args)` summaries).
+LLM judge prompts render with **MiniJinja** (`{{ input }}`, `{% if context %}...{% endif %}`, `{% for ... %}`), with strict undefined variables and no HTML escaping. Canonical `messages` arrays render cleanly as readable `role: content` lines (with `[image]` / `[audio: <transcript>]` and `tool_call name(args)` summaries).
 
 ## LLM-as-a-judge evaluators
 
 You can start from scratch or copy one of five built-in templates (**Hallucination**, **Relevance**, **Toxicity**, **Correctness**, **Custom**).
 
-- **Structured outputs & chain-of-thought:** choose `numeric` (`min..max`), `boolean`, or `categorical` (2–20 labels with optional numeric values). When `include_reason` is enabled (default `true`), the generated schema requests `explanation` *before* the verdict so the model reasons before committing to a score, storing up to 8,000 characters in `score.reason`. Structured output mode (`native` JSON schema, forced `submit_judgement` `tool` call, or `prompt` JSON instruction) is configured per LLM connection.
+- **Structured outputs & chain-of-thought:** choose `numeric` (`min..max`), `boolean`, or `categorical`. When `include_reason` is enabled (default `true`), the generated schema requests `explanation` *before* the verdict so the model reasons before committing to a score, storing the rationale in `score.reason`. Structured output mode (`native` JSON schema, forced `submit_judgement` `tool` call, or `prompt` JSON instruction) is configured per LLM connection.
 - **Model parameters:** tune `model`, `temperature` (`0.0..=2.0`), `max_output_tokens` (default `1024`), and `timeout_ms` (default `60,000`).
 - **Judge traces (`cetra-eval`):** every judge run commits a full trace in the reserved `cetra-eval` environment (`span_kind = "evaluator"` root + `llm` child span with exact rendered prompt, model response, tokens, and cost). The resulting score links directly to it via `judge.trace_id`, `judge.model`, `judge.input_tokens`, `judge.output_tokens`, `judge.cost_usd`, and `judge.latency_ms`. Toggle **Evaluation traces** in **Traces** to inspect judge prompts or check the **Evaluation cost** chart on the Overview dashboard.
 
@@ -75,20 +75,20 @@ Webhook evaluators `POST` resolved variables to your own HTTP/HTTPS scoring serv
 }
 ```
 
-- **HMAC verification:** every request carries `X-Cetra-Signature: t=<unix_seconds>,v1=<hex_hmac_sha256>` computed with your write-only `webhook_secret` (16–256 chars) over `"<unix_seconds>.<raw_request_body>"`. Updating a webhook's config requires re-supplying `webhook_secret` so a saved secret never signs requests to a changed URL.
-- **Expected response:** HTTP `200` (redirects are never followed; 64 KiB max body; default timeout 10 s, up to 60 s):
+- **HMAC verification:** every request carries `X-Cetra-Signature: t=<unix_seconds>,v1=<hex_hmac_sha256>` computed with your write-only `webhook_secret` over `"<unix_seconds>.<raw_request_body>"`. Updating a webhook's config requires re-supplying `webhook_secret` so a saved secret never signs requests to a changed URL.
+- **Expected response:** HTTP `200` (redirects are never followed; default timeout 10 s, up to 60 s):
   - Numeric or boolean: `{"value": 0.85, "reason": "optional explanation"}` or `{"value": true}`
   - Categorical: `{"label": "pass", "reason": "optional explanation"}`
 - **Reliability & SSRF protection:** webhook jobs run with up to 4 concurrent requests and retry transient `408`/`425`/`429`/`5xx`/network errors up to 6 attempts with jittered exponential backoff. Auth/missing errors (`401`/`402`/`403`/`404`/`410`) pause an online rule immediately. Outbound requests block private, loopback, link-local, CGNAT, and metadata IP ranges by default (self-hosted operators targeting internal services can opt in via `CETRA_SECURITY__ALLOW_PRIVATE_NETWORK_EGRESS=true`).
 
 ## Testing and running evaluators ad-hoc
 
-- **Test panel (`POST /api/v1/projects/{project}/evaluators/test`):** test a saved or unsaved evaluator draft synchronously against a real trace or literal test variables without writing a score. Returns the rendered prompt, extracted variables, verdict, rationale, usage, and a link to the `cetra-eval` judge trace.
-- **Run on a trace (`Run evaluator` in trace detail / `POST …/evaluators/{id}/run`):** queues a highest-priority evaluation job (`202 Accepted`) against the whole trace or the selected span and writes the resulting score. (Both `test` and `run` share a 10 requests/minute per-user rate limit and require `Member` role or above via session or read-write PAT.)
+- **Test panel:** test a saved or unsaved evaluator draft synchronously against a real trace or literal test variables without writing a score. Returns the rendered prompt, extracted variables, verdict, rationale, usage, and a link to the `cetra-eval` judge trace.
+- **Run on a trace:** click **Run evaluator** in any trace header to queue a high-priority evaluation job against the whole trace or the selected span and write the resulting score. (Both actions require `Member` role or above via session or read-write PAT; see the [REST API reference](/docs/reference/api/overview/) for endpoints and rate limits.)
 
 ## Organization LLM provider connections
 
-LLM connections are configured once at the organization level under **Organization Settings → LLM connections** (`/<org>/settings/llm-connections`, up to 100 connections per org, managed by org **Admins** or **Owners**).
+LLM connections are configured once at the organization level under **Organization Settings → LLM connections** (managed by org **Admins** or **Owners**).
 
 The same connections power four features across every project in the organization:
 1. **LLM-as-a-judge evaluators**
@@ -104,8 +104,8 @@ The same connections power four features across every project in the organizatio
 | `anthropic` | Anthropic Messages API (`https://api.anthropic.com`) | Chat only (**no embeddings** — cannot be selected as an Issue source embedding connection) |
 | `gemini` | Google Gemini API (`https://generativelanguage.googleapis.com`) | Chat + Embeddings |
 
-- **Security & rate limits:** API keys and custom `extra_headers` are encrypted at rest with AES-256-GCM (using `CETRA_ENCRYPTION_KEY` or `<data_dir>/secret.key`) and never returned in full. Each connection enforces its own `max_concurrency` (1–64, default 4) and `requests_per_minute` (1–10,000, default 300) ceilings.
-- **Health & recovery:** use **Test** (10 tests/minute per user) to validate chat or embedding connectivity. If a connection fails during background evaluation, dependent online rules and issue sources pause cleanly; running a passing test on the saved connection or rotating its API key restores status to `ok` and resumes paused rules and issue sources automatically. Connections referenced by evaluators or issue sources cannot be deleted until detached (`409 Conflict`).
+- **Security & rate limits:** API keys and custom `extra_headers` are encrypted at rest with AES-256-GCM (using `CETRA_ENCRYPTION_KEY` or `<data_dir>/secret.key`) and never returned in full. Each connection enforces its own `max_concurrency` (default 4) and `requests_per_minute` (default 300) ceilings.
+- **Health & recovery:** use **Test** to validate chat or embedding connectivity. If a connection fails during background evaluation, dependent online rules and issue sources pause cleanly; running a passing test on the saved connection or rotating its API key restores status to `ok` and resumes paused rules and issue sources automatically. Connections referenced by evaluators or issue sources cannot be deleted until detached.
 
 <Aside>
   Server-side evaluators run on live traces, manual trace runs, and backfills — not on SDK experiments. For offline dataset experiments, pass local `scorers` directly to `evaluate()` as covered in [Datasets & experiments](/docs/evaluation/datasets-and-experiments/).

@@ -85,7 +85,7 @@ Control self-service registration and password sign-in with `[auth]` settings:
 - `auth.disable_password` (`CETRA_AUTH_DISABLE_PASSWORD`): `false` by default; requires at least one OAuth/OIDC provider (instance admins keep break-glass password login at `/login?password=1`).
 - `auth.enforce_sso_domains` (`CETRA_AUTH_ENFORCE_SSO_DOMAINS`): instance-wide domain SSO enforcement (requires an enterprise licence with `sso_enforcement`).
 
-Instance-level `[auth.github]`, `[auth.google]`, and `[[auth.oidc]]` providers are part of the MIT core (per-org SSO and SAML 2.0 are configured in the UI under [Enterprise SSO, SCIM & audit log](/docs/platform/enterprise-sso-and-audit/)):
+Configure instance-level `[auth.github]`, `[auth.google]`, or `[[auth.oidc]]` providers in `cetra.toml` (for per-org SSO and SAML 2.0, see [Enterprise SSO, SCIM & audit log](/docs/platform/enterprise-sso-and-audit/)):
 
 ```toml
 [auth.google]

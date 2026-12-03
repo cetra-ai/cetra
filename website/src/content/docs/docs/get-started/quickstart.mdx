@@ -27,7 +27,7 @@ Run `init` from the root of your application repository:
 npx @cetra-ai/cli@latest init
 ```
 
-On a new repo with no `--url` (or `CETRA_URL`), `init` opens your browser to sign in to **cetra Cloud** (`https://app.cetra.sh`, 100,000 free spans and scores per month), lets you pick a project, and asks you to approve the short device code shown in the terminal (e.g. `ABCD-EFGH`).
+`init` opens your browser to sign in to **cetra Cloud**, lets you pick a project, and asks you to approve the device code shown in your terminal.
 
   </TabItem>
   <TabItem label="Self-hosted">
@@ -38,7 +38,7 @@ Pass `--url` to connect to your own cetra instance:
 npx @cetra-ai/cli@latest init --url http://localhost:8080
 ```
 
-If nothing responds at a `localhost` URL, `init` offers to start a local server for you (pass `--yes` to accept without prompting). It runs `cetra serve` if `cetra` is on your `PATH`, or starts a `cetra-local` Docker container otherwise — bound to `127.0.0.1` only. On first start, it creates an admin account (`admin@cetra.local` by default) and prints the generated password once in interactive terminals (reset it later with `cetra admin reset-password <EMAIL>`).
+If nothing is listening on `localhost:8080`, `init` offers to start a local server for you (via `cetra serve` or Docker), creates an admin account, and prints the generated password once.
 
   </TabItem>
 </Tabs>
@@ -63,12 +63,12 @@ Add cetra tracing to this app.
 
 | File | Purpose | Safe to commit? |
 |---|---|---|
-| `.env` (`0600`) | Sets `CETRA_BASE_URL` and `CETRA_API_KEY` without disturbing other lines or comments. | No (added to `.gitignore`) |
+| `.env` | Sets `CETRA_BASE_URL` and `CETRA_API_KEY` without disturbing other lines or comments. | No (added to `.gitignore`) |
 | `.cetra/project.json` | Links the directory to your server, org, and project slug. Contains no secrets. | Yes |
-| `~/.config/cetra/credentials.toml` (`0600`, Linux; OS config dir on macOS/Windows) | Stores a 90-day read-only personal token for `query` (shared with the `cetra` binary). | No (outside repo) |
+| `~/.config/cetra/credentials.toml` | Stores a 90-day personal token for `query`. | No (outside repo) |
 | `.claude/skills/cetra/` & `.agents/skills/cetra/` | Installs the cetra skill so your agent knows exact SDK APIs. Pass `--no-skill` to skip. | Optional |
 
-You can re-run the verification query yourself any time with `npx @cetra-ai/cli query` (if your token expires with exit code `4`, run `npx @cetra-ai/cli login`). See the [cetra-cli reference](/docs/reference/cetra-cli/) for all flags, or [Claude Code](/docs/integrations/claude-code/) if you want to trace your coding agent itself instead of your app.
+You can re-run the verification query yourself any time with `npx @cetra-ai/cli query` (run `npx @cetra-ai/cli login` if your token expires). See the [cetra-cli reference](/docs/reference/cetra-cli/) for all flags, or [Claude Code](/docs/integrations/claude-code/) if you want to trace your coding agent itself instead of your app.
 
 <Aside>
   **Two CLIs, two jobs:** `npx @cetra-ai/cli` is the Node.js helper for repo setup (`init`), authentication (`login`), and SQL checks (`query`). The `cetra` binary is the Rust server itself (`cetra serve`, admin commands, backups — see the [CLI reference](/docs/reference/cli/)).
@@ -82,7 +82,7 @@ You can re-run the verification query yourself any time with `npx @cetra-ai/cli 
 <Tabs syncKey="deploy">
   <TabItem label="cetra Cloud">
 
-1. Create a free account at [app.cetra.sh](https://app.cetra.sh/signup) (100,000 spans and scores per month included, no credit card required).
+1. Create an account at [app.cetra.sh](https://app.cetra.sh/signup).
 2. Open your project's **Settings → API keys**, create a secret key (`sk-cetra-…`), and copy your organization's region URL (for example `https://eu1.cetra.sh` or `https://us1.cetra.sh`).
 3. Export both variables in your shell:
 
@@ -120,7 +120,7 @@ On first start, cetra logs a one-time setup URL (`http://localhost:8080/setup?to
 export CETRA_API_KEY=sk-cetra-<YOUR_KEY>
 ```
 
-By default, cetra serves the UI, API, and OTLP/HTTP on `:8080` (plus standard OTLP ports `:4317` gRPC and `:4318` HTTP) and stores all data in `./cetra-data` (`CETRA_DATA_DIR`, or `/data` in Docker). To skip the interactive setup page in scripts or CI, pass `CETRA_INIT_ADMIN_EMAIL`, `CETRA_INIT_ADMIN_PASSWORD`, `CETRA_INIT_ORG`, `CETRA_INIT_PROJECT`, and optionally `CETRA_INIT_SECRET_KEY` on first start.
+By default, cetra serves the UI, API, and OTLP/HTTP on `:8080` (plus standard OTLP ports `:4317` gRPC and `:4318` HTTP) and stores all data in `./cetra-data` (`CETRA_DATA_DIR`, or `/data` in Docker). For headless setup in scripts or CI, see [First-start bootstrap](/docs/self-hosting/deploy/#first-start-bootstrap).
 
   </TabItem>
 </Tabs>

@@ -9,8 +9,8 @@ import Screenshot from "../../../../components/Screenshot.astro";
 
 Organizations with centralized identity or compliance requirements can enforce single sign-on over **OIDC** or **SAML 2.0**, sync users and roles automatically from Okta or Microsoft Entra ID over **SCIM 2.0**, and export or stream **audit logs** to a SIEM.
 
-- **Open-source core (MIT):** instance-level OAuth/OIDC (`[auth.github]`, `[auth.google]`, `[[auth.oidc]]` in `cetra.toml`) and unconditional audit event recording (to `meta.db` and structured `target = "audit"` logs).
-- **Enterprise features (Elastic License 2.0):** per-org OIDC SSO and per-org enforcement (`org_sso`), SAML 2.0 (`saml`), instance-wide domain SSO enforcement (`sso_enforcement`), SCIM 2.0 (`scim`), per-project role overrides (`project_roles`), and reading/exporting/streaming audit logs (`audit_log`). See [Plans & licence](/docs/platform/plans-and-licence/).
+- **Core features:** instance-level OAuth/OIDC (`[auth.github]`, `[auth.google]`, `[[auth.oidc]]` in `cetra.toml`) and unconditional audit event recording (to `meta.db` and structured `target = "audit"` logs).
+- **Licensed enterprise features:** per-org OIDC SSO and per-org enforcement (`org_sso`), SAML 2.0 (`saml`), instance-wide domain SSO enforcement (`sso_enforcement`), SCIM 2.0 (`scim`), per-project role overrides (`project_roles`), and reading/exporting/streaming audit logs (`audit_log`). See [Plans & licence](/docs/platform/plans-and-licence/).
 
 ## Domain verification and SSO enforcement
 
@@ -89,7 +89,7 @@ Every cetra instance records security, configuration, and data-egress events (lo
 
 - **Privacy invariant:** audit records store IDs, client IP, and User-Agent only — **never** prompts, completions, emails, display names, secrets, or raw SQL. SQL runs, exports, and MCP queries record only the **SHA-256 hash** of the query text.
 - **Viewing & exporting (`audit_log`):** organization **Admins** and **Owners** read and export org events at **Org Settings → Audit log** (`GET /api/v1/orgs/{org}/audit-events` and `…/export?format=csv|ndjson`, up to 1,000,000 rows per streaming export; instance admins use **Admin → Audit log** for instance-level events).
-- **Retention:** `[audit] retention_days` (`CETRA_AUDIT__RETENTION_DAYS`) defaults to **365 days** (`0` keeps forever; minimum 30 days), purged hourly in batches of 5,000.
+- **Retention:** `[audit] retention_days` (`CETRA_AUDIT__RETENTION_DAYS`) defaults to **365 days** (`0` keeps forever; minimum 30 days), purged hourly.
 - **SIEM streaming:** org **Owners** (and instance admins for the instance log) can configure one **HTTPS-only**, SSRF-guarded webhook destination receiving oldest-first `application/x-ndjson` batches every **10 seconds** (up to 500 records or 1 MiB per batch; starts from the current sequence number on creation). Each delivery carries:
   - `X-Cetra-Signature: t=<unix_seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<body>")>`
   - `X-Cetra-Delivery: <destination_id>:<first_seq>-<last_seq>`

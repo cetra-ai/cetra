@@ -35,7 +35,7 @@ Spans is a static query view and does not have Live mode or the stacked volume h
 
 ## Navigating the trace list and layouts
 
-Above the **Traces** table, the stacked histogram charts OK and error counts over the active window. Drag across two or more bars to zoom the time range into a spike. The footer totals the matching traces, errors, and cost (or switches to selection totals when you check rows for bulk **Add to dataset** or **Add to annotation queue**; admins can delete all traces matching the active filter from the toolbar `⋯` menu).
+Above the **Traces** table, the stacked histogram charts OK and error counts over the active window. Drag across two or more bars to zoom the time range into a spike. The footer totals matching traces, errors, and cost (or selected rows when checking traces for bulk actions).
 
 Click any row (or move with `j`/`k` and press `Enter`) to open the trace. Three split layouts are available in the trace header:
 
@@ -43,7 +43,7 @@ Click any row (or move with `j`/`k` and press `Enter`) to open the trace. Three 
 - **Bottom** — stacks the trace below the table, giving wide columns more room.
 - **Page** — collapses the list into a narrow filmstrip on the left so the trace owns most of the viewport.
 
-In split layouts, the header's `↑`/`↓` buttons step through adjacent loaded traces with prefetching. Click **Maximize trace** to expand the trace over the list (`Esc` restores it first, then closes the panel), or click **Open full page** for a dedicated permalink URL (`/<org>/<project>/traces/<trace-id>`).
+In split layouts, use the header's `↑`/`↓` buttons to step through adjacent traces, **Maximize trace** to expand the panel over the list, or **Open full page** for a direct link.
 
 ## Choosing between Tree, Timeline, and Transcript
 
@@ -82,7 +82,7 @@ Selecting a span updates the detail pane on the right. The span header summarize
 Five tabs organize the span's data (your last selected tab is remembered across spans):
 
 - **Chat** *(shown and selected by default when input or output is normalized messages)* — renders system instructions, tool definitions, message bubbles, media attachments, and linked tool-call durations.
-- **Input / Output** — shows raw system instructions, tool definitions, input, and output blocks. Switch all payloads between **Pretty** (Markdown, structured messages, or collapsible JSON tree), **JSON** (indented), and **Raw** (compact text). Payloads above 1,000,000 characters show a prompt before pretty-rendering so large documents never stall the tab.
+- **Input / Output** — shows raw system instructions, tool definitions, input, and output blocks. Switch all payloads between **Pretty** (Markdown, structured messages, or collapsible JSON tree), **JSON** (indented), and **Raw** (compact text). Very large payloads prompt before pretty-rendering so the tab stays responsive.
 - **Attributes** — searchable accordion of `Metadata`, unconsumed OTel `Attributes`, `Resource attributes`, `Request params`, `Events`, and `Links`. Hover any `Metadata` or `Attributes` row and click `+` to filter the list by that exact key and value.
 - **Scores** and **Annotate** — inspect automated or human scores attached to the span/trace, or record a manual score directly while debugging.
 

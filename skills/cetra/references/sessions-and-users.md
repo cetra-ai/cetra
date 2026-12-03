@@ -105,9 +105,9 @@ Any other `user.<key>` (such as `user.org` or `user.cohort`) appears as a `key: 
 
 Sessions are derived views computed directly from traces that have a non-null `session_id` (traces without a `session_id` do not appear on **Sessions**). A trace takes its `session_id` from its root span first, falling back to the first child span that sets one.
 
-On **Sessions** (`g` then `s`), you get a summary strip (`Sessions`, `Avg turns`, `Avg duration`, `Error rate`, `Cost`, `Tokens`), a 24-bucket volume chart, quick presets (`Errors`, `Slow`, `Expensive`), and columns for turn count, first message, duration, tokens, cost, errors, and session-level scores.
+On **Sessions** (`g` then `s`), you get a summary strip (`Sessions`, `Avg turns`, `Avg duration`, `Error rate`, `Cost`, `Tokens`), a volume chart, quick presets (`Errors`, `Slow`, `Expensive`), and columns for turn count, first message, duration, tokens, cost, errors, and session-level scores.
 
-Open a session to replay the full conversation in chronological order (`start_time ASC`, up to 1,000 turns per session):
+Open a session to replay the full conversation in chronological order:
 
 - Switch between **Chat** and **Compact** density, search turns, or filter down to turns that **Failed**, are **Scored**, or **Uses tools**.
 - Each turn displays step chips (`tool`, `retriever`, `guardrail`, and `llm` when expanded) and opens its full trace in the right-hand split pane when clicked.
@@ -118,8 +118,8 @@ Open a session to replay the full conversation in chronological order (`start_ti
 **Users** (`g` then `u`) aggregates traces with a non-null `user_id` over the selected time window (filters apply to traces before grouping by `user_id`; anonymous traces stay visible on **Traces**, **Spans**, and **Sessions**).
 
 - The summary strip shows active users, traces, error rate, p95 latency, cost, and tokens with period-over-period deltas, plus a **Top by cost** bar highlighting the five highest-spend users.
-- Each row includes a 24-bucket activity sparkline, trace and session counts, traces per session, tokens, cost, error rate, average trace scores, and first/last seen timestamps.
-- Click a user for a quick drawer of their recent sessions, scores, and `user.*` metadata, or open the full user page (defaulting to a 30-day window) with **Overview** charts, **Sessions** (up to 100), **Traces**, and a shortcut to the project dashboard pre-filtered to `user_id = '<id>'`.
+- Each row includes an activity sparkline, trace and session counts, traces per session, tokens, cost, error rate, average trace scores, and first/last seen timestamps.
+- Click a user for a quick drawer of their recent sessions, scores, and `user.*` metadata, or open the full user page with **Overview** charts, **Sessions**, **Traces**, and a shortcut to the project dashboard pre-filtered to `user_id = '<id>'`.
 
 ## Privacy and GDPR erasure
 

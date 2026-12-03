@@ -22,7 +22,7 @@ Every score carries a `name` (1–255 bytes; `issue:` is reserved), a target (`t
 
 ## Recording programmatic scores
 
-Use `cetra.score()` (Python) or `score()` (TypeScript) to attach domain checks, conversion outcomes, or custom evaluator results to any trace, span, or session. Scores queue in the background (10,000-item buffer, batches of up to 1,000 flushed every second with retry) and never throw into your application path.
+Use `cetra.score()` (Python) or `score()` (TypeScript) to attach domain checks, conversion outcomes, or custom evaluator results to any trace, span, or session. Scores batch and flush asynchronously in the background with retry and never throw into your application path.
 
 <Tabs syncKey="lang">
   <TabItem label="Python">
@@ -94,7 +94,7 @@ await flush();
 
 - **Targets:** pass `trace_id` (32 lowercase hex) for a trace score, `trace_id` + `span_id` (16 lowercase hex) for a span score, or `session_id` for a session score.
 - **User context & masking:** if `user_id` is omitted, the SDK picks up the active `cetra.context` / `withContext` `user_id`. Both `reason` and `metadata` values pass through your configured `mask` callback.
-- **Idempotency & updates:** scores are last-writer-wins by `score_id`. When you omit `score_id` in the SDK, the SDK mints and returns a UUIDv7 (`cetra.uuid7()` / `uuid7()`); passing that same `score_id` again updates the score in place. Over the REST API (`POST /api/v1/scores` with an `ingest` key, or `POST /api/v1/projects/{project}/scores` with a `write` key, PAT, or session — up to 1,000 scores / 10 MiB per batch), omitting `score_id` causes the server to derive a deterministic UUIDv8 per `(project, target, name, source, author)` so repeated writes update the same record.
+- **Idempotency & updates:** scores are last-writer-wins by `score_id`. When you omit `score_id` in the SDK, the SDK mints and returns a UUIDv7 (`cetra.uuid7()` / `uuid7()`); passing that same `score_id` again updates the score in place. Over the [REST API](/docs/reference/api/overview/), omitting `score_id` deterministically updates the existing record for the same `(project, target, name, source, author)`.
 
 ## Collecting browser user feedback
 
@@ -114,14 +114,14 @@ const { ok } = await feedback({
 });
 ```
 
-- **Target scope:** `feedback()` takes `traceId` (and optional `spanId`), sent over the wire to `POST /api/public/feedback` as `trace_id` (and optional `span_id`) — sessions are not accepted on the public feedback endpoint. `name` defaults to `"user_feedback"`, `comment` is stored as `reason`, and `source` is recorded as `"end_user"`.
-- **Safe for browsers:** uses `keepalive: true`, never throws or retries, enforces a 4 KiB payload cap, responds with CORS headers (`Access-Control-Allow-Origin: *`), and rate-limits at 10 requests/second per `(public_key, client_IP)`. Resubmitting for the same `(target, name)` with the same public key updates the user's previous feedback in place.
+- **Target scope:** `feedback()` takes `traceId` (and optional `spanId`) — sessions are not supported on the public feedback endpoint. `name` defaults to `"user_feedback"`, `comment` is stored as `reason`, and `source` is recorded as `"end_user"`.
+- **Safe for browsers:** uses `keepalive: true`, never throws or retries, supports CORS, and is rate-limited per key and client IP. Resubmitting for the same `(target, name)` with the same public key updates the user's previous feedback in place.
 
 ## Score definitions
 
 Ad-hoc scores work out of the box without setup. When you want strict validation, consistent UI controls, or directional color-coding (and automatic **Bad scores** issue detection), create **Score definitions** under **Settings → Score definitions**:
 
-- **Schema fields:** unique `name` (up to 1,000 live definitions per project), immutable `data_type`, optional `description`, numeric `min_value` / `max_value` bounds, or 1–100 categorical `{ label, value? }` entries.
+- **Schema fields:** unique `name`, immutable `data_type`, optional `description`, numeric `min_value` / `max_value` bounds, or categorical `{ label, value? }` entries.
 - **Direction (`higher`, `lower`, `none`):** tells dashboards, badges, and issue sources which end of the scale is good. Setting `higher` or `lower` requires `min_value` + `max_value` on numeric definitions and a numeric `value` on every category of a categorical definition (boolean allows direction; text does not).
 - **Enforcement:** once a live definition exists for a name, every write (SDK, REST, browser feedback, evaluators) is validated against its type, bounds, and categories. Archiving a definition (`DELETE`) stops enforcing it without deleting historical scores, and you can restore it later.
 
@@ -135,12 +135,12 @@ When a team needs to systematically label dozens or hundreds of production trace
 
 ### Creating and populating queues
 
-- **Queue setup:** give the queue a name, an immutable target (`trace`, `span`, or `session`), optional Markdown **Instructions** (shown collapsible to reviewers), and 1–50 live score definitions in review order.
+- **Queue setup:** give the queue a name, an immutable target (`trace`, `span`, or `session`), optional Markdown **Instructions** (shown collapsible to reviewers), and the live score definitions in review order.
 - **Adding items:**
-  - Single or checked rows from **Traces**, **Spans**, or **Sessions** (`Add to queue`, 1–1,000 items per call, idempotent).
-  - Bulk by active filter (`Add matching to queue…` in the toolbar `⋯` menu, up to 10,000 items per call; evaluation traces are excluded).
-  - Directly from an **Issue** detail page (up to 1,000 recent occurrence traces).
-  - Programmatically via Python `client.annotation_queues` or TypeScript `client.annotationQueues` (`create`, `add_items` / `addItems`, auto-batched in chunks of 1,000).
+  - Single or checked rows from **Traces**, **Spans**, or **Sessions** (`Add to queue`, idempotent).
+  - Bulk by active filter (`Add matching to queue…` in the toolbar `⋯` menu; evaluation traces are excluded).
+  - Directly from an **Issue** detail page.
+  - Programmatically via Python `client.annotation_queues` or TypeScript `client.annotationQueues` (`create`, `add_items` / `addItems`).
 
 ### Reviewing without collisions
 
@@ -151,7 +151,7 @@ Annotation queues use a **single-completion with lease** workflow so multiple re
 - Completed and skipped items can still have their scores updated or be returned to `pending` via **Reopen**.
 
 <Aside>
-  A project can hold up to **100 annotation queues** (subject to your organization's plan limit) and **100,000 items per queue**. Reviewer actions require `Member` role or above via browser session or read-write personal access token (API keys can populate queues with `write` scope, but cannot complete reviews).
+  Reviewer actions require `Member` role or above via browser session or read-write personal access token (API keys can populate queues with `write` scope, but cannot complete reviews).
 </Aside>
 
 ## Next steps

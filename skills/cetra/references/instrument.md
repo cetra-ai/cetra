@@ -20,7 +20,7 @@ You can freely mix all of these in the same request — spans created while anot
 
 ## 1. Initialize once at startup
 
-Call `init` once when your process starts. Both SDKs read `CETRA_API_KEY`, `CETRA_BASE_URL` (default `http://localhost:8080`), `CETRA_ENVIRONMENT`, `CETRA_RELEASE`, `CETRA_CAPTURE_CONTENT`, `CETRA_SAMPLE_RATE`, and `CETRA_ENABLED` from the environment automatically.
+Call `init` once when your process starts. Both SDKs read `CETRA_API_KEY` and `CETRA_BASE_URL` (default `http://localhost:8080`) from the environment automatically, along with optional env vars for environment, release, content capture, and sampling.
 
 **Python**
 
@@ -188,7 +188,7 @@ If your service is written in Go, Java, Rust, .NET, or already exports through a
 | OTLP/HTTP | `http://<HOST>:8080/v1/traces` or `http://<HOST>:4318/v1/traces` | `Authorization: Bearer sk-cetra-…` |
 | OTLP/gRPC | `<HOST>:4317` | Metadata header `authorization: Bearer sk-cetra-…` |
 
-OTLP/HTTP accepts protobuf and JSON payloads with gzip, zstd, or deflate compression; OTLP/gRPC accepts protobuf with optional gzip compression. cetra stores traces only (`/v1/logs` and `/v1/metrics` return `200 OK` and drop payloads).
+cetra stores traces only (`/v1/logs` and `/v1/metrics` return `200 OK` and drop payloads). See the [OTLP reference](https://cetra.sh/docs/reference/otlp/) for accepted encodings and request limits.
 
 To make raw OpenTelemetry spans render as rich LLM calls (chat bubbles, tokens, and computed cost), set the standard `gen_ai.*` attributes — including `gen_ai.input.messages` and `gen_ai.output.messages`:
 

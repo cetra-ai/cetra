@@ -19,7 +19,7 @@ cetra is designed to run safely on private infrastructure with zero required out
 Sensitive credentials stored in `meta.db` — LLM connection API keys and extra headers, webhook evaluator secrets, alert channel configs, org OIDC client secrets, and SIEM audit stream configs — are encrypted with **AES-256-GCM** using row-bound associated data (`table:column:row_id`) so ciphertexts cannot be swapped across rows.
 
 - **Key source:** supply a 32-byte base64 key via `CETRA_ENCRYPTION_KEY` (or `encryption_key` in `cetra.toml`), or let cetra auto-generate `<data_dir>/secret.key` (`0600`) on first start.
-- **Verification & rotation:** startup verifies the key against `instance_settings['encryption.check']` and refuses to boot on a mismatch. Rotate keys offline with `cetra admin rotate-encryption-key` (see [Operate](/docs/self-hosting/operate/#rotating-the-encryption-key)).
+- **Verification & rotation:** startup verifies the key against a stored check value and refuses to boot on a mismatch. Rotate keys offline with `cetra admin rotate-encryption-key` (see [Operate](/docs/self-hosting/operate/#rotating-the-encryption-key)).
 
 ## SSRF egress protection
 

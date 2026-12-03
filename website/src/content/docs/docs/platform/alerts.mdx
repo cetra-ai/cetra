@@ -7,7 +7,7 @@ import { Aside } from "@astrojs/starlight/components";
 import platformAlerts from "../../../../assets/screenshots/platform-alerts.png";
 import Screenshot from "../../../../components/Screenshot.astro";
 
-Dashboards tell you what happened when you look; **Alerts** (`g` then `a`) notify your team automatically when error rates jump, latency degrades, daily spend crosses a threshold, a judge score drops, or an issue spikes. Alerts are part of cetra's MIT-licensed core and deliver to **Slack**, **signed webhooks**, or **email**.
+Dashboards tell you what happened when you look; **Alerts** (`g` then `a`) notify your team automatically when error rates jump, latency degrades, daily spend crosses a threshold, a judge score drops, or an issue spikes. Alerts deliver to **Slack**, **signed webhooks**, or **email**.
 
 <Screenshot
   src={platformAlerts}
@@ -27,8 +27,8 @@ Every alert rule evaluates one `metric` over a rolling `window` (`1m`, `5m`, `15
 | `score` | `avg` (default) or `pass_rate` (booleans only) of live trace/span scores matching `score_name` | `0.0..=1.0` for `pass_rate`; finite float for `avg`; optional `filter` | `10` |
 | `issue_occurrences` | Live occurrences of one `issue_id` or one `source_id` (including merged issues) | Count `>= 0.0`, windows **`15m`, `1h`, `6h`, `24h` only** (no `filter` or `min_count`) | — |
 
-- **Filters & default exclusions:** `filter` accepts any `traces` [Filter DSL](/docs/tracing/search-and-filters/) expression (up to 4,096 characters) and propagates to spans and scores by `trace_id`. Experiment traces are always excluded; reserved environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`) are excluded unless `filter` references `environment`.
-- **`min_count` noise protection:** for `error_rate`, `latency_p95`, and `score`, `min_count` (1–1,000,000) prevents low-traffic windows from firing false alarms. For `issue_occurrences`, zero occurrences is always a valid reading (never `no_data`), and `6h` or `24h` windows are recommended for LLM-clustered issue sources (whose refit runs every 6 hours).
+- **Filters & default exclusions:** `filter` accepts any `traces` [Filter DSL](/docs/tracing/search-and-filters/) expression and propagates to spans and scores by `trace_id`. Experiment traces are always excluded; reserved environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`) are excluded unless `filter` references `environment`.
+- **`min_count` noise protection:** for `error_rate`, `latency_p95`, and `score`, `min_count` prevents low-traffic windows from firing false alarms. For `issue_occurrences`, zero occurrences is always a valid reading (never `no_data`), and `6h` or `24h` windows are recommended for LLM-clustered issue sources (whose refit runs every 6 hours).
 
 ## Evaluation cadence and hysteresis
 
@@ -46,15 +46,15 @@ Alert events and issue digests are retained for **90 days**; delivery attempt lo
 
 ## Notification channels
 
-Configure channels once per project under **Settings → Notification channels** (`/<org>/<project>/settings/channels`, up to 20 channels per project and 10 channels per alert rule). Channel URLs, signing secrets, and custom headers are encrypted at rest and never returned in full by the API.
+Configure channels once per project under **Settings → Notification channels**. Channel URLs, signing secrets, and custom headers are encrypted at rest and never returned in full by the API.
 
 ### Slack
 
-Paste a Slack Incoming Webhook **`https://`** URL (up to 2,048 bytes). cetra sends a Block Kit message showing the project, metric, observed value, threshold, sample count, and direct **View rule** and **View traces** buttons.
+Paste a Slack Incoming Webhook **`https://`** URL. cetra sends a Block Kit message showing the project, metric, observed value, threshold, sample count, and direct **View rule** and **View traces** buttons.
 
 ### Webhooks
 
-Provide an `http://` or `https://` URL, a write-only `secret` (16–256 chars), and up to 10 optional custom headers. Every delivery sends `POST` with `Content-Type: application/json`, a unique `X-Cetra-Delivery: <delivery_uuid>` header, and an HMAC-SHA256 signature header:
+Provide an `http://` or `https://` URL, a write-only `secret`, and optional custom headers. Every delivery sends `POST` with `Content-Type: application/json`, a unique `X-Cetra-Delivery: <delivery_uuid>` header, and an HMAC-SHA256 signature header:
 
 ```text
 X-Cetra-Signature: t=<unix_seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw_body>")>
@@ -75,17 +75,17 @@ List 1 to 20 unique recipient addresses. Self-hosted servers require SMTP config
 
 ### Delivery retries and testing
 
-Use **Send test** (`POST /api/v1/projects/{project}/channels/{id}/test`, rate-limited to 5/min per user and 5/min per channel) to send a synchronous `alert.test` payload before attaching a channel to rules.
+Use **Send test** in the channel settings to send a synchronous `alert.test` payload before attaching a channel to rules.
 
-Live deliveries poll every 10 seconds (up to 4 concurrent sends, 10 s timeout). Transient failures (`408`, `429`, `5xx`, timeouts, SMTP connection/auth errors) retry up to **8 attempts** with exponential backoff (`30 s` → `1 m` → `2 m` → `4 m` → `8 m` → `16 m` → `32 m`, capped at 1 hour). Permanent `4xx` or SSRF rejections fail immediately; channels are never auto-disabled.
+Live deliveries retry transient failures (`408`, `429`, `5xx`, timeouts, SMTP connection/auth errors) up to **8 attempts** with exponential backoff up to 1 hour. Permanent `4xx` or SSRF rejections fail immediately; channels are never auto-disabled.
 
 ## Permissions and limits
 
 - **Permissions:** **Viewers** (and `read` API keys) can read rules, channels, and alert history. Creating, editing, deleting, or testing rules and channels requires **Member** role or above via browser session or read-write personal access token (project API keys cannot manage alerts).
-- **Limits:** up to **100 alert rules** and **20 channels** per project. On cetra Cloud, enabled alert rules per organization follow your plan (**1** on Free, **20** on Starter, **unlimited** on Pro and self-hosted).
+- **Limits:** up to **100 alert rules** and **20 channels** per project (see [Plans & licence](/docs/platform/plans-and-licence/) for Cloud plan limits).
 
 ## Next steps
 
 - [Online evaluation & issues](/docs/evaluation/online-evaluation-and-issues/) — connect issue sources to notification channels or create `issue_occurrences` alerts.
 - [Dashboards](/docs/tracing/dashboards/) — monitor the same error rate, latency, spend, and score curves visually.
-- [Plans & licence](/docs/platform/plans-and-licence/) — review Cloud plan alert caps vs. unlimited self-hosted alerts.
+- [Plans & licence](/docs/platform/plans-and-licence/) — review Cloud plan limits and self-hosted licence features.

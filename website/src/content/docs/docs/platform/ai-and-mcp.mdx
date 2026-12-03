@@ -15,7 +15,7 @@ cetra gives AI tools three distinct ways to work with your observability data an
 
 ## Querying traces from coding agents (cetra MCP server)
 
-Every cetra server (both cetra Cloud and self-hosted) exposes a stateless, **read-only** Streamable HTTP MCP endpoint at **`POST <base_url>/mcp`** (JSON responses, 1 MiB body limit).
+Every cetra server (both cetra Cloud and self-hosted) exposes a stateless, **read-only** Streamable HTTP MCP endpoint at **`POST <base_url>/mcp`**.
 
 ### Authentication and client setup
 
@@ -77,7 +77,7 @@ Replace `<YOUR_HOST>` with your Cloud region host (for example `eu1.cetra.sh` or
 | `list_prompts` / `get_prompt` | Lists project prompts and fetches a prompt by `label` (default `production`, or `latest`) or `version`. |
 | `list_issues` | Lists project issues (`open` default, `resolved`, `ignored`, `all`) with 7-day counts and links. |
 
-- **Guardrails & auditing:** limited to **60 requests/min** and **4 concurrent requests** per PAT. Tool outputs enforce a `max_chars` budget (default 20,000, configurable 1,000–100,000) and report cuts via `truncated: true`. Every project-scoped tool call writes an audit event (`query_sql` logs the query's SHA-256 hash, never raw SQL).
+- **Guardrails & auditing:** limited to **60 requests/min** and **4 concurrent requests** per PAT. Tool outputs enforce a `max_chars` budget (default 20,000) and report cuts via `truncated: true`. Every project-scoped tool call writes an audit event (`query_sql` logs the query's SHA-256 hash, never raw SQL).
 
 ## In-app AI Assistant
 
@@ -93,12 +93,12 @@ Press **`⌘I` / `Ctrl+I`** (or click **Ask AI** in the top bar) anywhere inside
 
 The Assistant is **off by default**. An organization **Admin** or **Owner** (browser session) enables it at **Organization Settings → Assistant** (`/<org>/settings/assistant`) by choosing an existing [organization LLM connection](/docs/evaluation/evaluators/#organization-llm-provider-connections) and a model that supports **tool calling**.
 
-- Saving with the Assistant enabled runs a synchronous tool-calling test (`ping` tool); if the model does not emit a tool call, nothing is saved (`400`).
+- Saving with the Assistant enabled runs a quick tool-calling test; if the model does not support tool calls, nothing is saved.
 - Turn off **Turn on the assistant** on the same page to disable it at any time.
 
 ### What the Assistant can do
 
-The Assistant has **24 strictly read-only tools** (19 inspection tools across traces, spans, sessions, scores, score definitions, SQL, dashboards, metrics, evaluators, online rules, alert rules, saved views, and project settings — plus **5 draft tools**):
+The Assistant uses strictly read-only inspection tools across traces, spans, sessions, scores, SQL, dashboards, evaluators, online rules, alert rules, saved views, and project settings — plus five **draft tools**:
 
 - `draft_filter`, `draft_sql`, `draft_dashboard`, `draft_evaluator` (checks and LLM judges only — webhooks cannot be drafted), and `draft_online_rule`.
 - Every draft is validated server-side and rendered with an **Apply** button. The Assistant **never** modifies project settings or writes data on its own.
@@ -110,9 +110,9 @@ The Assistant has **24 strictly read-only tools** (19 inspection tools across tr
 </Aside>
 
 - **Private per-user history:** conversations are stored in `meta.db` and visible **only to the user who created them** within that project. Tool results are automatically stubbed after **24 hours**, and conversations idle for **30 days** are deleted.
-- **Payload-free `cetra-assistant` traces:** each turn logs an internal trace in reserved environment `cetra-assistant` (not billed, hidden from default lists) containing only tool names, row counts, byte sizes, models, tokens, and error codes — **never** message text, tool arguments, or tool results.
+- **Payload-free `cetra-assistant` traces:** each turn logs an internal trace in reserved environment `cetra-assistant` (hidden from default lists) containing only tool names, row counts, byte sizes, models, tokens, and error codes — **never** message text, tool arguments, or tool results.
 - **Prompt injection defense:** the system prompt treats trace content as untrusted data, and the UI strips images and escapes raw HTML in rendered answers.
-- **RBAC & limits:** requires **Project Member** or above via **browser session** (Viewers, API keys, and PATs cannot chat). Rate-limited to **20 turns/min** and **2 in-flight turns** per user (**8** per org), up to 16 model calls / 32 tool calls / 10-minute deadline per turn, 100 conversations per user per project, and 200 messages per conversation.
+- **RBAC:** requires **Project Member** or above via **browser session** (Viewers, API keys, and PATs cannot chat).
 
 ## Feeding cetra docs to AI tools
 
@@ -123,11 +123,11 @@ cetra publishes its own documentation in agent-friendly formats with zero authen
   - `https://cetra.sh/llms-small.txt` — compact summary bundle.
   - `https://cetra.sh/llms-full.txt` — full documentation text.
 - **Per-page Markdown endpoints:** append `index.md` to any docs page (for example `https://cetra.sh/docs/get-started/quickstart/index.md`), or use the **Copy page** / **View as Markdown** buttons at the top of any docs page.
-- **Public Docs MCP server (`https://cetra.sh/mcp`):** a zero-auth, zero-logging Streamable HTTP MCP server hosted on `cetra.sh` exposing two read-only tools — `search_docs(query, limit?)` and `get_page(url)` (up to 100,000 chars) — with zero access to your traces or accounts:
+- **Public Docs MCP server (`https://cetra.sh/mcp`):** a zero-auth, zero-logging Streamable HTTP MCP server hosted on `cetra.sh` exposing two read-only tools — `search_docs` and `get_page` — with zero access to your traces or accounts:
   ```bash
   claude mcp add --transport http cetra-docs https://cetra.sh/mcp
   ```
-- **Coding-agent skill:** `npx @cetra-ai/cli@latest init` installs the MIT-licensed `cetra` skill (`.claude/skills/cetra/` and `.agents/skills/cetra/`) so coding agents know exact SDK APIs and verification queries automatically.
+- **Coding-agent skill:** `npx @cetra-ai/cli@latest init` installs the `cetra` skill (`.claude/skills/cetra/` and `.agents/skills/cetra/`) so coding agents know exact SDK APIs and verification queries automatically.
 
 ## Next steps
 

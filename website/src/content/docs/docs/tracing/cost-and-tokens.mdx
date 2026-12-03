@@ -97,15 +97,15 @@ Add custom prices whenever you have negotiated enterprise rates, fine-tuned mode
 
 <Screenshot src={modelPrices} label="Settings · Model prices" alt="Project Model prices settings showing negotiated project overrides, inherited organization prices, and the Which price applies live resolution tester." />
 
-Each scope supports up to **500 custom price rows**, configured via the UI or REST API (`POST /api/v1/projects/{project}/models`, `PATCH`/`DELETE /api/v1/projects/{project}/models/{id}`, and the matching `/api/v1/orgs/{org}/models[/{id}]` routes; requires an admin session or read-write personal access token — project API keys cannot write):
+Configure custom prices in the UI or via the [REST API](/docs/reference/api/overview/) (requires an admin session or read-write personal access token; project API keys cannot write):
 
-- **Model name & match pattern:** match an exact model name (default) or switch to a **Regular expression** (case-insensitive full match `^(?i:pattern)$`, up to 500 bytes — for example `ft:gpt-4o-mini:acme:.*`).
+- **Model name & match pattern:** match an exact model name (default) or switch to a case-insensitive **Regular expression** (for example `ft:gpt-4o-mini:acme:.*`).
 - **Provider (optional):** restrict the override to one canonical provider (such as `openai`, `aws.bedrock`, or `vllm`), or leave blank to match any provider.
 - **Valid from (optional):** schedule future or historical effective dates (RFC 3339). When a vendor changes pricing, add a second row with the new `valid_from` date instead of overwriting the old row.
 - **Rates (USD per 1M tokens):** set `price_input`, `price_output`, `price_cache_read`, `price_cache_write`, and `price_reasoning` (if omitted, reasoning tokens bill at `price_output`). At least one of `price_input` or `price_output` is required.
-- **Long-context tiers (up to 8):** define strictly increasing `min_input_tokens` thresholds for models whose rate steps up above a context window cutoff (such as 128k or 200k tokens).
+- **Long-context tiers:** define strictly increasing `min_input_tokens` thresholds for models whose rate steps up above a context window cutoff (such as 128k or 200k tokens).
 
-Use the **Which price applies?** resolver at the bottom of **Settings → Models** (or `GET /api/v1/projects/{project}/models/resolve?model=...&provider=...`) to test any `(model, provider)` pair and confirm which row wins before traffic hits it.
+Use the **Which price applies?** resolver at the bottom of **Settings → Models** to test any `(model, provider)` pair and confirm which row wins before traffic hits it.
 
 <Aside type="note">
   If an online LLM-judge evaluation rule carries a spend budget, cetra prevents deleting or editing a custom price row if doing so would leave that judge model without a resolvable price (`409 Conflict`).

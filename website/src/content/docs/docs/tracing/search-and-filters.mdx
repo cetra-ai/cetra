@@ -21,7 +21,7 @@ Start with the toolbar presets to isolate the most common slices in one click:
 - **Traces-only presets:** **Has score** (picks from your live score definitions → `has_score('<name>')`) and **Has issue** (picks from your 20 most recent open issues).
 - **Spans-only preset:** **LLM** (`span_kind = 'llm'`).
 
-The collapsible **Filters** rail on the left (resizable from 180 to 420 px) shows live facet counts and 20-bucket range histograms with p50/p95/p99 markers for numeric fields (`Duration`, `Cost`, `Tokens`, `Spans`, `Errors`, `LLM calls`). Only expanded sections query the backend, and checking multiple values in one facet combines them automatically.
+The collapsible **Filters** rail on the left shows live facet counts and range histograms with p50/p95/p99 markers for numeric fields (`Duration`, `Cost`, `Tokens`, `Spans`, `Errors`, `LLM calls`). Only expanded sections query the backend, and checking multiple values in one facet combines them automatically.
 
 ## Click-to-filter
 
@@ -76,8 +76,7 @@ attributes['http.response.status_code']::BIGINT >= 500
 - **Maps (`metadata`, `attributes`, `resource_attributes`):** always use bracket subscript with a string literal key (`metadata['customer']`), never dot notation (`metadata.customer`).
 - **Scores (`traces`, `spans`, `sessions` only):** `score('name')` returns the latest live numeric score, `score_label('name')` returns the latest label/text value, and `has_score('name')` tests presence. You can reference up to 8 distinct score names per filter.
 - **Casts:** `CAST(x AS T)` and `x::T` (`BIGINT`, `DOUBLE`, `VARCHAR`/`TEXT`/`STRING`, `BOOLEAN`, `TIMESTAMP`) are safe casts — unparseable values evaluate to `NULL` instead of failing the query.
-- **Allowed operators & functions:** `AND`, `OR`, `NOT`, `=`, `!=`/`<>`, `<`, `<=`, `>`, `>=`, `IS [NOT] NULL`, `IS [NOT] DISTINCT FROM`, `[NOT] IN`, `[NOT] BETWEEN`, `[NOT] LIKE`/`ILIKE`, `+ - * / %`, `@>`, plus `now()`, `lower`, `upper`, `length`, `coalesce`, `array_has`, `array_length`, `date_trunc`, `abs`, and the three score functions. Subqueries, regex operators, `CASE`, and JSON arrows (`->`) are not allowed in filters — use [SQL analytics](/docs/tracing/sql-analytics/) for those.
-- **Limits:** filters cap at 4 KiB and 128 operator tokens.
+- **Differences from SQL:** standard comparison, boolean, `IN`, `BETWEEN`, `LIKE`/`ILIKE`, and arithmetic operators work as expected, while subqueries, regex operators, `CASE`, and JSON arrows (`->`) are not allowed in filters — use [SQL analytics](/docs/tracing/sql-analytics/) for those.
 
 <Aside>
   **Default exclusions:** list views, facets, and dashboards hide reserved environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`) and experiment traces unless enabled in the toolbar **Include** menu. Referencing `environment` anywhere in your filter automatically lifts the reserved-environment exclusion (experiment exclusion still applies unless toggled).
@@ -89,10 +88,10 @@ For the full grammar and every column per view, see the [Filter language referen
 
 When you have a recurring filter, column layout, sort order, or time range — such as *"Production errors (24h)"* or *"High-latency Claude calls"* — save it from the view selector (**Default view**, or the active view name) in the toolbar.
 
-- **What gets saved:** time range (`range` or `from`/`to`), `filter`, `search`, `sort`/`order`, `eval`/`exp` include toggles, and visible `cols`. Ephemeral state (the currently open trace/span or Live mode) is excluded.
+- **What gets saved:** time range, filter, search, sort order, include toggles, and visible columns. Ephemeral state (the currently open trace/span or Live mode) is excluded.
 - **Private vs. shared:** views are private by default (any role, including Viewers, can create private views). **Members** and **Admins** can mark a view as **Shared** so everyone in the project sees it — and coding agents can list or query shared views over MCP.
 - **Defaults:** you can set one personal default and teams can set one project-wide shared default per page (`traces`, `spans`, `sessions`, `users`). Opening a list page with no URL parameters loads your personal default first, falling back to the project default.
-- **Editing:** modifying an active saved view displays a dot indicator in the menu so you can **Save**, **Save as…**, **Rename…**, **Discard changes**, or **Delete**. Each owner can store up to 1,000 views per project.
+- **Editing:** modifying an active saved view displays a dot indicator in the menu so you can **Save**, **Save as…**, **Rename…**, **Discard changes**, or **Delete**.
 
 ## Next steps
 

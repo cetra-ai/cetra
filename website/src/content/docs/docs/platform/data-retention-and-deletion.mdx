@@ -11,11 +11,11 @@ Whether you are bounding disk usage on a self-hosted server, cleaning up a noisy
 
 ## Project retention policies
 
-Configure automatic expiration under **Project Settings → General → Data retention** (`PATCH /api/v1/projects/{project}`, project `admin`; not on **Settings → Data**):
+Configure automatic expiration under **Project Settings → General → Data retention** (project `admin`):
 
 - **Default:** `null` (keep forever).
-- **Range:** **1 to 36,500 days** (free on self-hosted; on cetra Cloud, custom project retention requires the Pro plan's `retention_management` entitlement).
-- **Cloud visibility window vs. physical deletion:** on cetra Cloud, plans define a `data_access_days` visibility window (30 days on Free, 120 days on Starter, 5 years on Pro). Data older than the window is hidden from reads (upgrading reveals it), and physical deletion uses the **largest window of the last 30 days + 30 days** so downgrades never destroy data abruptly. Effective retention is `min(project.retention_days, org_cap)`.
+- **Range:** **1 to 36,500 days** (on cetra Cloud, custom project retention requires the `retention_management` entitlement — see [Plans & licence](/docs/platform/plans-and-licence/)).
+- **Cloud visibility window vs. physical deletion:** on cetra Cloud, plans define a `data_access_days` visibility window (see [Plans & licence](/docs/platform/plans-and-licence/)). Data older than the window is hidden from reads (upgrading reveals it), and physical deletion uses the **largest window of the last 30 days + 30 days** so downgrades never destroy data abruptly. Effective retention is `min(project.retention_days, org_cap)`.
 - **How sweeps run:** retention sweeps run **60 seconds after startup**, then **hourly**, and immediately when you update `retention_days`.
 - **Day-granular UTC expiration:** cetra drops whole daily storage partition files (`today_utc - effective_days`) across `spans`, `traces`, and `scores` without rewriting live files.
   - Traces drop whole on their anchor day. Judge traces and scores expire on their own day (so a late evaluation can briefly outlive its target trace).
@@ -40,7 +40,7 @@ Three deletion modes are available through the UI and `POST /api/v1/projects/{pr
 | `filter` | Traces toolbar `⋯` → **Delete matching…** | Filter DSL + search + time range (`[from, to)`), up to **100,000 matching traces** (preview first via `/deletions/preview`) | Project `admin` (session or `read, write` PAT; **never an API key**) |
 | `user` | End-user page or **Settings → Data** | All data for one `user_id` (1–255 bytes) | Project `admin` (session or `read, write` PAT; **never an API key**) |
 
-Track every request in **Project Settings → Data** (or org-wide including dropped projects via `GET /api/v1/orgs/{org}/deletions`). Each project allows up to **1,000 open** (unresolved/pending) deletions at once.
+Track every request in **Project Settings → Data** (or via the [REST API](/docs/reference/api/overview/)).
 
 ### How tombstones and physical erasure work
 
@@ -60,7 +60,7 @@ Because `user_id` is cetra's erasure key, submitting a `kind: "user"` deletion (
 5. **Dataset items** — hard-deletes **all versions** of any dataset item in the project whose `source_trace_id` is in the deleted trace scope.
 6. **Experiment items** referencing those traces or snapshotting a deleted dataset item revision.
 7. **Annotation queue items** targeting any deleted trace or resolved session.
-8. **Evaluation jobs** referencing the scope (plus a 24-hour in-memory `DeletionGuard` that intercepts in-flight judge jobs and spawns an automatic follow-up deletion if a judge trace raced with resolution).
+8. **Evaluation jobs** referencing the scope (in-flight judge runs that finish during deletion are caught and deleted automatically).
 9. **Issue candidates** referencing deleted traces.
 10. **Coding-agent contexts** for that user in the project.
 

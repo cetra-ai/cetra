@@ -53,7 +53,7 @@ Media blobs are content-addressed and isolated per project at `media/<project_id
 - **Storage backend:** stored durably on local disk (`<data_dir>/objects/media/<project_id>/<sha256>`) or in your configured S3-compatible object store (`<prefix>/media/<project_id>/<sha256>`), indexed in `catalog.db`.
 - **Automatic deduplication:** if the same system-prompt diagram, reference PDF, or audio clip appears across thousands of requests in a project, cetra writes the bytes once and only updates `last_seen_at` and `newest_span_start`.
 - **Mark-and-sweep garbage collection:** a daily background sweep (also triggered immediately after deletions) scans `media_refs` across all live spans in the project and deletes any unreferenced blob whose `last_seen_at` is older than a 1-hour grace window. Dropping a project deletes all of its media objects.
-- **API access:** authenticated callers with project view permissions can fetch blobs directly via `GET /api/v1/projects/{project}/media/{sha256}` (supports `Range: bytes=...` and returns `Cache-Control: private, max-age=31536000, immutable` with `Content-Security-Policy: sandbox` and `X-Content-Type-Options: nosniff`).
+- **API access:** authenticated callers with project view permissions can fetch blobs directly via `GET /api/v1/projects/{project}/media/{sha256}` (supports HTTP byte-range requests; security headers are detailed in [Security & telemetry](/docs/self-hosting/security-and-telemetry/)).
 
 ## Size thresholds and limits
 

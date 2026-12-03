@@ -17,12 +17,12 @@ Every query is automatically scoped to the active project (`project_id` is never
 
 | View | Grain | Time window column | Typical questions |
 |---|---|---|---|
-| `traces` | One row per trace (29 columns) | `start_time` | Daily spend, p95 latency by release, error rate by tag |
-| `spans` | One row per span (56 columns) | `start_time` | Model token/cost breakdown, TTFT percentiles, slowest tools |
-| `sessions` | Derived per `session_id` (11 columns) | via `traces.start_time` | Average turns per session, longest conversations |
-| `scores` | Live and historical score rows (23 columns) | `created_at` | Judge pass rate over time, score distributions by evaluator |
-| `experiment_items` | Experiment runs joined with dataset items (13 columns) | `created_at` | Prompt/model regression comparisons |
-| `dataset_items` | Versioned dataset items (10 columns) | none | Dataset coverage and source trace links |
+| `traces` | One row per trace | `start_time` | Daily spend, p95 latency by release, error rate by tag |
+| `spans` | One row per span | `start_time` | Model token/cost breakdown, TTFT percentiles, slowest tools |
+| `sessions` | Derived per `session_id` | via `traces.start_time` | Average turns per session, longest conversations |
+| `scores` | Live and historical score rows | `created_at` | Judge pass rate over time, score distributions by evaluator |
+| `experiment_items` | Experiment runs joined with dataset items | `created_at` | Prompt/model regression comparisons |
+| `dataset_items` | Versioned dataset items | none | Dataset coverage and source trace links |
 
 <Aside>
   Unlike list views and dashboards, **SQL applies no default exclusions** — `cetra-eval`, `cetra-playground`, `cetra-assistant`, and experiment traces are all included unless you filter them in your `WHERE` clause. On `scores`, add `WHERE NOT deleted` if you only want live scores.
@@ -106,7 +106,7 @@ In the SQL console, typing a `{name:Type}` placeholder automatically reveals a t
 
 ## Console features: tabs, charts, and exports
 
-- **Workspace:** open up to 20 tabs (persisted locally), press `⌘↵` / `Ctrl+Enter` to run, click **Format** to tidy SQL, or **Cancel** to abort an in-flight query on the server. Up to 50 recent runs stay in **History**, and the **Schema** sidebar lets you click any table, column, or function to insert it at the cursor. Five starter queries live under **Examples**.
+- **Workspace:** work across tabs, press `⌘↵` / `Ctrl+Enter` to run, click **Format** to tidy SQL, or **Cancel** to abort an in-flight query. Revisit recent runs in **History**, click any table, column, or function in **Schema** to insert it at the cursor, or start from **Examples**.
 - **Saved queries:** save personal or project-shared SQL queries (same permissions as list saved views) and share direct links (`?view=<uuid>`).
 - **Inspecting rows:** click any result row to open the **Row detail** drawer with per-column copy and **Copy row as JSON**.
 - **Charting results:** switch from **Table** to **Chart** to plot up to 1,000 points as a **Line** chart (auto-picked when a timestamp column is present) or **Bar** chart (when a text column is present), with up to 5 Y metrics or a **Split by** breakdown of up to 5 series.
@@ -151,7 +151,7 @@ npx @cetra-ai/cli query \
   </TabItem>
   <TabItem label="HTTP API">
 
-Send `POST /api/v1/projects/{project}/sql` (where `{project}` is `current` for a project API key, a project UUID, or URL-encoded `org-slug%2Fproject-slug`) with `{ "query", "params", "from", "to", "limit", "timeout_ms" }` and set the `Accept` header to choose the output format (`application/json`, `text/csv`, `application/x-ndjson`, or `application/vnd.apache.parquet`):
+Send `POST /api/v1/projects/current/sql` (or pass a project UUID or URL-encoded `org/project` slug) and set the `Accept` header for the output format (`application/json`, `text/csv`, `application/x-ndjson`, or `application/vnd.apache.parquet`):
 
 ```bash
 curl -sS -X POST "$CETRA_BASE_URL/api/v1/projects/current/sql" \

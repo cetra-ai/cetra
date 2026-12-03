@@ -12,7 +12,7 @@ Dashboards give your team a live operational view of a project — volume, error
 
 ## The built-in Overview dashboard
 
-Open **Dashboard** (`g` then `d`) to see the default 17-widget Overview layout:
+Open **Dashboard** (`g` then `d`) to see the default Overview layout:
 
 <Screenshot src={dashboardOverview} label="Dashboard · Overview" alt="Built-in Overview dashboard showing five top KPI number tiles with period-over-period deltas and time-series charts for traces, tokens, error rate, and scores." />
 
@@ -25,7 +25,7 @@ The Overview dashboard is not locked. Members can edit its layout or widgets in 
 
 Every dashboard shares a top toolbar that scopes all widgets simultaneously:
 
-- **Time range:** pick a preset (`15m`, `1h`, `6h`, `24h` default, `7d`, `30d`), a custom relative duration, or an absolute interval. Bucket widths choose automatically from `1m` to `1d` (targeting at most 60 buckets in the UI).
+- **Time range:** pick a preset (`15m`, `1h`, `6h`, `24h` default, `7d`, `30d`), a custom relative duration, or an absolute interval. Bucket widths are chosen automatically from `1m` to `1d`.
 - **Filter bar:** enter any `traces` [Filter DSL](/docs/tracing/search-and-filters/) expression (for example `environment = 'production' AND tags @> ['rag-v2']`). cetra applies it directly to `traces` widgets and via `trace_id` semi-join to `spans` and `scores` widgets.
 - **Group by:** slice the entire dashboard by `model`, `environment`, or `release` on the fly (up to 20 series; ignored by KPI number tiles, score widgets, and widgets that already define their own breakdown).
 - **Include menu:** toggle **Evaluation traces** (`cetra-eval`, `cetra-playground`, `cetra-assistant`) and **Experiment traces**, which are hidden by default.
@@ -38,7 +38,7 @@ Charts are interactive entry points into debugging:
 
 ## Building custom dashboards
 
-Unlike the [SQL console](/docs/tracing/sql-analytics/), dashboard widgets are built with a structured visual query builder rather than raw SQL. That keeps every widget fast, cached (10-second single-flight cache), and safe to filter or group dynamically from the dashboard toolbar.
+Unlike the [SQL console](/docs/tracing/sql-analytics/), dashboard widgets are built with a structured visual query builder rather than raw SQL. That keeps every widget fast, cached, and safe to filter or group dynamically from the dashboard toolbar.
 
 Open the dashboard switcher and click **New dashboard** to start from **Blank** or from one of four built-in templates: **Cost**, **Latency**, **Quality**, or **Coding agents**.
 
@@ -46,11 +46,11 @@ Open the dashboard switcher and click **New dashboard** to start from **Blank** 
 
 ### Widget types and chart options
 
-Dashboards use a **60-column grid** where Members can drag and resize widgets directly (changes save automatically outside Edit mode) or enter **Edit** mode to add, configure, duplicate, and save multiple widget changes atomically.
+Members can drag and resize widgets directly on the grid (changes save automatically outside Edit mode) or enter **Edit** mode to add, configure, duplicate, and save multiple widget changes atomically.
 
 Two widget kinds are available:
 
-1. **Heading** — a plain-text section label (1–100 characters) to separate groups of charts.
+1. **Heading** — a plain-text section label to separate groups of charts.
 2. **Chart** — backed by a structured query with live preview across six chart types:
 
 | Chart type | Shape | Best for | Notable options |
@@ -83,9 +83,9 @@ To monitor whether a new release raised cost or slowed down LLM responses:
 
 ## Permissions and limits
 
-All dashboards are **project-wide** — there are no private dashboards. **Viewers** and read API keys can view and query any dashboard; **Members** and **Admins** (using a browser session or read-write personal access token) can create, edit, duplicate, rename, and delete dashboards or customize/reset the Overview. Concurrent edits are guarded with optimistic versioning (`409` on conflict), and every dashboard change is written to the audit log.
+All dashboards are **project-wide** — there are no private dashboards. **Viewers** and read API keys can view and query any dashboard; **Members** and **Admins** (using a browser session or read-write personal access token) can create, edit, duplicate, rename, and delete dashboards or customize/reset the Overview. Concurrent edits are guarded against conflicts, and every dashboard change is written to the audit log.
 
-- Up to **100 dashboards** per project and **50 widgets** per dashboard (256 KiB definition JSON limit).
+- Up to **100 dashboards** per project and **50 widgets** per dashboard.
 - Widget queries share the standard **30-second** read timeout.
 
 <Aside>
