@@ -519,7 +519,7 @@ export interface paths {
         put?: never;
         /**
          * Create an org
-         * @description Needs a `control_plane` bearer token with the `orgs` scope. The id is the control plane's, and it is a UUIDv7. An existing id answers 200 with the stored org and changes nothing. A new id creates the org and makes the owner its owner: a new user is created verified without a password, and an existing user is reused. A disabled user or an instance admin cannot be the owner (422 `owner_not_allowed`). An id that is being deleted, or was deleted, answers 409 `conflict`; a deleted id is never reused. The slug is derived from the name; when it is taken, or the name has no ASCII letters or digits, a random suffix is added. When no free slug is found the call answers 503 `slug_unavailable`, which may be retried.
+         * @description Needs a `control_plane` bearer token with the `orgs` scope. The id is the control plane's, and it is a UUIDv7. An existing id answers 200 with the stored org and changes nothing. A new id creates the org and makes the owner its owner: a new user is created verified without a password, and an existing user is reused. A disabled user or an instance admin cannot be the owner (422 `owner_not_allowed`). An id that is being deleted, or was deleted, answers 409 `conflict`; a deleted id is never reused. The slug is derived from the name; when it is taken, or the name has no ASCII letters or digits, a random suffix is added. When no free slug is found the call answers 503 `slug_unavailable`, which may be retried. The org is created with its first project, "Default" (slug `default`).
          */
         post: operations["post_internal_org"];
         delete?: never;
@@ -1016,7 +1016,10 @@ export interface paths {
         /** List organizations */
         get: operations["list_orgs"];
         put?: never;
-        /** Create an organization */
+        /**
+         * Create an organization
+         * @description Creates the org and its first project in one transaction: named `project_name`, else "Default" with slug `default`. A derived org slug takes the first free of `<slug>`, `<slug>-2` … `<slug>-99`; an explicit slug that is taken answers 409.
+         */
         post: operations["post_org"];
         delete?: never;
         options?: never;
@@ -6012,6 +6015,11 @@ export interface components {
         CreateOrgRequest: {
             /** @description Display name. Trimmed to 1–100 characters. */
             name: string;
+            /**
+             * @description Name of the org's first project. Trimmed to 1–100 characters; its slug is derived from
+             *     it. Absent names it "Default", slug `default` (D-FR-1).
+             */
+            project_name?: string;
             /** @description URL slug. Absent derives one from the name. */
             slug?: string;
         };
@@ -6156,6 +6164,19 @@ export interface components {
             accept_url: string;
             /** @description The pending invitation. */
             invite: components["schemas"]["Invite"];
+        };
+        /** @description `POST /api/v1/orgs`: the new org, the caller's role (owner) and its first project (D-FR-1). */
+        CreatedOrg: {
+            /** @description Org id. */
+            id: components["schemas"]["OrgId"];
+            /** @description Display name. */
+            name: string;
+            /** @description The org's first project. */
+            project: components["schemas"]["Project"];
+            /** @description The caller's role: always `owner`. */
+            role: components["schemas"]["OrgRole"];
+            /** @description URL slug. */
+            slug: string;
         };
         /** @description `POST /api/v1/me/tokens`. The response is the only place the secret appears. */
         CreatedPersonalToken: {
@@ -15931,13 +15952,13 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The new organization. The caller is its owner. */
+            /** @description The new organization, with its first project. The caller is its owner. */
             201: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["OrgMembership"];
+                    "application/json": components["schemas"]["CreatedOrg"];
                 };
             };
             /** @description The request is malformed or a filter is invalid. */

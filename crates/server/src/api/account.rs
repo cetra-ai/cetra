@@ -111,6 +111,21 @@ pub struct OrgMembership {
     pub role: OrgRole,
 }
 
+/// `POST /api/v1/orgs`: the new org, the caller's role (owner) and its first project (D-FR-1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CreatedOrg {
+    /// Org id.
+    pub id: OrgId,
+    /// URL slug.
+    pub slug: String,
+    /// Display name.
+    pub name: String,
+    /// The caller's role: always `owner`.
+    pub role: OrgRole,
+    /// The org's first project.
+    pub project: Project,
+}
+
 /// Role on an org, and the caller's effective role on a project.
 ///
 /// Spec 04 `org_members.role` and spec 08 § Authorization. `none` is not a response value:
@@ -300,6 +315,10 @@ pub struct CreateOrgRequest {
     /// URL slug. Absent derives one from the name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slug: Option<String>,
+    /// Name of the org's first project. Trimmed to 1–100 characters; its slug is derived from
+    /// it. Absent names it "Default", slug `default` (D-FR-1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
 }
 
 /// `PATCH /api/v1/orgs/{org}`. The slug does not change.

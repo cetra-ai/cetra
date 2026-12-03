@@ -9,7 +9,7 @@ use cetra_core::ids::OrgId;
 use crate::api::account::OrgRole;
 use crate::api::deletions::Deletion;
 use crate::api::internal::{CreateInternalOrgRequest, InternalOrg, InternalOwner};
-use crate::audit::catalog::OrgAction;
+use crate::audit::catalog::{OrgAction, ProjectAction};
 use crate::audit::{self, Event, TargetKind};
 use crate::auth::principal::Principal;
 use crate::deletion::request_org_drop;
@@ -20,6 +20,7 @@ use crate::meta::deletions::{ActorKind, org_drop_exists_tx, org_drop_of};
 use crate::meta::members::add_org_member;
 use crate::meta::orgs::{self, OrgRow, org_by_id, org_by_id_tx};
 use crate::meta::personal_tokens::revoke_user_tokens;
+use crate::meta::projects::{self, FIRST_PROJECT_NAME, FIRST_PROJECT_SLUG};
 use crate::meta::users::EmailVerifiedVia;
 use crate::meta::users::{
     NewUser, insert_user, normalize_email, set_email_verified, set_password_hash, user_by_email_tx,
@@ -150,9 +151,23 @@ async fn create_org(
                     }
                 };
                 add_org_member(conn, org.id, owner.id, OrgRole::Owner, now).await?;
+                let project = projects::insert_project(
+                    conn,
+                    org.id,
+                    FIRST_PROJECT_NAME,
+                    FIRST_PROJECT_SLUG,
+                    None,
+                    now,
+                )
+                .await?;
                 let event = Event::new(OrgAction::Created)
                     .org(id)
                     .target(TargetKind::Org, id);
+                audit::record(conn, &ctx, event, now).await?;
+                let event = Event::new(ProjectAction::Created)
+                    .org(id)
+                    .project(project.id)
+                    .target(TargetKind::Project, project.id);
                 audit::record(conn, &ctx, event, now).await?;
                 Ok(Outcome::Created(org, revoked))
             })
@@ -335,19 +350,32 @@ mod tests {
         assert!(!logs.contains("Acme Cloud"));
         let rows: Vec<(String, String, Option<String>, Option<String>)> = sqlx::query_as(
             "SELECT action, actor_kind, org_id, target_id FROM audit_events \
-             WHERE action = 'org.created'",
+             WHERE action IN ('org.created', 'project.created') ORDER BY seq",
         )
         .fetch_all(app.state.meta.reader())
         .await
         .unwrap();
+        let project_id: String = sqlx::query_scalar("SELECT id FROM projects WHERE org_id = ?")
+            .bind(id.to_string())
+            .fetch_one(app.state.meta.reader())
+            .await
+            .unwrap();
         assert_eq!(
             rows,
-            vec![(
-                "org.created".to_owned(),
-                "control_plane".to_owned(),
-                Some(id.to_string()),
-                Some(id.to_string()),
-            )]
+            vec![
+                (
+                    "org.created".to_owned(),
+                    "control_plane".to_owned(),
+                    Some(id.to_string()),
+                    Some(id.to_string()),
+                ),
+                (
+                    "project.created".to_owned(),
+                    "control_plane".to_owned(),
+                    Some(id.to_string()),
+                    Some(project_id),
+                ),
+            ]
         );
 
         let user = user_by_email(app.state.meta.reader(), "new@example.com")
@@ -357,7 +385,7 @@ mod tests {
         assert!(user.email_verified_at.is_some());
         assert!(user.password_hash.is_none());
         assert_eq!(user.name.as_deref(), Some("New Owner"));
-        assert_eq!(project_count_for(&app, id).await, 0);
+        assert_eq!(project_count_for(&app, id).await, 1);
         let owner: String =
             sqlx::query_scalar("SELECT role FROM org_members WHERE org_id = ? AND user_id = ?")
                 .bind(id.to_string())
@@ -765,5 +793,63 @@ mod tests {
         )
         .await;
         assert_eq!(fresh.status, 201);
+    }
+
+    #[tokio::test]
+    async fn provisioning_creates_the_default_project() {
+        let app = TestApp::new().await;
+        let id = Uuid::now_v7();
+        let created = create(
+            &app,
+            "orgs",
+            &body(id, "Acme Cloud", "default-project@example.com", None),
+        )
+        .await;
+        assert_eq!(created.status, 201);
+        let projects = projects::projects_of_org(app.state.meta.reader(), OrgId::from_uuid(id))
+            .await
+            .unwrap();
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].slug, "default");
+        assert_eq!(projects[0].name, "Default");
+        let actors: Vec<String> = sqlx::query_scalar(
+            "SELECT actor_kind FROM audit_events WHERE action = 'project.created'",
+        )
+        .fetch_all(app.state.meta.reader())
+        .await
+        .unwrap();
+        assert_eq!(actors, vec!["control_plane".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn a_retry_creates_no_second_project() {
+        let app = TestApp::new().await;
+        let id = Uuid::now_v7();
+        let request = body(id, "Retry Project", "retry-project@example.com", None);
+        assert_eq!(create(&app, "orgs", &request).await.status, 201);
+        assert_eq!(create(&app, "orgs", &request).await.status, 200);
+        assert_eq!(project_count_for(&app, id).await, 1);
+        let records: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM audit_events WHERE action = 'project.created'",
+        )
+        .fetch_one(app.state.meta.reader())
+        .await
+        .unwrap();
+        assert_eq!(records, 1);
+    }
+
+    #[tokio::test]
+    async fn a_refused_owner_creates_no_project() {
+        let app = TestApp::new().await;
+        app.seed().await;
+        let id = Uuid::now_v7();
+        let refused = create(
+            &app,
+            "orgs",
+            &body(id, "Ada Owned", "ada@example.com", None),
+        )
+        .await;
+        assert_eq!(refused.status, 422);
+        assert_eq!(project_count_for(&app, id).await, 0);
     }
 }
