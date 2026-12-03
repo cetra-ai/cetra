@@ -1,11 +1,5 @@
 import { beforeEach, expect, it } from "vitest";
-import {
-  clearHistory,
-  HISTORY_MAX,
-  historyLabel,
-  pushHistory,
-  readHistory,
-} from "@/lib/sql/history";
+import { clearHistory, HISTORY_MAX, pushHistory, readHistory } from "@/lib/sql/history";
 
 const REF = "acme/support-bot";
 const T0 = "2026-01-01T00:00:00.000Z";
@@ -60,10 +54,4 @@ it("clears the history of one project", () => {
   pushHistory(REF, { query: "A", params: {}, ranAt: T0 });
   clearHistory(REF);
   expect(readHistory(REF)).toEqual([]);
-});
-
-it("labels a run by its first non-empty line", () => {
-  expect(historyLabel("\n  SELECT 1  \nFROM t")).toBe("SELECT 1");
-  const long = "x".repeat(70);
-  expect(historyLabel(long)).toBe(`${"x".repeat(59)}…`);
 });

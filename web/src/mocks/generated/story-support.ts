@@ -419,10 +419,205 @@ function supportMarks(
   return marks;
 }
 
+const HERO_ERROR_QUESTION = "How can I export my traces to a CSV file?";
+const HERO_ERROR_ANSWER = [
+  "Export from the Traces page, or call the export endpoint for large ranges.",
+  "",
+  "- Filter the traces you need",
+  "- Choose Export and then CSV",
+  "- Use the API for ranges over 100,000 traces",
+].join("\n");
+
+/**
+ * The homepage hero support trace (`a000000000000000000000000000000b`): the primary LLM call
+ * (`draft answer (claude-sonnet-4-5)`, span `0000000b00000009`) hits `429 rate_limit_exceeded`
+ * after 1.12 s, triggering `draft answer (fallback, gpt-4.1)` which succeeds and adds ~2.2 s of
+ * silent latency.
+ */
+export const SUPPORT_HERO_ERROR_SHOWCASE: Showcase = {
+  index: 11,
+  ageMs: 90_000,
+  service: "support-bot",
+  user: "user-012",
+  tags: ["email", "llm-fallback"],
+  models: ["claude-sonnet-4-5", "gpt-4.1", "claude-haiku-4-5", "gpt-4.1-mini"],
+  scores: [
+    { name: "correctness", source: "llm_judge", value: { data_type: "numeric", value: 0.9 } },
+    { name: "relevance", source: "human", value: { data_type: "boolean", value: true } },
+  ],
+  spans: [
+    { name: "support-agent", kind: "agent", from: 0, to: 6_840 },
+    { name: "prompt-injection check", kind: "guardrail", parent: 0, from: 20, to: 130 },
+    {
+      name: "classify intent",
+      kind: "llm",
+      parent: 0,
+      from: 140,
+      to: 520,
+      model: "claude-haiku-4-5",
+      provider: "anthropic",
+      inputTokens: 412,
+      outputTokens: 9,
+      cost: 0.000457,
+      ttftMs: 290,
+    },
+    { name: "retrieve docs", kind: "retriever", parent: 0, from: 540, to: 1_360 },
+    { name: "vector search", kind: "retriever", parent: 3, from: 560, to: 1_060 },
+    {
+      name: "rerank",
+      kind: "reranker",
+      parent: 3,
+      from: 1_070,
+      to: 1_350,
+      model: "rerank-v3.5",
+      provider: "cohere",
+    },
+    {
+      name: "plan",
+      kind: "llm",
+      parent: 0,
+      from: 1_380,
+      to: 2_260,
+      model: "claude-sonnet-4-5",
+      provider: "anthropic",
+      inputTokens: 1_840,
+      outputTokens: 142,
+      cost: 0.00765,
+      ttftMs: 390,
+    },
+    { name: "check_export_limits", kind: "tool", parent: 0, from: 2_280, to: 2_890 },
+    {
+      name: "draft answer (claude-sonnet-4-5)",
+      kind: "llm",
+      parent: 0,
+      from: 2_910,
+      to: 4_030,
+      model: "claude-sonnet-4-5",
+      provider: "anthropic",
+      status: "error",
+      statusMessage: "429 rate_limit_exceeded",
+      prompt: { name: "support-reply", version: 2 },
+    },
+    {
+      name: "draft answer (fallback, gpt-4.1)",
+      kind: "llm",
+      parent: 0,
+      from: 4_050,
+      to: 6_230,
+      model: "gpt-4.1",
+      provider: "openai",
+      inputTokens: 2_380,
+      outputTokens: 224,
+      cost: 0.00655,
+      ttftMs: 410,
+      prompt: { name: "support-reply", version: 2 },
+    },
+    { name: "pii scrub", kind: "guardrail", parent: 0, from: 6_240, to: 6_310 },
+    {
+      name: "judge helpfulness",
+      kind: "evaluator",
+      parent: 0,
+      from: 6_320,
+      to: 6_830,
+      model: "gpt-4.1-mini",
+      provider: "openai",
+      inputTokens: 710,
+      outputTokens: 48,
+      cost: 0.00036,
+    },
+  ],
+  story: {
+    inputPreview: HERO_ERROR_QUESTION,
+    outputPreview: "Export from the Traces page, or call the export endpoint for large ranges.",
+    payloads: [
+      { input: textPayload(HERO_ERROR_QUESTION), output: textPayload(HERO_ERROR_ANSWER) },
+      {
+        input: textPayload(HERO_ERROR_QUESTION),
+        output: jsonPayload({ safe: true, score: 0.01 }),
+      },
+      chatPayloads(
+        "Classify the support question into one label: billing, export, auth, other.",
+        HERO_ERROR_QUESTION,
+        "export",
+      ),
+      {
+        input: jsonPayload({ query: HERO_ERROR_QUESTION, top_k: 4 }),
+        output: jsonPayload({
+          documents: [
+            {
+              id: "export.md",
+              score: 0.93,
+              text: "CSV exports support up to 100,000 traces per job.",
+            },
+            { id: "api-export.md", score: 0.87, text: "For larger exports, use the cursor API." },
+          ],
+        }),
+      },
+      {
+        input: jsonPayload({ top_k: 8, namespace: "help-center" }),
+        output: jsonPayload({ matches: ["export.md", "api-export.md", "plans.md"] }),
+      },
+      {
+        input: jsonPayload({ query: HERO_ERROR_QUESTION, candidates: 8 }),
+        output: jsonPayload({ top: ["export.md", "api-export.md"] }),
+      },
+      chatPayloads(
+        "Decide which account tools to call before drafting an answer.",
+        HERO_ERROR_QUESTION,
+        "Call check_export_limits for user-012.",
+      ),
+      {
+        input: jsonPayload({ org: "acme", plan: "pro" }),
+        output: jsonPayload({ max_csv_rows: 100_000, api_cursor: true }),
+      },
+      {
+        input: {
+          format: "messages",
+          value: [
+            { role: "system", parts: [{ type: "text", content: SUPPORT_AGENT_SYSTEM }] },
+            { role: "user", parts: [{ type: "text", content: HERO_ERROR_QUESTION }] },
+          ],
+        },
+        output: jsonPayload({
+          error: "rate_limit_exceeded",
+          status: 429,
+          provider: "anthropic",
+          model: "claude-sonnet-4-5",
+          retry_after_ms: 1120,
+          fallback_model: "gpt-4.1",
+        }),
+        error: {
+          type: "RateLimitError",
+          message: "429 rate_limit_exceeded",
+          stacktrace:
+            "RateLimitError: 429 rate_limit_exceeded (anthropic/claude-sonnet-4-5, org token limit)\n    at complete (llm/anthropic.ts:84:15)\n    at draftWithFallback (agent/answer.ts:47:11)",
+        },
+      },
+      chatPayloads(SUPPORT_AGENT_SYSTEM, HERO_ERROR_QUESTION, HERO_ERROR_ANSWER),
+      {
+        input: textPayload(HERO_ERROR_ANSWER),
+        output: jsonPayload({ redacted: false, entities: [] }),
+      },
+      {
+        input: jsonPayload({
+          question: HERO_ERROR_QUESTION,
+          answer: HERO_ERROR_ANSWER,
+          fallback_used: true,
+        }),
+        output: jsonPayload({
+          correctness: 0.9,
+          reason:
+            "Covers CSV export steps and the 100k row limit accurately after gpt-4.1 fallback.",
+        }),
+      },
+    ],
+  },
+};
+
 /** The support story's profile: the M16 support profile with the conversation and the marks (M17, P2). */
 export const SUPPORT_STORY_PROFILE: Profile = {
   ...SUPPORT_PROFILE,
-  showcases: [...SUPPORT_PROFILE.showcases, ...SESSION_SHOWCASES],
+  showcases: [...SUPPORT_PROFILE.showcases, ...SESSION_SHOWCASES, SUPPORT_HERO_ERROR_SHOWCASE],
   marks: supportMarks,
 };
 

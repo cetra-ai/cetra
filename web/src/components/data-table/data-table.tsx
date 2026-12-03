@@ -16,7 +16,6 @@ import {
   useTable,
 } from "@tanstack/react-table";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { cn } from "cn";
 import { ArrowDown, ArrowUp, Loader2, type LucideIcon } from "lucide-react";
 import {
   type KeyboardEvent,
@@ -37,6 +36,7 @@ import {
 } from "@/components/data-table/column-size";
 import { ROW_HEIGHTS, useRowHeight } from "@/components/theme-provider";
 import { Checkbox } from "@/components/ui/checkbox";
+import { cn } from "@/lib/cn";
 import type { RowAnchor } from "@/lib/list-return";
 import { matchesBinding } from "@/lib/shortcuts";
 
@@ -56,8 +56,8 @@ const features = tableFeatures({
 
 export type DataTableColumn<Row extends RowData> = ColumnDef<typeof features, Row>;
 
-/** The compact row height, which tests use. Components use `useRowHeight()`, which follows the density. */
-export const ROW_HEIGHT = ROW_HEIGHTS.compact;
+/** The default row height, which tests use. Components use `useRowHeight()`, which follows the density. */
+export const ROW_HEIGHT = ROW_HEIGHTS.default;
 const OVERSCAN = 14;
 const FETCH_AHEAD = 20;
 /** Pointer travel, in px, that turns a press on a header into a column drag. */
@@ -613,7 +613,7 @@ export function DataTable<Row extends RowData>({
           <div
             role="row"
             aria-rowindex={1}
-            className="grid h-row w-full shrink-0 items-center border-b bg-surface select-none text-caption font-medium tracking-wide text-muted-foreground uppercase"
+            className="grid h-row w-full shrink-0 items-center border-b bg-surface select-none text-caption font-medium text-muted-foreground"
             style={{ gridTemplateColumns: template, minWidth: totalWidth }}
           >
             {selectable ? (
@@ -657,7 +657,7 @@ export function DataTable<Row extends RowData>({
                       : undefined
                   }
                   className={cn(
-                    "relative flex h-full min-w-0 items-center px-2",
+                    "relative flex h-full min-w-0 items-center px-cell-px",
                     header.column.columnDef.meta?.align === "right" && "justify-end",
                     reorderDrag?.id === header.column.id && "bg-muted",
                   )}
@@ -666,7 +666,7 @@ export function DataTable<Row extends RowData>({
                     <button
                       type="button"
                       id={`${tableId}-${header.id}-label`}
-                      className="inline-flex min-w-0 items-center gap-1 uppercase hover:text-foreground"
+                      className="inline-flex min-w-0 items-center gap-1 hover:text-foreground"
                       onClick={() => {
                         if (suppressClick.current) {
                           suppressClick.current = false;
@@ -755,7 +755,7 @@ export function DataTable<Row extends RowData>({
               height: virtualizer.getTotalSize() + (isFetchingNextPage ? rowHeight : 0),
               // Faint row lines show where rows are not rendered yet, so blank space looks like empty rows.
               backgroundImage:
-                "linear-gradient(to bottom, transparent calc(var(--row-height) - 1px), color-mix(in oklab, var(--border) 60%, transparent) 0)",
+                "linear-gradient(to bottom, transparent calc(var(--row-height) - 1px), var(--row-line) 0)",
               backgroundSize: "100% var(--row-height)",
             }}
           >
@@ -791,7 +791,7 @@ export function DataTable<Row extends RowData>({
               <div
                 role="row"
                 aria-rowindex={rows.length + 2}
-                className="absolute right-0 left-0 flex items-center px-2 text-muted-foreground"
+                className="absolute right-0 left-0 flex items-center px-cell-px text-muted-foreground"
                 style={{ top: virtualizer.getTotalSize(), height: rowHeight }}
               >
                 <Loader2 className="size-3 animate-spin" />
@@ -851,7 +851,7 @@ function BodyRowView<TData extends RowData>({
       aria-selected={selected}
       data-focused={focused ? "" : undefined}
       className={cn(
-        "absolute top-0 grid w-full items-center border-b border-border/60",
+        "absolute top-0 grid w-full items-center",
         selected ? "bg-selection shadow-[inset_2px_0_0_var(--primary)]" : "hover:bg-row-hover",
         focused && !selected && "bg-row-hover",
         tone === "error" && "shadow-[inset_2px_0_0_var(--status-error)]",
@@ -891,7 +891,7 @@ function BodyRowView<TData extends RowData>({
           key={cell.id}
           role="gridcell"
           className={cn(
-            "min-w-0 truncate px-2",
+            "min-w-0 truncate px-cell-px",
             cell.column.columnDef.meta?.align === "right" && "text-right",
             cell.column.columnDef.meta?.mono && "font-mono",
           )}

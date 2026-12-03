@@ -1,6 +1,6 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
-import { FileText, Plus } from "lucide-react";
+import { FileText, Plus, Search } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { $api } from "@/api/client";
 import { promptSettingsQuery, promptsInit } from "@/api/queries-prompts";
@@ -167,6 +167,7 @@ function PromptsPage() {
                 type="button"
                 variant="outline"
                 size="sm"
+                className="font-normal text-foreground/80 hover:text-foreground"
                 disabled={!canProtect}
                 onClick={() => {
                   setProtecting(true);
@@ -184,18 +185,28 @@ function PromptsPage() {
           </>
         }
       >
-        <Input
-          aria-label="Search prompts"
-          placeholder="Search by name"
-          value={text}
-          onChange={(event) => {
-            typing.current = true;
-            setText(event.target.value);
-          }}
-          className="h-7 w-56 text-body"
-        />
+        <div className="relative">
+          <Search
+            aria-hidden="true"
+            className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+          />
+          <Input
+            aria-label="Search prompts"
+            placeholder="Search by name"
+            value={text}
+            onChange={(event) => {
+              typing.current = true;
+              setText(event.target.value);
+            }}
+            className="h-7 w-56 border-border/50 bg-foreground/[0.04] pl-8 text-caption md:text-caption"
+          />
+        </div>
         <Select value={label ?? ALL} onValueChange={setLabel}>
-          <SelectTrigger aria-label="Label" size="sm" className="w-44 text-body">
+          <SelectTrigger
+            aria-label="Label"
+            size="sm"
+            className="w-44 border-border/50 bg-foreground/[0.04] text-body"
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -208,7 +219,11 @@ function PromptsPage() {
           </SelectContent>
         </Select>
         <Select value={tag ?? ALL} onValueChange={setTag}>
-          <SelectTrigger aria-label="Tag" size="sm" className="w-44 text-body">
+          <SelectTrigger
+            aria-label="Tag"
+            size="sm"
+            className="w-44 border-border/50 bg-foreground/[0.04] text-body"
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -238,21 +253,23 @@ function PromptsPage() {
           />
         )
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col px-3 py-3">
-          <DataTable
-            tableId="prompts"
-            ariaLabel="Prompts"
-            columns={PROMPT_COLUMNS}
-            rows={rows}
-            getRowId={(row) => row.id}
-            onActivate={(row) => {
-              openPrompt(row.name);
-            }}
-            hasNextPage={query.hasNextPage}
-            isFetchingNextPage={query.isFetchingNextPage}
-            fetchNextPage={fetchNextPage}
-            emptyState={null}
-          />
+        <div className="flex min-h-0 flex-1 flex-col p-3">
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-border/75 bg-card card-elevated">
+            <DataTable
+              tableId="prompts"
+              ariaLabel="Prompts"
+              columns={PROMPT_COLUMNS}
+              rows={rows}
+              getRowId={(row) => row.id}
+              onActivate={(row) => {
+                openPrompt(row.name);
+              }}
+              hasNextPage={query.hasNextPage}
+              isFetchingNextPage={query.isFetchingNextPage}
+              fetchNextPage={fetchNextPage}
+              emptyState={null}
+            />
+          </div>
         </div>
       )}
       <NewPromptDialog

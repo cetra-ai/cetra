@@ -44,6 +44,7 @@ import { Filmstrip } from "@/components/trace/filmstrip";
 import { SplitPane } from "@/components/trace/split-pane";
 import { TraceView } from "@/components/trace/trace-view";
 import { Button } from "@/components/ui/button";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { appendFilter } from "@/lib/dsl/dsl";
 import { formatDuration } from "@/lib/format";
@@ -115,13 +116,19 @@ function SpansPage() {
     },
     [navigate, org, project],
   );
-  const { hold, carried } = useDefaultSavedView("spans", search, applyDefault, "spans");
+  const { hold, carried, dismissNotice } = useDefaultSavedView(
+    "spans",
+    search,
+    applyDefault,
+    "spans",
+  );
   useEffect(() => {
     if (!hold) {
       writeListContext(org, project, "spans", search);
     }
   }, [hold, org, project, search]);
   function clearCarried() {
+    dismissNotice();
     void navigate({
       to: "/$org/$project/spans",
       params: { org, project },
@@ -429,39 +436,35 @@ function SpansPage() {
                   }
                   views={<SavedViewsMenu kind="spans" search={search} onApply={applyView} />}
                   actions={
-                    <>
-                      {checkedIds.size > 0 ? (
-                        <DisabledReason reason={queueReason}>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            disabled={queueReason !== undefined}
-                            onClick={() => {
-                              setQueueItems(spanItems(checkedIds));
-                              setQueueOpen(true);
-                            }}
-                          >
-                            {`Add ${checkedIds.size} to queue`}
-                          </Button>
-                        </DisabledReason>
-                      ) : null}
-                      <DisabledReason reason={matchingQueueReason}>
+                    checkedIds.size > 0 ? (
+                      <DisabledReason reason={queueReason}>
                         <Button
                           type="button"
                           variant="outline"
                           size="sm"
-                          disabled={matchingQueueReason !== undefined}
+                          disabled={queueReason !== undefined}
                           onClick={() => {
-                            setMatchOpen(true);
+                            setQueueItems(spanItems(checkedIds));
+                            setQueueOpen(true);
                           }}
                         >
-                          Add matching to queue…
+                          {`Add ${checkedIds.size} to queue`}
                         </Button>
                       </DisabledReason>
-                    </>
+                    ) : undefined
                   }
-                  loaded={list.data ? rows.length : undefined}
+                  moreActions={
+                    <DisabledReason reason={matchingQueueReason} className="block w-full">
+                      <DropdownMenuItem
+                        disabled={matchingQueueReason !== undefined}
+                        onSelect={() => {
+                          setMatchOpen(true);
+                        }}
+                      >
+                        Add matching to queue…
+                      </DropdownMenuItem>
+                    </DisabledReason>
+                  }
                 />
                 <AddToQueueDialog
                   open={queueOpen}
@@ -485,8 +488,9 @@ function SpansPage() {
                   }}
                 />
                 <div className="flex min-h-0 flex-1">
-                  {facetsOpen && !hold ? (
+                  {!hold ? (
                     <FacetPanel
+                      open={facetsOpen}
                       view="spans"
                       filter={search.filter ?? ""}
                       onFilter={(text) => {
@@ -506,77 +510,82 @@ function SpansPage() {
                         <p className="text-body text-destructive">{filterMessage(filterError)}</p>
                       </div>
                     ) : !hold && list.data && !(list.isPlaceholderData && rows.length === 0) ? (
-                      <DataTable
-                        tableId="spans"
-                        ariaLabel="Spans"
-                        columns={tableColumns}
-                        rows={rows}
-                        getRowId={(row) => `${row.trace_id}:${row.span_id}`}
-                        selectedRowId={selectedRowId}
-                        checkedIds={checkedIds}
-                        onCheckedChange={(ids) => {
-                          setSelection({ key: selectionKey, ids });
-                        }}
-                        rowTone={spanRowTone}
-                        onReorder={onColumns}
-                        lockedColumnIds={lockedIds}
-                        onActivate={(row) => {
-                          void navigate({
-                            to: "/$org/$project/spans",
-                            params: { org, project },
-                            search: (prev) => ({
-                              ...prev,
-                              trace: row.trace_id,
-                              span: row.span_id,
-                            }),
-                          });
-                        }}
-                        onSelectionMove={(row) => {
-                          void navigate({
-                            to: "/$org/$project/spans",
-                            params: { org, project },
-                            search: (prev) => ({
-                              ...prev,
-                              trace: row.trace_id,
-                              span: row.span_id,
-                            }),
-                            replace: true,
-                          });
-                        }}
-                        stale={list.isPlaceholderData}
-                        notice={
-                          newRows && newRows.count > 0 ? (
-                            <NewRowsPill
-                              label={countLabel(
-                                newRows.count,
-                                newRows.more,
-                                "new span",
-                                "new spans",
-                              )}
-                              onClick={listAnchor.renew}
-                            />
-                          ) : null
-                        }
-                        onScrollAnchor={
-                          list.isPlaceholderData ? undefined : listAnchor.rememberScroll
-                        }
-                        restoreAnchor={restoreAtMount}
-                        hasNextPage={list.hasNextPage && !list.isPlaceholderData}
-                        isFetchingNextPage={list.isFetchingNextPage}
-                        fetchNextPage={fetchNextPage}
-                        sorting={{
-                          id: SORT_COLUMN[search.sort ?? "start_time"],
-                          desc: (search.order ?? "desc") === "desc",
-                        }}
-                        onSortingChange={(next) => {
-                          void navigate({
-                            to: "/$org/$project/spans",
-                            params: { org, project },
-                            search: (prev) => withSort(prev, next),
-                          });
-                        }}
-                        emptyState={<EmptyState icon={Rows3} title="No spans" />}
-                      />
+                      <>
+                        <DataTable
+                          tableId="spans"
+                          ariaLabel="Spans"
+                          columns={tableColumns}
+                          rows={rows}
+                          getRowId={(row) => `${row.trace_id}:${row.span_id}`}
+                          selectedRowId={selectedRowId}
+                          checkedIds={checkedIds}
+                          onCheckedChange={(ids) => {
+                            setSelection({ key: selectionKey, ids });
+                          }}
+                          rowTone={spanRowTone}
+                          onReorder={onColumns}
+                          lockedColumnIds={lockedIds}
+                          onActivate={(row) => {
+                            void navigate({
+                              to: "/$org/$project/spans",
+                              params: { org, project },
+                              search: (prev) => ({
+                                ...prev,
+                                trace: row.trace_id,
+                                span: row.span_id,
+                              }),
+                            });
+                          }}
+                          onSelectionMove={(row) => {
+                            void navigate({
+                              to: "/$org/$project/spans",
+                              params: { org, project },
+                              search: (prev) => ({
+                                ...prev,
+                                trace: row.trace_id,
+                                span: row.span_id,
+                              }),
+                              replace: true,
+                            });
+                          }}
+                          stale={list.isPlaceholderData}
+                          notice={
+                            newRows && newRows.count > 0 ? (
+                              <NewRowsPill
+                                label={countLabel(
+                                  newRows.count,
+                                  newRows.more,
+                                  "new span",
+                                  "new spans",
+                                )}
+                                onClick={listAnchor.renew}
+                              />
+                            ) : null
+                          }
+                          onScrollAnchor={
+                            list.isPlaceholderData ? undefined : listAnchor.rememberScroll
+                          }
+                          restoreAnchor={restoreAtMount}
+                          hasNextPage={list.hasNextPage && !list.isPlaceholderData}
+                          isFetchingNextPage={list.isFetchingNextPage}
+                          fetchNextPage={fetchNextPage}
+                          sorting={{
+                            id: SORT_COLUMN[search.sort ?? "start_time"],
+                            desc: (search.order ?? "desc") === "desc",
+                          }}
+                          onSortingChange={(next) => {
+                            void navigate({
+                              to: "/$org/$project/spans",
+                              params: { org, project },
+                              search: (prev) => withSort(prev, next),
+                            });
+                          }}
+                          emptyState={<EmptyState icon={Rows3} title="No spans" />}
+                        />
+                        <div className="flex h-7 shrink-0 items-center justify-end border-t border-border bg-surface px-3 text-caption text-muted-foreground tabular-nums">
+                          {rows.length} loaded
+                        </div>
+                      </>
                     ) : null}
                   </div>
                 </div>

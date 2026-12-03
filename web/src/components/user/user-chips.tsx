@@ -1,10 +1,10 @@
-import { cn } from "cn";
 import { Coins, DollarSign, ListTree, MessagesSquare, TriangleAlert } from "lucide-react";
 import type { Schema } from "@/api/types";
 import { LazyTooltip } from "@/components/lazy-tooltip";
 import { ScoreAverageBadge, useAverageGoodness } from "@/components/score-badge";
 import { MetricChip } from "@/components/trace/metric-chip";
 import { Badge } from "@/components/ui/badge";
+import { cn } from "@/lib/cn";
 import { categoryClasses } from "@/lib/colors";
 import { formatCost, formatTokens } from "@/lib/format";
 import { formatPercent } from "@/lib/metrics";
@@ -12,12 +12,9 @@ import { type ScoreTone, toneOf } from "@/lib/score-tone";
 import { decodeValue, scoreText } from "@/lib/user-identity";
 
 // Written out in full so Tailwind finds every class in this file.
-const SESSIONS_TINT =
-  "border-[color-mix(in_oklab,var(--chart-1)_40%,transparent)] [&>svg]:text-[var(--chart-1)]";
-const TOKENS_TINT =
-  "border-[color-mix(in_oklab,var(--chart-4)_40%,transparent)] [&>svg]:text-[var(--chart-4)]";
-const COST_TINT =
-  "border-[color-mix(in_oklab,var(--chart-2)_40%,transparent)] [&>svg]:text-[var(--chart-2)]";
+const SESSIONS_TINT = "[&>svg]:text-[var(--chart-1)]";
+const TOKENS_TINT = "[&>svg]:text-[var(--chart-4)]";
+const COST_TINT = "[&>svg]:text-[var(--chart-2)]";
 const MUTED_COUNT = "[&_.num]:text-muted-foreground";
 
 /**
@@ -41,7 +38,7 @@ export function UserChips({
     </MetricChip>
   );
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
       <MetricChip icon={ListTree} label="Traces">
         {count(user.trace_count, "trace")}
       </MetricChip>
@@ -77,7 +74,7 @@ export function UserChips({
           label="Error rate"
           className={cn(
             user.error_trace_count > 0 &&
-              "border-status-error/40 bg-status-error/10 text-status-error",
+              "rounded-full border border-status-error/40 bg-status-error/10 px-2 py-0.5 leading-none text-status-error",
           )}
         >
           {formatPercent(user.error_trace_count / user.trace_count)}
@@ -96,7 +93,7 @@ export function PlanPill({ plan }: { plan: string }) {
   return (
     <Badge
       variant="secondary"
-      className={cn("h-4 px-1.5 text-caption", categoryClasses(plan).pill)}
+      className={`text-caption ${cn("h-4 rounded-full px-2 leading-none", categoryClasses(plan).pill)}`}
     >
       {plan}
     </Badge>
@@ -156,16 +153,20 @@ function ScoreBar({
 /** Score averages as rows: name, a bar, the value badge, the count; "No scores" when empty. */
 export function UserScores({ scores }: { scores: readonly Schema<"UserScore">[] }) {
   if (scores.length === 0) {
-    return <p className="text-muted-foreground">No scores</p>;
+    return (
+      <div className="rounded-md border border-dashed border-border/75 bg-foreground/[0.015] px-3 py-4 text-center">
+        <p className="text-caption text-muted-foreground">No scores</p>
+      </div>
+    );
   }
   return (
-    <ul className="flex flex-col gap-1.5">
+    <ul className="flex flex-col divide-y divide-row-line">
       {scores.map((score) => (
         <li
           key={`${score.name}:${score.data_type}`}
-          className="grid grid-cols-[minmax(96px,auto)_1fr_auto_auto] items-center gap-x-2 gap-y-1.5"
+          className="grid grid-cols-[minmax(96px,auto)_1fr_auto_auto] items-center gap-x-2.5 py-1.5 first:pt-0 last:pb-0"
         >
-          <span className="min-w-[96px] truncate">{score.name}</span>
+          <span className="min-w-[96px] truncate text-foreground/90">{score.name}</span>
           <ScoreBar name={score.name} avg={score.avg} dataType={score.data_type} />
           <ScoreAverageBadge
             name={score.name}
@@ -190,7 +191,11 @@ function flagOf(code: string): string {
 export function UserMetadata({ metadata }: { metadata: Record<string, string> | undefined }) {
   const entries = Object.entries(metadata ?? {});
   if (entries.length === 0) {
-    return <p className="text-muted-foreground">No metadata</p>;
+    return (
+      <div className="rounded-md border border-dashed border-border/75 bg-foreground/[0.015] px-3 py-4 text-center">
+        <p className="text-caption text-muted-foreground">No metadata</p>
+      </div>
+    );
   }
   return (
     <ul className="flex flex-wrap gap-1.5">
@@ -200,11 +205,11 @@ export function UserMetadata({ metadata }: { metadata: Record<string, string> | 
         return (
           <li
             key={key}
-            className="inline-flex min-w-0 items-center gap-1 rounded-md border bg-surface px-1.5 py-0.5 text-body"
+            className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-border/75 bg-foreground/[0.025] px-2.5 py-0.5 text-caption"
           >
             <span className="text-muted-foreground">{key}</span>
             {flag ? <span aria-hidden="true">{flag}</span> : null}
-            <span className="max-w-[240px] truncate" title={decoded}>
+            <span className="max-w-[240px] truncate font-mono text-foreground/85" title={decoded}>
               {decoded}
             </span>
           </li>

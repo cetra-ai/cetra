@@ -45,7 +45,10 @@ export function SqlSidebar({
   const [tab, setTab] = useState<SidebarTab>(readTab);
 
   return (
-    <aside aria-label="SQL sidebar" className="flex w-64 shrink-0 flex-col border-r min-h-0">
+    <aside
+      aria-label="SQL sidebar"
+      className="flex min-h-0 w-72 shrink-0 flex-col border-r bg-surface/35"
+    >
       <Tabs
         value={tab}
         onValueChange={(value) => {
@@ -55,11 +58,11 @@ export function SqlSidebar({
         }}
         className="flex min-h-0 flex-1 flex-col gap-0"
       >
-        <TabsList className="m-2 mb-0 flex w-auto shrink-0">
-          <TabsTrigger value="schema" className="text-body">
+        <TabsList className="m-2 mb-0 grid w-auto shrink-0 grid-cols-2 rounded-md border border-border/70 bg-foreground/[0.04] p-0.5">
+          <TabsTrigger value="schema" className="rounded-[4px] text-caption">
             Schema
           </TabsTrigger>
-          <TabsTrigger value="saved" className="text-body">
+          <TabsTrigger value="saved" className="rounded-[4px] text-caption">
             Saved
           </TabsTrigger>
         </TabsList>

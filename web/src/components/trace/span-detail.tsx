@@ -1,5 +1,4 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { cn } from "cn";
 import { useState } from "react";
 import { problemOf } from "@/api/problem";
 import { spanDetailQuery } from "@/api/queries";
@@ -14,6 +13,8 @@ import { type HeaderSpan, SpanHeader } from "@/components/trace/span-header";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { cn } from "@/lib/cn";
+import { isEmbedMode } from "@/lib/embed";
 import { useDelayedFlag } from "@/lib/use-delayed-flag";
 import { STORAGE_PREFIX } from "@/product";
 
@@ -49,7 +50,13 @@ export function SpanDetail({
   function select(value: string) {
     if (!isSpanTab(value)) return;
     setChoice(value);
-    localStorage.setItem(TAB_KEY, value);
+    if (!isEmbedMode()) {
+      try {
+        localStorage.setItem(TAB_KEY, value);
+      } catch {
+        // Blocked storage: the tab choice stays in component state.
+      }
+    }
   }
 
   if (span.isPending) {
@@ -96,7 +103,7 @@ export function SpanDetail({
           onValueChange={select}
           className={cn("min-h-0 flex-1 gap-0 transition-opacity", slow && "opacity-60")}
         >
-          <TabsList variant="line" className="h-9 px-3">
+          <TabsList variant="line" className="h-9 w-full justify-start gap-3 border-b px-4">
             {messages ? (
               <TabsTrigger value="chat" className="text-body">
                 Chat
@@ -117,20 +124,30 @@ export function SpanDetail({
           </TabsList>
           {messages ? (
             <TabsContent value="chat" className="min-h-0 overflow-auto px-4 pb-4 pt-3">
-              <ChatTab span={detail} spans={spans} />
+              <div key={`${detail.span_id}:${tab}`} className="detail-swap">
+                <ChatTab span={detail} spans={spans} />
+              </div>
             </TabsContent>
           ) : null}
           <TabsContent value="io" className="min-h-0 overflow-auto px-4 pb-4 pt-3">
-            <IoTab span={detail} />
+            <div key={`${detail.span_id}:${tab}`} className="detail-swap">
+              <IoTab span={detail} />
+            </div>
           </TabsContent>
           <TabsContent value="attributes" className="min-h-0 overflow-auto px-4 pb-4 pt-3">
-            <AttributesTab span={detail} onAddFilter={onAddFilter} />
+            <div key={`${detail.span_id}:${tab}`} className="detail-swap">
+              <AttributesTab span={detail} onAddFilter={onAddFilter} />
+            </div>
           </TabsContent>
           <TabsContent value="scores" className="min-h-0 overflow-auto px-4 pb-4 pt-3">
-            <ScoresTab traceId={traceId} spanId={spanId} />
+            <div key={`${detail.span_id}:${tab}`} className="detail-swap">
+              <ScoresTab traceId={traceId} spanId={spanId} />
+            </div>
           </TabsContent>
           <TabsContent value="annotate" className="min-h-0 overflow-auto px-4 pb-4 pt-3">
-            <AnnotateTab traceId={traceId} spanId={spanId} />
+            <div key={`${detail.span_id}:${tab}`} className="detail-swap">
+              <AnnotateTab traceId={traceId} spanId={spanId} />
+            </div>
           </TabsContent>
         </Tabs>
       </section>
@@ -153,8 +170,15 @@ function isSpanTab(value: string): value is SpanTab {
 }
 
 function readStoredTab(): SpanTab | null {
-  const stored = localStorage.getItem(TAB_KEY);
-  return stored !== null && isSpanTab(stored) ? stored : null;
+  if (isEmbedMode()) {
+    return null;
+  }
+  try {
+    const stored = localStorage.getItem(TAB_KEY);
+    return stored !== null && isSpanTab(stored) ? stored : null;
+  } catch {
+    return null;
+  }
 }
 
 function activeTab(choice: SpanTab | null, messages: boolean): SpanTab {

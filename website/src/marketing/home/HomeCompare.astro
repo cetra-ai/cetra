@@ -1,0 +1,176 @@
+---
+import Button from "../components/Button.astro";
+import Section from "../components/Section.astro";
+import SectionHeading from "../components/SectionHeading.astro";
+import { findResult, formatEntry, loadBenchmarks } from "../data/benchmarks.mjs";
+import { loadProduct } from "../data/compare.mjs";
+
+const b = loadBenchmarks();
+const slugs = ["cetra", "langfuse", "laminar", "phoenix"] as const;
+const products = slugs.map((slug) => ({
+  slug,
+  bench: b.products.find((p) => p.id === slug),
+  fact: loadProduct(slug),
+}));
+
+const fmtBench = (resultId: string, slug: string) => {
+  const result = findResult(b, resultId);
+  const v = result.values[slug];
+  if (!v) return "—";
+  return formatEntry(v, result.unit);
+};
+
+const ROWS = [
+  {
+    label: "Services to self-host",
+    cells: slugs.map((slug) => {
+      const v = findResult(b, "services").values[slug];
+      if (!v || v.value === undefined) return "—";
+      return v.value === 1 ? "1 binary" : `${v.value} containers`;
+    }),
+    mono: true,
+  },
+  {
+    label: "Sustained ingest",
+    cells: slugs.map((slug) => fmtBench("ingest-rate", slug)),
+    mono: true,
+  },
+  {
+    label: "Live visibility (half top rate)",
+    cells: slugs.map((slug) => fmtBench("visibility-lag", slug)),
+    mono: true,
+  },
+  {
+    label: "Full-text search (1M spans)",
+    cells: slugs.map((slug) => fmtBench("search-python", slug)),
+    mono: true,
+  },
+  {
+    label: "Idle memory",
+    cells: slugs.map((slug) => fmtBench("idle-memory", slug)),
+    mono: true,
+  },
+  {
+    label: "Disk per million spans",
+    cells: slugs.map((slug) => fmtBench("disk", slug)),
+    mono: true,
+  },
+  {
+    label: "Restart with 1M spans",
+    cells: slugs.map((slug) => fmtBench("restore", slug)),
+    mono: true,
+  },
+  {
+    label: "SQL over traces",
+    cells: products.map((p) => p.fact.facts.sql.short),
+    mono: false,
+  },
+  {
+    label: "Self-hosted licence",
+    cells: products.map((p) => p.fact.facts.selfHostLicence.short),
+    mono: false,
+  },
+] as const;
+---
+
+<Section tone="ink" pad="md" hairline labelledby="compare-title">
+  <div class="head-row">
+    <SectionHeading
+      eyebrow="Side by side"
+      title="How cetra compares."
+      id="compare-title"
+      lede="Measured on the same machine with the same 1M-span corpus, alongside each product's documented self-hosted setup."
+    />
+    <Button href="/benchmarks/" variant="secondary">Full benchmarks & method</Button>
+  </div>
+
+  <div class="table-wrap" tabindex="0" role="region" aria-label="Comparison with Langfuse, Laminar and Arize Phoenix">
+    <table class="fact-table compare-table">
+      <thead>
+        <tr>
+          <th scope="col">Metric</th>
+          {
+            products.map((p, i) => (
+              <th scope="col" class:list={[i === 0 && "ours-col ours-head"]}>
+                {p.bench?.name ?? p.fact.name}
+              </th>
+            ))
+          }
+        </tr>
+      </thead>
+      <tbody>
+        {
+          ROWS.map((row) => (
+            <tr>
+              <th scope="row">{row.label}</th>
+              {row.cells.map((cell, i) => (
+                <td class:list={[row.mono && "mono", i === 0 && "ours-col ours-cell"]}>{cell}</td>
+              ))}
+            </tr>
+          ))
+        }
+      </tbody>
+    </table>
+  </div>
+
+  <p class="footnote muted">
+    Medians of three runs on the same machine. Live visibility was measured at half each product's top rate (21,000/s for cetra, 500/s for Langfuse, 250/s for Laminar, 75/s for Phoenix). See the <a href="/benchmarks/">benchmarks page</a> and the <a href="/benchmarks/methodology/">methodology and full tables</a>.
+  </p>
+</Section>
+
+<style>
+  .head-row {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: flex-end;
+    gap: var(--space-5);
+  }
+  .table-wrap {
+    overflow-x: auto;
+    margin-top: var(--space-6);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    background: var(--c-ink);
+  }
+  .compare-table {
+    min-width: 720px;
+  }
+  .compare-table th,
+  .compare-table td {
+    padding: 0.8rem var(--space-4);
+  }
+  .compare-table thead th:first-child,
+  .compare-table tbody th {
+    width: 26%;
+  }
+  .compare-table thead th:not(:first-child),
+  .compare-table tbody td {
+    width: 18.5%;
+  }
+  .compare-table tbody tr:last-child th,
+  .compare-table tbody tr:last-child td {
+    border-bottom: 0;
+  }
+  .ours-col {
+    background: color-mix(in srgb, var(--accent) 8%, transparent);
+    border-inline: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
+  }
+  .ours-head {
+    color: var(--accent) !important;
+    border-top: 2px solid var(--accent);
+  }
+  .ours-cell {
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .mono {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    font-variant-numeric: tabular-nums;
+  }
+  .footnote {
+    margin-top: var(--space-4);
+    font-size: var(--text-xs);
+  }
+</style>

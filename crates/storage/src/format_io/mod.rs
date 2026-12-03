@@ -43,7 +43,7 @@ pub(crate) fn sort_col_indices(table: FileTable) -> Vec<u16> {
 }
 
 /// One encoded Statam object and the catalog fields that describe it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub(crate) struct WrittenFile {
     /// The complete `.cetra` file bytes, including Hot Tail + Postscript.
     pub(crate) bytes: Bytes,
@@ -59,10 +59,12 @@ pub(crate) struct WrittenFile {
     pub(crate) min_ingest_time: i64,
     /// Largest `ingest_time`, nanoseconds.
     pub(crate) max_ingest_time: i64,
+    /// In-memory parsed Hot Tail metadata for zero-I/O cache warming.
+    pub(crate) cetra_meta: Arc<CetraFileMeta>,
 }
 
 /// What [`BatchFileWriter::finish`] measured.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) struct FileSummary {
     /// Rows written.
     pub(crate) rows: u64,
@@ -76,6 +78,8 @@ pub(crate) struct FileSummary {
     pub(crate) min_ingest_time: i64,
     /// Largest `ingest_time`, nanoseconds.
     pub(crate) max_ingest_time: i64,
+    /// In-memory parsed Hot Tail metadata for zero-I/O cache warming.
+    pub(crate) cetra_meta: Arc<CetraFileMeta>,
 }
 
 pub(crate) fn sort_columns(table: FileTable) -> &'static [&'static str] {
@@ -167,6 +171,7 @@ pub(crate) struct StreamedFile<W> {
     pub(crate) max_time: i64,
     pub(crate) min_ingest_time: i64,
     pub(crate) max_ingest_time: i64,
+    pub(crate) cetra_meta: Arc<CetraFileMeta>,
 }
 
 struct PreparedBatch {
@@ -243,6 +248,7 @@ fn write_prepared_to_sink<W: Write + Send>(
         max_time: summary.max_time,
         min_ingest_time: summary.min_ingest_time,
         max_ingest_time: summary.max_ingest_time,
+        cetra_meta: summary.cetra_meta,
     })
 }
 
@@ -297,6 +303,7 @@ pub(crate) fn write_file_batch_with_parallel(
         max_time: streamed.max_time,
         min_ingest_time: streamed.min_ingest_time,
         max_ingest_time: streamed.max_ingest_time,
+        cetra_meta: streamed.cetra_meta,
     })
 }
 
@@ -485,9 +492,9 @@ impl<W: Write + Send, PW: Write + Send + 'static> BatchFileWriter<W, PW> {
         let bounds = self
             .bounds
             .ok_or_else(|| FileWriteError::invalid("empty file"))?;
-        let (sink, stats, pack) = self
+        let (sink, stats, file_meta, pack) = self
             .writer
-            .finish_into_inner()
+            .finish_with_meta()
             .map_err(FileWriteError::format)?;
         let summary = FileSummary {
             rows: self.rows,
@@ -496,6 +503,7 @@ impl<W: Write + Send, PW: Write + Send + 'static> BatchFileWriter<W, PW> {
             max_time: bounds.max_time,
             min_ingest_time: bounds.min_ingest_time,
             max_ingest_time: bounds.max_ingest_time,
+            cetra_meta: Arc::new(file_meta),
         };
         Ok((sink, summary, pack))
     }

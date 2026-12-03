@@ -39,12 +39,19 @@ export function SidebarAccount() {
       <SidebarMenuItem>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <SidebarMenuButton size="lg" tooltip={label} aria-label={label}>
+            <SidebarMenuButton
+              size="lg"
+              tooltip={label}
+              aria-label={label}
+              className="rounded-lg bg-sidebar-accent/55 hover:bg-sidebar-accent group-data-[collapsible=icon]:bg-transparent"
+            >
               <Avatar size="sm">
-                <AvatarFallback>{letters}</AvatarFallback>
+                <AvatarFallback className="bg-primary/15 font-semibold text-primary">
+                  {letters}
+                </AvatarFallback>
               </Avatar>
               <span className="grid min-w-0 flex-1 text-left leading-tight group-data-[collapsible=icon]:hidden">
-                <span className="truncate font-medium">{label}</span>
+                <span className="truncate font-medium text-sidebar-foreground">{label}</span>
                 {name ? (
                   <span className="truncate text-caption text-muted-foreground">
                     {me.user.email}

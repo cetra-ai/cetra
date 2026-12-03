@@ -187,6 +187,24 @@ describe("charts below the fold", () => {
     // A heading costs no query, so it mounts at once wherever it is.
     expect(screen.getByText("h")).toBeInTheDocument();
   });
+
+  it("mounts all five KPI number tiles at once even when IntersectionObserver does not fire", () => {
+    offscreen();
+    const kpis: WidgetModel[] = Array.from({ length: 5 }, (_, index) => ({
+      id: `kpi-${index + 1}`,
+      title: `KPI ${index + 1}`,
+      kind: "chart",
+      chart: { type: "number" },
+      query: undefined,
+      layout: { x: index * 12, y: 0, w: 12, h: 3 },
+    })) as WidgetModel[];
+    render(
+      <WidgetGrid widgets={kpis} editing={false} renderCell={(item) => <span>{item.id}</span>} />,
+    );
+    for (const kpi of kpis) {
+      expect(screen.getByText(kpi.id)).toBeInTheDocument();
+    }
+  });
 });
 
 describe("the grid's drag", () => {

@@ -49,6 +49,7 @@ export function PriceResolver({ org, project }: { org: string; project: string }
         <TextField
           id="resolve-model"
           label="Model"
+          placeholder="e.g. gpt-4o"
           value={model}
           error={modelError}
           onChange={setModel}

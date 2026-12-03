@@ -11,8 +11,15 @@ with an `### Upgrade notes` section (https://cetra.sh/docs/self-hosting/upgrade/
 
 - Remove `entitlements.defaults.ingest_spans_per_sec` and `entitlements.defaults.ingest_burst` from your configuration before you upgrade: cetra no longer starts with them.
 
+### Added
+
+- Background loops restart after a panic, counted in `cetra_task_restarts_total`.
+- Hovering the red error dot of a span in the trace tree shows its error message.
+
 ### Changed
 
+- `cetra serve` exits with code 1 when a storage failure or a stopped listener needs a restart, instead of running on with ingest refused.
+- The control plane's `users/delete` call answers the deleted user's id as `user_id`, next to `sole_owner_of`; it is absent for an unknown user, as on a retry.
 - Opening cetra, or an organization's address, lands on the traces of the last project you opened in that organization, or its first project. The organization home still opens from the organization switcher and Home in the command palette.
 
 ### Removed

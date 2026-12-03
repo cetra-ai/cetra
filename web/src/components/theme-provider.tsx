@@ -1,4 +1,5 @@
 import { createContext, type ReactNode, useContext, useEffect, useMemo, useState } from "react";
+import { isEmbedMode } from "@/lib/embed";
 import { STORAGE_PREFIX } from "@/product";
 
 export type Theme = "light" | "dark" | "system";
@@ -7,22 +8,25 @@ export type ResolvedTheme = "light" | "dark";
 export const THEME_STORAGE_KEY = `${STORAGE_PREFIX}theme`;
 export const PALETTE_STORAGE_KEY = `${STORAGE_PREFIX}palette`;
 
-/** Colour palettes (D-C-9). `github` is the default and sets no attribute. */
-export const PALETTES = ["github", "colorblind", "contrast", "tokyo", "nord"] as const;
+/** Colour palettes (D-C-9, D-C-34). `obsidian` is the default and sets no attribute. */
+export const PALETTES = ["obsidian", "linear", "warm", "slate", "colorblind", "contrast"] as const;
 export type Palette = (typeof PALETTES)[number];
 
 export function readStoredPalette(): Palette {
+  if (isEmbedMode()) {
+    return "obsidian";
+  }
   try {
     const value = localStorage.getItem(PALETTE_STORAGE_KEY);
-    return (PALETTES as readonly string[]).includes(value ?? "") ? (value as Palette) : "github";
+    return (PALETTES as readonly string[]).includes(value ?? "") ? (value as Palette) : "obsidian";
   } catch {
-    return "github";
+    return "obsidian";
   }
 }
 
 export function applyPalette(palette: Palette): void {
   const root = document.documentElement;
-  if (palette === "github") {
+  if (palette === "obsidian") {
     delete root.dataset.palette;
   } else {
     root.dataset.palette = palette;
@@ -30,6 +34,9 @@ export function applyPalette(palette: Palette): void {
 }
 
 function writeStoredPalette(palette: Palette): void {
+  if (isEmbedMode()) {
+    return;
+  }
   try {
     localStorage.setItem(PALETTE_STORAGE_KEY, palette);
   } catch {
@@ -39,25 +46,32 @@ function writeStoredPalette(palette: Palette): void {
 
 export const DENSITY_STORAGE_KEY = `${STORAGE_PREFIX}density`;
 
-/** Densities (D-C-11). `compact` is the default and sets no attribute. */
-export const DENSITIES = ["compact", "comfortable"] as const;
+/** Densities (D-C-11, D-C-34). `default` (34 px) is the default and sets no attribute. */
+export const DENSITIES = ["compact", "default", "comfortable"] as const;
 export type Density = (typeof DENSITIES)[number];
 
 /** Virtual row heights in px per density. Must match `--row-height` in styles.css. */
-export const ROW_HEIGHTS: Record<Density, number> = { compact: 28, comfortable: 32 };
+export const ROW_HEIGHTS: Record<Density, number> = {
+  compact: 28,
+  default: 34,
+  comfortable: 40,
+};
 
 export function readStoredDensity(): Density {
+  if (isEmbedMode()) {
+    return "compact";
+  }
   try {
     const value = localStorage.getItem(DENSITY_STORAGE_KEY);
-    return (DENSITIES as readonly string[]).includes(value ?? "") ? (value as Density) : "compact";
+    return (DENSITIES as readonly string[]).includes(value ?? "") ? (value as Density) : "default";
   } catch {
-    return "compact";
+    return "default";
   }
 }
 
 export function applyDensity(density: Density): void {
   const root = document.documentElement;
-  if (density === "compact") {
+  if (density === "default") {
     delete root.dataset.density;
   } else {
     root.dataset.density = density;
@@ -65,6 +79,9 @@ export function applyDensity(density: Density): void {
 }
 
 function writeStoredDensity(density: Density): void {
+  if (isEmbedMode()) {
+    return;
+  }
   try {
     localStorage.setItem(DENSITY_STORAGE_KEY, density);
   } catch {
@@ -75,6 +92,9 @@ function writeStoredDensity(density: Density): void {
 const COLOR_SCHEME_QUERY = "(prefers-color-scheme: dark)";
 
 export function readStoredTheme(): Theme {
+  if (isEmbedMode()) {
+    return "dark";
+  }
   try {
     const value = localStorage.getItem(THEME_STORAGE_KEY);
     if (value === "light" || value === "dark" || value === "system") {
@@ -105,6 +125,9 @@ export function applyResolvedTheme(resolved: ResolvedTheme): void {
 }
 
 function writeStoredTheme(theme: Theme): void {
+  if (isEmbedMode()) {
+    return;
+  }
   try {
     localStorage.setItem(THEME_STORAGE_KEY, theme);
   } catch {
@@ -191,8 +214,8 @@ export function useTheme(): ThemeContextValue {
   return value;
 }
 
-/** Row height in px for the current density. Compact outside a ThemeProvider. */
+/** Row height in px for the current density. Default outside a ThemeProvider. */
 export function useRowHeight(): number {
   const value = useContext(ThemeContext);
-  return ROW_HEIGHTS[value?.density ?? "compact"];
+  return ROW_HEIGHTS[value?.density ?? "default"];
 }

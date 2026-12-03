@@ -44,6 +44,12 @@ type KindFilter = Schema<"EvaluatorKind">;
 const KINDS: readonly KindFilter[] = ["llm_judge", "check", "webhook"];
 const QUERY_MAX = 128;
 
+const KIND_PILL: Record<KindFilter, string> = {
+  llm_judge: "border-cat-4/25 bg-cat-4/10 text-cat-4",
+  check: "border-status-ok/25 bg-status-ok/10 text-status-ok",
+  webhook: "border-cat-2/25 bg-cat-2/10 text-cat-2",
+};
+
 const KIND_FILTERS: { value: KindFilter; label: string }[] = [
   { value: "llm_judge", label: "LLM judge" },
   { value: "check", label: "Check" },
@@ -106,7 +112,7 @@ function UsedByCell({ rules, failed }: { rules?: Rule[]; failed: boolean }) {
   return (
     <div className="flex flex-col">
       <span className="text-ui">{usage.rules === 1 ? "1 rule" : `${usage.rules} rules`}</span>
-      <span className="text-body text-muted-foreground">
+      <span className="whitespace-nowrap text-body text-muted-foreground">
         {states.join(" · ")}
         {states.length > 0 ? " · " : ""}
         {`${usage.jobs} jobs / 24h`}
@@ -207,7 +213,7 @@ function EvaluatorsPage() {
               type="search"
               aria-label="Search evaluators"
               placeholder="Search evaluators"
-              className="h-7 w-56 text-body"
+              className="h-7 w-56 border-border/50 bg-foreground/[0.04] text-caption md:text-caption"
               value={q}
               maxLength={QUERY_MAX}
               onChange={(event) => updateSearch({ q: event.target.value || undefined })}
@@ -229,7 +235,13 @@ function EvaluatorsPage() {
       </PageToolbar>
       <div className="min-h-0 flex-1 overflow-auto">
         <div className="flex flex-col gap-4 px-3 py-3">
-          {canManage ? <TemplateGallery org={org} project={project} /> : null}
+          {canManage ? (
+            <TemplateGallery
+              org={org}
+              project={project}
+              defaultCollapsed={query.isPending || rows.length > 0}
+            />
+          ) : null}
           {query.isPending ? (
             <>
               <Skeleton className="h-8 w-full" />
@@ -243,112 +255,144 @@ function EvaluatorsPage() {
               description="Create one from a template to score traces with an LLM judge, a check or a webhook."
             />
           ) : visible.length === 0 ? (
-            <div className="flex flex-col items-start gap-3 rounded-md border p-6">
+            <div className="flex flex-col items-start gap-3 rounded-lg border border-dashed border-border/75 bg-foreground/[0.025] p-6">
               <p className="text-body">No evaluators match</p>
               {filtering ? (
-                <Button type="button" variant="outline" size="sm" onClick={clearFilters}>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="font-normal text-foreground/80 hover:text-foreground"
+                  onClick={clearFilters}
+                >
                   Clear filters
                 </Button>
               ) : null}
             </div>
           ) : (
-            <Table aria-label="Evaluators">
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Name</TableHead>
-                  <TableHead>Kind</TableHead>
-                  <TableHead>Output</TableHead>
-                  <TableHead>Details</TableHead>
-                  <TableHead>Used by</TableHead>
-                  <TableHead>Runs (7d)</TableHead>
-                  <TableHead>Errors</TableHead>
-                  <TableHead>Avg cost</TableHead>
-                  <TableHead>p50</TableHead>
-                  <TableHead>Result (7d)</TableHead>
-                  <TableHead>Version</TableHead>
-                  <TableHead>Updated</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {visible.map((evaluator) => (
-                  <TableRow
-                    key={evaluator.id}
-                    className="cursor-pointer"
-                    onClick={(event) => {
-                      // A click on a link or a button in the row belongs to that control.
-                      if (
-                        event.button !== 0 ||
-                        event.metaKey ||
-                        event.ctrlKey ||
-                        event.shiftKey ||
-                        isControl(event.target)
-                      ) {
-                        return;
-                      }
-                      void navigate({
-                        to: "/$org/$project/evaluators/$evaluatorId",
-                        params: { org, project, evaluatorId: evaluator.id },
-                        state: backState,
-                      });
-                    }}
-                  >
-                    <TableCell>
-                      <div className="flex items-center gap-2">
-                        <KindIcon kind={evaluator.kind} />
-                        <Link
-                          to="/$org/$project/evaluators/$evaluatorId"
-                          params={{ org, project, evaluatorId: evaluator.id }}
-                          state={backState}
-                          className="rounded-sm font-medium underline-offset-4 outline-none hover:underline focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 focus-visible:outline-solid"
-                        >
-                          {evaluator.name}
-                        </Link>
-                      </div>
-                    </TableCell>
-                    <TableCell>{KIND_LABELS[evaluator.kind]}</TableCell>
-                    <TableCell>
-                      <div className="flex flex-col">
-                        <span>{evaluator.output_score.name}</span>
-                        <span className="text-caption text-muted-foreground">
-                          {evaluator.output_score.data_type}
-                        </span>
-                      </div>
-                    </TableCell>
-                    <TableCell>
-                      <span className="font-mono text-body">{detailOf(evaluator)}</span>
-                    </TableCell>
-                    <TableCell>
-                      <UsedByCell
-                        rules={rulesReady ? (rulesByEvaluator.get(evaluator.id) ?? []) : undefined}
-                        failed={rulesQuery.isError}
-                      />
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap">
-                      <RunsCell stats={stats.get(evaluator.id)} pending={statsQuery.isPending} />
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap">
-                      <ErrorsCell stats={stats.get(evaluator.id)} pending={statsQuery.isPending} />
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap">
-                      <AvgCostCell stats={stats.get(evaluator.id)} pending={statsQuery.isPending} />
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap">
-                      <LatencyP50Cell
-                        stats={stats.get(evaluator.id)}
-                        pending={statsQuery.isPending}
-                      />
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap">
-                      <ResultCell stats={stats.get(evaluator.id)} pending={statsQuery.isPending} />
-                    </TableCell>
-                    <TableCell>{evaluator.version}</TableCell>
-                    <TableCell>
-                      <TimeText value={evaluator.updated_at} style="datetime" />
-                    </TableCell>
+            <div className="overflow-hidden rounded-lg border border-border/75 bg-card card-elevated">
+              <Table aria-label="Evaluators" className="[&_th]:px-1.5 [&_td]:px-1.5">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Name</TableHead>
+                    <TableHead>Kind</TableHead>
+                    <TableHead>Output</TableHead>
+                    <TableHead>Details</TableHead>
+                    <TableHead>Used by</TableHead>
+                    <TableHead>Runs (7d)</TableHead>
+                    <TableHead>Errors</TableHead>
+                    <TableHead>Avg cost</TableHead>
+                    <TableHead>p50</TableHead>
+                    <TableHead>Result (7d)</TableHead>
+                    <TableHead>Version</TableHead>
+                    <TableHead>Updated</TableHead>
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+                </TableHeader>
+                <TableBody>
+                  {visible.map((evaluator) => (
+                    <TableRow
+                      key={evaluator.id}
+                      className="cursor-pointer"
+                      onClick={(event) => {
+                        // A click on a link or a button in the row belongs to that control.
+                        if (
+                          event.button !== 0 ||
+                          event.metaKey ||
+                          event.ctrlKey ||
+                          event.shiftKey ||
+                          isControl(event.target)
+                        ) {
+                          return;
+                        }
+                        void navigate({
+                          to: "/$org/$project/evaluators/$evaluatorId",
+                          params: { org, project, evaluatorId: evaluator.id },
+                          state: backState,
+                        });
+                      }}
+                    >
+                      <TableCell>
+                        <div className="flex max-w-[145px] items-center gap-1.5">
+                          <KindIcon kind={evaluator.kind} />
+                          <Link
+                            to="/$org/$project/evaluators/$evaluatorId"
+                            params={{ org, project, evaluatorId: evaluator.id }}
+                            state={backState}
+                            className="truncate rounded-sm font-medium text-foreground underline-offset-4 outline-none hover:underline focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 focus-visible:outline-solid"
+                          >
+                            {evaluator.name}
+                          </Link>
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        <span
+                          className={`inline-flex items-center rounded-full border px-2 py-0.5 leading-none text-caption font-medium ${KIND_PILL[evaluator.kind]}`}
+                        >
+                          {KIND_LABELS[evaluator.kind]}
+                        </span>
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex flex-col">
+                          <span className="font-mono text-body">{evaluator.output_score.name}</span>
+                          <span className="font-mono text-caption text-muted-foreground">
+                            {evaluator.output_score.data_type}
+                          </span>
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        <span
+                          title={detailOf(evaluator)}
+                          className="block max-w-[180px] truncate font-mono text-body text-muted-foreground"
+                        >
+                          {detailOf(evaluator)}
+                        </span>
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap">
+                        <UsedByCell
+                          rules={
+                            rulesReady ? (rulesByEvaluator.get(evaluator.id) ?? []) : undefined
+                          }
+                          failed={rulesQuery.isError}
+                        />
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap">
+                        <RunsCell stats={stats.get(evaluator.id)} pending={statsQuery.isPending} />
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap">
+                        <ErrorsCell
+                          stats={stats.get(evaluator.id)}
+                          pending={statsQuery.isPending}
+                        />
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap">
+                        <AvgCostCell
+                          stats={stats.get(evaluator.id)}
+                          pending={statsQuery.isPending}
+                        />
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap">
+                        <LatencyP50Cell
+                          stats={stats.get(evaluator.id)}
+                          pending={statsQuery.isPending}
+                        />
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap">
+                        <ResultCell
+                          stats={stats.get(evaluator.id)}
+                          pending={statsQuery.isPending}
+                        />
+                      </TableCell>
+                      <TableCell className="font-mono text-muted-foreground tabular-nums">
+                        {evaluator.version}
+                      </TableCell>
+                      <TableCell className="font-mono text-caption text-muted-foreground tabular-nums">
+                        <TimeText value={evaluator.updated_at} style="smart" />
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
           )}
           {query.hasNextPage ? (
             <Button

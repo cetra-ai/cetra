@@ -2,7 +2,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it } from "vitest";
 import type { Schema } from "@/api/types";
-import { SqlResultChart } from "@/components/sql/result-chart";
+import { isSolitarySeries, SqlResultChart } from "@/components/sql/result-chart";
 
 const TS = "timestamp";
 
@@ -67,4 +67,39 @@ it("shows the no-chart message for a result without a usable column", () => {
       "No chart for this result: it needs a time or text column and a numeric column.",
     ),
   ).toBeInTheDocument();
+});
+
+it("marks a 1-point series as solitary so Line renders a visible dot", () => {
+  expect(isSolitarySeries([{ __x: "a", cost: 4.5 }], "cost")).toBe(true);
+  expect(
+    isSolitarySeries(
+      [
+        { __x: "a", cost: null },
+        { __x: "b", cost: 4.5 },
+      ],
+      "cost",
+    ),
+  ).toBe(true);
+  expect(
+    isSolitarySeries(
+      [
+        { __x: "a", cost: 1 },
+        { __x: "b", cost: 2 },
+      ],
+      "cost",
+    ),
+  ).toBe(false);
+
+  render(
+    <SqlResultChart
+      result={result(
+        [
+          { name: "day", type: TS },
+          { name: "cost", type: "float" },
+        ],
+        [{ day: "2026-01-01T00:00:00.000000000Z", cost: 4.5 }],
+      )}
+    />,
+  );
+  expect(screen.getByRole("region", { name: "Line chart of cost by day" })).toBeInTheDocument();
 });

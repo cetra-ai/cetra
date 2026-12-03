@@ -369,12 +369,18 @@ function FreeWidgets({
   );
 }
 
-/** The ids of the first charts in reading order (by `y`, then `x`): these mount at once. */
+/** The ids of the first charts in reading order (by `y`, then `x`), plus every KPI number tile. */
 function eagerCharts(widgets: readonly WidgetModel[]): Set<string> {
   const charts = widgets
     .filter((widget) => widget.kind === "chart")
     .sort((left, right) => left.layout.y - right.layout.y || left.layout.x - right.layout.x);
-  return new Set(charts.slice(0, EAGER_CHARTS).map((widget) => widget.id));
+  const eager = new Set(charts.slice(0, EAGER_CHARTS).map((widget) => widget.id));
+  for (const widget of charts) {
+    if (widget.chart?.type === "number") {
+      eager.add(widget.id);
+    }
+  }
+  return eager;
 }
 
 function StackedWidgets({

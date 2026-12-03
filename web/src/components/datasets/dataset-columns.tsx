@@ -1,4 +1,3 @@
-import { cn } from "cn";
 import type { Schema } from "@/api/types";
 import type { DataTableColumn } from "@/components/data-table/data-table";
 import {
@@ -9,6 +8,7 @@ import {
 } from "@/components/datasets/dataset-trend";
 import { RelativeTime } from "@/components/relative-time";
 import { Skeleton } from "@/components/ui/skeleton";
+import { cn } from "@/lib/cn";
 
 const STATUS_DOT: Record<string, string> = {
   completed: "bg-primary",
@@ -23,14 +23,15 @@ const STATUS_DOT: Record<string, string> = {
 export const DATASET_COLUMNS: DataTableColumn<Schema<"Dataset">>[] = [
   {
     id: "name",
-    size: 240,
+    size: 168,
     header: "Name",
     enableSorting: false,
     cell: ({ row }) => <NameCell dataset={row.original} />,
   },
   {
     id: "description",
-    size: 280,
+    size: 204,
+    minSize: 180,
     header: "Description",
     enableSorting: false,
     meta: { grow: true },
@@ -39,19 +40,23 @@ export const DATASET_COLUMNS: DataTableColumn<Schema<"Dataset">>[] = [
         <span className="block truncate text-muted-foreground" title={row.original.description}>
           {row.original.description}
         </span>
-      ) : null,
+      ) : (
+        <span className="text-muted-foreground">—</span>
+      ),
   },
   {
     id: "items",
-    size: 80,
+    size: 60,
     header: "Items",
     enableSorting: false,
     meta: { align: "right" },
-    cell: ({ row }) => <span className="num">{row.original.item_count}</span>,
+    cell: ({ row }) => (
+      <span className="num text-foreground/90">{row.original.item_count.toLocaleString()}</span>
+    ),
   },
   {
     id: "version",
-    size: 72,
+    size: 64,
     header: "Version",
     enableSorting: false,
     cell: ({ row }) => (
@@ -60,40 +65,55 @@ export const DATASET_COLUMNS: DataTableColumn<Schema<"Dataset">>[] = [
   },
   {
     id: "experiments",
-    size: 104,
+    size: 96,
     header: "Experiments",
     enableSorting: false,
     meta: { align: "right" },
-    cell: ({ row }) => <span className="num">{row.original.experiment_count}</span>,
+    cell: ({ row }) => (
+      <span
+        className={
+          row.original.experiment_count > 0 ? "num text-foreground/90" : "num text-muted-foreground"
+        }
+      >
+        {row.original.experiment_count.toLocaleString()}
+      </span>
+    ),
   },
   {
     id: "last-experiment",
-    size: 232,
+    size: 164,
     header: "Last experiment",
     enableSorting: false,
     cell: ({ row }) => <LastExperimentCell datasetId={row.original.id} />,
   },
   {
     id: "score",
-    size: 152,
+    size: 116,
     header: "Score",
     enableSorting: false,
-    meta: { align: "right" },
     cell: ({ row }) => <ScoreCell datasetId={row.original.id} />,
   },
   {
     id: "created",
-    size: 104,
+    size: 76,
     header: "Created",
     enableSorting: false,
-    cell: ({ row }) => <RelativeTime value={row.original.created_at} />,
+    cell: ({ row }) => (
+      <span className="font-mono text-caption text-muted-foreground tabular-nums">
+        <RelativeTime value={row.original.created_at} />
+      </span>
+    ),
   },
   {
     id: "updated",
-    size: 104,
+    size: 76,
     header: "Updated",
     enableSorting: false,
-    cell: ({ row }) => <RelativeTime value={row.original.updated_at} />,
+    cell: ({ row }) => (
+      <span className="font-mono text-caption text-muted-foreground tabular-nums">
+        <RelativeTime value={row.original.updated_at} />
+      </span>
+    ),
   },
 ];
 
@@ -114,8 +134,8 @@ function LastExperimentCell({ datasetId }: { datasetId: string }) {
         className={cn("size-1.5 shrink-0 rounded-full", STATUS_DOT[latest.status])}
       />
       <span className="sr-only">{latest.status}</span>
-      <span className="truncate">{latest.name}</span>
-      <span className="shrink-0 text-muted-foreground">
+      <span className="truncate font-medium text-foreground">{latest.name}</span>
+      <span className="shrink-0 font-mono text-caption text-muted-foreground tabular-nums">
         <RelativeTime value={latest.created_at} />
       </span>
     </span>
@@ -136,12 +156,12 @@ function ScoreCell({ datasetId }: { datasetId: string }) {
     return <UnavailableScore unavailable={false} />;
   }
   return (
-    <span className="flex items-center justify-end gap-2" title={score.name}>
+    <span className="flex items-center justify-start gap-2" title={score.name}>
       <span className="num">{score.latest}</span>
       <TrendLine
         points={score.points}
         label={`${score.name} over the last experiments`}
-        className="h-4 w-20"
+        className="h-4 w-16"
       />
     </span>
   );
@@ -152,10 +172,10 @@ function NameCell({ dataset }: { dataset: Schema<"Dataset"> }) {
   const schema = dataset.input_schema !== undefined || dataset.expected_schema !== undefined;
   return (
     <span className="flex min-w-0 items-center gap-1.5">
-      <span className="truncate font-medium">{dataset.name}</span>
+      <span className="truncate font-medium text-foreground">{dataset.name}</span>
       {schema ? (
         <span
-          className="shrink-0 rounded border px-1 text-caption text-muted-foreground"
+          className="shrink-0 rounded-full border border-border/75 bg-foreground/[0.04] px-2 py-0.5 leading-none text-caption text-muted-foreground"
           title="Has a schema"
         >
           schema

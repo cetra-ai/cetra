@@ -1,6 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { cn } from "cn";
 import type { LucideIcon } from "lucide-react";
 import { BellRing, Info, Mail, MessageSquare, Plus, TriangleAlert, Webhook } from "lucide-react";
 import { type KeyboardEvent, useLayoutEffect, useRef } from "react";
@@ -25,7 +24,7 @@ import { FilterChips } from "@/components/filter-chips";
 import { Forbidden } from "@/components/forbidden";
 import { FormError } from "@/components/form/form-error";
 import { TraceLayoutControls } from "@/components/layout-switcher";
-import { PageToolbar } from "@/components/page-toolbar";
+import { PageToolbar, PageToolbarSummary } from "@/components/page-toolbar";
 import { PlanLimitPrompt } from "@/components/plan/plan-limit-prompt";
 import { useProject } from "@/components/shell/project-context";
 import { TimeText } from "@/components/time-text";
@@ -52,6 +51,7 @@ import {
   conditionSummary,
   formatAlertValue,
 } from "@/lib/alerts";
+import { cn } from "@/lib/cn";
 import { formatDuration } from "@/lib/format";
 import { getTraceMaximized, setTraceMaximized, useListLayout } from "@/lib/list-layout";
 import { canManageAlerts } from "@/lib/roles";
@@ -69,6 +69,13 @@ const BUCKET_LABEL: Record<AlertBucket, string> = {
   no_data: "No data",
   ok: "OK",
   disabled: "Disabled",
+};
+
+const BUCKET_DOT: Record<AlertBucket, string> = {
+  firing: "bg-status-error",
+  no_data: "bg-status-unset",
+  ok: "bg-status-ok",
+  disabled: "bg-muted-foreground/50",
 };
 
 const KIND_ICON: Record<Schema<"ChannelKind">, LucideIcon> = {
@@ -245,22 +252,30 @@ function AlertsPage() {
               <div className="flex h-full min-h-0 w-full flex-col">
                 <PageToolbar actions={empty ? null : newRule}>
                   {query.isPending || empty ? null : (
-                    <FilterChips
-                      label="Summary"
-                      chips={ALERT_BUCKETS.map((bucket) => ({
-                        value: bucket,
-                        label: BUCKET_LABEL[bucket],
-                        count: counts[bucket],
-                      }))}
-                      active={search.state}
-                      onSelect={(state) => {
-                        void navigate({
-                          to: "/$org/$project/alerts",
-                          params: { org, project },
-                          search: (previous) => ({ ...previous, state }),
-                        });
-                      }}
-                    />
+                    <>
+                      <FilterChips
+                        label="Summary"
+                        chips={ALERT_BUCKETS.map((bucket) => ({
+                          value: bucket,
+                          label: BUCKET_LABEL[bucket],
+                          count: counts[bucket],
+                          dot: BUCKET_DOT[bucket],
+                        }))}
+                        active={search.state}
+                        onSelect={(state) => {
+                          void navigate({
+                            to: "/$org/$project/alerts",
+                            params: { org, project },
+                            search: (previous) => ({ ...previous, state }),
+                          });
+                        }}
+                      />
+                      <PageToolbarSummary>
+                        <span className="font-mono">
+                          {rules.length === 1 ? "1 rule" : `${rules.length} rules`}
+                        </span>
+                      </PageToolbarSummary>
+                    </>
                   )}
                   <Tooltip>
                     <TooltipTrigger asChild>
@@ -280,7 +295,7 @@ function AlertsPage() {
                   </Tooltip>
                 </PageToolbar>
                 <div ref={bodyRef} data-scroll-container className="min-h-0 flex-1 overflow-auto">
-                  <div className="flex flex-col gap-6 px-3 py-3">
+                  <div className="flex flex-col gap-6 px-4 py-4">
                     {query.isPending ? (
                       <>
                         <Skeleton className="h-8 w-full" />
@@ -288,139 +303,158 @@ function AlertsPage() {
                         <Skeleton className="h-8 w-full" />
                       </>
                     ) : empty ? (
-                      <>
+                      <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed border-border/75 bg-foreground/[0.015] px-6 py-10">
                         <EmptyState
                           icon={BellRing}
                           title="No alert rules yet"
                           description="Alert on error rate, cost, latency or a score."
                         />
                         <div className="flex justify-center">{newRule}</div>
-                      </>
+                      </div>
                     ) : (
                       <>
-                        <Table aria-label="Alert rules">
-                          <TableHeader>
-                            <TableRow>
-                              <TableHead>Name</TableHead>
-                              <TableHead>State</TableHead>
-                              <TableHead>Condition</TableHead>
-                              <TableHead>Last value</TableHead>
-                              <TableHead>Trend</TableHead>
-                              <TableHead>Last evaluated</TableHead>
-                              <TableHead>Channels</TableHead>
-                              <TableHead>Enabled</TableHead>
-                            </TableRow>
-                          </TableHeader>
-                          <TableBody>
-                            {shown.length === 0 ? (
+                        <div className="overflow-hidden rounded-lg border bg-card card-elevated">
+                          <Table aria-label="Alert rules" className="[&_td]:px-2 [&_th]:px-2">
+                            <TableHeader>
                               <TableRow>
-                                <TableCell
-                                  colSpan={8}
-                                  className="text-center text-muted-foreground"
-                                >
-                                  No rules in this state.
-                                </TableCell>
+                                <TableHead>Name</TableHead>
+                                <TableHead>State</TableHead>
+                                <TableHead>Condition</TableHead>
+                                <TableHead>Last value</TableHead>
+                                <TableHead>Trend</TableHead>
+                                <TableHead>Last evaluated</TableHead>
+                                <TableHead>Channels</TableHead>
+                                <TableHead>Enabled</TableHead>
                               </TableRow>
-                            ) : (
-                              shown.map((rule) => {
-                                const bucket = alertBucket(rule);
-                                return (
-                                  <TableRow
-                                    key={rule.id}
-                                    data-rule-id={rule.id}
-                                    tabIndex={0}
-                                    aria-selected={search.rule === rule.id}
-                                    className={cn(
-                                      "cursor-pointer",
-                                      search.rule === rule.id && "bg-muted",
-                                    )}
-                                    onClick={() => {
-                                      openRule(rule.id);
-                                    }}
-                                    onKeyDown={(event) => {
-                                      onRowKeyDown(event, rule.id);
-                                    }}
+                            </TableHeader>
+                            <TableBody>
+                              {shown.length === 0 ? (
+                                <TableRow>
+                                  <TableCell
+                                    colSpan={8}
+                                    className="py-8 text-center text-muted-foreground"
                                   >
-                                    <TableCell
+                                    No rules in this state.
+                                  </TableCell>
+                                </TableRow>
+                              ) : (
+                                shown.map((rule) => {
+                                  const bucket = alertBucket(rule);
+                                  const selected = search.rule === rule.id;
+                                  return (
+                                    <TableRow
+                                      key={rule.id}
+                                      data-rule-id={rule.id}
+                                      tabIndex={0}
+                                      aria-selected={selected}
                                       className={cn(
-                                        "border-l-2",
-                                        bucket === "firing"
-                                          ? "border-l-destructive"
-                                          : "border-l-transparent",
+                                        "cursor-pointer",
+                                        selected
+                                          ? "bg-selection shadow-[inset_2.5px_0_0_var(--primary)]"
+                                          : bucket === "firing" &&
+                                              "shadow-[inset_2.5px_0_0_var(--status-error)]",
                                       )}
+                                      onClick={() => {
+                                        openRule(rule.id);
+                                      }}
+                                      onKeyDown={(event) => {
+                                        onRowKeyDown(event, rule.id);
+                                      }}
                                     >
-                                      <Link
-                                        from="/$org/$project/alerts/"
-                                        to="/$org/$project/alerts"
-                                        params={{ org, project }}
-                                        search={(prev) => withRule(prev, rule.id)}
-                                        className="font-medium underline-offset-4 hover:underline"
-                                        onClick={stopRowClick}
-                                      >
-                                        {rule.name}
-                                      </Link>
-                                    </TableCell>
-                                    <TableCell>
-                                      <div className="flex items-center gap-2">
-                                        <div className="flex flex-col items-start gap-0.5">
-                                          <StateBadge state={rule.state} enabled={rule.enabled} />
-                                          {bucket === "firing" && rule.last_fired_at ? (
-                                            <span className="text-caption text-muted-foreground tabular-nums">
-                                              for {formatDuration(elapsedNs(rule.last_fired_at))}
+                                      <TableCell className="max-w-[180px]">
+                                        <Link
+                                          from="/$org/$project/alerts/"
+                                          to="/$org/$project/alerts"
+                                          params={{ org, project }}
+                                          search={(prev) => withRule(prev, rule.id)}
+                                          title={rule.name}
+                                          className="block truncate font-medium text-foreground underline-offset-4 hover:underline"
+                                          onClick={stopRowClick}
+                                        >
+                                          {rule.name}
+                                        </Link>
+                                      </TableCell>
+                                      <TableCell>
+                                        <div className="flex items-center gap-2">
+                                          <div className="flex flex-col items-start gap-0.5">
+                                            <StateBadge state={rule.state} enabled={rule.enabled} />
+                                            {bucket === "firing" && rule.last_fired_at ? (
+                                              <span className="font-mono text-caption text-muted-foreground tabular-nums">
+                                                for {formatDuration(elapsedNs(rule.last_fired_at))}
+                                              </span>
+                                            ) : null}
+                                          </div>
+                                          {rule.last_error ? (
+                                            <span
+                                              title={rule.last_error}
+                                              role="img"
+                                              aria-label="Evaluation failed"
+                                            >
+                                              <TriangleAlert
+                                                aria-hidden="true"
+                                                className="size-4 text-destructive"
+                                              />
                                             </span>
                                           ) : null}
                                         </div>
-                                        {rule.last_error ? (
-                                          <span
-                                            title={rule.last_error}
-                                            role="img"
-                                            aria-label="Evaluation failed"
-                                          >
-                                            <TriangleAlert
-                                              aria-hidden="true"
-                                              className="size-4 text-destructive"
+                                      </TableCell>
+                                      <TableCell className="max-w-[260px] font-mono text-muted-foreground">
+                                        <span
+                                          className="block truncate text-caption"
+                                          title={conditionSummary(rule.condition)}
+                                        >
+                                          {conditionSummary(rule.condition)}
+                                        </span>
+                                      </TableCell>
+                                      <TableCell
+                                        className={cn(
+                                          "font-mono tabular-nums",
+                                          bucket === "firing"
+                                            ? "font-medium text-status-error"
+                                            : "text-foreground",
+                                        )}
+                                      >
+                                        {formatAlertValue(rule.condition, rule.last_value)}
+                                      </TableCell>
+                                      <TableCell>
+                                        <RuleTrend org={org} project={project} rule={rule} />
+                                      </TableCell>
+                                      <TableCell className="font-mono tabular-nums text-muted-foreground">
+                                        <span className="text-caption">
+                                          {rule.last_evaluated_at ? (
+                                            <TimeText
+                                              value={rule.last_evaluated_at}
+                                              style="date-minute"
                                             />
-                                          </span>
-                                        ) : null}
-                                      </div>
-                                    </TableCell>
-                                    <TableCell>{conditionSummary(rule.condition)}</TableCell>
-                                    <TableCell className="tabular-nums">
-                                      {formatAlertValue(rule.condition, rule.last_value)}
-                                    </TableCell>
-                                    <TableCell>
-                                      <RuleTrend org={org} project={project} rule={rule} />
-                                    </TableCell>
-                                    <TableCell>
-                                      {rule.last_evaluated_at ? (
-                                        <TimeText
-                                          value={rule.last_evaluated_at}
-                                          style="date-minute"
+                                          ) : (
+                                            "Never"
+                                          )}
+                                        </span>
+                                      </TableCell>
+                                      <TableCell
+                                        onClick={stopRowClick}
+                                        className="max-w-[160px] text-muted-foreground"
+                                      >
+                                        <ChannelList
+                                          ids={rule.channel_ids}
+                                          channels={channels.data?.data}
                                         />
-                                      ) : (
-                                        "Never"
-                                      )}
-                                    </TableCell>
-                                    <TableCell onClick={stopRowClick}>
-                                      <ChannelList
-                                        ids={rule.channel_ids}
-                                        channels={channels.data?.data}
-                                      />
-                                    </TableCell>
-                                    <TableCell onClick={stopRowClick}>
-                                      <EnabledSwitch
-                                        org={org}
-                                        project={project}
-                                        rule={rule}
-                                        canManage={canManage}
-                                      />
-                                    </TableCell>
-                                  </TableRow>
-                                );
-                              })
-                            )}
-                          </TableBody>
-                        </Table>
+                                      </TableCell>
+                                      <TableCell onClick={stopRowClick}>
+                                        <EnabledSwitch
+                                          org={org}
+                                          project={project}
+                                          rule={rule}
+                                          canManage={canManage}
+                                        />
+                                      </TableCell>
+                                    </TableRow>
+                                  );
+                                })
+                              )}
+                            </TableBody>
+                          </Table>
+                        </div>
                         <RecentEvents
                           org={org}
                           project={project}
@@ -507,69 +541,86 @@ function RecentEvents({
   const ruleById = new Map(rules.map((rule) => [rule.id, rule]));
   return (
     <section className="flex flex-col gap-3">
-      <h2 className="text-ui font-medium">Recent events</h2>
+      <h2 className="text-body font-semibold text-foreground/85">Recent events</h2>
       {pending ? (
         <>
           <Skeleton className="h-8 w-full" />
           <Skeleton className="h-8 w-full" />
         </>
       ) : history.length === 0 ? (
-        <p className="text-body text-muted-foreground">
-          No events yet. Events appear when a rule fires or resolves.
-        </p>
+        <div className="rounded-lg border border-dashed border-border/75 bg-foreground/[0.015] px-4 py-6 text-center">
+          <p className="text-body text-muted-foreground">
+            No events yet. Events appear when a rule fires or resolves.
+          </p>
+        </div>
       ) : (
         <>
-          <Table aria-label="Recent alert events">
-            <TableHeader>
-              <TableRow>
-                <TableHead>Time</TableHead>
-                <TableHead>Event</TableHead>
-                <TableHead>Rule</TableHead>
-                <TableHead>Value</TableHead>
-                <TableHead>Deliveries</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {history.map((event) => {
-                const rule = ruleById.get(event.rule_id);
-                const deliveries = deliverySummary(event.deliveries);
-                return (
-                  <TableRow key={event.id}>
-                    <TableCell>
-                      <TimeText value={event.created_at} style="date-minute" />
-                    </TableCell>
-                    <TableCell>
-                      <EventKindBadge kind={event.kind} />
-                    </TableCell>
-                    <TableCell>
-                      {rule ? (
-                        <Link
-                          from="/$org/$project/alerts/"
-                          to="/$org/$project/alerts"
-                          params={{ org, project }}
-                          search={(prev) => withRule(prev, rule.id)}
-                          className="font-medium underline-offset-4 hover:underline"
-                        >
-                          {rule.name}
-                        </Link>
-                      ) : (
-                        <span className="text-muted-foreground">Deleted rule</span>
-                      )}
-                    </TableCell>
-                    <TableCell className="tabular-nums">{eventValue(event, rule)}</TableCell>
-                    <TableCell>
-                      <span
-                        className={cn(deliveries.failed && "text-destructive")}
-                        title={deliveries.failedTitle}
+          <div className="overflow-hidden rounded-lg border bg-card card-elevated">
+            <Table aria-label="Recent alert events">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Time</TableHead>
+                  <TableHead>Event</TableHead>
+                  <TableHead>Rule</TableHead>
+                  <TableHead>Value</TableHead>
+                  <TableHead>Deliveries</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {history.map((event) => {
+                  const rule = ruleById.get(event.rule_id);
+                  const deliveries = deliverySummary(event.deliveries);
+                  return (
+                    <TableRow key={event.id}>
+                      <TableCell className="font-mono tabular-nums text-muted-foreground">
+                        <span className="text-caption">
+                          <TimeText value={event.created_at} style="date-minute" />
+                        </span>
+                      </TableCell>
+                      <TableCell>
+                        <EventKindBadge kind={event.kind} />
+                      </TableCell>
+                      <TableCell>
+                        {rule ? (
+                          <Link
+                            from="/$org/$project/alerts/"
+                            to="/$org/$project/alerts"
+                            params={{ org, project }}
+                            search={(prev) => withRule(prev, rule.id)}
+                            className="font-medium text-foreground underline-offset-4 hover:underline"
+                          >
+                            {rule.name}
+                          </Link>
+                        ) : (
+                          <span className="text-muted-foreground">Deleted rule</span>
+                        )}
+                      </TableCell>
+                      <TableCell
+                        className={cn(
+                          "font-mono tabular-nums",
+                          event.kind === "fired"
+                            ? "font-medium text-status-error"
+                            : "text-foreground",
+                        )}
                       >
-                        {deliveries.text}
-                      </span>
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
-            </TableBody>
-          </Table>
+                        {eventValue(event, rule)}
+                      </TableCell>
+                      <TableCell>
+                        <span
+                          className={`text-caption font-mono tabular-nums ${
+                            deliveries.failed ? "text-status-error" : "text-muted-foreground"
+                          }`}
+                          title={deliveries.failedTitle}
+                        >
+                          {deliveries.text}
+                        </span>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          </div>
           {hasNextPage ? (
             <div>
               <Button
@@ -671,12 +722,12 @@ function ChannelList({
   const shown = found.slice(0, CHANNELS_SHOWN);
   const rest = found.slice(CHANNELS_SHOWN);
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
       {shown.map((channel, index) =>
         channel ? (
-          <span key={channel.id} className="inline-flex items-center gap-1.5">
+          <span key={channel.id} className="inline-flex min-w-0 items-center gap-1">
             <KindIcon kind={channel.kind} />
-            {channel.name}
+            <span className="truncate">{channel.name}</span>
           </span>
         ) : (
           <span key={`deleted-${ids[index]}`} className="text-muted-foreground">

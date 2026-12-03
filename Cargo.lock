@@ -929,6 +929,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "cetra-bench-gen"
+version = "0.1.0-rc.4"
+dependencies = [
+ "clap",
+ "flate2",
+ "hex",
+ "opentelemetry-proto",
+ "prost",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "cetra-capture"
 version = "0.1.0-rc.4"
 dependencies = [
@@ -1064,6 +1082,7 @@ dependencies = [
  "bytes",
  "crc32c",
  "flate2",
+ "foldhash",
  "lz4_flex",
  "memchr",
  "parquet",
@@ -1225,6 +1244,7 @@ dependencies = [
  "chrono",
  "crc32c",
  "flate2",
+ "foldhash",
  "futures",
  "hex",
  "humantime-serde",

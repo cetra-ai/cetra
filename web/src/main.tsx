@@ -16,6 +16,7 @@ import {
   ThemeProvider,
 } from "@/components/theme-provider";
 import { installAnalytics } from "@/lib/analytics-install";
+import { isEmbedMode } from "@/lib/embed";
 import { createAppRouter } from "@/router";
 import "./styles.css";
 
@@ -24,76 +25,87 @@ async function main(): Promise<void> {
   applyPalette(readStoredPalette());
   applyDensity(readStoredDensity());
 
+  const isMockBuild =
+    import.meta.env.MODE === "demo" || (import.meta.env.DEV && import.meta.env.MODE !== "server");
+  const embed = isMockBuild && isEmbedMode();
+
   // The dev server mocks the API unless it proxies a real server; the `demo` build (D-C-22) always
   // does. Both conditions are constants at build time, so the production build has no mocks.
   if (
     import.meta.env.MODE === "demo" ||
     (import.meta.env.DEV && import.meta.env.MODE !== "server")
   ) {
-    const { isCommonAssetRequest } = await import("msw");
-    const { HttpNetworkFrame } = await import("msw/experimental");
-    const [{ worker }, { readMockMode }] = await Promise.all([
-      import("./mocks/browser"),
-      import("./mocks/mock-mode"),
-    ]);
-    if (readMockMode() === "large") {
-      const [
-        { createDataset },
-        { SUPPORT_STORY_PROFILE },
-        { CODING_STORY_PROFILE },
-        { VOICE_STORY_PROFILE },
-        { EXTRACTION_STORY_PROFILE },
-        { largeHandlers },
-        { STORY_PROJECTS, projectHandlers },
-      ] = await Promise.all([
-        import("./mocks/generated/dataset"),
-        import("./mocks/generated/story-support"),
-        import("./mocks/generated/story-coding"),
-        import("./mocks/generated/story-voice"),
-        import("./mocks/generated/story-extraction"),
-        import("./mocks/generated/handlers"),
-        import("./mocks/projects"),
+    if (embed) {
+      const { installEmbedFetch } = await import("./mocks/embed-fetch");
+      installEmbedFetch();
+    } else {
+      const { isCommonAssetRequest } = await import("msw");
+      const { HttpNetworkFrame } = await import("msw/experimental");
+      const [{ worker }, { readMockMode }] = await Promise.all([
+        import("./mocks/browser"),
+        import("./mocks/mock-mode"),
       ]);
-      const profiles = {
-        support: SUPPORT_STORY_PROFILE,
-        coding: CODING_STORY_PROFILE,
-        voice: VOICE_STORY_PROFILE,
-        extraction: EXTRACTION_STORY_PROFILE,
-      };
-      const now = Date.now();
-      worker.use(...projectHandlers);
-      for (const project of STORY_PROJECTS) {
-        const dataset = createDataset({
-          seed: 1,
-          now,
-          // The coding project has more runs, so its Coding agents dashboard has some in every bucket of a week.
-          traces: { support: 5_000, coding: 8_000, voice: 2_000, extraction: 2_000 }[project.story],
-          profile: profiles[project.story],
-        });
-        worker.use(
-          ...largeHandlers(dataset, {
-            project: project.ref,
-            datasets: project.story === "support",
-          }),
-        );
+      if (readMockMode() === "large") {
+        const [
+          { createDataset },
+          { SUPPORT_STORY_PROFILE },
+          { CODING_STORY_PROFILE },
+          { VOICE_STORY_PROFILE },
+          { EXTRACTION_STORY_PROFILE },
+          { largeHandlers },
+          { STORY_PROJECTS, projectHandlers },
+        ] = await Promise.all([
+          import("./mocks/generated/dataset"),
+          import("./mocks/generated/story-support"),
+          import("./mocks/generated/story-coding"),
+          import("./mocks/generated/story-voice"),
+          import("./mocks/generated/story-extraction"),
+          import("./mocks/generated/handlers"),
+          import("./mocks/projects"),
+        ]);
+        const profiles = {
+          support: SUPPORT_STORY_PROFILE,
+          coding: CODING_STORY_PROFILE,
+          voice: VOICE_STORY_PROFILE,
+          extraction: EXTRACTION_STORY_PROFILE,
+        };
+        const now = Date.now();
+        worker.use(...projectHandlers);
+        for (const project of STORY_PROJECTS) {
+          const dataset = createDataset({
+            seed: 1,
+            now,
+            // The coding project has more runs, so its Coding agents dashboard has some in every bucket of a week.
+            traces: { support: 5_000, coding: 8_000, voice: 2_000, extraction: 2_000 }[
+              project.story
+            ],
+            profile: profiles[project.story],
+          });
+          worker.use(
+            ...largeHandlers(dataset, {
+              project: project.ref,
+              datasets: project.story === "support",
+            }),
+          );
+        }
       }
-    }
-    await worker.start({
-      quiet: import.meta.env.MODE === "demo",
-      // The document request for `/` is not an API call. Warn on anything else
-      // that the fixtures do not cover. Common assets stay quiet, as with "warn".
-      onUnhandledFrame({ frame, defaults }) {
-        if (!(frame instanceof HttpNetworkFrame)) {
+      await worker.start({
+        quiet: import.meta.env.MODE === "demo",
+        // The document request for `/` is not an API call. Warn on anything else
+        // that the fixtures do not cover. Common assets stay quiet, as with "warn".
+        onUnhandledFrame({ frame, defaults }) {
+          if (!(frame instanceof HttpNetworkFrame)) {
+            defaults.warn();
+            return;
+          }
+          const { request } = frame.data;
+          if (request.mode === "navigate" || isCommonAssetRequest(request)) {
+            return;
+          }
           defaults.warn();
-          return;
-        }
-        const { request } = frame.data;
-        if (request.mode === "navigate" || isCommonAssetRequest(request)) {
-          return;
-        }
-        defaults.warn();
-      },
-    });
+        },
+      });
+    }
   }
 
   const root = document.getElementById("root");
@@ -103,7 +115,16 @@ async function main(): Promise<void> {
 
   const queryClient = createAppQueryClient();
   const router = createAppRouter({ queryClient });
-  void installAnalytics(router, queryClient);
+  if (
+    (import.meta.env.MODE === "demo" ||
+      (import.meta.env.DEV && import.meta.env.MODE !== "server")) &&
+    embed
+  ) {
+    const { installEmbedBridge } = await import("./lib/embed-bridge");
+    installEmbedBridge(router);
+  } else {
+    void installAnalytics(router, queryClient);
+  }
 
   createRoot(root).render(
     <StrictMode>

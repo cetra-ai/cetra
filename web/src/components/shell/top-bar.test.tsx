@@ -13,7 +13,7 @@ import { type ReactNode, Suspense } from "react";
 import { expect, it } from "vitest";
 import { pageOf } from "@/components/shell/page-crumb";
 import { TopBarLayout } from "@/components/shell/top-bar-layout";
-import { TopBarCrumb } from "@/components/shell/top-bar-slot";
+import { TopBarCrumb, TopBarDemo } from "@/components/shell/top-bar-slot";
 import { ThemeProvider } from "@/components/theme-provider";
 import { server } from "@/mocks/node";
 import { renderApp } from "@/test/render";
@@ -114,4 +114,18 @@ it("renders a page's crumb after the page", async () => {
 it("TopBarCrumb renders nothing without the layout", () => {
   render(<TopBarCrumb>Item</TopBarCrumb>);
   expect(screen.queryByText("Item")).not.toBeInTheDocument();
+});
+
+it("portals TopBarDemo into the top bar inside TopBarLayout", async () => {
+  await renderCrumb(<TopBarDemo>Demo pill</TopBarDemo>);
+
+  const pill = await screen.findByText("Demo pill");
+  expect(pill.closest("header")).not.toBeNull();
+});
+
+it("TopBarDemo renders inline without the layout", () => {
+  render(<TopBarDemo>Demo pill</TopBarDemo>);
+  const pill = screen.getByText("Demo pill");
+  expect(pill).toBeInTheDocument();
+  expect(pill.closest("header")).toBeNull();
 });

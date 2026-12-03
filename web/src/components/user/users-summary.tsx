@@ -95,7 +95,7 @@ export function UsersSummary({
   return (
     <section
       aria-label="Summary"
-      className="flex h-8 shrink-0 items-center gap-4 overflow-x-auto border-b px-3 text-caption"
+      className="flex h-9 shrink-0 items-center gap-5 overflow-x-auto border-b bg-surface/25 px-3.5 text-caption"
     >
       <Item label="Users" value={`${users}${more ? "+" : ""}`} />
       {ITEMS.map((item) => {

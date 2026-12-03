@@ -139,209 +139,222 @@ export function ExperimentsTable(props: {
 
   return (
     <>
-      <Table aria-label="Experiments">
-        <TableHeader>
-          <TableRow>
-            <TableHead>
-              <span className="sr-only">Select</span>
-            </TableHead>
-            <TableHead>Name</TableHead>
-            {hideDataset ? null : <TableHead>Dataset</TableHead>}
-            <TableHead>Status</TableHead>
-            <TableHead>Scores</TableHead>
-            <TableHead>Errors</TableHead>
-            <TableHead>Latency</TableHead>
-            <TableHead>Cost</TableHead>
-            <TableHead>Results</TableHead>
-            <TableHead>Created</TableHead>
-            <TableHead>
-              <span className="sr-only">Actions</span>
-            </TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {shown.map((row) => {
-            const isSelected = selected.includes(row.id);
-            const summary = summaryOf(row.id);
-            const previousId = previous.get(row.id);
-            const previousSummary = previousId === undefined ? undefined : summaryOf(previousId);
-            const previousExperiment =
-              previousId === undefined
-                ? undefined
-                : rows.find((candidate) => candidate.id === previousId);
-            return (
-              <TableRow
-                key={row.id}
-                data-experiment-id={row.id}
-                tabIndex={onOpen ? 0 : undefined}
-                aria-selected={openId === row.id}
-                className={onOpen ? "cursor-pointer" : undefined}
-                onKeyDown={
-                  onOpen
-                    ? (event) => {
-                        onRowKeyDown(event, row.id);
-                      }
-                    : undefined
-                }
-                onClick={
-                  onOpen
-                    ? (event) => {
-                        if (
-                          event.target instanceof Element &&
-                          event.target.closest(INTERACTIVE) !== null
-                        ) {
-                          return;
+      <div className="overflow-hidden rounded-lg border border-border/75 bg-card card-elevated">
+        <Table aria-label="Experiments" className="[&_th]:px-2 [&_td]:px-2">
+          <TableHeader className="sticky top-0 z-10 bg-surface">
+            <TableRow>
+              <TableHead className="w-8">
+                <span className="sr-only">Select</span>
+              </TableHead>
+              <TableHead>Name</TableHead>
+              {hideDataset ? null : <TableHead>Dataset</TableHead>}
+              <TableHead>Status</TableHead>
+              <TableHead>Scores</TableHead>
+              <TableHead className="text-right">Errors</TableHead>
+              <TableHead className="text-right">Latency</TableHead>
+              <TableHead className="text-right">Cost</TableHead>
+              <TableHead className="text-right">Results</TableHead>
+              <TableHead className="text-right">Created</TableHead>
+              <TableHead className="w-9">
+                <span className="sr-only">Actions</span>
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {shown.map((row) => {
+              const isSelected = selected.includes(row.id);
+              const summary = summaryOf(row.id);
+              const previousId = previous.get(row.id);
+              const previousSummary = previousId === undefined ? undefined : summaryOf(previousId);
+              const previousExperiment =
+                previousId === undefined
+                  ? undefined
+                  : rows.find((candidate) => candidate.id === previousId);
+              return (
+                <TableRow
+                  key={row.id}
+                  data-experiment-id={row.id}
+                  tabIndex={onOpen ? 0 : undefined}
+                  aria-selected={openId === row.id}
+                  className={onOpen ? "cursor-pointer [&>td]:py-2.5" : "[&>td]:py-2.5"}
+                  onKeyDown={
+                    onOpen
+                      ? (event) => {
+                          onRowKeyDown(event, row.id);
                         }
-                        onOpen(row.id);
-                      }
-                    : undefined
-                }
-              >
-                <TableCell>
-                  <Checkbox
-                    aria-label={`Select ${row.name}`}
-                    checked={isSelected}
-                    disabled={!isSelected && selected.length >= MAX_SELECTED}
-                    onCheckedChange={(checked) => {
-                      if (checked === true) {
-                        if (!isSelected) {
-                          onSelectedChange([...selected, row.id]);
+                      : undefined
+                  }
+                  onClick={
+                    onOpen
+                      ? (event) => {
+                          if (
+                            event.target instanceof Element &&
+                            event.target.closest(INTERACTIVE) !== null
+                          ) {
+                            return;
+                          }
+                          onOpen(row.id);
                         }
-                      } else {
-                        onSelectedChange(selected.filter((id) => id !== row.id));
-                      }
-                    }}
-                  />
-                </TableCell>
-                <TableCell>
-                  <div className="flex flex-col gap-1">
-                    <Link
-                      to="/$org/$project/experiments"
-                      params={{ org, project }}
-                      search={{ experiment: row.id }}
-                      className="w-fit rounded-sm underline-offset-4 outline-none hover:underline focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 focus-visible:outline-solid"
-                    >
-                      {row.name}
-                    </Link>
-                    <MetadataTags metadata={row.metadata} />
-                  </div>
-                </TableCell>
-                {hideDataset ? null : (
+                      : undefined
+                  }
+                >
                   <TableCell>
-                    {row.dataset_id !== undefined ? (
-                      <Link
-                        to="/$org/$project/datasets/$datasetId"
-                        params={{ org, project, datasetId: row.dataset_id }}
-                        state={backState}
-                        className="rounded-sm underline-offset-4 outline-none hover:underline focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 focus-visible:outline-solid"
-                      >
-                        {`${row.dataset_name} v${row.dataset_version}`}
-                      </Link>
-                    ) : (
-                      <span>
-                        {`${row.dataset_name} v${row.dataset_version} `}
-                        <span className="text-muted-foreground">(deleted)</span>
-                      </span>
-                    )}
-                  </TableCell>
-                )}
-                <TableCell>
-                  <StatusBadge experiment={row} />
-                </TableCell>
-                <TableCell>
-                  <ScoresCell
-                    state={summary}
-                    before={
-                      previousSummary?.state === "ready" ? previousSummary.summary : undefined
-                    }
-                    beforeName={previousExperiment?.name}
-                  />
-                </TableCell>
-                <TableCell>
-                  <SummaryCell
-                    state={summary}
-                    render={(value) => (
-                      <span
-                        className={
-                          value.error_count > 0
-                            ? "tabular-nums text-status-error"
-                            : "tabular-nums text-muted-foreground"
+                    <Checkbox
+                      aria-label={`Select ${row.name}`}
+                      checked={isSelected}
+                      disabled={!isSelected && selected.length >= MAX_SELECTED}
+                      onCheckedChange={(checked) => {
+                        if (checked === true) {
+                          if (!isSelected) {
+                            onSelectedChange([...selected, row.id]);
+                          }
+                        } else {
+                          onSelectedChange(selected.filter((id) => id !== row.id));
                         }
+                      }}
+                    />
+                  </TableCell>
+                  <TableCell className="max-w-[180px] whitespace-normal">
+                    <div className="flex flex-col gap-1">
+                      <Link
+                        to="/$org/$project/experiments"
+                        params={{ org, project }}
+                        search={{ experiment: row.id }}
+                        className="w-fit max-w-full truncate rounded-sm font-medium text-foreground underline-offset-4 outline-none hover:underline focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 focus-visible:outline-solid"
                       >
-                        {value.error_count}
-                      </span>
-                    )}
-                  />
-                </TableCell>
-                <TableCell>
-                  <SummaryCell
-                    state={summary}
-                    render={(value) => (
-                      <span className="tabular-nums">
-                        {value.latency_p50_ns === undefined
-                          ? "—"
-                          : `${formatDuration(value.latency_p50_ns)} · p95 ${
-                              value.latency_p95_ns === undefined
-                                ? "—"
-                                : formatDuration(value.latency_p95_ns)
-                            }`}
-                      </span>
-                    )}
-                  />
-                </TableCell>
-                <TableCell>
-                  <SummaryCell
-                    state={summary}
-                    render={(value) => (
-                      <span className="tabular-nums">{formatCost(value.cost_total)}</span>
-                    )}
-                  />
-                </TableCell>
-                <TableCell className="tabular-nums">{`${row.result_count} / ${expectedRuns(row)}`}</TableCell>
-                <TableCell>
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <span>{formatRelative(row.created_at, now)}</span>
-                    </TooltipTrigger>
-                    <TooltipContent>
-                      <TimeText value={row.created_at} style="datetime" />
-                    </TooltipContent>
-                  </Tooltip>
-                </TableCell>
-                <TableCell>
-                  <DisabledReason
-                    reason={canManage ? undefined : "Only members can delete experiments"}
-                  >
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label={`Actions of ${row.name}`}
-                          disabled={!canManage}
+                        {row.name}
+                      </Link>
+                      <MetadataTags metadata={row.metadata} />
+                    </div>
+                  </TableCell>
+                  {hideDataset ? null : (
+                    <TableCell className="max-w-36 truncate">
+                      {row.dataset_id !== undefined ? (
+                        <Link
+                          to="/$org/$project/datasets/$datasetId"
+                          params={{ org, project, datasetId: row.dataset_id }}
+                          state={backState}
+                          title={`${row.dataset_name} v${row.dataset_version}`}
+                          className="block truncate rounded-sm text-foreground/85 underline-offset-4 outline-none hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 focus-visible:outline-solid"
                         >
-                          <MoreHorizontal />
-                        </Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end">
-                        <DropdownMenuItem
-                          variant="destructive"
-                          onSelect={() => {
-                            setDeleting(row);
-                          }}
+                          {`${row.dataset_name} v${row.dataset_version}`}
+                        </Link>
+                      ) : (
+                        <span
+                          className="block truncate"
+                          title={`${row.dataset_name} v${row.dataset_version} (deleted)`}
                         >
-                          Delete
-                        </DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  </DisabledReason>
-                </TableCell>
-              </TableRow>
-            );
-          })}
-        </TableBody>
-      </Table>
+                          {`${row.dataset_name} v${row.dataset_version} `}
+                          <span className="text-muted-foreground">(deleted)</span>
+                        </span>
+                      )}
+                    </TableCell>
+                  )}
+                  <TableCell>
+                    <StatusBadge experiment={row} />
+                  </TableCell>
+                  <TableCell className="whitespace-normal">
+                    <ScoresCell
+                      state={summary}
+                      before={
+                        previousSummary?.state === "ready" ? previousSummary.summary : undefined
+                      }
+                      beforeName={previousExperiment?.name}
+                    />
+                  </TableCell>
+                  <TableCell className="text-right">
+                    <SummaryCell
+                      state={summary}
+                      render={(value) => (
+                        <span
+                          className={
+                            value.error_count > 0
+                              ? "font-mono font-medium tabular-nums text-status-error"
+                              : "font-mono tabular-nums text-muted-foreground"
+                          }
+                        >
+                          {value.error_count}
+                        </span>
+                      )}
+                    />
+                  </TableCell>
+                  <TableCell className="text-right">
+                    <SummaryCell
+                      state={summary}
+                      render={(value) =>
+                        value.latency_p50_ns === undefined ? (
+                          <span className="font-mono text-caption text-muted-foreground">—</span>
+                        ) : (
+                          <div className="flex flex-col items-end font-mono text-caption text-muted-foreground tabular-nums leading-tight">
+                            <span>{formatDuration(value.latency_p50_ns)}</span>
+                            {value.latency_p95_ns !== undefined ? (
+                              <span className="text-muted-foreground/80">
+                                {`p95 ${formatDuration(value.latency_p95_ns)}`}
+                              </span>
+                            ) : null}
+                          </div>
+                        )
+                      }
+                    />
+                  </TableCell>
+                  <TableCell className="text-right">
+                    <SummaryCell
+                      state={summary}
+                      render={(value) => (
+                        <span className="font-mono text-caption text-muted-foreground tabular-nums">
+                          {formatCost(value.cost_total)}
+                        </span>
+                      )}
+                    />
+                  </TableCell>
+                  <TableCell className="text-right font-mono text-caption text-muted-foreground tabular-nums">
+                    {`${row.result_count} / ${expectedRuns(row)}`}
+                  </TableCell>
+                  <TableCell className="text-right font-mono text-caption text-muted-foreground tabular-nums">
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <span>{formatRelative(row.created_at, now)}</span>
+                      </TooltipTrigger>
+                      <TooltipContent>
+                        <TimeText value={row.created_at} style="datetime" />
+                      </TooltipContent>
+                    </Tooltip>
+                  </TableCell>
+                  <TableCell>
+                    <DisabledReason
+                      reason={canManage ? undefined : "Only members can delete experiments"}
+                    >
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label={`Actions of ${row.name}`}
+                            disabled={!canManage}
+                          >
+                            <MoreHorizontal />
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end">
+                          <DropdownMenuItem
+                            variant="destructive"
+                            onSelect={() => {
+                              setDeleting(row);
+                            }}
+                          >
+                            Delete
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </DisabledReason>
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
+      </div>
       <ConfirmDialog
         open={deleting !== undefined}
         onOpenChange={(open) => {
@@ -424,7 +437,7 @@ function ScoresCell({
       const { scores } = state.summary;
       const extra = scores.length - MAX_SCORE_BADGES;
       return (
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-body">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-body">
           {scores.slice(0, MAX_SCORE_BADGES).map((score) => (
             <ScoreChip
               key={score.name}
@@ -454,14 +467,16 @@ function ScoreChip({
   const text = `${score.name} ${headlineText(score)}`;
   const badge =
     value === undefined ? (
-      <span className="rounded-sm px-1 text-muted-foreground">{text}</span>
+      <span className="rounded-full border border-border/75 bg-foreground/[0.04] px-2 py-0.5 leading-none font-mono text-caption text-muted-foreground">
+        {text}
+      </span>
     ) : (
       <ScoreAverageBadge
         name={score.name}
         avg={value}
         dataType={score.data_type}
         text={text}
-        className="rounded-sm px-1 tabular-nums"
+        className="rounded-full px-2 py-0.5 leading-none font-mono tabular-nums"
       />
     );
   const beforeValue = before === undefined ? undefined : headlineValue(before);
@@ -518,11 +533,15 @@ export function CompareSelection({ experiments }: { experiments: Schema<"Experim
   }
   const reason = compareBlockReason(experiments);
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border px-3 py-2 text-ui">
-      <p>{`Baseline: ${baseline.name}`}</p>
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/75 bg-card card-elevated px-3.5 py-2 text-body">
+      <p>
+        <span className="text-muted-foreground">Baseline:</span>{" "}
+        <span className="font-medium text-foreground">{baseline.name}</span>
+      </p>
       <DisabledReason reason={reason}>
         <Button
           type="button"
+          size="sm"
           disabled={reason !== undefined}
           onClick={() => {
             // The ids in pick order, the first is the baseline (D-J-17).
@@ -543,9 +562,20 @@ export function CompareSelection({ experiments }: { experiments: Schema<"Experim
 export function StatusBadge({ experiment }: { experiment: Schema<"Experiment"> }) {
   switch (experiment.status) {
     case "completed":
-      return <Badge variant="secondary">Completed</Badge>;
+      return (
+        <Badge variant="outline" className="border-status-ok/25 bg-status-ok/12 text-status-ok">
+          Completed
+        </Badge>
+      );
     case "failed": {
-      const badge = <Badge variant="destructive">Failed</Badge>;
+      const badge = (
+        <Badge
+          variant="outline"
+          className="border-status-error/25 bg-status-error/12 text-status-error"
+        >
+          Failed
+        </Badge>
+      );
       if (experiment.error === undefined) {
         return badge;
       }
@@ -560,7 +590,11 @@ export function StatusBadge({ experiment }: { experiment: Schema<"Experiment"> }
       const started = Date.parse(experiment.created_at);
       const stale = !Number.isNaN(started) && Date.now() - started > STALE_RUNNING_MS;
       return (
-        <Badge variant="outline">
+        <Badge
+          variant="outline"
+          className="border-status-info/30 bg-status-info/12 whitespace-nowrap text-status-info"
+        >
+          <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-status-info" />
           {stale
             ? `Running · started ${formatRelative(experiment.created_at, Date.now())}`
             : "Running"}

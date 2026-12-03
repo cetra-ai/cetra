@@ -57,21 +57,28 @@ pub(crate) async fn expire_once(state: &AppState) -> Result<ExpiryOutcome, MetaE
 
 /// Runs [`expire_once`] at start, then every hour.
 pub(crate) fn spawn_expiry(state: AppState) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(EXPIRY_EVERY);
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            interval.tick().await;
-            match expire_once(&state).await {
-                Ok(outcome) if outcome.expired > 0 || outcome.stubbed > 0 => {
-                    let ExpiryOutcome { expired, stubbed } = outcome;
-                    tracing::info!(expired, stubbed, "assistant conversations expired");
-                }
-                Ok(_) => {}
-                Err(error) => tracing::error!(error = %error, "assistant expiry failed"),
+    cetra_storage::supervise::spawn_restarting(
+        "assistant_expiry",
+        None,
+        crate::serve::count_restart(&state, "assistant_expiry"),
+        move || expiry_loop(state.clone()),
+    )
+}
+
+async fn expiry_loop(state: AppState) {
+    let mut interval = tokio::time::interval(EXPIRY_EVERY);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        interval.tick().await;
+        match expire_once(&state).await {
+            Ok(outcome) if outcome.expired > 0 || outcome.stubbed > 0 => {
+                let ExpiryOutcome { expired, stubbed } = outcome;
+                tracing::info!(expired, stubbed, "assistant conversations expired");
             }
+            Ok(_) => {}
+            Err(error) => tracing::error!(error = %error, "assistant expiry failed"),
         }
-    })
+    }
 }
 
 #[cfg(test)]

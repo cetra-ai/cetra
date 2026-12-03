@@ -247,7 +247,7 @@ function ChannelsPage() {
                 openPanel("new");
               }}
             >
-              <Plus />
+              <Plus aria-hidden="true" />
               New channel
             </Button>
           </DisabledReason>

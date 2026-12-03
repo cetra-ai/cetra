@@ -195,7 +195,7 @@ export function ItemPanel({
 
   return (
     <section aria-label="Item" className="flex h-full min-h-0 flex-col">
-      <header className="flex shrink-0 items-center gap-2 border-b px-3 py-1.5 text-body">
+      <header className="flex shrink-0 items-center gap-2 border-b border-border/75 bg-surface/45 px-3 py-1.5 text-body">
         <IdText value={item.id} kind="item" shown={itemShortId(item.id)} />
         <div className="ml-auto flex shrink-0 items-center gap-1">
           {layout}
@@ -232,6 +232,7 @@ export function ItemPanel({
               type="button"
               variant="outline"
               size="xs"
+              className="font-normal text-foreground/80 hover:text-foreground"
               onClick={() => {
                 setEditing(true);
               }}
@@ -312,9 +313,9 @@ export function ItemPanel({
         )}
         <section aria-label="Source" className="flex flex-col gap-2">
           <h3 className="text-body font-medium">Source</h3>
-          <dl className="grid grid-cols-[8rem_1fr] gap-x-4 gap-y-2 text-body">
+          <dl className="grid grid-cols-[110px_minmax(0,1fr)] gap-x-4 gap-y-2 text-body">
             <dt className="text-muted-foreground">Added in</dt>
-            <dd className="num">{`v${item.version}`}</dd>
+            <dd className="font-mono tabular-nums">{`v${item.version}`}</dd>
             <dt className="text-muted-foreground">Revision</dt>
             <dd>
               <IdText

@@ -1,4 +1,4 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { $api } from "@/api/client";
@@ -9,6 +9,7 @@ import {
   annotationQueueKey,
   annotationQueuesKey,
 } from "@/api/queries-annotation-queues";
+import { liveScoreDefinitionsQuery } from "@/api/queries-evaluation";
 import type { Schema } from "@/api/types";
 import { QueueDialog } from "@/components/annotation-queues/queue-dialog";
 import { DisabledReason } from "@/components/disabled-reason";
@@ -32,6 +33,12 @@ export function QueueSettings({ queue }: { queue: Schema<"AnnotationQueue"> }) {
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const remove = $api.useMutation("delete", "/api/v1/projects/{project}/annotation-queues/{id}");
+  const definitions = useQuery(liveScoreDefinitionsQuery(org, project));
+  const definitionsById = new Map((definitions.data?.data ?? []).map((item) => [item.id, item]));
+  const attachedDefinitions = queue.definition_ids.flatMap((id) => {
+    const found = definitionsById.get(id);
+    return found === undefined ? [] : [found];
+  });
 
   function onDelete() {
     remove.mutate(
@@ -64,7 +71,22 @@ export function QueueSettings({ queue }: { queue: Schema<"AnnotationQueue"> }) {
         <dt className="text-muted-foreground">Instructions</dt>
         <dd>{queue.instructions ? <Markdown text={queue.instructions} /> : "None"}</dd>
         <dt className="text-muted-foreground">Score definitions</dt>
-        <dd>{`${queue.definition_ids.length} in review order`}</dd>
+        <dd className="flex flex-col gap-1.5">
+          <span>{`${queue.definition_ids.length} in review order`}</span>
+          {attachedDefinitions.length > 0 ? (
+            <ul className="flex flex-wrap gap-1.5">
+              {attachedDefinitions.map((definition) => (
+                <li
+                  key={definition.id}
+                  className="inline-flex items-center gap-1 rounded-full border border-border/75 bg-foreground/[0.04] px-2 py-0.5 text-caption"
+                >
+                  <span>{definition.name}</span>
+                  <span className="text-muted-foreground">{definition.data_type}</span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </dd>
       </dl>
       <div className="flex flex-wrap gap-2">
         <DisabledReason reason={reason}>

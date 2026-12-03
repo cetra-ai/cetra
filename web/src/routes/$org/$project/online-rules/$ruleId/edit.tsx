@@ -1,9 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link, notFound, useNavigate } from "@tanstack/react-router";
-import { cn } from "cn";
 import { ChevronLeft } from "lucide-react";
 import { useState } from "react";
-
 import { $api } from "@/api/client";
 import { problemMessage, problemOf } from "@/api/problem";
 import { projectRef } from "@/api/project-ref";
@@ -13,9 +11,9 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { DisabledReason } from "@/components/disabled-reason";
 import { RuleForm } from "@/components/online-rules/rule-form";
 import { ITEM_TITLE_CLASS, PageToolbar, PageToolbarTitle } from "@/components/page-toolbar";
-
 import { useProject } from "@/components/shell/project-context";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/cn";
 import { canManageEvaluation } from "@/lib/roles";
 
 export const Route = createFileRoute("/$org/$project/online-rules/$ruleId/edit")({

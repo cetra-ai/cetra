@@ -5470,6 +5470,10 @@ mod tests {
             let ctx_2p = QueryContext::from_engine(two_phase_eng);
             let ctx_1p = QueryContext::from_engine(single_phase_eng);
 
+            for f in &files {
+                storage.qe_runtime.metadata_cache.invalidate_file(f.id);
+            }
+
             // limit = 3 -> distinct_needed = 4. File 3 yields [42s, 41s, 40s(30), 40s(31)], so kth_time = 40s.
             // Because File 2 has max_time == 40s, strict `>` MUST NOT stop before File 2; File 2's
             // winning tie rows 40s(1) and 40s(2) are picked up, and File 0 (max_time 13s < 40s) is skipped!
@@ -5584,6 +5588,10 @@ mod tests {
             single_phase_eng.set_force_range_mode(true);
             let ctx_2p = QueryContext::from_engine(two_phase_eng);
             let ctx_1p = QueryContext::from_engine(single_phase_eng);
+
+            for f in &files {
+                storage.qe_runtime.metadata_cache.invalidate_file(f.id);
+            }
 
             // limit = 3 -> distinct_needed = 4. File 0 yields kth_time = 12s == f1.min_time, so File 1 MUST be opened,
             // while File 3 (min_time 30s > 12s) must NOT be opened.
@@ -5713,6 +5721,10 @@ mod tests {
         single_phase_eng.set_force_range_mode(true);
         let ctx_2p = QueryContext::from_engine(two_phase_eng);
         let ctx_1p = QueryContext::from_engine(single_phase_eng);
+
+        for f in &disk_files {
+            storage.qe_runtime.metadata_cache.invalidate_file(f.id);
+        }
 
         // Both Desc and Asc with limit=2 (fetch=6) are satisfied entirely by memtable before idx=0,
         // so ZERO disk files are opened in metadata_cache!
@@ -6447,6 +6459,10 @@ mod tests {
         let ctx_wave = QueryContext::from_engine(eng_wave);
         let ctx_range = QueryContext::from_engine(eng_range);
 
+        for f in &files {
+            storage.qe_runtime.metadata_cache.invalidate_file(f.id);
+        }
+
         let early_page = trace_list(
             &ctx_wave,
             TraceListRequest {
@@ -6700,6 +6716,10 @@ mod tests {
         eng_1p.set_force_range_mode(true);
         let ctx_2p = QueryContext::from_engine(eng_2p);
         let ctx_1p = QueryContext::from_engine(eng_1p);
+
+        for f in &files {
+            storage.qe_runtime.metadata_cache.invalidate_file(f.id);
+        }
 
         let page_2p = span_list(
             &ctx_2p,

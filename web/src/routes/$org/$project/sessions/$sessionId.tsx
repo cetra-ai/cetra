@@ -3,6 +3,7 @@ import { problemOf } from "@/api/problem";
 import { sessionQuery } from "@/api/queries";
 import { SessionView } from "@/components/session/session-view";
 import { TopBarCrumb } from "@/components/shell/top-bar-slot";
+import { isEmbedMode } from "@/lib/embed";
 import { parseSessionPageSearch } from "@/lib/search/sessions";
 
 export const Route = createFileRoute("/$org/$project/sessions/$sessionId")({
@@ -35,10 +36,14 @@ function SessionPage() {
   return (
     <div className="relative h-full min-h-0 flex-1">
       <TopBarCrumb>
-        <span className="max-w-48 truncate font-mono text-body">{sessionId}</span>
+        <span className="max-w-48 truncate font-mono text-body font-medium">{sessionId}</span>
       </TopBarCrumb>
       <div className="absolute inset-0 flex min-h-0 flex-col">
-        <SessionView sessionId={sessionId} search={search} />
+        <SessionView
+          sessionId={sessionId}
+          search={search}
+          conversationOnly={isEmbedMode() && search.focus === "conversation"}
+        />
       </div>
     </div>
   );

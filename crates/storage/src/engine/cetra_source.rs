@@ -2346,7 +2346,7 @@ fn visit_surviving_mbs(
     };
 
     // Hot blooms ONLY (in-memory Hot Tail slice; returns Ok(None) for Lazy blooms -> 0 I/O).
-    let mut hot_blooms: Vec<(usize, BloomIndex, Vec<u64>)> = Vec::new();
+    let mut hot_blooms: Vec<(usize, Arc<BloomIndex>, Vec<u64>)> = Vec::new();
     let mut lookup_zpreds: Vec<(usize, ZonePred)> = Vec::new();
     for lk in &classified.id_lookups {
         if lk.values.is_empty() {

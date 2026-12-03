@@ -85,6 +85,17 @@ impl StorageIo {
         }
     }
 
+    /// Wraps an arbitrary object store marked as remote (`is_remote() == true`)
+    /// so tests can exercise remote-store coalescing and GET-count invariants.
+    #[cfg(test)]
+    pub(crate) fn from_remote_store(store: Arc<dyn ObjectStore>) -> Self {
+        Self {
+            store,
+            local_root: None,
+            is_remote: true,
+        }
+    }
+
     /// The underlying object store.
     pub(crate) fn store(&self) -> &Arc<dyn ObjectStore> {
         &self.store

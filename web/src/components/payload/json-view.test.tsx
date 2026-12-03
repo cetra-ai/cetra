@@ -45,3 +45,22 @@ it("renders a media reference as a chip", () => {
   expect(screen.queryByRole("link")).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /chars/ })).not.toBeInTheDocument();
 });
+
+it("hides the toolbar and root chevron for small flat objects", () => {
+  render(<JsonView value={{ org: "acme", plan: "pro", requested_rows: 250_000 }} />);
+  expect(screen.getByText("org")).toBeInTheDocument();
+  expect(screen.getByText("acme")).toBeInTheDocument();
+  expect(screen.getByText("250000")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Expand all" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Collapse all" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("textbox", { name: "Search JSON" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Collapse value/ })).not.toBeInTheDocument();
+});
+
+it("collapses nested keys without hiding top-level keys on Collapse all", () => {
+  render(<JsonView value={NESTED} showCopy={false} />);
+  expect(screen.queryByRole("button", { name: /Copy JSON/ })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Collapse all" }));
+  expect(screen.getByRole("button", { name: "Expand shown" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Expand hidden" })).toBeInTheDocument();
+});

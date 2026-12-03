@@ -34,7 +34,9 @@ export function WidgetNumber({
           type="button"
           className="focus-ring flex flex-wrap items-baseline gap-x-2 self-start rounded-sm text-left"
         >
-          <span className="font-mono text-title tabular-nums">{formatValue(kind, value)}</span>
+          <span className="font-mono text-heading font-semibold tracking-tight tabular-nums text-foreground">
+            {formatValue(kind, value)}
+          </span>
           {value === null ? null : <Delta tone={tone} delta={delta} />}
         </TooltipTrigger>
         <TooltipContent>Previous period: {formatValue(kind, previous)}</TooltipContent>

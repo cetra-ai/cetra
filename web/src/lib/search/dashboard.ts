@@ -1,3 +1,4 @@
+import { isEmbedMode } from "@/lib/embed";
 import { FILTER_MAX, parseEnum, parseFlag, parseRfc3339, parseString } from "@/lib/search/common";
 import { PRESETS, type Preset } from "@/lib/time-range";
 
@@ -13,6 +14,8 @@ export type DashboardSearch = {
   group?: DashboardGroup;
   eval?: 1;
   exp?: 1;
+  /** Embed-only: renders a single dashboard widget card without toolbar or grid chrome. */
+  widget?: string;
 };
 
 export function parseDashboardSearch(search: Record<string, unknown>): DashboardSearch {
@@ -24,6 +27,7 @@ export function parseDashboardSearch(search: Record<string, unknown>): Dashboard
   const group = parseEnum(search.group, GROUPS);
   const evalOn = parseFlag(search.eval);
   const expOn = parseFlag(search.exp);
+  const widget = isEmbedMode() ? parseString(search.widget, 64) : undefined;
   return {
     ...(range ? { range } : {}),
     ...(absolute ? { from, to } : {}),
@@ -31,5 +35,6 @@ export function parseDashboardSearch(search: Record<string, unknown>): Dashboard
     ...(group ? { group } : {}),
     ...(evalOn ? { eval: 1 } : {}),
     ...(expOn ? { exp: 1 } : {}),
+    ...(widget ? { widget } : {}),
   };
 }

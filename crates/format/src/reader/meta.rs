@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::ops::Range;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::types::{FormatField, FormatSchema, PhysicalType};
 use bytes::Bytes;
@@ -362,6 +362,8 @@ pub struct CetraFileMeta {
     pub(crate) chunk_row_indexes: Mutex<HashMap<usize, Arc<ChunkRowIndexCache>>>,
     /// Exact [`PhysicalType`] per physical column index (`0..num_phys_cols`).
     pub(crate) phys_col_types: Vec<PhysicalType>,
+    /// Lazily decoded Hot-Tail SBBF bloom indexes, indexed by physical column ID (`col_dir` order).
+    hot_bloom_cache: Vec<OnceLock<Arc<BloomIndex>>>,
 }
 
 impl Clone for CetraFileMeta {
@@ -371,6 +373,7 @@ impl Clone for CetraFileMeta {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone();
+        let num_cols = self.col_dir.len();
         Self {
             file_len: self.file_len,
             postscript: self.postscript,
@@ -385,6 +388,7 @@ impl Clone for CetraFileMeta {
             inline_lazy: self.inline_lazy.clone(),
             chunk_row_indexes: Mutex::new(cr01_clone),
             phys_col_types: self.phys_col_types.clone(),
+            hot_bloom_cache: (0..num_cols).map(|_| OnceLock::new()).collect(),
         }
     }
 }
@@ -558,6 +562,26 @@ pub(crate) fn cetra_open_finish(
         }
     };
 
+    parse_hot_tail(
+        file_len,
+        hot_tail_start,
+        ps,
+        stored_body,
+        Some((tail_start, tail_start, tail)),
+    )
+}
+
+/// Decodes and validates the Hot Tail body (`stored_body`) and constructs a [`CetraFileMeta`].
+///
+/// When `tail_prefetch` is `Some((prefetch_floor_off, buf_start_off, buf))`, lazy index entries
+/// lying in `max(prefetch_floor_off, buf_start_off)..hot_tail_start` are copied into `inline_lazy`.
+fn parse_hot_tail(
+    file_len: u64,
+    hot_tail_start: u64,
+    ps: Postscript,
+    stored_body: &[u8],
+    tail_prefetch: Option<(u64, u64, &[u8])>,
+) -> Result<CetraFileMeta, FormatError> {
     if crc32c::crc32c(stored_body) != ps.hot_tail_crc32c {
         return Err(FormatError::ChecksumMismatch {
             context: "hot tail",
@@ -969,17 +993,19 @@ pub(crate) fn cetra_open_finish(
             });
         }
         let is_first_for_key = seen_lazy_keys.insert((entry.kind as u8, entry.phys_col_id));
-        if is_first_for_key
-            && entry.offset >= tail_start
-            && end <= hot_tail_start
-            && let Ok(rel_s) = usize::try_from(entry.offset - tail_start)
-            && let Some(rel_e) = rel_s.checked_add(entry.len as usize)
-            && let Some(slice) = tail.get(rel_s..rel_e)
-            && let Some(next_total) = inline_lazy_bytes.checked_add(slice.len())
-            && next_total <= tail.len()
-        {
-            inline_lazy_bytes = next_total;
-            inline_lazy.insert(idx, Bytes::copy_from_slice(slice));
+        if is_first_for_key && let Some((prefetch_floor_off, buf_start_off, buf)) = tail_prefetch {
+            let effective_floor = prefetch_floor_off.max(buf_start_off);
+            if entry.offset >= effective_floor
+                && end <= hot_tail_start
+                && let Ok(rel_s) = usize::try_from(entry.offset - buf_start_off)
+                && let Some(rel_e) = rel_s.checked_add(entry.len as usize)
+                && let Some(slice) = buf.get(rel_s..rel_e)
+                && let Some(next_total) = inline_lazy_bytes.checked_add(slice.len())
+                && next_total <= buf.len()
+            {
+                inline_lazy_bytes = next_total;
+                inline_lazy.insert(idx, Bytes::copy_from_slice(slice));
+            }
         }
         lazy_dir.push(entry);
     }
@@ -1066,6 +1092,7 @@ pub(crate) fn cetra_open_finish(
         }
     }
 
+    let num_cols = col_dir.len();
     Ok(CetraFileMeta {
         file_len,
         postscript: ps,
@@ -1080,10 +1107,29 @@ pub(crate) fn cetra_open_finish(
         inline_lazy,
         chunk_row_indexes: Mutex::new(HashMap::new()),
         phys_col_types,
+        hot_bloom_cache: (0..num_cols).map(|_| OnceLock::new()).collect(),
     })
 }
 
 impl CetraFileMeta {
+    /// Builds a [`CetraFileMeta`] directly from the in-memory Hot Tail, Postscript, and
+    /// `lazy_data_buf` (written at `lazy_data_start..hot_tail_start`) just emitted by
+    /// [`crate::CetraWriter`], preserving `inline_lazy` entries within the trailing
+    /// `DEFAULT_TAIL_HINT` window for 0-GET remote parity without re-reading disk.
+    #[cfg(feature = "write")]
+    pub(crate) fn from_written_tail(
+        file_len: u64,
+        hot_tail_start: u64,
+        ps: Postscript,
+        hot_tail_stored: &[u8],
+        lazy_data_start: u64,
+        lazy_data_buf: &[u8],
+    ) -> Result<Self, FormatError> {
+        let prefetch_floor = file_len.saturating_sub(u64::from(DEFAULT_TAIL_HINT));
+        let tail_prefetch =
+            (!lazy_data_buf.is_empty()).then_some((prefetch_floor, lazy_data_start, lazy_data_buf));
+        parse_hot_tail(file_len, hot_tail_start, ps, hot_tail_stored, tail_prefetch)
+    }
     /// Reads and validates the Hot Tail in **1 GET** (with at most 1 follow-up read if `hot_tail_len > tail_hint`).
     pub fn read_from(
         reader: &dyn RangeReader,
@@ -1192,6 +1238,25 @@ impl CetraFileMeta {
                     .saturating_add(cache.memory_bytes());
             }
         }
+        total = total.saturating_add(
+            self.hot_bloom_cache
+                .len()
+                .saturating_mul(size_of::<OnceLock<Arc<BloomIndex>>>()),
+        );
+        for slot in &self.hot_bloom_cache {
+            if let Some(bloom) = slot.get() {
+                let bloom_bytes = match bloom.as_ref() {
+                    BloomIndex::File(bf) => bf.num_blocks().saturating_mul(32),
+                    BloomIndex::PerRowGroup(rgs) => rgs
+                        .iter()
+                        .map(|bf| bf.num_blocks().saturating_mul(32))
+                        .sum(),
+                };
+                total = total
+                    .saturating_add(size_of::<BloomIndex>())
+                    .saturating_add(bloom_bytes);
+            }
+        }
         total
     }
 
@@ -1237,13 +1302,18 @@ impl CetraFileMeta {
         self.schema_meta.embedded_pack.is_some()
     }
 
-    /// Decodes a Hot-Tail-resident SBBF bloom index (`BF01`/`BF02`) for physical column `pidx`, if present.
-    pub fn hot_bloom(&self, pidx: usize) -> Result<Option<BloomIndex>, FormatError> {
+    /// Decodes (and caches) a Hot-Tail-resident SBBF bloom index (`BF01`/`BF02`) for physical column `pidx`, if present.
+    pub fn hot_bloom(&self, pidx: usize) -> Result<Option<Arc<BloomIndex>>, FormatError> {
         let Some(cd) = self.col_dir.get(pidx) else {
             return Ok(None);
         };
         if cd.bloom_len == 0 || (cd.col_flags & COL_FLAG_BLOOM_IN_HOT_TAIL) == 0 {
             return Ok(None);
+        }
+        if let Some(slot) = self.hot_bloom_cache.get(pidx)
+            && let Some(cached) = slot.get()
+        {
+            return Ok(Some(Arc::clone(cached)));
         }
         let start = cd.bloom_offset as usize;
         let end = start + cd.bloom_len as usize;
@@ -1255,7 +1325,14 @@ impl CetraFileMeta {
                 reason: "per-RG bloom count does not match num_row_groups",
             });
         }
-        Ok(Some(bloom))
+        let arc = Arc::new(bloom);
+        if let Some(slot) = self.hot_bloom_cache.get(pidx) {
+            let _ = slot.set(Arc::clone(&arc));
+            if let Some(cached) = slot.get() {
+                return Ok(Some(Arc::clone(cached)));
+            }
+        }
+        Ok(Some(arc))
     }
 
     fn expected_dict_data_type(&self, pidx: usize) -> Result<PhysicalType, FormatError> {
@@ -2279,7 +2356,7 @@ impl CetraReader {
                         reason: "per-RG bloom count does not match num_row_groups",
                     });
                 }
-                guard.blooms.insert(pidx, bloom);
+                guard.blooms.insert(pidx, Arc::new(bloom));
             }
             LazyIndexKind::NarrowTrigram => {
                 if bytes.len() != entry.len as usize {

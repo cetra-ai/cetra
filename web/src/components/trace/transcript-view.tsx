@@ -1,6 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { cn } from "cn";
 import { ChevronDown, ChevronRight, Maximize2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { spanDetailQuery } from "@/api/queries";
@@ -12,6 +11,7 @@ import { useProject } from "@/components/shell/project-context";
 import { TreeToolbar } from "@/components/trace/tree-toolbar";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { cn } from "@/lib/cn";
 import { formatCost, formatDuration, formatTokens } from "@/lib/format";
 import type { TraceMode } from "@/lib/search/traces";
 import { foldedMessage, matchToolSpans, toolArguments, toolLinks } from "@/lib/tool-calls";
@@ -140,7 +140,7 @@ export function TranscriptView({
                   key={row.key}
                   data-index={item.index}
                   ref={virtualizer.measureElement}
-                  className="absolute top-0 left-0 w-full"
+                  className="absolute top-0 left-0 w-full min-w-0"
                   style={{ transform: `translateY(${item.start}px)` }}
                 >
                   {row.kind === "section" ? (
@@ -155,13 +155,15 @@ export function TranscriptView({
                       traceId={traceId}
                       item={row.item}
                       previousLlmId={row.previousLlmId}
+                      hasPrevTurn={rows[item.index - 1]?.kind === "turn"}
+                      hasNextTurn={rows[item.index + 1]?.kind === "turn"}
                       selected={row.item.span.span.span_id === selectedSpanId}
                       onSelect={() => onSelectSpan(row.item.span.span.span_id)}
                       spans={spans}
                     />
                   ) : null}
                   {row.kind === "more" ? (
-                    <div className="p-2">
+                    <div className="mx-auto w-full max-w-[820px] px-4 py-2">
                       <Button
                         type="button"
                         variant="outline"
@@ -192,17 +194,19 @@ function SectionRow({
   onToggle: () => void;
 }) {
   return (
-    <button
-      type="button"
-      aria-expanded={!collapsed}
-      className="flex h-6 w-full items-center gap-1 text-left text-caption"
-      style={{ paddingLeft: 8 + item.depth * 12 }}
-      onClick={onToggle}
-    >
-      {collapsed ? <ChevronRight className="size-3" /> : <ChevronDown className="size-3" />}
-      <KindIcon kind={item.span.span.span_kind} />
-      <span className="min-w-0 truncate">{item.span.span.name}</span>
-    </button>
+    <div className="mx-auto w-full max-w-[820px] px-4 pt-2 pb-0.5">
+      <button
+        type="button"
+        aria-expanded={!collapsed}
+        className="flex h-6 w-full items-center gap-1.5 text-left text-caption font-medium text-muted-foreground transition-colors hover:text-foreground"
+        style={{ paddingLeft: item.depth * 12 }}
+        onClick={onToggle}
+      >
+        {collapsed ? <ChevronRight className="size-3" /> : <ChevronDown className="size-3" />}
+        <KindIcon kind={item.span.span.span_kind} />
+        <span className="min-w-0 truncate">{item.span.span.name}</span>
+      </button>
+    </div>
   );
 }
 
@@ -210,6 +214,8 @@ function TurnRow({
   traceId,
   item,
   previousLlmId,
+  hasPrevTurn,
+  hasNextTurn,
   selected,
   onSelect,
   spans,
@@ -217,6 +223,8 @@ function TurnRow({
   traceId: string;
   item: TurnItem;
   previousLlmId?: string;
+  hasPrevTurn: boolean;
+  hasNextTurn: boolean;
   selected: boolean;
   onSelect: () => void;
   spans: readonly Schema<"TreeSpan">[];
@@ -226,6 +234,8 @@ function TurnRow({
   const hoverTimer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(hoverTimer.current), []);
   const span = item.span.span;
+  const isTool = span.span_kind === "tool";
+  const showSeparateModel = span.model !== undefined && span.name !== span.model;
   const detail = useQuery({
     ...spanDetailQuery(org, project, traceId, span.span_id),
     enabled: false,
@@ -244,8 +254,8 @@ function TurnRow({
       data-turn={span.span_id}
       aria-current={selected ? "true" : undefined}
       className={cn(
-        "flex cursor-pointer flex-col gap-1 border-b px-2 py-1",
-        selected ? "bg-selection shadow-[inset_2px_0_0_var(--primary)]" : "hover:bg-muted",
+        "min-w-0 cursor-pointer px-4 transition-colors",
+        selected ? "bg-selection shadow-[inset_2px_0_0_var(--primary)]" : "hover:bg-row-hover",
       )}
       onClick={(event) => {
         const target = event.target as HTMLElement;
@@ -267,67 +277,100 @@ function TurnRow({
         window.clearTimeout(hoverTimer.current);
       }}
     >
-      {span.span_kind === "tool" ? (
-        <>
-          <ToolCallLine
-            icon={<KindIcon kind={span.span_kind} />}
-            name={span.name}
-            durationNs={span.duration_ns}
-            error={span.status === "error" ? span.status_message || "Failed" : undefined}
-            args={loaded ? { value: toolArguments(loaded.input?.value, span.name) } : undefined}
-            result={loaded?.output !== undefined ? { value: loaded.output.value } : undefined}
-            onClick={onSelect}
+      <div className="mx-auto grid w-full max-w-[820px] grid-cols-[24px_minmax(0,1fr)] gap-2.5">
+        <div aria-hidden="true" className="relative flex flex-col items-center">
+          <span
+            className={cn(
+              "w-px shrink-0",
+              isTool ? "h-[11px]" : "h-2.5",
+              hasPrevTurn ? "bg-border/80" : "bg-transparent",
+            )}
           />
-          {detail.isError ? <p className="text-caption">Could not load this span</p> : null}
-        </>
-      ) : (
-        <>
-          <button
-            type="button"
-            className="flex w-full items-center gap-2 text-left text-caption"
-            onClick={onSelect}
+          <span
+            className={cn(
+              "flex size-[22px] shrink-0 items-center justify-center rounded-md border",
+              railBadgeStyle(span.span_kind),
+            )}
           >
             <KindIcon kind={span.span_kind} />
-            <span className="min-w-0 truncate font-medium">{span.model ?? span.name}</span>
-            <span className="num shrink-0 text-muted-foreground">
-              {formatDuration(span.duration_ns)}
-            </span>
-            {span.total_tokens !== undefined ? (
-              <span className="num shrink-0 text-muted-foreground">
-                {formatTokens(span.total_tokens)}
-              </span>
-            ) : null}
-            {span.cost_total !== undefined ? (
-              <span className="num shrink-0 text-muted-foreground">
-                {formatCost(span.cost_total)}
-              </span>
-            ) : null}
-          </button>
-          {detail.isError ? (
-            <p className="text-caption">Could not load this span</p>
-          ) : !loaded ||
-            (span.span_kind === "llm" && previousLlmId !== undefined && previous.isPending) ? (
-            <Skeleton className="h-4 w-2/3" />
+          </span>
+          {hasNextTurn ? <span className="w-px flex-1 bg-border/80" /> : null}
+        </div>
+        <div className={cn("flex min-w-0 flex-1 flex-col gap-2", isTool ? "py-1.5" : "py-2.5")}>
+          {isTool ? (
+            <>
+              <div className="rounded-lg border border-border/65 bg-surface/65 px-2.5 py-1.5 transition-colors hover:border-border hover:bg-card">
+                <ToolCallLine
+                  name={span.name}
+                  durationNs={span.duration_ns}
+                  error={span.status === "error" ? span.status_message || "Failed" : undefined}
+                  args={
+                    loaded ? { value: toolArguments(loaded.input?.value, span.name) } : undefined
+                  }
+                  result={loaded?.output !== undefined ? { value: loaded.output.value } : undefined}
+                  onClick={onSelect}
+                />
+              </div>
+              {detail.isError ? <p className="text-caption">Could not load this span</p> : null}
+            </>
           ) : (
             <>
-              {previousLlmId !== undefined && previous.isError ? (
-                <p className="text-caption text-muted-foreground">
-                  Earlier context could not be loaded
-                </p>
-              ) : null}
-              <LlmTurn
-                detail={loaded}
-                previous={previousLlmId !== undefined ? previous.data : undefined}
-                projectRef={ref}
-                llm={span}
-                spans={spans}
-              />
+              <button
+                type="button"
+                className="flex min-h-[22px] w-full flex-wrap items-center gap-2 text-left text-caption"
+                onClick={onSelect}
+              >
+                <span className="min-w-0 truncate text-body font-semibold text-foreground">
+                  {showSeparateModel ? span.name : (span.model ?? span.name)}
+                </span>
+                {showSeparateModel ? (
+                  <span className="shrink-0 rounded border border-border/60 bg-foreground/[0.04] px-1.5 py-px font-mono text-caption text-muted-foreground">
+                    {span.model}
+                  </span>
+                ) : null}
+                <span className="ml-auto flex shrink-0 items-center gap-2 font-mono text-caption text-muted-foreground">
+                  <span className="num">{formatDuration(span.duration_ns)}</span>
+                  {span.total_tokens !== undefined ? (
+                    <span className="num">{formatTokens(span.total_tokens)}</span>
+                  ) : null}
+                  {span.cost_total !== undefined ? (
+                    <span className="num">{formatCost(span.cost_total)}</span>
+                  ) : null}
+                </span>
+              </button>
+              {detail.isError ? (
+                <p className="text-caption">Could not load this span</p>
+              ) : !loaded ||
+                (span.span_kind === "llm" && previousLlmId !== undefined && previous.isPending) ? (
+                <Skeleton className="h-4 w-2/3" />
+              ) : (
+                <>
+                  {previousLlmId !== undefined && previous.isError ? (
+                    <p className="text-caption text-muted-foreground">
+                      Earlier context could not be loaded
+                    </p>
+                  ) : null}
+                  <LlmTurn
+                    detail={loaded}
+                    previous={previousLlmId !== undefined ? previous.data : undefined}
+                    projectRef={ref}
+                    llm={span}
+                    spans={spans}
+                  />
+                </>
+              )}
             </>
           )}
-        </>
-      )}
+        </div>
+      </div>
     </div>
   );
+}
+
+function railBadgeStyle(kind: Schema<"SpanKind">): string {
+  if (kind === "llm") return "border-kind-llm/30 bg-kind-llm/15";
+  if (kind === "tool") return "border-kind-tool/30 bg-kind-tool/15";
+  return "border-border bg-surface";
 }
 
 function LlmTurn({
@@ -360,7 +403,7 @@ function LlmTurn({
     return { input, output, links };
   }, [detail, previous, llm, spans]);
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex min-w-0 flex-col gap-2.5">
       {input
         .filter((message) => !foldedMessage(message, links))
         .map((message) => (
@@ -369,6 +412,7 @@ function LlmTurn({
             message={message}
             projectRef={projectRef}
             links={links}
+            variant="thread"
           />
         ))}
       {output
@@ -379,6 +423,7 @@ function LlmTurn({
             message={message}
             projectRef={projectRef}
             links={links}
+            variant="thread"
           />
         ))}
     </div>

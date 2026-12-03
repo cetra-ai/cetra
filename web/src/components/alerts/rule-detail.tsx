@@ -19,9 +19,9 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { DisabledReason } from "@/components/disabled-reason";
 import { FormError } from "@/components/form/form-error";
 import { PlanLimitPrompt } from "@/components/plan/plan-limit-prompt";
+import { StatusPill } from "@/components/settings/status-pill";
 import { useProject } from "@/components/shell/project-context";
 import { TimeText, type TimeTextStyle } from "@/components/time-text";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -78,9 +78,9 @@ export function RuleDetail({
   const planLimited = updateProblem?.status === 403 && updateProblem.code === "plan_limit";
 
   return (
-    <div className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex flex-col gap-2">
+    <div className="flex flex-col gap-5">
+      <div className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-border/75 bg-foreground/[0.025] p-3.5">
+        <div className="flex flex-col gap-1.5">
           <div className="flex items-center gap-2">
             <DisabledReason reason={canEdit ? undefined : CANNOT_MANAGE}>
               <Switch
@@ -158,86 +158,97 @@ export function RuleDetail({
       </div>
 
       {rule.last_error ? (
-        <p role="alert" className="text-body text-destructive">
+        <p
+          role="alert"
+          className="rounded-lg border border-status-error/35 bg-status-error/10 px-3.5 py-2.5 text-body text-status-error"
+        >
           The last evaluation failed: {rule.last_error}
         </p>
       ) : null}
 
-      <dl className="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-2 text-body">
-        <dt className="text-muted-foreground">Condition</dt>
-        <dd>{conditionSummary(rule.condition)}</dd>
-        {rule.condition.issue_id !== undefined ? (
-          <>
-            <dt className="text-muted-foreground">Scope</dt>
-            <dd>
-              <IssueScopeLink issueId={rule.condition.issue_id} />
-            </dd>
-          </>
-        ) : null}
-        {rule.condition.source_id !== undefined ? (
-          <>
-            <dt className="text-muted-foreground">Scope</dt>
-            <dd>
-              <SourceScopeLink sourceId={rule.condition.source_id} />
-            </dd>
-          </>
-        ) : null}
-        <dt className="text-muted-foreground">Filter</dt>
-        <dd>
-          {rule.condition.filter ? (
-            <span className="font-mono text-caption">{rule.condition.filter}</span>
-          ) : (
-            "All traces"
-          )}
-        </dd>
-        {rule.condition.min_count !== undefined ? (
-          <>
-            <dt className="text-muted-foreground">Minimum samples</dt>
-            <dd>{rule.condition.min_count}</dd>
-          </>
-        ) : null}
-        <dt className="text-muted-foreground">Last value</dt>
-        <dd className="tabular-nums">{formatAlertValue(rule.condition, rule.last_value)}</dd>
-        <dt className="text-muted-foreground">Samples</dt>
-        <dd className="tabular-nums">{rule.last_count ?? "—"}</dd>
-        <dt className="text-muted-foreground">Last evaluated</dt>
-        <dd>
-          {rule.last_evaluated_at ? (
-            <TimeText value={rule.last_evaluated_at} style="date-minute" />
-          ) : (
-            "Never"
-          )}
-        </dd>
-        <dt className="text-muted-foreground">Last fired</dt>
-        <dd>
-          {rule.last_fired_at ? (
-            <TimeText value={rule.last_fired_at} style="date-minute" />
-          ) : (
-            "Never"
-          )}
-        </dd>
-        <dt className="text-muted-foreground">Channels</dt>
-        <dd>
-          {channels.error ? (
-            <span className="text-destructive">
-              {problemMessage(channels.error, "Could not load the channels.")}
-            </span>
-          ) : (
-            channelNames(rule.channel_ids, channels.data?.data)
-          )}
-        </dd>
-        <dt className="text-muted-foreground">Reminders</dt>
-        <dd>
-          {rule.notify_while_firing
-            ? `Every ${Math.round(rule.cooldown_s / 60)} minutes while firing`
-            : "Off"}
-        </dd>
-      </dl>
+      <div className="rounded-lg border bg-card p-3.5 card-elevated">
+        <dl className="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-2 text-body">
+          <dt className="text-caption text-muted-foreground">Condition</dt>
+          <dd className="font-mono text-caption text-foreground">
+            {conditionSummary(rule.condition)}
+          </dd>
+          {rule.condition.issue_id !== undefined ? (
+            <>
+              <dt className="text-caption text-muted-foreground">Scope</dt>
+              <dd>
+                <IssueScopeLink issueId={rule.condition.issue_id} />
+              </dd>
+            </>
+          ) : null}
+          {rule.condition.source_id !== undefined ? (
+            <>
+              <dt className="text-caption text-muted-foreground">Scope</dt>
+              <dd>
+                <SourceScopeLink sourceId={rule.condition.source_id} />
+              </dd>
+            </>
+          ) : null}
+          <dt className="text-caption text-muted-foreground">Filter</dt>
+          <dd>
+            {rule.condition.filter ? (
+              <span className="font-mono text-caption text-foreground">
+                {rule.condition.filter}
+              </span>
+            ) : (
+              <span className="text-muted-foreground">All traces</span>
+            )}
+          </dd>
+          {rule.condition.min_count !== undefined ? (
+            <>
+              <dt className="text-caption text-muted-foreground">Minimum samples</dt>
+              <dd className="font-mono tabular-nums">{rule.condition.min_count}</dd>
+            </>
+          ) : null}
+          <dt className="text-caption text-muted-foreground">Last value</dt>
+          <dd className="font-mono font-medium tabular-nums">
+            {formatAlertValue(rule.condition, rule.last_value)}
+          </dd>
+          <dt className="text-caption text-muted-foreground">Samples</dt>
+          <dd className="font-mono tabular-nums">{rule.last_count ?? "—"}</dd>
+          <dt className="text-caption text-muted-foreground">Last evaluated</dt>
+          <dd className="font-mono text-caption tabular-nums text-muted-foreground">
+            {rule.last_evaluated_at ? (
+              <TimeText value={rule.last_evaluated_at} style="date-minute" />
+            ) : (
+              "Never"
+            )}
+          </dd>
+          <dt className="text-caption text-muted-foreground">Last fired</dt>
+          <dd className="font-mono text-caption tabular-nums text-muted-foreground">
+            {rule.last_fired_at ? (
+              <TimeText value={rule.last_fired_at} style="date-minute" />
+            ) : (
+              "Never"
+            )}
+          </dd>
+          <dt className="text-caption text-muted-foreground">Channels</dt>
+          <dd>
+            {channels.error ? (
+              <span className="text-destructive">
+                {problemMessage(channels.error, "Could not load the channels.")}
+              </span>
+            ) : (
+              channelNames(rule.channel_ids, channels.data?.data)
+            )}
+          </dd>
+          <dt className="text-caption text-muted-foreground">Reminders</dt>
+          <dd>
+            {rule.notify_while_firing
+              ? `Every ${Math.round(rule.cooldown_s / 60)} minutes while firing`
+              : "Off"}
+          </dd>
+        </dl>
+      </div>
 
       <RulePreview org={org} project={project} values={formFromRule(rule)} />
 
       <div className="flex flex-col gap-3">
-        <h2 className="text-ui font-medium">History</h2>
+        <h2 className="text-body font-semibold text-foreground">History</h2>
         {events.error ? (
           <p role="alert" className="text-body text-destructive">
             {problemMessage(events.error, "Could not load the history.")}
@@ -248,80 +259,96 @@ export function RuleDetail({
             <Skeleton className="h-8 w-full" />
           </>
         ) : history.length === 0 ? (
-          <p className="text-body text-muted-foreground">
-            No events yet. Events appear when the rule fires or resolves.
-          </p>
+          <div className="rounded-lg border border-dashed border-border/75 bg-foreground/[0.015] px-4 py-6 text-center">
+            <p className="text-body text-muted-foreground">
+              No events yet. Events appear when the rule fires or resolves.
+            </p>
+          </div>
         ) : (
           <>
-            <Table aria-label="Alert events">
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Time</TableHead>
-                  <TableHead>Event</TableHead>
-                  <TableHead>Value</TableHead>
-                  <TableHead>Window</TableHead>
-                  <TableHead>Notifications</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {history.map((event) => (
-                  <TableRow key={event.id}>
-                    <TableCell>
-                      <TimeText value={event.created_at} style="date-minute" />
-                    </TableCell>
-                    <TableCell>
-                      <EventKindBadge kind={event.kind} />
-                    </TableCell>
-                    <TableCell className="tabular-nums">
-                      {event.value === undefined ? (
-                        "—"
-                      ) : (
-                        <>
-                          <span>
-                            {event.metric === rule.condition.metric
-                              ? formatAlertValue(rule.condition, event.value)
-                              : event.value.toFixed(3)}
-                          </span>
-                          {event.count !== undefined ? (
-                            <span className="text-muted-foreground">
-                              {" "}
-                              · {event.count} {event.count === 1 ? "sample" : "samples"}
-                            </span>
-                          ) : null}
-                        </>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      <EventWindow from={event.window_from} to={event.window_to} zone={zone} />
-                    </TableCell>
-                    <TableCell>
-                      {event.deliveries.length === 0 ? (
-                        "No channels"
-                      ) : (
-                        <ul className="flex flex-col gap-1">
-                          {event.deliveries.map((delivery) => (
-                            <li key={delivery.id} className="flex flex-wrap items-center gap-2">
-                              <span>{delivery.channel_name}</span>
-                              <DeliveryBadge status={delivery.status} />
-                              {delivery.attempts > 1 ? (
-                                <span className="text-muted-foreground">
-                                  {delivery.attempts} attempts
-                                </span>
-                              ) : null}
-                              {delivery.last_error ? (
-                                <span className="text-caption text-muted-foreground">
-                                  {delivery.last_error}
-                                </span>
-                              ) : null}
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </TableCell>
+            <div className="overflow-hidden rounded-lg border bg-card card-elevated">
+              <Table aria-label="Alert events">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Time</TableHead>
+                    <TableHead>Event</TableHead>
+                    <TableHead>Value</TableHead>
+                    <TableHead>Window</TableHead>
+                    <TableHead>Notifications</TableHead>
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+                </TableHeader>
+                <TableBody>
+                  {history.map((event) => (
+                    <TableRow key={event.id}>
+                      <TableCell className="font-mono tabular-nums text-muted-foreground">
+                        <span className="text-caption">
+                          <TimeText value={event.created_at} style="date-minute" />
+                        </span>
+                      </TableCell>
+                      <TableCell>
+                        <EventKindBadge kind={event.kind} />
+                      </TableCell>
+                      <TableCell className="font-mono tabular-nums">
+                        {event.value === undefined ? (
+                          "—"
+                        ) : (
+                          <>
+                            <span
+                              className={
+                                event.kind === "fired"
+                                  ? "font-medium text-status-error"
+                                  : "text-foreground"
+                              }
+                            >
+                              {event.metric === rule.condition.metric
+                                ? formatAlertValue(rule.condition, event.value)
+                                : event.value.toFixed(3)}
+                            </span>
+                            {event.count !== undefined ? (
+                              <span className="text-muted-foreground">
+                                {" "}
+                                · {event.count} {event.count === 1 ? "sample" : "samples"}
+                              </span>
+                            ) : null}
+                          </>
+                        )}
+                      </TableCell>
+                      <TableCell className="font-mono tabular-nums text-muted-foreground">
+                        <span className="text-caption">
+                          <EventWindow from={event.window_from} to={event.window_to} zone={zone} />
+                        </span>
+                      </TableCell>
+                      <TableCell>
+                        {event.deliveries.length === 0 ? (
+                          <span className="text-muted-foreground">No channels</span>
+                        ) : (
+                          <ul className="flex flex-col gap-1">
+                            {event.deliveries.map((delivery) => (
+                              <li key={delivery.id} className="flex flex-wrap items-center gap-2">
+                                <span className="font-medium text-foreground">
+                                  {delivery.channel_name}
+                                </span>
+                                <DeliveryBadge status={delivery.status} />
+                                {delivery.attempts > 1 ? (
+                                  <span className="text-caption font-mono tabular-nums text-muted-foreground">
+                                    {delivery.attempts} attempts
+                                  </span>
+                                ) : null}
+                                {delivery.last_error ? (
+                                  <span className="text-caption text-muted-foreground">
+                                    {delivery.last_error}
+                                  </span>
+                                ) : null}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
             {events.hasNextPage ? (
               <div>
                 <Button
@@ -418,11 +445,11 @@ function channelNames(ids: string[], loaded: Schema<"NotificationChannel">[] | u
 function DeliveryBadge({ status }: { status: Schema<"DeliveryStatus"> }) {
   switch (status) {
     case "sent":
-      return <Badge variant="secondary">Sent</Badge>;
+      return <StatusPill tone="ok">Sent</StatusPill>;
     case "failed":
-      return <Badge variant="destructive">Failed</Badge>;
+      return <StatusPill tone="error">Failed</StatusPill>;
     case "pending":
-      return <Badge variant="outline">Pending</Badge>;
+      return <StatusPill tone="unset">Pending</StatusPill>;
   }
 }
 

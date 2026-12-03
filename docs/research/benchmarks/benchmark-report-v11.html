@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Cetra V11 (frame16) vs Competitors — Complete Benchmark Report</title>
+  <title>Cetra V11 (frame16) vs Competitors — Equal-Runs 3× Benchmark Report</title>
   <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
 </head>
 <body class="bg-[var(--background)] text-[var(--foreground)] antialiased m-0 p-6">
@@ -11,52 +11,52 @@
     <!-- Header -->
     <header class="flex flex-wrap items-end justify-between gap-4 pb-5 border-b border-[var(--border)]">
       <div>
-        <h1 class="text-2xl font-bold tracking-tight">Cetra V11 (<code class="text-xl">frame16</code>) vs Competitors — Complete Benchmark Report</h1>
+        <h1 class="text-2xl font-bold tracking-tight">Cetra V11 (<code class="text-xl">frame16</code>) vs Competitors — Equal-Runs 3× Benchmark Report</h1>
         <p class="text-sm text-[var(--muted-foreground)] mt-1">
-          Production M1–M11 · 1M-Span Extended Multilingual Search &amp; 4-User Concurrency · Live Cloudflare R2 &amp; Local Columnar Format vs Parquet/Vortex/Lance
+          Equal 600 s True-Max Ingest · Full 1M-Span WOW &amp; Mixed Load (incl. Phoenix PG17 at 1M) · 1M Extended Search (L=500) &amp; 4-User Concurrency · Live Cloudflare R2
         </p>
       </div>
       <div class="flex flex-wrap gap-2 text-xs font-mono">
         <span class="px-2.5 py-1 rounded-full bg-[var(--card)] border border-[var(--border)] text-[var(--muted-foreground)]">big-server-vm · 12 vCPU i7-8700</span>
-        <span class="px-2.5 py-1 rounded-full bg-[var(--card)] border border-[var(--border)] text-[var(--muted-foreground)]">94 GiB RAM · NVMe · Live R2 EU</span>
-        <span class="px-2.5 py-1 rounded-full bg-[var(--card)] border border-[var(--border)] text-[var(--muted-foreground)]">cetra V11 (frame16 + D1–D4 + PR #319 R10)</span>
-        <span class="px-2.5 py-1 rounded-full bg-[var(--card)] border border-[var(--border)] text-[var(--muted-foreground)]">2026-12-01</span>
+        <span class="px-2.5 py-1 rounded-full bg-[var(--card)] border border-[var(--border)] text-[var(--muted-foreground)]">94.3 GiB RAM · SSD · Live R2 EU</span>
+        <span class="px-2.5 py-1 rounded-full bg-[var(--card)] border border-[var(--border)] text-[var(--muted-foreground)]">cetra 4bcb79d (PR #329 + #327 + #319)</span>
+        <span class="px-2.5 py-1 rounded-full bg-[var(--card)] border border-[var(--border)] text-[var(--muted-foreground)]">3× trials · 2026-12-02</span>
       </div>
     </header>
 
     <!-- KPI Cards -->
     <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
       <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4">
-        <div class="text-xs uppercase tracking-wider text-[var(--muted-foreground)]">M11 Search @ 1M (L=500)</div>
-        <div class="text-2xl font-bold mt-1" style="color: var(--success)">33.1 ms</div>
-        <div class="text-xs text-[var(--muted-foreground)] mt-1"><strong>13.5×</strong> &lt; Laminar Quickwit · <strong>18.6×</strong> &lt; Langfuse · <strong>489×</strong> &lt; Phoenix</div>
+        <div class="text-xs uppercase tracking-wider text-[var(--muted-foreground)]">600 s Sustained Ingest (3×)</div>
+        <div class="text-2xl font-bold mt-1" style="color: var(--success)">40,281 /s</div>
+        <div class="text-xs text-[var(--muted-foreground)] mt-1"><strong>40.3×</strong> Langfuse · <strong>80.6×</strong> Laminar · <strong>268×</strong> Phoenix (42k target, 0 errs)</div>
       </div>
       <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4">
-        <div class="text-xs uppercase tracking-wider text-[var(--muted-foreground)]">4-User Conc @ 1M</div>
-        <div class="text-2xl font-bold mt-1" style="color: var(--success)">158.8 req/s</div>
-        <div class="text-xs text-[var(--muted-foreground)] mt-1"><strong>13.7×</strong> Langfuse · <strong>14.6×</strong> Laminar · <strong>1.2 GiB</strong> peak RAM</div>
+        <div class="text-xs uppercase tracking-wider text-[var(--muted-foreground)]">M2 Live Visibility @ ½ M1</div>
+        <div class="text-2xl font-bold mt-1" style="color: var(--success)">16.7 ms</div>
+        <div class="text-xs text-[var(--muted-foreground)] mt-1">p95 <strong>29.2 ms</strong> @ 21k/s · <strong>66.5×</strong> &lt; Langfuse · <strong>31.3×</strong> &lt; Laminar · <strong>19.5×</strong> &lt; Phoenix</div>
       </div>
       <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4">
-        <div class="text-xs uppercase tracking-wider text-[var(--muted-foreground)]">Sustained Ingest Ceiling</div>
-        <div class="text-2xl font-bold mt-1" style="color: var(--success)">43,000 /s</div>
-        <div class="text-xs text-[var(--muted-foreground)] mt-1"><strong>28.7×</strong> Langfuse · <strong>50.6×</strong> Laminar · <strong>215×</strong> Phoenix · <strong>60.5 ms</strong> vis</div>
+        <div class="text-xs uppercase tracking-wider text-[var(--muted-foreground)]">4-User Conc @ 1M (3×)</div>
+        <div class="text-2xl font-bold mt-1" style="color: var(--success)">178.7 req/s</div>
+        <div class="text-xs text-[var(--muted-foreground)] mt-1"><strong>16.4×</strong> Langfuse · <strong>16.0×</strong> Laminar · <strong>173.5×</strong> Phoenix · <strong>1.1 GiB</strong> peak RAM</div>
       </div>
       <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4">
         <div class="text-xs uppercase tracking-wider text-[var(--muted-foreground)]">M6b Settled Disk / 1M</div>
-        <div class="text-2xl font-bold mt-1" style="color: var(--success)">0.97 GiB</div>
-        <div class="text-xs text-[var(--muted-foreground)] mt-1"><strong>11×</strong> &lt; Langfuse · <strong>24.6×</strong> &lt; Laminar (24.5 GiB) · 0.78 GiB 1-day</div>
+        <div class="text-2xl font-bold mt-1" style="color: var(--success)">869.8 MiB</div>
+        <div class="text-xs text-[var(--muted-foreground)] mt-1"><strong>10.2×</strong> &lt; Phoenix (8.6 GiB) · <strong>12.6×</strong> &lt; Langfuse · <strong>28.2×</strong> &lt; Laminar (24.0 GiB)</div>
       </div>
       <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4">
-        <div class="text-xs uppercase tracking-wider text-[var(--muted-foreground)]">Live Cloudflare R2</div>
-        <div class="text-2xl font-bold mt-1" style="color: var(--success)">20 / 22 Wins</div>
-        <div class="text-xs text-[var(--muted-foreground)] mt-1">Direct R2 vs Parquet · <strong>Gate #4 PASS</strong> · <code>s3::</code> PASS</div>
+        <div class="text-xs uppercase tracking-wider text-[var(--muted-foreground)]">M4 Detail @ 1M / Live R2</div>
+        <div class="text-2xl font-bold mt-1" style="color: var(--success)">4.3 ms · 20/22</div>
+        <div class="text-xs text-[var(--muted-foreground)] mt-1">30-span detail: <strong>35.5×</strong> &lt; Langfuse · <strong>15.6×</strong> &lt; Laminar · <strong>20/22</strong> direct R2 wins</div>
       </div>
     </section>
 
     <!-- Interactive Metric Explorer -->
     <section class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-4">
       <div class="flex flex-wrap items-center justify-between gap-3">
-        <h2 class="text-base font-semibold">Interactive Metric Explorer (Observability Platforms)</h2>
+        <h2 class="text-base font-semibold">Interactive Metric Explorer (3× Equal-Runs Medians · Full 1M Spans Across All 4 Platforms)</h2>
         <label class="inline-flex items-center gap-2 text-xs text-[var(--muted-foreground)] cursor-pointer select-none">
           <input type="checkbox" id="logScale" class="accent-[var(--primary)]" />
           Log scale (for 10×–1000× gaps)
@@ -73,18 +73,18 @@
     <!-- Extended 1M Search Matrix (Uniform limit=500) -->
     <section class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-3">
       <div class="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 class="text-base font-semibold">12-Query Worst-Case Search Matrix — Uniform <code>limit = 500</code></h2>
-        <span class="text-xs text-[var(--muted-foreground)]">Sequential isolated runs on <code>big-server-vm</code> · 1M settled spans (Phoenix PG17 on 100k spans) · Warm p50 ms</span>
+        <h2 class="text-base font-semibold">Suite 3A: 12-Query Worst-Case Search Matrix — Uniform <code>limit = 500</code> on Full 1M Spans (3× Runs)</h2>
+        <span class="text-xs text-[var(--muted-foreground)]">Sequential isolated runs on <code>big-server-vm</code> · All 4 platforms at 1,000,000 settled spans · Warm p50 / p95 ms (min–max spread)</span>
       </div>
       <div class="overflow-x-auto">
         <table class="w-full border-collapse text-xs">
           <thead>
             <tr class="bg-[var(--content)] text-[var(--muted-foreground)] uppercase tracking-wider text-left">
               <th class="p-2.5 border-b border-[var(--border)] min-w-[220px]">Search Query</th>
-              <th class="p-2.5 border-b border-[var(--border)] text-right">Cetra V11<div class="font-normal normal-case">frame16 · 1 bin</div></th>
+              <th class="p-2.5 border-b border-[var(--border)] text-right">Cetra (4bcb79d)<div class="font-normal normal-case">frame16 · 1 bin</div></th>
               <th class="p-2.5 border-b border-[var(--border)] text-right">Laminar full<div class="font-normal normal-case">Quickwit + CH</div></th>
               <th class="p-2.5 border-b border-[var(--border)] text-right">Langfuse v4.86<div class="font-normal normal-case">ClickHouse</div></th>
-              <th class="p-2.5 border-b border-[var(--border)] text-right">Phoenix PG17<div class="font-normal normal-case">100k spans (10× smaller)</div></th>
+              <th class="p-2.5 border-b border-[var(--border)] text-right">Phoenix PG17<div class="font-normal normal-case">1,000,106 spans</div></th>
             </tr>
           </thead>
           <tbody id="searchTableBody" class="divide-y divide-[var(--border)]"></tbody>
@@ -95,20 +95,52 @@
     <!-- Extended UI Endpoints & 4-User Concurrency -->
     <section class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-3">
       <div class="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 class="text-base font-semibold">Real UI / API Endpoints &amp; 4-User Concurrent Mixed Load (1M Spans)</h2>
-        <span class="text-xs text-[var(--muted-foreground)]">Sequential isolated runs on <code>big-server-vm</code> from 1M-span snapshots · Warm p50 ms</span>
+        <h2 class="text-base font-semibold">Suite 3B: Real UI / API Endpoints &amp; 4-User Concurrent Mixed Load (1M Spans, 3× Runs)</h2>
+        <span class="text-xs text-[var(--muted-foreground)]">Sequential isolated runs on <code>big-server-vm</code> from 1M-span snapshots · 3× median p50 / p95 ms (trial min–max)</span>
       </div>
       <div class="overflow-x-auto">
         <table class="w-full border-collapse text-xs">
           <thead>
             <tr class="bg-[var(--content)] text-[var(--muted-foreground)] uppercase tracking-wider text-left">
-              <th class="p-2.5 border-b border-[var(--border)] min-w-[230px]">Query / Endpoint</th>
-              <th class="p-2.5 border-b border-[var(--border)] text-right">Cetra V11 + D1–D4<div class="font-normal normal-case">frame16 · 1 bin</div></th>
+              <th class="p-2.5 border-b border-[var(--border)] min-w-[220px]">Query / Endpoint</th>
+              <th class="p-2.5 border-b border-[var(--border)] text-right">Cetra (4bcb79d)<div class="font-normal normal-case">frame16 · 1 bin</div></th>
               <th class="p-2.5 border-b border-[var(--border)] text-right">Laminar full<div class="font-normal normal-case">Quickwit + CH</div></th>
               <th class="p-2.5 border-b border-[var(--border)] text-right">Langfuse v4.86<div class="font-normal normal-case">ClickHouse</div></th>
+              <th class="p-2.5 border-b border-[var(--border)] text-right">Phoenix PG17<div class="font-normal normal-case">1,000,106 spans</div></th>
             </tr>
           </thead>
           <tbody id="extTableBody" class="divide-y divide-[var(--border)]"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Disk Breakdown -->
+    <section class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-4">
+      <div class="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 class="text-base font-semibold">M6b Settled Disk Breakdown (Actual Measured 1,000,000-Span Snapshots)</h2>
+        <span class="text-xs text-[var(--muted-foreground)]">Measured post-compaction / post-GC / post-VACUUM · All 4 platforms at 1M spans (zero extrapolation)</span>
+      </div>
+      <div id="diskGrid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3.5"></div>
+    </section>
+
+    <!-- Complete Unified Production Table -->
+    <section class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-3">
+      <div class="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 class="text-base font-semibold">Complete Unified Equal-Runs Table (Suites 1 &amp; 2 · M1–M11 · 3× Medians)</h2>
+        <span class="text-xs text-[var(--muted-foreground)]">Highlighted = best per row · All 4 platforms ran equal 600 s true-max holds &amp; full 1M-span snapshots</span>
+      </div>
+      <div class="overflow-x-auto">
+        <table class="w-full border-collapse text-xs">
+          <thead>
+            <tr class="bg-[var(--content)] text-[var(--muted-foreground)] uppercase tracking-wider text-left">
+              <th class="p-2.5 border-b border-[var(--border)] min-w-[220px]">Metric</th>
+              <th class="p-2.5 border-b border-[var(--border)] text-right">Cetra (4bcb79d)<div class="font-normal normal-case">PR #329 · 1 bin</div></th>
+              <th class="p-2.5 border-b border-[var(--border)] text-right">Langfuse v4.86<div class="font-normal normal-case">7 containers</div></th>
+              <th class="p-2.5 border-b border-[var(--border)] text-right">Laminar full<div class="font-normal normal-case">7 containers</div></th>
+              <th class="p-2.5 border-b border-[var(--border)] text-right">Phoenix PG17<div class="font-normal normal-case">2 ctrs · full 1M</div></th>
+            </tr>
+          </thead>
+          <tbody id="tableBody" class="divide-y divide-[var(--border)]"></tbody>
         </table>
       </div>
     </section>
@@ -159,53 +191,22 @@
       </div>
     </section>
 
-    <!-- Disk Breakdown -->
-    <section class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-4">
-      <div class="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 class="text-base font-semibold">M6b Settled Disk Breakdown (per 1,000,000 spans)</h2>
-        <span class="text-xs text-[var(--muted-foreground)]">Measured post-compaction / post-GC / post-VACUUM</span>
-      </div>
-      <div id="diskGrid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3.5"></div>
-    </section>
-
-    <!-- Complete Unified Production Table -->
-    <section class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-3">
-      <div class="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 class="text-base font-semibold">Complete Unified Production Table (M1–M11)</h2>
-        <span class="text-xs text-[var(--muted-foreground)]">Highlighted = best per row · Phoenix 1M-suite ran on 100k spans (annotated)</span>
-      </div>
-      <div class="overflow-x-auto">
-        <table class="w-full border-collapse text-xs">
-          <thead>
-            <tr class="bg-[var(--content)] text-[var(--muted-foreground)] uppercase tracking-wider text-left">
-              <th class="p-2.5 border-b border-[var(--border)] min-w-[220px]">Metric</th>
-              <th class="p-2.5 border-b border-[var(--border)] text-right">cetra V11<div class="font-normal normal-case">frame16 · 1 bin</div></th>
-              <th class="p-2.5 border-b border-[var(--border)] text-right">cetra base<div class="font-normal normal-case">def2667 · pre-idx</div></th>
-              <th class="p-2.5 border-b border-[var(--border)] text-right">langfuse v4.86<div class="font-normal normal-case">7 containers</div></th>
-              <th class="p-2.5 border-b border-[var(--border)] text-right">laminar full<div class="font-normal normal-case">7 containers</div></th>
-              <th class="p-2.5 border-b border-[var(--border)] text-right">phoenix PG17<div class="font-normal normal-case">2 containers</div></th>
-            </tr>
-          </thead>
-          <tbody id="tableBody" class="divide-y divide-[var(--border)]"></tbody>
-        </table>
-      </div>
-    </section>
-
     <!-- Notes -->
     <section class="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
       <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-2">
-        <h3 class="text-sm font-semibold">What Changed in V11 (<code>frame16</code>)</h3>
+        <h3 class="text-sm font-semibold">What PR #329 + #327 + #319 + V11 Delivered</h3>
         <ul class="list-disc pl-4 space-y-1.5 text-[var(--muted-foreground)]">
-          <li><strong>Clean S3-aware format:</strong> 16 KiB Zstd frames + <code>TS03</code>/<code>PB02</code> trigram postings + <code>EB01</code> lazy boundary-only chunk edge postings + <code>CR01</code> 1-RTT S3 chunk-to-row inverted index + <code>SplitInline</code> mode 3 + adaptive 64-row Zstd-1/LZ4 subchunks + 32 KiB inline blooms.</li>
-          <li><strong>No external search cluster:</strong> Beats Laminar's dedicated 17.5 GiB Quickwit service by <strong>13.5×–18.4×</strong> and Langfuse ClickHouse by <strong>18.6×–75.3×</strong> at uniform <code>limit = 500</code> across ASCII, phrases, 2-char, Spanish, Russian, and CJK (where both Laminar and Langfuse return 0 hits) — all inside a single Rust binary at &lt; 1 GiB/1M settled disk.</li>
+          <li><strong>Sub-20 ms live visibility at 21k spans/s (PR #329):</strong> Exact Poisson 8-word SBBF sizing (`3e-5` L0 / `1e-4` L1 FPP), local-disk `CoalesceMode::Auto` late materialization (while preserving remote S3 `Point` coalescing), zero-partial `MemBatch` discovery &amp; pre-filter, and zero-I/O `MetadataCache` warming cut M2 live visibility to <strong>16.7 ms p50 / 29.2 ms p95</strong> (`@ 21k/s`), M10 mixed visibility to <strong>9.8 ms</strong> (`@ 1k/s`) and <strong>12.4 ms</strong> (`@ 4k/s`), and M4 1M trace detail to <strong>4.3 ms</strong>.</li>
+          <li><strong>100% pure-Rust LZ4 + ingest pipeline (PR #327 &amp; #319):</strong> Eliminated the C `lzzzz` dependency with zero throughput regression and pushed 600 s sustained OTLP/HTTP ingestion to <strong>40,281 spans/s median</strong> (`42k` target, `0` errors) with full L0 trigram blooms preserved bit-exact.</li>
+          <li><strong>No external search cluster:</strong> Beats Laminar's 17.5 GiB Quickwit service by <strong>11.2×–26.2×</strong> and Langfuse ClickHouse by <strong>16.0×–86.4×</strong> at uniform <code>limit = 500</code> — including CJK (`299` hits in `52.0 ms`, where both Laminar and Langfuse return `0` hits) — inside a single binary at <strong>869.8 MiB / 1M</strong> settled disk.</li>
         </ul>
       </div>
       <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-2">
-        <h3 class="text-sm font-semibold">Where Competitors Still Lead &amp; Caveats</h3>
+        <h3 class="text-sm font-semibold">Transparency Notes &amp; Caveats</h3>
         <ul class="list-disc pl-4 space-y-1.5 text-[var(--muted-foreground)]">
-          <li><strong>Zero 1M-span query losses after D1–D4:</strong> Vectorized <code>HashAgg</code>, hybrid <code>O(1)</code> <code>DdSketch</code>, exact <code>f64_to_decimal</code> fast path, and whole-project zero-excluded trace skipping cut <code>dashboard_timeseries_1h</code> to <code>25.9 ms</code> (<strong>2.1× faster than ClickHouse</strong>) and <code>dashboard_by_model</code> to <code>15.4 ms</code> (<strong>3.5× faster than ClickHouse</strong>), boosting 4-user mixed RPS to <strong>158.8 req/s</strong>.</li>
-          <li><strong>Settled disk split:</strong> Cetra V11 WOW preload crossed UTC midnight (2 day partitions = <code>995.9 MiB</code>; single-day 1M ingest on <code>ovh-us</code> settled to <code>800.0 MiB</code>). M1 for Cetra V11 ran the 30s ramp (skipped the 600s hold per request).</li>
-          <li><strong>Live R2 probe note:</strong> <code>s3::s3_flush_round_trip</code> passed and 10/11 <code>s3_probe</code> tests passed on Cloudflare R2; <code>list_after_write</code> observed R2's eventual LIST lag (43/50 keys visible immediately after 50 parallel PUTs).</li>
+          <li><strong>Cetra M1 600 s run 2 variance:</strong> At `42,000 /s` target (`23.7M–24.5M` spans/hold), runs 1 &amp; 3 passed (`40,281 /s` and `40,753 /s`, `0` errs) while run 2 hit `39,497 /s` (`94.04%`, `0` errs — `403 /s` below the `95%` pass bar). At `40,000 /s` non-saturated 600 s holds, post-hold visibility measured <strong>56.4 ms</strong> (`38,879 /s`, `0` errs).</li>
+          <li><strong>Phoenix PG17 full 1M behavior:</strong> Measured on a real `1,000,106`-span PG17 snapshot (`8,844 MiB`, no 100k extrapolation). All 12 full-text search queries timed out at `> 120 s` (unindexed JSONB scan) and 4-user concurrency averaged `1.03 req/s` (`38` ok, `4` search errors/run). Phoenix retains the lowest peak RSS on M1 (`0.71 GiB` @ `150/s`) and 4-user concurrency (`885 MiB` @ `1.03 req/s`).</li>
+          <li><strong>Laminar &amp; Langfuse caveats:</strong> Laminar M10 `@ 1,000/s` saw `51` ingest errors on run 1 and `2` visibility timeouts on run 2 (`19.9–30.8 s` p50 vis). On `filter_user_u42`, only Cetra found the `7` real matching traces (`77.2 ms`), while Langfuse (`20.1 ms`) and Laminar (`277.3 ms`) returned `0` items.</li>
         </ul>
       </div>
     </section>
@@ -213,110 +214,167 @@
 
   <script>
     const TOOLS = [
-      { key: "cetra_v11", name: "cetra V11 + D1–D4", color: "var(--chart-1)" },
-      { key: "cetra_base", name: "cetra base (def2667)", color: "var(--chart-2)" },
-      { key: "langfuse", name: "langfuse v4.86", color: "var(--chart-3)" },
-      { key: "laminar", name: "laminar full", color: "var(--chart-4)" },
-      { key: "phoenix", name: "phoenix PG17", color: "var(--chart-5)" },
+      { key: "cetra", name: "Cetra (4bcb79d)", color: "var(--chart-1)" },
+      { key: "langfuse", name: "Langfuse v4.86", color: "var(--chart-3)" },
+      { key: "laminar", name: "Laminar full", color: "var(--chart-4)" },
+      { key: "phoenix", name: "Phoenix PG17", color: "var(--chart-5)" },
     ];
 
     const METRICS = [
       {
-        id: "m11_hit", label: "Search Hit (L=500)", unit: "ms (p50)", dir: "lower",
-        desc: "Substring search for 'photosynthesis' (limit=500, 500 hits) across 1M settled spans (100k for Phoenix).",
-        values: { cetra_v11: 33.05, cetra_base: 566.4, langfuse: 616.23, laminar: 446.88, phoenix: 16158.01 },
-        notes: { cetra_v11: "500 hits · 13.5× < Quickwit", cetra_base: "pre-index baseline", langfuse: "500 hits · 18.6× slower", laminar: "500 hits · Quickwit (17.5 GiB)", phoenix: "500 hits · 100k spans (16.2 s)" }
+        id: "m1_600s", label: "M1 600s True Max", unit: "spans/s", dir: "higher",
+        desc: "Equal 600 s sustained OTLP/HTTP hold (fastgen, bs=50, 0 errors, <60s visibility, 3× median achieved rate).",
+        values: { cetra: 40281.3, langfuse: 1000.0, laminar: 500.0, phoenix: 150.1 },
+        notes: {
+          cetra: "39.5–40.8k/s (42k target, 0 errs, 94.2 ms vis)",
+          langfuse: "1,250 & 1,500 failed (>60s vis) · 40.3× slower",
+          laminar: "750 & 850 failed (>60s vis) · 80.6× slower",
+          phoenix: "200 failed (174 errs, >60s vis) · 268× slower"
+        }
       },
       {
-        id: "m11_miss", label: "Search Miss (L=500)", unit: "ms (p50)", dir: "lower",
-        desc: "Full-scan search for a nonexistent ASCII needle (limit=500, 0 hits) across 1M spans (100k for Phoenix).",
-        values: { cetra_v11: 8.10, cetra_base: 111.2, langfuse: 21.68, laminar: 15.61, phoenix: 16272.7 },
-        notes: { cetra_v11: "4 cols · 1.9× < Quickwit", cetra_base: "pre-index baseline", langfuse: "1 col · 2.7× slower", laminar: "Quickwit inverted idx", phoenix: "100k spans (16.3 s)" }
+        id: "m2_vis", label: "M2 Visibility @ ½ M1", unit: "ms (p50)", dir: "lower",
+        desc: "Live end-to-end visibility lag while ingesting continuously at ½ M1 (3× median p50).",
+        values: { cetra: 16.7, langfuse: 1110.8, laminar: 522.4, phoenix: 326.0 },
+        notes: {
+          cetra: "@ 21,000/s · p95 29.2 ms (16.0–17.4)",
+          langfuse: "@ 500/s · p95 1,452 ms · 66.5× slower",
+          laminar: "@ 250/s · p95 1,039 ms · 31.3× slower",
+          phoenix: "@ 75/s · p95 615 ms · 19.5× slower"
+        }
       },
       {
-        id: "conc_rps", label: "4-User Conc RPS", unit: "req/s", dir: "higher",
-        desc: "Sustained 4-worker mixed read+search+analytics throughput for 15s on 1M spans.",
-        values: { cetra_v11: 158.76, cetra_base: 26.9, langfuse: 11.57, laminar: 10.89, phoenix: 0.1 },
-        notes: { cetra_v11: "1.2 GiB peak RAM · +83% via D1–D4", cetra_base: "ovh-us baseline", langfuse: "4.6 GiB RAM (13.7× less)", laminar: "2.4 GiB RAM (14.6× less)", phoenix: "n/a (100k only)" }
+        id: "conc_rps", label: "4-User Conc RPS (1M)", unit: "req/s", dir: "higher",
+        desc: "Sustained 4-worker mixed read+search+analytics throughput for 15 s on full 1M-span snapshots (3× median).",
+        values: { cetra: 178.68, langfuse: 10.89, laminar: 11.14, phoenix: 1.03 },
+        notes: {
+          cetra: "177.7–178.8 · 0 errs · 1.10 GiB peak RAM",
+          langfuse: "10.6–11.4 · 4.00 GiB RAM · 16.4× less",
+          laminar: "11.0–11.2 · 2.34 GiB RAM · 16.0× less",
+          phoenix: "38 ok, 4 errs/run · 173.5× less"
+        }
       },
       {
-        id: "dash_1h", label: "Dashboard 1h Rollup", unit: "ms (p50)", dir: "lower",
-        desc: "24h hourly timeseries rollup (count + sum cost + sum tokens + p95 duration) over 1M spans.",
-        values: { cetra_v11: 25.9, cetra_base: 109.8, langfuse: 53.91, laminar: 89.41, phoenix: 119.1 },
-        notes: { cetra_v11: "uncached 27.5ms · 2.1× < CH", cetra_base: "V11 pre-D1–D4", langfuse: "ClickHouse", laminar: "ClickHouse", phoenix: "100k only" }
+        id: "m6b", label: "M6b Disk (1M)", unit: "MiB / 1M", dir: "lower",
+        desc: "Actual measured settled on-disk storage for 1,000,000 spans post-compaction/GC/VACUUM (all 4 at full 1M).",
+        values: { cetra: 869.8, langfuse: 10965.3, laminar: 24541.9, phoenix: 8844.4 },
+        notes: {
+          cetra: "0.85 GiB (1-day, incl. PB02+EB01+CR01)",
+          langfuse: "10.71 GiB · 12.6× Cetra",
+          laminar: "23.97 GiB (17.5 GiB Quickwit) · 28.2× Cetra",
+          phoenix: "8.64 GiB (actual 1,000,106 spans) · 10.2× Cetra"
+        }
       },
       {
-        id: "m1_exact", label: "Exact 120s Ceiling", unit: "spans/s", dir: "higher",
-        desc: "Fine-grained 120s sustained OTLP/HTTP hold (bs=50, 0 errors, <60s visibility, 6C/12T i7-8700).",
-        values: { cetra_v11: 43000, cetra_base: 11000, langfuse: 1500, laminar: 850, phoenix: 200 },
-        notes: { cetra_v11: "60.5 ms vis · 655% CPU · 4.52 GiB pk (42k: 41.9k/s, 44.9 ms vis, PR #319 R10)", cetra_base: "pre-PR #319 120s ceiling (800% CPU)", langfuse: "41.7 s vis! (1,750 failed)", laminar: "14.1 s vis! (1,000 failed)", phoenix: "30.1 s vis! (250 failed)" }
+        id: "m4_1m", label: "M4 Detail (1M)", unit: "ms (p50)", dir: "lower",
+        desc: "Fetching a full 30-span agent trace with payloads from the settled 1M-span snapshot (3× median).",
+        values: { cetra: 4.3, langfuse: 152.7, laminar: 67.0, phoenix: 24.1 },
+        notes: {
+          cetra: "4.1–4.3 ms · p95 4.9 ms",
+          langfuse: "147–155 ms · 35.5× slower",
+          laminar: "66–77 ms · 15.6× slower",
+          phoenix: "23.9–24.1 ms · 5.6× slower"
+        }
       },
       {
-        id: "m1", label: "M1 Ingest (2^k)", unit: "spans/s", dir: "higher",
-        desc: "Standard power-of-two M1 ladder rung (0 errors, <60s visibility).",
-        values: { cetra_v11: 8000, cetra_base: 8000, langfuse: 1000, laminar: 500, phoenix: 100 },
-        notes: { cetra_v11: "16k ramp hit 10.7k/s", cetra_base: "16k ramp hit 10.6k/s", langfuse: "2k hold timed out", laminar: "1k hold timed out", phoenix: "250 hold: 33.9k errs" }
+        id: "m3_1m", label: "M3 List (1M)", unit: "ms (p50)", dir: "lower",
+        desc: "Warm 24h trace list (first 50 traces, default sort) on full 1M spans (3× median).",
+        values: { cetra: 5.9, langfuse: 27.1, laminar: 271.6, phoenix: 24.3 },
+        notes: {
+          cetra: "5.9–6.0 ms · p95 6.6 ms",
+          langfuse: "26.4–27.4 ms · 4.6× slower",
+          laminar: "271–282 ms · 46.0× slower",
+          phoenix: "24.2–25.3 ms · 4.1× slower"
+        }
       },
       {
-        id: "m6b", label: "M6b Disk", unit: "MiB / 1M", dir: "lower",
-        desc: "Settled on-disk storage per 1,000,000 spans after compaction, GC, and VACUUM.",
-        values: { cetra_v11: 995.9, cetra_base: 703.7, langfuse: 10970.5, laminar: 24541.9, phoenix: 12619.1 },
-        notes: { cetra_v11: "2-day split (800 MiB 1-day)", cetra_base: "0.69 GiB (pre-index)", langfuse: "11× V11", laminar: "24.6× V11 (17.5 GiB QW)", phoenix: "12.7× V11 (100k norm)" }
+        id: "m11_ana", label: "M11 Analytics (1M)", unit: "ms (p50)", dir: "lower",
+        desc: "24h analytics grouped by model (count, cost, tokens, latency) across 1M spans (3× median).",
+        values: { cetra: 16.4, langfuse: 51.1, laminar: 84.6, phoenix: 1099.7 },
+        notes: {
+          cetra: "15.0–17.2 ms · p95 17.8 ms",
+          langfuse: "51.0–51.9 ms · ClickHouse (3.1× slower)",
+          laminar: "83.6–85.3 ms · ClickHouse (5.2× slower)",
+          phoenix: "1,088–1,214 ms · PG17 (67.1× slower)"
+        }
       },
       {
-        id: "m3", label: "M3 List (1M)", unit: "ms (p50)", dir: "lower",
-        desc: "Warm 24h trace list (first 50 traces, default sort) on 1M spans.",
-        values: { cetra_v11: 6.1, cetra_base: 28.7, langfuse: 55.0, laminar: 302.3, phoenix: 24.4 },
-        notes: { cetra_v11: "1M spans (4.7× < Base)", cetra_base: "1M spans", langfuse: "1M spans (9× slower)", laminar: "1M spans (50× slower)", phoenix: "100k spans (10× smaller)" }
+        id: "search_sel", label: "Search Hit (L=500)", unit: "ms (p50)", dir: "lower",
+        desc: "Substring search for 'photosynthesis' (limit=500, 500 hits) on full 1M spans (Phoenix timed out at 120,100 ms).",
+        values: { cetra: 36.97, langfuse: 591.09, laminar: 412.42, phoenix: 120100.8 },
+        notes: {
+          cetra: "36.0–37.4 ms · 500 hits · 11.2× < Quickwit",
+          langfuse: "590–593 ms · 500 hits · 16.0× slower",
+          laminar: "390–421 ms · 500 hits · Quickwit",
+          phoenix: "TIMED OUT > 120 s on all 3 runs (0 items)"
+        }
       },
       {
-        id: "m4", label: "M4 Detail (1M)", unit: "ms (p50)", dir: "lower",
-        desc: "Fetching a full 30-span agent trace with payloads from the settled dataset.",
-        values: { cetra_v11: 9.6, cetra_base: 10.5, langfuse: 344.7, laminar: 69.5, phoenix: 24.0 },
-        notes: { cetra_v11: "1M spans", cetra_base: "1M spans", langfuse: "1M spans (36× slower)", laminar: "1M spans (7.2× slower)", phoenix: "100k spans" }
+        id: "m10_vis", label: "M10 Mixed Vis (1M)", unit: "ms (p50)", dir: "lower",
+        desc: "End-to-end visibility lag while ingesting 1,000 spans/s live on top of 1M spans (50/s for Phoenix, 3× median).",
+        values: { cetra: 9.8, langfuse: 1447.4, laminar: 21316.2, phoenix: 291.3 },
+        notes: {
+          cetra: "@ 1k/s · p95 17.6 ms · 0 errs (@ 4k/s: 12.4 ms!)",
+          langfuse: "@ 1k/s · p95 2,045 ms · 148× slower",
+          laminar: "@ 1k/s · 51 errs r1, 2 TO r2 · 2,175× slower",
+          phoenix: "@ 50/s · p95 338 ms · 29.7× slower"
+        }
       },
       {
-        id: "m10_det", label: "M10 Mixed Detail", unit: "ms (p50)", dir: "lower",
-        desc: "30-span trace detail latency while ingesting 1,000 spans/s live (50/s for Phoenix).",
-        values: { cetra_v11: 9.6, cetra_base: 10.0, langfuse: 952.1, laminar: 134.5, phoenix: 38.2 },
-        notes: { cetra_v11: "@ 1k/s · 0.72 GiB RAM", cetra_base: "@ 1k/s · 1.38 GiB RAM", langfuse: "@ 1k/s · 1,239 errs", laminar: "@ 1k/s · 9.78 GiB RAM", phoenix: "@ 50/s (100k)" }
+        id: "m5_post", label: "M5 Idle RAM (1M)", unit: "MiB", dir: "lower",
+        desc: "Resident memory after restoring the settled 1,000,000-span snapshot (3× median).",
+        values: { cetra: 151.1, langfuse: 2888.3, laminar: 964.1, phoenix: 632.5 },
+        notes: {
+          cetra: "148–153 MiB · 1 binary",
+          langfuse: "2,888–3,231 MiB · 19.1× Cetra",
+          laminar: "880–969 MiB · 6.4× Cetra",
+          phoenix: "504–663 MiB · 4.2× Cetra"
+        }
       },
       {
-        id: "m5_post", label: "M5 Post-Settle RAM", unit: "MiB", dir: "lower",
-        desc: "Resident memory after settling 1M spans (100k for Phoenix).",
-        values: { cetra_v11: 287.5, cetra_base: 1183.9, langfuse: 3332.6, laminar: 6217.8, phoenix: 688.8 },
-        notes: { cetra_v11: "4.1× < Base!", cetra_base: "pre-V11", langfuse: "11.6× V11", laminar: "21.6× V11", phoenix: "100k dataset" }
+        id: "m7_boot", label: "M7 Cold Startup", unit: "s", dir: "lower",
+        desc: "Cold start from process/container launch to ready + first ingest + first list (3× median).",
+        values: { cetra: 2.79, langfuse: 43.66, laminar: 33.78, phoenix: 27.11 },
+        notes: {
+          cetra: "2.74–2.88 s · 0 containers",
+          langfuse: "41.9–54.6 s · 7 containers · 15.7× slower",
+          laminar: "33.2–37.6 s · 7 containers · 12.1× slower",
+          phoenix: "24.3–29.7 s · 2 containers · 9.7× slower"
+        }
       },
     ];
 
     const SEARCH_ROWS = [
-      ["selective_ascii ('photosynthesis')", "0.04% selective ASCII", ["33.05 ms", "500 hits", "win"], ["446.88 ms", "500 hits · 13.5×"], ["616.23 ms", "500 hits · 18.6×"], ["16,158 ms", "500 hits · 489×", "warn"]],
-      ["common_python ('python')", "2.9% common ASCII", ["18.86 ms", "500 hits", "win"], ["341.39 ms", "500 hits · 18.1×"], ["598.33 ms", "500 hits · 31.7×"], ["16,011 ms", "500 hits · 849×", "warn"]],
-      ["common_error ('error')", "1.4% common ASCII", ["20.39 ms", "500 hits", "win"], ["336.36 ms", "500 hits · 16.5×"], ["500.34 ms", "500 hits · 24.5×"], ["16,084 ms", "500 hits · 789×", "warn"]],
-      ["multiword_phrase ('machine learning')", "0.6% 2-word phrase", ["19.16 ms", "500 hits", "win"], ["353.10 ms", "500 hits · 18.4×"], ["516.33 ms", "500 hits · 26.9×"], ["15,465 ms", "500 hits · 807×", "warn"]],
-      ["long_phrase_75b", "75 B >64 B phrase", ["176.73 ms", "168 hits", "win"], ["399.48 ms", "168 hits · 2.3×"], ["6,918.2 ms", "153 hits · 39.1×", "warn"], ["16,627 ms", "13 hits · 94×", "warn"]],
-      ["short_2char ('ai')", "2-char ASCII (0 trigrams)", ["19.63 ms", "500 hits", "win"], ["352.08 ms", "500 hits · 17.9×"], ["578.12 ms", "500 hits · 29.5×"], ["14,864 ms", "500 hits · 757×", "warn"]],
-      ["accented_es ('programación')", "Spanish accented", ["84.65 ms", "161 hits", "win"], ["393.84 ms", "161 hits · 4.7×"], ["4,815.6 ms", "148 hits · 56.9×", "warn"], ["15,654 ms", "16 hits · 185×", "warn"]],
-      ["cyrillic_ru ('привет')", "Pure Cyrillic", ["57.93 ms", "169 hits", "win"], ["397.31 ms", "169 hits · 6.9×"], ["4,364.0 ms", "153 hits · 75.3×", "warn"], ["16,326 ms", "12 hits · 282×", "warn"]],
-      ["cjk_zh ('人工智能')", "Pure CJK (caseless)", ["67.23 ms", "299 hits!", "win"], ["17.05 ms", "0 hits (broken!)", "warn"], ["22.54 ms", "0 hits (broken!)", "warn"], ["15,108 ms", "43 hits · 225×", "warn"]],
-      ["miss_ascii", "Absent ASCII needle", ["8.10 ms", "0 hits", "win"], ["15.61 ms", "0 hits · 1.9×"], ["21.68 ms", "0 hits · 2.7×"], ["16,273 ms", "0 hits · 2,009×", "warn"]],
-      ["miss_cjk", "Absent CJK needle", ["8.25 ms", "0 hits", "win"], ["16.57 ms", "0 hits · 2.0×"], ["20.06 ms", "0 hits · 2.4×"], ["16,098 ms", "0 hits · 1,951×", "warn"]],
-      ["miss_long_84b", "84 B absent error paste", ["9.29 ms", "0 hits", "win"], ["15.39 ms", "0 hits · 1.7×"], ["21.87 ms", "0 hits · 2.4×"], ["16,527 ms", "0 hits · 1,779×", "warn"]],
+      ["selective_ascii ('photosynthesis')", "0.04% selective ASCII", ["37.0 / 39.1 ms", "500 hits · 36.0–37.4", "win"], ["412.4 / 506.4 ms", "500 hits · 11.2×"], ["591.1 / 609.9 ms", "500 hits · 16.0×"], ["Timeout > 120 s", "0 items (3/3)", "warn"]],
+      ["common_python ('python')", "2.9% common ASCII", ["13.9 / 14.2 ms", "500 hits · 13.1–14.3", "win"], ["348.9 / 380.1 ms", "500 hits · 25.2×"], ["570.2 / 673.7 ms", "500 hits · 41.2×"], ["Timeout > 120 s", "0 items (3/3)", "warn"]],
+      ["common_error ('error')", "1.4% common ASCII", ["13.6 / 14.6 ms", "500 hits · 13.4–14.5", "win"], ["343.2 / 372.8 ms", "500 hits · 25.3×"], ["492.0 / 536.1 ms", "500 hits · 36.3×"], ["Timeout > 120 s", "0 items (3/3)", "warn"]],
+      ["multiword_phrase ('machine learning')", "0.6% 2-word phrase", ["13.5 / 13.8 ms", "500 hits · 13.2–14.1", "win"], ["353.0 / 371.7 ms", "500 hits · 26.2×"], ["541.4 / 561.6 ms", "500 hits · 40.2×"], ["Timeout > 120 s", "0 items (3/3)", "warn"]],
+      ["long_phrase_75b", "75 B >64 B phrase", ["148.4 / 152.4 ms", "168 hits · 145.6–152.5", "win"], ["377.3 / 416.9 ms", "168 hits · 2.5×"], ["6,726.8 / 6,768.6 ms", "153 hits · 45.3×", "warn"], ["Timeout > 120 s", "0 items (3/3)", "warn"]],
+      ["short_2char ('ai')", "2-char ASCII (0 trigrams)", ["14.3 / 25.3 ms", "500 hits · 14.0–14.4", "win"], ["354.8 / 435.1 ms", "500 hits · 24.8×"], ["577.1 / 605.0 ms", "500 hits · 40.4×"], ["Timeout > 120 s", "0 items (3/3)", "warn"]],
+      ["accented_es ('programación')", "Spanish accented", ["68.6 / 69.7 ms", "161 hits · 66.1–71.7", "win"], ["393.7 / 419.1 ms", "161 hits · 5.7×"], ["4,697.0 / 4,773.4 ms", "148 hits · 68.4×", "warn"], ["Timeout > 120 s", "0 items (3/3)", "warn"]],
+      ["cyrillic_ru ('привет')", "Pure Cyrillic", ["50.1 / 51.6 ms", "169 hits · 50.1–52.3", "win"], ["386.8 / 400.9 ms", "169 hits · 7.7×"], ["4,326.9 / 4,360.8 ms", "153 hits · 86.4×", "warn"], ["Timeout > 120 s", "0 items (3/3)", "warn"]],
+      ["cjk_zh ('人工智能')", "Pure CJK (caseless)", ["52.0 / 56.4 ms", "299 hits! · 51.2–54.0", "win"], ["17.4 / 17.7 ms", "0 hits (broken!)", "warn"], ["19.6 / 20.4 ms", "0 hits (broken!)", "warn"], ["Timeout > 120 s", "0 items (3/3)", "warn"]],
+      ["miss_ascii", "Absent ASCII needle", ["6.4 / 7.0 ms", "0 hits · 6.2–6.7", "win"], ["16.4 / 17.3 ms", "0 hits · 2.6×"], ["20.9 / 22.5 ms", "0 hits · 3.3×"], ["Timeout > 120 s", "0 items (3/3)", "warn"]],
+      ["miss_cjk", "Absent CJK needle", ["6.4 / 6.8 ms", "0 hits · 6.4–6.5", "win"], ["17.3 / 18.9 ms", "0 hits · 2.7×"], ["20.9 / 21.2 ms", "0 hits · 3.3×"], ["Timeout > 120 s", "0 items (3/3)", "warn"]],
+      ["miss_long_84b", "84 B absent error paste", ["7.8 / 8.3 ms", "0 hits · 7.8–8.7", "win"], ["16.7 / 22.0 ms", "0 hits · 2.1×"], ["19.3 / 21.0 ms", "0 hits · 2.5×"], ["Timeout > 120 s", "0 items (3/3)", "warn"]],
     ];
 
     const EXT_ROWS = [
-      ["section", "Real UI / API Endpoints & 4-User Concurrent Mixed Load (15s @ 1M spans)"],
-      ["trace_search_photosynthesis", "Trace list filtered by text", ["29.42 ms", "50 traces", "win"], ["202.40 ms", "50 traces · 6.9×"], ["388.00 ms", "50 traces · 13.2×"]],
-      ["filter_model ('claude-sonnet-4')", "Span filter by model", ["4.32 ms", "50 spans", "win"], ["319.70 ms", "50 spans · 74×"], ["24.61 ms", "50 spans · 5.7×"]],
-      ["filter_high_latency_2s", "Span filter duration > 2s", ["4.93 ms", "50 spans", "win"], ["315.21 ms", "50 spans · 64×"], ["25.49 ms", "50 spans · 5.2×"]],
-      ["filter_errors", "Span filter status=error", ["11.38 ms", "50 spans", "win"], ["317.09 ms", "0 spans"], ["24.48 ms", "50 spans · 2.2×"]],
-      ["list_traces_unfiltered", "Default trace list", ["5.86 ms", "50 traces", "win"], ["344.26 ms", "50 traces · 59×"], ["25.72 ms", "50 traces · 4.4×"]],
-      ["trace_detail_30_spans", "Full 30-span trace detail", ["9.46 ms", "30 spans", "win"], ["62.94 ms", "30 spans · 6.7×"], ["122.38 ms", "30 spans · 12.9×"]],
-      ["deep_pagination_10p", "10 consecutive pages (total)", ["55.88 ms", "p1 5.2 → p10 5.6 ms", "win"], ["2,595.8 ms", "46.5× slower", "warn"], ["286.7 ms", "5.1× slower"]],
-      ["dashboard_timeseries_1h", "Hourly dashboard rollup", ["25.90 ms", "uncached 27.5 ms · 2.1× < CH", "win"], ["89.41 ms", "3.5× slower"], ["53.91 ms", "2.1× slower"]],
-      ["dashboard_by_model", "Grouped model rollup", ["15.36 ms", "uncached 19.3 ms · 3.5× < CH", "win"], ["100.14 ms", "6.5× slower"], ["54.01 ms", "3.5× slower"]],
-      ["4-User Conc — Throughput", "15s mixed load, 0 errors", ["158.76 req/s", "2,385 ok · 1.2 GiB RAM", "win"], ["10.89 req/s", "143 ok · 2.4 GiB RAM"], ["11.57 req/s", "167 ok · 4.6 GiB RAM"]],
-      ["4-User Conc — Search p50 / p95", "Under 4-user mixed load", ["54.3 / 67.2 ms", "analytics 41.8 / 57.4 ms", "win"], ["647.3 / 766.7 ms", "11.9× slower"], ["736.0 / 2,508 ms", "13.6× slower", "warn"]],
+      ["section", "Real UI / API Endpoints & 4-User Concurrent Mixed Load (15 s @ 1M Spans · 3× Runs)"],
+      ["Snapshot restore + ready", "Restore 1M snapshot → ready", ["0.48 s", "0.41–0.48 s · 149 MiB", "win"], ["49.48 s", "47.1–54.1 s · 103×"], ["47.27 s", "46.8–65.6 s · 98.5×"], ["31.89 s", "30.4–36.6 s · 66.4×"]],
+      ["trace_search_photosynthesis", "Trace list filtered by text", ["27.4 / 27.6 ms", "50 traces · 27.1–27.6", "win"], ["205.5 / 241.2 ms", "50 traces · 7.5×"], ["394.5 / 428.7 ms", "50 traces · 14.4×"], ["Timeout > 120 s", "0 items", "warn"]],
+      ["filter_model ('claude-sonnet-4')", "Span filter by model", ["3.4 / 3.6 ms", "50 spans · 3.2–3.6", "win"], ["321.2 / 326.4 ms", "50 spans · 93.4×"], ["23.1 / 27.2 ms", "50 spans · 6.7×"], ["—", "n/a"]],
+      ["filter_high_latency_2s", "Span filter duration > 2s", ["3.3 / 4.3 ms", "50 spans · 3.3–3.4", "win"], ["315.7 / 341.7 ms", "50 spans · 95.1×"], ["25.2 / 29.2 ms", "50 spans · 7.6×"], ["—", "n/a"]],
+      ["filter_errors", "Span filter status=error", ["15.4 / 19.9 ms", "50 spans · 14.6–15.6", "win"], ["320.1 / 442.5 ms", "0 spans · 20.7×"], ["23.4 / 24.0 ms", "50 spans · 1.5×"], ["—", "n/a"]],
+      ["filter_user_u42", "Trace filter by user ID", ["77.2 / 80.2 ms", "7 real hits (only hit!)", "win"], ["277.3 / 291.8 ms", "0 hits"], ["20.1 / 23.5 ms", "0 hits"], ["—", "n/a"]],
+      ["list_traces_unfiltered", "Default trace list", ["5.4 / 5.6 ms", "50 traces · 5.3–6.3", "win"], ["285.6 / 390.6 ms", "50 traces · 52.9×"], ["24.2 / 25.4 ms", "50 traces · 4.5×"], ["26.2 / 28.7 ms", "50 traces · 4.9×"]],
+      ["trace_detail_30_spans", "Full 30-span trace detail", ["4.2 / 4.4 ms", "30 spans · 4.1–4.3", "win"], ["64.4 / 107.2 ms", "30 spans · 15.4×"], ["122.2 / 136.0 ms", "30 spans · 29.3×"], ["26.7 / 27.8 ms", "30 spans · 6.4×"]],
+      ["deep_pagination_10p", "10 consecutive pages (total)", ["40.0 ms", "38.0–40.5 · p1 5.6 → p10 3.7", "win"], ["2,708.2 ms", "67.7× slower", "warn"], ["273.7 ms", "6.8× slower"], ["—", "n/a"]],
+      ["dashboard_timeseries_1h", "Hourly dashboard rollup", ["27.3 / 29.9 ms", "26.0–28.0 · 1.8× < CH", "win"], ["89.2 / 111.8 ms", "3.3× slower"], ["49.7 / 71.6 ms", "1.8× slower"], ["—", "n/a"]],
+      ["dashboard_by_model", "Grouped model rollup", ["17.3 / 18.0 ms", "16.4–17.6 · 3.0× < CH", "win"], ["89.7 / 97.0 ms", "5.2× slower"], ["51.8 / 55.3 ms", "3.0× slower"], ["1,053.1 / 1,081.4 ms", "61.1× slower", "warn"]],
+      ["4-User Conc — Throughput", "15 s mixed load", ["178.7 req/s", "177.7–178.8 · 0 errs · 1.1 GiB", "win"], ["11.1 req/s", "11.0–11.2 · 0 errs · 2.3 GiB"], ["10.9 req/s", "10.6–11.4 · 0 errs · 4.0 GiB"], ["1.03 req/s", "38 ok, 4 errs/run · 885 MiB", "warn"]],
+      ["4-User Conc — List / Detail p50", "Under 4-user mixed load", ["10.3 / 7.5 ms", "p95 18.1 / 15.9 ms", "win"], ["450.5 / 122.6 ms", "44× / 16× slower"], ["50.4 / 314.3 ms", "4.9× / 42× slower"], ["81.0 / 74.5 ms", "7.9× / 10× slower"]],
+      ["4-User Conc — Analytics / Search", "Under 4-user mixed load", ["36.3 / 60.6 ms", "p95 49.6 / 74.9 ms", "win"], ["177.4 / 649.4 ms", "4.9× / 10.7× slower"], ["112.1 / 849.1 ms", "3.1× / 14.0× slower", "warn"], ["1,783 ms / TO", "49× slower / timeout", "warn"]],
     ];
 
     const R2_ROWS = [
@@ -334,28 +392,28 @@
 
     const DISK_BREAKDOWN = [
       {
-        name: "cetra V11 (frame16)", total: "996 MiB (800 MiB 1-day)",
+        name: "Cetra (4bcb79d)", total: "869.8 MiB (1-day)",
         parts: [
-          { label: "Statam + .stpk (PB02+EB01+CR01)", mib: 990.5, color: "var(--chart-1)" },
-          { label: "SQLite meta/catalog", mib: 5.4, color: "var(--chart-2)" },
+          { label: "Statam .stpk (PB02+EB01+CR01)", mib: 864.3, color: "var(--chart-1)" },
+          { label: "SQLite catalog+meta", mib: 5.5, color: "var(--chart-2)" },
         ]
       },
       {
-        name: "langfuse v4.86", total: "10,971 MiB",
+        name: "Phoenix PG17 (actual 1M)", total: "8,844.4 MiB (10.2×)",
+        parts: [
+          { label: "PostgreSQL 17 (1,000,106 spans)", mib: 8845.3, color: "var(--chart-5)" },
+        ]
+      },
+      {
+        name: "Langfuse v4.86", total: "10,965.3 MiB (12.6×)",
         parts: [
           { label: "MinIO S3 blobs", mib: 7675.1, color: "var(--chart-3)" },
           { label: "ClickHouse data+logs", mib: 3245.6, color: "var(--chart-5)" },
-          { label: "Postgres + Redis", mib: 49.8, color: "var(--muted-foreground)" },
+          { label: "Postgres + Redis", mib: 45.3, color: "var(--muted-foreground)" },
         ]
       },
       {
-        name: "phoenix PG17 (norm)", total: "12,619 MiB",
-        parts: [
-          { label: "PostgreSQL 17 (10× 100k)", mib: 12619.1, color: "var(--chart-5)" },
-        ]
-      },
-      {
-        name: "laminar full", total: "24,542 MiB",
+        name: "Laminar full", total: "24,541.9 MiB (28.2×)",
         parts: [
           { label: "Quickwit index", mib: 17500.0, color: "var(--chart-4)" },
           { label: "Valkey dump", mib: 3535.8, color: "var(--chart-6)" },
@@ -367,75 +425,123 @@
 
     const TABLE_SECTIONS = [
       {
-        title: "Core Suite (M1–M8) · 50k preload (Cetra V11: 30s M1 ramp; Nov 28 baselines: 10m hold)",
+        title: "Suite 1: Equal 600 s True-Max Core (M1–M8) · 3× Independent Runs per Platform",
         rows: [
-          ["Exact 120 s Ingest Ceiling", "bs=50, 0 errs, <60s vis (6C/12T)",
-            ["43,000 /s", "655% CPU · 60.5 ms vis · 4.52 GiB pk (42k: 41.9k/s, 44.9 ms vis, PR #319 R10)", "win"], ["11,000 /s", "pre-PR #319 ceiling (800% CPU)"],
-            ["1,500 /s", "41.7 s vis! · 5.3 GiB pk (1,750 fail)"], ["850 /s", "14.1 s vis! · 2.5 GiB pk (1,000 fail)"], ["200 /s", "30.1 s vis! · 0.8 GiB pk (250 fail)"]],
-          ["M1 Sustained ingest (2^k)", "0 errors, <60s visibility",
-            ["8,000 /s", "30s ramp · 16k→10.7k", "win"], ["8,000 /s", "10m hold · 16k→10.6k", "win"],
-            ["1,000 /s", "2k hold timed out"], ["500 /s", "1k hold timed out"], ["100 /s", "250 hold: 33.9k errs"]],
-          ["M2 Visibility @ ½ M1", "p50 / p95 ms",
-            ["28.3 / 32.4 ms", "@ 4,000 spans/s"], ["27.7 / 40.2 ms", "@ 4,000 spans/s", "win"],
-            ["1,113.9 / 1,580.5 ms", "@ 500 spans/s"], ["550.7 / 1,006.5 ms", "@ 250 spans/s"], ["305.2 / 340.5 ms", "@ 50 spans/s"]],
+          ["M1 Sustained Ingest (600 s)", "target / achieved median (min–max)",
+            ["40,281 /s", "42k target (2/3 >=95%) · 39.5–40.8k · 0 errs", "win"],
+            ["1,000.0 /s", "1,250 & 1,500 failed (>60s vis)"],
+            ["500.0 /s", "750 & 850 failed (>60s vis)"],
+            ["150.1 /s", "200 failed (174 errs, >60s vis)"]],
+          ["M1 Post-600 s visibility lag", "median (min–max)",
+            ["94.2 ms", "83.6–98.4 ms (40k hold: 56.4 ms)", "win"],
+            ["1,120.6 ms", "1,044–1,186 ms · 11.9×"],
+            ["1,179.5 ms", "950–1,920 ms · 12.5×"],
+            ["603.4 ms", "386–8,568 ms · 6.4×"]],
+          ["M1 Hold RSS (med / peak)", "during 600 s true-max hold",
+            ["4.64 / 5.30 GiB", "@ 40.3k/s"],
+            ["4.76 / 6.08 GiB", "@ 1k/s"],
+            ["2.74 / 4.22 GiB", "@ 500/s"],
+            ["0.67 / 0.71 GiB", "@ 150/s (268× lower rate)", "win"]],
+          ["M2 Live Visibility @ ½ M1", "p50 / p95 ms (3× p50 spread)",
+            ["16.7 / 29.2 ms", "@ 21k/s · 16.0–17.4 ms", "win"],
+            ["1,110.8 / 1,452.1 ms", "@ 500/s · 66.5× slower"],
+            ["522.4 / 1,038.6 ms", "@ 250/s · 31.3× slower"],
+            ["326.0 / 614.8 ms", "@ 75/s · 19.5× slower"]],
           ["M3 Trace list @ 50k", "warm p50 / p95 ms",
-            ["5.2 / 5.5 ms", "", "win"], ["6.1 / 7.0 ms", ""],
-            ["21.5 / 30.0 ms", ""], ["97.1 / 134.8 ms", ""], ["28.4 / 35.4 ms", ""]],
+            ["3.3 / 3.5 ms", "p50 2.8–8.2 ms", "win"],
+            ["20.0 / 22.2 ms", "p50 19.7–20.5 ms"],
+            ["97.1 / 109.8 ms", "p50 97.1–101.4 ms"],
+            ["27.5 / 34.9 ms", "p50 26.8–36.8 ms"]],
           ["M4 30-span detail @ 50k", "p50 / p95 ms",
-            ["4.7 / 5.7 ms", "", "win"], ["5.2 / 7.9 ms", ""],
-            ["132.5 / 174.5 ms", ""], ["72.5 / 83.4 ms", ""], ["32.8 / 37.5 ms", ""]],
-          ["M5 Idle RSS", "after cold startup",
-            ["100.3 MiB", ""], ["91.4 MiB", "", "win"],
-            ["3,813.3 MiB", "38× V11"], ["899.5 MiB", "9.0× V11"], ["825.9 MiB", "8.2× V11"]],
+            ["6.1 / 7.5 ms", "p50 5.9–6.2 ms", "win"],
+            ["136.6 / 170.8 ms", "p50 133.7–137.8 ms"],
+            ["73.5 / 98.3 ms", "p50 72.6–83.7 ms"],
+            ["25.7 / 29.9 ms", "p50 25.7–38.6 ms"]],
+          ["M5 Idle RSS", "after cold startup (min–max)",
+            ["86.7 MiB", "86.4–87.8 MiB", "win"],
+            ["2,920.7 MiB", "33.7× Cetra"],
+            ["835.2 MiB", "9.6× Cetra"],
+            ["524.8 MiB", "6.1× Cetra"]],
           ["M7 Cold startup", "start → ready → ingest + list",
-            ["2.89 s", "", "win"], ["2.90 s", ""],
-            ["44.24 s", "15.3× slower"], ["33.68 s", "11.7× slower"], ["27.34 s", "9.5× slower"]],
+            ["2.79 s", "2.74–2.88 s · 0 ctrs", "win"],
+            ["43.66 s", "15.7× slower · 7 ctrs"],
+            ["33.78 s", "12.1× slower · 7 ctrs"],
+            ["27.11 s", "9.7× slower · 2 ctrs"]],
         ]
       },
       {
-        title: "1M-Span Settled Suite (M3, M4, M5, M6b, M11) · Phoenix PG17 on 100k spans",
+        title: "Suite 2: Equal 1M-Span Settled WOW (M3, M4, M5, M6b, M11) · All 4 Platforms at Full 1M Spans",
         rows: [
-          ["M6b Settled disk", "post compaction/GC, MiB / 1M",
-            ["995.9 MiB", "2-day (800 MiB 1-day)"], ["703.7 MiB", "pre-index", "win"],
-            ["10,970.5 MiB", "11× V11"], ["24,541.9 MiB", "24.6× V11"], ["12,619.1 MiB", "100k norm"]],
-          ["M5 Post-settle RSS", "resident memory on settled dataset",
-            ["287.5 MiB", "4.1× < Base!", "win"], ["1,183.9 MiB", ""],
-            ["3,332.6 MiB", "11.6× V11"], ["6,217.8 MiB", "21.6× V11"], ["688.8 MiB", "100k dataset"]],
+          ["M6b Settled disk / 1M", "post compaction/GC/VACUUM",
+            ["869.8 MiB", "single UTC day", "win"],
+            ["10,965.3 MiB", "12.6× Cetra"],
+            ["24,541.9 MiB", "28.2× Cetra"],
+            ["8,844.4 MiB", "10.2× Cetra (1,000,106 spans)"]],
+          ["M5 Post-settle RSS @ 1M", "resident memory (min–max)",
+            ["151.1 MiB", "148.2–153.3 MiB", "win"],
+            ["2,888.3 MiB", "19.1× Cetra"],
+            ["964.1 MiB", "6.4× Cetra"],
+            ["632.5 MiB", "4.2× Cetra"]],
           ["M3 Trace list @ 1M", "warm p50 / p95 ms",
-            ["6.1 / 6.2 ms", "cold 6.2 ms", "win"], ["28.7 / 33.7 ms", "cold 44.7 ms"],
-            ["55.0 / 78.7 ms", "9.0× slower"], ["302.3 / 372.1 ms", "50× slower"], ["24.4 / 25.5 ms", "100k dataset"]],
+            ["5.9 / 6.6 ms", "5.9–6.0 ms · cold 7.1", "win"],
+            ["27.1 / 35.2 ms", "4.6× slower"],
+            ["271.6 / 313.5 ms", "46.0× slower"],
+            ["24.3 / 29.9 ms", "4.1× slower"]],
+          ["M3 Filtered 'chat' @ 1M", "warm p50 / p95 ms",
+            ["6.2 / 6.5 ms", "6.1–6.3 ms", "win"],
+            ["27.9 / 32.5 ms", "4.5× slower"],
+            ["280.0 / 369.0 ms", "45.2× slower"],
+            ["215.6 / 244.0 ms", "34.8× slower"]],
           ["M4 30-span detail @ 1M", "p50 / p95 ms",
-            ["9.6 / 13.7 ms", "", "win"], ["10.5 / 12.2 ms", ""],
-            ["344.7 / 420.7 ms", "36× slower"], ["69.5 / 85.2 ms", "7.2× slower"], ["24.0 / 26.4 ms", "100k dataset"]],
-          ["M11 Analytics 24h by model", "count, cost, tokens, p95",
-            ["15.4 / 19.3 ms", "D1–D4 · 4 groups", "win"], ["69.3 / 83.4 ms", "4 groups"],
-            ["54.0 ms (ext)", "3.5× slower"], ["100.1 ms (ext)", "6.5× slower"], ["119.1 / 168.2 ms", "100k"]],
-          ["M11 Search hit ('photosynthesis')", "limit=500 · warm p50 / p95 ms",
-            ["33.1 / 34.4 ms", "500 hits · 4 cols", "win"], ["566.4 / 573.9 ms", "pre-index"],
-            ["616.2 / 664.5 ms", "500 hits · 18.6×"], ["446.9 / 520.6 ms", "500 hits · 13.5×"], ["16,158.0 ms", "500 hits · 100k", "warn"]],
-          ["M11 Search miss (full scan)", "limit=500 · warm p50 / p95 ms",
-            ["8.1 / 8.5 ms", "0 hits · 4 cols", "win"], ["111.2 / 123.0 ms", "pre-index"],
-            ["21.7 / 24.1 ms", "0 hits · 2.7×"], ["15.6 / 16.9 ms", "0 hits · 1.9×"], ["16,272.7 ms", "0 hits · 100k", "warn"]],
+            ["4.3 / 4.9 ms", "4.1–4.3 ms", "win"],
+            ["152.7 / 203.9 ms", "35.5× slower"],
+            ["67.0 / 84.6 ms", "15.6× slower"],
+            ["24.1 / 26.7 ms", "5.6× slower"]],
+          ["M11 Analytics 24h by model", "p50 / p95 ms",
+            ["16.4 / 17.8 ms", "15.0–17.2 ms", "win"],
+            ["51.1 / 54.8 ms", "3.1× slower"],
+            ["84.6 / 100.3 ms", "5.2× slower"],
+            ["1,099.7 / 1,262.5 ms", "67.1× slower", "warn"]],
+          ["M11 Search hit ('photosynthesis')", "p50 / p95 ms",
+            ["27.6 / 30.1 ms", "50 hits · 27.3–28.0", "win"],
+            ["411.5 / 498.5 ms", "50 hits · 14.9×"],
+            ["380.1 / 406.0 ms", "500 hits · 13.8×"],
+            ["Timed out", "0 items (3/3)", "warn"]],
+          ["M11 Search miss (full scan)", "p50 / p95 ms",
+            ["6.4 / 6.8 ms", "0 hits · 6.2–6.7", "win"],
+            ["22.8 / 26.9 ms", "3.6× slower"],
+            ["16.7 / 20.0 ms", "2.6× slower"],
+            ["Timed out", "0 items (3/3)", "warn"]],
         ]
       },
       {
-        title: "M10 Mixed Read + Write (Live OTLP Ingest on Top of 1M Settled Spans)",
+        title: "Suite 2 (M10): Mixed Read + Write (Live OTLP Ingest on Top of 1M Settled Spans · 3× Runs)",
         rows: [
-          ["M10 @ 1,000/s — Trace list", "p50 / p95 ms",
-            ["29.5 / 39.2 ms", "", "win"], ["34.9 / 42.2 ms", ""],
-            ["225.0 / 417.6 ms", "7.6× slower"], ["612.6 / 723.5 ms", "20.8× slower"], ["29.5 / 38.0 ms", "@ 50/s (100k)"]],
-          ["M10 @ 1,000/s — 30-span detail", "p50 / p95 ms",
-            ["9.6 / 13.5 ms", "", "win"], ["10.0 / 13.4 ms", ""],
-            ["952.1 / 2,050.3 ms", "99× slower", "warn"], ["134.5 / 184.5 ms", "14.0× slower"], ["38.2 / 54.0 ms", "@ 50/s (100k)"]],
-          ["M10 @ 1,000/s — Visibility", "p50 / p95 ms · errors",
-            ["40.8 / 46.1 ms", "0 errs · 0/8 TO", "win"], ["45.4 / 54.7 ms", "0 errs · 0/8 TO"],
-            ["55,753 ms", "1,239 errs · 6/8 TO", "warn"], ["12,846 / 48,751 ms", "0 errs", "warn"], ["331.8 / 366.5 ms", "@ 50/s (100k)"]],
-          ["M10 @ 1,000/s — RSS", "median / peak GiB",
-            ["0.62 / 0.72 GiB", "1.9× < Base!", "win"], ["1.30 / 1.38 GiB", ""],
-            ["4.67 / 5.97 GiB", "8.3× peak"], ["8.30 / 9.78 GiB", "13.5× peak"], ["0.84 / 0.84 GiB", "@ 50/s (100k)"]],
+          ["M10 @ 1,000/s — Trace list", "p50 / p95 ms (50/s Phoenix)",
+            ["5.6 / 15.0 ms", "p50 5.4–7.3 ms", "win"],
+            ["36.9 / 60.2 ms", "6.6× slower"],
+            ["502.3 / 652.5 ms", "89.7× slower", "warn"],
+            ["27.9 / 46.2 ms", "@ 50/s (20× lower rate)"]],
+          ["M10 @ 1,000/s — 30-span detail", "p50 / p95 ms (50/s Phoenix)",
+            ["4.5 / 5.1 ms", "p50 4.3–4.6 ms", "win"],
+            ["234.3 / 335.1 ms", "52.1× slower", "warn"],
+            ["123.7 / 160.1 ms", "27.5× slower"],
+            ["43.4 / 69.1 ms", "@ 50/s · 9.6× slower"]],
+          ["M10 @ 1,000/s — Visibility", "p50 / p95 ms · errors/TO",
+            ["9.8 / 17.6 ms", "9.5–10.8 · 0 errs · 0 TO", "win"],
+            ["1,447 / 2,045 ms", "147.7× slower · 0 errs"],
+            ["21,316 / 54,312 ms", "51 errs r1, 2 TO r2 · 2,175×", "warn"],
+            ["291.3 / 337.9 ms", "@ 50/s · 29.7× slower"]],
+          ["M10 @ 1,000/s — RSS", "median / peak MiB",
+            ["575 / 636 MiB", "pk 635–657 MiB", "win"],
+            ["3,748 / 4,007 MiB", "6.3× peak"],
+            ["3,287 / 4,537 MiB", "7.1× peak"],
+            ["852 / 853 MiB", "@ 50/s · 1.3× peak"]],
           ["M10 @ 4,000/s (Cetra stress)", "list / detail / vis p50 · RSS",
-            ["45.6 / 11.4 / 58.0 ms", "0 errs · 1.73 GiB pk", "win"], ["48.6 / 12.0 / 65.7 ms", "0 errs · 2.46 GiB pk"],
-            ["—", "above M1"], ["—", "above M1"], ["—", "above M1"]],
+            ["9.7 / 5.0 / 12.4 ms", "p95 vis 13.9 ms · 0 errs · 1.41 GiB pk", "win"],
+            ["—", "above M1"],
+            ["—", "above M1"],
+            ["—", "above M1"]],
         ]
       }
     ];
@@ -497,7 +603,7 @@
           : (v / maxVal) * 100;
         const isBest = v === bestVal;
         const row = document.createElement("div");
-        row.className = "grid grid-cols-1 sm:grid-cols-[175px_1fr_185px] items-center gap-3";
+        row.className = "grid grid-cols-1 sm:grid-cols-[175px_1fr_220px] items-center gap-3";
         row.innerHTML = `
           <div class="text-xs font-semibold flex items-center gap-2">
             <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${t.color}"></span>
@@ -529,7 +635,7 @@
       for (const row of EXT_ROWS) {
         if (row[0] === "section") {
           const hdr = document.createElement("tr");
-          hdr.innerHTML = `<td colspan="4" class="px-2.5 py-2 text-xs font-semibold uppercase tracking-wider bg-[var(--content)]" style="color: var(--accent)">${row[1]}</td>`;
+          hdr.innerHTML = `<td colspan="5" class="px-2.5 py-2 text-xs font-semibold uppercase tracking-wider bg-[var(--content)]" style="color: var(--accent)">${row[1]}</td>`;
           tbody.appendChild(hdr);
         } else {
           const [name, sub, ...cells] = row;
@@ -611,7 +717,7 @@
       const tbody = document.getElementById("tableBody");
       for (const sec of TABLE_SECTIONS) {
         const hdr = document.createElement("tr");
-        hdr.innerHTML = `<td colspan="6" class="px-2.5 py-2 text-xs font-semibold uppercase tracking-wider bg-[var(--content)]" style="color: var(--accent)">${sec.title}</td>`;
+        hdr.innerHTML = `<td colspan="5" class="px-2.5 py-2 text-xs font-semibold uppercase tracking-wider bg-[var(--content)]" style="color: var(--accent)">${sec.title}</td>`;
         tbody.appendChild(hdr);
         for (const [name, sub, ...cells] of sec.rows) {
           const tr = document.createElement("tr");

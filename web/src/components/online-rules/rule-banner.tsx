@@ -38,11 +38,12 @@ export function RuleBanner({
   if (message === undefined) {
     return null;
   }
+  const tone =
+    rule.paused_reason === "connection"
+      ? "border-status-error/30 bg-status-error/10"
+      : "border-status-warn/30 bg-status-warn/10";
   return (
-    <div
-      role="alert"
-      className="rounded-md border border-destructive/40 bg-destructive/5 px-4 py-3 text-body"
-    >
+    <div role="alert" className={`text-body text-foreground rounded-lg border px-4 py-3 ${tone}`}>
       {message}
     </div>
   );

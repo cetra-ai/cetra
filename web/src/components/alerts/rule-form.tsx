@@ -236,216 +236,230 @@ export function RuleForm(props: {
   const filterError = errors.filter ?? errors["condition.filter"];
 
   return (
-    <form noValidate onSubmit={onSubmit} className="grid gap-8 lg:grid-cols-2">
-      <div className="flex flex-col gap-6">
-        <TextField
-          id="rule-name"
-          label="Name"
-          value={form.name}
-          maxLength={100}
-          error={errors.name}
-          disabled={pending}
-          onChange={(name) => {
-            patchForm({ name });
-          }}
-        />
-
-        <fieldset className="flex flex-col gap-4">
-          <legend className="text-body font-medium">What to measure</legend>
-          <SelectField
-            id="rule-metric"
-            label="Metric"
-            value={form.metric}
-            options={METRIC_OPTIONS}
+    <form noValidate onSubmit={onSubmit} className="grid gap-5 lg:grid-cols-2">
+      <div className="flex flex-col gap-3.5">
+        <div className="flex flex-col gap-3 rounded-lg border border-border/75 bg-foreground/[0.025] p-3.5">
+          <TextField
+            id="rule-name"
+            label="Name"
+            placeholder="e.g. High error rate"
+            value={form.name}
+            maxLength={100}
+            error={errors.name}
             disabled={pending}
-            onChange={changeMetric}
+            onChange={(name) => {
+              patchForm({ name });
+            }}
           />
-          {form.metric === "latency_p95" ? (
-            <SelectField
-              id="rule-target"
-              label="Latency of"
-              value={form.target}
-              options={TARGET_OPTIONS}
-              disabled={pending}
-              onChange={(target) => {
-                patchForm({ target });
-              }}
-            />
-          ) : null}
-          {form.metric === "score" ? (
-            <>
-              <TextField
-                id="rule-score-name"
-                label="Score name"
-                value={form.scoreName}
-                maxLength={100}
-                error={errors["condition.score_name"]}
+          {rule === undefined ? (
+            <div className="flex items-center gap-2">
+              <Switch
+                id="rule-enabled"
+                checked={form.enabled}
                 disabled={pending}
-                onChange={(scoreName) => {
-                  patchForm({ scoreName });
+                onCheckedChange={(enabled) => {
+                  patchForm({ enabled });
                 }}
               />
-              <SelectField
-                id="rule-aggregation"
-                label="Aggregation"
-                value={form.aggregation}
-                options={AGGREGATION_OPTIONS}
-                description="Pass rate counts true among boolean scores."
-                disabled={pending}
-                onChange={changeAggregation}
-              />
-            </>
+              <Label htmlFor="rule-enabled">Enabled</Label>
+            </div>
           ) : null}
-          {form.metric === "issue_occurrences" ? (
-            <IssueScopeFields
+        </div>
+
+        <div className="rounded-lg border border-border/75 bg-foreground/[0.025] p-3.5">
+          <fieldset className="flex flex-col gap-3">
+            <legend className="mb-2.5 text-body font-semibold text-foreground">
+              What to measure
+            </legend>
+            <SelectField
+              id="rule-metric"
+              label="Metric"
+              value={form.metric}
+              options={METRIC_OPTIONS}
+              disabled={pending}
+              onChange={changeMetric}
+            />
+            {form.metric === "latency_p95" ? (
+              <SelectField
+                id="rule-target"
+                label="Latency of"
+                value={form.target}
+                options={TARGET_OPTIONS}
+                disabled={pending}
+                onChange={(target) => {
+                  patchForm({ target });
+                }}
+              />
+            ) : null}
+            {form.metric === "score" ? (
+              <>
+                <TextField
+                  id="rule-score-name"
+                  label="Score name"
+                  value={form.scoreName}
+                  maxLength={100}
+                  error={errors["condition.score_name"]}
+                  disabled={pending}
+                  onChange={(scoreName) => {
+                    patchForm({ scoreName });
+                  }}
+                />
+                <SelectField
+                  id="rule-aggregation"
+                  label="Aggregation"
+                  value={form.aggregation}
+                  options={AGGREGATION_OPTIONS}
+                  description="Pass rate counts true among boolean scores."
+                  disabled={pending}
+                  onChange={changeAggregation}
+                />
+              </>
+            ) : null}
+            {form.metric === "issue_occurrences" ? (
+              <IssueScopeFields
+                org={org}
+                project={project}
+                scope={form.issueScope}
+                issueId={form.issueId}
+                sourceId={form.sourceId}
+                errors={errors}
+                disabled={pending}
+                onChange={patchForm}
+              />
+            ) : null}
+            <SelectField
+              id="rule-window"
+              label="Window"
+              value={form.window}
+              options={form.metric === "issue_occurrences" ? ISSUE_WINDOW_OPTIONS : WINDOW_OPTIONS}
+              description="Checked every minute for windows up to 15 minutes, every 5 minutes otherwise."
+              disabled={pending}
+              onChange={(window) => {
+                patchForm({ window });
+              }}
+            />
+            {form.metric !== "issue_occurrences" ? (
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="rule-filter">Filter</Label>
+                <Textarea
+                  id="rule-filter"
+                  name="rule-filter"
+                  placeholder="e.g. environment = 'production'"
+                  className="font-mono"
+                  rows={2}
+                  maxLength={4096}
+                  value={form.filter}
+                  disabled={pending}
+                  aria-invalid={filterError ? true : undefined}
+                  aria-describedby={
+                    filterError
+                      ? "rule-filter-description rule-filter-error"
+                      : "rule-filter-description"
+                  }
+                  onChange={(event) => {
+                    patchForm({ filter: event.target.value });
+                  }}
+                />
+                <p id="rule-filter-description" className="text-caption text-muted-foreground">
+                  A traces filter, e.g. environment = 'production'. Empty: every trace.
+                </p>
+                {filterError ? (
+                  <p id="rule-filter-error" className="text-caption text-destructive">
+                    {filterError}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+          </fieldset>
+        </div>
+
+        <div className="rounded-lg border border-border/75 bg-foreground/[0.025] p-3.5">
+          <fieldset className="flex flex-col gap-3">
+            <legend className="mb-2.5 text-body font-semibold text-foreground">Condition</legend>
+            <SelectField
+              id="rule-comparator"
+              label="Comparator"
+              value={form.comparator}
+              options={COMPARATOR_OPTIONS}
+              disabled={pending}
+              onChange={(comparator) => {
+                patchForm({ comparator });
+              }}
+            />
+            <TextField
+              id="rule-threshold"
+              label="Threshold"
+              value={form.threshold}
+              description={thresholdHint}
+              error={errors["condition.threshold"]}
+              disabled={pending}
+              onChange={(threshold) => {
+                patchForm({ threshold });
+              }}
+            />
+            {form.metric !== "cost" && form.metric !== "issue_occurrences" ? (
+              <TextField
+                id="rule-min-count"
+                label="Minimum samples"
+                value={form.minCount}
+                description="Fewer samples in the window gives No data, which never fires."
+                error={errors["condition.min_count"]}
+                disabled={pending}
+                onChange={(minCount) => {
+                  patchForm({ minCount });
+                }}
+              />
+            ) : null}
+          </fieldset>
+        </div>
+
+        <div className="rounded-lg border border-border/75 bg-foreground/[0.025] p-3.5">
+          <fieldset
+            className="flex flex-col gap-3"
+            aria-describedby={errors.channel_ids ? "rule-channels-error" : undefined}
+          >
+            <legend className="mb-2.5 text-body font-semibold text-foreground">
+              Notifications
+            </legend>
+            <ChannelCheckboxes
               org={org}
               project={project}
-              scope={form.issueScope}
-              issueId={form.issueId}
-              sourceId={form.sourceId}
-              errors={errors}
+              idPrefix="rule"
+              selected={form.channelIds}
+              onToggle={toggleChannel}
               disabled={pending}
-              onChange={patchForm}
+              error={errors.channel_ids}
             />
-          ) : null}
-          <SelectField
-            id="rule-window"
-            label="Window"
-            value={form.window}
-            options={form.metric === "issue_occurrences" ? ISSUE_WINDOW_OPTIONS : WINDOW_OPTIONS}
-            description="Checked every minute for windows up to 15 minutes, every 5 minutes otherwise."
-            disabled={pending}
-            onChange={(window) => {
-              patchForm({ window });
-            }}
-          />
-        </fieldset>
-
-        {form.metric !== "issue_occurrences" ? (
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="rule-filter">Filter</Label>
-            <Textarea
-              id="rule-filter"
-              name="rule-filter"
-              className="font-mono"
-              rows={2}
-              maxLength={4096}
-              value={form.filter}
-              disabled={pending}
-              aria-invalid={filterError ? true : undefined}
-              aria-describedby={
-                filterError
-                  ? "rule-filter-description rule-filter-error"
-                  : "rule-filter-description"
-              }
-              onChange={(event) => {
-                patchForm({ filter: event.target.value });
-              }}
-            />
-            <p id="rule-filter-description" className="text-caption text-muted-foreground">
-              A traces filter, e.g. environment = 'production'. Empty: every trace.
-            </p>
-            {filterError ? (
-              <p id="rule-filter-error" className="text-caption text-destructive">
-                {filterError}
-              </p>
+            <div className="flex items-center gap-2">
+              <Switch
+                id="rule-notify"
+                checked={form.notifyWhileFiring}
+                disabled={pending}
+                onCheckedChange={(notifyWhileFiring) => {
+                  patchForm({ notifyWhileFiring });
+                }}
+              />
+              <Label htmlFor="rule-notify">Remind while firing</Label>
+            </div>
+            {form.notifyWhileFiring ? (
+              <TextField
+                id="rule-cooldown"
+                label="Remind every (minutes)"
+                value={form.cooldownMinutes}
+                error={errors.cooldown_s}
+                disabled={pending}
+                onChange={(cooldownMinutes) => {
+                  patchForm({ cooldownMinutes });
+                }}
+              />
             ) : null}
-          </div>
-        ) : null}
-
-        <fieldset className="flex flex-col gap-4">
-          <legend className="text-body font-medium">Condition</legend>
-          <SelectField
-            id="rule-comparator"
-            label="Comparator"
-            value={form.comparator}
-            options={COMPARATOR_OPTIONS}
-            disabled={pending}
-            onChange={(comparator) => {
-              patchForm({ comparator });
-            }}
-          />
-          <TextField
-            id="rule-threshold"
-            label="Threshold"
-            value={form.threshold}
-            description={thresholdHint}
-            error={errors["condition.threshold"]}
-            disabled={pending}
-            onChange={(threshold) => {
-              patchForm({ threshold });
-            }}
-          />
-          {form.metric !== "cost" && form.metric !== "issue_occurrences" ? (
-            <TextField
-              id="rule-min-count"
-              label="Minimum samples"
-              value={form.minCount}
-              description="Fewer samples in the window gives No data, which never fires."
-              error={errors["condition.min_count"]}
-              disabled={pending}
-              onChange={(minCount) => {
-                patchForm({ minCount });
-              }}
-            />
-          ) : null}
-        </fieldset>
-
-        <fieldset
-          className="flex flex-col gap-4"
-          aria-describedby={errors.channel_ids ? "rule-channels-error" : undefined}
-        >
-          <legend className="text-body font-medium">Notifications</legend>
-          <ChannelCheckboxes
-            org={org}
-            project={project}
-            idPrefix="rule"
-            selected={form.channelIds}
-            onToggle={toggleChannel}
-            disabled={pending}
-            error={errors.channel_ids}
-          />
-          <div className="flex items-center gap-2">
-            <Switch
-              id="rule-notify"
-              checked={form.notifyWhileFiring}
-              disabled={pending}
-              onCheckedChange={(notifyWhileFiring) => {
-                patchForm({ notifyWhileFiring });
-              }}
-            />
-            <Label htmlFor="rule-notify">Remind while firing</Label>
-          </div>
-          {form.notifyWhileFiring ? (
-            <TextField
-              id="rule-cooldown"
-              label="Remind every (minutes)"
-              value={form.cooldownMinutes}
-              error={errors.cooldown_s}
-              disabled={pending}
-              onChange={(cooldownMinutes) => {
-                patchForm({ cooldownMinutes });
-              }}
-            />
-          ) : null}
-        </fieldset>
-
-        {rule === undefined ? (
-          <div className="flex items-center gap-2">
-            <Switch
-              id="rule-enabled"
-              checked={form.enabled}
-              disabled={pending}
-              onCheckedChange={(enabled) => {
-                patchForm({ enabled });
-              }}
-            />
-            <Label htmlFor="rule-enabled">Enabled</Label>
-          </div>
-        ) : null}
+          </fieldset>
+        </div>
       </div>
 
-      <RulePreview org={org} project={project} values={form} />
+      <div className="lg:sticky lg:top-4 lg:self-start">
+        <RulePreview org={org} project={project} values={form} />
+      </div>
 
       <div className="flex flex-col gap-3 lg:col-span-2">
         {resetsState ? (

@@ -1,6 +1,12 @@
 import { Input } from "@/components/ui/input";
-import { InputGroup, InputGroupAddon, InputGroupText } from "@/components/ui/input-group";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupInput,
+  InputGroupText,
+} from "@/components/ui/input-group";
 import { Label } from "@/components/ui/label";
+import { cn } from "@/lib/cn";
 
 export function TextField({
   id,
@@ -22,6 +28,7 @@ export function TextField({
   max,
   step,
   list,
+  inputClassName,
 }: {
   id: string;
   label: string;
@@ -44,42 +51,57 @@ export function TextField({
   step?: number;
   /** The id of a `<datalist>` of suggestions. */
   list?: string;
+  /** Optional width or layout classes for the input (or its InputGroup when `unit` is set). */
+  inputClassName?: string;
 }) {
   const describedBy = [description ? `${id}-description` : null, error ? `${id}-error` : null]
     .filter((item): item is string => item !== null)
     .join(" ");
-  const input = (
-    <Input
-      id={id}
-      name={id}
-      type={type}
-      value={value}
-      onChange={(event) => {
-        onChange(event.target.value);
-      }}
-      aria-invalid={error ? true : undefined}
-      aria-describedby={describedBy.length > 0 ? describedBy : undefined}
-      autoComplete={autoComplete}
-      required={required}
-      disabled={disabled}
-      readOnly={readOnly}
-      maxLength={maxLength}
-      placeholder={placeholder}
-      inputMode={inputMode}
-      min={min}
-      max={max}
-      step={step}
-      list={list}
-    />
-  );
+  const sharedProps = {
+    id,
+    name: id,
+    type,
+    value,
+    onChange: (event: React.ChangeEvent<HTMLInputElement>) => {
+      onChange(event.target.value);
+    },
+    "aria-invalid": error ? (true as const) : undefined,
+    "aria-describedby": describedBy.length > 0 ? describedBy : undefined,
+    autoComplete,
+    required,
+    disabled,
+    readOnly,
+    maxLength,
+    placeholder,
+    inputMode,
+    min,
+    max,
+    step,
+    list,
+  };
+  const readOnlySurface = readOnly
+    ? "bg-muted/40 border-border/50 cursor-default dark:bg-muted/40"
+    : undefined;
+  const readOnlyText = readOnly ? "read-only:text-muted-foreground cursor-default" : undefined;
+
   return (
     <div className="flex flex-col gap-1.5">
       <Label htmlFor={id}>{label}</Label>
       {unit === undefined ? (
-        input
+        <Input
+          {...sharedProps}
+          className={
+            readOnly || inputClassName
+              ? cn(readOnlySurface, readOnlyText, inputClassName)
+              : undefined
+          }
+        />
       ) : (
-        <InputGroup>
-          {input}
+        <InputGroup
+          data-disabled={disabled ? "true" : undefined}
+          className={cn(readOnlySurface ?? "bg-background", inputClassName)}
+        >
+          <InputGroupInput {...sharedProps} className={readOnlyText} />
           <InputGroupAddon align="inline-end">
             <InputGroupText>{unit}</InputGroupText>
           </InputGroupAddon>

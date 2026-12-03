@@ -1,6 +1,5 @@
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useRouterState } from "@tanstack/react-router";
-import { cn } from "cn";
 import { ArrowLeft } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { problemOf } from "@/api/problem";
@@ -20,6 +19,8 @@ import { TranscriptView } from "@/components/trace/transcript-view";
 import { TreeGrid } from "@/components/trace/tree-grid";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { cn } from "@/lib/cn";
+import { isEmbedMode } from "@/lib/embed";
 import { instantNs, nsBetween } from "@/lib/format";
 import type { ListReturn } from "@/lib/list-return";
 import type { TraceMode } from "@/lib/search/traces";
@@ -60,6 +61,7 @@ export function TraceView({
   backLink,
   fullPageListReturn,
   stacked = false,
+  hideHeader = false,
 }: {
   traceId: string;
   spanId?: string;
@@ -79,6 +81,8 @@ export function TraceView({
   fullPageListReturn?: () => ListReturn | undefined;
   /** Tree on top and span detail below, for a narrow pane (the session page). */
   stacked?: boolean;
+  /** Hides TraceHeader (used for focused single-pane transcript embeds). */
+  hideHeader?: boolean;
 }) {
   const { org, project } = useProject();
   const detailOptions = traceDetailQuery(org, project, traceId);
@@ -98,7 +102,14 @@ export function TraceView({
   });
   const [storedMode, setStoredMode] = useState<TraceMode>("tree");
   const [stoppedId, setStoppedId] = useState<string | null>(null);
-  const [wide, setWide] = useState(() => localStorage.getItem(WIDE_KEY) === "1");
+  const [wide, setWide] = useState(() => {
+    if (isEmbedMode()) return true;
+    try {
+      return localStorage.getItem(WIDE_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
   const [highlightState, setHighlightState] = useState<{
     traceId: string;
     ids: ReadonlySet<string>;
@@ -113,8 +124,14 @@ export function TraceView({
   }
   function chooseWide(on: boolean) {
     setWide(on);
-    if (on) localStorage.setItem(WIDE_KEY, "1");
-    else localStorage.removeItem(WIDE_KEY);
+    if (!isEmbedMode()) {
+      try {
+        if (on) localStorage.setItem(WIDE_KEY, "1");
+        else localStorage.removeItem(WIDE_KEY);
+      } catch {
+        // Blocked storage: keep the preference in component state.
+      }
+    }
   }
 
   useEffect(() => {
@@ -137,6 +154,7 @@ export function TraceView({
 
   const detail = trace.data;
   const follow =
+    !isEmbedMode() &&
     detail !== undefined &&
     !previous &&
     !stopped &&
@@ -269,52 +287,54 @@ export function TraceView({
         dimmed && "opacity-60",
       )}
     >
-      <TraceHeader
-        trace={loaded.trace}
-        spanId={selected}
-        mode={active === "transcript" ? active : undefined}
-        onClose={onClose}
-        onPrevious={onPrevious}
-        onNext={onNext}
-        layout={layout}
-        backLink={backLink}
-        fullPageListReturn={fullPageListReturn}
-        live={follow ? { status, onStop: () => setStoppedId(traceId) } : undefined}
-        actions={
-          <>
-            <RunEvaluatorButton
-              trace={loaded.trace}
-              spanId={selectedRow ? selected : undefined}
-              selectedIsRoot={selectedIsRoot}
-            />
-            <AddToDatasetButton
-              traceId={loaded.trace.trace_id}
-              rootSpanId={rootSpanId}
-              spanId={selectedRow ? selected : undefined}
-              selectedIsRoot={selectedIsRoot}
-            />
-            {selectedRow?.span.span_kind === "llm" ? (
-              <Button asChild variant="outline" size="sm">
-                <Link
-                  to="/$org/$project/playground"
-                  params={{ org, project }}
-                  search={{ trace: loaded.trace.trace_id, span: selectedRow.span.span_id }}
-                >
-                  Open in playground
-                </Link>
-              </Button>
-            ) : null}
-            {selectedRow !== undefined && !selectedIsRoot ? (
-              <AddToQueueButton
-                target="span"
-                items={[{ trace_id: loaded.trace.trace_id, span_id: selectedRow.span.span_id }]}
+      {hideHeader ? null : (
+        <TraceHeader
+          trace={loaded.trace}
+          spanId={selected}
+          mode={active === "transcript" ? active : undefined}
+          onClose={onClose}
+          onPrevious={onPrevious}
+          onNext={onNext}
+          layout={layout}
+          backLink={backLink}
+          fullPageListReturn={fullPageListReturn}
+          live={follow ? { status, onStop: () => setStoppedId(traceId) } : undefined}
+          actions={
+            <>
+              <RunEvaluatorButton
+                trace={loaded.trace}
+                spanId={selectedRow ? selected : undefined}
+                selectedIsRoot={selectedIsRoot}
               />
-            ) : (
-              <AddToQueueButton target="trace" items={[{ trace_id: loaded.trace.trace_id }]} />
-            )}
-          </>
-        }
-      />
+              <AddToDatasetButton
+                traceId={loaded.trace.trace_id}
+                rootSpanId={rootSpanId}
+                spanId={selectedRow ? selected : undefined}
+                selectedIsRoot={selectedIsRoot}
+              />
+              {selectedRow?.span.span_kind === "llm" ? (
+                <Button asChild variant="outline" size="sm">
+                  <Link
+                    to="/$org/$project/playground"
+                    params={{ org, project }}
+                    search={{ trace: loaded.trace.trace_id, span: selectedRow.span.span_id }}
+                  >
+                    Open in playground
+                  </Link>
+                </Button>
+              ) : null}
+              {selectedRow !== undefined && !selectedIsRoot ? (
+                <AddToQueueButton
+                  target="span"
+                  items={[{ trace_id: loaded.trace.trace_id, span_id: selectedRow.span.span_id }]}
+                />
+              ) : (
+                <AddToQueueButton target="trace" items={[{ trace_id: loaded.trace.trace_id }]} />
+              )}
+            </>
+          }
+        />
+      )}
       {loaded.truncated ? (
         <div className="shrink-0 border-b bg-muted px-3 py-1 text-caption">
           Showing the first 20 000 spans

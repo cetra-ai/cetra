@@ -567,14 +567,14 @@ it("shows Deleted rule for an event of a rule that is gone", async () => {
   expect(within(events).queryByRole("link")).toBeNull();
 });
 
-it("styles the deliveries in destructive colour when one failed", async () => {
+it("styles the deliveries in error status colour when one failed", async () => {
   await renderApp(PAGE);
 
   const events = await screen.findByRole("table", { name: "Recent alert events" });
   const failed = within(events).getByText("1 of 2 sent");
-  expect(failed).toHaveClass("text-destructive");
+  expect(failed).toHaveClass("text-status-error");
   expect(failed).toHaveAttribute("title", "Pager webhook: the endpoint answered 500");
-  expect(within(events).getAllByText("1 of 1 sent")[0]).not.toHaveClass("text-destructive");
+  expect(within(events).getAllByText("1 of 1 sent")[0]).not.toHaveClass("text-status-error");
 });
 
 it("loads the next page of events", async () => {

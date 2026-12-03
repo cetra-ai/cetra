@@ -1,6 +1,5 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { cn } from "cn";
 import { useState } from "react";
 import { problemMessage } from "@/api/problem";
 import { projectRef } from "@/api/project-ref";
@@ -17,6 +16,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { cn } from "@/lib/cn";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -110,6 +110,7 @@ export function MergeDialog({
           aria-label="Search issues"
           placeholder="Search open issues"
           value={text}
+          className="h-8 border-border/50 bg-foreground/[0.04] text-body focus-visible:border-ring focus-visible:bg-background"
           onChange={(event) => {
             setText(event.target.value);
           }}
@@ -117,12 +118,14 @@ export function MergeDialog({
         {candidates.isPending ? (
           <p className="text-body text-muted-foreground">Loading issues…</p>
         ) : rows.length === 0 ? (
-          <p className="text-body text-muted-foreground">No other open issues match.</p>
+          <div className="rounded-lg border border-dashed border-border/75 bg-foreground/[0.015] px-4 py-6 text-center">
+            <p className="text-body text-muted-foreground">No other open issues match.</p>
+          </div>
         ) : (
           <div
             aria-label="Issues to merge into"
             role="listbox"
-            className="flex max-h-72 flex-col overflow-auto rounded-md border"
+            className="flex max-h-72 flex-col divide-y divide-row-line overflow-auto rounded-lg border bg-card"
           >
             {rows.map((row) => {
               const selected = target === row.id;
@@ -135,13 +138,14 @@ export function MergeDialog({
                     onClick={() => {
                       setTarget(row.id);
                     }}
-                    className={cn(
-                      "flex w-full flex-col items-start px-3 py-2 text-left text-body hover:bg-row-hover",
-                      selected && "bg-row-hover font-medium",
-                    )}
+                    className={`text-body ${cn(
+                      "flex w-full flex-col items-start gap-0.5 px-3 py-2 text-left transition-colors hover:bg-row-hover",
+                      selected &&
+                        "bg-selection font-medium text-foreground shadow-[inset_2.5px_0_0_var(--primary)]",
+                    )}`}
                   >
                     <span className="truncate">{row.title}</span>
-                    <span className="text-caption text-muted-foreground">
+                    <span className="font-mono text-caption text-muted-foreground tabular-nums">
                       {row.count} {row.count === 1 ? "occurrence" : "occurrences"}
                     </span>
                   </button>

@@ -109,6 +109,36 @@ it("opens a record's details from its row", async () => {
   });
 });
 
+it("shows a muted note instead of an empty object when a record has no details", async () => {
+  const record: Schema<"AuditEvent"> = {
+    id: "01900000-0000-7000-8000-000000001d04",
+    at: "2026-01-04T07:00:00.000000000Z",
+    action: "member.invited",
+    outcome: "success",
+    actor: {
+      kind: "user",
+      id: "01900000-0000-7000-8000-000000000103",
+      email: "noname@example.com",
+      status: "present",
+    },
+    details: {},
+  };
+  server.use(
+    signedInAs("admin"),
+    withFeatures(["audit_log"]),
+    http.get("/api/v1/orgs/:org/audit-events", () =>
+      HttpResponse.json({ data: [record], next_cursor: null }),
+    ),
+  );
+
+  const { user } = await renderApp("/acme/settings/audit-log");
+  await user.click(await screen.findByRole("button", { name: "member.invited" }));
+
+  const dialog = await screen.findByRole("dialog");
+  expect(within(dialog).getByText("No additional details.")).toBeInTheDocument();
+  expect(within(dialog).queryByText("{}")).toBeNull();
+});
+
 it("tells members that only admins and owners can read the log", async () => {
   server.use(signedInAs("member"), withFeatures(["audit_log"]));
 

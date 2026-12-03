@@ -17,7 +17,7 @@ export function AuthLayout({
   width?: "narrow" | "wide";
 }) {
   return (
-    <div className="flex min-h-dvh flex-col">
+    <div className="flex min-h-dvh flex-col bg-sidebar text-sidebar-foreground">
       <header className="flex h-[40px] shrink-0 items-center justify-between px-3">
         <span className="inline-flex items-center gap-1.5 font-medium">
           <CetraMark />
@@ -30,14 +30,16 @@ export function AuthLayout({
           width === "wide" ? "max-w-2xl" : "max-w-sm"
         }`}
       >
-        <div className="flex flex-col gap-1">
-          <h1 className="text-heading font-medium">{title}</h1>
-          {description ? (
-            <div className="text-body text-muted-foreground">{description}</div>
-          ) : null}
+        <div className="flex flex-col gap-5 rounded-xl border bg-card p-6 text-card-foreground card-elevated">
+          <div className="flex flex-col gap-1">
+            <h1 className="text-heading font-medium">{title}</h1>
+            {description ? (
+              <div className="text-body text-muted-foreground">{description}</div>
+            ) : null}
+          </div>
+          {children}
+          {footer ? <div className="flex flex-col gap-1 text-body">{footer}</div> : null}
         </div>
-        {children}
-        {footer ? <div className="flex flex-col gap-1 text-body">{footer}</div> : null}
       </main>
     </div>
   );

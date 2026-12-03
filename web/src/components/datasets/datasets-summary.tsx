@@ -25,14 +25,20 @@ export function DatasetsSummary({
   return (
     <section
       aria-label="Summary"
-      className="flex h-8 shrink-0 items-center gap-4 overflow-x-auto border-b px-3 text-body"
+      className="flex h-9 shrink-0 items-center gap-5 overflow-x-auto border-b border-border/75 bg-surface/25 px-3.5 text-caption"
     >
-      <Item label="Datasets" value={`${datasets.length}${partial}`} />
-      <Item label="Items" value={`${items}${partial}`} />
-      <Item label="Experiments" value={`${experiments}${partial}`} />
+      <Item label="Datasets" value={`${datasets.length.toLocaleString()}${partial}`} />
+      <Item label="Items" value={`${items.toLocaleString()}${partial}`} />
+      <Item label="Experiments" value={`${experiments.toLocaleString()}${partial}`} />
       <span className="shrink-0">
         <span className="text-muted-foreground">Last updated</span>{" "}
-        {newest === undefined ? <span className="num">—</span> : <RelativeTime value={newest} />}
+        {newest === undefined ? (
+          <span className="num font-mono">—</span>
+        ) : (
+          <span className="num font-mono font-medium text-foreground/90">
+            <RelativeTime value={newest} />
+          </span>
+        )}
       </span>
     </section>
   );
@@ -41,7 +47,8 @@ export function DatasetsSummary({
 function Item({ label, value }: { label: string; value: string }) {
   return (
     <span className="shrink-0">
-      <span className="text-muted-foreground">{label}</span> <span className="num">{value}</span>
+      <span className="text-muted-foreground">{label}</span>{" "}
+      <span className="num font-mono font-medium text-foreground/90">{value}</span>
     </span>
   );
 }

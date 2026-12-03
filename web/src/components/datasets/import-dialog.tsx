@@ -1,5 +1,4 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { cn } from "cn";
 import { Loader2 } from "lucide-react";
 import { type ChangeEvent, useState } from "react";
 import { api } from "@/api/client";
@@ -34,6 +33,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { cn } from "@/lib/cn";
 import {
   defaultTarget,
   IMPORT_MAX_BYTES,

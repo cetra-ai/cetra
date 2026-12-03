@@ -67,7 +67,10 @@ describe("rule list helpers", () => {
   });
 
   it("colours the border by pause reason", () => {
-    expect(borderTone(NO_BUDGET)).toBe("border-l-status-error");
+    expect(borderTone(rule({ name: "c", paused_reason: "connection" }))).toBe(
+      "border-l-status-error",
+    );
+    expect(borderTone(NO_BUDGET)).toBe("border-l-status-warn");
     expect(borderTone(rule({ name: "b", paused_reason: "budget" }))).toBe("border-l-status-warn");
     expect(borderTone(CHEAP)).toBe("border-l-transparent");
   });

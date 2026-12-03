@@ -1,5 +1,7 @@
 # M6: benchmarks
 
+> **Amended 2026-12-02 (the user):** `/benchmarks/` is no longer in the header nav; it stays in the footer's Product column and is reached from the homepage Speed section. B2 step 5's `NAV` entry is history.
+
 Status: planned 2026-12-01. Three phases, B1–B3, done in order, one commit each.
 
 **Summary.** The site gets its benchmark numbers from the competitor run of 2026-12-01 (cetra against Langfuse, Laminar and Phoenix on one 6-core VM, `docs/research/benchmarks/full-competitor-benchmark-report.md`). One results file, `website/src/marketing/data/benchmarks.json`, holds every number. A loader validates it and formats the values. `/benchmarks/` shows five headline cards with bars, a table per group of results, and the setup with a link to the scripts. The homepage gets a Speed section with three of the cards, where the comparison section was. The FAQ's "Will one machine handle my traffic?" answer quotes two results from the file. Later, the harness writes the file; today it is copied by hand from the report, in the same format.

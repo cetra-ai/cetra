@@ -164,14 +164,18 @@ it("removes the notice on the next search change", async () => {
   });
 });
 
-it("says what was not kept when nothing was carried, and loads the list", async () => {
+it("says what was not kept when nothing was carried, and loads the list, and clears when dismissed", async () => {
   setContext({ source: "traces", filter: "name = 'refund'" });
-  const { router } = await renderApp("/acme/support-bot/spans");
+  const { router, user } = await renderApp("/acme/support-bot/spans");
   const notice = await screen.findByRole("status");
   expect(notice).toHaveTextContent("1 filter from Traces not kept");
   expect(notice).not.toHaveTextContent("Filters kept from");
   await screen.findByRole("grid", { name: "Spans" });
   expect(router.state.location.search).toEqual({});
+  await user.click(within(notice).getByRole("button", { name: "Clear" }));
+  await waitFor(() => {
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
 });
 
 it("loads the list when the stored context carries nothing", async () => {

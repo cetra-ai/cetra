@@ -1,6 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { cn } from "cn";
 import { traceIssuesQuery } from "@/api/queries-issues";
 import type { Schema } from "@/api/types";
 import { useProject } from "@/components/shell/project-context";
@@ -10,10 +9,10 @@ const TITLE_LIMIT = 40;
 
 /** Open needs attention (red), resolved is done (green), ignored and merged are muted (D-IC-2). */
 const TONE: Record<Schema<"IssueState">, string> = {
-  open: "bg-status-error/12 text-status-error",
-  resolved: "bg-status-ok/12 text-status-ok",
-  ignored: "bg-muted text-muted-foreground",
-  merged: "bg-muted text-muted-foreground",
+  open: "border-status-error/30 bg-status-error/15 text-status-error",
+  resolved: "border-status-ok/30 bg-status-ok/15 text-status-ok",
+  ignored: "border-border/70 bg-muted/60 text-muted-foreground",
+  merged: "border-border/70 bg-muted/60 text-muted-foreground",
 };
 
 /** The issues of one trace, as chips linking to their issue pages. Renders nothing for none. */
@@ -31,10 +30,7 @@ export function IssueChips({ traceId }: { traceId: string }) {
           to="/$org/$project/issues/$issueId"
           params={{ org, project, issueId: issue.id }}
           title={issue.title}
-          className={cn(
-            "focus-ring inline-flex max-w-full rounded-sm px-1.5 text-caption",
-            TONE[issue.state],
-          )}
+          className={`text-caption focus-ring inline-flex max-w-full items-center rounded-full border px-2 py-0.5 font-medium ${TONE[issue.state]}`}
         >
           {truncateTitle(issue.title)}
         </Link>

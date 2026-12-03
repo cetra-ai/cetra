@@ -35,23 +35,30 @@ export function AnnotateTab({ traceId, spanId }: { traceId: string; spanId: stri
     kind === "trace" ? { type: "trace", traceId } : { type: "span", traceId, spanId };
   return (
     <div className="flex flex-col gap-3">
-      <RadioGroup
-        aria-label="Annotate"
-        value={kind}
-        onValueChange={(value) => {
-          setKind(value === "span" ? "span" : "trace");
-        }}
-        className="flex gap-3"
-      >
-        <div className="flex items-center gap-2">
-          <RadioGroupItem value="trace" id={`${id}-trace`} />
-          <Label htmlFor={`${id}-trace`}>Trace</Label>
-        </div>
-        <div className="flex items-center gap-2">
-          <RadioGroupItem value="span" id={`${id}-span`} />
-          <Label htmlFor={`${id}-span`}>Span</Label>
-        </div>
-      </RadioGroup>
+      <div className="flex items-center gap-2.5">
+        <span className="text-caption text-muted-foreground">Target</span>
+        <RadioGroup
+          aria-label="Annotate"
+          value={kind}
+          onValueChange={(value) => {
+            setKind(value === "span" ? "span" : "trace");
+          }}
+          className="inline-flex w-fit items-center gap-1 rounded-md border border-border/70 bg-foreground/[0.04] p-0.5"
+        >
+          <div className="flex items-center gap-1.5 rounded-[4px] px-2.5 py-1 text-muted-foreground transition-colors has-[[data-state=checked]]:bg-muted has-[[data-state=checked]]:text-foreground">
+            <RadioGroupItem value="trace" id={`${id}-trace`} className="size-3.5" />
+            <Label htmlFor={`${id}-trace`} className="cursor-pointer text-caption font-medium">
+              Trace
+            </Label>
+          </div>
+          <div className="flex items-center gap-1.5 rounded-[4px] px-2.5 py-1 text-muted-foreground transition-colors has-[[data-state=checked]]:bg-muted has-[[data-state=checked]]:text-foreground">
+            <RadioGroupItem value="span" id={`${id}-span`} className="size-3.5" />
+            <Label htmlFor={`${id}-span`} className="cursor-pointer text-caption font-medium">
+              Span
+            </Label>
+          </div>
+        </RadioGroup>
+      </div>
       <AnnotationForm
         key={targetKey(target)}
         target={target}

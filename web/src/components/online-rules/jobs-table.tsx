@@ -63,26 +63,28 @@ export function JobsTable({
   }
   return (
     <div className="flex flex-col gap-3">
-      <Table aria-label="Jobs">
-        <TableHeader>
-          <TableRow>
-            <TableHead>Status</TableHead>
-            <TableHead>Kind</TableHead>
-            <TableHead>Target</TableHead>
-            <TableHead>Attempts</TableHead>
-            <TableHead>Error</TableHead>
-            <TableHead>Cost</TableHead>
-            <TableHead>Latency</TableHead>
-            <TableHead>Created</TableHead>
-            <TableHead>Judge trace</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {jobs.map((job) => (
-            <JobRow key={job.id} org={org} project={project} job={job} />
-          ))}
-        </TableBody>
-      </Table>
+      <div className="overflow-x-auto rounded-lg border border-border/75 bg-card card-elevated">
+        <Table aria-label="Jobs" className="[&_th]:px-2 [&_td]:px-2">
+          <TableHeader>
+            <TableRow>
+              <TableHead>Status</TableHead>
+              <TableHead>Kind</TableHead>
+              <TableHead>Target</TableHead>
+              <TableHead>Attempts</TableHead>
+              <TableHead>Error</TableHead>
+              <TableHead>Cost</TableHead>
+              <TableHead>Latency</TableHead>
+              <TableHead>Created</TableHead>
+              <TableHead>Judge trace</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {jobs.map((job) => (
+              <JobRow key={job.id} org={org} project={project} job={job} />
+            ))}
+          </TableBody>
+        </Table>
+      </div>
       {query.hasNextPage ? (
         <Button
           type="button"
@@ -101,29 +103,39 @@ export function JobsTable({
   );
 }
 
+const JOB_STATUS_TONE: Record<Schema<"EvalJobStatus">, string> = {
+  done: "border-status-ok/30 bg-status-ok/10 text-status-ok",
+  failed: "border-status-error/30 bg-status-error/10 text-status-error",
+  running: "border-primary/30 bg-primary/10 text-primary",
+  queued: "border-border/75 bg-foreground/[0.04] text-muted-foreground",
+  skipped: "border-border/75 bg-foreground/[0.04] text-muted-foreground",
+};
+
 function JobRow({ org, project, job }: { org: string; project: string; job: Job }) {
   return (
     <TableRow>
       <TableCell>
-        <Badge variant="outline">{job.status}</Badge>
+        <Badge variant="outline" className={JOB_STATUS_TONE[job.status]}>
+          {job.status}
+        </Badge>
       </TableCell>
-      <TableCell>{job.kind}</TableCell>
+      <TableCell className="text-muted-foreground">{job.kind}</TableCell>
       <TableCell>
         <Link
           to="/$org/$project/traces/$traceId"
           params={{ org, project, traceId: job.trace_id }}
           search={job.span_id ? { span: job.span_id } : {}}
-          className="font-mono underline-offset-4 hover:underline"
+          className="font-mono text-foreground underline-offset-4 hover:underline"
         >
           {job.span_id
             ? `${shortId(job.trace_id)} · ${shortId(job.span_id)}`
             : shortId(job.trace_id)}
         </Link>
       </TableCell>
-      <TableCell className="tabular-nums">{job.attempts}</TableCell>
+      <TableCell className="font-mono tabular-nums">{job.attempts}</TableCell>
       <TableCell>
         {job.error ? (
-          <div className="flex max-w-64 flex-col gap-0.5">
+          <div className="flex max-w-44 flex-col gap-0.5">
             {job.error_class ? (
               <span className="text-caption text-muted-foreground">{job.error_class}</span>
             ) : null}
@@ -143,12 +155,12 @@ function JobRow({ org, project, job }: { org: string; project: string; job: Job 
           "—"
         )}
       </TableCell>
-      <TableCell className="tabular-nums">{formatCost(job.cost_usd)}</TableCell>
-      <TableCell className="tabular-nums">
+      <TableCell className="font-mono tabular-nums">{formatCost(job.cost_usd)}</TableCell>
+      <TableCell className="font-mono tabular-nums">
         {job.latency_ms === undefined ? "—" : formatDuration(job.latency_ms * 1_000_000)}
       </TableCell>
-      <TableCell>
-        <TimeText value={job.created_at} style="datetime" />
+      <TableCell className="font-mono text-caption text-muted-foreground tabular-nums">
+        <TimeText value={job.created_at} style="smart" />
       </TableCell>
       <TableCell>
         {job.judge_trace_id ? (

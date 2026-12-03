@@ -223,7 +223,7 @@ export function SqlTabBody({
 
   return (
     <div hidden={!active} className="flex min-h-0 flex-1 flex-col">
-      <div className="flex min-h-9 shrink-0 items-center gap-2 overflow-x-auto border-b px-3">
+      <div className="flex min-h-9 shrink-0 items-center gap-1.5 overflow-x-auto border-b bg-surface/20 px-3">
         <SavedQueriesMenu
           viewId={draft.view}
           current={savedStateOf(draft, search)}
@@ -245,8 +245,9 @@ export function SqlTabBody({
         />
         <Button
           type="button"
-          variant="outline"
+          variant="ghost"
           size="xs"
+          className="font-normal text-foreground/80 hover:text-foreground"
           title={`Format (${shortcutLabel("⇧⌥F", navigator.userAgent)})`}
           disabled={draft.query.trim().length === 0}
           onClick={formatQuery}
@@ -261,7 +262,13 @@ export function SqlTabBody({
         />
         <div className="ml-auto flex shrink-0 items-center gap-2">
           {run.isPending ? (
-            <Button type="button" variant="outline" size="xs" onClick={cancel}>
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              className="font-normal text-foreground/80 hover:text-foreground"
+              onClick={cancel}
+            >
               <Square />
               Cancel
             </Button>
@@ -366,41 +373,49 @@ export function SqlTabBody({
               ) : null}
               <div className="flex min-h-0 flex-1 flex-col gap-1">
                 {run.isPending ? (
-                  <p role="status" className="text-body text-muted-foreground">
+                  <p
+                    role="status"
+                    className="rounded-lg border border-border/75 bg-surface/20 px-4 py-3 text-body text-muted-foreground"
+                  >
                     Running…
                   </p>
                 ) : cancelled ? (
-                  <p role="status" className="text-body text-muted-foreground">
+                  <p
+                    role="status"
+                    className="rounded-lg border border-border/75 bg-surface/20 px-4 py-3 text-body text-muted-foreground"
+                  >
                     Query cancelled.
                   </p>
                 ) : lastRun && !run.isError ? (
-                  <>
-                    <p role="status" className="text-body text-muted-foreground">
-                      {resultStatus(
-                        lastRun.result.rows.length,
-                        lastRun.result.truncated,
-                        lastRun.durationMs,
-                      )}
-                    </p>
-                    <Tabs
-                      value={resultView}
-                      onValueChange={(value) =>
-                        setResultView(value === "chart" ? "chart" : "table")
-                      }
-                      className="flex min-h-0 flex-1 flex-col"
-                    >
-                      <TabsList>
-                        <TabsTrigger value="table">Table</TabsTrigger>
-                        <TabsTrigger value="chart">Chart</TabsTrigger>
+                  <Tabs
+                    value={resultView}
+                    onValueChange={(value) => setResultView(value === "chart" ? "chart" : "table")}
+                    className="flex min-h-0 flex-1 flex-col gap-0 overflow-hidden rounded-lg border border-border/75 bg-card card-elevated"
+                  >
+                    <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b bg-surface/25 px-3">
+                      <TabsList className="h-6 rounded-md border border-border/70 bg-foreground/[0.04] p-0.5">
+                        <TabsTrigger value="table" className="h-5 rounded-[4px] px-2 text-caption">
+                          Table
+                        </TabsTrigger>
+                        <TabsTrigger value="chart" className="h-5 rounded-[4px] px-2 text-caption">
+                          Chart
+                        </TabsTrigger>
                       </TabsList>
-                      <TabsContent value="table" className="flex min-h-0 flex-1 flex-col">
-                        <SqlResultGrid result={lastRun.result} />
-                      </TabsContent>
-                      <TabsContent value="chart" className="flex min-h-0 flex-1 flex-col">
-                        <SqlResultChart result={lastRun.result} />
-                      </TabsContent>
-                    </Tabs>
-                  </>
+                      <p role="status" className="font-mono text-caption text-muted-foreground">
+                        {resultStatus(
+                          lastRun.result.rows.length,
+                          lastRun.result.truncated,
+                          lastRun.durationMs,
+                        )}
+                      </p>
+                    </div>
+                    <TabsContent value="table" className="flex min-h-0 flex-1 flex-col">
+                      <SqlResultGrid result={lastRun.result} />
+                    </TabsContent>
+                    <TabsContent value="chart" className="flex min-h-0 flex-1 flex-col p-3">
+                      <SqlResultChart result={lastRun.result} />
+                    </TabsContent>
+                  </Tabs>
                 ) : run.isIdle ? (
                   <ResultsEmpty onPick={pickExample} />
                 ) : null}

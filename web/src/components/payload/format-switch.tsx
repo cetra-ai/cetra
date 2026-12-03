@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { isEmbedMode } from "@/lib/embed";
 import { STORAGE_PREFIX } from "@/product";
 
 export const PAYLOAD_FORMAT_KEY = `${STORAGE_PREFIX}payload-format`;
@@ -12,13 +13,21 @@ const MODES: { mode: PayloadMode; label: string }[] = [
 ];
 
 const listeners = new Set<() => void>();
+let memoryMode: PayloadMode = "pretty";
 
 export function readPayloadMode(): PayloadMode {
-  const stored = localStorage.getItem(PAYLOAD_FORMAT_KEY);
-  if (stored === "pretty" || stored === "json" || stored === "raw") {
-    return stored;
+  if (isEmbedMode()) {
+    return memoryMode;
   }
-  return "pretty";
+  try {
+    const stored = localStorage.getItem(PAYLOAD_FORMAT_KEY);
+    if (stored === "pretty" || stored === "json" || stored === "raw") {
+      return stored;
+    }
+    return "pretty";
+  } catch {
+    return memoryMode;
+  }
 }
 
 /** The Pretty / JSON / Raw choice, shared by every payload on the page and remembered per user. */
@@ -34,7 +43,14 @@ export function usePayloadFormat(): [PayloadMode, (mode: PayloadMode) => void] {
     };
   }, []);
   const update = (next: PayloadMode) => {
-    localStorage.setItem(PAYLOAD_FORMAT_KEY, next);
+    memoryMode = next;
+    if (!isEmbedMode()) {
+      try {
+        localStorage.setItem(PAYLOAD_FORMAT_KEY, next);
+      } catch {
+        // Blocked storage: keep the in-memory choice for this page.
+      }
+    }
     setMode(next);
     for (const listener of listeners) {
       listener();
@@ -51,14 +67,14 @@ export function FormatSwitch({
   onChange: (mode: PayloadMode) => void;
 }) {
   return (
-    <fieldset className="inline-flex items-center gap-1 border-0 p-0">
+    <fieldset className="inline-flex items-center rounded-md border border-border/70 bg-foreground/[0.04] p-0.5">
       <legend className="sr-only">Payload format</legend>
       {MODES.map((item) => (
         <button
           key={item.mode}
           type="button"
           aria-pressed={value === item.mode}
-          className="h-5 rounded px-1.5 text-body text-muted-foreground aria-pressed:bg-muted aria-pressed:text-foreground"
+          className="h-5 rounded-[4px] px-2 text-caption font-normal text-muted-foreground transition-colors hover:text-foreground aria-pressed:bg-muted aria-pressed:font-medium aria-pressed:text-foreground"
           onClick={() => onChange(item.mode)}
         >
           {item.label}

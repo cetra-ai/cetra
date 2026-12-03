@@ -39,6 +39,7 @@ write = []
 crc32c.workspace = true
 lz4_flex.workspace = true
 blake3.workspace = true
+foldhash.workspace = true
 memchr.workspace = true
 bytes.workspace = true
 thiserror.workspace = true

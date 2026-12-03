@@ -223,6 +223,7 @@ export function ItemsTable({
             type="button"
             variant={editing ? "secondary" : "outline"}
             size="xs"
+            className={editing ? undefined : "font-normal text-foreground/80 hover:text-foreground"}
             aria-pressed={editing}
             onClick={toggleEditing}
           >

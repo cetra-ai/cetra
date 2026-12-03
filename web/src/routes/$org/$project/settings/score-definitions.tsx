@@ -268,7 +268,7 @@ function ScoreDefinitionsPage() {
                 openPanel("new");
               }}
             >
-              <Plus />
+              <Plus aria-hidden="true" />
               Add definition
             </Button>
           </DisabledReason>

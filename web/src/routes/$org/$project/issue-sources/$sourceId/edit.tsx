@@ -1,6 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link, notFound, useNavigate } from "@tanstack/react-router";
-import { cn } from "cn";
 import { ChevronLeft } from "lucide-react";
 import { useState } from "react";
 import { problemMessage, problemOf } from "@/api/problem";
@@ -14,6 +13,7 @@ import { openIssuesText } from "@/components/issue-sources/source-list";
 import { ITEM_TITLE_CLASS, PageToolbar, PageToolbarTitle } from "@/components/page-toolbar";
 import { useProject } from "@/components/shell/project-context";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/cn";
 import { canManageEvaluation } from "@/lib/roles";
 
 export const Route = createFileRoute("/$org/$project/issue-sources/$sourceId/edit")({
@@ -76,6 +76,7 @@ function EditIssueSourcePage() {
               type="button"
               variant="outline"
               size="sm"
+              className="border-destructive/30 text-destructive hover:bg-destructive/10 hover:text-destructive"
               disabled={!canManage}
               onClick={() => {
                 setDeleteError(undefined);
@@ -109,7 +110,7 @@ function EditIssueSourcePage() {
         </PageToolbarTitle>
       </PageToolbar>
       <div className="min-h-0 flex-1 overflow-auto">
-        <div className={cn("flex flex-col gap-6 px-3 py-3", "max-w-3xl")}>
+        <div className={cn("flex flex-col gap-6 px-4 py-4", "max-w-3xl")}>
           <SourceForm key={source.id} org={org} project={project} source={source} />
           <ConfirmDialog
             open={confirmOpen}

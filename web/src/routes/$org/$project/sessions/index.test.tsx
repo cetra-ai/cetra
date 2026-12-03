@@ -104,7 +104,7 @@ it("renders the session fixture", async () => {
     "descending",
   );
   const row = within(grid).getByRole("row", { name: /sess-002/ });
-  expect(within(row).getByText("2")).toHaveClass("text-destructive");
+  expect(within(row).getByText("2")).toHaveClass("text-status-error");
   expect(screen.queryByRole("searchbox", { name: "Search" })).not.toBeInTheDocument();
 });
 
@@ -351,4 +351,18 @@ it("a new window keeps the old rows dimmed", async () => {
     expect(grid).toHaveAttribute("aria-busy", "true");
   });
   expect(grid).toHaveTextContent("sess-001");
+});
+
+it("clears a carried not-kept notice even when no filters were kept", async () => {
+  window.sessionStorage.setItem(
+    "cetra.list-context.acme/support-bot",
+    JSON.stringify({ source: "spans", filter: "span_kind = 'llm'" }),
+  );
+  const { user } = await renderApp("/acme/support-bot/sessions");
+  const notice = await screen.findByRole("status");
+  expect(notice).toHaveTextContent("1 filter from Spans not kept");
+  await user.click(within(notice).getByRole("button", { name: "Clear" }));
+  await waitFor(() => {
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
 });

@@ -62,31 +62,83 @@ async function renderBadge(node: React.ReactNode) {
 }
 
 const GOOD = { data_type: "numeric", value: 0.9 } as const;
+const MID = { data_type: "numeric", value: 0.5 } as const;
 const BAD = { data_type: "numeric", value: 0.1 } as const;
 
 it("colours a value good when its definition is higher-is-better", async () => {
   serve([definition({})]);
   await renderBadge(<ScoreBadge name="helpfulness" value={GOOD} text="0.90" />);
-  expect(screen.getByText("0.90")).toHaveClass("tone-good", "px-1");
+  expect(screen.getByText("0.90")).toHaveClass("tone-good", "rounded-full", "border", "px-2");
+});
+
+it("colours a mid value mid", async () => {
+  serve([definition({})]);
+  await renderBadge(<ScoreBadge name="helpfulness" value={MID} text="0.50" />);
+  expect(screen.getByText("0.50")).toHaveClass("tone-mid", "rounded-full", "border", "px-2");
 });
 
 it("colours a low value bad", async () => {
   serve([definition({})]);
   await renderBadge(<ScoreBadge name="helpfulness" value={BAD} text="0.10" />);
-  expect(screen.getByText("0.10")).toHaveClass("tone-bad");
+  expect(screen.getByText("0.10")).toHaveClass("tone-bad", "rounded-full", "border", "px-2");
+});
+
+it("renders categorical scores as rounded bordered pills", async () => {
+  serve([
+    definition({
+      name: "verdict",
+      data_type: "categorical",
+      direction: "higher",
+      categories: [
+        { label: "wrong", value: 0 },
+        { label: "correct", value: 1 },
+      ],
+      min_value: undefined,
+      max_value: undefined,
+    }),
+  ]);
+  await renderBadge(
+    <ScoreBadge
+      name="verdict"
+      value={{ data_type: "categorical", value: { label: "correct", value: 1 } }}
+      text="correct"
+    />,
+  );
+  expect(screen.getByText("correct")).toHaveClass("tone-good", "rounded-full", "border", "px-2");
+});
+
+it("renders boolean glyphs as circular badges", async () => {
+  serve([
+    definition({
+      name: "thumbs",
+      data_type: "boolean",
+      direction: "higher",
+      min_value: undefined,
+      max_value: undefined,
+    }),
+  ]);
+  await renderBadge(
+    <>
+      <ScoreBadge name="thumbs" value={{ data_type: "boolean", value: true }} text="✓" />
+      <ScoreBadge name="thumbs" value={{ data_type: "boolean", value: false }} text="✗" />
+    </>,
+  );
+  expect(screen.getByText("✓")).toHaveClass("tone-good", "size-5", "rounded-full", "border");
+  expect(screen.getByText("✓")).not.toHaveClass("px-2");
+  expect(screen.getByText("✗")).toHaveClass("tone-bad", "size-5", "rounded-full", "border");
 });
 
 it("shows plain text when there is no definition or it has no direction", async () => {
   serve([definition({ direction: "none" })]);
   await renderBadge(<ScoreBadge name="helpfulness" value={GOOD} text="0.90" className="num" />);
   expect(screen.getByText("0.90")).toHaveClass("num");
-  expect(screen.getByText("0.90")).not.toHaveClass("rounded-sm");
+  expect(screen.getByText("0.90")).not.toHaveClass("rounded-full");
 });
 
 it("shows plain text when no definition exists", async () => {
   serve([]);
   await renderBadge(<ScoreBadge name="helpfulness" value={GOOD} text="0.90" />);
-  expect(screen.getByText("0.90")).not.toHaveClass("rounded-sm");
+  expect(screen.getByText("0.90")).not.toHaveClass("rounded-full");
 });
 
 it("colours a user's boolean average from the share of true", async () => {
@@ -172,5 +224,5 @@ it("colours a low trace list score cell bad", async () => {
 it("shows a trace list score cell without a pill when there is no definition", async () => {
   serve([]);
   await renderTraceScore({ data_type: "numeric", value: 0.9 });
-  expect(screen.getByText("0.90")).not.toHaveClass("rounded-sm");
+  expect(screen.getByText("0.90")).not.toHaveClass("rounded-full");
 });

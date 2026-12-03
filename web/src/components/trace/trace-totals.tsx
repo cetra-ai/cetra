@@ -47,50 +47,58 @@ type Props = {
   list: Totals | undefined;
   /** The list totals query's status. */
   listStatus: "pending" | "error" | "success";
+  /** Number of rows currently loaded in the table. */
+  loaded?: number;
 };
 
 function Sep() {
-  return <span aria-hidden="true">{" · "}</span>;
+  return (
+    <span aria-hidden="true" className="mx-1.5 opacity-45">
+      {" · "}
+    </span>
+  );
 }
 
 function Parts({ first, totals }: { first: string; totals: Totals }) {
   return (
     <>
-      <span>{first}</span>
+      <span className="text-foreground/80">{first}</span>
       <Sep />
-      <span className={totals.errorTraceCount > 0 ? "text-destructive" : undefined}>
+      <span className={totals.errorTraceCount > 0 ? "text-status-error" : undefined}>
         {countText(totals.errorTraceCount, "error", "errors")}
       </span>
       <Sep />
-      <span className="num" title="Total cost">
+      <span className="num text-foreground/80" title="Total cost">
         {formatCost(totals.costTotal)}
       </span>
     </>
   );
 }
 
-export function TraceTotalsLine({ selected, list, listStatus }: Props) {
+export function TraceTotalsLine({ selected, list, listStatus, loaded }: Props) {
   return (
-    <section
-      aria-label="Totals"
-      className="flex h-7 shrink-0 items-center border-t border-border px-3 text-caption text-muted-foreground"
-    >
-      {selected !== undefined ? (
-        <Parts
-          first={
-            list
-              ? `${number(selected.traceCount)} of ${number(list.traceCount)} selected`
-              : `${number(selected.traceCount)} selected`
-          }
-          totals={selected}
-        />
-      ) : listStatus === "success" && list ? (
-        <Parts first={countText(list.traceCount, "trace", "traces")} totals={list} />
-      ) : listStatus === "error" ? (
-        "Totals unavailable"
-      ) : (
-        "Counting…"
-      )}
-    </section>
+    <div className="flex h-7 shrink-0 items-center border-t border-border bg-surface px-3 font-mono text-caption tabular-nums text-muted-foreground">
+      <section aria-label="Totals" className="flex min-w-0 items-center">
+        {selected !== undefined ? (
+          <Parts
+            first={
+              list
+                ? `${number(selected.traceCount)} of ${number(list.traceCount)} selected`
+                : `${number(selected.traceCount)} selected`
+            }
+            totals={selected}
+          />
+        ) : listStatus === "success" && list ? (
+          <Parts first={countText(list.traceCount, "trace", "traces")} totals={list} />
+        ) : listStatus === "error" ? (
+          "Totals unavailable"
+        ) : (
+          "Counting…"
+        )}
+      </section>
+      {loaded !== undefined ? (
+        <span className="ml-auto shrink-0 tabular-nums">{loaded} loaded</span>
+      ) : null}
+    </div>
   );
 }

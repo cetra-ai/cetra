@@ -182,7 +182,7 @@ impl PackResolver for InMemoryPackResolver {
 /// I/O coalescing strategy for [`CetraReader::scan`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum CoalesceMode {
-    /// Automatically uses `Point` when `id_lookups` is non-empty, else `Scan`.
+    /// Automatically uses `Point` when `id_lookups` is non-empty on remote readers (`is_remote()`), else `Scan`.
     #[default]
     Auto,
     /// Single contiguous RG slice read (`core..wide` + optional `l0_payload`) for <= 2-GET point lookups.
@@ -493,7 +493,7 @@ impl ScanRequest {
 
 #[derive(Default)]
 pub(crate) struct ReaderCaches {
-    pub(crate) blooms: HashMap<usize, BloomIndex>,
+    pub(crate) blooms: HashMap<usize, Arc<BloomIndex>>,
     pub(crate) dicts: HashMap<usize, Arc<FileDict>>,
     pub(crate) narrow_trigrams: HashMap<usize, Vec<Option<TrigramBloom>>>,
     pub(crate) packs: HashMap<[u8; 16], Arc<ChunkPackReader>>,
@@ -1417,7 +1417,7 @@ impl CetraReader {
 
         let mode = match req.coalesce_mode {
             CoalesceMode::Auto => {
-                if !req.id_lookups.is_empty() {
+                if !req.id_lookups.is_empty() && self.reader.is_remote() {
                     CoalesceMode::Point
                 } else {
                     CoalesceMode::Scan

@@ -45,6 +45,7 @@ import {
 } from "@/components/session-columns";
 import { useProject } from "@/components/shell/project-context";
 import { Button } from "@/components/ui/button";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { appendFilter } from "@/lib/dsl/dsl";
 import {
@@ -94,6 +95,7 @@ function SessionsPage() {
   const search = Route.useSearch();
   const navigate = Route.useNavigate();
   const router = useRouter();
+  const location = useLocation();
   const applyView = useCallback(
     (next: Record<string, unknown>) => {
       void navigate({
@@ -115,13 +117,19 @@ function SessionsPage() {
     },
     [navigate, org, project],
   );
-  const { hold, carried } = useDefaultSavedView("sessions", search, applyDefault, "sessions");
+  const { hold, carried, dismissNotice } = useDefaultSavedView(
+    "sessions",
+    search,
+    applyDefault,
+    "sessions",
+  );
   useEffect(() => {
     if (!hold) {
       writeListContext(org, project, "sessions", search);
     }
   }, [hold, org, project, search]);
   function clearCarried() {
+    dismissNotice();
     void navigate({
       to: "/$org/$project/sessions",
       params: { org, project },
@@ -129,7 +137,7 @@ function SessionsPage() {
     });
   }
   const [facetsOpen, setFacetsOpen] = useFacetsOpen();
-  const listRestore = useLocation().state.listRestore;
+  const listRestore = location.state.listRestore;
   const restoreAnchor = useMemo(() => anchorOf(listRestore), [listRestore]);
   const restoredHighlight = useRestoredHighlight(listRestore?.openedId);
   const range = rangeFromSearch(search);
@@ -350,41 +358,35 @@ function SessionsPage() {
           columns={<ColumnChooser columns={specs} visible={visible} onVisible={onColumns} />}
           views={<SavedViewsMenu kind="sessions" search={search} onApply={applyView} />}
           actions={
-            <>
-              {checkedIds.size > 0 ? (
-                <DisabledReason reason={queueReason}>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={queueReason !== undefined}
-                    onClick={() => {
-                      setQueueItems(
-                        [...checkedIds].map((sessionId) => ({ session_id: sessionId })),
-                      );
-                      setQueueOpen(true);
-                    }}
-                  >
-                    {`Add ${checkedIds.size} to queue`}
-                  </Button>
-                </DisabledReason>
-              ) : null}
-              <DisabledReason reason={matchingQueueReason}>
+            checkedIds.size > 0 ? (
+              <DisabledReason reason={queueReason}>
                 <Button
                   type="button"
                   variant="outline"
                   size="sm"
-                  disabled={matchingQueueReason !== undefined}
+                  disabled={queueReason !== undefined}
                   onClick={() => {
-                    setMatchOpen(true);
+                    setQueueItems([...checkedIds].map((sessionId) => ({ session_id: sessionId })));
+                    setQueueOpen(true);
                   }}
                 >
-                  Add matching to queue…
+                  {`Add ${checkedIds.size} to queue`}
                 </Button>
               </DisabledReason>
-            </>
+            ) : undefined
           }
-          loaded={list.data ? rows.length : undefined}
+          moreActions={
+            <DisabledReason reason={matchingQueueReason} className="block w-full">
+              <DropdownMenuItem
+                disabled={matchingQueueReason !== undefined}
+                onSelect={() => {
+                  setMatchOpen(true);
+                }}
+              >
+                Add matching to queue…
+              </DropdownMenuItem>
+            </DisabledReason>
+          }
         />
         <AddToQueueDialog
           open={queueOpen}
@@ -407,8 +409,9 @@ function SessionsPage() {
           }}
         />
         <div className="flex min-h-0 flex-1">
-          {facetsOpen && !hold ? (
+          {!hold ? (
             <FacetPanel
+              open={facetsOpen}
               view="sessions"
               filter={search.filter ?? ""}
               onFilter={(text) => {
@@ -441,6 +444,7 @@ function SessionsPage() {
                   columns={tableColumns}
                   rows={rows}
                   getRowId={(row) => row.session_id}
+                  rowTone={(row) => (row.error_count > 0 ? "error" : undefined)}
                   checkedIds={checkedIds}
                   onCheckedChange={(ids) => {
                     setSelection({ key: selectionKey, ids });
@@ -494,6 +498,9 @@ function SessionsPage() {
                   }}
                   emptyState={<EmptyState icon={MessagesSquare} title="No sessions" />}
                 />
+                <div className="flex h-7 shrink-0 items-center justify-end border-t border-border bg-surface px-3 text-caption text-muted-foreground tabular-nums">
+                  {rows.length} loaded
+                </div>
               </>
             ) : null}
           </div>

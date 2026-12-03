@@ -439,7 +439,7 @@ fn annotate(error: ServeError) -> anyhow::Error {
         ServeError::Crypto(_) => "loading the encryption key",
         ServeError::Bind { .. } => "binding",
         ServeError::Prices(_) => "building the price table",
-        ServeError::Serve(_) => "serving",
+        ServeError::Serve(_) | ServeError::Fatal { .. } => "serving",
         ServeError::Init { .. } => "applying init",
     };
     anyhow::Error::from(error).context(context)

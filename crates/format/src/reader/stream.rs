@@ -308,7 +308,7 @@ impl CetraReader {
 
         let mode = match req.coalesce_mode {
             CoalesceMode::Auto => {
-                if !resolved_lookups.is_empty() {
+                if !resolved_lookups.is_empty() && self.reader.is_remote() {
                     CoalesceMode::Point
                 } else {
                     CoalesceMode::Scan

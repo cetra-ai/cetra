@@ -128,6 +128,52 @@ export function formatBytes(bytes: number): string {
   return `${sign}${value.toFixed(1)} ${BYTE_UNITS[index]}`;
 }
 
+const MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+] as const;
+
+export function formatSmartTimestamp(
+  rfc3339: string,
+  zone: "local" | "utc",
+  nowMs: number = Date.now(),
+): string {
+  const date = new Date(rfc3339);
+  if (Number.isNaN(date.getTime())) {
+    return rfc3339;
+  }
+  const ref = new Date(nowMs);
+  const utc = zone === "utc";
+  const year = utc ? date.getUTCFullYear() : date.getFullYear();
+  const month = utc ? date.getUTCMonth() : date.getMonth();
+  const day = utc ? date.getUTCDate() : date.getDate();
+  const hours = utc ? date.getUTCHours() : date.getHours();
+  const minutes = utc ? date.getUTCMinutes() : date.getMinutes();
+  const seconds = utc ? date.getUTCSeconds() : date.getSeconds();
+
+  const refYear = utc ? ref.getUTCFullYear() : ref.getFullYear();
+  const refMonth = utc ? ref.getUTCMonth() : ref.getMonth();
+  const refDay = utc ? ref.getUTCDate() : ref.getDate();
+
+  if (year === refYear && month === refMonth && day === refDay) {
+    return `${pad(hours)}:${pad(minutes)}:${pad(seconds)}`;
+  }
+  if (year === refYear) {
+    return `${MONTHS[month] ?? ""} ${day}, ${pad(hours)}:${pad(minutes)}`;
+  }
+  return `${year}-${pad(month + 1)}-${pad(day)} ${pad(hours)}:${pad(minutes)}`;
+}
+
 export function formatTimestamp(
   rfc3339: string,
   zone: "local" | "utc",

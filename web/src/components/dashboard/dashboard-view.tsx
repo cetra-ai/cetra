@@ -7,11 +7,19 @@ import { FilterBar } from "@/components/filter-bar/filter-bar";
 import { filterMessage } from "@/components/filter-bar/logic";
 import { ListToolbar } from "@/components/list-toolbar";
 import { useProject } from "@/components/shell/project-context";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useDashboardStore } from "@/lib/dashboards/store";
 import type { Widget as WidgetModel } from "@/lib/dashboards/types";
 import { hasTopLevelOr, serializeChip } from "@/lib/dsl/dsl";
+import { isEmbedMode } from "@/lib/embed";
 import type { DashboardSearch } from "@/lib/search/dashboard";
 import { type RangeState, rangeFromSearch, resolveRange } from "@/lib/time-range";
 import { DashboardBody } from "./dashboard-body";
@@ -236,6 +244,29 @@ export function DashboardView({
     content = <Skeleton className="h-64" />;
   }
 
+  const focusedWidgetId = isEmbedMode() ? search.widget : undefined;
+  if (focusedWidgetId !== undefined) {
+    const definition =
+      dashboardId === undefined ? overview.data?.definition : dashboard.data?.definition;
+    const focusedWidget = definition?.widgets.find((w) => w.id === focusedWidgetId);
+    const loadError = dashboardId === undefined ? overview.error : dashboard.error;
+    return (
+      <div className="flex h-full min-h-0 flex-1 flex-col overflow-auto p-3">
+        <TooltipProvider>
+          {focusedWidget ? (
+            <div className="flex min-h-0 flex-1 flex-col">{renderWidget(focusedWidget)}</div>
+          ) : loadError ? (
+            <p role="alert" className="text-destructive text-body">
+              {problemMessage(loadError, "Could not load the dashboard.")}
+            </p>
+          ) : (
+            <Skeleton className="h-64 flex-1" />
+          )}
+        </TooltipProvider>
+      </div>
+    );
+  }
+
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col">
       <TooltipProvider>
@@ -296,6 +327,8 @@ function andAll(parts: readonly (string | undefined)[]): string | undefined {
   return kept.length > 0 ? kept.join(" AND ") : undefined;
 }
 
+const GROUP_NONE = "__none__";
+
 function GroupBy({
   value,
   onChange,
@@ -304,25 +337,31 @@ function GroupBy({
   onChange: (group: DashboardSearch["group"]) => void;
 }) {
   return (
-    <label className="flex shrink-0 items-center gap-1.5 text-muted-foreground text-caption">
+    <div className="flex shrink-0 items-center gap-1.5 text-caption text-muted-foreground">
       <span id="dashboard-group-label">Group by</span>
-      <select
-        aria-labelledby="dashboard-group-label"
-        className="focus-ring h-6 rounded-md border border-border bg-background px-1.5 text-foreground text-caption"
-        value={value ?? ""}
-        onChange={(event) => {
-          const next = event.target.value;
+      <Select
+        value={value ?? GROUP_NONE}
+        onValueChange={(next) => {
           onChange(
             next === "model" || next === "environment" || next === "release" ? next : undefined,
           );
         }}
       >
-        <option value="">None</option>
-        <option value="model">Model</option>
-        <option value="environment">Environment</option>
-        <option value="release">Release</option>
-      </select>
-    </label>
+        <SelectTrigger
+          size="sm"
+          aria-labelledby="dashboard-group-label"
+          className="min-w-20 gap-1 border-border/75 bg-background px-2 text-foreground data-[size=sm]:h-6 [&_svg]:size-3.5"
+        >
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent position="popper" sideOffset={4} align="end">
+          <SelectItem value={GROUP_NONE}>None</SelectItem>
+          <SelectItem value="model">Model</SelectItem>
+          <SelectItem value="environment">Environment</SelectItem>
+          <SelectItem value="release">Release</SelectItem>
+        </SelectContent>
+      </Select>
+    </div>
   );
 }
 

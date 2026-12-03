@@ -1,16 +1,16 @@
 import type { Schema } from "@/api/types";
-import { Badge } from "@/components/ui/badge";
+import { StatusPill } from "@/components/settings/status-pill";
 
 /** The kind of an alert event: "Fired", "Resolved", "No data" or "Reminder". */
 export function EventKindBadge({ kind }: { kind: Schema<"AlertEventKind"> }) {
   switch (kind) {
     case "fired":
-      return <Badge variant="destructive">Fired</Badge>;
+      return <StatusPill tone="error">Fired</StatusPill>;
     case "resolved":
-      return <Badge variant="secondary">Resolved</Badge>;
+      return <StatusPill tone="ok">Resolved</StatusPill>;
     case "no_data":
-      return <Badge variant="outline">No data</Badge>;
+      return <StatusPill tone="unset">No data</StatusPill>;
     case "reminder":
-      return <Badge variant="outline">Reminder</Badge>;
+      return <StatusPill tone="warn">Reminder</StatusPill>;
   }
 }

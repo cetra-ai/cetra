@@ -332,78 +332,112 @@ export function Reviewer({ queueId, itemId }: { queueId: string; itemId: string 
   }
 
   const panel = (
-    <section aria-label="Review" className="flex h-full min-h-0 flex-col gap-3 overflow-y-auto p-3">
-      <QueueProgress counts={q.counts} />
-      {q.instructions ? (
-        <details open>
-          <summary className="cursor-pointer text-ui">Instructions</summary>
-          <Markdown text={q.instructions} />
-        </details>
-      ) : null}
-      {status}
-      {member ? null : (
-        <p className="text-caption text-muted-foreground">Only members can review.</p>
-      )}
-      {form}
-      <FormError message={actionError} />
-      <div className="flex flex-wrap gap-2">
-        {member && pending ? (
-          <Button
-            disabled={busy || blocked || !formReady}
-            onClick={() => {
-              void completeAndNext();
-            }}
+    <section
+      aria-label="Review"
+      className="flex h-full min-h-0 flex-col overflow-hidden bg-surface/30"
+    >
+      <div className="flex shrink-0 flex-col gap-2 border-b border-border/75 bg-surface/65 px-3.5 py-2.5">
+        <div className="w-52 max-w-full">
+          <QueueProgress counts={q.counts} />
+        </div>
+        {q.instructions ? (
+          <details
+            open
+            className="rounded-lg border border-border/75 bg-card card-elevated px-3 py-2"
           >
-            <Check />
-            Complete and next
-          </Button>
+            <summary className="cursor-pointer text-body font-medium">Instructions</summary>
+            <div className="mt-1.5 max-h-40 overflow-y-auto text-muted-foreground">
+              <Markdown text={q.instructions} />
+            </div>
+          </details>
         ) : null}
-        <Button variant="outline" disabled={busy} onClick={next}>
-          Next
-        </Button>
-        {member && pending ? (
+      </div>
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3.5">
+        {status}
+        {member ? null : (
+          <p className="text-caption text-muted-foreground">Only members can review.</p>
+        )}
+        {form}
+        <FormError message={actionError} />
+      </div>
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border/75 bg-surface/75 px-3.5 py-2.5">
+        <div className="flex items-center gap-1.5">
           <Button
             variant="outline"
-            disabled={busy || blocked}
-            onClick={() => {
-              setSkipOpen(true);
-            }}
-          >
-            <SkipForward />
-            Skip…
-          </Button>
-        ) : null}
-        <Button
-          variant="outline"
-          disabled={busy}
-          onClick={() => {
-            router.history.back();
-          }}
-        >
-          Previous
-        </Button>
-        {member && !pending ? (
-          <Button
-            variant="outline"
-            disabled={busy || !formReady}
-            onClick={() => {
-              void saveEdits();
-            }}
-          >
-            Save
-          </Button>
-        ) : null}
-        {member && !pending ? (
-          <Button
-            variant="outline"
+            size="sm"
+            className="font-normal text-foreground/80 hover:text-foreground"
             disabled={busy}
             onClick={() => {
-              void reopenItem();
+              router.history.back();
             }}
           >
-            <RotateCcw />
-            Reopen
+            Previous
           </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="font-normal text-foreground/80 hover:text-foreground"
+            disabled={busy}
+            onClick={next}
+          >
+            Next
+          </Button>
+        </div>
+        {member ? (
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            {pending ? (
+              <>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="font-normal text-foreground/80 hover:text-foreground"
+                  disabled={busy || blocked}
+                  onClick={() => {
+                    setSkipOpen(true);
+                  }}
+                >
+                  <SkipForward />
+                  Skip…
+                </Button>
+                <Button
+                  size="sm"
+                  disabled={busy || blocked || !formReady}
+                  onClick={() => {
+                    void completeAndNext();
+                  }}
+                >
+                  <Check />
+                  Complete and next
+                </Button>
+              </>
+            ) : (
+              <>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="font-normal text-foreground/80 hover:text-foreground"
+                  disabled={busy}
+                  onClick={() => {
+                    void reopenItem();
+                  }}
+                >
+                  <RotateCcw />
+                  Reopen
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="font-normal text-foreground/80 hover:text-foreground"
+                  disabled={busy || !formReady}
+                  onClick={() => {
+                    void saveEdits();
+                  }}
+                >
+                  Save
+                </Button>
+              </>
+            )}
+          </div>
         ) : null}
       </div>
       {member ? (
@@ -430,6 +464,7 @@ export function Reviewer({ queueId, itemId }: { queueId: string; itemId: string 
       <div className="absolute inset-0">
         <SplitPane
           name="annotation-review"
+          open
           start={
             <ReviewerTarget
               queueId={queueId}

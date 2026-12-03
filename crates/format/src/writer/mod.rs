@@ -2192,7 +2192,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
     /// Finishes the `.cetra` file (flushing any partial Row Group, writing Lazy Indexes,
     /// Hot Tail, and 112-byte Postscript).
     pub fn finish(self) -> Result<WriteStats, FormatError> {
-        self.finish_into_inner().map(|(_, stats, _)| stats)
+        self.finish_inner(false).map(|(_, stats, _, _)| stats)
     }
 
     /// Finishes the `.cetra` file and returns `(out, stats, owned_pack_builder)`.
@@ -2201,8 +2201,48 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
     /// an owned [`ChunkPackBuilder`], or `None` otherwise.
     #[allow(clippy::type_complexity)]
     pub fn finish_into_inner(
-        mut self,
+        self,
     ) -> Result<(W, WriteStats, Option<ChunkPackBuilder<PW>>), FormatError> {
+        self.finish_inner(false)
+            .map(|(out, stats, _, pack)| (out, stats, pack))
+    }
+
+    /// Finishes the `.cetra` file and returns `(out, stats, file_meta, owned_pack_builder)`.
+    ///
+    /// `file_meta` is parsed directly from the in-memory Hot Tail just written, so callers can
+    /// warm a metadata cache on commit without re-reading the file from disk.
+    #[allow(clippy::type_complexity)]
+    pub fn finish_with_meta(
+        self,
+    ) -> Result<
+        (
+            W,
+            WriteStats,
+            crate::reader::CetraFileMeta,
+            Option<ChunkPackBuilder<PW>>,
+        ),
+        FormatError,
+    > {
+        let (out, stats, meta, pack) = self.finish_inner(true)?;
+        let meta = meta.ok_or(FormatError::Corrupt {
+            reason: "finish_with_meta missing built CetraFileMeta",
+        })?;
+        Ok((out, stats, meta, pack))
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn finish_inner(
+        mut self,
+        build_meta: bool,
+    ) -> Result<
+        (
+            W,
+            WriteStats,
+            Option<crate::reader::CetraFileMeta>,
+            Option<ChunkPackBuilder<PW>>,
+        ),
+        FormatError,
+    > {
         let _exec_guard = crate::parallel::enter_executor_scope(self.options.executor.as_ref());
         if self.rg_buf_rows > 0 {
             self.flush_row_group()?;
@@ -2626,6 +2666,19 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
         let total_bytes = cur_file_off.saturating_add(u64::from(hot_tail_len));
         self.out.flush()?;
 
+        let file_meta = if build_meta {
+            Some(crate::reader::CetraFileMeta::from_written_tail(
+                total_bytes,
+                cur_file_off,
+                postscript,
+                &hot_tail_stored,
+                self.cur_data_offset,
+                &lazy_data_buf,
+            )?)
+        } else {
+            None
+        };
+
         let shredded_struct_cols = self.shredded_struct_cols;
         let shredded_subcols =
             (self.phys_col_meta.len() - self.schema.len() - shredded_struct_cols as usize) as u16;
@@ -2648,6 +2701,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                 pack_ids,
                 embedded_pack_bytes,
             },
+            file_meta,
             owned_pack,
         ))
     }

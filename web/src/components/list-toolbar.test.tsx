@@ -14,6 +14,7 @@ import { expect, it } from "vitest";
 import { ListToolbar } from "@/components/list-toolbar";
 import { TopBarLayout } from "@/components/shell/top-bar-layout";
 import { ThemeProvider } from "@/components/theme-provider";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
 /** The toolbar under a `/$org` route, which the time range picker reads. */
@@ -220,4 +221,35 @@ it("renders actions in the toolbar, not in the top bar", async () => {
   expect(within(crumb).getByText("Views")).toBeInTheDocument();
   expect(within(crumb).queryByRole("button", { name: "Bulk action" })).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Bulk action" })).toBeInTheDocument();
+});
+
+it("opens the moreActions overflow menu via the More actions button", async () => {
+  const user = userEvent.setup();
+  await renderToolbar({
+    toolbar: (
+      <TooltipProvider>
+        <ListToolbar
+          range={{ kind: "preset", preset: "15m" }}
+          onRange={() => undefined}
+          onRefresh={() => undefined}
+          evalOn={false}
+          onEval={() => undefined}
+          expOn={false}
+          onExp={() => undefined}
+          moreActions={<DropdownMenuItem>Add matching to queue…</DropdownMenuItem>}
+        />
+      </TooltipProvider>
+    ),
+  });
+  expect(screen.queryByRole("menuitem")).not.toBeInTheDocument();
+  await user.click(await screen.findByRole("button", { name: "More actions" }));
+  expect(
+    await screen.findByRole("menuitem", { name: "Add matching to queue…" }),
+  ).toBeInTheDocument();
+});
+
+it("omits the More actions button when moreActions is not provided", async () => {
+  await renderToolbar({});
+  await screen.findByRole("button", { name: "Refresh" });
+  expect(screen.queryByRole("button", { name: "More actions" })).not.toBeInTheDocument();
 });

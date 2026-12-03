@@ -460,7 +460,6 @@ export function RuleForm({
     );
   }
 
-  const filterHelp = `Filter DSL over the ${values.target === "span" ? "spans" : "traces"} view, for example \`status = 'error'\`. Empty matches everything.`;
   const sampleHelp = `Percent of the matching ${values.target === "span" ? "spans" : "traces"} to evaluate, above 0 and at most 100.`;
 
   return (
@@ -544,7 +543,11 @@ export function RuleForm({
             }}
           />
           <p id="rule-filter-help" className="text-caption text-muted-foreground">
-            {filterHelp}
+            Filter DSL over the {values.target === "span" ? "spans" : "traces"} view, for example{" "}
+            <code className="rounded bg-foreground/[0.06] px-1 py-0.5 font-mono text-foreground/85">
+              status = &apos;error&apos;
+            </code>
+            . Empty matches everything.
           </p>
           <SectionError message={errors.filter} />
           {canEdit ? (
@@ -591,72 +594,74 @@ export function RuleForm({
           <SectionError message={errors.sample_rate} />
         </div>
 
-        <section aria-label="Budget" className="flex flex-col gap-4">
-          {judge ? (
-            <>
-              <div className="flex items-center gap-2">
-                <Checkbox
-                  id="rule-limit-spend"
-                  checked={values.limitSpend}
-                  onCheckedChange={(checked) => {
-                    set({ limitSpend: checked === true });
-                  }}
-                />
-                <Label htmlFor="rule-limit-spend">Limit spend</Label>
-              </div>
-              {values.limitSpend ? (
-                <div className="flex flex-col gap-4 sm:flex-row">
-                  <div className="flex flex-col gap-2">
-                    <TextField
-                      id="rule-budget"
-                      type="number"
-                      label="Amount (USD)"
-                      value={values.budget}
-                      error={errors.budget_usd}
-                      onChange={(budget) => {
-                        set({ budget });
-                      }}
-                    />
-                    {errors.budget_usd?.includes("no price") ? (
-                      <Link
-                        to="/$org/$project/settings/models"
-                        params={{ org, project }}
-                        className="text-body underline"
-                      >
-                        Add a model price
-                      </Link>
-                    ) : null}
-                  </div>
-                  <div className="flex flex-col gap-2">
-                    <Label htmlFor="rule-budget-period">Period</Label>
-                    <Select
-                      value={values.period}
-                      onValueChange={(next) => {
-                        set({ period: next === "month" ? "month" : "day" });
-                      }}
-                    >
-                      <SelectTrigger id="rule-budget-period" className="w-fit">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {(["day", "month"] as const).map((item) => (
-                          <SelectItem key={item} value={item}>
-                            {PERIOD_LABELS[item]}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    <SectionError message={errors.budget_period} />
-                  </div>
+        {judge || evaluator !== undefined ? (
+          <section aria-label="Budget" className="flex flex-col gap-4">
+            {judge ? (
+              <>
+                <div className="flex items-center gap-2">
+                  <Checkbox
+                    id="rule-limit-spend"
+                    checked={values.limitSpend}
+                    onCheckedChange={(checked) => {
+                      set({ limitSpend: checked === true });
+                    }}
+                  />
+                  <Label htmlFor="rule-limit-spend">Limit spend</Label>
                 </div>
-              ) : null}
-            </>
-          ) : evaluator === undefined ? null : (
-            <p className="text-body text-muted-foreground">
-              Budgets apply to LLM judge evaluators only.
-            </p>
-          )}
-        </section>
+                {values.limitSpend ? (
+                  <div className="flex flex-col gap-4 sm:flex-row">
+                    <div className="flex flex-col gap-2">
+                      <TextField
+                        id="rule-budget"
+                        type="number"
+                        label="Amount (USD)"
+                        value={values.budget}
+                        error={errors.budget_usd}
+                        onChange={(budget) => {
+                          set({ budget });
+                        }}
+                      />
+                      {errors.budget_usd?.includes("no price") ? (
+                        <Link
+                          to="/$org/$project/settings/models"
+                          params={{ org, project }}
+                          className="text-body underline"
+                        >
+                          Add a model price
+                        </Link>
+                      ) : null}
+                    </div>
+                    <div className="flex flex-col gap-2">
+                      <Label htmlFor="rule-budget-period">Period</Label>
+                      <Select
+                        value={values.period}
+                        onValueChange={(next) => {
+                          set({ period: next === "month" ? "month" : "day" });
+                        }}
+                      >
+                        <SelectTrigger id="rule-budget-period" className="w-fit">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {(["day", "month"] as const).map((item) => (
+                            <SelectItem key={item} value={item}>
+                              {PERIOD_LABELS[item]}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <SectionError message={errors.budget_period} />
+                    </div>
+                  </div>
+                ) : null}
+              </>
+            ) : (
+              <p className="text-body text-muted-foreground">
+                Budgets apply to LLM judge evaluators only.
+              </p>
+            )}
+          </section>
+        ) : null}
 
         <div className="flex items-center gap-2">
           <Switch
@@ -684,17 +689,15 @@ export function RuleForm({
           </div>
         ) : null}
         <div className="flex items-center justify-end gap-2">
-          {saved ? (
-            <Button asChild variant="outline">
-              <Link
-                to="/$org/$project/online-rules"
-                params={{ org, project }}
-                search={{ rule: rule.id }}
-              >
-                Cancel
-              </Link>
-            </Button>
-          ) : null}
+          <Button asChild variant="outline">
+            <Link
+              to="/$org/$project/online-rules"
+              params={{ org, project }}
+              search={saved ? { rule: rule.id } : {}}
+            >
+              Cancel
+            </Link>
+          </Button>
           <DisabledReason reason={canEdit ? undefined : NO_PERMISSION}>
             <SubmitButton pending={pending}>{saved ? "Save" : "Create rule"}</SubmitButton>
           </DisabledReason>

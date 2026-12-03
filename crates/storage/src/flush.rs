@@ -9,14 +9,17 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::io::BufWriter;
+use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
 use cetra_column::{Batch, CancelToken, Column, DataType, FlatData, ScalarValue, Selection};
 use cetra_core::ids::ProjectId;
-use cetra_format::TaskExecutor;
+use cetra_format::{CetraFileMeta, TaskExecutor};
+use futures::FutureExt as _;
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 use tracing::Instrument as _;
@@ -115,8 +118,11 @@ impl PreparedPayload {
     }
 }
 
+type WarmMeta = (FileId, Arc<CetraFileMeta>);
+
 struct PreparedFile {
     meta: FileMeta,
+    cetra_meta: Arc<CetraFileMeta>,
     payload: PreparedPayload,
 }
 
@@ -184,10 +190,17 @@ pub(crate) struct FlushStart {
 pub(crate) struct FlushHandle {
     stop: watch::Sender<bool>,
     notify: Arc<Notify>,
+    /// Set when the task panicked (D198). Nothing flushes until a restart.
+    failed: Arc<AtomicBool>,
     task: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl FlushHandle {
+    /// The task panicked, so nothing more will flush (D198).
+    pub(crate) fn failed(&self) -> bool {
+        self.failed.load(Ordering::Acquire)
+    }
+
     /// Wakes the task and tells it to flush once more, then exit.
     pub(crate) fn request_stop(&self) {
         let _ = self.stop.send(true);
@@ -235,13 +248,23 @@ pub(crate) fn spawn(start: FlushStart) -> FlushHandle {
         stop,
         notify: Arc::clone(&notify),
     };
+    let failed = Arc::new(AtomicBool::new(false));
+    let task_failed = Arc::clone(&failed);
+    let start_table = params.table;
     let task = tokio::spawn(async move {
         let work: std::pin::Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(run(params));
-        work.await;
+        if AssertUnwindSafe(work).catch_unwind().await.is_err() {
+            task_failed.store(true, Ordering::Release);
+            tracing::error!(
+                table = start_table.name(),
+                "flush task panicked; nothing is flushed until a restart"
+            );
+        }
     });
     FlushHandle {
         stop: stop_tx,
         notify,
+        failed,
         task: Mutex::new(Some(task)),
     }
 }
@@ -346,6 +369,15 @@ async fn run(mut params: FlushParams) {
         hooks,
     };
     loop {
+        // After a panic with the memtable half-updated, no flush starts (D198). Wait for the
+        // stop. Without this check an `Ok(None)` from `flush_once` sends the loop to
+        // `wait_until_due`, which returns at once while the memtable is due, so the task would
+        // spin without yielding.
+        // The break drops `pre_prepared` with the function's locals.
+        if params.shared.panicked() {
+            let _ = params.stop.wait_for(|stopped| *stopped).await;
+            break;
+        }
         let top_truncate_failed = reap_finished_truncate(
             params.table,
             &mut truncate_in_flight,
@@ -539,6 +571,10 @@ async fn flush_once(
             .memtable()
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        // Under the lock, so a panic that poisoned it is seen with no window (D198).
+        if params.shared.panicked() {
+            return Ok(None);
+        }
         let triggered = flush_due(&memtable, params);
         triggered.then(|| memtable.take_front_for_flush()).flatten()
     };
@@ -687,7 +723,7 @@ async fn flush_frozen(
     // A flush left with no file still commits: every row was covered by a
     // pending deletion (spec 03 §7), and the sequence must advance so the WAL
     // segments it covers can go.
-    let add = if !files.is_empty() {
+    let (add, warm_metas) = if !files.is_empty() {
         let paths: Vec<String> = files.iter().map(|file| file.meta.path.clone()).collect();
         if let Err(error) = params.committer.stage(&paths).await {
             return Err(log_retry(
@@ -700,17 +736,18 @@ async fn flush_frozen(
         if params.hooks.fail(HookPoint::FlushAfterStage).is_some() {
             return Err(log_retry(params.table, partitions, FlushError::Fault));
         }
-        let add = match put_all(&params.objects, files, params.upload_concurrency).await {
-            Ok(add) => add,
-            Err(error) => return Err(log_retry(params.table, partitions, error)),
-        };
+        let (add, warm_metas) =
+            match put_all(&params.objects, files, params.upload_concurrency).await {
+                Ok(res) => res,
+                Err(error) => return Err(log_retry(params.table, partitions, error)),
+            };
         params.hooks.pause(HookPoint::FlushAfterWrite);
         if params.hooks.fail(HookPoint::FlushAfterWrite).is_some() {
             return Err(log_retry(params.table, partitions, FlushError::Fault));
         }
-        add
+        (add, warm_metas)
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
     let edit = CatalogEdit {
         add,
@@ -720,10 +757,14 @@ async fn flush_frozen(
     };
     let published = Arc::clone(&params.published);
     let shared = Arc::clone(&params.shared);
+    let metadata_cache = Arc::clone(&params.qe_runtime.metadata_cache);
     let table = params.table;
     if let Err(error) = params
         .committer
         .commit(&edit, move |catalog| {
+            for (id, meta) in warm_metas {
+                metadata_cache.insert_cetra(id, meta);
+            }
             publish_flush(table, &shared, &published, catalog);
         })
         .await
@@ -1057,6 +1098,7 @@ struct EncodedL0 {
     max_time: i64,
     min_ingest_time: i64,
     max_ingest_time: i64,
+    cetra_meta: Arc<CetraFileMeta>,
 }
 
 fn encode_l0_table(
@@ -1095,6 +1137,7 @@ fn encode_l0_table(
             max_time: streamed.max_time,
             min_ingest_time: streamed.min_ingest_time,
             max_ingest_time: streamed.max_ingest_time,
+            cetra_meta: streamed.cetra_meta,
         })
     } else {
         let written = write_file_batch_with_parallel(table, 0, &[batch], parallel)
@@ -1109,6 +1152,7 @@ fn encode_l0_table(
             max_time: written.max_time,
             min_ingest_time: written.min_ingest_time,
             max_ingest_time: written.max_ingest_time,
+            cetra_meta: written.cetra_meta,
         })
     }
 }
@@ -1142,6 +1186,7 @@ fn push_spans_files(
             max_time: written.max_time,
             min_ingest_time: written.min_ingest_time,
             max_ingest_time: written.max_ingest_time,
+            cetra_meta: written.cetra_meta,
         })
     };
     let (spans_encoded, traces_encoded) = if parallel.write_threads > 1 {
@@ -1236,6 +1281,7 @@ fn prepared_file(
             deletions_applied_seq: known_seq,
             pack: None,
         },
+        cetra_meta: encoded.cetra_meta,
         payload: encoded.payload,
     }
 }
@@ -1256,29 +1302,38 @@ async fn put_all(
     objects: &Arc<Objects>,
     files: Vec<PreparedFile>,
     concurrency: usize,
-) -> Result<Vec<FileMeta>, FlushError> {
+) -> Result<(Vec<FileMeta>, Vec<WarmMeta>), FlushError> {
     let concurrency = concurrency.max(1);
     let mut metas = Vec::with_capacity(files.len());
+    let mut warm_metas = Vec::with_capacity(files.len());
     let mut iter = files.into_iter();
     loop {
         let chunk: Vec<PreparedFile> = iter.by_ref().take(concurrency).collect();
         if chunk.is_empty() {
             break;
         }
-        metas.extend(put_chunk(objects, chunk).await?);
+        let (chunk_metas, chunk_warm) = put_chunk(objects, chunk).await?;
+        metas.extend(chunk_metas);
+        warm_metas.extend(chunk_warm);
     }
-    Ok(metas)
+    Ok((metas, warm_metas))
 }
 
 async fn put_chunk(
     objects: &Arc<Objects>,
     files: Vec<PreparedFile>,
-) -> Result<Vec<FileMeta>, FlushError> {
+) -> Result<(Vec<FileMeta>, Vec<WarmMeta>), FlushError> {
     let mut metas = Vec::with_capacity(files.len());
+    let mut warm_metas = Vec::with_capacity(files.len());
     let mut set = tokio::task::JoinSet::new();
     for file in files {
-        let PreparedFile { meta, payload } = file;
+        let PreparedFile {
+            meta,
+            cetra_meta,
+            payload,
+        } = file;
         let path = meta.path.clone();
+        warm_metas.push((meta.id, cetra_meta));
         metas.push(meta);
         let objects = Arc::clone(objects);
         set.spawn(async move {
@@ -1301,7 +1356,7 @@ async fn put_chunk(
             Err(_) => return Err(FlushError::Task),
         }
     }
-    Ok(metas)
+    Ok((metas, warm_metas))
 }
 
 /// Asks the writer to start a new segment after a committed flush, so that the
@@ -2336,5 +2391,93 @@ mod tests {
         assert_eq!(flushed_traces.len(), 2);
 
         storage.shutdown().await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn flush_warms_metadata_cache_on_commit_and_not_on_failed_commit() {
+        // 1. Committed flush immediately warms MetadataCache for both `spans` and `traces` L0 files.
+        let dir1 = tempfile::tempdir().unwrap();
+        let storage1 = Storage::open(anchor_config(dir1.path())).await.unwrap();
+        storage1
+            .append_spans(
+                project(),
+                crate::test_support::span_rows(&[
+                    crate::test_support::span_row(1, 0, ingest(), ingest()),
+                    crate::test_support::span_row(2, 0, ingest(), ingest()),
+                ]),
+            )
+            .await
+            .unwrap();
+        storage1.flush_now(Duration::from_secs(15)).await.unwrap();
+
+        let spans_files = storage1.catalog_files(Table::Spans);
+        let traces_files = storage1.catalog_files(FileTable::Traces);
+        assert_eq!(spans_files.len(), 1);
+        assert_eq!(traces_files.len(), 1);
+        for file in spans_files.iter().chain(traces_files.iter()) {
+            assert!(
+                storage1
+                    .qe_runtime
+                    .metadata_cache
+                    .get_cetra(file.id)
+                    .is_some(),
+                "committed L0 file {} must be pre-warmed in MetadataCache",
+                file.path
+            );
+        }
+        storage1.shutdown().await.unwrap();
+
+        // 2. Failed flush attempt after object write does NOT pollute MetadataCache; retry commits
+        //    and warms only the committed files.
+        let dir2 = tempfile::tempdir().unwrap();
+        let storage2 = Storage::open(anchor_config(dir2.path())).await.unwrap();
+        let hooks = storage2.hooks().clone();
+        hooks.arm_fail(HookPoint::FlushAfterWrite);
+        hooks.hold(HookPoint::FlushAfterWrite);
+
+        storage2
+            .append_spans(
+                project(),
+                crate::test_support::span_rows(&[
+                    crate::test_support::span_row(10, 0, ingest(), ingest()),
+                    crate::test_support::span_row(11, 0, ingest(), ingest()),
+                ]),
+            )
+            .await
+            .unwrap();
+        wait_for_pause(&hooks, HookPoint::FlushAfterWrite).await;
+
+        hooks.hold(HookPoint::FlushAfterStage);
+        hooks.release(HookPoint::FlushAfterWrite);
+        wait_for_pause(&hooks, HookPoint::FlushAfterStage).await;
+
+        assert_eq!(
+            storage2.qe_runtime.metadata_cache.bytes(),
+            0,
+            "failed flush attempt must not pollute MetadataCache"
+        );
+        assert!(storage2.catalog_files(Table::Spans).is_empty());
+
+        hooks.release(HookPoint::FlushAfterStage);
+        storage2.flush_now(Duration::from_secs(15)).await.unwrap();
+
+        let committed_spans = storage2.catalog_files(Table::Spans);
+        let committed_traces = storage2.catalog_files(FileTable::Traces);
+        assert_eq!(committed_spans.len(), 1);
+        assert_eq!(committed_traces.len(), 1);
+        for file in committed_spans.iter().chain(committed_traces.iter()) {
+            assert!(
+                storage2
+                    .qe_runtime
+                    .metadata_cache
+                    .get_cetra(file.id)
+                    .is_some(),
+                "committed retry L0 file {} must be pre-warmed in MetadataCache",
+                file.path
+            );
+        }
+        assert!(storage2.qe_runtime.metadata_cache.bytes() > 0);
+
+        storage2.shutdown().await.unwrap();
     }
 }

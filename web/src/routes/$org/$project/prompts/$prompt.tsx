@@ -204,7 +204,10 @@ function PromptContent({
       />
 
       {newerSaved ? (
-        <div role="status" className="border-b bg-muted/40 px-3 py-1 text-body">
+        <div
+          role="status"
+          className="border-b border-status-warn/25 bg-status-warn/10 px-3 py-1.5 text-body text-status-warn"
+        >
           <p>A newer version exists. Saving creates a version after it.</p>
         </div>
       ) : null}
@@ -212,13 +215,14 @@ function PromptContent({
       {atLatest ? null : (
         <div
           role="status"
-          className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/40 px-3 py-1 text-body"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-border/75 bg-surface/45 px-3 py-1.5 text-body text-muted-foreground"
         >
           <p>{`Viewing version ${shown}.`}</p>
           <Button
             type="button"
             variant="outline"
             size="xs"
+            className="font-normal text-foreground/80 hover:text-foreground"
             onClick={() => {
               chooseVersion(LATEST);
             }}
@@ -235,6 +239,7 @@ function PromptContent({
             type="button"
             variant="outline"
             size="sm"
+            className="font-normal text-foreground/80 hover:text-foreground"
             onClick={() => {
               chooseVersion(LATEST);
             }}
@@ -244,18 +249,21 @@ function PromptContent({
         </div>
       ) : (
         <Tabs value={tab} onValueChange={chooseTab} className="flex min-h-0 flex-1 flex-col">
-          <TabsList variant="line" className="h-8 shrink-0 px-3">
-            <TabsTrigger value="template" className="text-body">
-              Template
+          <TabsList
+            variant="line"
+            className="h-8 w-full shrink-0 justify-start border-b border-border/75 px-3"
+          >
+            <TabsTrigger value="template">
+              <span className="text-body">Template</span>
             </TabsTrigger>
-            <TabsTrigger value="versions" className="text-body">
-              Versions
+            <TabsTrigger value="versions">
+              <span className="text-body">Versions</span>
             </TabsTrigger>
-            <TabsTrigger value="labels" className="text-body">
-              Labels
+            <TabsTrigger value="labels">
+              <span className="text-body">Labels</span>
             </TabsTrigger>
-            <TabsTrigger value="metrics" className="text-body">
-              Metrics
+            <TabsTrigger value="metrics">
+              <span className="text-body">Metrics</span>
             </TabsTrigger>
           </TabsList>
           {/* Kept mounted while another tab is open, so an edit in progress survives a tab change. */}

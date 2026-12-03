@@ -4,6 +4,7 @@ import { meQuery } from "@/api/queries";
 import { DemoBanner } from "@/components/demo-banner";
 import { UsageBanner } from "@/components/plan/usage-banner";
 import { TopBarLayout } from "@/components/shell/top-bar-layout";
+import { isEmbedMode } from "@/lib/embed";
 import { atLeast } from "@/lib/roles";
 
 export const Route = createFileRoute("/$org")({
@@ -19,6 +20,13 @@ export const Route = createFileRoute("/$org")({
 function OrgLayout() {
   const { org } = Route.useParams();
   const me = useQuery(meQuery);
+  if (isEmbedMode()) {
+    return (
+      <div className="flex h-dvh w-screen flex-col overflow-hidden bg-background text-foreground">
+        <Outlet />
+      </div>
+    );
+  }
   const role = me.data?.orgs.find((entry) => entry.slug === org)?.role;
   return (
     <TopBarLayout>

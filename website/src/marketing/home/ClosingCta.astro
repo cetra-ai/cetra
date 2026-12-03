@@ -3,32 +3,47 @@ import Button from "../components/Button.astro";
 import CopyCommand from "../components/CopyCommand.astro";
 import Section from "../components/Section.astro";
 import SectionHeading from "../components/SectionHeading.astro";
-import { CLOUD, DEMO_URL, INSTALL_COMMANDS } from "../site";
+import { CLOUD, INSTALL_COMMANDS } from "../site";
+
+const CTA_COMMANDS = [
+  ...INSTALL_COMMANDS,
+  {
+    label: "Onboard with AI",
+    command: "npx @cetra-ai/cli init",
+  },
+] as const;
 ---
 
-<Section tone="raised" divider labelledby="cta-title">
-  <SectionHeading
-    align="center"
-    title="Send your first trace today."
-    id="cta-title"
-    lede="Start free in cetra Cloud, click around the demo, or run cetra on your machine now."
-  />
-  <div class="actions">
-    <Button href={CLOUD.signup} size="lg" external>Start free</Button>
-    <Button href={DEMO_URL} size="lg" variant="secondary" external>Try the demo</Button>
-  </div>
-  <div class="install">
-    <CopyCommand id="cta-install" commands={INSTALL_COMMANDS} />
-  </div>
-</Section>
+<div class="closing-cta">
+  <Section tone="ink" pad="md" hairline labelledby="cta-title">
+    <SectionHeading
+      align="center"
+      eyebrow="Get started"
+      title="Send your first trace in a minute."
+      id="cta-title"
+      lede="Start free on cetra Cloud, or install the single binary right now."
+    />
+    <div class="actions">
+      <Button href={CLOUD.signup} size="lg" external>Start free</Button>
+    </div>
+    <div class="install">
+      <CopyCommand id="cta-install" commands={CTA_COMMANDS} />
+    </div>
+  </Section>
+</div>
 
 <style>
+  .closing-cta :global(.section) {
+    background:
+      radial-gradient(60% 80% at 50% 100%, rgb(45 212 191 / 0.1), transparent 70%),
+      var(--band-bg);
+  }
   .actions {
     justify-content: center;
-    margin-top: var(--space-6);
+    margin-top: var(--space-5);
   }
   .install {
-    max-width: 640px;
-    margin: var(--space-6) auto 0;
+    max-width: 660px;
+    margin: var(--space-5) auto 0;
   }
 </style>

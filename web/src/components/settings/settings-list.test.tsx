@@ -107,21 +107,22 @@ it("labels the search box and reports the count", async () => {
   expect(screen.getByRole("button", { name: "Filter" })).toBeInTheDocument();
 });
 
-it("sizes the table frame to the rows, between 3 and 12", () => {
+it("sizes the table frame to the rows, between 1 and 18", () => {
   const { container, rerender } = render(
     <SettingsTableFrame rowCount={0}>
       <div />
     </SettingsTableFrame>,
   );
-  // Compact rows are 28px outside a ThemeProvider: (3 + 1) * 28 + 2.
-  expect(container.firstElementChild).toHaveStyle({ height: "126px" });
+  // Default rows are 34px outside a ThemeProvider: (1 + 1) * 34 + 2 = 70px.
+  expect(container.firstElementChild).toHaveStyle({ height: "70px" });
 
   rerender(
     <SettingsTableFrame rowCount={100}>
       <div />
     </SettingsTableFrame>,
   );
-  expect(container.firstElementChild).toHaveStyle({ height: "378px" });
+  // (18 + 1) * 34 + 2 = 648px.
+  expect(container.firstElementChild).toHaveStyle({ height: "648px" });
 });
 
 it("closes from its close button", async () => {

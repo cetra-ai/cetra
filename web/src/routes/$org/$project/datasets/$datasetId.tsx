@@ -20,12 +20,7 @@ import { DisabledReason } from "@/components/disabled-reason";
 import { EmptyState } from "@/components/empty-state";
 import { EvaluateSnippet } from "@/components/experiments/evaluate-snippet";
 import { CompareSelection, ExperimentsTable } from "@/components/experiments/experiments-table";
-import {
-  ITEM_TITLE_CLASS,
-  PageToolbar,
-  PageToolbarSummary,
-  PageToolbarTitle,
-} from "@/components/page-toolbar";
+import { ITEM_TITLE_CLASS, PageToolbar, PageToolbarTitle } from "@/components/page-toolbar";
 import { RelativeTime } from "@/components/relative-time";
 import { useProject } from "@/components/shell/project-context";
 import { TopBarCrumb } from "@/components/shell/top-bar-slot";
@@ -184,7 +179,11 @@ function DatasetPage() {
         actions={
           <>
             <Select value={pickerValue} onValueChange={chooseVersion}>
-              <SelectTrigger aria-label="Version" size="sm" className="w-fit text-body">
+              <SelectTrigger
+                aria-label="Version"
+                size="sm"
+                className="w-fit border-border/50 bg-foreground/[0.04] font-mono text-body"
+              >
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -210,6 +209,7 @@ function DatasetPage() {
                 type="button"
                 variant="outline"
                 size="sm"
+                className="font-normal text-foreground/80 hover:text-foreground"
                 disabled={editReason !== undefined}
                 onClick={() => {
                   setImporting(true);
@@ -258,36 +258,42 @@ function DatasetPage() {
             <span className="max-w-64 truncate text-body font-medium">{dataset.name}</span>
           </TopBarCrumb>
         </PageToolbarTitle>
-        <PageToolbarSummary>
-          <MetricChip icon={Rows3} label="Items">
-            {dataset.item_count}
-          </MetricChip>
-          <MetricChip icon={History} label="Version">
-            {`v${latest}`}
-          </MetricChip>
-          <MetricChip icon={FlaskConical} label="Experiments">
-            {dataset.experiment_count}
-          </MetricChip>
-          <MetricChip icon={Clock} label="Updated">
-            <RelativeTime value={dataset.updated_at} />
-          </MetricChip>
-        </PageToolbarSummary>
       </PageToolbar>
 
-      {dataset.description ? (
-        <p className="px-3 pt-2 text-body text-muted-foreground">{dataset.description}</p>
-      ) : null}
+      <div className="flex flex-wrap items-center gap-3 border-b border-border/75 bg-surface/45 px-3 py-1.5 font-mono text-caption text-muted-foreground tabular-nums">
+        <MetricChip icon={Rows3} label="Items">
+          {dataset.item_count}
+        </MetricChip>
+        <MetricChip icon={History} label="Version">
+          {`v${latest}`}
+        </MetricChip>
+        <MetricChip icon={FlaskConical} label="Experiments">
+          {dataset.experiment_count}
+        </MetricChip>
+        <MetricChip icon={Clock} label="Updated">
+          <RelativeTime value={dataset.updated_at} />
+        </MetricChip>
+        {dataset.description ? (
+          <p
+            title={dataset.description}
+            className="min-w-0 truncate font-sans text-body text-muted-foreground"
+          >
+            {dataset.description}
+          </p>
+        ) : null}
+      </div>
 
       {atLatest ? null : (
         <div
           role="status"
-          className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/40 px-3 py-1 text-body"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-status-warn/25 bg-status-warn/10 px-3 py-1.5 text-body text-status-warn"
         >
           <p>{`You are viewing version ${shown}. Items are read-only.`}</p>
           <Button
             type="button"
             variant="outline"
             size="xs"
+            className="font-normal text-foreground/80 hover:text-foreground"
             onClick={() => {
               chooseVersion(LATEST);
             }}
@@ -298,18 +304,21 @@ function DatasetPage() {
       )}
 
       <Tabs value={tab} onValueChange={chooseTab} className="flex min-h-0 flex-1 flex-col">
-        <TabsList variant="line" className="h-8 shrink-0 px-3">
-          <TabsTrigger value="items" className="text-body">
-            Items
+        <TabsList
+          variant="line"
+          className="h-8 w-full shrink-0 justify-start border-b border-border/75 px-3"
+        >
+          <TabsTrigger value="items">
+            <span className="text-body">Items</span>
           </TabsTrigger>
-          <TabsTrigger value="versions" className="text-body">
-            Versions
+          <TabsTrigger value="versions">
+            <span className="text-body">Versions</span>
           </TabsTrigger>
-          <TabsTrigger value="experiments" className="text-body">
-            Experiments
+          <TabsTrigger value="experiments">
+            <span className="text-body">Experiments</span>
           </TabsTrigger>
-          <TabsTrigger value="settings" className="text-body">
-            Settings
+          <TabsTrigger value="settings">
+            <span className="text-body">Settings</span>
           </TabsTrigger>
         </TabsList>
         <TabsContent

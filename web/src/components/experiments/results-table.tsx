@@ -36,98 +36,104 @@ export function ResultsTable({
 }) {
   const { org, project } = useProject();
   return (
-    <Table aria-label="Results">
-      <TableHeader>
-        <TableRow>
-          <TableHead>Item</TableHead>
-          {repetitions > 1 ? <TableHead>Rep</TableHead> : null}
-          <TableHead>Input</TableHead>
-          <TableHead>Expected</TableHead>
-          <TableHead>Output</TableHead>
-          <TableHead>Error</TableHead>
-          {scoreNames.map((name) => (
-            <TableHead key={name}>{name}</TableHead>
-          ))}
-          <TableHead>Latency</TableHead>
-          <TableHead>Cost</TableHead>
-          <TableHead>Trace</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {rows.map((row) => (
-          <TableRow
-            key={itemKey(row)}
-            data-item-key={itemKey(row)}
-            aria-selected={activeKey === itemKey(row)}
-            className="cursor-pointer"
-            onClick={(event) => {
-              if (event.target instanceof Element && event.target.closest(INTERACTIVE) !== null) {
-                return;
-              }
-              onOpen(row);
-            }}
-          >
-            <TableCell>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <span className="font-mono text-body">{itemShortId(row.dataset_item_id)}</span>
-                </TooltipTrigger>
-                <TooltipContent>{row.dataset_item_id}</TooltipContent>
-              </Tooltip>
-            </TableCell>
-            {repetitions > 1 ? (
-              <TableCell className="tabular-nums">{row.repetition + 1}</TableCell>
-            ) : null}
-            <TableCell>
-              <JsonCell value={row.input} />
-            </TableCell>
-            <TableCell>
-              <JsonCell value={row.expected_output} />
-            </TableCell>
-            <TableCell>
-              <JsonCell value={row.output} />
-            </TableCell>
-            <TableCell>
-              {row.error === undefined ? null : (
+    <div className="overflow-hidden rounded-lg border border-border/75 bg-card card-elevated">
+      <Table aria-label="Results">
+        <TableHeader>
+          <TableRow>
+            <TableHead>Item</TableHead>
+            {repetitions > 1 ? <TableHead>Rep</TableHead> : null}
+            <TableHead>Input</TableHead>
+            <TableHead>Expected</TableHead>
+            <TableHead>Output</TableHead>
+            <TableHead>Error</TableHead>
+            {scoreNames.map((name) => (
+              <TableHead key={name}>{name}</TableHead>
+            ))}
+            <TableHead>Latency</TableHead>
+            <TableHead>Cost</TableHead>
+            <TableHead>Trace</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {rows.map((row) => (
+            <TableRow
+              key={itemKey(row)}
+              data-item-key={itemKey(row)}
+              aria-selected={activeKey === itemKey(row)}
+              className="cursor-pointer"
+              onClick={(event) => {
+                if (event.target instanceof Element && event.target.closest(INTERACTIVE) !== null) {
+                  return;
+                }
+                onOpen(row);
+              }}
+            >
+              <TableCell>
                 <Tooltip>
                   <TooltipTrigger asChild>
-                    <Badge variant="destructive">Error</Badge>
+                    <span className="font-mono text-body text-muted-foreground">
+                      {itemShortId(row.dataset_item_id)}
+                    </span>
                   </TooltipTrigger>
-                  <TooltipContent>{row.error}</TooltipContent>
+                  <TooltipContent>{row.dataset_item_id}</TooltipContent>
                 </Tooltip>
-              )}
-            </TableCell>
-            {scoreNames.map((name) => {
-              const value = row.scores[name];
-              const failed = value?.data_type === "boolean" && value.value_num === 0;
-              return (
-                <TableCell
-                  key={name}
-                  className={failed ? "tabular-nums text-status-error" : "tabular-nums"}
-                >
-                  {value === undefined ? "—" : scoreValueText(value)}
-                </TableCell>
-              );
-            })}
-            <TableCell className="tabular-nums">
-              {row.latency_ns === undefined ? "—" : formatDuration(row.latency_ns)}
-            </TableCell>
-            <TableCell className="tabular-nums">{formatCost(row.cost_total)}</TableCell>
-            <TableCell>
-              {row.trace_id === undefined ? null : (
-                <Link
-                  to="/$org/$project/traces/$traceId"
-                  params={{ org, project, traceId: row.trace_id }}
-                  className="rounded-sm text-body underline-offset-4 outline-none hover:underline focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 focus-visible:outline-solid"
-                >
-                  trace
-                </Link>
-              )}
-            </TableCell>
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
+              </TableCell>
+              {repetitions > 1 ? (
+                <TableCell className="font-mono tabular-nums">{row.repetition + 1}</TableCell>
+              ) : null}
+              <TableCell>
+                <JsonCell value={row.input} />
+              </TableCell>
+              <TableCell>
+                <JsonCell value={row.expected_output} />
+              </TableCell>
+              <TableCell>
+                <JsonCell value={row.output} />
+              </TableCell>
+              <TableCell>
+                {row.error === undefined ? null : (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Badge variant="destructive">Error</Badge>
+                    </TooltipTrigger>
+                    <TooltipContent>{row.error}</TooltipContent>
+                  </Tooltip>
+                )}
+              </TableCell>
+              {scoreNames.map((name) => {
+                const value = row.scores[name];
+                const failed = value?.data_type === "boolean" && value.value_num === 0;
+                return (
+                  <TableCell
+                    key={name}
+                    className={
+                      failed ? "font-mono tabular-nums text-status-error" : "font-mono tabular-nums"
+                    }
+                  >
+                    {value === undefined ? "—" : scoreValueText(value)}
+                  </TableCell>
+                );
+              })}
+              <TableCell className="font-mono tabular-nums">
+                {row.latency_ns === undefined ? "—" : formatDuration(row.latency_ns)}
+              </TableCell>
+              <TableCell className="font-mono tabular-nums">{formatCost(row.cost_total)}</TableCell>
+              <TableCell>
+                {row.trace_id === undefined ? null : (
+                  <Link
+                    to="/$org/$project/traces/$traceId"
+                    params={{ org, project, traceId: row.trace_id }}
+                    className="rounded-sm text-body underline-offset-4 outline-none hover:underline focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 focus-visible:outline-solid"
+                  >
+                    trace
+                  </Link>
+                )}
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </div>
   );
 }
 

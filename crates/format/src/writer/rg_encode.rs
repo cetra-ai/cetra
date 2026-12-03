@@ -47,6 +47,12 @@ use super::{
 const MIN_NARROW_TRIGRAM_STORED_BYTES: usize = 2560;
 /// Target SBBF false-positive probability.
 const BLOOM_FPP: f64 = 0.01;
+/// Tighter target SBBF false-positive probability for L1-sized `hot_bloom_col` lookups
+/// (`16_000 < ndv <= 80_000`), keeping a 30k-key L1 Hot Tail well under `DEFAULT_TAIL_HINT` (`192 KiB`).
+const HOT_BLOOM_FPP: f64 = 0.0001;
+/// Ultra-tight SBBF false-positive probability for L0-sized `hot_bloom_col` files (`ndv <= 16_000`)
+/// so multi-ID `IN` probes across hundreds of active L0 files produce ~0-1 false positives.
+const HOT_BLOOM_L0_FPP: f64 = 0.00003;
 /// Minimum Row Group rows required before spawning parallel RG worker threads.
 pub(super) const MIN_PARALLEL_RG_ROWS: usize = 1_024;
 /// Maximum bit density for narrow-column trigram blooms.
@@ -215,6 +221,8 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                 .into_iter()
                 .map(|cidx| {
                     let col_name = &self.schema.fields()[cidx].name;
+                    let is_hot_bloom =
+                        self.options.hot_bloom_col.as_deref() == Some(col_name.as_str());
                     let is_unique_bloom = self
                         .options
                         .layout
@@ -226,18 +234,25 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                     } else {
                         None
                     };
-                    (cidx, Arc::clone(&rg_cols[cidx]), is_unique_bloom, rg0_dict)
+                    (
+                        cidx,
+                        Arc::clone(&rg_cols[cidx]),
+                        is_hot_bloom,
+                        is_unique_bloom,
+                        rg0_dict,
+                    )
                 })
                 .collect();
             let results = parallel_map_in_order_static(
                 bloom_tasks,
                 rg_threads,
-                move |(cidx, col, is_unique_bloom, rg0_dict)| {
+                move |(cidx, col, is_hot_bloom, is_unique_bloom, rg0_dict)| {
                     let (sbbf, had_any) = build_rg_sbbf(
                         &col,
                         base_row_off,
                         rg_rows,
                         profile,
+                        is_hot_bloom,
                         is_unique_bloom,
                         rg0_dict.as_deref(),
                     )?;
@@ -255,6 +270,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
         } else {
             for cidx in bloom_indices {
                 let col_name = &self.schema.fields()[cidx].name;
+                let is_hot_bloom = self.options.hot_bloom_col.as_deref() == Some(col_name.as_str());
                 let is_unique_bloom = self
                     .options
                     .layout
@@ -271,6 +287,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                     base_row_off,
                     rg_rows,
                     self.options.profile,
+                    is_hot_bloom,
                     is_unique_bloom,
                     rg0_dict,
                 )?;
@@ -2367,8 +2384,18 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
 }
 
 #[inline]
-fn bloom_fpp_for_ndv(ndv: usize) -> f64 {
-    if ndv > 80_000 { 0.04 } else { BLOOM_FPP }
+fn bloom_fpp_for_col(is_hot_bloom: bool, ndv: usize) -> f64 {
+    if ndv > 80_000 {
+        0.04
+    } else if is_hot_bloom {
+        if ndv <= 16_000 {
+            HOT_BLOOM_L0_FPP
+        } else {
+            HOT_BLOOM_FPP
+        }
+    } else {
+        BLOOM_FPP
+    }
 }
 
 fn build_rg_sbbf(
@@ -2376,6 +2403,7 @@ fn build_rg_sbbf(
     base_row_off: usize,
     rg_rows: usize,
     profile: WriteProfile,
+    is_hot_bloom: bool,
     is_unique_bloom: bool,
     rg0_dict: Option<&FileDict>,
 ) -> Result<(Sbbf, bool), FormatError> {
@@ -2389,7 +2417,7 @@ fn build_rg_sbbf(
         if dict_len == 0 {
             return Ok((Sbbf::new_for_ndv(1, BLOOM_FPP), false));
         }
-        let mut sbbf = Sbbf::new_for_ndv(dict_len, bloom_fpp_for_ndv(dict_len));
+        let mut sbbf = Sbbf::new_for_ndv(dict_len, bloom_fpp_for_col(is_hot_bloom, dict_len));
         let mut had_any = false;
         let dict_vals = dict.values();
         for idx in 0..dict_len {
@@ -2417,7 +2445,7 @@ fn build_rg_sbbf(
         if non_nulls == 0 {
             return Ok((Sbbf::new_for_ndv(1, BLOOM_FPP), false));
         }
-        let mut sbbf = Sbbf::new_for_ndv(non_nulls, bloom_fpp_for_ndv(non_nulls));
+        let mut sbbf = Sbbf::new_for_ndv(non_nulls, bloom_fpp_for_col(is_hot_bloom, non_nulls));
         let had_any = insert_flat_bloom_range(f, base_row_off, end, &mut sbbf);
         return Ok((sbbf, had_any));
     }
@@ -2436,7 +2464,7 @@ fn build_rg_sbbf(
         hashes.sort_unstable();
         hashes.dedup();
     }
-    let mut sbbf = Sbbf::new_for_ndv(hashes.len(), bloom_fpp_for_ndv(hashes.len()));
+    let mut sbbf = Sbbf::new_for_ndv(hashes.len(), bloom_fpp_for_col(is_hot_bloom, hashes.len()));
     for h in hashes {
         sbbf.insert_hash(h);
     }

@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { delay, HttpResponse, http } from "msw";
 import { afterEach, expect, it, vi } from "vitest";
 import { FACET_BATCH_MS } from "@/api/facet-batch";
@@ -50,6 +50,7 @@ function answerField(
     values?: { value: string; count: number }[];
     missing?: number;
     kind?: "values" | "keys";
+    more?: boolean;
   },
 ) {
   server.use(
@@ -63,7 +64,7 @@ function answerField(
         total: values.reduce((sum, item) => sum + item.count, 0),
         missing: answer.missing ?? 0,
         values,
-        more: false,
+        more: answer.more ?? false,
       };
     }),
   );
@@ -343,4 +344,164 @@ it("shows the last counts at once when coming back to the list", async () => {
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("toggles between value picker and text mode with Aa, and auto-opens text mode for ILIKE", async () => {
+  answerField("status", STATUS);
+  const { user } = await renderApp(TRACES);
+  const status = await section(/^Status/);
+  await within(status).findByRole("checkbox", { name: "ok" });
+
+  const toggle = within(status).getByRole("button", { name: "Text filter for Status" });
+  expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await user.click(toggle);
+  expect(toggle).toHaveAttribute("aria-pressed", "true");
+  expect(within(status).getByRole("textbox", { name: "Status text" })).toBeInTheDocument();
+  expect(within(status).queryByRole("checkbox", { name: "ok" })).not.toBeInTheDocument();
+
+  await user.click(toggle);
+  expect(toggle).toHaveAttribute("aria-pressed", "false");
+  expect(await within(status).findByRole("checkbox", { name: "ok" })).toBeInTheDocument();
+
+  cleanup();
+  await renderApp(`${TRACES}&filter=${encodeURIComponent("status ILIKE '%err%'")}`);
+  const statusWithFilter = await section(/^Status/);
+  expect(
+    within(statusWithFilter).getByRole("button", { name: "Text filter for Status" }),
+  ).toHaveAttribute("aria-pressed", "true");
+  expect(within(statusWithFilter).getByRole("textbox", { name: "Status text" })).toHaveValue("err");
+});
+
+it("toggles text mode for nested map keys with Aa", async () => {
+  answerField("metadata", {
+    kind: "keys",
+    values: [{ value: "team", count: 3 }],
+  });
+  const { user } = await renderApp(TRACES);
+  await user.click(await screen.findByRole("button", { name: /^Metadata/ }));
+  await user.click(await screen.findByRole("button", { name: /^team/ }));
+
+  const meta = await section(/^Metadata/);
+  const keyToggle = within(meta).getByRole("button", { name: "Text filter for team" });
+  expect(keyToggle).toHaveAttribute("aria-pressed", "false");
+  await user.click(keyToggle);
+  expect(keyToggle).toHaveAttribute("aria-pressed", "true");
+  expect(within(meta).getByRole("textbox", { name: "team text" })).toBeInTheDocument();
+
+  await user.click(keyToggle);
+  expect(keyToggle).toHaveAttribute("aria-pressed", "false");
+  expect(within(meta).queryByRole("textbox", { name: "team text" })).not.toBeInTheDocument();
+});
+
+it("auto-opens nested map key in text mode when filter has ILIKE", async () => {
+  answerField("metadata", {
+    kind: "keys",
+    values: [{ value: "team", count: 3 }],
+  });
+  const { user } = await renderApp(
+    `${TRACES}&filter=${encodeURIComponent("metadata['team'] ILIKE '%eng%'")}`,
+  );
+  await user.click(await screen.findByRole("button", { name: /^Metadata/ }));
+  const metaWithFilter = await section(/^Metadata/);
+  expect(
+    await within(metaWithFilter).findByRole("button", { name: "Text filter for team" }),
+  ).toHaveAttribute("aria-pressed", "true");
+  expect(within(metaWithFilter).getByRole("textbox", { name: "team text" })).toHaveValue("eng");
+});
+
+it("hides value search for <= 6 values without more, and shows it for > 6 or more: true", async () => {
+  answerField("status", STATUS);
+  await renderApp(TRACES);
+  const status = await section(/^Status/);
+  await within(status).findByRole("checkbox", { name: "ok" });
+  expect(
+    within(status).queryByRole("searchbox", { name: "Search Status values" }),
+  ).not.toBeInTheDocument();
+
+  cleanup();
+  answerField("status", { ...STATUS, more: true });
+  await renderApp(TRACES);
+  expect(
+    await within(await section(/^Status/)).findByRole("searchbox", {
+      name: "Search Status values",
+    }),
+  ).toBeInTheDocument();
+
+  cleanup();
+  answerField("status", {
+    values: [
+      { value: "v1", count: 7 },
+      { value: "v2", count: 6 },
+      { value: "v3", count: 5 },
+      { value: "v4", count: 4 },
+      { value: "v5", count: 3 },
+      { value: "v6", count: 2 },
+      { value: "v7", count: 1 },
+    ],
+    more: false,
+  });
+  await renderApp(TRACES);
+  expect(
+    await within(await section(/^Status/)).findByRole("searchbox", {
+      name: "Search Status values",
+    }),
+  ).toBeInTheDocument();
+});
+
+it("resizes the filter sidebar with keyboard and persists width in localStorage", async () => {
+  answerField("status", STATUS);
+  const { user } = await renderApp(TRACES);
+  const separator = await screen.findByRole("separator", { name: "Resize filter sidebar" });
+  expect(separator).toHaveAttribute("aria-valuenow", "248");
+
+  separator.focus();
+  await user.keyboard("{ArrowRight}");
+  expect(separator).toHaveAttribute("aria-valuenow", "264");
+  expect(window.localStorage.getItem("cetra.facets.width")).toBe("264");
+
+  await user.dblClick(separator);
+  expect(separator).toHaveAttribute("aria-valuenow", "248");
+  expect(window.localStorage.getItem("cetra.facets.width")).toBe("248");
+});
+
+it("animates open/close state and unmounts the facet body after closing", async () => {
+  answerField("status", STATUS);
+  const { user } = await renderApp(TRACES);
+  const toggle = await screen.findByRole("button", { name: /^Filters/ });
+  const shell = document.querySelector("[data-slot='facet-panel-shell']");
+  expect(shell).toHaveAttribute("data-state", "open");
+  expect(shell).toHaveStyle({ width: "248px" });
+
+  await user.click(toggle);
+  expect(shell).toHaveAttribute("data-state", "closed");
+  expect(shell).toHaveStyle({ width: "0px" });
+  expect(screen.queryByRole("complementary", { name: "Filter facets" })).not.toBeInTheDocument();
+  await waitFor(() => {
+    expect(shell?.querySelector("aside")).toBeNull();
+  });
+
+  await user.click(toggle);
+  expect(shell).toHaveAttribute("data-state", "open");
+  expect(shell).toHaveStyle({ width: "248px" });
+  expect(await screen.findByRole("complementary", { name: "Filter facets" })).toBeInTheDocument();
+});
+
+it("marks the closing aside inert and resets mid-drag resizing state when closed", async () => {
+  answerField("status", STATUS);
+  const { user } = await renderApp(TRACES);
+  const toggle = await screen.findByRole("button", { name: /^Filters/ });
+  const shell = document.querySelector("[data-slot='facet-panel-shell']");
+  const aside = await screen.findByRole("complementary", { name: "Filter facets" });
+  expect(aside).not.toHaveAttribute("inert");
+
+  const separator = screen.getByRole("separator", { name: "Resize filter sidebar" });
+  fireEvent.pointerDown(separator, { clientX: 248, pointerId: 1 });
+  expect(shell).toHaveClass("transition-none");
+
+  await user.click(toggle);
+  expect(shell?.querySelector("aside")).toHaveAttribute("inert");
+  expect(shell).not.toHaveClass("transition-none");
+  await waitFor(() => {
+    expect(shell?.querySelector("aside")).toBeNull();
+  });
 });

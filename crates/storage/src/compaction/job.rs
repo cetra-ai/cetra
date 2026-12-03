@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use cetra_column::{Batch, CancelToken, Column, FlatData, ScalarValue};
 use cetra_core::schema::spans;
 use cetra_format::{
-    ChunkPackBuilder, FormatError, PackWriteOptions, TaskExecutor,
+    CetraFileMeta, ChunkPackBuilder, FormatError, PackWriteOptions, TaskExecutor,
     gdpr_rewrite_single_file_streaming,
 };
 use cetra_query::tombstone::{TombstoneTable, covered_predicate};
@@ -554,6 +554,7 @@ impl Compactor {
 
         // 3. Every slice, in order.
         let mut add: Vec<FileMeta> = Vec::new();
+        let mut warm_metas: Vec<(FileId, Arc<CetraFileMeta>)> = Vec::new();
         let mut sources: Vec<(FileId, FileId)> = Vec::new();
         let mut unstage: Vec<String> = Vec::new();
         let mut output_bytes = 0_u64;
@@ -800,6 +801,7 @@ impl Compactor {
                 deletions_applied_seq: known,
                 pack: pack_meta,
             });
+            warm_metas.push((id, summary.cetra_meta));
 
             if job.table == FileTable::Spans {
                 let Some((traces_path, traces_id)) = traces else {
@@ -834,6 +836,7 @@ impl Compactor {
                     deletions_applied_seq: known,
                     pack: None,
                 });
+                warm_metas.push((traces_id, written.cetra_meta));
                 sources.push((traces_id, id));
             }
         }
@@ -867,8 +870,17 @@ impl Compactor {
             ..CatalogEdit::default()
         };
         let published = Arc::clone(&self.published);
+        let metadata_cache = Arc::clone(&self.merge.qe_runtime.metadata_cache);
+        let mut replaced_ids: Vec<FileId> = job.inputs.iter().map(|file| file.id).collect();
+        replaced_ids.extend_from_slice(&traces_ids);
         self.committer
             .commit(&edit, move |catalog| {
+                for id in replaced_ids {
+                    metadata_cache.invalidate_file(id);
+                }
+                for (id, meta) in warm_metas {
+                    metadata_cache.insert_cetra(id, meta);
+                }
                 publish_catalog(&published, catalog);
             })
             .await?;
@@ -1113,6 +1125,7 @@ impl Compactor {
         };
 
         let mut add: Vec<FileMeta> = Vec::new();
+        let mut warm_metas: Vec<(FileId, Arc<CetraFileMeta>)> = Vec::new();
         let mut sources: Vec<(FileId, FileId)> = Vec::new();
         let mut unstage: Vec<String> = Vec::new();
         let mut output_bytes = 0_u64;
@@ -1215,6 +1228,7 @@ impl Compactor {
                 deletions_applied_seq: known,
                 pack: None,
             });
+            warm_metas.push((new_traces_id, written_traces.cetra_meta));
             sources.push((new_traces_id, new_id));
         }
 
@@ -1240,8 +1254,17 @@ impl Compactor {
             ..CatalogEdit::default()
         };
         let published = Arc::clone(&self.published);
+        let metadata_cache = Arc::clone(&self.merge.qe_runtime.metadata_cache);
+        let mut replaced_ids: Vec<FileId> = vec![old_file.id];
+        replaced_ids.extend_from_slice(&traces_ids);
         self.committer
             .commit(&edit, move |catalog| {
+                for id in replaced_ids {
+                    metadata_cache.invalidate_file(id);
+                }
+                for (id, meta) in warm_metas {
+                    metadata_cache.insert_cetra(id, meta);
+                }
                 publish_catalog(&published, catalog);
             })
             .await?;
@@ -2623,5 +2646,80 @@ pub(crate) mod tests {
         // Tight memory (< 256 MiB per active job) forces 1T even with idle threads.
         assert_eq!(compute_compaction_write_threads(4, 4, 1, 128 * MIB), 1);
         assert_eq!(compute_compaction_write_threads(4, 4, 2, 400 * MIB), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn compaction_warms_metadata_cache_for_new_l1_files_and_evicts_inputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = config_in(dir.path(), quiet_compaction(2), Duration::from_secs(3_600));
+        let storage = Storage::open(config).await.unwrap();
+        for index in 0..2_u8 {
+            let base = at(10, 0, 0) + i64::from(index) * 60 * 1_000_000_000;
+            storage
+                .append_spans(
+                    project(),
+                    span_rows(&[span_row(
+                        index.into(),
+                        10 + index,
+                        base,
+                        base + 1_000_000_000,
+                    )]),
+                )
+                .await
+                .unwrap();
+            storage.flush_now(Duration::from_secs(15)).await.unwrap();
+        }
+
+        let old_spans = storage.catalog_files(crate::wal::Table::Spans);
+        let old_traces = storage.catalog_files(FileTable::Traces);
+        assert_eq!(old_spans.len(), 2);
+        assert_eq!(old_traces.len(), 2);
+        for file in old_spans.iter().chain(old_traces.iter()) {
+            assert!(
+                storage
+                    .qe_runtime
+                    .metadata_cache
+                    .get_cetra(file.id)
+                    .is_some(),
+                "pre-compaction L0 file {} must be in MetadataCache",
+                file.path
+            );
+        }
+
+        let report = storage.compact(at(11, 0, 0)).await.unwrap();
+        assert_eq!(report.jobs, 1);
+        assert_eq!(report.failed, 0);
+
+        for file in old_spans.iter().chain(old_traces.iter()) {
+            assert!(
+                storage
+                    .qe_runtime
+                    .metadata_cache
+                    .get_cetra(file.id)
+                    .is_none(),
+                "replaced L0 file {} must be evicted from MetadataCache",
+                file.path
+            );
+        }
+
+        let new_spans = storage.catalog_files(crate::wal::Table::Spans);
+        let new_traces = storage.catalog_files(FileTable::Traces);
+        assert_eq!(new_spans.len(), 1);
+        assert_eq!(new_traces.len(), 1);
+        assert_eq!(new_spans[0].level, 1);
+        assert_eq!(new_traces[0].level, 1);
+        for file in new_spans.iter().chain(new_traces.iter()) {
+            assert!(
+                storage
+                    .qe_runtime
+                    .metadata_cache
+                    .get_cetra(file.id)
+                    .is_some(),
+                "compacted L1 file {} must be pre-warmed in MetadataCache",
+                file.path
+            );
+        }
+
+        storage.shutdown().await.unwrap();
     }
 }

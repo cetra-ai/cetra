@@ -1,12 +1,11 @@
 ---
-import Agents from "../marketing/home/Agents.astro";
+import AgentEra from "../marketing/home/AgentEra.astro";
 import Chapters from "../marketing/home/Chapters.astro";
 import ClosingCta from "../marketing/home/ClosingCta.astro";
 import CloudOrSelfHost from "../marketing/home/CloudOrSelfHost.astro";
-import CodingAgents from "../marketing/home/CodingAgents.astro";
-import DataOwnership from "../marketing/home/DataOwnership.astro";
 import Faq from "../marketing/home/Faq.astro";
 import Hero from "../marketing/home/Hero.astro";
+import HomeCompare from "../marketing/home/HomeCompare.astro";
 import Integrations from "../marketing/home/Integrations.astro";
 import ProofStrip from "../marketing/home/ProofStrip.astro";
 import Speed from "../marketing/home/Speed.astro";
@@ -16,18 +15,17 @@ import MarketingLayout from "../marketing/layouts/MarketingLayout.astro";
 
 <MarketingLayout
   title="cetra"
-  description="Open-source LLM observability and evaluation in one binary. Run it on your server in a minute, or use cetra Cloud."
+  description="Open-source LLM observability in one Rust binary. 27× faster ingest, 100 MiB RAM, zero ClickHouse or Redis. Self-host free or use cetra Cloud."
   route="/"
 >
   <Hero />
   <ProofStrip />
-  <Stack />
-  <Speed />
   <Chapters />
-  <CodingAgents />
-  <Agents />
+  <Speed />
+  <Stack />
+  <AgentEra />
+  <HomeCompare />
   <Integrations />
-  <DataOwnership />
   <CloudOrSelfHost />
   <Faq />
   <ClosingCta />

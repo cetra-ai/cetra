@@ -1,0 +1,488 @@
+---
+import Button from "../components/Button.astro";
+import CopyCommand from "../components/CopyCommand.astro";
+import LiveEmbed from "../components/LiveEmbed.astro";
+import Section from "../components/Section.astro";
+import SectionHeading from "../components/SectionHeading.astro";
+import { CODING_COST_EMBED_ROUTE } from "../data/embeds.mjs";
+
+const CODING_AGENTS = [
+  "Claude Code",
+  "Codex",
+  "Gemini CLI",
+  "GitHub Copilot",
+  "OpenCode",
+  "Goose",
+  "+4 more",
+] as const;
+
+const SETUP_COMMAND = [
+  {
+    label: "One command",
+    command: "cetra agents setup",
+  },
+] as const;
+
+const MCP_INIT_COMMAND = [
+  {
+    label: "Wire up your repo",
+    command: "npx @cetra-ai/cli init",
+  },
+] as const;
+
+const MCP_PRESETS = [
+  {
+    id: "failed",
+    label: "Failed traces",
+    title: "claude · support-bot",
+    lines: [
+      { kind: "user", text: "Which traces failed most in the last day?" },
+      { kind: "tool", text: "cetra · query_sql" },
+      {
+        kind: "out",
+        text: "SELECT name, count(*) AS failed FROM traces WHERE status = 'error' AND start_time > now() - INTERVAL '1 day' GROUP BY name ORDER BY failed DESC LIMIT 3",
+      },
+      { kind: "out", text: "refund-agent 14 · billing-lookup 9 · handoff 4" },
+      { kind: "tool", text: "cetra · get_trace" },
+      {
+        kind: "out",
+        text: 'refund-agent · tool "issue_refund" returned 422: amount above the limit',
+      },
+      {
+        kind: "agent",
+        text: "refund-agent fails when the refund is above the limit. The tool returns 422 and the agent retries with the same amount. I can add a check before the call.",
+      },
+    ],
+  },
+  {
+    id: "cost",
+    label: "Cost spike",
+    title: "claude · invoice-pipeline",
+    lines: [
+      { kind: "user", text: "Why did our LLM spend double since 9am?" },
+      { kind: "tool", text: "cetra · query_sql" },
+      {
+        kind: "out",
+        text: "SELECT name, round(sum(total_cost), 2) AS usd, count(*) AS calls FROM spans WHERE start_time > now() - INTERVAL '4 hours' GROUP BY name ORDER BY usd DESC LIMIT 3",
+      },
+      { kind: "out", text: "extract-invoice $84.20 (14,120) · classify $6.10 · summarize $3.40" },
+      { kind: "tool", text: "cetra · get_issue" },
+      {
+        kind: "out",
+        text: "Issue #42 · Schema check failed twice · 612 occurrences since release v1.8.2",
+      },
+      {
+        kind: "agent",
+        text: "v1.8.2 changed the vat_number schema to required, triggering 3× retries on non-EU invoices. Reverting that field to optional cuts hourly spend by 61%.",
+      },
+    ],
+  },
+  {
+    id: "latency",
+    label: "Slow tool calls",
+    title: "cursor · voice-desk",
+    lines: [
+      { kind: "user", text: "Which tool is causing p95 latency over 3 s on voice turns?" },
+      { kind: "tool", text: "cetra · query_sql" },
+      {
+        kind: "out",
+        text: "SELECT name, quantile(0.95)(duration_ms) AS p95_ms FROM spans WHERE kind = 'tool' AND start_time > now() - INTERVAL '6 hours' GROUP BY name ORDER BY p95_ms DESC LIMIT 3",
+      },
+      { kind: "out", text: "check_availability 1840 ms · lookup_caller 120 ms · book_slot 95 ms" },
+      { kind: "tool", text: "cetra · get_trace" },
+      {
+        kind: "out",
+        text: "voice-turn 3.10 s · check_availability waited 1.84 s (no cache header)",
+      },
+      {
+        kind: "agent",
+        text: "check_availability accounts for 59% of turn latency because every caller turn hits the upstream calendar API uncached. I can add a 30 s slot cache.",
+      },
+    ],
+  },
+] as const;
+
+const PREFIX: Record<string, string> = {
+  user: "You: ",
+  tool: "Tool call: ",
+  out: "Result: ",
+  agent: "Agent: ",
+};
+---
+
+<Section tone="ink" pad="md" hairline labelledby="agent-era-title">
+  <SectionHeading
+    eyebrow="Built for agents"
+    title="Track your coding agents. Let them debug production."
+    id="agent-era-title"
+    lede="Measure what coding agents cost per engineer and repository, and give those same agents read-only SQL and trace access over MCP."
+  />
+
+  <div class="bento">
+    <article class="bento-card">
+      <div class="card-head">
+        <p class="eyebrow">Coding agents</p>
+        <h3>See what your coding agents cost.</h3>
+        <p class="muted desc">
+          Every turn, model call and tool call with tokens and API-equivalent spend per person, repository and branch. Use <code>--no-content</code> to omit prompts.
+        </p>
+      </div>
+
+      <ul class="agent-chips" role="list">
+        {CODING_AGENTS.map((name) => <li class="agent-chip">{name}</li>)}
+      </ul>
+
+      <div class="setup-cmd">
+        <CopyCommand id="agents-setup" commands={SETUP_COMMAND} />
+      </div>
+
+      <div class="card-visual">
+        <LiveEmbed
+          id="coding-cost-embed"
+          iframeTitle="Coding agents cost per repository"
+          label="Coding agents"
+          lazy
+          height={292}
+        />
+      </div>
+
+      <div class="card-links">
+        <Button href="/docs/integrations/claude-code/" variant="ghost">Set up Claude Code →</Button>
+      </div>
+    </article>
+
+    <article class="bento-card">
+      <div class="card-head">
+        <p class="eyebrow">MCP and SQL</p>
+        <h3>Your agents can read production too.</h3>
+        <p class="muted desc">
+          Point Claude Code, Cursor or any streamable-HTTP MCP client at cetra to search traces, run read-only SQL and inspect issues—or run the CLI wizard in your repo.
+        </p>
+      </div>
+
+      <div class="presets" role="tablist" aria-label="Example MCP queries" data-mcp-presets>
+        {
+          MCP_PRESETS.map((preset, i) => (
+            <button
+              type="button"
+              role="tab"
+              id={`mcp-tab-${preset.id}`}
+              aria-controls={`mcp-panel-${preset.id}`}
+              aria-selected={i === 0 ? "true" : "false"}
+              tabindex={i === 0 ? 0 : -1}
+              class="preset-btn"
+            >
+              {preset.label}
+            </button>
+          ))
+        }
+      </div>
+
+      <div class="term-wrap" data-mcp-panels>
+        {
+          MCP_PRESETS.map((preset, i) => (
+            <figure
+              class="term"
+              id={`mcp-panel-${preset.id}`}
+              role="tabpanel"
+              aria-labelledby={`mcp-tab-${preset.id}`}
+              hidden={i !== 0}
+            >
+              <div class="term-bar">
+                <span class="term-dot" aria-hidden="true"></span>
+                <span class="term-dot" aria-hidden="true"></span>
+                <span class="term-dot" aria-hidden="true"></span>
+                <span class="term-title">{preset.title}</span>
+              </div>
+              <div class="term-body">
+                {preset.lines.map((line, idx) => (
+                  <p class:list={["line", `line--${line.kind}`]} style={`--idx: ${idx}`}>
+                    {line.kind === "user" && (
+                      <span class="mark" aria-hidden="true">
+                        ›
+                      </span>
+                    )}
+                    {line.kind === "tool" && (
+                      <span class="mark" aria-hidden="true">
+                        ⏺
+                      </span>
+                    )}
+                    <span class="visually-hidden">{PREFIX[line.kind]}</span>
+                    <span>{line.text}</span>
+                  </p>
+                ))}
+              </div>
+            </figure>
+          ))
+        }
+      </div>
+
+      <div class="mcp-connect">
+        <div class="setup-cmd">
+          <CopyCommand id="mcp-init" commands={MCP_INIT_COMMAND} />
+        </div>
+        <div class="mcp-meta">
+          <span class="mcp-chip">Streamable HTTP MCP</span>
+          <span class="mcp-chip">Read-only SQL</span>
+          <span class="mcp-chip">Docs MCP: cetra.sh/mcp</span>
+        </div>
+      </div>
+
+      <div class="card-links">
+        <Button href="/docs/platform/mcp/" variant="ghost">Read the MCP docs →</Button>
+        <Button href="/docs/get-started/coding-agent/" variant="ghost">Onboard with AI →</Button>
+      </div>
+    </article>
+  </div>
+</Section>
+
+<style>
+  .bento {
+    margin-top: var(--space-6);
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-5);
+    align-items: stretch;
+  }
+  .bento-card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    padding: var(--space-6);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--line);
+    background: var(--surface);
+    min-width: 0;
+  }
+  .card-head h3 {
+    font-size: var(--text-xl);
+    margin-top: var(--space-2);
+  }
+  .desc {
+    margin-top: var(--space-2);
+    font-size: var(--text-sm);
+  }
+  .agent-chips {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+  .agent-chip {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--fg);
+    padding: 0.25rem 0.65rem;
+    border-radius: 999px;
+    border: 1px solid var(--line-strong);
+    background: var(--c-ink);
+  }
+  .setup-cmd :global(.panel) {
+    padding: 0.5rem var(--space-4);
+  }
+  .presets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+  .preset-btn {
+    font: inherit;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--fg-muted);
+    background: var(--c-ink);
+    border: 1px solid var(--line-strong);
+    border-radius: 999px;
+    padding: 0.35rem 0.8rem;
+    cursor: pointer;
+    transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  }
+  .preset-btn:hover {
+    color: var(--fg);
+    border-color: var(--fg-muted);
+  }
+  .preset-btn[aria-selected="true"] {
+    background: color-mix(in srgb, var(--accent) 16%, var(--c-ink));
+    border-color: var(--accent);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .term-wrap {
+    display: flex;
+  }
+  .term {
+    margin: 0;
+    width: 100%;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-lg);
+    background: var(--c-ink-0);
+    box-shadow: var(--shadow-panel);
+    overflow: hidden;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    line-height: 1.65;
+    display: flex;
+    flex-direction: column;
+  }
+  .term[hidden] {
+    display: none;
+  }
+  .term-bar {
+    height: 36px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding-inline: var(--space-4);
+    border-bottom: 1px solid var(--c-line);
+    background: var(--c-ink-3);
+    color: var(--c-stone-400);
+  }
+  .term-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--c-line-strong);
+  }
+  .term-title {
+    margin-left: var(--space-2);
+  }
+  .term-body {
+    padding: var(--space-4) var(--space-5);
+    display: grid;
+    gap: var(--space-2);
+    overflow-x: auto;
+    align-content: start;
+  }
+  .line {
+    display: flex;
+    gap: var(--space-2);
+    white-space: pre-wrap;
+    color: var(--c-stone-300);
+  }
+  .term-wrap.is-armed .line {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  .term-wrap.is-armed.is-revealed .line {
+    animation: line-in 0.28s ease both;
+    animation-delay: calc(var(--idx) * 65ms);
+  }
+  @keyframes line-in {
+    from {
+      opacity: 0;
+      transform: translateY(3px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+  .line--user {
+    color: var(--c-paper);
+    font-weight: 500;
+  }
+  .line--tool {
+    color: var(--c-teal-light);
+  }
+  .line--out {
+    color: var(--c-stone-400);
+    padding-left: var(--space-4);
+  }
+  .line--agent {
+    color: var(--c-paper);
+    padding-top: var(--space-1);
+  }
+  .mark {
+    flex: none;
+  }
+  .mcp-connect {
+    display: grid;
+    gap: var(--space-3);
+    margin-top: auto;
+  }
+  .mcp-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+  .mcp-chip {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--fg-muted);
+    padding: 0.25rem 0.65rem;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--c-ink);
+  }
+  .card-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    margin-left: -0.4rem;
+    padding-top: var(--space-1);
+  }
+  @media (max-width: 980px) {
+    .bento {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  @media (max-width: 640px) {
+    .bento-card {
+      padding: var(--space-4);
+    }
+  }
+</style>
+
+<script>
+  import { CODING_COST_EMBED_ROUTE } from "../data/embeds.mjs";
+  import { mountEmbedHost } from "../lib/embed-host";
+  import { wireTabs } from "../lib/tabs";
+
+  const codingEmbed = document.getElementById("coding-cost-embed");
+  if (codingEmbed) {
+    mountEmbedHost(codingEmbed, {
+      key: "coding-cost",
+      path: CODING_COST_EMBED_ROUTE.path,
+      label: "Coding agents",
+      caption: "",
+    });
+  }
+
+  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const tablist = document.querySelector<HTMLElement>("[data-mcp-presets]");
+  const wrap = document.querySelector<HTMLElement>("[data-mcp-panels]");
+  if (tablist && wrap) {
+    const tabs = Array.from(tablist.querySelectorAll<HTMLElement>('[role="tab"]'));
+    const panels = Array.from(wrap.querySelectorAll<HTMLElement>('[role="tabpanel"]'));
+    wireTabs(tabs, panels);
+
+    if (!reduced && "IntersectionObserver" in window) {
+      wrap.classList.add("is-armed");
+      const reveal = () => {
+        wrap.classList.remove("is-revealed");
+        window.requestAnimationFrame(() => {
+          window.requestAnimationFrame(() => {
+            wrap.classList.add("is-revealed");
+          });
+        });
+      };
+
+      const observer = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((entry) => entry.isIntersecting)) {
+            observer.disconnect();
+            reveal();
+          }
+        },
+        { threshold: 0.35, rootMargin: "0px 0px -8% 0px" },
+      );
+      observer.observe(wrap);
+
+      for (const tab of tabs) {
+        tab.addEventListener("click", reveal);
+      }
+    }
+  }
+</script>

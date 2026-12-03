@@ -1,0 +1,358 @@
+---
+import { DEFAULT_DEMO_ORIGIN } from "../data/embeds.mjs";
+import { CLOUD } from "../site";
+
+interface Props {
+  id: string;
+  iframeTitle: string;
+  label: string;
+  caption?: string;
+  /** True for below-the-fold embeds (Showcase, Coding agents); false for Hero. */
+  lazy?: boolean;
+  /** Desktop viewport height in CSS px (default 560). */
+  height?: number;
+  /** Mobile (< 768px) viewport height in CSS px (defaults to `height`). */
+  mobileHeight?: number;
+  /** Minimum iframe width on mobile (< 768px) in CSS px; stage scrolls horizontally when wider than viewport. */
+  mobileMinWidth?: number;
+  /** Caption alignment on wide screens ("center" | "start"). */
+  captionAlign?: "center" | "start";
+}
+
+const {
+  id,
+  iframeTitle,
+  label,
+  caption = "",
+  lazy = false,
+  height = 560,
+  mobileHeight,
+  mobileMinWidth,
+  captionAlign = "center",
+} = Astro.props;
+
+const envDemoUrl = import.meta.env.PUBLIC_DEMO_URL;
+const demoOrigin =
+  typeof envDemoUrl === "string" && envDemoUrl !== "" ? envDemoUrl : DEFAULT_DEMO_ORIGIN;
+
+const styleVars = [
+  `--embed-height: ${height}px`,
+  mobileHeight !== undefined ? `--embed-mobile-height: ${mobileHeight}px` : null,
+  mobileMinWidth !== undefined ? `--embed-mobile-min-width: ${mobileMinWidth}px` : null,
+]
+  .filter(Boolean)
+  .join("; ");
+---
+
+<div
+  class="live-embed"
+  id={id}
+  data-live-embed
+  data-demo-origin={demoOrigin}
+  data-embed-lazy={lazy ? "true" : "false"}
+  style={styleVars}
+>
+  <figure class="embed-frame">
+    <div class="bar">
+      <span class="dot" aria-hidden="true"></span>
+      <span class="dot" aria-hidden="true"></span>
+      <span class="dot" aria-hidden="true"></span>
+      <span class="label" data-embed-label>{label}</span>
+      <span class="spacer" aria-hidden="true"></span>
+      <span class="live-pill" aria-hidden="true">
+        <span class="live-dot"></span>
+        Interactive
+      </span>
+    </div>
+    <div class="embed-stage-wrap">
+      <div class="embed-loader" aria-hidden="true">
+        <span class="embed-pulse"></span>
+      </div>
+      <div class="embed-stage">
+        <iframe
+          class="embed-iframe"
+          data-embed-iframe
+          title={iframeTitle}
+          allow="clipboard-write"
+        ></iframe>
+      </div>
+      <div class="embed-toast" data-embed-toast role="status" aria-live="polite" hidden>
+        <span class="embed-toast-text">Preview only</span>
+        <span class="embed-toast-sep" aria-hidden="true">—</span>
+        <a
+          class="embed-toast-cta"
+          href={CLOUD.signup}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          Start free →
+        </a>
+        <button
+          type="button"
+          class="embed-toast-close"
+          data-embed-toast-close
+          aria-label="Dismiss notice"
+        >
+          ×
+        </button>
+      </div>
+    </div>
+  </figure>
+  <p
+    class:list={["embed-caption", captionAlign === "start" && "embed-caption--start"]}
+    data-embed-caption
+  >
+    {caption}
+  </p>
+</div>
+
+<style>
+  .live-embed {
+    width: 100%;
+  }
+  .embed-frame {
+    width: 100%;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-lg);
+    background: oklch(0.176 0.014 258.4);
+    box-shadow:
+      var(--shadow-panel),
+      0 0 0 1px rgb(45 212 191 / 0.06);
+    overflow: hidden;
+    margin: 0;
+  }
+  .bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 36px;
+    padding-inline: var(--space-4);
+    border-bottom: 1px solid var(--line);
+    background: var(--c-ink-3);
+  }
+  .dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--line-strong);
+    flex-shrink: 0;
+  }
+  .label {
+    margin-left: var(--space-3);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--fg-muted);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .spacer {
+    flex: 1;
+    min-width: var(--space-2);
+  }
+  .live-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--fg-muted);
+    opacity: 0;
+    transition: opacity 0.2s ease;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .live-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+  .embed-stage-wrap {
+    position: relative;
+    width: 100%;
+    height: var(--embed-height, 560px);
+    background: oklch(0.176 0.014 258.4);
+  }
+  .embed-loader {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+    transition: opacity 0.2s ease, visibility 0.2s ease;
+  }
+  .embed-pulse {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 0 0 rgb(45 212 191 / 0.45);
+    animation: embed-pulse 1.5s ease-in-out infinite;
+  }
+  @keyframes embed-pulse {
+    0%,
+    100% {
+      opacity: 0.45;
+      transform: scale(0.9);
+      box-shadow: 0 0 0 0 rgb(45 212 191 / 0.4);
+    }
+    50% {
+      opacity: 1;
+      transform: scale(1.1);
+      box-shadow: 0 0 0 8px rgb(45 212 191 / 0);
+    }
+  }
+  .live-embed[data-embed-ready="true"] .embed-loader {
+    opacity: 0;
+    visibility: hidden;
+  }
+  .embed-stage {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+  }
+  .embed-iframe {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    border: 0;
+    background: oklch(0.176 0.014 258.4);
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity 0.22s ease;
+  }
+  .live-embed[data-embed-ready="true"] .embed-iframe {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+  }
+  .live-embed[data-embed-ready="true"][data-embed-switching="true"] .embed-iframe {
+    opacity: 0.28;
+    transition: opacity 0.12s ease;
+  }
+  .live-embed[data-embed-ready="true"] .live-pill {
+    opacity: 1;
+  }
+  .embed-toast {
+    position: absolute;
+    bottom: 14px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 20;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    max-width: calc(100% - 24px);
+    padding: 7px 10px 7px 14px;
+    border: 1px solid var(--line-strong);
+    border-radius: 999px;
+    background: color-mix(in oklab, var(--c-ink-3) 94%, black);
+    box-shadow:
+      0 10px 28px rgb(0 0 0 / 0.5),
+      0 0 0 1px rgb(45 212 191 / 0.14);
+    font-size: var(--text-xs);
+    line-height: 1.2;
+    white-space: nowrap;
+    animation: embed-toast-in 0.16s ease-out;
+  }
+  .embed-toast[hidden] {
+    display: none;
+  }
+  .embed-toast-text {
+    color: var(--fg-muted);
+  }
+  .embed-toast-sep {
+    color: var(--fg-muted);
+    opacity: 0.55;
+  }
+  .embed-toast-cta {
+    color: var(--accent);
+    font-weight: 500;
+    text-decoration: none;
+  }
+  .embed-toast-cta:hover {
+    text-decoration: underline;
+  }
+  .embed-toast-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-left: 2px;
+    padding: 0 4px;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--fg-muted);
+    font-size: 14px;
+    line-height: 1;
+    cursor: pointer;
+  }
+  .embed-toast-close:hover {
+    color: var(--fg);
+  }
+  @keyframes embed-toast-in {
+    from {
+      opacity: 0;
+      transform: translate(-50%, 6px);
+    }
+    to {
+      opacity: 1;
+      transform: translate(-50%, 0);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .embed-pulse,
+    .embed-toast {
+      animation: none;
+    }
+    .embed-iframe,
+    .live-embed[data-embed-ready="true"][data-embed-switching="true"] .embed-iframe {
+      transition: none;
+    }
+  }
+  .embed-caption {
+    margin-top: var(--space-3);
+    min-height: 1.5em;
+    text-align: center;
+    font-size: var(--text-sm);
+    color: var(--fg-muted);
+  }
+  .embed-caption:empty {
+    display: none;
+  }
+  @media (min-width: 960px) {
+    .embed-caption--start {
+      text-align: left;
+    }
+  }
+  @media (width < 768px) {
+    .live-pill {
+      display: none;
+    }
+    .embed-stage-wrap {
+      height: var(--embed-mobile-height, var(--embed-height, 560px));
+    }
+    .embed-stage {
+      overflow-x: auto;
+      overflow-y: hidden;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: thin;
+      scrollbar-color: var(--line-strong) transparent;
+    }
+    .embed-iframe {
+      position: relative;
+      inset: auto;
+      display: block;
+      width: 100%;
+      min-width: var(--embed-mobile-min-width, 100%);
+      height: 100%;
+    }
+  }
+</style>

@@ -65,6 +65,13 @@ it("shows the per-version table", async () => {
   expect(within(row).getByText("n = 4")).toBeInTheDocument();
   expect(within(rowOf(table, "v1")).getByText("0%")).toBeInTheDocument();
   expect(within(table).getByRole("columnheader", { name: "quality" })).toBeInTheDocument();
+  expect(within(table).getByRole("columnheader", { name: "Version" })).not.toHaveClass(
+    "text-right",
+  );
+  expect(within(row).getByText("v2").closest("td")).not.toHaveClass("num");
+  for (const header of ["Spans", "Traces", "Error rate", "Avg cost", "p50", "p95", "quality"]) {
+    expect(within(table).getByRole("columnheader", { name: header })).toHaveClass("text-right");
+  }
 });
 
 it("changes the window of the query", async () => {

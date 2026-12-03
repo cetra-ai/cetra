@@ -27,6 +27,7 @@ import { useProject } from "@/components/shell/project-context";
 import { Button } from "@/components/ui/button";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { Skeleton } from "@/components/ui/skeleton";
+import { isEmbedMode } from "@/lib/embed";
 import {
   blockedMessages,
   type Column,
@@ -61,6 +62,10 @@ type PlaygroundSearch = {
   trace?: string;
   span?: string;
   run?: string;
+  /** Optional JSON-encoded Record<string, string> pre-filling template variables (<= 10 keys, each <= 200 chars). */
+  vars?: Record<string, string>;
+  /** Embed-mode only: when 1, triggers `runAll()` once all columns finish loading. */
+  autorun?: 1;
 };
 
 const COLUMN_LIMIT = 4;
@@ -75,6 +80,10 @@ type Check = ReturnType<typeof toRunRequest>;
 /** The check of a pinned column whose version is not loaded yet. */
 const NOT_LOADED: Check = { ok: false, errors: {} };
 const SEARCH_TEXT_MAX = 200;
+const FORBIDDEN_VAR_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const VARS_MAX_KEYS = 10;
+const VAR_KEY_MAX = 100;
+const VAR_VALUE_MAX = 200;
 const VIEWER_REASON = "Only members can run the playground";
 const NO_CONNECTION_REASON =
   "Add an LLM connection in organization settings to run the playground.";
@@ -100,7 +109,43 @@ function parsePlaygroundSearch(search: Record<string, unknown>): PlaygroundSearc
     trace: typeof search.trace === "string" ? hexId(search.trace, 32) : undefined,
     span: typeof search.span === "string" ? hexId(search.span, 16) : undefined,
     run: typeof search.run === "string" ? hexId(search.run, 32) : undefined,
+    vars: parseSearchVars(search.vars),
+    autorun: isEmbedMode() && (search.autorun === 1 || search.autorun === "1") ? 1 : undefined,
   };
+}
+
+function parseSearchVars(value: unknown): Record<string, string> | undefined {
+  let raw: unknown = value;
+  if (typeof value === "string") {
+    try {
+      raw = JSON.parse(value);
+    } catch {
+      return undefined;
+    }
+  }
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return undefined;
+  }
+  const entries = Object.entries(raw);
+  if (entries.length > VARS_MAX_KEYS) {
+    return undefined;
+  }
+  const parsed: Record<string, string> = {};
+  let count = 0;
+  for (const [key, val] of entries) {
+    if (
+      key.length === 0 ||
+      key.length > VAR_KEY_MAX ||
+      FORBIDDEN_VAR_KEYS.has(key) ||
+      typeof val !== "string" ||
+      val.length > VAR_VALUE_MAX
+    ) {
+      continue;
+    }
+    parsed[key] = val;
+    count += 1;
+  }
+  return count > 0 ? parsed : undefined;
 }
 
 function searchText(value: unknown): string | undefined {
@@ -198,6 +243,9 @@ function withoutFieldErrors(runs: Record<string, RunState>): Record<string, RunS
 /** The draft stored for this project, with connections that no longer exist reset to the first. */
 function initialDraft(key: string, connections: readonly Connection[]): Draft {
   const firstId = connections[0]?.id;
+  if (isEmbedMode()) {
+    return emptyDraft(firstId);
+  }
   const stored = loadDraft(key);
   if (stored === undefined) {
     return emptyDraft(firstId);
@@ -477,6 +525,8 @@ function PlaygroundWorkspace({
   const frame = useRef<(() => void) | undefined>(undefined);
   // Counts the loads that replace the draft: the editor starts over with the loaded entries.
   const [loadKey, setLoadKey] = useState(0);
+  const [autoRunPending, setAutoRunPending] = useState(false);
+  const runAllRef = useRef<() => void>(() => {});
   const loadedRun = useRef<string | undefined>(undefined);
   const loadedSource = useRef<string | undefined>(undefined);
   const draftRef = useRef(draft);
@@ -511,7 +561,7 @@ function PlaygroundWorkspace({
   // A loaded source replaces an empty draft at once, and a draft with content after the user's yes.
   const applyLoaded = useCallback(
     (loaded: Loaded) => {
-      if (isBlankDraft(draftRef.current)) {
+      if (isEmbedMode() || isBlankDraft(draftRef.current)) {
         replaceWith(loaded);
       } else {
         setReplacing(loaded);
@@ -557,6 +607,8 @@ function PlaygroundWorkspace({
     compare: compareVersion,
     trace: traceId,
     span: spanId,
+    vars: searchVars,
+    autorun: searchAutorun,
   } = search;
   const sourceKey = urlSourceKey(searchPrompt, promptVersion, traceId, spanId, compareVersion);
   useEffect(() => {
@@ -590,9 +642,27 @@ function PlaygroundWorkspace({
     setOpening(status);
     setOpenError(undefined);
     void load
-      .then(applyLoaded, (error: unknown) => {
-        setOpenError(problemMessage(error, SOURCE_OPEN_FAILED));
-      })
+      .then(
+        (loaded) => {
+          const next =
+            searchVars === undefined
+              ? loaded
+              : {
+                  ...loaded,
+                  draft: {
+                    ...loaded.draft,
+                    variables: { ...loaded.draft.variables, ...searchVars },
+                  },
+                };
+          applyLoaded(next);
+          if (isEmbedMode() && searchAutorun === 1) {
+            setAutoRunPending(true);
+          }
+        },
+        (error: unknown) => {
+          setOpenError(problemMessage(error, SOURCE_OPEN_FAILED));
+        },
+      )
       .finally(() => {
         setOpening(undefined);
         if (mounted.current) {
@@ -604,6 +674,8 @@ function PlaygroundWorkspace({
               compare: undefined,
               trace: undefined,
               span: undefined,
+              vars: undefined,
+              autorun: undefined,
             }),
             replace: true,
           });
@@ -616,6 +688,8 @@ function PlaygroundWorkspace({
     compareVersion,
     traceId,
     spanId,
+    searchVars,
+    searchAutorun,
     queryClient,
     org,
     project,
@@ -629,7 +703,9 @@ function PlaygroundWorkspace({
     const next = pendingSave.current;
     if (next !== undefined) {
       pendingSave.current = undefined;
-      saveDraft(projectKey, next);
+      if (!isEmbedMode()) {
+        saveDraft(projectKey, next);
+      }
     }
   }, [projectKey]);
 
@@ -1107,6 +1183,19 @@ function PlaygroundWorkspace({
     }
   }
 
+  runAllRef.current = runAll;
+  const allColumnsReady =
+    opening === undefined &&
+    draft.columns.length > 0 &&
+    reasons.every((reason) => reason === undefined);
+
+  useEffect(() => {
+    if (autoRunPending && allColumnsReady) {
+      setAutoRunPending(false);
+      runAllRef.current();
+    }
+  }, [autoRunPending, allColumnsReady]);
+
   // Ctrl/Cmd+Enter anywhere on the page runs every model, unless a run is going or Run is disabled.
   function onShortcut(event: KeyboardEvent<HTMLDivElement>) {
     if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || event.altKey) {
@@ -1134,6 +1223,7 @@ function PlaygroundWorkspace({
               type="button"
               variant="ghost"
               size="sm"
+              className="font-normal text-foreground/80 hover:text-foreground"
               onClick={() => {
                 setRecentOpen(true);
               }}
@@ -1145,6 +1235,7 @@ function PlaygroundWorkspace({
               type="button"
               variant="ghost"
               size="sm"
+              className="font-normal text-foreground/80 hover:text-foreground"
               disabled={draft.columns.length >= COLUMN_LIMIT}
               onClick={addColumn}
             >
@@ -1156,6 +1247,7 @@ function PlaygroundWorkspace({
                 type="button"
                 variant="outline"
                 size="sm"
+                className="font-normal text-foreground/80 hover:text-foreground"
                 disabled={!canManage}
                 onClick={() => {
                   setSaveOpen(true);
@@ -1187,13 +1279,15 @@ function PlaygroundWorkspace({
         }
       >
         {sourceText(draft.source) === undefined ? null : (
-          <p className="text-caption text-muted-foreground">{sourceText(draft.source)}</p>
+          <p className="inline-flex items-center rounded-full border border-border/75 bg-foreground/[0.04] px-2.5 py-0.5 leading-none font-mono text-caption text-muted-foreground">
+            {sourceText(draft.source)}
+          </p>
         )}
       </PageToolbar>
       <div className="flex min-h-0 flex-1 flex-col gap-3 p-3">
         <FormError message={formError} />
         {cut ? (
-          <p className="border-b bg-muted px-3 py-1 text-caption">
+          <p className="rounded-lg border border-status-warn/30 bg-status-warn/10 px-3 py-1.5 text-caption text-status-warn">
             This span was cut at ingest; the playground shows what was stored.
           </p>
         ) : null}

@@ -62,9 +62,11 @@ import {
   traceRowTone,
 } from "@/components/trace-columns";
 import { Button } from "@/components/ui/button";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { appendFilter } from "@/lib/dsl/dsl";
+import { isEmbedMode } from "@/lib/embed";
 import { formatDuration } from "@/lib/format";
 import {
   anchorKey,
@@ -120,6 +122,7 @@ function TracesPage() {
   const { org, project, data } = useProject();
   const canDelete = atLeast(data.role, "admin");
   const search = Route.useSearch();
+  const tableOnly = isEmbedMode() && search.focus === "table";
   const navigate = Route.useNavigate();
   const router = useRouter();
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -149,13 +152,19 @@ function TracesPage() {
     },
     [navigate, org, project],
   );
-  const { hold, carried } = useDefaultSavedView("traces", search, applyDefault, "traces");
+  const { hold, carried, dismissNotice } = useDefaultSavedView(
+    "traces",
+    search,
+    applyDefault,
+    "traces",
+  );
   useEffect(() => {
     if (!hold) {
       writeListContext(org, project, "traces", search);
     }
   }, [hold, org, project, search]);
   function clearCarried() {
+    dismissNotice();
     void navigate({
       to: "/$org/$project/traces",
       params: { org, project },
@@ -531,170 +540,169 @@ function TracesPage() {
           start={
             <div className="flex h-full min-h-0 flex-col">
               <TooltipProvider>
-                <ListToolbar
-                  range={range}
-                  onRange={changeRange}
-                  onRefresh={listAnchor.renew}
-                  updatedAt={anchor}
-                  live={
-                    <LiveToggle
-                      pressed={liveOn}
-                      disabled={reason !== undefined}
-                      reason={reason}
-                      status={live.status}
-                      onPressedChange={(on) => {
-                        void navigate({
-                          to: "/$org/$project/traces",
-                          params: { org, project },
-                          search: (prev) => withLive(prev, on),
-                        });
-                      }}
-                    />
-                  }
-                  search={search.search ?? ""}
-                  onSearch={(value) => {
-                    void navigate({
-                      to: "/$org/$project/traces",
-                      params: { org, project },
-                      search: (prev) => withSearch(prev, value),
-                    });
-                  }}
-                  evalOn={search.eval === 1}
-                  onEval={(on) => {
-                    void navigate({
-                      to: "/$org/$project/traces",
-                      params: { org, project },
-                      search: (prev) => withFlag(prev, "eval", on),
-                    });
-                  }}
-                  expOn={search.exp === 1}
-                  onExp={(on) => {
-                    void navigate({
-                      to: "/$org/$project/traces",
-                      params: { org, project },
-                      search: (prev) => withFlag(prev, "exp", on),
-                    });
-                  }}
-                  notice={
-                    carried ? (
-                      <CarriedNotice
-                        from={carried.from}
-                        dropped={carried.dropped}
-                        kept={carried.kept}
-                        onClear={clearCarried}
+                {tableOnly ? null : (
+                  <ListToolbar
+                    range={range}
+                    onRange={changeRange}
+                    onRefresh={listAnchor.renew}
+                    updatedAt={anchor}
+                    live={
+                      <LiveToggle
+                        pressed={liveOn}
+                        disabled={reason !== undefined}
+                        reason={reason}
+                        status={live.status}
+                        onPressedChange={(on) => {
+                          void navigate({
+                            to: "/$org/$project/traces",
+                            params: { org, project },
+                            search: (prev) => withLive(prev, on),
+                          });
+                        }}
                       />
-                    ) : null
-                  }
-                  filter={
-                    <FilterBar
-                      view="traces"
-                      value={search.filter ?? ""}
-                      error={filterError}
-                      scope={facetScope}
-                      onApply={(text) => {
-                        void navigate({
-                          to: "/$org/$project/traces",
-                          params: { org, project },
-                          search: (prev) => withFilter(prev, text),
-                        });
-                      }}
-                    />
-                  }
-                  filtersToggle={
-                    <FiltersToggle
-                      open={facetsOpen}
-                      onOpenChange={setFacetsOpen}
-                      filter={search.filter ?? ""}
-                    />
-                  }
-                  presets={
-                    <PresetChips
-                      hold={hold}
-                      view="traces"
-                      filter={search.filter ?? ""}
-                      onFilter={(text) => {
-                        void navigate({
-                          to: "/$org/$project/traces",
-                          params: { org, project },
-                          search: (prev) => withFilter(prev, text),
-                        });
-                      }}
-                      scope={facetScope}
-                    />
-                  }
-                  columns={
-                    <ColumnChooser columns={specs} visible={visible} onVisible={onColumns} />
-                  }
-                  views={<SavedViewsMenu kind="traces" search={search} onApply={applyView} />}
-                  actions={
-                    <>
-                      {checkedIds.size > 0 ? (
-                        <DisabledReason reason={addReason}>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            disabled={addReason !== undefined}
-                            onClick={() => {
-                              setAddIds([...checkedIds]);
-                              setAddOpen(true);
+                    }
+                    search={search.search ?? ""}
+                    onSearch={(value) => {
+                      void navigate({
+                        to: "/$org/$project/traces",
+                        params: { org, project },
+                        search: (prev) => withSearch(prev, value),
+                      });
+                    }}
+                    evalOn={search.eval === 1}
+                    onEval={(on) => {
+                      void navigate({
+                        to: "/$org/$project/traces",
+                        params: { org, project },
+                        search: (prev) => withFlag(prev, "eval", on),
+                      });
+                    }}
+                    expOn={search.exp === 1}
+                    onExp={(on) => {
+                      void navigate({
+                        to: "/$org/$project/traces",
+                        params: { org, project },
+                        search: (prev) => withFlag(prev, "exp", on),
+                      });
+                    }}
+                    notice={
+                      carried ? (
+                        <CarriedNotice
+                          from={carried.from}
+                          dropped={carried.dropped}
+                          kept={carried.kept}
+                          onClear={clearCarried}
+                        />
+                      ) : null
+                    }
+                    filter={
+                      <FilterBar
+                        view="traces"
+                        value={search.filter ?? ""}
+                        error={filterError}
+                        scope={facetScope}
+                        onApply={(text) => {
+                          void navigate({
+                            to: "/$org/$project/traces",
+                            params: { org, project },
+                            search: (prev) => withFilter(prev, text),
+                          });
+                        }}
+                      />
+                    }
+                    filtersToggle={
+                      <FiltersToggle
+                        open={facetsOpen}
+                        onOpenChange={setFacetsOpen}
+                        filter={search.filter ?? ""}
+                      />
+                    }
+                    presets={
+                      <PresetChips
+                        hold={hold}
+                        view="traces"
+                        filter={search.filter ?? ""}
+                        onFilter={(text) => {
+                          void navigate({
+                            to: "/$org/$project/traces",
+                            params: { org, project },
+                            search: (prev) => withFilter(prev, text),
+                          });
+                        }}
+                        scope={facetScope}
+                      />
+                    }
+                    columns={
+                      <ColumnChooser columns={specs} visible={visible} onVisible={onColumns} />
+                    }
+                    views={<SavedViewsMenu kind="traces" search={search} onApply={applyView} />}
+                    actions={
+                      checkedIds.size > 0 ? (
+                        <>
+                          <DisabledReason reason={addReason}>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={addReason !== undefined}
+                              onClick={() => {
+                                setAddIds([...checkedIds]);
+                                setAddOpen(true);
+                              }}
+                            >
+                              {`Add ${checkedIds.size} to dataset`}
+                            </Button>
+                          </DisabledReason>
+                          <DisabledReason reason={queueReason}>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={queueReason !== undefined}
+                              onClick={() => {
+                                setQueueItems(
+                                  [...checkedIds].map((traceId) => ({ trace_id: traceId })),
+                                );
+                                setQueueOpen(true);
+                              }}
+                            >
+                              {`Add ${checkedIds.size} to queue`}
+                            </Button>
+                          </DisabledReason>
+                        </>
+                      ) : undefined
+                    }
+                    moreActions={
+                      <>
+                        <DisabledReason reason={matchingQueueReason} className="block w-full">
+                          <DropdownMenuItem
+                            disabled={matchingQueueReason !== undefined}
+                            onSelect={() => {
+                              setMatchOpen(true);
                             }}
                           >
-                            {`Add ${checkedIds.size} to dataset`}
-                          </Button>
+                            Add matching to queue…
+                          </DropdownMenuItem>
                         </DisabledReason>
-                      ) : null}
-                      {checkedIds.size > 0 ? (
-                        <DisabledReason reason={queueReason}>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            disabled={queueReason !== undefined}
-                            onClick={() => {
-                              setQueueItems(
-                                [...checkedIds].map((traceId) => ({ trace_id: traceId })),
-                              );
-                              setQueueOpen(true);
+                        <DisabledReason
+                          reason={canDelete ? undefined : "Only project admins can delete traces"}
+                          className="block w-full"
+                        >
+                          <DropdownMenuItem
+                            variant="destructive"
+                            disabled={!canDelete}
+                            onSelect={() => {
+                              setDeleteOpen(true);
                             }}
                           >
-                            {`Add ${checkedIds.size} to queue`}
-                          </Button>
+                            <Trash2 />
+                            Delete matching…
+                          </DropdownMenuItem>
                         </DisabledReason>
-                      ) : null}
-                      <DisabledReason reason={matchingQueueReason}>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          disabled={matchingQueueReason !== undefined}
-                          onClick={() => {
-                            setMatchOpen(true);
-                          }}
-                        >
-                          Add matching to queue…
-                        </Button>
-                      </DisabledReason>
-                      <DisabledReason
-                        reason={canDelete ? undefined : "Only project admins can delete traces"}
-                      >
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          disabled={!canDelete}
-                          onClick={() => {
-                            setDeleteOpen(true);
-                          }}
-                        >
-                          <Trash2 />
-                          Delete matching…
-                        </Button>
-                      </DisabledReason>
-                    </>
-                  }
-                  loaded={list.data ? rows.length : undefined}
-                />
+                      </>
+                    }
+                  />
+                )}
                 <DeleteMatchingDialog
                   open={deleteOpen}
                   onOpenChange={setDeleteOpen}
@@ -737,8 +745,9 @@ function TracesPage() {
                   }}
                 />
                 <div className="flex min-h-0 flex-1">
-                  {facetsOpen && !hold && !onboarding ? (
+                  {!tableOnly && !hold && !onboarding ? (
                     <FacetPanel
+                      open={facetsOpen}
                       view="traces"
                       filter={search.filter ?? ""}
                       onFilter={(text) => {
@@ -776,18 +785,20 @@ function TracesPage() {
                       !probing &&
                       !(list.isPlaceholderData && rows.length === 0) ? (
                       <>
-                        <TracesHistogram
-                          org={org}
-                          project={project}
-                          from={resolved.from}
-                          to={resolved.to}
-                          filter={search.filter}
-                          includeEval={search.eval === 1}
-                          includeExperiments={search.exp === 1}
-                          onRange={(fromIso, toIso) => {
-                            changeRange({ kind: "absolute", from: fromIso, to: toIso });
-                          }}
-                        />
+                        {tableOnly ? null : (
+                          <TracesHistogram
+                            org={org}
+                            project={project}
+                            from={resolved.from}
+                            to={resolved.to}
+                            filter={search.filter}
+                            includeEval={search.eval === 1}
+                            includeExperiments={search.exp === 1}
+                            onRange={(fromIso, toIso) => {
+                              changeRange({ kind: "absolute", from: fromIso, to: toIso });
+                            }}
+                          />
+                        )}
                         <DataTable
                           tableId="traces"
                           ariaLabel="Traces"
@@ -895,7 +906,12 @@ function TracesPage() {
                                 : undefined
                             }
                             listStatus={totals.status}
+                            loaded={list.data ? rows.length : undefined}
                           />
+                        ) : list.data ? (
+                          <div className="flex h-7 shrink-0 items-center justify-end border-t border-border bg-surface px-3 text-caption text-muted-foreground tabular-nums">
+                            {rows.length} loaded
+                          </div>
                         ) : null}
                       </>
                     ) : null}

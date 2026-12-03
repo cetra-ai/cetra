@@ -1,6 +1,6 @@
 import { keepPreviousData, useQueries } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
-import { Plus, Table2 } from "lucide-react";
+import { Plus, Search, Table2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { $api } from "@/api/client";
 import { datasetTrendsInit } from "@/api/queries-dataset-trends";
@@ -182,15 +182,21 @@ function DatasetsPage() {
                   </DisabledReason>
                 }
               >
-                <Input
-                  aria-label="Search datasets"
-                  placeholder="Search by name"
-                  value={text}
-                  onChange={(event) => {
-                    setText(event.target.value);
-                  }}
-                  className="h-7 w-56 text-body"
-                />
+                <div className="relative">
+                  <Search
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+                  />
+                  <Input
+                    aria-label="Search datasets"
+                    placeholder="Search by name"
+                    value={text}
+                    onChange={(event) => {
+                      setText(event.target.value);
+                    }}
+                    className="h-7 w-56 border-border/50 bg-foreground/[0.04] pl-8 text-caption md:text-caption"
+                  />
+                </div>
               </PageToolbar>
               {query.isPending ? (
                 <div className="flex flex-col gap-2 p-3">
@@ -213,27 +219,29 @@ function DatasetsPage() {
                       <EmptyState icon={Table2} title="No dataset matches" />
                     )
                   ) : (
-                    <div className="flex min-h-0 flex-1 flex-col px-3 py-3">
-                      <DatasetTrendsContext value={trends}>
-                        <DataTable
-                          tableId="datasets"
-                          ariaLabel="Datasets"
-                          columns={DATASET_COLUMNS}
-                          rows={rows}
-                          getRowId={(row) => row.id}
-                          selectedRowId={openId}
-                          onActivate={(row) => {
-                            openDataset(row.id);
-                          }}
-                          onSelectionMove={(row) => {
-                            openDataset(row.id, true);
-                          }}
-                          hasNextPage={query.hasNextPage}
-                          isFetchingNextPage={query.isFetchingNextPage}
-                          fetchNextPage={fetchNextPage}
-                          emptyState={null}
-                        />
-                      </DatasetTrendsContext>
+                    <div className="flex min-h-0 flex-1 flex-col p-3">
+                      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-border/75 bg-card card-elevated">
+                        <DatasetTrendsContext value={trends}>
+                          <DataTable
+                            tableId="datasets"
+                            ariaLabel="Datasets"
+                            columns={DATASET_COLUMNS}
+                            rows={rows}
+                            getRowId={(row) => row.id}
+                            selectedRowId={openId}
+                            onActivate={(row) => {
+                              openDataset(row.id);
+                            }}
+                            onSelectionMove={(row) => {
+                              openDataset(row.id, true);
+                            }}
+                            hasNextPage={query.hasNextPage}
+                            isFetchingNextPage={query.isFetchingNextPage}
+                            fetchNextPage={fetchNextPage}
+                            emptyState={null}
+                          />
+                        </DatasetTrendsContext>
+                      </div>
                     </div>
                   )}
                 </>

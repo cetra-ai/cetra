@@ -20,6 +20,7 @@ bytes.workspace = true
 bytesize.workspace = true
 chrono.workspace = true
 crc32c.workspace = true
+foldhash.workspace = true
 futures.workspace = true
 hex.workspace = true
 humantime-serde.workspace = true
@@ -43,6 +44,8 @@ arbitrary.workspace = true
 
 [dev-dependencies]
 arbitrary.workspace = true
+# `start_paused` in the supervision tests (D198).
+tokio = { workspace = true, features = ["test-util"] }
 lz4_flex.workspace = true
 # The binary's allocator (D56) in the integration tests, so the soak measures its memory.
 mimalloc.workspace = true

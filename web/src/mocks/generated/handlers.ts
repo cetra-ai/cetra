@@ -183,6 +183,7 @@ export function largeHandlers(
         next_cursor: null,
       }),
     ),
+    http.get(`${prefix}/scores`, ({ request }) => listScores(dataset, request)),
     ...(withDatasets
       ? [
           http.get(`${prefix}/dataset-trends`, ({ request }) => datasetTrends(dataset, request)),
@@ -641,6 +642,158 @@ function oneSpan(
     return problem(404, "not_found", "Not Found");
   }
   return HttpResponse.json(detail);
+}
+
+const SUPPORT_HERO_TRACE_ID = "a0000000000000000000000000000003";
+const SUPPORT_HERO_ERROR_TRACE_ID = "a000000000000000000000000000000b";
+const MOCK_PROJECT_ID = "01900000-0000-7000-8000-000000000001";
+const MOCK_EVALUATOR_ID = "01900000-0000-7000-8000-000000000501";
+const MOCK_AUTHOR_ID = "01900000-0000-7000-8000-000000000101";
+
+function scoreReason(traceId: string, name: string, value: Schema<"ScoreValue">): string {
+  if (traceId === SUPPORT_HERO_ERROR_TRACE_ID) {
+    if (name === "correctness") {
+      return "Covers CSV export steps and the 100k row limit accurately after gpt-4.1 fallback.";
+    }
+    if (name === "relevance") {
+      return "Directly answers the user's question despite the primary model rate limit.";
+    }
+  }
+  if (traceId === SUPPORT_HERO_TRACE_ID) {
+    if (name === "correctness") {
+      return "Covers CSV export steps accurately, including the 100k row limit and API fallback.";
+    }
+    if (name === "relevance") {
+      return "Directly answers the user's question with clear, actionable steps.";
+    }
+  }
+  if (name === "correctness") {
+    return value.data_type === "numeric" && value.value < 0.7
+      ? "Misses a key detail from the retrieved documentation."
+      : "Answer matches the retrieved documentation accurately.";
+  }
+  if (name === "relevance") {
+    return value.data_type === "boolean" && !value.value
+      ? "Does not directly address the user's request."
+      : "Directly addresses the user's question.";
+  }
+  if (name === "tests_pass") {
+    return value.data_type === "boolean" && !value.value
+      ? "One or more regression tests failed."
+      : "All unit tests pass after the change.";
+  }
+  if (name === "user_feedback") {
+    return value.data_type === "boolean" && !value.value
+      ? "User downvoted the response."
+      : "User upvoted the response.";
+  }
+  return "Scored automatically from trace output.";
+}
+
+function deterministicScoreId(traceId: string, index: number): string {
+  const tail = traceId.slice(-8).padStart(8, "0");
+  const idx = index.toString(16).padStart(4, "0");
+  return `01900000-0000-7000-8000-${tail}${idx}`;
+}
+
+function listScores(dataset: Dataset, request: Request): Response | undefined {
+  const url = new URL(request.url);
+  const traceId = url.searchParams.get("trace_id");
+  if (!traceId) {
+    return undefined;
+  }
+  const detail = extraDetail(dataset, traceId) ?? dataset.traceDetail(traceId);
+  if (!detail) {
+    return undefined;
+  }
+  const target = url.searchParams.get("target");
+  const spanId = url.searchParams.get("span_id");
+  const timestamp = detail.trace.end_time ?? detail.trace.start_time;
+  const scores: Schema<"Score">[] = [];
+
+  if (target !== "span") {
+    detail.trace.scores.forEach((summary, index) => {
+      scores.push({
+        score_id: deterministicScoreId(traceId, index + 1),
+        project_id: MOCK_PROJECT_ID,
+        target: { type: "trace", trace_id: traceId },
+        name: summary.name,
+        value: summary.value,
+        source: summary.source,
+        reason: scoreReason(traceId, summary.name, summary.value),
+        ...(summary.source === "human"
+          ? { author_user_id: MOCK_AUTHOR_ID }
+          : { evaluator_id: MOCK_EVALUATOR_ID }),
+        created_at: timestamp,
+        updated_at: timestamp,
+        ingest_time: timestamp,
+        deleted: false,
+      });
+    });
+  }
+
+  if (target !== "trace" && spanId) {
+    const matchedSpan = detail.spans.find((row) => row.span.span_id === spanId)?.span;
+    if (
+      matchedSpan &&
+      (matchedSpan.name === "draft answer" ||
+        matchedSpan.name === "draft answer (claude-sonnet-4-5)" ||
+        matchedSpan.name === "draft answer (fallback, gpt-4.1)")
+    ) {
+      if (
+        traceId === SUPPORT_HERO_ERROR_TRACE_ID &&
+        matchedSpan.name === "draft answer (claude-sonnet-4-5)"
+      ) {
+        scores.push({
+          score_id: deterministicScoreId(traceId, 101),
+          project_id: MOCK_PROJECT_ID,
+          target: { type: "span", trace_id: traceId, span_id: spanId },
+          name: "provider_error",
+          value: { data_type: "categorical", value: { label: "rate_limit_429" } },
+          source: "check",
+          reason: "Anthropic claude-sonnet-4-5 returned 429 rate_limit_exceeded after 1.12 s.",
+          evaluator_id: MOCK_EVALUATOR_ID,
+          created_at: timestamp,
+          updated_at: timestamp,
+          ingest_time: timestamp,
+          deleted: false,
+        });
+      } else {
+        scores.push(
+          {
+            score_id: deterministicScoreId(traceId, 101),
+            project_id: MOCK_PROJECT_ID,
+            target: { type: "span", trace_id: traceId, span_id: spanId },
+            name: "tone",
+            value: { data_type: "categorical", value: { label: "friendly" } },
+            source: "llm_judge",
+            reason: "Concise, polite, and easy to scan.",
+            evaluator_id: MOCK_EVALUATOR_ID,
+            created_at: timestamp,
+            updated_at: timestamp,
+            ingest_time: timestamp,
+            deleted: false,
+          },
+          {
+            score_id: deterministicScoreId(traceId, 102),
+            project_id: MOCK_PROJECT_ID,
+            target: { type: "span", trace_id: traceId, span_id: spanId },
+            name: "quality",
+            value: { data_type: "numeric", value: 0.94 },
+            source: "llm_judge",
+            reason: "Every claim is grounded in the retrieved support docs.",
+            evaluator_id: MOCK_EVALUATOR_ID,
+            created_at: timestamp,
+            updated_at: timestamp,
+            ingest_time: timestamp,
+            deleted: false,
+          },
+        );
+      }
+    }
+  }
+
+  return HttpResponse.json({ data: scores, next_cursor: null });
 }
 
 function listSessions(dataset: Dataset, request: Request): Response {

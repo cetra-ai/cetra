@@ -96,6 +96,7 @@ function tokens(command: string): string[] {
     user-select: none;
   }
   .copy-btn {
+    position: relative;
     font: inherit;
     font-family: var(--font-body);
     font-size: var(--text-xs);
@@ -107,9 +108,51 @@ function tokens(command: string): string[] {
     padding: 0.35rem 0.8rem;
     cursor: pointer;
     white-space: nowrap;
+    transition:
+      border-color 0.15s ease,
+      color 0.15s ease,
+      background-color 0.15s ease;
   }
   .copy-btn:hover {
     border-color: var(--fg-muted);
+  }
+  .copy-btn[data-copied="true"] {
+    border-color: var(--accent);
+    color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+  }
+  .copy-btn::after {
+    content: attr(data-tooltip);
+    position: absolute;
+    bottom: calc(100% + 8px);
+    right: 0;
+    padding: 4px 9px;
+    border-radius: 6px;
+    border: 1px solid var(--line-strong);
+    background: var(--c-ink-3);
+    color: var(--c-paper);
+    font-family: var(--font-body);
+    font-size: var(--text-xs);
+    font-weight: 500;
+    line-height: 1.2;
+    white-space: nowrap;
+    box-shadow: 0 6px 18px rgb(0 0 0 / 0.45);
+    pointer-events: none;
+    opacity: 0;
+    transform: translateY(3px);
+    transition:
+      opacity 0.14s ease,
+      transform 0.14s ease;
+  }
+  .copy-btn[data-tooltip]::after {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .copy-btn,
+    .copy-btn::after {
+      transition: none;
+    }
   }
   .note {
     font-size: var(--text-xs);
@@ -123,32 +166,77 @@ function tokens(command: string): string[] {
   // One pending label reset per button: a new attempt replaces the old timer.
   const resetTimers = new WeakMap<HTMLButtonElement, number>();
 
+  async function writeClipboard(text: string): Promise<boolean> {
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch {
+        // Fall through to execCommand fallback below.
+      }
+    }
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.left = "-9999px";
+    area.style.top = "0";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    area.setSelectionRange(0, text.length);
+    let ok = false;
+    try {
+      ok = document.execCommand("copy");
+    } catch {
+      ok = false;
+    }
+    area.remove();
+    return ok;
+  }
+
   async function copyCommand(button: HTMLButtonElement) {
     const root = button.closest<HTMLElement>("[data-copy]");
     const status = root?.querySelector<HTMLElement>('[role="status"]');
     const target = document.getElementById(button.dataset.copyTarget ?? "");
     const cmd = target?.querySelector<HTMLElement>(".cmd");
     const text = cmd?.textContent ?? "";
-    try {
-      if (!navigator.clipboard) throw new Error("no clipboard");
-      await navigator.clipboard.writeText(text);
-      showFeedback(button, status, "Copied", "Copied", 1500);
-    } catch {
-      showFeedback(button, status, "Select and copy", "Select the command and copy it", 3000);
+    const ok = await writeClipboard(text);
+    button.focus({ preventScroll: true });
+    if (ok) {
+      showFeedback(button, status, "✓ Copied", "Copied to clipboard", "Copied", 1800, true);
+    } else {
+      showFeedback(
+        button,
+        status,
+        "Select and copy",
+        "Press Ctrl+C to copy",
+        "Select the command and copy it",
+        3000,
+        false,
+      );
       if (cmd) window.getSelection()?.selectAllChildren(cmd);
     }
   }
 
-  // The visible label shows the result for a moment, then "Copy" again. The live region announces
-  // the result, because the button's accessible name stays "Copy command".
+  // The visible label and tooltip show the result for a moment, then reset to "Copy".
+  // The live region announces the result, because the button's accessible name stays "Copy command".
   function showFeedback(
     button: HTMLButtonElement,
     status: HTMLElement | null | undefined,
     label: string,
+    tooltip: string,
     announcement: string,
     ms: number,
+    copied: boolean,
   ) {
     button.textContent = label;
+    button.dataset.tooltip = tooltip;
+    if (copied) {
+      button.dataset.copied = "true";
+    } else {
+      delete button.dataset.copied;
+    }
     // Clear the live region first, so a repeated message is announced again.
     if (status) {
       status.textContent = "";
@@ -161,6 +249,8 @@ function tokens(command: string): string[] {
       button,
       window.setTimeout(() => {
         button.textContent = "Copy";
+        delete button.dataset.copied;
+        delete button.dataset.tooltip;
       }, ms),
     );
   }

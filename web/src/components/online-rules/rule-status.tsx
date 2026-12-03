@@ -1,7 +1,7 @@
-import { cn } from "cn";
 import type { Schema } from "@/api/types";
 import { TimeText } from "@/components/time-text";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { cn } from "@/lib/cn";
 import { pausedMessage } from "./rule-banner";
 import { ruleStatusLabel } from "./rule-form";
 
@@ -37,7 +37,7 @@ function pillTone(rule: Rule): keyof typeof PILL {
     case "disabled":
       return "unset";
     case "paused":
-      return rule.paused_reason === "budget" ? "warn" : "error";
+      return rule.paused_reason === "connection" ? "error" : "warn";
   }
 }
 
@@ -46,10 +46,10 @@ export function RuleStatusPill({ rule }: { rule: Rule }) {
   const tone = PILL[pillTone(rule)];
   const pill = (
     <span
-      className={cn(
-        "inline-flex w-fit items-center gap-1.5 rounded-full px-2 py-0.5 text-caption font-medium",
+      className={`text-caption leading-none ${cn(
+        "inline-flex w-fit items-center gap-1.5 rounded-full px-2 py-0.5 font-medium",
         tone.pill,
-      )}
+      )}`}
     >
       <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", tone.dot)} />
       {ruleStatusLabel(rule)}

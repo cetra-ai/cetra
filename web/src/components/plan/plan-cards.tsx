@@ -48,25 +48,19 @@ function PlanCard({ card, offers, current }: { card: PlanOffer; offers: Offers; 
   const recommended = upgrade && offers.recommended_plan === card.id;
 
   let action: ReactNode = null;
-  if (isCurrent) {
-    action = (
-      <p className="text-body text-muted-foreground" aria-hidden="true">
-        Your current plan
-      </p>
-    );
-  } else if (card.checkout_url !== undefined && upgrade) {
+  if (!isCurrent && card.checkout_url !== undefined && upgrade) {
     action = (
       <Button asChild variant={recommended ? "default" : "outline"}>
         <a href={card.checkout_url}>Upgrade to {card.name}</a>
       </Button>
     );
-  } else if (card.checkout_url !== undefined) {
+  } else if (!isCurrent && card.checkout_url !== undefined) {
     action = (
       <Button asChild variant="outline">
         <a href={card.checkout_url}>Switch to {card.name}</a>
       </Button>
     );
-  } else if (upgrade) {
+  } else if (!isCurrent && upgrade) {
     action = <p className="text-body text-muted-foreground">Ask an owner to upgrade.</p>;
   }
 
@@ -117,7 +111,7 @@ export function AddOnCards({
   }
   const current = currentPlanId(entitlements.plan);
   return (
-    <SettingsCard title="Add-ons">
+    <SettingsCard title="Add-ons" className="flex h-full flex-col">
       <div className="flex flex-col gap-4">
         {offers.add_ons.map((addOn) => {
           const included = entitlements.plan.add_ons.includes(addOn.id);
@@ -171,11 +165,7 @@ function AddOnCard({
 }) {
   const titleId = useId();
   return (
-    <article
-      id={`add-on-${addOn.id}`}
-      aria-labelledby={titleId}
-      className="flex flex-col gap-3 rounded-lg border p-5"
-    >
+    <article id={`add-on-${addOn.id}`} aria-labelledby={titleId} className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
         <h3 id={titleId} className="text-ui font-medium">
           {addOn.name}
@@ -219,7 +209,7 @@ export function CreditsCard({
   const currentCard = offers.plans.find((plan) => plan.id === currentPlanId(entitlements.plan));
   const paid = currentCard?.paid === true;
   return (
-    <SettingsCard title="Usage credits">
+    <SettingsCard title="Usage credits" className="flex h-full flex-col">
       <p className="text-body text-muted-foreground">
         Prepaid usage beyond your plan's units, from ${numbers.format(credits.min_dollars)} to $
         {numbers.format(credits.max_dollars)}.

@@ -42,10 +42,10 @@ const ALL = "all";
 /** The newest runs the trend plots. */
 const TREND_RUNS = 25;
 
-const STATUS_COUNTS: { status: ExperimentStatus; label: string }[] = [
-  { status: "running", label: "Running" },
-  { status: "completed", label: "Completed" },
-  { status: "failed", label: "Failed" },
+const STATUS_COUNTS: { status: ExperimentStatus; label: string; dot: string }[] = [
+  { status: "running", label: "Running", dot: "bg-status-info" },
+  { status: "completed", label: "Completed", dot: "bg-status-ok" },
+  { status: "failed", label: "Failed", dot: "bg-status-error" },
 ];
 
 const STATUS_LABEL: Record<ExperimentStatus, string> = {
@@ -222,6 +222,7 @@ function ExperimentsPage() {
           chips={STATUS_COUNTS.map((entry) => ({
             value: entry.status,
             label: entry.label,
+            dot: entry.dot,
             count: rows.filter((row) => row.status === entry.status).length,
           }))}
           active={status}
@@ -239,7 +240,11 @@ function ExperimentsPage() {
             });
           }}
         >
-          <SelectTrigger aria-label="Dataset" size="sm" className="w-fit min-w-44 text-body">
+          <SelectTrigger
+            aria-label="Dataset"
+            size="sm"
+            className="w-fit min-w-44 border-border/50 bg-foreground/[0.04] text-body"
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -275,7 +280,11 @@ function ExperimentsPage() {
             </p>
             <EvaluateSnippet datasetName={datasetName} />
             <div className="flex justify-center">
-              <Button variant="outline" asChild>
+              <Button
+                variant="outline"
+                className="font-normal text-foreground/80 hover:text-foreground"
+                asChild
+              >
                 <Link
                   to="/$org/$project/datasets"
                   params={{ org, project }}

@@ -472,6 +472,11 @@ impl MemBatch {
         })
     }
 
+    /// Returns cached trace partials if already computed, without triggering construction.
+    pub(crate) fn cached_trace_partials(&self) -> Option<Arc<Batch>> {
+        self.partials.get().map(Arc::clone)
+    }
+
     /// Trace partials of this spans batch, computed at most once and cached.
     ///
     /// The `Arc<OnceLock<...>>` is shared by every clone of this `MemBatch`, so

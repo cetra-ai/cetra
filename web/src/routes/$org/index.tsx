@@ -95,9 +95,9 @@ function OrgHome() {
   const shown = filterProjects(rows, search);
 
   return (
-    <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-6 overflow-auto px-4 py-6">
+    <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-6 overflow-auto px-6 py-6">
       <div className="flex items-start justify-between gap-4">
-        <h1 className="text-heading font-medium">{membership?.name ?? org}</h1>
+        <h1 className="text-heading font-semibold tracking-tight">{membership?.name ?? org}</h1>
         <div className="flex shrink-0 items-center gap-2">
           <DisabledReason
             reason={
@@ -116,7 +116,12 @@ function OrgHome() {
               New project
             </Button>
           </DisabledReason>
-          <Button asChild variant="outline" size="sm">
+          <Button
+            asChild
+            variant="outline"
+            size="sm"
+            className="font-normal text-foreground/80 hover:text-foreground"
+          >
             <Link to="/$org/settings/general" params={{ org }}>
               <Settings />
               Settings
@@ -128,7 +133,7 @@ function OrgHome() {
       <section className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="text-title font-medium">Projects</h2>
-          <span className="text-body text-muted-foreground">Last 24 hours</span>
+          <span className="text-caption text-muted-foreground">Last 24 hours</span>
           {rows.length > 0 ? (
             <div className="ml-auto flex items-center gap-2">
               <Input
@@ -136,7 +141,7 @@ function OrgHome() {
                 placeholder="Search by name or slug"
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
-                className="h-7 w-56 text-body"
+                className="h-7 w-56 border-border/50 bg-foreground/[0.04] text-body"
               />
               <ProjectViewSwitch />
             </div>
@@ -155,7 +160,7 @@ function OrgHome() {
         ) : (
           <ul
             aria-label="Projects"
-            className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3"
+            className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3"
           >
             {shown.map((project) => (
               <li key={project.id}>

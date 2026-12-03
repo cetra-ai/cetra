@@ -1,87 +1,535 @@
 ---
-import Chapter from "../components/Chapter.astro";
+import LiveEmbed from "../components/LiveEmbed.astro";
 import Section from "../components/Section.astro";
-import StoryPicture from "../components/StoryPicture.astro";
+import SectionHeading from "../components/SectionHeading.astro";
+import { SHOWCASE_EMBED_ROUTES } from "../data/embeds.mjs";
+import { panelsOf, STORIES } from "../data/stories.mjs";
+
+const PANELS = [
+  {
+    id: "ch-trace",
+    tab: "Trace",
+    picture: "trace",
+    wide: false,
+    title: "See every call, tool and cost.",
+    lede: "Send OpenTelemetry from any framework or SDK. Every LLM call, retrieval and tool lands in one tree with tokens, latency and cost.",
+    chips: ["Sessions & users", "Live view", "Images & files in payload"],
+  },
+  {
+    id: "ch-explore",
+    tab: "Explore & SQL",
+    picture: "explore",
+    wide: false,
+    title: "Search 1M spans in 19 ms, write SQL, or ask.",
+    lede: "Filter by any field, search prompt and output text, query traces with SQL, or ask the built-in assistant in plain words.",
+    chips: ["Full-text search", "Built-in SQL console", "AI assistant on your own LLM"],
+  },
+  {
+    id: "ch-issues",
+    tab: "Issues",
+    picture: "issues",
+    wide: false,
+    title: "Recurring failures grouped before users complain.",
+    lede: "cetra fingerprints errors with no LLM call and clusters bad scores into issues. Fix the root cause once instead of reading traces one by one.",
+    chips: ["Zero-LLM fingerprinting", "Auto-reopen on regression", "Turn into datasets"],
+  },
+  {
+    id: "ch-evaluate",
+    tab: "Evaluate",
+    picture: "evaluate",
+    wide: false,
+    title: "Score live traffic with judges and humans.",
+    lede: "Run LLM judges with sampling and cost caps, deterministic checks, human annotation queues and SDK experiments on real production traces.",
+    chips: ["LLM judges + cost caps", "JSON / regex / schema checks", "Annotation queues"],
+  },
+  {
+    id: "ch-prompts",
+    tab: "Prompts",
+    picture: "prompts",
+    wide: true,
+    title: "Ship prompt changes without a deploy.",
+    lede: "Version prompts in cetra, point a label like production at the version to serve, and test up to four models side by side in the playground.",
+    chips: ["Labels & caching SDK", "4-model playground", "Cost & score per version"],
+  },
+  {
+    id: "ch-alert",
+    tab: "Alerts",
+    picture: "alert",
+    wide: false,
+    title: "Know the second quality, cost or latency slips.",
+    lede: "Trigger Slack, email or webhook alerts when error rate, p95 latency, spend, judge scores or issue counts cross your line.",
+    chips: ["Error rate & p95", "Spend windows", "Score & issue triggers"],
+  },
+] as const;
+
+const TRACE_STORIES = STORIES.filter((story) => story.id !== "extraction").sort((a, b) =>
+  a.id === "coding" ? -1 : b.id === "coding" ? 1 : 0,
+);
+
+const initialShowcase = panelsOf("trace").find((panel) => panel.story === "coding");
+if (!initialShowcase) throw new Error('Chapters: missing "coding" trace panel');
 ---
 
-<Section tone="raised" id="product" labelledby="ch-trace">
-  <Chapter
-    bare
-    id="ch-trace"
-    eyebrow="Trace"
-    title="See every call your app makes."
-    lede="Send OpenTelemetry from any framework or SDK. Every LLM call, tool and retrieval lands in one tree, with tokens, cost and latency."
-    features={["Sessions and users", "Cost per call and per model", "Live view while traces arrive", "Images and files in the payload"]}
-  >
-    <StoryPicture picture="trace" align="start" fade={false} />
-  </Chapter>
+<Section tone="ink" pad="md" hairline id="product" labelledby="product-title">
+  <SectionHeading
+    eyebrow="The full platform"
+    title="Inspect every call. Catch every regression."
+    id="product-title"
+    lede="Traces, sub-30 ms search, automatic issues, LLM judges, versioned prompts and alerts—without bolting on another tool."
+  />
+
+  <div class="showcase" data-showcase>
+    <div
+      class="tablist showcase-tablist"
+      role="tablist"
+      aria-label="Product capabilities"
+    >
+      <span class="tab-indicator" data-tab-indicator aria-hidden="true"></span>
+      {
+        PANELS.map((panel, i) => (
+          <button
+            type="button"
+            role="tab"
+            id={panel.id}
+            data-chapter={panel.picture}
+            data-layout={panel.wide ? "wide" : "split"}
+            aria-controls={`product-showcase-panel-${i}`}
+            aria-selected={i === 0 ? "true" : "false"}
+            tabindex={i === 0 ? 0 : -1}
+          >
+            {panel.tab}
+          </button>
+        ))
+      }
+    </div>
+
+    <div class="showcase-card" data-showcase-card data-layout={PANELS[0].wide ? "wide" : "split"}>
+      {
+        PANELS.map((panel, i) => (
+          <div
+            id={`product-showcase-panel-${i}`}
+            role="tabpanel"
+            aria-labelledby={panel.id}
+            class="showcase-panel-meta"
+            data-showcase-panel
+            hidden={i !== 0}
+          >
+            <div class="panel-meta">
+              <div class="panel-copy">
+                <h3 class="panel-title">{panel.title}</h3>
+                <p class="panel-lede muted">{panel.lede}</p>
+              </div>
+              <ul class="chips" role="list">
+                {panel.chips.map((chip) => (
+                  <li class="chip">{chip}</li>
+                ))}
+              </ul>
+              {panel.picture === "trace" && (
+                <div class="trace-examples">
+                  <p class="trace-examples-label">Examples</p>
+                  <div
+                    id="story-trace"
+                    class="tablist story-tablist"
+                    role="tablist"
+                    aria-label="Story: Trace"
+                    data-trace-stories
+                  >
+                    {TRACE_STORIES.map((story, j) => (
+                      <button
+                        type="button"
+                        role="tab"
+                        data-trace-story={story.id}
+                        aria-controls="showcase-embed"
+                        aria-selected={j === 0 ? "true" : "false"}
+                        tabindex={j === 0 ? 0 : -1}
+                      >
+                        {story.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        ))
+      }
+      <div class="panel-visual">
+        <LiveEmbed
+          id="showcase-embed"
+          iframeTitle="Interactive cetra product showcase"
+          label={initialShowcase.label}
+          caption={initialShowcase.caption}
+          lazy={true}
+          height={540}
+          mobileHeight={480}
+          mobileMinWidth={760}
+          captionAlign="start"
+        />
+      </div>
+    </div>
+  </div>
 </Section>
 
-<Section tone="ink" labelledby="ch-explore">
-  <Chapter
-    bare
-    id="ch-explore"
-    flip
-    eyebrow="Explore"
-    title="Find what went wrong, or ask."
-    lede="Filter by anything, search the text of prompts and outputs, write SQL, or ask the built-in assistant in plain words."
-    features={["Errors, slow and expensive in one click", "Full-text search", "A SQL console over your traces", "An assistant that drafts filters, SQL and dashboards, on your own LLM connection"]}
-  >
-    <StoryPicture picture="explore" align="end" fade={false} />
-  </Chapter>
-</Section>
+<style>
+  .showcase {
+    margin-top: var(--space-6);
+  }
+  .showcase-tablist {
+    position: relative;
+    display: flex;
+    flex-wrap: nowrap;
+    gap: var(--space-2);
+    padding: 0.35rem;
+    border: 1px solid var(--line-strong);
+    border-radius: 999px;
+    background: var(--c-ink);
+    width: fit-content;
+    max-width: 100%;
+    overflow-x: auto;
+    margin-bottom: var(--space-6);
+  }
+  .tab-indicator {
+    position: absolute;
+    top: 0.35rem;
+    bottom: 0.35rem;
+    left: 0;
+    border-radius: 999px;
+    background: var(--accent);
+    z-index: 0;
+    pointer-events: none;
+    opacity: 0;
+  }
+  .showcase-tablist[data-indicator-ready="true"] .tab-indicator {
+    opacity: 1;
+  }
+  .showcase-tablist[data-indicator-animated="true"] .tab-indicator {
+    transition:
+      transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+      width 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .showcase-tablist [role="tab"] {
+    position: relative;
+    z-index: 1;
+    border-radius: 999px;
+    padding: 0.5rem 1.05rem;
+    font-weight: 500;
+    transition: color 0.16s ease;
+  }
+  .showcase-tablist:not([data-indicator-ready="true"]) [role="tab"][aria-selected="true"] {
+    background: var(--accent);
+  }
+  .showcase-tablist[data-indicator-ready="true"] [role="tab"][aria-selected="true"] {
+    background: transparent;
+  }
+  .showcase-tablist [role="tab"][aria-selected="true"] {
+    color: var(--accent-fg);
+    font-weight: 600;
+  }
+  .showcase-card {
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    background: var(--c-ink);
+    padding: var(--space-6);
+    transition: height 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .showcase-panel-meta {
+    animation: panel-in 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .showcase-panel-meta[hidden] {
+    display: none;
+  }
+  @keyframes panel-in {
+    from {
+      opacity: 0;
+      transform: translateY(5px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+  .panel-meta {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: var(--space-4) var(--space-6);
+    padding-bottom: var(--space-5);
+    border-bottom: 1px solid var(--line);
+  }
+  .panel-copy {
+    max-width: 38rem;
+  }
+  .panel-title {
+    font-size: var(--text-xl);
+  }
+  .panel-lede {
+    margin-top: var(--space-2);
+    font-size: var(--text-sm);
+  }
+  .chips {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+  .chip {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--fg);
+    padding: 0.3rem 0.7rem;
+    border-radius: 999px;
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
+    white-space: nowrap;
+  }
+  .trace-examples {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    padding-top: var(--space-3);
+    border-top: 1px solid var(--line);
+    width: 100%;
+  }
+  .trace-examples-label {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--fg-muted);
+  }
+  .story-tablist {
+    justify-content: flex-start;
+    flex-wrap: wrap;
+    border-bottom: 0;
+    margin-bottom: 0;
+    gap: var(--space-2);
+  }
+  .story-tablist [role="tab"] {
+    border-radius: 999px;
+    border: 1px solid var(--line-strong);
+    background: transparent;
+    padding: 0.35rem 0.75rem;
+    font-size: var(--text-xs);
+    transition:
+      border-color 0.15s ease,
+      background-color 0.15s ease,
+      color 0.15s ease;
+  }
+  .story-tablist [role="tab"][aria-selected="true"] {
+    border-color: color-mix(in srgb, var(--accent) 45%, var(--line-strong));
+    background: color-mix(in srgb, var(--accent) 14%, var(--c-ink-2));
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .panel-visual {
+    margin-top: var(--space-5);
+    min-width: 0;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .showcase-tablist[data-indicator-animated="true"] .tab-indicator,
+    .showcase-card {
+      transition: none;
+    }
+    .showcase-panel-meta {
+      animation: none;
+    }
+  }
+  @media (min-width: 980px) {
+    .showcase-card[data-layout="split"] {
+      display: grid;
+      grid-template-columns: minmax(0, 4.1fr) minmax(0, 7.9fr);
+      gap: var(--space-7);
+      align-items: center;
+    }
+    .showcase-card[data-layout="split"] .panel-meta {
+      flex-direction: column;
+      padding-bottom: 0;
+      border-bottom: 0;
+    }
+    .showcase-card[data-layout="split"] .panel-visual {
+      margin-top: 0;
+    }
+  }
+  @media (max-width: 720px) {
+    .showcase-card {
+      padding: var(--space-4);
+    }
+    .showcase-tablist {
+      border-radius: var(--radius);
+    }
+  }
+</style>
 
-<Section tone="teal" labelledby="ch-issues">
-  <Chapter
-    bare
-    id="ch-issues"
-    eyebrow="Issues"
-    title="Problems find you."
-    lede="cetra groups recurring errors, bad scores and unhappy users into issues. Fix the cause once instead of reading traces one by one."
-    features={["Errors grouped by fingerprint, with no LLM call", "Bad scores and feedback clustered by meaning", "A fixed issue that comes back reopens", "Alert on it, queue it for review or turn it into a dataset"]}
-  >
-    <StoryPicture picture="issues" align="start" fade={false} />
-  </Chapter>
-</Section>
+<script>
+  import { SHOWCASE_EMBED_ROUTES } from "../data/embeds.mjs";
+  import { panelsOf } from "../data/stories.mjs";
+  import { type EmbedTarget, mountEmbedHost } from "../lib/embed-host";
+  import { wireTabs } from "../lib/tabs";
 
-<Section tone="ink" labelledby="ch-evaluate">
-  <Chapter
-    bare
-    id="ch-evaluate"
-    flip
-    eyebrow="Evaluate"
-    title="Measure quality, with judges and people."
-    lede="Score production traffic with LLM judges and checks, send traces to annotation queues for human review, and turn real traces into datasets and experiments."
-    features={["LLM judges with sampling and a cost cap", "Checks: JSON, regex, schema, contains", "Annotation queues for human review", "Datasets and experiments from the SDKs"]}
-  >
-    <StoryPicture picture="evaluate" align="end" fade={false} />
-  </Chapter>
-</Section>
+  type TraceStoryId = "coding" | "support" | "voice";
+  type ChapterId = "trace" | "explore" | "issues" | "evaluate" | "prompts" | "alert";
 
-<Section tone="raised" labelledby="ch-prompts">
-  <Chapter
-    bare
-    id="ch-prompts"
-    wide
-    eyebrow="Prompts"
-    title="Change a prompt without a deploy."
-    lede="Version your prompts in cetra and point a label such as production at the one to serve. Your app fetches it through the SDK, with a cache and a fallback. Try changes in the playground first."
-    features={["Versions and labels", "SDK fetch with a cache and a fallback", "Up to four models side by side in the playground", "Cost, latency and scores per prompt version"]}
-  >
-    <StoryPicture picture="prompts" fade={false} />
-  </Chapter>
-</Section>
+  function resolveTarget(tab: ChapterId, story: TraceStoryId): EmbedTarget {
+    if (tab === "trace") {
+      const panel = panelsOf("trace").find((p) => p.story === story);
+      const route = SHOWCASE_EMBED_ROUTES.trace[story];
+      if (!panel) throw new Error(`Chapters: missing trace panel for "${story}"`);
+      return {
+        key: `trace:${story}`,
+        path: route.path,
+        label: panel.label,
+        caption: panel.caption,
+      };
+    }
+    const [panel] = panelsOf(tab);
+    const route = SHOWCASE_EMBED_ROUTES[tab];
+    if (!panel) throw new Error(`Chapters: missing panel for "${tab}"`);
+    return {
+      key: tab,
+      path: route.path,
+      label: panel.label,
+      caption: panel.caption,
+    };
+  }
 
-<Section tone="ink" labelledby="ch-alert">
-  <Chapter
-    bare
-    id="ch-alert"
-    flip
-    eyebrow="Alert"
-    title="Know when it breaks."
-    lede="Get told when the error rate, the cost, the latency, a score or an issue crosses your line, in Slack, by email or on a webhook."
-    features={["Error rate", "Cost over a window", "p95 latency", "Judge score under a threshold", "Occurrences of an issue"]}
-  >
-    <StoryPicture picture="alert" align="end" fade={false} />
-  </Chapter>
-</Section>
+  const showcase = document.querySelector<HTMLElement>("[data-showcase]");
+  const embedRoot = document.getElementById("showcase-embed");
+  if (showcase && embedRoot) {
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const tablist = showcase.querySelector<HTMLElement>(".showcase-tablist");
+    const indicator = showcase.querySelector<HTMLElement>("[data-tab-indicator]");
+    const card = showcase.querySelector<HTMLElement>("[data-showcase-card]");
+    const storyTabs = Array.from(
+      showcase.querySelectorAll<HTMLElement>("[data-trace-stories] > [role=tab]"),
+    );
+    const tabs = Array.from(
+      showcase.querySelectorAll<HTMLElement>(".showcase-tablist > [role=tab]"),
+    );
+    const metaPanels = Array.from(
+      showcase.querySelectorAll<HTMLElement>("[data-showcase-panel]"),
+    );
+
+    const positionIndicator = (tabEl: HTMLElement | undefined, animate: boolean) => {
+      if (!tablist || !indicator || !tabEl) return;
+      if (animate && !reduced) {
+        tablist.dataset.indicatorAnimated = "true";
+      } else {
+        delete tablist.dataset.indicatorAnimated;
+      }
+      indicator.style.width = `${tabEl.offsetWidth}px`;
+      indicator.style.transform = `translateX(${tabEl.offsetLeft}px)`;
+      tablist.dataset.indicatorReady = "true";
+    };
+
+    let heightCleanupTimer: number | null = null;
+    let activeHeightEnd: ((event: TransitionEvent) => void) | null = null;
+    const clearCardHeight = () => {
+      if (heightCleanupTimer !== null) {
+        window.clearTimeout(heightCleanupTimer);
+        heightCleanupTimer = null;
+      }
+      if (card && activeHeightEnd) {
+        card.removeEventListener("transitionend", activeHeightEnd);
+        activeHeightEnd = null;
+      }
+      if (!card) return;
+      card.style.height = "";
+      card.style.overflow = "";
+    };
+
+    const applyLayout = (tabEl: HTMLElement | undefined, animate: boolean) => {
+      if (!card) return;
+      const nextLayout = tabEl?.dataset.layout === "wide" ? "wide" : "split";
+      const prevLayout = card.dataset.layout;
+      if (!animate || reduced || nextLayout === prevLayout) {
+        clearCardHeight();
+        card.dataset.layout = nextLayout;
+        return;
+      }
+      const fromHeight = card.getBoundingClientRect().height;
+      clearCardHeight();
+      card.dataset.layout = nextLayout;
+      const toHeight = card.getBoundingClientRect().height;
+      if (Math.abs(toHeight - fromHeight) < 2) {
+        return;
+      }
+      card.style.height = `${fromHeight}px`;
+      card.style.overflow = "hidden";
+      void card.offsetHeight;
+      card.style.height = `${toHeight}px`;
+      const onDone = (event: TransitionEvent) => {
+        if (event.target !== card || event.propertyName !== "height") return;
+        clearCardHeight();
+      };
+      activeHeightEnd = onDone;
+      card.addEventListener("transitionend", onDone);
+      heightCleanupTimer = window.setTimeout(clearCardHeight, 340);
+    };
+
+    if (tabs.length === metaPanels.length && tabs.length > 0) {
+      const hashId = window.location.hash.slice(1);
+      const foundIndex = tabs.findIndex((tab) => tab.id === hashId);
+      const initialIndex = foundIndex >= 0 ? foundIndex : 0;
+
+      if (initialIndex > 0) {
+        tabs.forEach((tab, i) => {
+          tab.setAttribute("aria-selected", String(i === initialIndex));
+          tab.tabIndex = i === initialIndex ? 0 : -1;
+        });
+        metaPanels.forEach((panel, i) => {
+          panel.hidden = i !== initialIndex;
+        });
+        const activeTabEl = tabs[initialIndex];
+        if (tablist && activeTabEl) {
+          const t = activeTabEl.getBoundingClientRect();
+          const l = tablist.getBoundingClientRect();
+          if (t.left < l.left) tablist.scrollLeft -= l.left - t.left;
+          else if (t.right > l.right) tablist.scrollLeft += t.right - l.right;
+        }
+      }
+
+      let currentStory: TraceStoryId = "coding";
+      let activeIndex = initialIndex;
+      let activeTab = (tabs[initialIndex]?.dataset.chapter ?? "trace") as ChapterId;
+      applyLayout(tabs[initialIndex], false);
+      positionIndicator(tabs[initialIndex], false);
+
+      if (tablist && "ResizeObserver" in window) {
+        const ro = new ResizeObserver(() => {
+          positionIndicator(tabs[activeIndex], false);
+        });
+        ro.observe(tablist);
+      }
+
+      const host = mountEmbedHost(embedRoot, resolveTarget(activeTab, currentStory));
+
+      wireTabs(tabs, metaPanels, (index) => {
+        const tab = tabs[index];
+        if (!tab) return;
+        const chapter = tab.dataset.chapter as ChapterId | undefined;
+        if (!chapter) return;
+        activeIndex = index;
+        activeTab = chapter;
+        applyLayout(tab, true);
+        positionIndicator(tab, true);
+        const url = new URL(window.location.href);
+        url.hash = tab.id;
+        history.replaceState(null, "", url);
+        host.select(resolveTarget(activeTab, currentStory));
+      });
+
+      wireTabs(storyTabs, [], (index) => {
+        const story = storyTabs[index]?.dataset.traceStory as TraceStoryId | undefined;
+        if (!story) return;
+        currentStory = story;
+        if (activeTab === "trace") {
+          host.select(resolveTarget("trace", currentStory));
+        }
+      });
+    }
+  }
+</script>

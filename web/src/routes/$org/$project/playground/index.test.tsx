@@ -1,7 +1,8 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { resetEmbedModeForTests } from "@/lib/embed";
 import { type Column, type Draft, emptyDraft, saveDraft } from "@/lib/playground";
 import { server } from "@/mocks/node";
 import { renderApp } from "@/test/render";
@@ -71,6 +72,10 @@ function projectAs(role: string) {
 
 beforeEach(() => {
   localStorage.clear();
+});
+
+afterEach(() => {
+  resetEmbedModeForTests();
 });
 
 /**
@@ -889,4 +894,61 @@ it("picking a loaded version applies its config without fetching it again", asyn
 
   expect(modelOf()).toHaveValue("gpt-4o-mini");
   expect(fetches).toBe(1);
+});
+
+it("pre-fills variables from ?vars= and replaces without confirmation in embed mode", async () => {
+  const draft = emptyDraft(CONNECTION_ID);
+  draft.entries[1] = { role: "user", parts: [{ type: "text", content: "Existing draft" }] };
+  saveDraft(PROJECT_KEY, draft);
+  resetEmbedModeForTests(true);
+
+  const vars = encodeURIComponent(
+    JSON.stringify({ product: "Cetra", question: "How do I trace?" }),
+  );
+  const { router } = await renderApp(`${PAGE}?prompt=support-reply&version=2&vars=${vars}`);
+
+  expect(await screen.findByText("From prompt support-reply v2")).toBeInTheDocument();
+  expect(screen.queryByText("Replace the current draft?")).not.toBeInTheDocument();
+  expect(screen.getByRole("textbox", { name: "product" })).toHaveValue("Cetra");
+  expect(screen.getByRole("textbox", { name: "question" })).toHaveValue("How do I trace?");
+  expect((router.state.location.search as Record<string, unknown>).vars).toBeUndefined();
+});
+
+it("auto-runs all columns once when ?autorun=1 is passed in embed mode and ignores ?autorun=1 outside embed mode", async () => {
+  let nonEmbedRuns = 0;
+  server.use(
+    http.post(RUNS, () => {
+      nonEmbedRuns += 1;
+      return answer(["done", DONE]);
+    }),
+  );
+  resetEmbedModeForTests(false);
+  const first = await renderApp(`${PAGE}?prompt=support-reply&version=2&compare=1&autorun=1`);
+  expect(await screen.findByText("From prompt support-reply v2")).toBeInTheDocument();
+  await screen.findByRole("list", { name: "Template of version 1" });
+  expect(nonEmbedRuns).toBe(0);
+  first.unmount();
+
+  const versionsRun: (number | undefined)[] = [];
+  server.use(
+    http.post(RUNS, async ({ request }) => {
+      const body = (await request.json()) as RunBody;
+      versionsRun.push(body.source?.prompt?.version);
+      return answer(
+        ["start", { trace_id: TRACE_ID }],
+        ["text", { delta: "Hi there" }],
+        ["done", DONE],
+      );
+    }),
+  );
+  resetEmbedModeForTests(true);
+  const vars = encodeURIComponent(JSON.stringify({ product: "Cetra", question: "Hello?" }));
+  const { router } = await renderApp(
+    `${PAGE}?prompt=support-reply&version=2&compare=1&vars=${vars}&autorun=1`,
+  );
+
+  await waitFor(() => expect(versionsRun).toHaveLength(2));
+  expect([...versionsRun].sort()).toEqual([1, 2]);
+  expect(await screen.findAllByText("Hi there")).toHaveLength(2);
+  expect((router.state.location.search as Record<string, unknown>).autorun).toBeUndefined();
 });

@@ -34,28 +34,40 @@ export function ValueView({ label, value }: { label: string; value: unknown }) {
         <div className="ml-auto flex items-center gap-1">
           {missing ? null : (
             <>
-              <Button
-                type="button"
-                variant={mode === "pretty" ? "secondary" : "ghost"}
-                size="xs"
-                aria-pressed={mode === "pretty"}
-                onClick={() => {
-                  setMode("pretty");
-                }}
-              >
-                Pretty
-              </Button>
-              <Button
-                type="button"
-                variant={mode === "json" ? "secondary" : "ghost"}
-                size="xs"
-                aria-pressed={mode === "json"}
-                onClick={() => {
-                  setMode("json");
-                }}
-              >
-                JSON
-              </Button>
+              <div className="inline-flex items-center gap-0.5 rounded-md border border-border/70 bg-foreground/[0.04] p-0.5">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  aria-pressed={mode === "pretty"}
+                  className={
+                    mode === "pretty"
+                      ? "bg-card text-foreground shadow-xs font-medium hover:bg-card"
+                      : "font-normal text-muted-foreground hover:bg-transparent hover:text-foreground"
+                  }
+                  onClick={() => {
+                    setMode("pretty");
+                  }}
+                >
+                  Pretty
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  aria-pressed={mode === "json"}
+                  className={
+                    mode === "json"
+                      ? "bg-card text-foreground shadow-xs font-medium hover:bg-card"
+                      : "font-normal text-muted-foreground hover:bg-transparent hover:text-foreground"
+                  }
+                  onClick={() => {
+                    setMode("json");
+                  }}
+                >
+                  JSON
+                </Button>
+              </div>
               <CopyButton
                 label={label.toLowerCase()}
                 value={typeof value === "string" ? value : JSON.stringify(value, null, 2)}

@@ -80,7 +80,7 @@ export const SettingsPanel = memo(function SettingsPanel({
             <span className="text-caption text-muted-foreground">{name}</span>
             <Input
               aria-label={name}
-              className="h-7 text-body"
+              className="h-7 border-border/60 bg-foreground/[0.025] text-body"
               value={storedText(draft.variables, name)}
               aria-invalid={errors[`variables.${name}`] ? true : undefined}
               onChange={(event) => {
@@ -102,7 +102,7 @@ export const SettingsPanel = memo(function SettingsPanel({
               <span className="text-caption text-muted-foreground">{name}</span>
               <Textarea
                 aria-label={`Placeholder ${name}`}
-                className="font-mono text-body"
+                className="border-border/60 bg-foreground/[0.025] font-mono text-body"
                 spellCheck={false}
                 rows={3}
                 placeholder="A JSON list of messages"
@@ -128,7 +128,7 @@ export const SettingsPanel = memo(function SettingsPanel({
       >
         <Textarea
           aria-label="Tools"
-          className="font-mono text-body"
+          className="border-border/60 bg-foreground/[0.025] font-mono text-body"
           spellCheck={false}
           rows={5}
           placeholder='[{"name": "lookup", "parameters": {"type": "object"}}]'
@@ -180,7 +180,7 @@ export const SettingsPanel = memo(function SettingsPanel({
       >
         <Textarea
           aria-label="Response format"
-          className="font-mono text-body"
+          className="border-border/60 bg-foreground/[0.025] font-mono text-body"
           spellCheck={false}
           rows={5}
           placeholder='{"name": "answer", "schema": {"type": "object"}}'

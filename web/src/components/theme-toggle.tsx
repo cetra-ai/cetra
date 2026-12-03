@@ -26,15 +26,21 @@ const OPTIONS = [
 ] as const satisfies ReadonlyArray<{ value: Theme; label: string }>;
 
 export const PALETTE_OPTIONS = [
-  { value: "github", label: "GitHub" },
-  { value: "colorblind", label: "Colour-blind" },
-  { value: "contrast", label: "High contrast" },
-  { value: "tokyo", label: "Tokyo Night" },
-  { value: "nord", label: "Nord" },
-] as const satisfies ReadonlyArray<{ value: Palette; label: string }>;
+  { value: "obsidian", label: "Obsidian Teal", group: "theme" },
+  { value: "linear", label: "Linear Mono", group: "theme" },
+  { value: "warm", label: "Warm Graphite", group: "theme" },
+  { value: "slate", label: "Deep Slate", group: "theme" },
+  { value: "colorblind", label: "Colour-blind", group: "accessibility" },
+  { value: "contrast", label: "High contrast", group: "accessibility" },
+] as const satisfies ReadonlyArray<{
+  value: Palette;
+  label: string;
+  group: "theme" | "accessibility";
+}>;
 
 export const DENSITY_OPTIONS = [
   { value: "compact", label: "Compact" },
+  { value: "default", label: "Default" },
   { value: "comfortable", label: "Comfortable" },
 ] as const satisfies ReadonlyArray<{ value: Density; label: string }>;
 
@@ -51,6 +57,18 @@ export function restoreSavedPaletteOnClose(open: boolean): void {
 /** Theme, palette and density radio groups. Works in a menu or in a submenu. */
 export function ThemeMenuItems() {
   const { theme, setTheme, palette, setPalette, density, setDensity } = useTheme();
+  const paletteItem = (option: (typeof PALETTE_OPTIONS)[number]) => (
+    <DropdownMenuRadioItem
+      key={option.value}
+      value={option.value}
+      onFocus={() => {
+        // Radix focuses items on hover and arrow keys: preview only, do not save.
+        applyPalette(option.value);
+      }}
+    >
+      {option.label}
+    </DropdownMenuRadioItem>
+  );
 
   return (
     <>
@@ -89,18 +107,12 @@ export function ThemeMenuItems() {
           setPalette(value as Palette);
         }}
       >
-        {PALETTE_OPTIONS.map((option) => (
-          <DropdownMenuRadioItem
-            key={option.value}
-            value={option.value}
-            onFocus={() => {
-              // Radix focuses items on hover and arrow keys: preview only, do not save.
-              applyPalette(option.value);
-            }}
-          >
-            {option.label}
-          </DropdownMenuRadioItem>
-        ))}
+        {PALETTE_OPTIONS.filter((option) => option.group === "theme").map(paletteItem)}
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel className="text-caption text-muted-foreground">
+          Accessibility
+        </DropdownMenuLabel>
+        {PALETTE_OPTIONS.filter((option) => option.group === "accessibility").map(paletteItem)}
       </DropdownMenuRadioGroup>
     </>
   );

@@ -1,5 +1,5 @@
-import { cn } from "cn";
 import type { Schema } from "@/api/types";
+import { cn } from "@/lib/cn";
 import { formatCost } from "@/lib/format";
 
 type Rule = Schema<"OnlineRule">;
@@ -24,7 +24,7 @@ export function SpendBar({ rule }: { rule: Rule }) {
   const tone = ratio >= 1 ? "bg-status-error" : ratio >= 0.8 ? "bg-status-warn" : "bg-primary";
   return (
     <div className="flex min-w-32 flex-col gap-1">
-      <span className="text-body tabular-nums">
+      <span className="font-mono text-caption text-muted-foreground tabular-nums">
         {`${formatCost(spent)} / ${formatCost(rule.budget_usd)} ${period}`}
       </span>
       <div
@@ -33,9 +33,12 @@ export function SpendBar({ rule }: { rule: Rule }) {
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={Math.round(fill)}
-        className="h-1 overflow-hidden rounded-full bg-muted"
+        className="h-1.5 overflow-hidden rounded-full bg-foreground/[0.06]"
       >
-        <div className={cn("h-full rounded-full", tone)} style={{ width: `${fill}%` }} />
+        <div
+          className={cn("h-full rounded-full transition-all", tone)}
+          style={{ width: `${fill}%` }}
+        />
       </div>
     </div>
   );

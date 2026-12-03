@@ -8,12 +8,13 @@ import { CopyButton } from "@/components/copy-button";
 import { DataTable, type DataTableColumn } from "@/components/data-table/data-table";
 import { DisabledReason } from "@/components/disabled-reason";
 import { FormError } from "@/components/form/form-error";
-import { TextField } from "@/components/form/text-field";
 import { SettingsCard } from "@/components/settings/settings-card";
 import { SettingsTableFrame } from "@/components/settings/settings-list";
 import { StatusPill } from "@/components/settings/status-pill";
 import { TypeToConfirmDialog } from "@/components/type-to-confirm-dialog";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { storeOrgSso } from "@/ee/org-sso/cache";
 
 const LOCKED_REASON = "Needs the Teams add-on or an enterprise licence";
@@ -105,14 +106,14 @@ export function DomainsSection({
   const columns: DataTableColumn<Domain>[] = [
     {
       id: "domain",
-      size: 200,
+      size: 140,
       header: "Domain",
       enableSorting: false,
-      cell: ({ row }) => <span className="font-medium">{row.original.domain}</span>,
+      cell: ({ row }) => <span className="truncate font-medium">{row.original.domain}</span>,
     },
     {
       id: "status",
-      size: 120,
+      size: 96,
       header: "Status",
       enableSorting: false,
       cell: ({ row }) =>
@@ -124,32 +125,42 @@ export function DomainsSection({
     },
     {
       id: "txt",
-      size: 380,
+      size: 340,
       header: "DNS TXT record",
       enableSorting: false,
       meta: { grow: true },
       cell: ({ row }) =>
         row.original.status === "pending" ? (
-          <div className="flex flex-col gap-1 text-caption">
-            <span className="flex items-center gap-1">
-              <code className="break-all">{row.original.txt_name}</code>
-              <CopyButton value={row.original.txt_name} label="TXT name" />
+          <div className="flex min-w-0 flex-col gap-0.5 text-caption">
+            <span className="flex min-w-0 items-center gap-1.5">
+              <code className="min-w-0 flex-1 overflow-hidden break-all">
+                {row.original.txt_name}
+              </code>
+              <span className="shrink-0">
+                <CopyButton value={row.original.txt_name} label="TXT name" />
+              </span>
             </span>
-            <span className="flex items-center gap-1">
-              <code className="break-all">{row.original.txt_value}</code>
-              <CopyButton value={row.original.txt_value} label="TXT value" />
+            <span className="flex min-w-0 items-center gap-1.5">
+              <code className="min-w-0 flex-1 overflow-hidden break-all">
+                {row.original.txt_value}
+              </code>
+              <span className="shrink-0">
+                <CopyButton value={row.original.txt_value} label="TXT value" />
+              </span>
             </span>
           </div>
-        ) : null,
+        ) : (
+          <span className="text-muted-foreground">—</span>
+        ),
     },
     {
       id: "actions",
-      size: 168,
+      size: 176,
       header: "Actions",
       enableSorting: false,
       meta: { align: "right" },
       cell: ({ row }) => (
-        <div className="flex justify-end gap-2">
+        <div className="flex shrink-0 justify-end gap-2">
           {row.original.status === "pending" ? (
             <Button
               type="button"
@@ -187,31 +198,44 @@ export function DomainsSection({
       <form
         noValidate
         aria-label="Add domain"
-        className="flex max-w-md flex-col gap-4"
+        className="flex max-w-md flex-col gap-3"
         onSubmit={onAdd}
       >
-        <TextField
-          id="sso-domain"
-          label="Domain"
-          value={domain}
-          placeholder="example.com"
-          disabled={locked || add.isPending}
-          error={domainError}
-          onChange={(value) => {
-            setDomain(value);
-            setDomainTouched(true);
-          }}
-        />
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="sso-domain">Domain</Label>
+          <div className="flex items-center gap-2">
+            <Input
+              id="sso-domain"
+              name="sso-domain"
+              type="text"
+              value={domain}
+              placeholder="example.com"
+              disabled={locked || add.isPending}
+              aria-invalid={domainError ? true : undefined}
+              aria-describedby={domainError ? "sso-domain-error" : undefined}
+              className="min-w-0 flex-1"
+              onChange={(event) => {
+                setDomain(event.target.value);
+                setDomainTouched(true);
+              }}
+            />
+            <DisabledReason reason={locked ? LOCKED_REASON : undefined}>
+              <Button
+                type="submit"
+                variant="outline"
+                disabled={locked || add.isPending || domainRequired !== undefined}
+              >
+                Add domain
+              </Button>
+            </DisabledReason>
+          </div>
+          {domainError ? (
+            <p id="sso-domain-error" className="text-caption text-destructive">
+              {domainError}
+            </p>
+          ) : null}
+        </div>
         <FormError message={addError} />
-        <DisabledReason reason={locked ? LOCKED_REASON : undefined}>
-          <Button
-            type="submit"
-            variant="outline"
-            disabled={locked || add.isPending || domainRequired !== undefined}
-          >
-            Add domain
-          </Button>
-        </DisabledReason>
       </form>
       <SettingsTableFrame rowCount={sso.domains.length}>
         {sso.domains.length === 0 ? (

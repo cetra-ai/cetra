@@ -1,7 +1,7 @@
-import { cn } from "cn";
 import type { Schema } from "@/api/types";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Sparkline } from "@/components/user/sparkline";
+import { cn } from "@/lib/cn";
 import { formatCost, formatDuration } from "@/lib/format";
 
 type EvaluatorStats = Schema<"EvaluatorStats">;
@@ -30,7 +30,7 @@ export function statsById(data: EvaluatorStats[] | undefined): Map<string, Evalu
 }
 
 function Dash() {
-  return <span className="text-ui text-muted-foreground">—</span>;
+  return <span className="font-mono text-ui text-muted-foreground">—</span>;
 }
 
 function Loading() {
@@ -47,13 +47,14 @@ export function RunsCell({ stats, pending }: StatsState) {
   const { done, failed, skipped } = stats.jobs;
   const total = done + failed + skipped;
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex items-center gap-1.5 whitespace-nowrap">
       <Sparkline
         values={stats.jobs.runs_daily.map((point) => point.value ?? 0)}
         label="Runs per day, last 7 days"
+        className="w-10"
       />
       <span
-        className={cn("text-ui tabular-nums", total === 0 ? "text-muted-foreground" : undefined)}
+        className={`text-ui ${cn("font-mono tabular-nums", total === 0 ? "text-muted-foreground" : undefined)}`}
       >
         {total}
       </span>
@@ -72,7 +73,7 @@ export function ErrorsCell({ stats, pending }: StatsState) {
   const { done, failed } = stats.jobs;
   return (
     <span
-      className={cn("text-ui tabular-nums", errorRateTone(rate))}
+      className={`text-ui ${cn("font-mono tabular-nums", errorRateTone(rate))}`}
       title={`${failed} failed of ${done + failed} runs`}
     >
       {`${(rate * 100).toFixed(1)}%`}
@@ -91,7 +92,7 @@ export function AvgCostCell({ stats, pending }: StatsState) {
   return cost === undefined ? (
     <Dash />
   ) : (
-    <span className="text-ui tabular-nums">{formatCost(cost)}</span>
+    <span className="font-mono text-ui tabular-nums">{formatCost(cost)}</span>
   );
 }
 
@@ -106,7 +107,7 @@ export function LatencyP50Cell({ stats, pending }: StatsState) {
   const p95 = stats?.jobs.latency_p95_ms;
   return (
     <span
-      className="text-ui tabular-nums"
+      className="font-mono text-ui tabular-nums"
       title={p95 === undefined ? undefined : `p95 ${formatDuration(p95 * 1_000_000)}`}
     >
       {formatDuration(p50 * 1_000_000)}
@@ -143,12 +144,13 @@ export function ResultCell({ stats, pending }: StatsState) {
   const text = resultText(stats.scores);
   const trend = stats.scores.data_type === "numeric" || stats.scores.data_type === "boolean";
   return (
-    <div className="flex items-center gap-2 whitespace-nowrap">
-      <span className="text-ui tabular-nums">{text}</span>
+    <div className="flex items-center gap-1.5 whitespace-nowrap">
+      <span className="font-mono text-ui tabular-nums">{text}</span>
       {trend ? (
         <Sparkline
           values={stats.scores.daily.map((point) => point.value ?? 0)}
           label="Daily result, last 7 days"
+          className="w-10"
         />
       ) : null}
     </div>

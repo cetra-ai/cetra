@@ -713,12 +713,16 @@ it("names the resize handle by meta.label when the header is a render function",
   expect(screen.getByRole("separator", { name: "Resize Name" })).toBeInTheDocument();
 });
 
-it("spaces body rows by the comfortable row height when that density is set", () => {
-  localStorage.setItem(DENSITY_STORAGE_KEY, "comfortable");
+it.each([
+  ["compact", 28],
+  ["default", 34],
+  ["comfortable", 40],
+] as const)("spaces body rows by %s row height (%dpx)", (density, height) => {
+  localStorage.setItem(DENSITY_STORAGE_KEY, density);
   render(
     <ThemeProvider>
       <DataTable
-        tableId="items-comfortable-test"
+        tableId={`items-${density}-test`}
         ariaLabel="Items"
         columns={columns}
         rows={ITEMS}
@@ -731,9 +735,10 @@ it("spaces body rows by the comfortable row height when that density is set", ()
       />
     </ThemeProvider>,
   );
-  expect(rowOf("broken").style.transform).toBe("translateY(32px)");
-  expect(rowOf("broken").style.height).toBe("32px");
+  expect(rowOf("broken").style.transform).toBe(`translateY(${height}px)`);
+  expect(rowOf("broken").style.height).toBe(`${height}px`);
   expect(rowOf("fine").style.transform).toBe("translateY(0px)");
+  delete document.documentElement.dataset.density;
 });
 
 function renderSelectable(options: {

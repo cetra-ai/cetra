@@ -1,0 +1,36 @@
+# Official Arize Phoenix production PostgreSQL setup
+# Source: Arize-ai/phoenix docs/phoenix/self-hosting/deployment-options/docker.mdx#postgresql
+# Version: Phoenix 22.0.1 + PostgreSQL 17 (images pinned by digest)
+services:
+  phoenix:
+    image: arizephoenix/phoenix:version-22.0.1@sha256:cc8c5e545389a6aae9523beaf92eb067fdaeae59d2166093d60856f89bf7ee34
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:6006:6006"
+      - "127.0.0.1:${BENCH_GRPC_PORT:-4317}:4317"
+    environment:
+      - PHOENIX_SQL_DATABASE_URL=postgresql://postgres:postgres@db:5432/postgres
+      - PHOENIX_ENABLE_AUTH=true
+      - PHOENIX_SECRET=phoenixbenchsecret0000000000000001
+      - PHOENIX_ADMIN_SECRET=phoenixbenchadminsecret00000000001
+
+  db:
+    image: docker.io/postgres:17@sha256:87c8b42f423b45d5247e6aa8fdb2e7762fec164c68a50fe3eb07e7bfcaf4dbcf
+    restart: always
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+    environment:
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_DB=postgres
+    volumes:
+      - database_data:/var/lib/postgresql/data
+
+volumes:
+  database_data:
+    driver: local

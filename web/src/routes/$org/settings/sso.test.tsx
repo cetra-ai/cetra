@@ -61,6 +61,7 @@ it("shows the provider, the callback URL, the domains and the switches to an own
   expect(rows).toHaveLength(3);
   expect(within(table).getByText("acme.com")).toBeInTheDocument();
   expect(within(table).getByText("Verified")).toBeInTheDocument();
+  expect(within(rows[1] as HTMLElement).getByText("—")).toBeInTheDocument();
   expect(within(table).getByText("acme.io")).toBeInTheDocument();
   expect(within(table).getByText("Pending")).toBeInTheDocument();
   expect(within(table).getByText("_cetra-verify.acme.io")).toBeInTheDocument();

@@ -1,6 +1,6 @@
 import { keepPreviousData } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { ClipboardCheck, Plus } from "lucide-react";
+import { ClipboardCheck, Plus, Search } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { $api } from "@/api/client";
 import { annotationQueuesInit } from "@/api/queries-annotation-queues";
@@ -89,43 +89,54 @@ function QueuesPage() {
   const columns: DataTableColumn<Queue>[] = [
     {
       id: "name",
-      size: 240,
+      size: 260,
       header: "Name",
       enableSorting: false,
+      meta: { grow: true },
       cell: ({ row }) => <NameCell queue={row.original} />,
     },
     {
       id: "kind",
-      size: 96,
+      size: 104,
       header: "Kind",
       enableSorting: false,
-      cell: ({ row }) => targetLabel(row.original.target),
+      cell: ({ row }) => (
+        <span className="inline-flex items-center rounded-full border border-border/75 bg-foreground/[0.04] px-2 py-0.5 leading-none text-caption text-muted-foreground">
+          {targetLabel(row.original.target)}
+        </span>
+      ),
     },
     {
       id: "progress",
-      size: 184,
+      size: 240,
       header: "Progress",
       enableSorting: false,
       cell: ({ row }) => <QueueProgress counts={row.original.counts} />,
     },
     {
       id: "pending",
-      size: 88,
+      size: 96,
       header: "Pending",
       enableSorting: false,
       meta: { align: "right" },
-      cell: ({ row }) => <span className="num">{row.original.counts.pending}</span>,
+      cell: ({ row }) => (
+        <span className="num text-muted-foreground">{row.original.counts.pending}</span>
+      ),
     },
     {
       id: "updated",
-      size: 120,
+      size: 112,
       header: "Updated",
       enableSorting: false,
-      cell: ({ row }) => <RelativeTime value={row.original.updated_at} />,
+      cell: ({ row }) => (
+        <span className="font-mono text-caption text-muted-foreground tabular-nums">
+          <RelativeTime value={row.original.updated_at} />
+        </span>
+      ),
     },
     {
       id: "review",
-      size: 168,
+      size: 148,
       header: "",
       enableSorting: false,
       meta: { align: "right" },
@@ -152,15 +163,21 @@ function QueuesPage() {
           </DisabledReason>
         }
       >
-        <Input
-          aria-label="Search annotation queues"
-          placeholder="Search by name"
-          value={text}
-          onChange={(event) => {
-            setText(event.target.value);
-          }}
-          className="h-7 w-56 text-body"
-        />
+        <div className="relative">
+          <Search
+            aria-hidden="true"
+            className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+          />
+          <Input
+            aria-label="Search annotation queues"
+            placeholder="Search by name"
+            value={text}
+            onChange={(event) => {
+              setText(event.target.value);
+            }}
+            className="h-7 w-56 border-border/50 bg-foreground/[0.04] pl-8 text-caption md:text-caption"
+          />
+        </div>
       </PageToolbar>
       {query.isPending ? (
         <div className="flex flex-col gap-2 p-3">
@@ -179,26 +196,28 @@ function QueuesPage() {
           <EmptyState icon={ClipboardCheck} title="No queue matches" />
         )
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col px-3 py-3">
-          <DataTable
-            tableId="annotation-queues"
-            ariaLabel="Annotation queues"
-            columns={columns}
-            rows={rows}
-            getRowId={(row) => row.id}
-            onActivate={(row) => {
-              void navigate({
-                to: "/$org/$project/annotation-queues/$queueId",
-                params: { org, project, queueId: row.id },
-              });
-            }}
-            hasNextPage={query.hasNextPage}
-            isFetchingNextPage={query.isFetchingNextPage}
-            fetchNextPage={() => {
-              void query.fetchNextPage();
-            }}
-            emptyState={null}
-          />
+        <div className="flex min-h-0 flex-1 flex-col p-3">
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-border/75 bg-card card-elevated">
+            <DataTable
+              tableId="annotation-queues"
+              ariaLabel="Annotation queues"
+              columns={columns}
+              rows={rows}
+              getRowId={(row) => row.id}
+              onActivate={(row) => {
+                void navigate({
+                  to: "/$org/$project/annotation-queues/$queueId",
+                  params: { org, project, queueId: row.id },
+                });
+              }}
+              hasNextPage={query.hasNextPage}
+              isFetchingNextPage={query.isFetchingNextPage}
+              fetchNextPage={() => {
+                void query.fetchNextPage();
+              }}
+              emptyState={null}
+            />
+          </div>
         </div>
       )}
       <QueueDialog
@@ -245,7 +264,12 @@ function StartReviewingCell({ queue }: { queue: Queue }) {
   return (
     <DisabledReason reason={reason}>
       {reason === undefined ? (
-        <Button asChild variant="outline" size="xs">
+        <Button
+          asChild
+          variant="outline"
+          size="xs"
+          className="font-normal text-foreground/80 hover:text-foreground"
+        >
           <Link
             to="/$org/$project/annotation-queues/$queueId/review/$itemId"
             params={{ org, project, queueId: queue.id, itemId: "next" }}
@@ -257,7 +281,13 @@ function StartReviewingCell({ queue }: { queue: Queue }) {
           </Link>
         </Button>
       ) : (
-        <Button type="button" variant="outline" size="xs" disabled>
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          className="font-normal text-foreground/80"
+          disabled
+        >
           Start reviewing
         </Button>
       )}

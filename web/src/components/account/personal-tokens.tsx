@@ -10,6 +10,7 @@ import { accessLabel, tokenStatus } from "@/components/account/token-format";
 import { DataTable, type DataTableColumn } from "@/components/data-table/data-table";
 import { EmptyState } from "@/components/empty-state";
 import { FormError } from "@/components/form/form-error";
+import { RelativeTime } from "@/components/relative-time";
 import { SecretDialog } from "@/components/secret-dialog";
 import { SettingsCard } from "@/components/settings/settings-card";
 import {
@@ -20,7 +21,6 @@ import {
   sortRows,
 } from "@/components/settings/settings-list";
 import { StatusPill } from "@/components/settings/status-pill";
-import { TimeText } from "@/components/time-text";
 import { TypeToConfirmDialog } from "@/components/type-to-confirm-dialog";
 import { Button } from "@/components/ui/button";
 import {
@@ -48,29 +48,30 @@ function tokenColumns(onRevoke: (token: Token) => void): DataTableColumn<Token>[
   return [
     {
       id: "name",
-      size: 200,
+      size: 64,
       header: "Name",
       enableSorting: true,
+      meta: { grow: true },
       accessorFn: (row) => row.name,
       cell: ({ row }) => <span className="block truncate">{row.original.name}</span>,
     },
     {
       id: "prefix",
-      size: 160,
+      size: 152,
       header: "Prefix",
       enableSorting: false,
       cell: ({ row }) => <span className="font-mono">{row.original.prefix}</span>,
     },
     {
       id: "access",
-      size: 128,
+      size: 112,
       header: "Access",
       enableSorting: false,
       cell: ({ row }) => accessLabel(row.original.scopes),
     },
     {
       id: "status",
-      size: 136,
+      size: 84,
       header: "Status",
       enableSorting: false,
       cell: ({ row }) => {
@@ -80,41 +81,33 @@ function tokenColumns(onRevoke: (token: Token) => void): DataTableColumn<Token>[
     },
     {
       id: "created",
-      size: 176,
+      size: 80,
       header: "Created",
       enableSorting: true,
       accessorFn: (row) => Date.parse(row.created_at),
-      cell: ({ row }) => <TimeText value={row.original.created_at} style="datetime" />,
+      cell: ({ row }) => <RelativeTime value={row.original.created_at} />,
     },
     {
       id: "last-used",
-      size: 176,
+      size: 76,
       header: "Last used",
       enableSorting: true,
       accessorFn: (row) => (row.last_used_at ? Date.parse(row.last_used_at) : undefined),
       cell: ({ row }) =>
-        row.original.last_used_at ? (
-          <TimeText value={row.original.last_used_at} style="datetime" />
-        ) : (
-          "Never"
-        ),
+        row.original.last_used_at ? <RelativeTime value={row.original.last_used_at} /> : "Never",
     },
     {
       id: "expires",
-      size: 176,
+      size: 72,
       header: "Expires",
       enableSorting: true,
       accessorFn: (row) => (row.expires_at ? Date.parse(row.expires_at) : undefined),
       cell: ({ row }) =>
-        row.original.expires_at ? (
-          <TimeText value={row.original.expires_at} style="datetime" />
-        ) : (
-          "Never"
-        ),
+        row.original.expires_at ? <RelativeTime value={row.original.expires_at} /> : "Never",
     },
     {
       id: "actions",
-      size: 56,
+      size: 68,
       header: "Actions",
       enableSorting: false,
       meta: { align: "right" },
@@ -182,7 +175,7 @@ export function PersonalTokens({
   );
   const count =
     search.q === undefined
-      ? `${loaded.length}${tokens.hasNextPage ? "+" : ""} tokens`
+      ? `${loaded.length}${tokens.hasNextPage ? "+" : ""} ${loaded.length === 1 && !tokens.hasNextPage ? "token" : "tokens"}`
       : `${shown.length} of ${loaded.length} loaded`;
 
   return (

@@ -1,4 +1,3 @@
-import { cn } from "cn";
 import { Pause, Play } from "lucide-react";
 import {
   type KeyboardEvent,
@@ -10,6 +9,7 @@ import {
 } from "react";
 import { clockOf, lengthOf, loadPeaks, WAVEFORM_BARS } from "@/components/payload/waveform";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/cn";
 
 /** Height of the waveform track in pixels (h-8). */
 const TRACK_PX = 32;

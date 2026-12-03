@@ -10,12 +10,14 @@ function renderLine(props: {
   selected?: Totals;
   list?: Totals;
   listStatus?: "pending" | "error" | "success";
+  loaded?: number;
 }): HTMLElement {
   render(
     <TraceTotalsLine
       selected={props.selected}
       list={props.list}
       listStatus={props.listStatus ?? "success"}
+      loaded={props.loaded}
     />,
   );
   return screen.getByRole("region", { name: "Totals" });
@@ -24,7 +26,7 @@ function renderLine(props: {
 it("shows the list totals", () => {
   const totals = renderLine({ list: { traceCount: 203, errorTraceCount: 3, costTotal: 4.12 } });
   expect(totals.textContent).toBe("203 traces · 3 errors · $4.12");
-  expect(screen.getByText("3 errors")).toHaveClass("text-destructive");
+  expect(screen.getByText("3 errors")).toHaveClass("text-status-error");
 });
 
 it("uses the singular and groups thousands", () => {
@@ -35,7 +37,7 @@ it("uses the singular and groups thousands", () => {
 it("groups thousands and leaves a zero error count unmarked", () => {
   const totals = renderLine({ list: { traceCount: 1204, errorTraceCount: 0, costTotal: 12.5 } });
   expect(totals.textContent).toBe("1,204 traces · 0 errors · $12.50");
-  expect(screen.getByText("0 errors")).not.toHaveClass("text-destructive");
+  expect(screen.getByText("0 errors")).not.toHaveClass("text-status-error");
 });
 
 it("shows counting while the list totals load", () => {
@@ -80,4 +82,15 @@ it("selectionTotals counts every checked id and sums the loaded ones", () => {
     errorTraceCount: 0,
     costTotal: 0,
   });
+});
+
+it("renders loaded outside the Totals region in the outer bar", () => {
+  const totals = renderLine({
+    list: { traceCount: 203, errorTraceCount: 3, costTotal: 4.12 },
+    loaded: 25,
+  });
+  expect(totals.textContent).toBe("203 traces · 3 errors · $4.12");
+  const loaded = screen.getByText("25 loaded");
+  expect(loaded).toBeInTheDocument();
+  expect(totals).not.toContainElement(loaded);
 });

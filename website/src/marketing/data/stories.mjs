@@ -1,6 +1,6 @@
 // The homepage's four stories (design §12, D-W-24, D-W-25): for each of the seven pictures (the
 // hero and the six product chapters), the screenshot's name, its Frame label, its alt and its
-// one-line caption. The names are the shots of website/screenshots.json; StoryPicture.astro turns
+// one-line caption. The names are the shots of website/screenshots.json; LiveEmbed.astro turns
 // a name into an image, because only a bundler import gives Astro's image pipeline its metadata.
 // stories.test.mjs checks the shapes, the names and the words.
 
@@ -45,8 +45,9 @@ export const PICTURES = [
     },
     stories: {
       support: {
-        alt: "The cetra trace view: a support agent's trace, with its span tree, timeline, models, tokens and costs, and the root span's input and output.",
-        caption: "See what each step of a support answer cost and how long it took.",
+        alt: "The cetra trace view: a support agent's trace where draft answer hits 429 rate_limit_exceeded on claude-sonnet-4-5 and falls back to gpt-4.1, adding 2.2 s of hidden latency.",
+        caption:
+          "Spot a rate-limited LLM call and the fallback that added 2 s before users notice.",
       },
       coding: {
         alt: "The cetra trace view: a coding agent's trace, where the first test run fails and the second passes after a fix, with its timeline, models, tokens and costs.",

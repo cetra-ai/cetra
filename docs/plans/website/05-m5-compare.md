@@ -1,5 +1,7 @@
 # M5: comparison pages
 
+> **Amended by D-W-30 (2026-12-02).** The site no longer links to a standalone demo: no "Try the demo" button, no `Demo` nav item, no "Open in demo" link on the previews. The previews keep loading the mock UI from `demo.cetra.sh` with `?embed=1`, and offer "Start free". The real demo is the cloud demo org (D187), reached after sign-up. This plan's demo buttons were first replaced by M8 S2, then removed.
+
 Status: planned 2026-11-20. Two phases, C1–C2, done in order, one commit each.
 
 **Summary.** `/compare/` and one honest, dated page per competitor (design §5, §9.3): Langfuse, Arize Phoenix, LangSmith, Braintrust, Helicone, Opik, LangWatch, Laminar and MLflow. Each page is rendered from a JSON fact file. Every fact carries its sources, and the file has a "checked on" date. The planner gathered the facts with research agents; a separate agent verified each one against its source before this plan (design §9.5). A test keeps the files well-formed, and fails the build when a file is older than 183 days, so stale claims get re-checked. The homepage gets a short comparison section (design §6.10).
