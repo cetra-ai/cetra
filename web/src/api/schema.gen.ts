@@ -1780,7 +1780,10 @@ export interface paths {
         delete: operations["delete_project"];
         options?: never;
         head?: never;
-        /** Update a project */
+        /**
+         * Update a project
+         * @description A slug change is accepted while no API key was ever created for the project (`slug_changeable` on the project read); afterwards it is `409` with detail `slug fixed`. A slug another project of the org uses is `409` with detail `slug taken`. Both carry a `slug` field error.
+         */
         patch: operations["patch_project"];
         trace?: never;
     };
@@ -9760,6 +9763,13 @@ export interface components {
             /** @description URL slug, unique within the org. */
             slug: string;
             /**
+             * @description Whether `PATCH` may change the slug: true while no API key was ever created for the
+             *     project, revoked keys included (D-FR-6). Present when one project is read
+             *     (`GET /projects/{project}`) by a project admin or above; absent for other roles, API
+             *     keys, lists and the other answers.
+             */
+            slug_changeable?: boolean;
+            /**
              * Format: int32
              * @description Seconds without a new span after which a trace counts as complete for online rules (D-I-7).
              *     10 to 3600; 60 unless set.
@@ -12304,6 +12314,14 @@ export interface components {
              * @description Days to keep data, from 1 to 36500. Null keeps data forever. Absent leaves retention unchanged.
              */
             retention_days?: number | null;
+            /**
+             * @description New URL slug, under the rules of project creation (2–48 characters of `[a-z0-9-]`, not
+             *     `-` at either end or doubled, never `settings`). Accepted while no API key was ever
+             *     created for the project (`slug_changeable`); otherwise `409`. A slug another project of
+             *     the org uses is `409` with a `slug` field error. The current slug is accepted and changes
+             *     nothing. Absent leaves the slug unchanged.
+             */
+            slug?: string;
             /**
              * Format: int32
              * @description Seconds without a new span after which a trace counts as complete for online rules, 10 to 3600.
@@ -20008,6 +20026,15 @@ export interface operations {
             };
             /** @description The resource does not exist. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request conflicts with the current state. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

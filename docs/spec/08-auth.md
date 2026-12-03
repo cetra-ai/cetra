@@ -144,7 +144,7 @@ Setting an override needs the `project_roles` entitlement (Teams add-on or an en
 | Move protected prompt labels, edit the protected list (D-V-10) | | | ✓ | ✓ |
 | Create and edit annotation queues, add and remove items (D-AQ-11) | | ✓ | ✓ | ✓ |
 | Use the in-app assistant: chat and manage one's own conversations, with a session only (D-AS-4) | | ✓ | ✓ | ✓ |
-| Manage API keys, LLM connections, the assistant setting (D-AS-3), project settings (retention), GDPR deletions | | | ✓ | ✓ |
+| Manage API keys, LLM connections, the assistant setting (D-AS-3), project settings (retention; the slug until the project has had an API key, D-FR-6), GDPR deletions | | | ✓ | ✓ |
 | Create/delete projects, manage members & invites, org limits | | | ✓ | ✓ |
 | Delete org, transfer ownership, change owners | | | | ✓ |
 | Manage SCIM provisioning: enable, default role, tokens (session only, `ManageProvisioning`) | | | | ✓ |
@@ -242,6 +242,8 @@ Records carry user, org, project, key and token ids, the client IP and the user 
 Unauthenticated failures write no row, only a tracing line: a failed login for an unknown email logs `account = "unknown"`, and a control-plane token that fails is refused without a record. A SCIM call with an unknown, revoked or expired token is refused the same way. SCIM operations that change a member record it with the SCIM token as the actor (`scim_token`), and the target is the cetra user id. A failed login for a known account writes at most one row per account per minute.
 
 The catalog also covers project objects (evaluators, online rules, score definitions, alert rules and channels, LLM connections, model prices, prompts, datasets, issue sources, dashboards, annotation queues and the assistant setting) and data leaving the product: SQL runs, SQL and dataset exports, and MCP tool calls that name a project. SQL runs, exports and MCP tool calls record a SHA-256 of the query text, never the text, before they run.
+
+A project slug change records `project.slug_changed`, with no details (D-FR-6).
 
 Stream changes record `audit.stream_set`, `audit.stream_removed` and `audit.stream_secret_rotated`, with the host, whether a header is set and the enabled flag, never the header value or the secret (EA M4, spec 04 § Audit stream destinations).
 

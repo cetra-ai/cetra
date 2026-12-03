@@ -351,6 +351,67 @@ pub(crate) async fn update_project(
     Ok(())
 }
 
+/// What [`change_project_slug`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SlugChange {
+    /// The slug is the new one.
+    Changed,
+    /// An API key was created for the project (or the row is gone): nothing changed (D-FR-6).
+    Fixed,
+    /// Another project of the org has the slug: nothing changed.
+    Taken,
+}
+
+/// Whether any API key was ever created for the project: a row of `api_keys`, secret or
+/// public, revoked or expired included (D-FR-6).
+///
+/// # Errors
+///
+/// Returns [`MetaError::Db`] when the query fails.
+pub(crate) async fn project_had_a_key<'e, E>(executor: E, id: ProjectId) -> Result<bool, MetaError>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
+{
+    let exists: i64 =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM api_keys WHERE project_id = ?)")
+            .bind(id.to_string())
+            .fetch_one(executor)
+            .await?;
+    Ok(exists == 1)
+}
+
+/// Sets the slug and `updated_at` unless an API key was ever created for the project, in one
+/// statement, so a key inserted in the same `meta.db` write (or committed before it) wins
+/// (D-FR-6). The caller has validated `slug` with `validate_project_slug`.
+///
+/// # Errors
+///
+/// Returns [`MetaError`] when the update fails for another reason than a taken slug.
+pub(crate) async fn change_project_slug(
+    conn: &mut SqliteConnection,
+    id: ProjectId,
+    slug: &str,
+    now: i64,
+) -> Result<SlugChange, MetaError> {
+    let result = sqlx::query(
+        "UPDATE projects SET slug = ?1, updated_at = ?2 \
+         WHERE id = ?3 AND NOT EXISTS (SELECT 1 FROM api_keys WHERE project_id = ?3)",
+    )
+    .bind(slug)
+    .bind(now)
+    .bind(id.to_string())
+    .execute(&mut *conn)
+    .await;
+    match result {
+        Ok(done) if done.rows_affected() == 1 => Ok(SlugChange::Changed),
+        Ok(_) => Ok(SlugChange::Fixed),
+        Err(error) => match unique_or(error, "slug taken") {
+            MetaError::Conflict(_) => Ok(SlugChange::Taken),
+            other => Err(other),
+        },
+    }
+}
+
 fn encode_retention(days: Option<u32>) -> Result<Option<i64>, MetaError> {
     match days {
         None => Ok(None),
@@ -702,5 +763,241 @@ mod tests {
         let listed = projects_for_retention(db.reader()).await.unwrap();
         assert_eq!(listed, expected);
         assert!(listed.iter().all(|(_, id, _)| *id != deleting.id));
+    }
+
+    /// Inserts a key of `kind` (`"secret"` or `"public"`) for `project`, created by `created_by`.
+    async fn mint_key(
+        conn: &mut SqliteConnection,
+        project: ProjectId,
+        created_by: Uuid,
+        kind: crate::auth::secret::KeyKind,
+        kind_name: &'static str,
+    ) -> Result<(), MetaError> {
+        let minted = crate::auth::secret::new_key(kind).unwrap();
+        crate::meta::api_keys::insert_api_key(
+            conn,
+            crate::meta::api_keys::NewApiKey {
+                project_id: project,
+                kind: kind_name,
+                scopes: vec![crate::auth::roles::KeyScope::Ingest],
+                name: None,
+                prefix: minted.prefix,
+                hash: minted.hash,
+                created_by,
+                expires_at: None,
+            },
+            1,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn a_user(conn: &mut SqliteConnection) -> Result<Uuid, MetaError> {
+        let user = crate::meta::users::insert_user(
+            conn,
+            crate::meta::users::NewUser {
+                email: "owner@example.com".to_owned(),
+                name: None,
+                password_hash: None,
+                email_verified_at: None,
+                email_verified_via: None,
+                is_instance_admin: false,
+            },
+            1,
+        )
+        .await?;
+        Ok(user.id)
+    }
+
+    #[tokio::test]
+    async fn a_project_without_keys_changes_its_slug() {
+        let (_dir, db) = test_db().await;
+        let id = db
+            .write(|conn| {
+                Box::pin(async move {
+                    let org = insert_org(conn, OrgId::new_v7(), "Acme", "acme", 1).await?;
+                    let project = insert_project(conn, org.id, "API", "api", None, 1).await?;
+                    let outcome = change_project_slug(conn, project.id, "gateway", 5).await?;
+                    assert_eq!(outcome, SlugChange::Changed);
+                    Ok(project.id)
+                })
+            })
+            .await
+            .unwrap();
+        let row = project_by_id(db.reader(), id).await.unwrap().unwrap();
+        assert_eq!(row.slug, "gateway");
+        let updated_at: i64 = sqlx::query_scalar("SELECT updated_at FROM projects WHERE id = ?")
+            .bind(id.to_string())
+            .fetch_one(db.reader())
+            .await
+            .unwrap();
+        assert_eq!(updated_at, 5);
+    }
+
+    #[tokio::test]
+    async fn a_key_fixes_the_slug() {
+        let (_dir, db) = test_db().await;
+        let id = db
+            .write(|conn| {
+                Box::pin(async move {
+                    let org = insert_org(conn, OrgId::new_v7(), "Acme", "acme", 1).await?;
+                    let project = insert_project(conn, org.id, "API", "api", None, 1).await?;
+                    let user = a_user(&mut *conn).await?;
+                    mint_key(
+                        &mut *conn,
+                        project.id,
+                        user,
+                        crate::auth::secret::KeyKind::Secret,
+                        "secret",
+                    )
+                    .await?;
+                    let outcome = change_project_slug(&mut *conn, project.id, "gateway", 5).await?;
+                    assert_eq!(outcome, SlugChange::Fixed);
+                    assert!(project_had_a_key(&mut *conn, project.id).await?);
+                    Ok(project.id)
+                })
+            })
+            .await
+            .unwrap();
+        let row = project_by_id(db.reader(), id).await.unwrap().unwrap();
+        assert_eq!(row.slug, "api");
+    }
+
+    #[tokio::test]
+    async fn a_revoked_or_public_key_also_fixes_the_slug() {
+        let (_dir, db) = test_db().await;
+        let (public_project, revoked_project) = db
+            .write(|conn| {
+                Box::pin(async move {
+                    let org = insert_org(conn, OrgId::new_v7(), "Acme", "acme", 1).await?;
+                    let public_project =
+                        insert_project(conn, org.id, "Public", "public", None, 1).await?;
+                    let revoked_project =
+                        insert_project(conn, org.id, "Revoked", "revoked", None, 1).await?;
+                    let user = a_user(&mut *conn).await?;
+                    mint_key(
+                        &mut *conn,
+                        public_project.id,
+                        user,
+                        crate::auth::secret::KeyKind::Public,
+                        "public",
+                    )
+                    .await?;
+                    mint_key(
+                        &mut *conn,
+                        revoked_project.id,
+                        user,
+                        crate::auth::secret::KeyKind::Secret,
+                        "secret",
+                    )
+                    .await?;
+                    sqlx::query("UPDATE api_keys SET revoked_at = 2 WHERE project_id = ?")
+                        .bind(revoked_project.id.to_string())
+                        .execute(&mut *conn)
+                        .await?;
+                    Ok((public_project.id, revoked_project.id))
+                })
+            })
+            .await
+            .unwrap();
+        let outcomes = db
+            .write(|conn| {
+                Box::pin(async move {
+                    let a = change_project_slug(&mut *conn, public_project, "pub-two", 5).await?;
+                    let b = change_project_slug(&mut *conn, revoked_project, "rev-two", 5).await?;
+                    Ok((a, b))
+                })
+            })
+            .await
+            .unwrap();
+        assert_eq!(outcomes, (SlugChange::Fixed, SlugChange::Fixed));
+    }
+
+    #[tokio::test]
+    async fn a_key_in_the_same_write_fixes_the_slug() {
+        let (_dir, db) = test_db().await;
+        let outcome = db
+            .write(|conn| {
+                Box::pin(async move {
+                    let org = insert_org(conn, OrgId::new_v7(), "Acme", "acme", 1).await?;
+                    let project = insert_project(conn, org.id, "API", "api", None, 1).await?;
+                    let user = a_user(&mut *conn).await?;
+                    mint_key(
+                        &mut *conn,
+                        project.id,
+                        user,
+                        crate::auth::secret::KeyKind::Secret,
+                        "secret",
+                    )
+                    .await?;
+                    change_project_slug(&mut *conn, project.id, "gateway", 5).await
+                })
+            })
+            .await
+            .unwrap();
+        assert_eq!(outcome, SlugChange::Fixed);
+    }
+
+    #[tokio::test]
+    async fn a_taken_slug_is_reported() {
+        let (_dir, db) = test_db().await;
+        let (first, second) = db
+            .write(|conn| {
+                Box::pin(async move {
+                    let org = insert_org(conn, OrgId::new_v7(), "Acme", "acme", 1).await?;
+                    let first = insert_project(conn, org.id, "API", "api", None, 1).await?;
+                    let second =
+                        insert_project(conn, org.id, "Gateway", "gateway", None, 1).await?;
+                    Ok((first.id, second.id))
+                })
+            })
+            .await
+            .unwrap();
+        let outcome = db
+            .write(|conn| {
+                Box::pin(async move { change_project_slug(&mut *conn, first, "gateway", 5).await })
+            })
+            .await
+            .unwrap();
+        assert_eq!(outcome, SlugChange::Taken);
+        let first_row = project_by_id(db.reader(), first).await.unwrap().unwrap();
+        let second_row = project_by_id(db.reader(), second).await.unwrap().unwrap();
+        assert_eq!(first_row.slug, "api");
+        assert_eq!(second_row.slug, "gateway");
+    }
+
+    #[tokio::test]
+    async fn the_same_slug_in_another_org_is_free() {
+        let (_dir, db) = test_db().await;
+        let outcome = db
+            .write(|conn| {
+                Box::pin(async move {
+                    let left = insert_org(conn, OrgId::new_v7(), "Left", "left", 1).await?;
+                    let right = insert_org(conn, OrgId::new_v7(), "Right", "right", 1).await?;
+                    insert_project(conn, left.id, "API", "api", None, 1).await?;
+                    let project = insert_project(conn, right.id, "Other", "other", None, 1).await?;
+                    change_project_slug(&mut *conn, project.id, "api", 5).await
+                })
+            })
+            .await
+            .unwrap();
+        assert_eq!(outcome, SlugChange::Changed);
+    }
+
+    #[tokio::test]
+    async fn project_had_a_key_is_false_without_keys() {
+        let (_dir, db) = test_db().await;
+        let id = db
+            .write(|conn| {
+                Box::pin(async move {
+                    let org = insert_org(conn, OrgId::new_v7(), "Acme", "acme", 1).await?;
+                    Ok(insert_project(conn, org.id, "API", "api", None, 1)
+                        .await?
+                        .id)
+                })
+            })
+            .await
+            .unwrap();
+        assert!(!project_had_a_key(db.reader(), id).await.unwrap());
     }
 }
