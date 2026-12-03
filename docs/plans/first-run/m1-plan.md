@@ -162,7 +162,7 @@ serialized `slug_unavailable` (the enum is `rename_all = "snake_case"`; check), 
 1. In `meta/orgs.rs`, change `fit` as above and update `slug_candidates` and `derive_slug`. Behaviour of both stays byte-identical (the existing test `slugs_match_the_shape_and_the_reserved_list` and `derived_slugs_skip_taken_values` must pass unchanged).
 2. Add the constants and `provisioning_slug_candidates`:
    1. `base = slug_from_name(name)`.
-   2. Start the list with `base` unless the name has no ASCII letter or digit (`!name.chars().any(|ch| ch.is_ascii_alphanumeric())`, which is exactly when `slug_from_name` falls back to `org`).
+   2. Start the list with `base` unless the name has no ASCII letter or digit (`!name.chars().any(|ch| ch.is_ascii_alphanumeric())`, which is when `slug_from_name` falls back to `org`, short of rare Unicode letters that lowercase to ASCII).
    3. Push `PROVISIONING_RANDOM_SLUGS` entries `fit(&base, &format!("-{suffix}"))`, where `suffix` is `RANDOM_SUFFIX_LEN` characters drawn as `RANDOM_SUFFIX_CHARS[rng.random_range(0..36)]` (add `use rand::RngExt;` at the top of `meta/orgs.rs`; the tests add `use rand::SeedableRng; use rand::rngs::StdRng;`, as `ee/scim/filter.rs`'s tests do).
    4. No dedup is needed (a duplicate only costs one more insert attempt).
 3. Add `insert_org_with_slug_candidates`: for each candidate, `insert_org(conn, id, name, slug, now)`; `Ok(row)` → `Ok(Some(row))`; `Err(MetaError::Conflict(_))` → next; other error → return it. After the loop → `Ok(None)`. Same loop shape as `insert_org_with_derived_slug`.
@@ -181,7 +181,7 @@ serialized `slug_unavailable` (the enum is `rename_all = "snake_case"`; check), 
    6. Update the module's `create_org` doc comment: "… 409 when the id is being or was deleted, 503 `slug_unavailable` when no free slug is found."
 6. In `routes/internal_members.rs::lookup`, set `name: org.name` in the `MembershipOrg` mapping (move `org.slug` and `org.name` out of `org`).
 7. In `api/openapi.rs`:
-   1. `post_internal_org`: append to the description: "The slug is derived from the name; when it is taken, or the name gives no ASCII letters or digits, a random suffix is added. When no free slug is found the call answers 503 `slug_unavailable`, which may be retried; 409 means only a deleted id." Add `503` to the error list `&[400, 401, 403, 409, 422, 429]` → `&[400, 401, 403, 409, 422, 429, 503]`.
+   1. `post_internal_org`: append to the description: "The slug is derived from the name; when it is taken, or the name gives no ASCII letters or digits, a random suffix is added. When no free slug is found the call answers 503 `slug_unavailable`, which may be retried; 409 means only an id that is being or was deleted." Add `503` to the error list `&[400, 401, 403, 409, 422, 429]` → `&[400, 401, 403, 409, 422, 429, 503]`.
    2. Membership lookup description: replace the sentence "Lists the user's active orgs sorted by slug." with "Lists the user's active orgs sorted by slug, each with its id, slug, name and the user's role."
    (The shared 503 description at ≈ line 6806 stays as it is: `slug_unavailable` is internal and documented on `post_internal_org` only.)
 8. Run `just openapi` to regenerate `crates/server/openapi.json` and `web/src/api/schema.gen.ts`.
@@ -189,8 +189,10 @@ serialized `slug_unavailable` (the enum is `rename_all = "snake_case"`; check), 
 ### Tests
 
 In `meta/orgs.rs` tests:
-- `provisioning_candidates_start_with_the_derived_slug`: with `StdRng::seed_from_u64(7)`, `provisioning_slug_candidates("Acme, Inc.", …)` has 6 entries; `[0] == "acme-inc"`; each of `[1..]` matches `^acme-inc-[a-z0-9]{6}$` and passes `validate_slug`.
-- `provisioning_candidates_skip_the_org_fallback`: for `"!!!"` and `"日本"` → 5 entries, none equal to `"org"`, each `^org-[a-z0-9]{6}$`.
+Shape checks below use a local test helper `fn has_random_suffix(slug: &str, base: &str) -> bool` (`slug` is `base`, `-`, then 6 characters of `[a-z0-9]`); no `regex` dependency.
+
+- `provisioning_candidates_start_with_the_derived_slug`: with `StdRng::seed_from_u64(7)`, `provisioning_slug_candidates("Acme, Inc.", …)` has 6 entries; `[0] == "acme-inc"`; each of `[1..]` satisfies `has_random_suffix(_, "acme-inc")` and passes `validate_slug`.
+- `provisioning_candidates_skip_the_org_fallback`: for `"!!!"` and `"日本"` → 5 entries, none equal to `"org"`, each satisfies `has_random_suffix(_, "org")`.
 - `provisioning_candidates_fit_48_characters`: a 60-letter name → every candidate ≤ 48 characters, valid per `validate_slug`, ends with the 6-character suffix; no `--`.
 - `a_name_that_derives_org_tries_it_first`: `"Org"` → `[0] == "org"`, 6 entries.
 - `provisioning_candidates_keep_accent_handling`: `"José's org"` → `[0] == "jos-s-org"`.
@@ -201,9 +203,8 @@ In `api/common.rs` tests (the existing status test, ≈ line 521): `assert_eq!(P
 In `http/error.rs` tests: `slug_unavailable_is_503_with_retry_after`: `ApiError::SlugUnavailable.to_response()` → status 503, header `retry-after: 1`, body `code == "slug_unavailable"`.
 
 In `routes/internal_orgs.rs` tests:
-- The existing `slug_collision_gets_a_suffix` (≈ line 594) expects the numbered variant `…-2`: change its assertion to the random form `^acme-cloud-[a-z0-9]{6}$` (keep its name). This is the only existing test P1 changes in this module.
-- `a taken derived slug gets a random suffix`: create org "Acme" (id A) → slug `acme`; create org "Acme" (id B) → 201, slug matches `^acme-[a-z0-9]{6}$` (not `acme-2`).
-- `a name without letters gets a random slug`: name `"!!!"` → 201, slug `^org-[a-z0-9]{6}$`.
+- The existing `slug_collision_gets_a_suffix` (≈ line 594) expects the numbered variant `…-2`: change its assertion to the random form (`acme-cloud-` plus 6 characters of `[a-z0-9]`, checked by hand) (keep its name). This is the only existing test P1 changes in this module.
+- `a_name_without_letters_gets_a_random_slug`: name `"!!!"` → 201, slug is `org-` plus 6 characters of `[a-z0-9]` (checked by hand, no regex).
 - The exhaustion path (503) cannot be forced through the route's randomness; it is covered by the meta test `slug_candidate_inserts_skip_taken_and_report_exhaustion` (no row written) and by `slug_unavailable_is_503_with_retry_after` (the response). Do not add an RNG seam to `AppState` for it.
 - The existing `refuses_disabled_and_admin_owners` (≈ line 483) already checks that no org is written after the 422; it must keep passing after the reorder.
 - The existing D148 test (an unproven existing account becomes the owner: its sessions, tokens and password go) keeps passing unchanged after the reorder; do not add a new one.
@@ -298,7 +299,7 @@ pub struct CreatedOrg {
 Imports each file will need (add exactly what the code uses; clippy rejects unused ones): `routes/internal_orgs.rs` — `crate::audit::catalog::ProjectAction`, `crate::meta::projects::{self, FIRST_PROJECT_NAME, FIRST_PROJECT_SLUG}`; `routes/orgs.rs` — `crate::api::account::CreatedOrg`, `crate::audit::catalog::ProjectAction`, `crate::auth::roles::Role`, `crate::meta::projects::{self, FIRST_PROJECT_NAME, FIRST_PROJECT_SLUG}`, `crate::routes::projects::project_json`; `api/openapi.rs` — `CreatedOrg` in its existing `super::account::{…}` import (≈ line 28).
 
 1. Add the two constants in `meta/projects.rs`.
-2. `routes/internal_orgs.rs::create_org`: right after `add_org_member` (and before the `org.created` audit record), insert the project with `projects::insert_project(conn, org.id, FIRST_PROJECT_NAME, FIRST_PROJECT_SLUG, None, now)`. After the `org.created` record, record `Event::new(ProjectAction::Created).org(id).project(project.id).target(TargetKind::Project, project.id)` with the same `ctx`. No analytics call. The 200 retry path (`Outcome::Existing`) creates nothing. The response body (`InternalOrg {id, slug}`) is unchanged.
+2. `routes/internal_orgs.rs::create_org`: right after `add_org_member` (and before the `org.created` audit record), insert the project with `projects::insert_project(conn, org.id, FIRST_PROJECT_NAME, FIRST_PROJECT_SLUG, None, now).await?`. After the `org.created` record, record `Event::new(ProjectAction::Created).org(id).project(project.id).target(TargetKind::Project, project.id)` with the same `ctx`. No analytics call. The 200 retry path (`Outcome::Existing`) creates nothing. The response body (`InternalOrg {id, slug}`) is unchanged.
 3. `routes/orgs.rs::create_org`:
    1. After the slug validation, validate the project name: `let project_name = body.project_name.as_deref().map(|value| trimmed_name(value).map_err(|_| field_error("project_name", "must be 1 to 100 characters"))).transpose()?;`.
    2. In the transaction, after `add_org_member`: `let project = match &project_name { Some(name) => projects::insert_project_with_derived_slug(conn, org.id, name, None, now).await?, None => projects::insert_project(conn, org.id, FIRST_PROJECT_NAME, FIRST_PROJECT_SLUG, None, now).await? };`. No `max_projects` check (D-FR-1).
@@ -322,19 +323,19 @@ Creating a first project changes what existing tests see after `POST /api/v1/org
 ### Tests
 
 New, in `routes/orgs.rs` tests:
-- `a new org comes with a default project`: `POST /api/v1/orgs {"name":"Widgets"}` → 201 `CreatedOrg` with `project.slug == "default"`, `project.name == "Default"`, `project.org_id == org.id`, `project.role == Some(OrgRole::Admin)`; `GET /api/v1/orgs/widgets/projects` lists exactly that project.
-- `the project name names the first project`: `{"name":"Widgets","project_name":"  Support bot  "}` → `project.name == "Support bot"`, `project.slug == "support-bot"`; `{"name":"Gadgets","project_name":"Settings"}` → slug `settings-1`.
-- `a bad project name is a field error and creates nothing`: `project_name: "   "` and a 101-character name → 400 with `errors[0].field == "project_name"`; `GET /api/v1/orgs` stays empty (no org was created).
-- `org and project creation are recorded`: after one create, audit rows `org.created` (target org) and `project.created` (target project, `org_id` the org) exist once each, details `{}`; no log line contains the org name, project name or email (extend `ada_creates_orgs_and_lists_only_hers`'s `capture_logs` checks to the project name).
-- `the first project counts toward max_projects afterwards`: create an org, give it `max_projects: 1` with the same helper the `max_projects` tests in `routes/projects.rs` use (≈ line 614), then `POST /api/v1/orgs/{org}/projects` answers the plan limit (403 `plan_limit`): the first project was created without a limit check and is counted from then on.
+- `a_new_org_comes_with_a_default_project`: `POST /api/v1/orgs {"name":"Widgets"}` → 201 `CreatedOrg` with `project.slug == "default"`, `project.name == "Default"`, `project.org_id == org.id`, `project.role == Some(OrgRole::Admin)`; `GET /api/v1/orgs/widgets/projects` lists exactly that project.
+- `the_project_name_names_the_first_project`: `{"name":"Widgets","project_name":"  Support bot  "}` → `project.name == "Support bot"`, `project.slug == "support-bot"`; `{"name":"Gadgets","project_name":"Settings"}` → slug `settings-1`.
+- `a_bad_project_name_is_a_field_error_and_creates_nothing`: `project_name: "   "` and a 101-character name → 400 with `errors[0].field == "project_name"`; `GET /api/v1/orgs` stays empty (no org was created).
+- `org_and_project_creation_are_recorded`: after one create, audit rows `org.created` (target org) and `project.created` (target project) exist once each, details `{}` (the module's `audit_rows` helper returns target and details; check `org_id` of the `project.created` row with its own `SELECT org_id FROM audit_events WHERE action = 'project.created'`); no log line contains the org name, project name or email (extend `ada_creates_orgs_and_lists_only_hers`'s `capture_logs` checks to the project name).
+- `the_first_project_counts_toward_max_projects_afterwards`: create an org, give it `max_projects: 1` with the same helper the `max_projects` tests in `routes/projects.rs` use (≈ line 614), then `POST /api/v1/orgs/{org}/projects` answers the plan limit (403 `plan_limit`): the first project was created without a limit check and is counted from then on.
 New, in `routes/analytics.rs` tests (its `#[cfg(test)]` module is in P2's Edit list), next to `a_handler_event_reaches_posthog` and with the same helpers (`Receiver::start`, `posthog_app`, `wait_for_named`):
 - `creating_an_org_sends_org_and_project_created`: a signed-in user (`app.seed()`'s cookie) `POST /api/v1/orgs {"name":"Widgets"}` → 201; `wait_for_named(&receiver, "org.created", 1, 2s) == 1` and `wait_for_named(&receiver, "project.created", 1, 2s) == 1`.
 
 New, in `routes/internal_orgs.rs` tests:
-- The existing `creates_org_and_new_owner` asserts `project_count_for(&app, id) == 0` (≈ line 342): change it to `1`, and expect the audit rows `org.created` then `project.created` (actor `control_plane`) in its audit assertion.
-- `provisioning creates the default project`: after 201, `crate::meta::projects::projects_of_org(app.state.meta.reader(), OrgId::from_uuid(id))` lists exactly one project, slug `default`, name "Default"; audit `project.created` exists once with actor kind `control_plane`.
-- `a retry creates no second project`: the same request again → 200, `project_count_for == 1` and one `project.created`.
-- `a refused owner creates no project`: the 422 path → `project_count_for == 0`.
+- The existing `creates_org_and_new_owner` asserts `project_count_for(&app, id) == 0` (≈ line 342): change it to `1`, and widen its audit query (today filtered on `action = 'org.created'`) to `action IN ('org.created', 'project.created')` ordered by `seq`, expecting `org.created` then `project.created`, both actor `control_plane`, the second with target the project id.
+- `provisioning_creates_the_default_project`: after 201, `crate::meta::projects::projects_of_org(app.state.meta.reader(), OrgId::from_uuid(id))` lists exactly one project, slug `default`, name "Default"; audit `project.created` exists once with actor kind `control_plane`.
+- `a_retry_creates_no_second_project`: the same request again → 200, `project_count_for == 1` and one `project.created`.
+- `a_refused_owner_creates_no_project`: the 422 path → `project_count_for == 0`.
 
 `tests/api_examples.rs`: the new roundtrip. `writes.test.ts`: the cases above.
 
@@ -370,20 +371,29 @@ pnpm --dir web run typecheck
    4. `onSubmit`: client checks unchanged, except the project name is required only while `org` is undefined (the project comes with the org). When `org` is undefined: `setStep("org")`, `currentOrg = await createOrg.mutateAsync({ body: { name: orgName.trim(), project_name: projectName.trim() } })`, `setOrg(currentOrg)`, refresh `me` exactly as today. Then `setStep("key")` and create the key on `projectRef(currentOrg.slug, currentOrg.project.slug)` with the same body as today (`{ kind: "secret", name: "Default" }`). `setCreated({ org: currentOrg.slug, project: currentOrg.project.slug, projectName: currentOrg.project.name, secret })`.
    5. The project field shows `org ? org.project.name : projectName`, is disabled when `pending || org !== undefined`, and its description is `"Created."` when `org` is set (same as the org field). Error: `clientErrors.project_name ?? projectError`.
 2. `new-org-dialog.tsx` `onSuccess`: after the `me` refetch and `onDone()`, `navigate({ to: "/$org/$project/traces", params: { org: data.slug, project: data.project.slug } })`. Nothing else changes (the dialog has no project field: the first project is "Default", D-FR-1).
-3. Tests (`workspace.test.tsx`): the test file's default `POST /api/v1/orgs` handler answers `{ ...orgCreated, project: projectFixture }` (`orgCreated` = `fixtures/api/static/org-created.json`, `projectFixture` = `fixtures/api/static/project.json`, slug `support-bot`), so the existing key path `acme/support-bot` and the expectation of "opens the new project after creating it" (`/acme/support-bot/traces`) stay as they are. Remove the `POST /api/v1/orgs/{org}/projects` handler and the helper's `project` handler option; the tests that used that option to make the project step fail (≈ lines 122 and 214) become the org-call failure cases below.
+3. Tests (`workspace.test.tsx`), exact changes:
+   1. Imports: replace `orgFixture` (`org.json`) with `orgCreated from "../../../../fixtures/api/static/org-created.json"`; keep `projectFixture`. Add `const created = { ...orgCreated, project: projectFixture };` (project slug `support-bot`, so the key path `acme/support-bot` and every `/acme/support-bot/traces` expectation stay as they are).
+   2. `handlers(options: { org?: () => Response; key?: () => Response } = {})`: drop the `project` option, the `projectCalls` array and the `POST /api/v1/orgs/:org/projects` handler; the default org answer is `HttpResponse.json(created, { status: 201 })`; return `{ orgBodies, keyCalls }`.
+   3. "creates the org, the project and a secret key, then shows the key" → rename "creates the org with its project and a secret key, then shows the key"; `expect(calls.orgBodies).toEqual([{ name: "Acme", project_name: "Support bot" }]);`; delete the `projectCalls` assertion; the rest unchanged.
+   4. "does not create the org again when the project fails": delete it (there is no project step; "retries only the key when the key fails" covers the retry).
+   5. "opens the new project after creating it": its `org` override answers `HttpResponse.json(created, { status: 201 })` instead of `orgFixture`; the rest unchanged.
+   6. "shows an invalid project name under its field": `handlers({ org: () => problemResponse(400, "bad_request", { errors: [{ field: "project_name", message: "must be 1 to 100 characters" }] }) })`; expect the message, `Project name` has `aria-invalid="true"`, `Organization name` is **not** disabled and has no `aria-invalid`, and `queryByText("Created.")` is null (nothing was created).
+   7. "retries only the key when the key fails": delete the `projectCalls` assertion; after the first failure add `expect(screen.getByLabelText("Organization name")).toBeDisabled(); expect(screen.getByLabelText("Project name")).toBeDisabled(); expect(screen.getAllByText("Created.")).toHaveLength(2);`.
+   8. "shows an unlisted failure": `handlers({ key: () => problemResponse(503, "busy") })`; same expectation ("Service Unavailable").
+   9. "shows a fallback when the request never reached the server": `handlers({ org: () => HttpResponse.error() })`; same expectation.
+   10. The other tests are unchanged.
+
 4. Tests (`org-switcher.test.tsx`): "creates an organization and opens it" answers the `CreatedOrg` shape and asserts the router lands on the new project's traces path (`/beta/default/traces` or whatever the test's org and project slugs are); mock what that page loads exactly as other tests that render a project page do (look for an existing test that renders `/$org/$project/traces` and reuse its handlers); if the test only checks the location, assert the location.
 
 ### Tests
 
 `workspace.test.tsx` (rename/replace as stated):
-- "creates the org with its project and a secret key, then shows the key" (was "creates the org, the project and a secret key…"): exactly one `POST /api/v1/orgs` whose body is `{ name, project_name }`, no `POST …/projects`, then one key `POST` on `acme/default` (or the fixture's project), then the key screen with the project's name.
-- "retries only the key when the key fails" (kept): additionally assert that after the failure both name fields are disabled and show "Created." (the project came with the org), and the button reads "Try again". The test "does not create the org again when the project fails" is deleted (there is no project step).
-- "shows an invalid project name under its field": the org call answers 400 with `errors: [{field: "project_name", message: "must be 1 to 100 characters"}]` → the message is under the project field, nothing above the button.
+- The cases of step 3: one `POST /api/v1/orgs` with `{ name: "Acme", project_name: "Support bot" }`, then one key `POST` on `acme/support-bot`.
 - "shows an invalid organization name under its field": unchanged behaviour, the error comes from the same call.
 - "requires both names", "retries only the key when the key fails", "explains rate limiting at any step", "keeps going when me cannot be refreshed", "opens the new project after creating it", and the others: kept, adapted to one org call.
 
 `org-switcher.test.tsx`:
-- "creates an organization and opens it": its `POST /api/v1/orgs` handler answers `{ ...orgCreated, id: "01900000-0000-7000-8000-000000000011", slug: "beta", name: "Beta", project: { ...orgCreated.project, org_id: "01900000-0000-7000-8000-000000000011" } }` (with `orgCreated` the imported `fixtures/api/static/org-created.json`, project slug `default`; the id differs from Acme's so the switcher's keys stay unique), and the test asserts the router lands on `/beta/default/traces`, mocking `GET` of that project the way the test already mocks `/api/v1/orgs/beta/projects`.
+- "creates an organization and opens it": its `POST /api/v1/orgs` handler answers `{ ...orgCreated, id: "01900000-0000-7000-8000-000000000011", slug: "beta", name: "Beta", project: { ...orgCreated.project, org_id: "01900000-0000-7000-8000-000000000011" } }` (with `orgCreated` the imported `fixtures/api/static/org-created.json`, project slug `default`; the id differs from Acme's so the switcher's keys stay unique), and pushes the four org fields (without `project`) to `orgs`, as today. The test asserts `body` equals `{ name: "Beta" }` and `await waitFor(() => expect(router.state.location.pathname).toBe("/beta/default/traces"))`; delete the old `/beta` pathname and `"Beta"` heading assertions and the `GET /api/v1/orgs/beta/projects` handler (the org home is no longer visited). The test checks the navigation only, not what the traces page renders.
 - The slug, reserved, generic failure and name error cases: unchanged expectations, handlers return the new shape on success.
 
 ### Done when
@@ -415,7 +425,7 @@ pnpm --dir web exec biome check src/routes/setup src/components/settings src/com
 4. **`docs/mvp-decisions.md`**:
    1. D-P-29: replace "no default project." with "it creates the org's first project \"Default\" (`default`) in the same transaction (amended by D-FR-1); a slug it cannot find answers 503 `slug_unavailable`, never 409 (D-FR-2)."
    2. D-L-3: replace "That page creates the org, the project and a secret key with three calls" with "That page creates the org with its project in one call, then a secret key (amended by D-FR-1)".
-   3. Add a section `## Track FR — First run` at the end of the track sections (after the last `## Track …` section, before any non-track section that follows), with a table whose header is copied from the neighbouring track tables (`| # | Topic | Decision |`) holding D-FR-1, D-FR-2 and D-FR-10, each a summary of the design doc's row with its rejected alternatives, ending with "(design: `docs/plans/first-run/README.md`)". M2 adds D-FR-6 to the same section.
+   3. If `docs/mvp-decisions.md` already has a `## Track FR` section (the design PR may add it), amend its D-FR-1, D-FR-2 and D-FR-10 rows instead of adding a section. Otherwise add a section `## Track FR — First run` at the end of the track sections (after the last `## Track …` section, before any non-track section that follows), with a table whose header is copied from the neighbouring track tables (`| ID | Topic | Decision |`) holding D-FR-1, D-FR-2 and D-FR-10, each a summary of the design doc's row with its rejected alternatives, ending with "(design: `docs/plans/first-run/README.md`)". M2 adds D-FR-6 to the same section.
 5. **`docs/roadmap.md`** row FR: status `**Design** in review` → `**M1** in review`; the plans cell becomes "design README (M1–M3b), `m1-plan.md` and `first-trace.md` (M4)".
 6. **`docs/plans/ea-enterprise-admin/README.md`** § Audit log, "Orgs and projects." bullet: append "An org's creation, by a user or by the control plane, also records its first project's `project.created` in the org's log (D-FR-1)."
 7. **`CHANGELOG.md`** § `[Unreleased]`:
