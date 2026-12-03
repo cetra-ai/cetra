@@ -207,7 +207,7 @@ const SLUG_FIXED_MESSAGE: &str = "cannot change once an API key was created for 
       }
       ```
 8. Inside the transaction:
-   1. Extend the `old` query to read `slug` too: `SELECT name, slug, retention_days, CAST(…) FROM projects WHERE id = ?`, typed `Option<(String, String, Option<i64>, Option<i64>)>`. No row returns `Ok(ProjectUpdate::Missing)` (today's `return Ok(())`).
+   1. Extend the `old` query to read `slug` too: `SELECT name, slug, retention_days, CAST(…) FROM projects WHERE id = ?`, typed `Option<(String, String, Option<i64>, Option<i64>)>`, and destructure it as `let Some((old_name, old_slug, old_retention, old_timeout)) = old else { return Ok(ProjectUpdate::Missing); };` (today's `return Ok(())`). The write becomes `let outcome = state.meta.write(…).await?;`.
    2. Add `SlugChange` to the `use crate::meta::projects::{…}` import at the top of the file. Before any other write: `let slug_changed = match slug.as_deref() { Some(new) if new != old_slug => match projects::change_project_slug(conn, id, new, now).await? { SlugChange::Changed => true, SlugChange::Fixed => return Ok(ProjectUpdate::SlugFixed), SlugChange::Taken => return Ok(ProjectUpdate::SlugTaken) }, _ => false };`. Returning `Ok` commits a transaction that has written nothing.
    3. Keep the existing `update_project`, `Renamed`, `RetentionChanged` and `CompletionTimeoutChanged` code unchanged.
    4. After the `Renamed` record and before `RetentionChanged`: if `slug_changed`, record `Event::new(ProjectAction::SlugChanged).org(org_id).project(id).target(TargetKind::Project, id)` at `now`, the same way as `Renamed`.
@@ -232,7 +232,7 @@ const SLUG_FIXED_MESSAGE: &str = "cannot change once an API key was created for 
 
 ### Tests
 
-In `meta/projects.rs` tests (use `test_db`, `insert_org`, `insert_project`, `api_keys::insert_api_key` with a `NewApiKey` of kind `"secret"`, `KeyScope::Ingest`, a user from `insert_user` for `created_by`; follow the existing test setup in this module and in `meta/api_keys.rs` tests):
+In `meta/projects.rs` tests (use `test_db`, `insert_org`, `insert_project`, a user from `crate::meta::users::insert_user` for `created_by` (`created_by` references `users(id)`; copy the `NewUser` literal of `signed_in` in `routes/projects.rs` tests), and `crate::meta::api_keys::insert_api_key` with a `NewApiKey` built like `key_with` in `routes/deletions.rs` tests (around line 705): `let minted = crate::auth::secret::new_key(KeyKind::Secret).unwrap();` and its `prefix` and `hash`, so each key has its own hash (`key_hash` is `UNIQUE`); `kind: "secret"` or `"public"`, `scopes: vec![KeyScope::Ingest]`):
 - `a_project_without_keys_changes_its_slug`: `Changed`; `project_by_id` shows the new slug and `updated_at == now`.
 - `a_key_fixes_the_slug`: after a secret key, `Fixed`, slug unchanged; `project_had_a_key` true.
 - `a_revoked_or_public_key_also_fixes_the_slug`: a public key; and on another project a secret key with `revoked_at` set by SQL; both `Fixed`.
@@ -347,12 +347,12 @@ export function projectSlugError(slug: string): string | undefined {
 6. `onSuccess`:
    - Without a slug change: what it does today (`setSaved(true)`, invalidate `projectQuery(org, project)` and `projectListOptions(org)`).
    - With a slug change (`body.slug !== undefined`): `setSaved(true)`; `await navigate({ to: "/$org/$project/settings/general", params: { org, project: nextSlug }, replace: true, ignoreBlocker: true });` then `queryClient.removeQueries({ queryKey: projectQuery(org, project).queryKey });`, `removeProjectReads(queryClient, ref);` (`ref` and `project` are the old values captured by the closure) and `void queryClient.invalidateQueries({ queryKey: projectListOptions(org).queryKey });`. The callback becomes `async`. The order matches the delete flow in `ProjectGeneralPage.confirmDrop`: navigate first, so the layout's suspense query never refetches the old ref.
-7. `onError`, in this order:
-   1. `const fields = fieldErrors(caught);` if `fields.name` → `setServerError(fields.name)`; if `fields.slug` is defined, see the next two items; return if either was set.
-   2. `problemOf(caught)?.detail === "slug taken"` → `setSlugServerError("This slug is taken.")`.
-   3. `problemOf(caught)?.detail === "slug fixed"` → `setError("The slug can no longer change: an API key was created for this project.")` and `void queryClient.invalidateQueries({ queryKey: projectQuery(org, project).queryKey })` (the next read has `slug_changeable: false`, so the field becomes read-only).
-   4. Any other `fields.slug` (a `400`) → `setSlugServerError(fields.slug)`.
-   5. Then today's `403` and generic handling.
+7. `onError`, each branch returning after it acts, in this order (`const fields = fieldErrors(caught); const problem = problemOf(caught);`):
+   1. `fields.name !== undefined` → `setServerError(fields.name)`.
+   2. `problem?.detail === "slug taken"` → `setSlugServerError("This slug is taken.")`.
+   3. `problem?.detail === "slug fixed"` → `setError("The slug can no longer change: an API key was created for this project.")` and `void queryClient.invalidateQueries({ queryKey: projectQuery(org, project).queryKey })` (the next read has `slug_changeable: false`, so the field becomes read-only).
+   4. `fields.slug !== undefined` (a `400`) → `setSlugServerError(fields.slug)`.
+   5. `problem?.status === 403` → today's message; otherwise today's generic `setError(problemMessage(…))`.
 8. Render: keep the Name field. Replace the `ReadOnlyCodeField` by:
    - when `slugChangeable`: `<TextField id="project-slug" label="Slug" value={slug} required maxLength={48} error={(slugTouched ? slugClientError : undefined) ?? slugServerError} description="Part of every URL of this project. It can change until an API key is created for the project." disabled={mutation.isPending} onChange={(value) => { setSlug(value); setSlugTouched(true); setSaved(false); setSlugServerError(undefined); }} />`;
    - otherwise the existing `ReadOnlyCodeField` with `description="Part of every URL of this project. It is fixed once the project has an API key."`.
@@ -398,7 +398,7 @@ pass. By hand, if a browser is at hand: `just web-dev`, open `/acme/support-bot/
 
 ### Steps
 
-1. `docs/spec/09-api.md` line 67 (`GET/PATCH /api/v1/projects/{project}`): after "(PATCH also sets `trace_completion_timeout_s`, 10–3600 s: when online rules consider a trace complete, D-I-7)" add: "; PATCH takes `slug` under the creation rules while no API key was ever created for the project, revoked ones included (`409` with detail `slug fixed` afterwards, `409` with detail `slug taken` for a slug of another project of the org, both with a `slug` field error; the current slug is a no-op), and `GET` answers `slug_changeable` to project admins and above, absent elsewhere and in lists (D-FR-6)". Keep the sentence's punctuation consistent with the cell.
+1. `docs/spec/09-api.md` line 67 (`GET/PATCH /api/v1/projects/{project}`): inside the parenthesis "(PATCH also sets `trace_completion_timeout_s`, 10–3600 s: when online rules consider a trace complete, D-I-7)", just before its closing `)`, insert: "; PATCH takes `slug` under the creation rules while no API key was ever created for the project, revoked ones included (`409` with detail `slug fixed` afterwards, `409` with detail `slug taken` for a slug of another project of the org, both with a `slug` field error; the current slug is a no-op), and `GET` answers `slug_changeable` to project admins and above, absent elsewhere and in lists (D-FR-6)". Keep the sentence's punctuation consistent with the cell.
 2. `docs/spec/08-auth.md`, the permissions table row "Manage API keys, LLM connections, the assistant setting (D-AS-3), project settings (retention), GDPR deletions": change "project settings (retention)" to "project settings (retention; the slug until the project has had an API key, D-FR-6)". In § Audit records, after the paragraph that begins "The catalog also covers project objects", add one sentence: "A project slug change records `project.slug_changed`, with no details (D-FR-6)."
 3. `docs/plans/ea-enterprise-admin/README.md` § Audit log → Event catalog, the **Orgs and projects** bullet: "project create, rename, delete requested and applied; retention changed" becomes "project create, rename, slug change (`project.slug_changed`, no details, D-FR-6), delete requested and applied; retention changed".
 4. `docs/spec/11-ui.md` § Settings:
