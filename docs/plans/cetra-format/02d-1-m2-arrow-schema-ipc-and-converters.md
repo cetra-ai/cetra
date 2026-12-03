@@ -614,3 +614,33 @@ pub fn decoded_batch_to_record_batch(
 
 ### Commit
 `feat(format): add safe zero-copy DecodedBatch to Arrow RecordBatch converter`
+
+---
+
+## Implementation amendments
+
+Recorded after implementation (commits `41a27ed`, `7eba7ca`, `c2fc40d`, `e7bd2a6` on `cf/m2b-pack-machines-and-steppers`).
+
+### API differences found in `arrow-*` 59.3.3 (Phase 2d-1.1)
+- `IpcDataGenerator` has no `Default`; the encoder uses the unit struct literal `IpcDataGenerator {}`.
+- `arrow_schema::Field::with_data_type` does not exist; `project_arrow_schema` rebuilds pruned fields with a private helper that keeps name, nullability, metadata and `dict_is_ordered`.
+- `UnionFields::new` does not exist; the tests use `UnionFields::try_new`.
+- `DECIMAL32_MAX_PRECISION` (`9`) and `DECIMAL64_MAX_PRECISION` (`18`) are private constants in `schema.rs`.
+- A crafted IPC `Field` whose `type_type` says `Int` but has no `Int` table is rejected by the FlatBuffers verifier itself (inconsistent union), so the error is "invalid arrow_schema_ipc flatbuffer message" (`Corrupt`); the decoder's own missing-table check is defensive.
+
+### Tests
+- Each phase added named tests beyond the ones the plan lists (boolean slices at odd bit offsets, error paths, zero-row and zero-column batches, zero-copy pointer checks, selections over `Const`/`Dict`/`Rle`, and others); the plan's named tests exist with their listed cases.
+- `Float16` test arrays are built from raw `u16` bits because `half` is not a direct dependency of `cetra-format`.
+- The 38-type fixture lives once, in `crates/format/src/arrow/test_fixtures.rs` (`#[cfg(test)]`), shared by the `to_format` and `to_arrow` tests.
+
+### Behaviour beyond the plan (code review, `e7bd2a6`)
+- `record_batch_to_decoded_batch` rejects any string, binary, list or map offset smaller than the previous one, not only one smaller than the first.
+- `decoded_batch_to_record_batch` checks every offset of a `Utf8Raw` column targeting `Utf8View`, null rows included, as the `Utf8`/`LargeUtf8` paths already did.
+- Dictionary targets: a `Flat`/`Rle` column with nulls whose non-null row count fits the key type gets one dictionary entry per non-null row, in row order (no deduplication, no `ScalarValue::semantic_eq` scan). Deduplication runs only when the non-null rows exceed the key capacity. Without nulls, the plan's identity fast path is unchanged.
+- `.github/dependabot.yml` ignores `flatbuffers` semver-major updates: it stays on the major `arrow-ipc` uses, since two versions would fail `cargo deny`.
+- New tests pin the IPC budgets: 8 nested `Map`s whose values are `RunEndEncoded(Int32, <next Map>)` with a `Dictionary(Int32, Utf8)` innermost value round-trip (one level deeper is rejected), and a schema of exactly `MAX_PHYSICAL_COLUMNS` nodes built from `RunEndEncoded` leaves round-trips (one more leaf is `BoundsExceeded`).
+
+### Kept as the plan specifies
+- `Utf8Raw` → `Utf8`/`LargeUtf8` maps every `try_new` failure, including an offset past the byte buffer, to `FormatError::InvalidUtf8`.
+- Arrow's `DictionaryArray` built by `try_new` reports `is_ordered() == false`; `dict_is_ordered` survives on the output schema's fields, which is what `RecordBatch` equality and IPC use.
+- `crates/storage/src/error.rs::EngineErrorKind::from_format` maps `FormatError::UnsupportedType` to `Internal`, like the other variants it does not name. Nothing in storage reaches it until the Arrow converters are wired in; choosing its kind is left for that change.
