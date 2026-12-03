@@ -15,6 +15,7 @@ use crate::format::{ChunkLoc, MAX_ROW_PAYLOAD_BYTES, PackDecoderDict, PackPostsc
 use crate::hooks::CancelFlag;
 use crate::payload::pack::{
     ChunkPackReader, EdgePostingMeta, FlatEdgeTable, PackToc, TrigramSectionData,
+    check_chunks_budget_with_toc,
 };
 use crate::payload::posting::{
     BITSET_PROMOTE_MIN_IDS, BLOCK16_SHIFT, DecodedDisjointEntry, MAX_FILTER_BITSET_UNITS,
@@ -2278,6 +2279,24 @@ fn fetch_chunks_for_long_needle(
     let mut total_chunk_bytes = 0usize;
     let mut total_frame_bytes = 0usize;
     pack.check_chunks_budget(&all_needed, &mut total_chunk_bytes, &mut total_frame_bytes)?;
+    if !pack.supports_parallel_local_reads() {
+        if cancel.is_some_and(|c| c.is_cancelled()) {
+            return Err(FormatError::Cancelled);
+        }
+        if all_needed.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let (frame_groups, fetched_frames, dict) = pack.prepare_and_fetch_frames(&all_needed)?;
+        return extract_fetched_chunks_for_long_needle(
+            pack,
+            frame_groups,
+            fetched_frames,
+            dict,
+            all_needed.len(),
+            read_threads,
+            cancel,
+        );
+    }
     if read_threads.clamp(1, crate::parallel::MAX_PARALLEL_THREADS) > 1
         && !crate::parallel::in_parallel_scope()
     {
@@ -2298,6 +2317,57 @@ fn fetch_chunks_for_long_needle(
         })?;
         Ok(map)
     }
+}
+
+/// Post-fetch half of `fetch_chunks_for_long_needle` for readers without parallel local reads:
+/// copies each needed chunk out of its fetched, decompressed frame. Performs no I/O.
+fn extract_fetched_chunks_for_long_needle(
+    pack: &ChunkPackReader,
+    frame_groups: Vec<(u32, Vec<u32>)>,
+    fetched_frames: Vec<Bytes>,
+    dict: Option<Arc<PackDecoderDict>>,
+    expected_chunks: usize,
+    read_threads: usize,
+    cancel: Option<&Arc<dyn CancelFlag>>,
+) -> Result<HashMap<u32, Bytes>, FormatError> {
+    let toc_arc = Arc::clone(pack.toc_arc());
+    let per_frame = pack.scan_fetched_frames_parallel_static_cancellable(
+        frame_groups,
+        fetched_frames,
+        dict,
+        read_threads,
+        cancel,
+        || Ok(()),
+        move |_state, _fid, decoded, cids| {
+            let mut chunks = Vec::with_capacity(cids.len());
+            for &cid in cids {
+                let loc = toc_arc
+                    .chunks
+                    .get(cid as usize)
+                    .ok_or(FormatError::Corrupt {
+                        reason: "chunk_id out of bounds during long-needle fetch",
+                    })?;
+                let start = loc.offset_in_frame as usize;
+                let end = start
+                    .checked_add(loc.raw_len as usize)
+                    .ok_or(FormatError::Corrupt {
+                        reason: "chunk slice out of decoded frame bounds",
+                    })?;
+                let slice = decoded.get(start..end).ok_or(FormatError::Corrupt {
+                    reason: "chunk slice out of decoded frame bounds",
+                })?;
+                chunks.push((cid, Bytes::copy_from_slice(slice)));
+            }
+            Ok(Some(chunks))
+        },
+    )?;
+    let mut map = HashMap::with_capacity(expected_chunks);
+    for chunks in per_frame {
+        for (cid, bytes) in chunks {
+            map.insert(cid, bytes);
+        }
+    }
+    Ok(map)
 }
 
 pub(crate) fn match_long_needle_chunk_iter(
@@ -3779,6 +3849,150 @@ impl DisjointPostingProbe {
     }
 }
 
+/// Stage 1 output of `prepare_long_needle_posting_pruning`: the single-chunk probe decision.
+enum LongNeedleSinglePlan {
+    None,
+    SkipAll,
+    KeepAll,
+    Intersect(Vec<u32>, Vec<TrigramAlt>),
+}
+
+/// Stage 1 output of `prepare_long_needle_posting_pruning`: the probes to run and the sorted,
+/// deduplicated posting buckets to prefetch in one wave.
+struct LongNeedlePostingPlan {
+    single_plan: LongNeedleSinglePlan,
+    disjoint_probes: Vec<TrigramAlt>,
+    prefetch_bids: Vec<u16>,
+}
+
+/// Pure planning half of `prepare_long_needle_posting_pruning` over the loaded trigram section.
+#[allow(clippy::too_many_arguments)]
+fn plan_long_needle_posting_pruning(
+    ts: &TrigramSectionData,
+    meta: &PostingIndexMeta,
+    supports_parallel_local_reads: bool,
+    any_single: bool,
+    has_multi_rows: bool,
+    pack_chunk_count: usize,
+    needle: &[u8],
+    case_insensitive: bool,
+) -> LongNeedlePostingPlan {
+    let is_local = supports_parallel_local_reads;
+    let max_single = if is_local {
+        MAX_LOCAL_POSTING_PROBES
+    } else {
+        MAX_REMOTE_POSTING_PROBES
+    };
+    let max_disjoint = if is_local {
+        MAX_DISJOINT_LOCAL_PROBES
+    } else {
+        MAX_DISJOINT_REMOTE_PROBES
+    };
+
+    let mut prefetch_bids: Vec<u16> = Vec::new();
+
+    let single_plan = if !any_single || pack_chunk_count == 0 {
+        LongNeedleSinglePlan::None
+    } else {
+        let probes = extract_needle_trigram_probes(needle, case_insensitive);
+        if probes.is_empty() {
+            LongNeedleSinglePlan::KeepAll
+        } else if pack_bloom_rejects_probes(ts, &probes) {
+            LongNeedleSinglePlan::SkipAll
+        } else {
+            let (exact, disj) = select_probe_subset(&probes, max_single);
+            for &k in &exact {
+                prefetch_bids.push(posting_bucket_for_key(k, meta.num_buckets));
+            }
+            for alt in &disj {
+                for &k in alt.as_slice() {
+                    prefetch_bids.push(posting_bucket_for_key(k, meta.num_buckets));
+                }
+            }
+            LongNeedleSinglePlan::Intersect(exact, disj)
+        }
+    };
+
+    let disjoint_probes = if has_multi_rows {
+        let mut disjoint = extract_disjoint_trigram_probes(needle, case_insensitive);
+        if disjoint.len() > max_disjoint {
+            let total = disjoint.len();
+            let mut sampled = Vec::with_capacity(max_disjoint);
+            for i in 0..max_disjoint {
+                sampled.push(disjoint[(i * total) / max_disjoint]);
+            }
+            disjoint = sampled;
+        }
+        for alt in &disjoint {
+            for &k in alt.as_slice() {
+                prefetch_bids.push(posting_bucket_for_key(k, meta.num_buckets));
+            }
+        }
+        disjoint
+    } else {
+        Vec::new()
+    };
+
+    prefetch_bids.sort_unstable();
+    prefetch_bids.dedup();
+
+    LongNeedlePostingPlan {
+        single_plan,
+        disjoint_probes,
+        prefetch_bids,
+    }
+}
+
+/// Post-prefetch half of `prepare_long_needle_posting_pruning`: intersects the prefetched
+/// buckets with the single-chunk probes and builds the disjoint-probe check.
+#[allow(clippy::too_many_arguments)]
+fn finish_long_needle_posting_pruning(
+    toc: &PackToc,
+    ts: &TrigramSectionData,
+    meta: &PostingIndexMeta,
+    plan: &LongNeedlePostingPlan,
+    prefetched_buckets: &[Arc<PostingBucket>],
+    single_needed_bits: &[u64],
+    pack_chunk_count: usize,
+) -> Result<(Vec<u32>, Option<DisjointPostingProbe>), FormatError> {
+    let surviving_single_cids = match &plan.single_plan {
+        LongNeedleSinglePlan::None | LongNeedleSinglePlan::SkipAll => Vec::new(),
+        LongNeedleSinglePlan::KeepAll => collect_set_bits(single_needed_bits),
+        LongNeedleSinglePlan::Intersect(exact, disj) => {
+            let intersection = intersect_from_bucket_slice(
+                toc,
+                meta,
+                &plan.prefetch_bids,
+                prefetched_buckets,
+                exact,
+                disj,
+            )?;
+            filter_needed_bits_with_intersection(
+                toc,
+                ts,
+                meta,
+                single_needed_bits,
+                pack_chunk_count,
+                intersection,
+            )?
+        }
+    };
+
+    let disjoint_probe = if plan.disjoint_probes.is_empty() {
+        None
+    } else {
+        DisjointPostingProbe::from_trigram_alts(
+            meta,
+            toc.postscript.frame_count,
+            &plan.prefetch_bids,
+            prefetched_buckets,
+            &plan.disjoint_probes,
+        )?
+    };
+
+    Ok((surviving_single_cids, disjoint_probe))
+}
+
 fn prepare_long_needle_posting_pruning(
     pack: &ChunkPackReader,
     any_single: bool,
@@ -3807,112 +4021,30 @@ fn prepare_long_needle_posting_pruning(
         return Ok((single_cids, None));
     };
 
-    let is_local = pack.supports_parallel_local_reads();
-    let max_single = if is_local {
-        MAX_LOCAL_POSTING_PROBES
-    } else {
-        MAX_REMOTE_POSTING_PROBES
-    };
-    let max_disjoint = if is_local {
-        MAX_DISJOINT_LOCAL_PROBES
-    } else {
-        MAX_DISJOINT_REMOTE_PROBES
-    };
-
-    let mut prefetch_bids: Vec<u16> = Vec::new();
-    enum SinglePlan {
-        None,
-        SkipAll,
-        KeepAll,
-        Intersect(Vec<u32>, Vec<TrigramAlt>),
-    }
-
-    let single_plan = if !any_single || pack_chunk_count == 0 {
-        SinglePlan::None
-    } else {
-        let probes = extract_needle_trigram_probes(needle, case_insensitive);
-        if probes.is_empty() {
-            SinglePlan::KeepAll
-        } else if pack_bloom_rejects_probes(ts, &probes) {
-            SinglePlan::SkipAll
-        } else {
-            let (exact, disj) = select_probe_subset(&probes, max_single);
-            for &k in &exact {
-                prefetch_bids.push(posting_bucket_for_key(k, meta.num_buckets));
-            }
-            for alt in &disj {
-                for &k in alt.as_slice() {
-                    prefetch_bids.push(posting_bucket_for_key(k, meta.num_buckets));
-                }
-            }
-            SinglePlan::Intersect(exact, disj)
-        }
-    };
-
-    let disjoint_probes = if has_multi_rows {
-        let mut disjoint = extract_disjoint_trigram_probes(needle, case_insensitive);
-        if disjoint.len() > max_disjoint {
-            let total = disjoint.len();
-            let mut sampled = Vec::with_capacity(max_disjoint);
-            for i in 0..max_disjoint {
-                sampled.push(disjoint[(i * total) / max_disjoint]);
-            }
-            disjoint = sampled;
-        }
-        for alt in &disjoint {
-            for &k in alt.as_slice() {
-                prefetch_bids.push(posting_bucket_for_key(k, meta.num_buckets));
-            }
-        }
-        disjoint
-    } else {
-        Vec::new()
-    };
-
-    prefetch_bids.sort_unstable();
-    prefetch_bids.dedup();
-    let prefetched_buckets = if prefetch_bids.is_empty() {
+    let plan = plan_long_needle_posting_pruning(
+        ts,
+        meta,
+        pack.supports_parallel_local_reads(),
+        any_single,
+        has_multi_rows,
+        pack_chunk_count,
+        needle,
+        case_insensitive,
+    );
+    let prefetched_buckets = if plan.prefetch_bids.is_empty() {
         Vec::new()
     } else {
-        pack.load_posting_buckets(&prefetch_bids)?
+        pack.load_posting_buckets(&plan.prefetch_bids)?
     };
-
-    let surviving_single_cids = match single_plan {
-        SinglePlan::None | SinglePlan::SkipAll => Vec::new(),
-        SinglePlan::KeepAll => collect_set_bits(single_needed_bits),
-        SinglePlan::Intersect(exact, disj) => {
-            let intersection = intersect_from_bucket_slice(
-                pack.toc(),
-                meta,
-                &prefetch_bids,
-                &prefetched_buckets,
-                &exact,
-                &disj,
-            )?;
-            filter_needed_bits_with_intersection(
-                pack,
-                ts,
-                meta,
-                single_needed_bits,
-                pack_chunk_count,
-                intersection,
-            )?
-        }
-    };
-
-    let disjoint_probe = if disjoint_probes.is_empty() {
-        None
-    } else {
-        DisjointPostingProbe::from_trigram_alts(
-            meta,
-            pack.postscript().frame_count,
-            &prefetch_bids,
-            &prefetched_buckets,
-            &disjoint_probes,
-        )?
-    };
-
-    Ok((surviving_single_cids, disjoint_probe))
+    finish_long_needle_posting_pruning(
+        pack.toc(),
+        ts,
+        meta,
+        &plan,
+        &prefetched_buckets,
+        single_needed_bits,
+        pack_chunk_count,
+    )
 }
 
 fn multi_chunk_row_survives_disjoint_postings(
@@ -3983,6 +4115,17 @@ fn multi_chunk_row_survives_disjoint_postings(
     Ok(true)
 }
 
+/// Stage 1 output of `scan_long_needle_unified_wave` Case 4.
+struct LongNeedleUnifiedPlan {
+    multi_cids_len: usize,
+    surviving_single_bits: Vec<u64>,
+    combined_cids: Vec<u32>,
+}
+
+/// Per-frame hits of the unified long-needle scan: matched single-chunk ids and extracted
+/// multi-chunk slices.
+type UnifiedLongNeedleFrameHits = (Vec<u32>, Vec<(u32, Bytes)>);
+
 struct UnifiedLongNeedleWave {
     matched_single_bits: Vec<u64>,
     any_single_matched: bool,
@@ -4036,34 +4179,50 @@ fn scan_long_needle_unified_wave(
         });
     }
 
-    let multi_cids = collect_set_bits(multi_needed_bits);
-    let mut total_chunk_bytes = 0usize;
-    let mut total_frame_bytes = 0usize;
-    pack.check_chunks_budget(&multi_cids, &mut total_chunk_bytes, &mut total_frame_bytes)?;
+    let plan = plan_long_needle_unified_wave_cids(
+        pack.toc(),
+        surviving_single_cids,
+        multi_needed_bits,
+        bitset_words,
+    )?;
 
-    let mut surviving_single_bits = vec![0u64; bitset_words];
-    let mut combined_bits = multi_needed_bits.to_vec();
-    for &cid in surviving_single_cids {
-        bitset_set(&mut surviving_single_bits, cid as usize);
-        bitset_set(&mut combined_bits, cid as usize);
+    if !pack.supports_parallel_local_reads() {
+        if cancel.is_some_and(|c| c.is_cancelled()) {
+            return Err(FormatError::Cancelled);
+        }
+        if plan.combined_cids.is_empty() {
+            return Ok(collect_unified_long_needle_wave(
+                Vec::new(),
+                bitset_words,
+                plan.multi_cids_len,
+            ));
+        }
+        let (frame_groups, fetched_frames, dict) =
+            pack.prepare_and_fetch_frames(&plan.combined_cids)?;
+        return scan_long_needle_unified_fetched_frames(
+            pack,
+            frame_groups,
+            fetched_frames,
+            dict,
+            plan,
+            multi_needed_bits,
+            bitset_words,
+            needle,
+            case_insensitive,
+            read_threads,
+            retain,
+            cancel,
+        );
     }
-    let combined_cids = collect_set_bits(&combined_bits);
 
     let toc_arc = Arc::clone(pack.toc_arc());
-    let retain_ctx: Option<([u8; 16], RetainedPackChunks)> = if let Some((pack_id, retained)) =
-        retain
-        && retained.remaining_bytes() > 0
-    {
-        Some((pack_id, retained.clone()))
-    } else {
-        None
-    };
-    let single_bits_arc: Arc<[u64]> = Arc::from(surviving_single_bits);
+    let retain_ctx = owned_retain_ctx(retain);
+    let single_bits_arc: Arc<[u64]> = Arc::from(plan.surviving_single_bits);
     let multi_bits_arc: Arc<[u64]> = Arc::from(multi_needed_bits);
     let needle_owned: Arc<[u8]> = Arc::from(needle);
 
     let frame_results = pack.scan_frames_parallel_static_cancellable(
-        &combined_cids,
+        &plan.combined_cids,
         read_threads,
         cancel,
         move || {
@@ -4073,12 +4232,125 @@ fn scan_long_needle_unified_wave(
             ))
         },
         move |(m, single_spans), _fid, decoded, cids| {
-            let toc_chunks = &toc_arc.chunks;
-            single_spans.clear();
-            let mut multi_fetched: Vec<(u32, Bytes)> = Vec::new();
-            for &cid in cids {
+            scan_long_needle_unified_frame(
+                &toc_arc.chunks,
+                &single_bits_arc,
+                &multi_bits_arc,
+                m,
+                single_spans,
+                decoded,
+                cids,
+                retain_ctx.as_ref(),
+            )
+        },
+    )?;
+
+    Ok(collect_unified_long_needle_wave(
+        frame_results,
+        bitset_words,
+        plan.multi_cids_len,
+    ))
+}
+
+/// Stage 1 of `scan_long_needle_unified_wave` Case 4: enforces the budget on the multi-chunk
+/// ids only (never on `combined_cids`), then builds the surviving single-chunk bitset and the
+/// combined chunk list to scan.
+fn plan_long_needle_unified_wave_cids(
+    toc: &PackToc,
+    surviving_single_cids: &[u32],
+    multi_needed_bits: &[u64],
+    bitset_words: usize,
+) -> Result<LongNeedleUnifiedPlan, FormatError> {
+    let multi_cids = collect_set_bits(multi_needed_bits);
+    let mut total_chunk_bytes = 0usize;
+    let mut total_frame_bytes = 0usize;
+    check_chunks_budget_with_toc(
+        toc,
+        &multi_cids,
+        &mut total_chunk_bytes,
+        &mut total_frame_bytes,
+    )?;
+
+    let mut surviving_single_bits = vec![0u64; bitset_words];
+    let mut combined_bits = multi_needed_bits.to_vec();
+    for &cid in surviving_single_cids {
+        bitset_set(&mut surviving_single_bits, cid as usize);
+        bitset_set(&mut combined_bits, cid as usize);
+    }
+    Ok(LongNeedleUnifiedPlan {
+        multi_cids_len: multi_cids.len(),
+        surviving_single_bits,
+        combined_cids: collect_set_bits(&combined_bits),
+    })
+}
+
+/// Owned copy of the retained-chunk context for the unified long-needle closures, or `None`
+/// when nothing is retained.
+fn owned_retain_ctx(
+    retain: Option<([u8; 16], &RetainedPackChunks)>,
+) -> Option<([u8; 16], RetainedPackChunks)> {
+    if let Some((pack_id, retained)) = retain
+        && retained.remaining_bytes() > 0
+    {
+        Some((pack_id, retained.clone()))
+    } else {
+        None
+    }
+}
+
+/// Pure per-frame body of `scan_long_needle_unified_wave` Case 4: finds the single-chunk matches
+/// in `decoded`, retains matched single chunks while the retain budget lasts, and copies the
+/// multi-chunk slices.
+#[allow(clippy::too_many_arguments)]
+fn scan_long_needle_unified_frame(
+    toc_chunks: &[ChunkLoc],
+    single_bits: &[u64],
+    multi_bits: &[u64],
+    m: &mut NeedleMatcher,
+    single_spans: &mut Vec<(u32, usize, usize)>,
+    decoded: &[u8],
+    cids: &[u32],
+    retain_ctx: Option<&([u8; 16], RetainedPackChunks)>,
+) -> Result<Option<UnifiedLongNeedleFrameHits>, FormatError> {
+    single_spans.clear();
+    let mut multi_fetched: Vec<(u32, Bytes)> = Vec::new();
+    for &cid in cids {
+        let loc = toc_chunks.get(cid as usize).ok_or(FormatError::Corrupt {
+            reason: "chunk slice out of decoded frame bounds",
+        })?;
+        let start = loc.offset_in_frame as usize;
+        let end = start
+            .checked_add(loc.raw_len as usize)
+            .ok_or(FormatError::Corrupt {
+                reason: "chunk slice out of decoded frame bounds",
+            })?;
+        if end > decoded.len() {
+            return Err(FormatError::Corrupt {
+                reason: "chunk slice out of decoded frame bounds",
+            });
+        }
+        if bitset_get(single_bits, cid as usize) {
+            single_spans.push((cid, start, end));
+        }
+        if bitset_get(multi_bits, cid as usize) {
+            multi_fetched.push((cid, Bytes::copy_from_slice(&decoded[start..end])));
+        }
+    }
+
+    let mut matched_single = Vec::new();
+    if !single_spans.is_empty() {
+        m.scan_frame_chunks(decoded, single_spans, &mut matched_single);
+        if !matched_single.is_empty()
+            && let Some((pack_id, retained_owned)) = retain_ctx
+            && retained_owned.remaining_bytes() > 0
+        {
+            let mut kept = ReservedFrameChunks::new(retained_owned);
+            for &cid in &matched_single {
+                if retained_owned.remaining_bytes() == 0 {
+                    break;
+                }
                 let loc = toc_chunks.get(cid as usize).ok_or(FormatError::Corrupt {
-                    reason: "chunk slice out of decoded frame bounds",
+                    reason: "chunk_id out of bounds in unified long-needle wave",
                 })?;
                 let start = loc.offset_in_frame as usize;
                 let end = start
@@ -4086,60 +4358,32 @@ fn scan_long_needle_unified_wave(
                     .ok_or(FormatError::Corrupt {
                         reason: "chunk slice out of decoded frame bounds",
                     })?;
-                if end > decoded.len() {
-                    return Err(FormatError::Corrupt {
-                        reason: "chunk slice out of decoded frame bounds",
-                    });
-                }
-                if bitset_get(&single_bits_arc, cid as usize) {
-                    single_spans.push((cid, start, end));
-                }
-                if bitset_get(&multi_bits_arc, cid as usize) {
-                    multi_fetched.push((cid, Bytes::copy_from_slice(&decoded[start..end])));
-                }
+                let slice = decoded.get(start..end).ok_or(FormatError::Corrupt {
+                    reason: "chunk slice out of decoded frame bounds",
+                })?;
+                let _ = kept.try_push(cid, slice);
             }
+            kept.commit(*pack_id);
+        }
+    }
 
-            let mut matched_single = Vec::new();
-            if !single_spans.is_empty() {
-                m.scan_frame_chunks(decoded, single_spans, &mut matched_single);
-                if !matched_single.is_empty()
-                    && let Some((pack_id, retained_owned)) = &retain_ctx
-                    && retained_owned.remaining_bytes() > 0
-                {
-                    let mut kept = ReservedFrameChunks::new(retained_owned);
-                    for &cid in &matched_single {
-                        if retained_owned.remaining_bytes() == 0 {
-                            break;
-                        }
-                        let loc = toc_chunks.get(cid as usize).ok_or(FormatError::Corrupt {
-                            reason: "chunk_id out of bounds in unified long-needle wave",
-                        })?;
-                        let start = loc.offset_in_frame as usize;
-                        let end = start.checked_add(loc.raw_len as usize).ok_or(
-                            FormatError::Corrupt {
-                                reason: "chunk slice out of decoded frame bounds",
-                            },
-                        )?;
-                        let slice = decoded.get(start..end).ok_or(FormatError::Corrupt {
-                            reason: "chunk slice out of decoded frame bounds",
-                        })?;
-                        let _ = kept.try_push(cid, slice);
-                    }
-                    kept.commit(*pack_id);
-                }
-            }
+    if matched_single.is_empty() && multi_fetched.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some((matched_single, multi_fetched)))
+    }
+}
 
-            if matched_single.is_empty() && multi_fetched.is_empty() {
-                Ok(None)
-            } else {
-                Ok(Some((matched_single, multi_fetched)))
-            }
-        },
-    )?;
-
+/// Pure post-frame reducer of `scan_long_needle_unified_wave`: merges the per-frame hits into the
+/// matched single-chunk bitset and the fetched multi-chunk map.
+fn collect_unified_long_needle_wave(
+    frame_results: Vec<UnifiedLongNeedleFrameHits>,
+    bitset_words: usize,
+    multi_cids_len: usize,
+) -> UnifiedLongNeedleWave {
     let mut matched_bits = vec![0u64; bitset_words];
     let mut any_matched = false;
-    let mut fetched = HashMap::with_capacity(multi_cids.len());
+    let mut fetched = HashMap::with_capacity(multi_cids_len);
     for (matched_single, multi_fetched) in frame_results {
         for cid in matched_single {
             bitset_set(&mut matched_bits, cid as usize);
@@ -4149,12 +4393,67 @@ fn scan_long_needle_unified_wave(
             fetched.insert(cid, bytes);
         }
     }
-
-    Ok(UnifiedLongNeedleWave {
+    UnifiedLongNeedleWave {
         matched_single_bits: matched_bits,
         any_single_matched: any_matched,
         fetched_multi: fetched,
-    })
+    }
+}
+
+/// Post-fetch half of `scan_long_needle_unified_wave` Case 4 over already-fetched frames
+/// (`fetched_frames[i]` belongs to `frame_groups[i]`). Performs no I/O.
+#[allow(clippy::too_many_arguments)]
+fn scan_long_needle_unified_fetched_frames(
+    pack: &ChunkPackReader,
+    frame_groups: Vec<(u32, Vec<u32>)>,
+    fetched_frames: Vec<Bytes>,
+    dict: Option<Arc<PackDecoderDict>>,
+    plan: LongNeedleUnifiedPlan,
+    multi_needed_bits: &[u64],
+    bitset_words: usize,
+    needle: &[u8],
+    case_insensitive: bool,
+    read_threads: usize,
+    retain: Option<([u8; 16], &RetainedPackChunks)>,
+    cancel: Option<&Arc<dyn CancelFlag>>,
+) -> Result<UnifiedLongNeedleWave, FormatError> {
+    let toc_arc = Arc::clone(pack.toc_arc());
+    let retain_ctx = owned_retain_ctx(retain);
+    let single_bits_arc: Arc<[u64]> = Arc::from(plan.surviving_single_bits);
+    let multi_bits_arc: Arc<[u64]> = Arc::from(multi_needed_bits);
+    let needle_owned: Arc<[u8]> = Arc::from(needle);
+
+    let frame_results = pack.scan_fetched_frames_parallel_static_cancellable(
+        frame_groups,
+        fetched_frames,
+        dict,
+        read_threads,
+        cancel,
+        move || {
+            Ok((
+                NeedleMatcher::new(&needle_owned, case_insensitive),
+                Vec::<(u32, usize, usize)>::new(),
+            ))
+        },
+        move |(m, single_spans), _fid, decoded, cids| {
+            scan_long_needle_unified_frame(
+                &toc_arc.chunks,
+                &single_bits_arc,
+                &multi_bits_arc,
+                m,
+                single_spans,
+                decoded,
+                cids,
+                retain_ctx.as_ref(),
+            )
+        },
+    )?;
+
+    Ok(collect_unified_long_needle_wave(
+        frame_results,
+        bitset_words,
+        plan.multi_cids_len,
+    ))
 }
 
 #[inline]
@@ -7377,7 +7676,7 @@ fn collect_needed_bits_range(needed_bits: &[u64], start: usize, end: usize, out:
 }
 
 fn append_unindexed_needed_bits(
-    pack: &ChunkPackReader,
+    toc: &PackToc,
     needed_bits: &[u64],
     unindexed_frames: &[u32],
     surviving: &mut Vec<u32>,
@@ -7385,8 +7684,8 @@ fn append_unindexed_needed_bits(
     if unindexed_frames.is_empty() {
         return Ok(());
     }
-    if pack.toc().frames_contiguous {
-        let frames = &pack.toc().frames;
+    if toc.frames_contiguous {
+        let frames = &toc.frames;
         for &fid in unindexed_frames {
             let Some(frame) = frames.get(fid as usize) else {
                 continue;
@@ -7405,13 +7704,9 @@ fn append_unindexed_needed_bits(
             while w != 0 {
                 let tz = w.trailing_zeros();
                 let cid = base + tz;
-                let loc = pack
-                    .toc()
-                    .chunks
-                    .get(cid as usize)
-                    .ok_or(FormatError::Corrupt {
-                        reason: "chunk_id out of bounds during unindexed frame filter",
-                    })?;
+                let loc = toc.chunks.get(cid as usize).ok_or(FormatError::Corrupt {
+                    reason: "chunk_id out of bounds during unindexed frame filter",
+                })?;
                 if unindexed_frames.binary_search(&loc.frame_id).is_ok() {
                     surviving.push(cid);
                 }
@@ -7423,7 +7718,7 @@ fn append_unindexed_needed_bits(
 }
 
 fn filter_needed_bits_with_intersection(
-    pack: &ChunkPackReader,
+    toc: &PackToc,
     ts: &TrigramSectionData,
     meta: &PostingIndexMeta,
     needed_bits: &[u64],
@@ -7437,14 +7732,14 @@ fn filter_needed_bits_with_intersection(
         return Ok(Vec::new());
     }
 
-    let frames = &pack.toc().frames;
+    let frames = &toc.frames;
     let mut surviving = Vec::new();
     match (meta.granularity, intersection) {
         (_, PostingIntersection::All) => unreachable!(),
         (_, PostingIntersection::Empty) => {}
         (PackPostingGranularity::Frame, PostingIntersection::UnitIds(fids))
         | (PackPostingGranularity::Hybrid, PostingIntersection::FrameIds(fids)) => {
-            if pack.toc().frames_contiguous {
+            if toc.frames_contiguous {
                 for fid in fids {
                     if let Some(frame) = frames.get(fid as usize)
                         && frame.chunk_count > 0
@@ -7461,13 +7756,9 @@ fn filter_needed_bits_with_intersection(
                     while w != 0 {
                         let tz = w.trailing_zeros();
                         let cid = base + tz;
-                        let loc =
-                            pack.toc()
-                                .chunks
-                                .get(cid as usize)
-                                .ok_or(FormatError::Corrupt {
-                                    reason: "chunk_id out of bounds during trigram filter",
-                                })?;
+                        let loc = toc.chunks.get(cid as usize).ok_or(FormatError::Corrupt {
+                            reason: "chunk_id out of bounds during trigram filter",
+                        })?;
                         if fids.binary_search(&loc.frame_id).is_ok() {
                             surviving.push(cid);
                         }
@@ -7478,7 +7769,7 @@ fn filter_needed_bits_with_intersection(
         }
         (PackPostingGranularity::Frame, PostingIntersection::UnitBitset(fbits))
         | (PackPostingGranularity::Hybrid, PostingIntersection::FrameBitset(fbits)) => {
-            if pack.toc().frames_contiguous {
+            if toc.frames_contiguous {
                 for_each_bitset_byte_id(&fbits, |fid| {
                     if let Some(frame) = frames.get(fid as usize)
                         && frame.chunk_count > 0
@@ -7496,13 +7787,9 @@ fn filter_needed_bits_with_intersection(
                     while w != 0 {
                         let tz = w.trailing_zeros();
                         let cid = base + tz;
-                        let loc =
-                            pack.toc()
-                                .chunks
-                                .get(cid as usize)
-                                .ok_or(FormatError::Corrupt {
-                                    reason: "chunk_id out of bounds during trigram filter",
-                                })?;
+                        let loc = toc.chunks.get(cid as usize).ok_or(FormatError::Corrupt {
+                            reason: "chunk_id out of bounds during trigram filter",
+                        })?;
                         if bitset_bytes_get(&fbits, loc.frame_id as usize) {
                             surviving.push(cid);
                         }
@@ -7561,11 +7848,73 @@ fn filter_needed_bits_with_intersection(
     }
 
     if !ts.unindexed_frames.is_empty() {
-        append_unindexed_needed_bits(pack, needed_bits, &ts.unindexed_frames, &mut surviving)?;
+        append_unindexed_needed_bits(toc, needed_bits, &ts.unindexed_frames, &mut surviving)?;
         surviving.sort_unstable();
         surviving.dedup();
     }
     Ok(surviving)
+}
+
+/// Stage 1 output of `filter_needed_bits_by_trigram`: the decisions that need no I/O, and the
+/// posting buckets to load in the `NeedBuckets` case.
+enum NeededBitsTrigramPlan {
+    SkipAll,
+    KeepAll,
+    NeedBuckets {
+        exact: Vec<u32>,
+        disjunctive: Vec<TrigramAlt>,
+        bucket_ids: Vec<u16>,
+    },
+}
+
+/// Pure planning half of `filter_needed_bits_by_trigram` over the loaded trigram section `ts`:
+/// `SkipAll` on a pack bloom reject, `KeepAll` when there is no posting index or no bucket to
+/// probe, otherwise `NeedBuckets` with the probe subset and its sorted bucket ids.
+fn plan_needed_bits_trigram_postings(
+    ts: &TrigramSectionData,
+    probes: &NeedleTrigramProbes,
+    supports_parallel_local_reads: bool,
+) -> NeededBitsTrigramPlan {
+    if pack_bloom_rejects_probes(ts, probes) {
+        return NeededBitsTrigramPlan::SkipAll;
+    }
+    let Some(ref meta) = ts.posting_meta else {
+        return NeededBitsTrigramPlan::KeepAll;
+    };
+    let max_probes = if supports_parallel_local_reads {
+        MAX_LOCAL_POSTING_PROBES
+    } else {
+        MAX_REMOTE_POSTING_PROBES
+    };
+    let (exact, disjunctive) = select_probe_subset(probes, max_probes);
+    let bucket_ids = posting_bucket_ids_for_probes(meta, &exact, &disjunctive);
+    if bucket_ids.is_empty() {
+        return NeededBitsTrigramPlan::KeepAll;
+    }
+    NeededBitsTrigramPlan::NeedBuckets {
+        exact,
+        disjunctive,
+        bucket_ids,
+    }
+}
+
+/// Post-load half of `filter_needed_bits_by_trigram`: intersects the loaded `buckets` (in
+/// `bucket_ids` order) with the probes and keeps the needed chunks the intersection allows.
+#[allow(clippy::too_many_arguments)]
+fn finish_needed_bits_trigram_postings(
+    toc: &PackToc,
+    ts: &TrigramSectionData,
+    meta: &PostingIndexMeta,
+    needed_bits: &[u64],
+    pack_chunk_count: usize,
+    bucket_ids: &[u16],
+    buckets: &[Arc<PostingBucket>],
+    exact: &[u32],
+    disjunctive: &[TrigramAlt],
+) -> Result<Vec<u32>, FormatError> {
+    let intersection =
+        intersect_from_bucket_slice(toc, meta, bucket_ids, buckets, exact, disjunctive)?;
+    filter_needed_bits_with_intersection(toc, ts, meta, needed_bits, pack_chunk_count, intersection)
 }
 
 fn filter_needed_bits_by_trigram(
@@ -7588,27 +7937,31 @@ fn filter_needed_bits_by_trigram(
     }
 
     let ts = pack.trigram_section_cached()?;
-    if pack_bloom_rejects_probes(ts, &probes) {
-        return Ok(Vec::new());
+    match plan_needed_bits_trigram_postings(ts, &probes, pack.supports_parallel_local_reads()) {
+        NeededBitsTrigramPlan::SkipAll => Ok(Vec::new()),
+        NeededBitsTrigramPlan::KeepAll => Ok(collect_set_bits(needed_bits)),
+        NeededBitsTrigramPlan::NeedBuckets {
+            exact,
+            disjunctive,
+            bucket_ids,
+        } => {
+            let Some(ref meta) = ts.posting_meta else {
+                return Ok(collect_set_bits(needed_bits));
+            };
+            let buckets = pack.load_posting_buckets(&bucket_ids)?;
+            finish_needed_bits_trigram_postings(
+                pack.toc(),
+                ts,
+                meta,
+                needed_bits,
+                pack_chunk_count,
+                &bucket_ids,
+                &buckets,
+                &exact,
+                &disjunctive,
+            )
+        }
     }
-    let Some(ref meta) = ts.posting_meta else {
-        return Ok(collect_set_bits(needed_bits));
-    };
-    let max_probes = if pack.supports_parallel_local_reads() {
-        MAX_LOCAL_POSTING_PROBES
-    } else {
-        MAX_REMOTE_POSTING_PROBES
-    };
-    let (exact, disj) = select_probe_subset(&probes, max_probes);
-    let intersection = load_and_intersect_probes(pack, meta, &exact, &disj)?;
-    filter_needed_bits_with_intersection(
-        pack,
-        ts,
-        meta,
-        needed_bits,
-        pack_chunk_count,
-        intersection,
-    )
 }
 
 fn filter_candidates_by_trigram(
@@ -14192,6 +14545,226 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, FormatError::Cancelled));
+    }
+
+    #[test]
+    fn multi_mb_search_plan_finish_splits_preserve_behavior() {
+        let needle = b"qxzw_MULTI_MB_SPLIT_NEEDLE_0123456789_ABCDEFGHIJKLMNOP_QRSTUVWXYZ";
+        let alphabet = b"abcdefghijklmnop0123456789";
+        let mut pb = ChunkPackBuilder::new(
+            [0x5Bu8; 16],
+            PackWriteOptions {
+                codec: Codec::None,
+                zstd_level: 0,
+                target_frame_raw_bytes: 16 * 1024,
+                enable_trigram_skip: true,
+                posting_granularity: PackPostingGranularity::Chunk,
+                compress_toc_lz4: false,
+                write_threads: 1,
+                ..PackWriteOptions::default()
+            },
+        );
+        let mut lfsr = 0x1234_5678_9ABC_DEF1u64;
+        for i in 0..200u32 {
+            let mut chunk = vec![0u8; 32];
+            for b in &mut chunk {
+                lfsr ^= lfsr << 13;
+                lfsr ^= lfsr >> 7;
+                lfsr ^= lfsr << 17;
+                *b = alphabet[(lfsr as usize) % alphabet.len()];
+            }
+            if i == 117 {
+                chunk.extend_from_slice(needle);
+            }
+            pb.intern_chunk(&chunk).unwrap();
+        }
+        let mut pack_bytes = Vec::new();
+        pb.finish(&mut pack_bytes).unwrap();
+
+        let local = ChunkPackReader::open(Arc::new(SliceReader::new(pack_bytes.clone()))).unwrap();
+        let remote = ChunkPackReader::open(Arc::new(SimulatedS3Reader::from_bytes(
+            pack_bytes,
+            SimulatedS3Config::default(),
+        )))
+        .unwrap();
+        assert!(local.supports_parallel_local_reads());
+        assert!(!remote.supports_parallel_local_reads());
+
+        let nchunks = local.toc().chunks.len();
+        let words = nchunks.div_ceil(64);
+        let bits_for = |cids: &[usize]| -> Vec<u64> {
+            let mut bits = vec![0u64; words];
+            for &cid in cids {
+                bitset_set(&mut bits, cid);
+            }
+            bits
+        };
+        let every_third: Vec<usize> = (0..nchunks).step_by(3).collect();
+        let needed = bits_for(&every_third);
+        let present_cid = 117u32;
+
+        // Trigram filter: NeedBuckets keeps the chunk that holds the needle (no false negatives).
+        let probes = extract_needle_trigram_probes(needle, false);
+        let ts = local.trigram_section_cached().unwrap();
+        let plan_nb = plan_needed_bits_trigram_postings(ts, &probes, true);
+        let NeededBitsTrigramPlan::NeedBuckets {
+            exact,
+            disjunctive,
+            bucket_ids,
+        } = plan_nb
+        else {
+            panic!("expected NeedBuckets for a present needle");
+        };
+        let buckets = local.load_posting_buckets(&bucket_ids).unwrap();
+        let meta = ts.posting_meta.as_ref().expect("TS03 must emit PB02");
+        let finished = finish_needed_bits_trigram_postings(
+            local.toc(),
+            ts,
+            meta,
+            &needed,
+            nchunks,
+            &bucket_ids,
+            &buckets,
+            &exact,
+            &disjunctive,
+        )
+        .unwrap();
+        assert!(finished.contains(&present_cid));
+        assert_eq!(
+            filter_needed_bits_by_trigram(&local, &needed, nchunks, needle, false).unwrap(),
+            finished
+        );
+
+        // KeepAll: no posting index keeps every needed chunk.
+        let mut ts_no_posting = ts.clone();
+        ts_no_posting.posting_meta = None;
+        assert!(matches!(
+            plan_needed_bits_trigram_postings(&ts_no_posting, &probes, true),
+            NeededBitsTrigramPlan::KeepAll
+        ));
+        // SkipAll: a needle with trigrams outside the pack's alphabet is rejected by the bloom.
+        let absent = b"ZXQ_ABSENT_FROM_PACK_QQ";
+        let absent_probes = extract_needle_trigram_probes(absent, false);
+        assert!(matches!(
+            plan_needed_bits_trigram_postings(ts, &absent_probes, true),
+            NeededBitsTrigramPlan::SkipAll
+        ));
+        assert!(
+            filter_needed_bits_by_trigram(&local, &needed, nchunks, absent, false)
+                .unwrap()
+                .is_empty()
+        );
+
+        // Long-needle pruning: prefetch ids are sorted and unique, zero-chunk and no-multi cases
+        // plan no single probes and no disjoint probes; the wrapper equals plan -> load -> finish.
+        let plan =
+            plan_long_needle_posting_pruning(ts, meta, true, true, true, nchunks, needle, false);
+        assert!(plan.prefetch_bids.windows(2).all(|w| w[0] < w[1]));
+        assert!(plan.disjoint_probes.len() <= MAX_DISJOINT_LOCAL_PROBES);
+        assert!(matches!(
+            plan.single_plan,
+            LongNeedleSinglePlan::Intersect(..)
+        ));
+        let zero_chunks =
+            plan_long_needle_posting_pruning(ts, meta, true, true, false, 0, needle, false);
+        assert!(matches!(
+            zero_chunks.single_plan,
+            LongNeedleSinglePlan::None
+        ));
+        let no_single =
+            plan_long_needle_posting_pruning(ts, meta, true, false, false, nchunks, needle, false);
+        assert!(matches!(no_single.single_plan, LongNeedleSinglePlan::None));
+        assert!(no_single.prefetch_bids.is_empty() && no_single.disjoint_probes.is_empty());
+        let prefetched = local.load_posting_buckets(&plan.prefetch_bids).unwrap();
+        let (single_manual, disj_manual) = finish_long_needle_posting_pruning(
+            local.toc(),
+            ts,
+            meta,
+            &plan,
+            &prefetched,
+            &needed,
+            nchunks,
+        )
+        .unwrap();
+        let (single_wrap, disj_wrap) = prepare_long_needle_posting_pruning(
+            &local, true, &needed, true, nchunks, needle, false,
+        )
+        .unwrap();
+        assert_eq!(single_manual, single_wrap);
+        assert_eq!(disj_manual.is_some(), disj_wrap.is_some());
+
+        // Unified Case 4 planning: combined = surviving singles union multi chunks.
+        let multi_bits = bits_for(&[9, 12]);
+        let unified =
+            plan_long_needle_unified_wave_cids(local.toc(), &[3, 6], &multi_bits, words).unwrap();
+        assert_eq!(unified.multi_cids_len, 2);
+        assert_eq!(unified.combined_cids, vec![3, 6, 9, 12]);
+        assert_eq!(collect_set_bits(&unified.surviving_single_bits), vec![3, 6]);
+
+        // Chunk fetch: local (parallel and sequential) and non-local readers return the same bytes,
+        // and the non-local path goes through `extract_fetched_chunks_for_long_needle`.
+        let local_seq = fetch_chunks_for_long_needle(&local, &needed, 1, None).unwrap();
+        let local_par = fetch_chunks_for_long_needle(&local, &needed, 4, None).unwrap();
+        let remote_seq = fetch_chunks_for_long_needle(&remote, &needed, 1, None).unwrap();
+        let remote_par = fetch_chunks_for_long_needle(&remote, &needed, 4, None).unwrap();
+        assert_eq!(local_seq.len(), every_third.len());
+        assert_eq!(local_seq, local_par);
+        assert_eq!(local_seq, remote_seq);
+        assert_eq!(local_seq, remote_par);
+        let want: Vec<u32> = every_third.iter().map(|&c| c as u32).collect();
+        let (fg, ff, dict) = remote.prepare_and_fetch_frames(&want).unwrap();
+        let extracted =
+            extract_fetched_chunks_for_long_needle(&remote, fg, ff, dict, want.len(), 1, None)
+                .unwrap();
+        assert_eq!(extracted, local_seq);
+
+        let cancelled = Arc::new(crate::hooks::AtomicCancelFlag::new());
+        cancelled.cancel();
+        let cancel: Arc<dyn CancelFlag> = cancelled;
+        assert!(matches!(
+            fetch_chunks_for_long_needle(&remote, &needed, 1, Some(&cancel)),
+            Err(FormatError::Cancelled)
+        ));
+
+        // Unified wave: the non-local path (fetched frames) matches the local parallel scan.
+        let multi_cids: Vec<usize> = (0..nchunks).step_by(7).collect();
+        let multi_wave_bits = bits_for(&multi_cids);
+        let local_wave = scan_long_needle_unified_wave(
+            &local,
+            &[present_cid],
+            &multi_wave_bits,
+            true,
+            words,
+            needle,
+            false,
+            4,
+            None,
+            None,
+        )
+        .unwrap();
+        let remote_wave = scan_long_needle_unified_wave(
+            &remote,
+            &[present_cid],
+            &multi_wave_bits,
+            true,
+            words,
+            needle,
+            false,
+            1,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(local_wave.any_single_matched);
+        assert_eq!(
+            local_wave.matched_single_bits,
+            remote_wave.matched_single_bits
+        );
+        assert_eq!(
+            local_wave.any_single_matched,
+            remote_wave.any_single_matched
+        );
+        assert_eq!(local_wave.fetched_multi, remote_wave.fetched_multi);
     }
 
     #[test]
