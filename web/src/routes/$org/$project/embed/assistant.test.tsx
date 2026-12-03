@@ -97,9 +97,10 @@ it("blocks New chat in embed mode without creating a conversation", async () => 
   await renderApp(`/acme/support-bot/embed/assistant?conversation=${STORY_CONVERSATION_ID}`);
 
   const region = await screen.findByRole("region", { name: "Assistant" });
+  // The question can show twice while the story conversation loads (its message and its title).
   expect(
-    await within(region).findByText("Which of our prompts got worse this week?"),
-  ).toBeInTheDocument();
+    (await within(region).findAllByText("Which of our prompts got worse this week?")).length,
+  ).toBeGreaterThan(0);
 
   await user.click(within(region).getByRole("button", { name: "New chat" }));
 
