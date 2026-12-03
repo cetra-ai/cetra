@@ -647,20 +647,34 @@ impl ChunkRowIndexCache {
 ```rust
 // crates/format/src/reader/eval.rs — On-demand block, inline fast-path, & CR01 eval pure splits:
 
-/// Pure range planner of `CetraReader::load_blocks_on_demand` (`eval.rs:1432–1476`).
-/// Returns `Ok(Vec::new())` for `BlockCacheReader::Slice`, else uncached `(start, end)` block ranges.
+/// Output of [`plan_missing_blocks_on_demand`] (amended during implementation: carries the requested
+/// `primary` entries so the installer reproduces `load_blocks_on_demand` exactly).
+pub(crate) struct BlocksOnDemandPlan {
+    /// Uncached `(start, end)` block ranges, in `blocks` order (the legacy `missing_ranges`).
+    pub(crate) missing: Vec<(u64, u64)>,
+    /// Requested blocks already in `primary`, filled ONLY when `read_block` is `Map { fallback: Some(_), .. }`
+    /// (the legacy `existing_from_primary`).
+    pub(crate) carried_from_primary: Vec<((u64, u64), Bytes)>,
+}
+
+/// Pure range planner of `CetraReader::load_blocks_on_demand` (`eval.rs:1432–1476`), with the same
+/// `stored_len == 0` skip, `overflow_reason` errors and fallback lookup.
+/// Returns an empty plan for `BlockCacheReader::Slice`.
 pub(crate) fn plan_missing_blocks_on_demand(
     blocks: &[BlockEntry],
     read_block: &BlockCacheReader,
-) -> Result<Vec<(u64, u64)>, FormatError>;
+) -> Result<BlocksOnDemandPlan, FormatError>;
 
-/// Pure installer of `CetraReader::load_blocks_on_demand` (`eval.rs:1487–1505`).
-/// Returns `read_block.clone()` immediately if `fetched.is_empty()` or `read_block` is `BlockCacheReader::Slice`.
-/// When `read_block` is `Map { primary, fallback: Some(fb), .. }`, copies ALL existing entries from `primary`
-/// via `.entry(*k).or_insert_with(|| v.clone())` (`Bytes::clone` refcount bump) so Site 4 never drops blocks installed in Site 1!
+/// Pure installer of `CetraReader::load_blocks_on_demand` (`eval.rs:1487–1505`). Callers invoke it only
+/// when `plan.missing` is non-empty (otherwise they keep `read_block.clone()`, as the legacy code does).
+/// Returns `read_block.clone()` if `read_block` is `BlockCacheReader::Slice`.
+/// When `read_block` is `Map { fallback: Some(fb), .. }`: new `primary` = `fetched` plus `carried_from_primary`
+/// (inserted after `fetched`, so a carried entry wins on an equal key, as in the legacy loop); `fallback` stays `fb`.
+/// Unrequested `primary` entries are dropped, exactly as today (0 read-count change).
 /// When `fallback` is `None`, chains `fallback: Some(Arc::clone(primary))` with zero copies.
 pub(crate) fn install_blocks_on_demand(
     read_block: &BlockCacheReader,
+    carried_from_primary: Vec<((u64, u64), Bytes)>,
     fetched: HashMap<(u64, u64), Bytes>,
 ) -> BlockCacheReader;
 
@@ -671,6 +685,9 @@ pub(crate) struct SurvivingInlineBlock { ... }
 pub(crate) struct InlineFastPathPlan {
     pub(crate) items: Vec<SurvivingInlineBlock>,
     pub(crate) missing_full_ranges: Vec<(u64, u64)>,
+    /// `plan_missing_blocks_on_demand(&full_blks, read_block)?.carried_from_primary` (amended: needed to
+    /// reproduce `load_blocks_on_demand` exactly in sub-wave 1a).
+    pub(crate) carried_full_from_primary: Vec<((u64, u64), Bytes)>,
     pub(crate) partial_ranges: Vec<Range<u64>>,
 }
 
@@ -794,7 +811,7 @@ pub(crate) fn match_cr01_long_needle_rows(
    - Extract `plan_missing_blocks_on_demand` and `install_blocks_on_demand`, delegating `CetraReader::load_blocks_on_demand` (`eval.rs:1432–1505`) directly.
    - Promote `SurvivingInlineBlock`, add `InlineFastPathPlan`, extract `CetraReader::plan_inline_fast_path_blocks`, `unpack_split_inline_prefixes`, and `finish_inline_fast_path_blocks`, and delegate `eval_inline_fast_path_blocks` (`eval.rs:1957–2266`) directly:
      - `plan_inline_fast_path_blocks` → early return `(Vec::new(), read_block.clone())` if `plan.items.is_empty()`.
-     - Sub-wave 1a: if `!plan.missing_full_ranges.is_empty()`, fetch via `fetch_exact_blocks` (when `self.staged_exact_reads`) or `fetch_coalesced_blocks(..., self.retained_tail_start)` and install via `install_blocks_on_demand(read_block, fetched)`.
+     - Sub-wave 1a: if `!plan.missing_full_ranges.is_empty()`, fetch via `fetch_exact_blocks` (when `self.staged_exact_reads`) or `fetch_coalesced_blocks(..., self.retained_tail_start)` and install via `install_blocks_on_demand(read_block, plan.carried_full_from_primary, fetched)`; else keep `read_block.clone()`. `plan_inline_fast_path_blocks` fills `missing_full_ranges` and `carried_full_from_primary` from one `plan_missing_blocks_on_demand(&full_blks, read_block)?` call.
      - Sub-wave 1b: if `!plan.partial_ranges.is_empty()`, check `cancel` (`eval.rs:2102`), call `self.reader.read_ranges(&plan.partial_ranges)?`, and unpack via `unpack_split_inline_prefixes`.
      - Call `finish_inline_fast_path_blocks` and return `(hits, on_demand)`.
    - Update `eval_phase1_mbs_batched_payload` (`eval.rs:734, 771`) to store `Arc<Cr01PackPlan>` and update `eval_cr01_col_in_rg` (`eval.rs:1513`) to take `cr01_plan: &Arc<Cr01PackPlan>` (matching `cr01_plan.as_ref()` at `eval.rs:1600, 1756`).
@@ -803,7 +820,7 @@ pub(crate) fn match_cr01_long_needle_rows(
 ### Tests
 - `reader::plan::tests::plan_and_unpack_exact_blocks_validation`: verifies `plan_exact_blocks` (empty, sort+dedup, `start > end` → `Corrupt`) and `unpack_exact_blocks` (count mismatch, `start > end`, short read, exact map).
 - `reader::meta::tests::install_fetched_bucket_map_and_lookup_cached_rows_in_rg_paths`: verifies `install_fetched_bucket_map` rejects a missing `(bid, range)` with `"missing fetched cr01 bucket"` and `lookup_cached_rows_in_rg` handles empty/degenerate bounds, inline-section 0-I/O decoding, and missing-bucket `"cr01 bucket missing after install"` errors.
-- `reader::eval::tests::install_blocks_on_demand_preserves_primary_across_chained_waves`: verifies `plan_missing_blocks_on_demand` + `install_blocks_on_demand` preserve ALL `primary` entries when `fallback` is already `Some` (Site 1 → Site 4 invariant), and tests `unpack_split_inline_prefixes` count/`start > end`/length errors.
+- `reader::eval::tests::install_blocks_on_demand_preserves_primary_across_chained_waves`: verifies `plan_missing_blocks_on_demand` + `install_blocks_on_demand` reproduce `load_blocks_on_demand` exactly when `fallback` is already `Some` (requested `primary` entries carried into the new `primary`, unrequested ones dropped, `fallback` kept) and when `fallback` is `None` (chained), and tests `unpack_split_inline_prefixes` count/`start > end`/length errors.
 - Verify ALL existing read-counting & cancellation tests in `reader/eval.rs` (`cr01_inline_header_and_split_inline_s3_1_rtt_and_partial_read`, `eval.rs:5985`, `eval.rs:6273`, `eval.rs:6486`, `eval.rs:6633`) and `reader/tests.rs` (`fetch_exact_blocks_reads_exact_sorted_deduped_ranges`, `staged_exact_reads_lookup_rows_in_rg_is_exact`) pass unchanged!
 
 ### Done When
