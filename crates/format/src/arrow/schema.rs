@@ -54,6 +54,17 @@ const IPC_METADATA_LIMIT_REASON: &str = "arrow schema metadata exceeds limit";
 /// - Enforces `MAX_LOGICAL_COLUMNS`, `MAX_PHYSICAL_COLUMNS`, `MAX_NESTING_DEPTH`,
 ///   non-empty unique column/struct field names, and `PhysicalType` bounds.
 pub fn arrow_schema_to_format(schema: &Schema) -> Result<FormatSchema, FormatError> {
+    arrow_schema_to_format_inner(schema, false)
+}
+
+/// [`arrow_schema_to_format`] with one switch: when `allow_duplicate_top_level` is `true` the
+/// top-level duplicate-name check is skipped, so a projected schema with a repeated column (from
+/// `project_arrow_schema(.., Some(&[0, 0]), ..)`) can still be converted for a `DecodedBatch`.
+/// Every other check is unchanged.
+pub(super) fn arrow_schema_to_format_inner(
+    schema: &Schema,
+    allow_duplicate_top_level: bool,
+) -> Result<FormatSchema, FormatError> {
     let fields = schema.fields();
     if fields.len() > MAX_LOGICAL_COLUMNS {
         return Err(FormatError::BoundsExceeded {
@@ -69,7 +80,7 @@ pub fn arrow_schema_to_format(schema: &Schema) -> Result<FormatSchema, FormatErr
                 reason: "field name cannot be empty",
             });
         }
-        if !seen.insert(field.name().as_str()) {
+        if !allow_duplicate_top_level && !seen.insert(field.name().as_str()) {
             return Err(FormatError::InvalidBatch {
                 reason: "duplicate column name",
             });
