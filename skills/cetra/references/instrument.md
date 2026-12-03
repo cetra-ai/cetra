@@ -18,9 +18,9 @@ Most LLM applications combine two layers of tracing: **auto-instrumentation** fo
 
 You can freely mix all of these in the same request — spans created while another span is active automatically become its children.
 
-## 1. Initialize once at startup
+## 1. Initialize and enable auto-instrumentation
 
-Call `init` once when your process starts. Both SDKs read `CETRA_API_KEY` and `CETRA_BASE_URL` (default `http://localhost:8080`) from the environment automatically, along with optional env vars for environment, release, content capture, and sampling.
+Call `init` once at startup, before creating LLM clients. Pass `instrument` to auto-instrument the providers and frameworks you use — every call through those libraries is then traced automatically without changing your application code. Both SDKs read `CETRA_API_KEY` and `CETRA_BASE_URL` from the environment automatically. *(If you omit `instrument`, `init()` only starts the exporter for manual spans, scores, and prompts.)*
 
 **Python**
 
@@ -54,9 +54,7 @@ import OpenAI from "openai";
 init({ apiKey: process.env.CETRA_API_KEY, instrument: [openai(OpenAI)] });
 ```
 
-TypeScript provides explicit ESM-safe helpers (`@cetra-ai/sdk/openai`, `@cetra-ai/sdk/anthropic`, `@cetra-ai/sdk/langchain`) plus `aiTelemetry()` for the Vercel AI SDK — no Node loader flags required. See [TypeScript SDK → Install and configure](https://cetra.sh/docs/reference/typescript/).
-
-**Note:** **Private tracer provider by default:** `init()` creates an isolated OpenTelemetry `TracerProvider` so cetra does not interfere with your existing APM/metrics pipeline. Pass `use_global_provider=True` (Python) or `useGlobalProvider: true` (TypeScript) if you want cetra to share the global OTel provider.
+TypeScript provides helpers for OpenAI (`@cetra-ai/sdk/openai`), Anthropic (`@cetra-ai/sdk/anthropic`), LangChain (`@cetra-ai/sdk/langchain`), and Vercel AI SDK (`aiTelemetry()`). See [TypeScript SDK → Install and configure](https://cetra.sh/docs/reference/typescript/).
 
 ## 2. Trace your own functions (`@observe` / `observe`)
 
