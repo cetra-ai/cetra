@@ -25,6 +25,7 @@ When it is done:
 - The key area: while the project has no active secret key, a "Create a secret key" button creates one (`kind: secret`, `name: "First run"`, `scopes: ["ingest"]`) and shows it once in a key field with a copy button; the snippets then carry it. With an active key: "This project has a key; it was shown once. Create another in Settings → API keys" (the last part a link).
 - Members below project admin: the project's name, "Ask a project admin to connect the app.", the migration links, and Manual setup with the snippets and the placeholder key. No command, no prompt button, no key area.
 - The setup's "Send your first trace" (`/setup` and `/setup/workspace`): the same first screen in a wider card, with the key just created leading the Connect column, the command and prompt below it, no key button, and the snippets (in Manual setup) carrying the key. The waiting / received line and "Go to project" stay under it.
+- Inside the Demo org (`isDemoOrg(org)`), an empty project (the playground, or one the user made there) shows a short note instead of the first screen: "Projects in the Demo org hold sample data and can't receive traces. Connect your app from one of your own projects." and, when `/api/auth/me` lists an org that is not the Demo org, a link "Go to <its name>" to the first such org's home (`/$org`). No command, prompt, key area, snippets or Demo column.
 - The copied prompt has the agent run the command and then follow the prompt that `init` prints; it never contains a key.
 - The snippets everywhere (first screen, setup, Settings key dialog) put the key only in env lines.
 
@@ -40,6 +41,7 @@ Out of scope:
 | D-FR-3 | The two-column first screen, its content and order, the members' variant, the setup variant, the Demo column hidden where the Demo org is off, shown when the probe finds no trace. |
 | D-FR-3 amendment (the user, 2026-12-03) | The agent prompt has the agent run `npx @cetra-ai/cli@latest init --url <origin> --project <org>/<project>` itself; the user's only step is the browser approval. No key. |
 | D-FR-3 amendment (the coordinator, 2026-12-03: option D) | The web's prompt does not repeat `init`'s steps: it tells the agent to run `init` and follow the prompt `init` prints, which alone knows the env file it wrote, whether it installed the skill, and the traces URL of the grant. Rejected: sharing `init`'s steps from `node-cli/src/prompt.ts` (A) or copying them with a test comparing the copies (B): the web would fill in the env file, the skill and the traces URL that only `init` knows, and get them wrong when `init` runs with other flags; separate wording of the same steps (C): a second text to keep correct by hand. |
+| D-FR-3 amendment (the coordinator, 2026-12-03: option 1) | Inside the Demo org, an empty project shows a note (sample data, cannot receive traces; connect from your own project) and a link to the first non-Demo org of `me`, if any; nothing else of the first screen. Rejected: the plain empty list (no explanation); the normal first screen (its command, prompt and key would target the reserved `demo` slug or the mock layer). |
 | D-FR-4 | The key in place: ingest-only, named "First run", shown once; active key = secret, not revoked, not expired; the "has a key" note; snippets set the key through the environment only; the setup screen has no button. |
 | D-C-35 | The Demo org: slug `demo`, never opened by itself, off in the mock builds. |
 | D-L-5 | A secret is shown once and is never left in the query or mutation cache (`gcTime: 0` and `reset()`). |
@@ -70,7 +72,7 @@ P5 docs, specs, changelog, roadmap  (parallel with P1–P4)
 | P1 | `web/src/components/onboarding/snippets.ts`, `web/src/components/onboarding/snippet-tabs.tsx`, `web/src/components/onboarding/onboarding.test.ts`, `web/src/components/secret-dialog.test.tsx` |
 | P2 | `web/src/components/onboarding/agent-prompt.ts` (new), `web/src/components/onboarding/agent-prompt.test.ts` (new) |
 | P3 | `web/src/components/onboarding/first-screen.tsx` (new), `web/src/components/onboarding/key-in-place.tsx` (new), `web/src/components/onboarding/first-screen.test.tsx` (new), `web/src/lib/demo-org.ts` |
-| P4 | `web/src/routes/$org/$project/traces/index.tsx`, `web/src/components/onboarding/panel.tsx`, `web/src/components/onboarding/first-trace.tsx`, `web/src/components/auth/auth-layout.tsx`, `web/src/components/onboarding/snippets.ts`, `web/src/routes/$org/$project/traces/index.test.tsx`, `web/src/routes/setup/index.test.tsx`, `web/src/routes/setup/workspace.test.tsx` |
+| P4 | `web/src/routes/$org/$project/traces/index.tsx`, `web/src/components/onboarding/panel.tsx`, `web/src/components/onboarding/panel.test.tsx` (new), `web/src/components/onboarding/first-trace.tsx`, `web/src/components/auth/auth-layout.tsx`, `web/src/components/onboarding/snippets.ts`, `web/src/routes/$org/$project/traces/index.test.tsx`, `web/src/routes/setup/index.test.tsx`, `web/src/routes/setup/workspace.test.tsx` |
 | P5 | `docs/plans/first-run/README.md`, `docs/mvp-decisions.md`, `docs/spec/11-ui.md`, `docs/roadmap.md`, `CHANGELOG.md`, `website/src/content/docs/docs/tracing/traces.mdx`, `website/src/content/docs/docs/get-started/run-cetra.mdx`, `website/src/content/docs/docs/get-started/coding-agent.mdx` |
 
 P1, P2 and P5 can run in parallel (disjoint files). P3 needs P1 (the `SnippetTabs` props) and P2 (`initCommand`, `firstScreenPrompt`). P4 needs P3.
@@ -358,7 +360,7 @@ No return type annotations on the components (`@types/react` 19 has no global `J
 
 **Goal:** the empty traces page and both setup paths show the first screen.
 
-**Edit:** `web/src/routes/$org/$project/traces/index.tsx`, `web/src/components/onboarding/panel.tsx`, `web/src/components/onboarding/first-trace.tsx`, `web/src/components/auth/auth-layout.tsx`, `web/src/components/onboarding/snippets.ts` (only to delete `API_KEY_ASK_NOTE`), `web/src/routes/$org/$project/traces/index.test.tsx`, `web/src/routes/setup/index.test.tsx`, `web/src/routes/setup/workspace.test.tsx`.
+**Edit:** `web/src/routes/$org/$project/traces/index.tsx`, `web/src/components/onboarding/panel.tsx`, `web/src/components/onboarding/panel.test.tsx` (new), `web/src/components/onboarding/first-trace.tsx`, `web/src/components/auth/auth-layout.tsx`, `web/src/components/onboarding/snippets.ts` (only to delete `API_KEY_ASK_NOTE`), `web/src/routes/$org/$project/traces/index.test.tsx`, `web/src/routes/setup/index.test.tsx`, `web/src/routes/setup/workspace.test.tsx`.
 
 ### Steps
 
@@ -375,6 +377,21 @@ No return type annotations on the components (`@types/react` 19 has no global `J
        createdKey={createdKey} onKeyCreated={onKeyCreated} />
    </div>
    ```
+   Before that return, when `isDemoOrg(org)` (`@/lib/demo-org`), return the Demo note instead:
+   ```tsx
+   <div className="mx-auto flex w-full max-w-2xl flex-col gap-2 px-4 py-10">
+     <h2 className="text-title font-medium">No traces in this project</h2>
+     <p className="text-body text-muted-foreground">
+       Projects in the Demo org hold sample data and can't receive traces. Connect your app from one of your own projects.
+     </p>
+     {own ? (
+       <Link to="/$org" params={{ org: own.slug }} className="w-fit text-body underline underline-offset-4">
+         Go to {own.name}
+       </Link>
+     ) : null}
+   </div>
+   ```
+   where `const { data: me } = useQuery(meQuery);` (`@/api/queries`; `useQuery`, not suspense: the link is optional) and `const own = me?.orgs.find((org) => !isDemoOrg(org.slug));`. Hooks must run unconditionally: call `useQuery(meQuery)` at the top of `OnboardingPanel` for both branches. The Demo note takes no `createdKey`.
    Delete `ApiKeyNote` and the now-unused imports. Then delete `API_KEY_ASK_NOTE` from `snippets.ts` (grep: no other user).
 2. `auth-layout.tsx`: `width` gains `"full"`, mapped to `max-w-5xl` (narrow `max-w-sm`, wide `max-w-2xl` unchanged).
 3. `first-trace.tsx`, `FirstTraceScreen` (props unchanged): `AuthLayout width="full" title="Send your first trace"` with no `description`; children, in order: `<FirstScreen origin={window.location.origin} org={org} project={project} projectName={projectName} canConnect secret={secret} demo={demoOrgEnabled()} />`, the received / waiting status (unchanged), and the "Go to project" button (unchanged). Delete the old key block and the `SnippetTabs` call (both now inside `FirstScreen`) and unused imports.
@@ -388,6 +405,11 @@ No return type annotations on the components (`@types/react` 19 has no global `J
 - `copies the OTel snippet from Manual setup`: open "Manual setup", click "Copy OTel env vars" → `otelSnippet(window.location.origin)` written (the default mocks have an active key, so the placeholder is used).
 - `asks members to get an admin to connect the app`: project `role: "member"` → "Ask a project admin to connect the app."; no "Copy init command".
 - `keeps a created key while the probe refetches`: list and probe empty, api-keys list empty; click "Create a secret key" (the create answers `api-key-created.json`); the "Secret key" field holds the secret; then fire a window `focus` event (or `queryClient.invalidateQueries()`) so the probe refetches; after the first screen shows again (`findByRole("heading", { name: "Connect your app" })`), the "Secret key" field still holds the secret.
+
+`panel.test.tsx` (new), with a `renderInProject` helper copied from `web/src/components/datasets/datasets-empty.test.tsx` (its `ProjectProvider` with org `demo`, project `playground`, `data: { ...projectFixture, slug: "playground", name: "Playground" }`):
+- `explains that Demo org projects cannot receive traces`: `<OnboardingPanel origin="https://cell.example" createdKey={undefined} onKeyCreated={vi.fn()} />` → text matching `/Projects in the Demo org hold sample data/`; the link "Go to Acme" with href `/acme` (the default `me` mock lists `acme`); no heading "Connect your app", no text `npx @cetra-ai/cli`, no tab "OTel env vars".
+- `leaves the link out when the user has no org of their own`: `server.use` `GET /api/auth/me` → the `me.json` fixture with `orgs: []` → the note, and no link "Go to".
+- `shows the first screen outside the Demo org`: org `acme` → heading "Connect your app".
 
 `setup/index.test.tsx`:
 - in "creates the admin, the org and the project, then shows the key", add: the heading "Connect your app", text matching `/--project acme\/support-bot/`, and no button "Create a secret key".
