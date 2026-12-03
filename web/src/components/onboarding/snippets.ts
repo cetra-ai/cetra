@@ -2,9 +2,6 @@ export const PLACEHOLDER_KEY = "sk-cetra-…";
 
 export const API_KEY_NOTE = "Create a secret key in Settings → API keys";
 
-/** Removed in P4 with its last user, `panel.tsx`. */
-export const API_KEY_ASK_NOTE = "Ask a project admin for a secret key";
-
 export const WAITING_LINE = "Waiting for the first trace…";
 
 /** Raw OTLP/HTTP exporter settings. The endpoint is `<origin>/v1/traces`. */

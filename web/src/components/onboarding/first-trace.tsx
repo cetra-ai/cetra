@@ -4,12 +4,11 @@ import { CircleCheck, Loader2 } from "lucide-react";
 import { api } from "@/api/client";
 import { projectRef } from "@/api/project-ref";
 import { AuthLayout } from "@/components/auth/auth-layout";
-import { CopyButton } from "@/components/copy-button";
-import { TextField } from "@/components/form/text-field";
+import { FirstScreen } from "@/components/onboarding/first-screen";
 import { onboardingPollMs } from "@/components/onboarding/poll";
-import { SnippetTabs } from "@/components/onboarding/snippet-tabs";
 import { WAITING_LINE } from "@/components/onboarding/snippets";
 import { Button } from "@/components/ui/button";
+import { demoOrgEnabled } from "@/lib/demo-org";
 
 /** The "Send your first trace" screen of the first run (D-L-3). */
 export function FirstTraceScreen({
@@ -48,31 +47,16 @@ export function FirstTraceScreen({
     }).data === true;
 
   return (
-    <AuthLayout
-      width="wide"
-      title="Send your first trace"
-      description={
-        <>
-          Your secret key for <strong>{projectName}</strong>.
-        </>
-      }
-    >
-      <div className="flex flex-col gap-1">
-        <div className="flex items-end gap-2">
-          <div className="min-w-0 flex-1">
-            <TextField
-              id="secret_key"
-              label="Secret key"
-              value={secret}
-              onChange={() => {}}
-              readOnly
-            />
-          </div>
-          <CopyButton value={secret} label="secret key" />
-        </div>
-        <p className="text-body text-muted-foreground">Copy it now. You won't see it again.</p>
-      </div>
-      <SnippetTabs origin={window.location.origin} apiKey={secret} />
+    <AuthLayout width="wide" title="Send your first trace">
+      <FirstScreen
+        origin={window.location.origin}
+        org={org}
+        project={project}
+        projectName={projectName}
+        canConnect
+        demo={demoOrgEnabled()}
+        secret={secret}
+      />
       {received ? (
         <p role="status" className="flex items-center gap-2 text-body">
           <CircleCheck aria-hidden="true" className="size-4" />

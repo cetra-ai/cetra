@@ -53,6 +53,9 @@ it("creates the org with its project and a secret key, then shows the key", asyn
   expect(screen.getByLabelText("Secret key")).toHaveValue(
     "sk-cetra-EXAMPLE0EXAMPLE0EXAMPLE0EXAMPLE0",
   );
+  expect(screen.getByRole("heading", { name: "Connect your app" })).toBeInTheDocument();
+  expect(screen.getByText(/--project acme\/support-bot/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Create a secret key" })).toBeNull();
   // gcTime 0 plus reset() drops the key mutation: its data holds the secret and its
   // variables the request that made it (`name: "Default"`). `reset()` alone would leave
   // both in the cache for the default five minutes.

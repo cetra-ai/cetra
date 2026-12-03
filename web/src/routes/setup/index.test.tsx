@@ -105,6 +105,9 @@ it("creates the admin, the org and the project, then shows the key", async () =>
   expect(screen.getByLabelText("Secret key")).toHaveValue(
     "sk-cetra-EXAMPLE0EXAMPLE0EXAMPLE0EXAMPLE0",
   );
+  expect(screen.getByRole("heading", { name: "Connect your app" })).toBeInTheDocument();
+  expect(screen.getByText(/--project acme\/support-bot/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Create a secret key" })).toBeNull();
   expect(screen.getByRole("link", { name: "Go to project" })).toHaveAttribute(
     "href",
     "/acme/support-bot/traces",

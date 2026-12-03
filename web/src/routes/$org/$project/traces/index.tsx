@@ -119,7 +119,9 @@ export const Route = createFileRoute("/$org/$project/traces/")({
 });
 
 function TracesPage() {
-  const { org, project, data } = useProject();
+  const { org, project, ref, data } = useProject();
+  // The key the first screen's key area created: held here, so it survives the probe's refetch.
+  const [firstRunKey, setFirstRunKey] = useState<{ ref: string; secret: string }>();
   const canDelete = atLeast(data.role, "admin");
   const search = Route.useSearch();
   const tableOnly = isEmbedMode() && search.focus === "table";
@@ -778,7 +780,13 @@ function TracesPage() {
                       </div>
                     ) : onboarding ? (
                       <div className="min-h-0 flex-1 overflow-auto">
-                        <OnboardingPanel origin={window.location.origin} />
+                        <OnboardingPanel
+                          origin={window.location.origin}
+                          createdKey={firstRunKey?.ref === ref ? firstRunKey.secret : undefined}
+                          onKeyCreated={(secret) => {
+                            setFirstRunKey({ ref, secret });
+                          }}
+                        />
                       </div>
                     ) : !hold &&
                       list.data &&
