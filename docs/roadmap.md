@@ -81,4 +81,5 @@ Out of the MVP by decision, to revisit once Wave 2 is done:
 
 - gateway, 2FA/passkeys, message dedup (D20; custom dashboards moved into the MVP by D-C-16, the playground and the prompt registry by D191, annotation queues by D192, issue clustering by D194, SAML by D-SA-1);
 - sandboxed code evaluators (D11);
-- proxy/gateway ingestion (D4).
+- proxy/gateway ingestion (D4);
+- cell-encoded Cloud API keys (`sk-cetra-<cell>-…` / `pk-cetra-<cell>-…`) so SDKs resolve regional Cloud URLs without `CETRA_BASE_URL` ([`plans/cell-encoded-api-keys.md`](plans/cell-encoded-api-keys.md)).
