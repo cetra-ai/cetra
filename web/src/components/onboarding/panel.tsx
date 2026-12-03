@@ -19,28 +19,8 @@ export function OnboardingPanel({
   onKeyCreated: (secret: string) => void;
 }) {
   const { org, project, data } = useProject();
-  // Optional: only the Demo note links to it. Called before the branch, as hooks must be.
-  const { data: me } = useQuery(meQuery);
   if (isDemoOrg(org)) {
-    const own = me?.orgs.find((member) => !isDemoOrg(member.slug));
-    return (
-      <div className="mx-auto flex w-full max-w-2xl flex-col gap-2 px-4 py-10">
-        <h2 className="text-title font-medium">No traces in this project</h2>
-        <p className="text-body text-muted-foreground">
-          Projects in the Demo org hold sample data and can't receive traces. Connect your app from
-          one of your own projects.
-        </p>
-        {own ? (
-          <Link
-            to="/$org"
-            params={{ org: own.slug }}
-            className="w-fit text-body underline underline-offset-4"
-          >
-            Go to {own.name}
-          </Link>
-        ) : null}
-      </div>
-    );
+    return <DemoOrgNote />;
   }
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-4 py-10">
@@ -58,6 +38,30 @@ export function OnboardingPanel({
         createdKey={createdKey}
         onKeyCreated={onKeyCreated}
       />
+    </div>
+  );
+}
+
+/** The Demo org's note in place of the first screen: its projects can't receive traces. */
+function DemoOrgNote() {
+  const { data: me } = useQuery(meQuery);
+  const own = me?.orgs.find((member) => !isDemoOrg(member.slug));
+  return (
+    <div className="mx-auto flex w-full max-w-2xl flex-col gap-2 px-4 py-10">
+      <h2 className="text-title font-medium">No traces in this project</h2>
+      <p className="text-body text-muted-foreground">
+        Projects in the Demo org hold sample data and can't receive traces. Connect your app from
+        one of your own projects.
+      </p>
+      {own ? (
+        <Link
+          to="/$org"
+          params={{ org: own.slug }}
+          className="w-fit text-body underline underline-offset-4"
+        >
+          Go to {own.name}
+        </Link>
+      ) : null}
     </div>
   );
 }

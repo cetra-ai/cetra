@@ -768,6 +768,33 @@ it("keeps a created key while the probe refetches", async () => {
   expect(screen.getByText("Manual setup").closest("details")).toHaveAttribute("open");
 });
 
+it("does not show a key created for another project", async () => {
+  savedViewHandlers([]);
+  server.use(
+    http.get("/api/v1/projects/:project/traces", () =>
+      HttpResponse.json({ data: [], next_cursor: null }),
+    ),
+    http.get("/api/v1/projects/:project/api-keys", () =>
+      HttpResponse.json({ data: [], next_cursor: null }),
+    ),
+    http.post("/api/v1/projects/:project/api-keys", () =>
+      HttpResponse.json(apiKeyCreated, { status: 201 }),
+    ),
+  );
+  const { router, user } = await renderApp("/acme/support-bot/traces");
+  await screen.findByRole("heading", { name: "Connect your app" });
+  await user.click(screen.getByText("Manual setup"));
+  await user.click(await screen.findByRole("button", { name: "Create a secret key" }));
+  expect(await screen.findByLabelText("Secret key")).toHaveValue(apiKeyCreated.secret);
+
+  await router.navigate({
+    to: "/$org/$project/traces",
+    params: { org: "acme", project: "code-agent" },
+  });
+  expect(await screen.findByRole("heading", { name: "Connect your app" })).toBeInTheDocument();
+  expect(screen.queryByLabelText("Secret key")).toBeNull();
+});
+
 it("clears a filter and shows onboarding when nothing is left", async () => {
   server.use(
     http.get("/api/v1/projects/:project/traces", () =>

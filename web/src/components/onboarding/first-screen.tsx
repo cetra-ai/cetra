@@ -9,7 +9,7 @@ import { PLACEHOLDER_KEY } from "@/components/onboarding/snippets";
 import { Button } from "@/components/ui/button";
 import { DEMO_ORG_SLUG, DEMO_PROJECT_SLUG } from "@/lib/demo-org";
 
-export const MIGRATION_LINKS = [
+const MIGRATION_LINKS = [
   { label: "Switching from Langfuse", href: "https://cetra.sh/docs/integrations/from-langfuse/" },
   { label: "Switching from Laminar", href: "https://cetra.sh/docs/integrations/from-laminar/" },
 ] as const;
