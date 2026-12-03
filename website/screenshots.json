@@ -256,22 +256,26 @@
     "path": "/acme/support-bot/traces",
     "waitFor": "100 loaded",
     "theme": "dark",
+    "viewport": {
+      "width": 1440,
+      "height": 760
+    },
     "actions": [
       {
         "click": "div[role=\"grid\"][aria-label=\"Traces\"] >> text=support-agent"
       },
       {
-        "click": "button[aria-pressed=\"true\"]:has-text(\"Filters\")"
+        "click": "a[aria-label=\"Open full page\"]"
       },
       {
         "click": "div[role=\"grid\"][aria-label=\"Trace\"] >> text=plan"
       }
     ],
     "storage": {
-      "cetra.split.traces": "{\"traces-list\":26,\"traces-detail\":74}",
-      "cetra.split.trace": "{\"trace-tree\":44,\"trace-detail\":56}"
+      "cetra.split.trace": "{\"trace-tree\":45,\"trace-detail\":55}"
     },
-    "waitAfter": "Call check_export_limits"
+    "waitAfter": "Call check_export_limits",
+    "clip": "main"
   },
   {
     "name": "ui-workspace",
