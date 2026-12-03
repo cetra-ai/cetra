@@ -293,7 +293,8 @@ impl ChunkRowIndexCache {
     /// Looks up all RG-local row IDs (`global_row - rg_first_row`) in `rg_first_row..rg_end_row`
     /// that reference any `(pack_idx, cid)` in `cids`, loading only uncached touched buckets.
     /// Uncached non-inline buckets are read with one `fetch_coalesced_blocks` call when `coalesce`, else
-    /// with one `fetch_exact_blocks` call.
+    /// with one `fetch_exact_blocks` call. Test-only: evaluation drives `Cr01ColEvalStepper` instead.
+    #[cfg(test)]
     pub(crate) fn lookup_rows_in_rg(
         &self,
         reader: &dyn RangeReader,
@@ -1453,6 +1454,8 @@ impl CetraFileMeta {
 
     /// Returns the lazily cached [`ChunkRowIndexCache`] for physical column `cidx`, loading
     /// ONLY its `~1 KiB` header on first access (or slicing `inline_lazy` with 0 I/O).
+    /// Test-only: evaluation drives the header plan of `Cr01ColEvalStepper` instead.
+    #[cfg(test)]
     pub(crate) fn chunk_row_index(
         &self,
         cidx: usize,

@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::hash::BuildHasherDefault;
 use std::ops::Range;
 use std::sync::Arc;
@@ -31,15 +32,19 @@ use crate::format::{
     BLOCK_FLAG_HAS_NAN, BLOCK_FLAG_HAS_NULLS, BLOCK_FLAG_NO_INLINE_PAYLOADS,
     BLOCK_FLAG_PLAIN_SUBCHUNKED, BLOCK_FRAME_HEADER_LEN, BlockEntry, COL_FLAG_HAS_FILE_DICT,
     COL_FLAG_IS_SHREDDED_SUBCOL, COL_FLAG_IS_VARLEN_CHILD, ChunkLoc, Encoding, LocalityGroup,
-    MAX_BATCH_DECODED_BYTES, MAX_BLOCK_RAW_BYTES,
+    MAX_BATCH_DECODED_BYTES, MAX_BLOCK_RAW_BYTES, PackDecoderDict,
 };
 use crate::hooks::CancelFlag;
 use crate::parallel::{MAX_PARALLEL_THREADS, in_parallel_scope, parallel_map_in_order_static};
 use crate::payload::PayloadRefRow;
-use crate::payload::pack::ChunkPackReader;
+use crate::payload::pack::{
+    ChunkPackReader, FlatEdgeTable, PackCoalescedPlan,
+    decompress_fetched_frame_groups_as_bytes_with_toc, plan_pack_coalesced_ranges,
+    unpack_pack_coalesced_ranges,
+};
 use crate::payload::search::{
     BoundaryPairFilter, Cr01BoundaryPlan, Cr01PackPlan, FastPairHasher, NeedleMatcher,
-    RetainedPackChunks, extract_needle_trigram_probes, match_edge_pairs_for_window,
+    RetainedPackChunks, extract_needle_trigram_probes, match_edge_pairs_with_table,
     match_long_needle_chunk_iter, pack_short_circuits_all, prepare_cr01_pack_plan,
 };
 use crate::payload::{
@@ -50,11 +55,12 @@ use crate::payload::{
 use crate::simd::bitpack::{packed_bytes_len, unpack_u32};
 use crate::simd::filter::{FilterOp, filter_f64, filter_i64, filter_i64_between, filter_u32};
 
-use super::meta::CetraFileMeta;
+use super::meta::{CetraFileMeta, ChunkRowIndexCache, Cr01HeaderPlan, MissingBucketRanges};
 use super::payload::ParsedL0Payload;
 use super::plan::{
     ActiveMiniBlock, BlockCacheReader, DecodedPhase1, ResolvedFilterExpr, ResolvedSubTarget,
     RgIoPlan, fetch_coalesced_blocks, fetch_exact_blocks, find_shredded_subcol_in_meta,
+    plan_coalesced_blocks, plan_exact_blocks, unpack_coalesced_blocks, unpack_exact_blocks,
 };
 use super::{CetraReader, IdLookup, Predicate, TimeRange, effective_read_threads};
 
@@ -1456,6 +1462,8 @@ impl CetraReader {
         ))
     }
 
+    /// Evaluates one CR01 column of a row group by driving [`Cr01ColEvalStepper`]: every `.cetra` and `.ctpk`
+    /// wave is read here, and the hits are applied to `remaining` and `clause_matched` at the end.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn eval_cr01_col_in_rg(
         &self,
@@ -1472,237 +1480,56 @@ impl CetraReader {
         threads: usize,
         cancel: Option<&Arc<dyn CancelFlag>>,
     ) -> Result<(), FormatError> {
-        let rg = &self.meta.rg_dir[rg_idx];
-        let rg_first_row = rg.first_row;
-        let rg_end_row =
-            rg.first_row
-                .checked_add(rg.row_count)
-                .ok_or(FormatError::BoundsExceeded {
-                    reason: "rg_end_row overflow during CR01 evaluation",
-                })?;
-        let rg_blocks = self.meta.rg_blocks(cidx, rg_idx);
         let rg_blocks0 = self.meta.rg_blocks(0, rg_idx);
-
-        let mut mb_spans: Vec<(u32, u32, usize)> = Vec::new();
+        let mut surviving_mbs = Vec::with_capacity(active.len());
         for (pos, (mb_idx, _, decoded_p1)) in active.iter().enumerate() {
-            if !remaining[pos].all_zeros()
-                && !decoded_p1.contains_key(&cidx)
-                && !is_payload_blk_all_null(&rg_blocks[*mb_idx])
-            {
-                let blk = &rg_blocks[*mb_idx];
-                let s = blk.first_row.saturating_sub(rg_first_row);
-                let e = s.saturating_add(u32::from(blk.row_count));
-                mb_spans.push((s, e, pos));
+            if decoded_p1.contains_key(&cidx) {
+                continue;
             }
+            let mb_row_count = rg_blocks0
+                .get(*mb_idx)
+                .ok_or(FormatError::Corrupt {
+                    reason: "cr01 mini-block index out of range",
+                })?
+                .row_count as usize;
+            surviving_mbs.push((pos, *mb_idx, mb_row_count, remaining[pos].clone()));
         }
-        if mb_spans.is_empty() {
-            return Ok(());
-        }
-        mb_spans.sort_unstable_by_key(|&(s, _, _)| s);
 
-        // Inline check for EVERY needle length (short or long) on MBs that may hold inline payloads.
-        let mut inline_tasks: Vec<(usize, usize, usize, usize, BlockEntry, Bitmap)> = Vec::new();
-        for &(_, _, pos) in &mb_spans {
-            let mb_idx = active[pos].0;
-            let blk = &rg_blocks[mb_idx];
-            if (blk.block_flags & BLOCK_FLAG_NO_INLINE_PAYLOADS) == 0 {
-                let mb_row_count = rg_blocks0[mb_idx].row_count as usize;
-                inline_tasks.push((
-                    pos,
-                    cidx,
-                    mb_idx,
-                    mb_row_count,
-                    *blk,
-                    remaining[pos].clone(),
-                ));
-            }
-        }
-        let mut inline_on_demand: Option<BlockCacheReader> = None;
-        if !inline_tasks.is_empty() {
-            let pack_chunk_counts = [pack.toc().chunks.len()];
-            let pack_has_edges = [pack.postscript().edge_table_len > 0];
-            let (inline_results, on_demand_reader) = self.eval_inline_fast_path_blocks(
-                rg_idx,
-                needle,
-                case_insensitive,
-                &pack_chunk_counts,
-                &pack_has_edges,
-                read_block,
-                threads,
-                inline_tasks,
-                cancel,
-            )?;
-            inline_on_demand = Some(on_demand_reader);
-            for (pos, bm) in inline_results {
-                let hits = bm.and(&remaining[pos])?;
-                if !hits.all_zeros() {
-                    clause_matched[pos] = clause_matched[pos].or(&hits)?;
-                    remaining[pos] = remaining[pos].and(&hits.not())?;
+        let mut stepper = Cr01ColEvalStepper::new(
+            self,
+            rg_idx,
+            cidx,
+            needle.to_vec(),
+            case_insensitive,
+            Arc::clone(cr01_plan),
+            pack.toc().chunks.len(),
+            pack.postscript().edge_table_len > 0,
+            read_block.clone(),
+            surviving_mbs,
+            threads,
+            self.reader.is_remote(),
+            pack.is_remote(),
+            self.staged_exact_reads,
+            self.retained_tail_start,
+            pack.retained_tail_start(),
+        )?;
+        loop {
+            match stepper.step(self, pack, cancel)? {
+                Cr01ColEvalWave::NeedCetraRanges(ranges) => {
+                    let bufs = self.reader.read_ranges(&ranges)?;
+                    stepper.feed_cetra(bufs)?;
                 }
+                Cr01ColEvalWave::NeedPackRanges(ranges) => {
+                    let bufs = pack.read_pack_ranges_raw(&ranges)?;
+                    stepper.feed_pack(bufs)?;
+                }
+                Cr01ColEvalWave::Done => break,
             }
         }
-
-        if mb_spans
-            .iter()
-            .all(|&(_, _, pos)| remaining[pos].all_zeros())
-        {
-            return Ok(());
+        for (pos, hits) in stepper.into_hits() {
+            clause_matched[pos] = clause_matched[pos].or(&hits)?;
+            remaining[pos] = remaining[pos].and(&hits.not())?;
         }
-
-        let needs_cr01 = match cr01_plan.as_ref() {
-            Cr01PackPlan::Short {
-                matched_cids,
-                boundary,
-            } => !matched_cids.is_empty() || !matches!(boundary, Cr01BoundaryPlan::Skip),
-            Cr01PackPlan::Long { cand_cids } => !cand_cids.is_empty(),
-        };
-        if !needs_cr01 {
-            return Ok(());
-        }
-
-        let Some(cr01) = self.meta.chunk_row_index(cidx, self.reader.as_ref())? else {
-            return Err(FormatError::Corrupt {
-                reason: "missing expected CR01 chunk row index",
-            });
-        };
-
-        let (ancestor_headers, is_varlen_child) = self
-            .meta
-            .ancestor_headers_for_pidx(cidx)
-            .unwrap_or_default();
-
-        let pack_chunk_count = pack.toc().chunks.len();
-        let no_edges = pack.postscript().edge_table_len == 0;
-
-        let decode_cand_masks =
-            |cand_masks: Vec<(usize, Bitmap)>| -> Result<Vec<Cr01DecodedBlock>, FormatError> {
-                let cand_items: Vec<Cr01CandItem> = cand_masks
-                    .into_iter()
-                    .map(|(pos, cand_mask)| (pos, active[pos].0, cand_mask))
-                    .collect();
-                let needed_blks = collect_cr01_cand_blocks(
-                    &self.meta,
-                    rg_idx,
-                    cidx,
-                    &ancestor_headers,
-                    &cand_items,
-                );
-                let base_reader = inline_on_demand.as_ref().unwrap_or(read_block);
-                let on_demand = self.load_blocks_on_demand(&needed_blks, base_reader)?;
-                decode_cr01_cand_blocks(
-                    &self.meta,
-                    rg_idx,
-                    cidx,
-                    &ancestor_headers,
-                    is_varlen_child,
-                    cand_items,
-                    &on_demand,
-                    threads,
-                    cancel,
-                )
-            };
-
-        match cr01_plan.as_ref() {
-            Cr01PackPlan::Short {
-                matched_cids,
-                boundary,
-            } => {
-                if !matched_cids.is_empty() {
-                    let hit_rows = cr01.lookup_rows_in_rg(
-                        self.reader.as_ref(),
-                        0,
-                        matched_cids,
-                        rg_first_row,
-                        rg_end_row,
-                        !self.staged_exact_reads,
-                    )?;
-                    apply_cr01_hit_rows(&hit_rows, &mb_spans, remaining, clause_matched);
-                }
-
-                if let Cr01BoundaryPlan::Candidates { filter, cand_cids } = boundary {
-                    if mb_spans
-                        .iter()
-                        .all(|&(_, _, pos)| remaining[pos].all_zeros())
-                    {
-                        return Ok(());
-                    }
-                    let cand_rows = cr01.lookup_rows_in_rg(
-                        self.reader.as_ref(),
-                        0,
-                        cand_cids,
-                        rg_first_row,
-                        rg_end_row,
-                        !self.staged_exact_reads,
-                    )?;
-                    let cand_masks =
-                        collect_cr01_cand_masks(&cand_rows, &mb_spans, remaining, |pos| {
-                            rg_blocks0[active[pos].0].row_count as usize
-                        });
-                    if !cand_masks.is_empty() {
-                        let decoded_blocks = decode_cand_masks(cand_masks)?;
-                        let (pairs, decoded_rows) = collect_cr01_short_boundary_pairs(
-                            decoded_blocks,
-                            filter,
-                            &pack.toc().chunks,
-                            pack_chunk_count,
-                            no_edges,
-                        )?;
-                        if !pairs.is_empty() {
-                            let matched_pairs = match_edge_pairs_for_window(
-                                pack,
-                                pairs,
-                                needle,
-                                case_insensitive,
-                                threads,
-                                cancel,
-                            )?;
-                            if !matched_pairs.is_empty() {
-                                for (pos, local_r, refs) in decoded_rows {
-                                    if refs
-                                        .windows(2)
-                                        .any(|w| matched_pairs.contains(&(w[0].1, w[1].1)))
-                                    {
-                                        let _ = clause_matched[pos].set(local_r, true);
-                                        let _ = remaining[pos].set(local_r, false);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            Cr01PackPlan::Long { cand_cids } => {
-                let cand_rows = cr01.lookup_rows_in_rg(
-                    self.reader.as_ref(),
-                    0,
-                    cand_cids,
-                    rg_first_row,
-                    rg_end_row,
-                    !self.staged_exact_reads,
-                )?;
-                let cand_masks = collect_cr01_cand_masks(&cand_rows, &mb_spans, remaining, |pos| {
-                    rg_blocks0[active[pos].0].row_count as usize
-                });
-                if !cand_masks.is_empty() {
-                    let decoded_blocks = decode_cand_masks(cand_masks)?;
-                    let (unique_cids, decoded_rows) =
-                        collect_cr01_long_chunk_ids(decoded_blocks, pack_chunk_count, no_edges)?;
-                    if !unique_cids.is_empty() {
-                        let fetched = pack.read_chunks_as_bytes(&unique_cids)?;
-                        match_cr01_long_needle_rows(
-                            &decoded_rows,
-                            &fetched,
-                            needle,
-                            case_insensitive,
-                            cancel,
-                            remaining,
-                            clause_matched,
-                        )?;
-                    }
-                }
-            }
-        }
-
         Ok(())
     }
 
@@ -1838,6 +1665,7 @@ impl CetraReader {
         })
     }
 
+    /// Evaluates the surviving inline blocks by driving [`InlineFastPathStepper`], reading each of its waves.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn eval_inline_fast_path_blocks(
         &self,
@@ -1851,61 +1679,1330 @@ impl CetraReader {
         tasks: Vec<(usize, usize, usize, usize, BlockEntry, Bitmap)>,
         cancel: Option<&Arc<dyn CancelFlag>>,
     ) -> Result<(Vec<(usize, Bitmap)>, BlockCacheReader), FormatError> {
-        if tasks.is_empty() {
-            return Ok((Vec::new(), read_block.clone()));
-        }
-        let InlineFastPathPlan {
-            items,
-            missing_full_ranges,
-            carried_full_from_primary,
-            partial_ranges,
-        } =
-            self.plan_inline_fast_path_blocks(rg_idx, needle, case_insensitive, read_block, tasks)?;
-        if items.is_empty() {
-            return Ok((Vec::new(), read_block.clone()));
-        }
-
-        let on_demand = if missing_full_ranges.is_empty() {
-            read_block.clone()
-        } else {
-            let fetched = if self.staged_exact_reads {
-                fetch_exact_blocks(self.reader.as_ref(), &missing_full_ranges)?
-            } else {
-                fetch_coalesced_blocks(
-                    self.reader.as_ref(),
-                    &missing_full_ranges,
-                    self.retained_tail_start,
-                )?
-            };
-            install_blocks_on_demand(read_block, carried_full_from_primary, fetched)
-        };
-
-        let partial_map = if partial_ranges.is_empty() {
-            HashMap::new()
-        } else {
-            if cancel.is_some_and(|c| c.is_cancelled()) {
-                return Err(FormatError::Cancelled);
+        let mut stepper = InlineFastPathStepper::new(
+            self,
+            rg_idx,
+            needle.to_vec(),
+            case_insensitive,
+            pack_chunk_counts.to_vec(),
+            pack_has_edges.to_vec(),
+            read_block.clone(),
+            threads,
+            tasks,
+            self.reader.is_remote(),
+            self.staged_exact_reads,
+            self.retained_tail_start,
+        )?;
+        loop {
+            match stepper.step(self, cancel)? {
+                CetraRangesWave::NeedCetraRanges(ranges) => {
+                    let bufs = self.reader.read_ranges(&ranges)?;
+                    stepper.feed(bufs)?;
+                }
+                CetraRangesWave::Done => return Ok(stepper.into_result()),
             }
-            let fetched = self.reader.read_ranges(&partial_ranges)?;
-            unpack_split_inline_prefixes(&partial_ranges, fetched)?
-        };
+        }
+    }
+}
 
-        let hits = finish_inline_fast_path_blocks(
-            &self.meta,
+/// One `.cetra` wave of the inline fast path: the ranges to read, or `Done`.
+#[derive(Debug)]
+pub(crate) enum CetraRangesWave {
+    /// Read these `.cetra` ranges (exact, or coalesced spans) in order and pass the buffers to `feed`.
+    NeedCetraRanges(Vec<Range<u64>>),
+    /// Finished: call `into_result`.
+    Done,
+}
+
+/// How one `.cetra` block wave is read: the exact sorted ranges, or the coalesced spans and their members.
+enum CetraFetch {
+    Exact(Vec<Range<u64>>),
+    Coalesced(Vec<Range<u64>>, Vec<Vec<(u64, u64)>>),
+}
+
+impl CetraFetch {
+    /// Plans the wave for the non-empty `missing` block ranges (the pure part of `fetch_exact_blocks` and
+    /// `fetch_coalesced_blocks`). Performs no I/O.
+    fn plan(
+        missing: &[(u64, u64)],
+        exact: bool,
+        is_remote: bool,
+        retained_tail_start: Option<u64>,
+    ) -> Result<Self, FormatError> {
+        if exact {
+            return Ok(Self::Exact(plan_exact_blocks(missing)?));
+        }
+        let (spans, groups) = plan_coalesced_blocks(missing, is_remote, retained_tail_start)?;
+        Ok(Self::Coalesced(spans, groups))
+    }
+
+    /// The ranges the caller reads: the exact ranges, or the coalesced spans.
+    fn ranges(&self) -> &[Range<u64>] {
+        match self {
+            Self::Exact(ranges) | Self::Coalesced(ranges, _) => ranges.as_slice(),
+        }
+    }
+
+    /// Maps the fetched buffers (one per `ranges` entry) back to the requested block ranges.
+    fn unpack(&self, bufs: Vec<Bytes>) -> Result<HashMap<(u64, u64), Bytes>, FormatError> {
+        match self {
+            Self::Exact(ranges) => unpack_exact_blocks(ranges, bufs),
+            Self::Coalesced(spans, groups) => unpack_coalesced_blocks(spans, groups, bufs),
+        }
+    }
+}
+
+/// The stage the inline fast path runs next.
+#[derive(Clone, Copy, Debug)]
+enum InlineStage {
+    /// Sub-wave 1a: the missing full blocks.
+    Full,
+    /// Sub-wave 1b: the exact split-inline prefixes.
+    Partial,
+    /// Evaluates every surviving item.
+    Finish,
+}
+
+/// Where the inline fast path stands between its waves.
+enum InlineState {
+    /// The next `step` runs this stage.
+    Working(InlineStage),
+    /// Awaiting `feed` for the full-block wave.
+    AwaitFull(Box<CetraFetch>),
+    /// The full-block bytes are ready, resumed by the next `step`.
+    FedFull(HashMap<(u64, u64), Bytes>),
+    /// Awaiting `feed` for the exact split-inline prefix wave (`partial_ranges`).
+    AwaitPartial,
+    /// The prefix bytes are ready, resumed by the next `step`.
+    FedPartial(HashMap<(u64, u64), Bytes>),
+    /// Finished: `hits` and `read_block` are final.
+    Done,
+    /// Sticky after any error or misuse.
+    Failed,
+}
+
+/// Owned `'static + Send` wave driver of the inline fast path (`eval_inline_fast_path_blocks`): the same reads, in
+/// the same order, with the same results, yielding each `.cetra` wave to the caller.
+/// Manual privacy-safe `fmt::Debug`: it never prints the needle.
+pub(crate) struct InlineFastPathStepper {
+    rg_idx: usize,
+    needle: Vec<u8>,
+    case_insensitive: bool,
+    pack_chunk_counts: Vec<usize>,
+    pack_has_edges: Vec<bool>,
+    threads: usize,
+    coalesce_remote: bool,
+    exact_cetra_reads: bool,
+    cetra_retained_tail_start: Option<u64>,
+    read_block: BlockCacheReader,
+    items: Vec<SurvivingInlineBlock>,
+    missing_full: Vec<(u64, u64)>,
+    carried_full: Vec<((u64, u64), Bytes)>,
+    partial_ranges: Vec<Range<u64>>,
+    partial_map: HashMap<(u64, u64), Bytes>,
+    hits: Vec<(usize, Bitmap)>,
+    state: InlineState,
+}
+
+impl fmt::Debug for InlineFastPathStepper {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let state = match &self.state {
+            InlineState::Working(_) => "working",
+            InlineState::AwaitFull(_) | InlineState::AwaitPartial => "awaiting",
+            InlineState::FedFull(_) | InlineState::FedPartial(_) => "fed",
+            InlineState::Done => "done",
+            InlineState::Failed => "failed",
+        };
+        f.debug_struct("InlineFastPathStepper")
+            .field("state", &state)
+            .field("rg_idx", &self.rg_idx)
+            .field("needle_len", &self.needle.len())
+            .field("case_insensitive", &self.case_insensitive)
+            .field("items", &self.items.len())
+            .field("partial_ranges", &self.partial_ranges.len())
+            .finish()
+    }
+}
+
+impl InlineFastPathStepper {
+    /// Plans the inline fast path. Evaluates nothing: even a zero-I/O `BlockCacheReader::Slice` is evaluated by
+    /// `step`, after its `cancel` check.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        reader: &CetraReader,
+        rg_idx: usize,
+        needle: Vec<u8>,
+        case_insensitive: bool,
+        pack_chunk_counts: Vec<usize>,
+        pack_has_edges: Vec<bool>,
+        read_block: BlockCacheReader,
+        threads: usize,
+        tasks: Vec<(usize, usize, usize, usize, BlockEntry, Bitmap)>,
+        coalesce_remote: bool,
+        exact_cetra_reads: bool,
+        cetra_retained_tail_start: Option<u64>,
+    ) -> Result<Self, FormatError> {
+        let mut stepper = Self {
             rg_idx,
             needle,
             case_insensitive,
             pack_chunk_counts,
             pack_has_edges,
-            &on_demand,
-            partial_map,
-            items,
             threads,
-            cancel,
+            coalesce_remote,
+            exact_cetra_reads,
+            cetra_retained_tail_start,
+            read_block,
+            items: Vec::new(),
+            missing_full: Vec::new(),
+            carried_full: Vec::new(),
+            partial_ranges: Vec::new(),
+            partial_map: HashMap::new(),
+            hits: Vec::new(),
+            state: InlineState::Done,
+        };
+        if tasks.is_empty() {
+            return Ok(stepper);
+        }
+        let plan = reader.plan_inline_fast_path_blocks(
+            rg_idx,
+            &stepper.needle,
+            case_insensitive,
+            &stepper.read_block,
+            tasks,
         )?;
-        Ok((hits, on_demand))
+        if plan.items.is_empty() {
+            return Ok(stepper);
+        }
+        stepper.items = plan.items;
+        stepper.missing_full = plan.missing_full_ranges;
+        stepper.carried_full = plan.carried_full_from_primary;
+        stepper.partial_ranges = plan.partial_ranges;
+        stepper.state = InlineState::Working(InlineStage::Full);
+        Ok(stepper)
+    }
+
+    /// Advances to the next `.cetra` wave or to `Done`. While a wave awaits `feed`, returns the same wave again.
+    /// An error leaves the stepper `Failed`.
+    pub(crate) fn step(
+        &mut self,
+        reader: &CetraReader,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+    ) -> Result<CetraRangesWave, FormatError> {
+        loop {
+            match std::mem::replace(&mut self.state, InlineState::Failed) {
+                InlineState::Done => {
+                    self.state = InlineState::Done;
+                    return Ok(CetraRangesWave::Done);
+                }
+                InlineState::Failed => {
+                    return Err(FormatError::Corrupt {
+                        reason: "inline fast path stepper already failed",
+                    });
+                }
+                InlineState::AwaitFull(fetch) => {
+                    let ranges = fetch.ranges().to_vec();
+                    self.state = InlineState::AwaitFull(fetch);
+                    return Ok(CetraRangesWave::NeedCetraRanges(ranges));
+                }
+                InlineState::AwaitPartial => {
+                    let ranges = self.partial_ranges.clone();
+                    self.state = InlineState::AwaitPartial;
+                    return Ok(CetraRangesWave::NeedCetraRanges(ranges));
+                }
+                InlineState::FedFull(fetched) => {
+                    let carried = std::mem::take(&mut self.carried_full);
+                    self.read_block = install_blocks_on_demand(&self.read_block, carried, fetched);
+                    self.state = InlineState::Working(InlineStage::Partial);
+                }
+                InlineState::FedPartial(map) => {
+                    self.partial_map = map;
+                    self.state = InlineState::Working(InlineStage::Finish);
+                }
+                InlineState::Working(stage) => {
+                    if cancel.is_some_and(|c| c.is_cancelled()) {
+                        return Err(FormatError::Cancelled);
+                    }
+                    match stage {
+                        InlineStage::Full => {
+                            if self.missing_full.is_empty() {
+                                self.state = InlineState::Working(InlineStage::Partial);
+                            } else {
+                                let missing = std::mem::take(&mut self.missing_full);
+                                let fetch = CetraFetch::plan(
+                                    &missing,
+                                    self.exact_cetra_reads,
+                                    self.coalesce_remote,
+                                    self.cetra_retained_tail_start,
+                                )?;
+                                let ranges = fetch.ranges().to_vec();
+                                self.state = InlineState::AwaitFull(Box::new(fetch));
+                                return Ok(CetraRangesWave::NeedCetraRanges(ranges));
+                            }
+                        }
+                        InlineStage::Partial => {
+                            if self.partial_ranges.is_empty() {
+                                self.state = InlineState::Working(InlineStage::Finish);
+                            } else {
+                                let ranges = self.partial_ranges.clone();
+                                self.state = InlineState::AwaitPartial;
+                                return Ok(CetraRangesWave::NeedCetraRanges(ranges));
+                            }
+                        }
+                        InlineStage::Finish => {
+                            let hits = finish_inline_fast_path_blocks(
+                                &reader.meta,
+                                self.rg_idx,
+                                &self.needle,
+                                self.case_insensitive,
+                                &self.pack_chunk_counts,
+                                &self.pack_has_edges,
+                                &self.read_block,
+                                std::mem::take(&mut self.partial_map),
+                                std::mem::take(&mut self.items),
+                                self.threads,
+                                cancel,
+                            )?;
+                            self.hits = hits;
+                            self.state = InlineState::Done;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Delivers the buffers of the wave last returned by `step`. Feeding when no wave awaits restores the previous
+    /// state and returns `Corrupt`; wrong buffers make the stepper `Failed`.
+    pub(crate) fn feed(&mut self, bufs: Vec<Bytes>) -> Result<(), FormatError> {
+        match std::mem::replace(&mut self.state, InlineState::Failed) {
+            InlineState::AwaitFull(fetch) => {
+                let fetched = fetch.unpack(bufs)?;
+                self.state = InlineState::FedFull(fetched);
+                Ok(())
+            }
+            InlineState::AwaitPartial => {
+                let fetched = unpack_split_inline_prefixes(&self.partial_ranges, bufs)?;
+                self.state = InlineState::FedPartial(fetched);
+                Ok(())
+            }
+            other => {
+                self.state = other;
+                Err(FormatError::Corrupt {
+                    reason: "inline fast path stepper is not awaiting cetra ranges",
+                })
+            }
+        }
+    }
+
+    /// The hits and the on-demand block reader. Returns `(Vec::new(), read_block)` unless `Done`.
+    pub(crate) fn into_result(self) -> (Vec<(usize, Bitmap)>, BlockCacheReader) {
+        if matches!(self.state, InlineState::Done) {
+            (self.hits, self.read_block)
+        } else {
+            (Vec::new(), self.read_block)
+        }
     }
 }
+
+/// One `.ctpk` wave of a CR01 evaluation: the ranges to read, or `Done`.
+#[derive(Debug)]
+pub(crate) enum Cr01ColEvalWave {
+    /// Read these `.cetra` ranges and pass the buffers to `feed_cetra`.
+    NeedCetraRanges(Vec<Range<u64>>),
+    /// Read these `.ctpk` ranges and pass the buffers to `feed_pack`.
+    NeedPackRanges(Vec<Range<u64>>),
+    /// Finished: call `into_hits`.
+    Done,
+}
+
+/// The lookup a CR01 evaluation runs over the `.cetra` CR01 index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cr01Lookup {
+    /// The `matched_cids` of a short needle: their rows are hits.
+    ShortMatched,
+    /// The boundary `cand_cids` of a short needle: their rows are candidates.
+    ShortCandidates,
+    /// The `cand_cids` of a long needle: their rows are candidates.
+    LongCandidates,
+}
+
+/// The stage a CR01 evaluation runs next (`Working`).
+enum Cr01Stage {
+    /// Site 2: the CR01 chunk row index header.
+    Header,
+    /// Site 3: a bucket lookup.
+    Lookup(Cr01Lookup),
+    /// Site 4: the candidate mini-blocks and their ancestor blocks (`items` are `(slot, mb_idx, cand_mask)`).
+    Load {
+        items: Vec<Cr01CandItem>,
+        long: bool,
+    },
+    /// Site 5, short needle: the boundary chunk pairs and the edge table.
+    ShortEdges(Vec<Cr01DecodedBlock>),
+    /// Site 5, long needle: the candidate chunk ids and their frames.
+    LongFrames(Vec<Cr01DecodedBlock>),
+}
+
+/// A `.cetra` wave of a CR01 evaluation, with what resumes after its bytes arrive.
+enum Cr01CetraWait {
+    /// Site 2: the exact CR01 header range.
+    Header(Range<u64>),
+    /// Site 3: the missing bucket ranges and the lookup they serve.
+    Buckets {
+        lookup: Cr01Lookup,
+        missing: MissingBucketRanges,
+        fetch: CetraFetch,
+    },
+    /// Site 4: the missing candidate blocks, with the blocks already in the primary map.
+    Blocks {
+        items: Vec<Cr01CandItem>,
+        long: bool,
+        carried: Vec<((u64, u64), Bytes)>,
+        fetch: CetraFetch,
+    },
+}
+
+impl Cr01CetraWait {
+    fn ranges(&self) -> &[Range<u64>] {
+        match self {
+            Self::Header(range) => std::slice::from_ref(range),
+            Self::Buckets { fetch, .. } | Self::Blocks { fetch, .. } => fetch.ranges(),
+        }
+    }
+}
+
+/// The bytes of a resumed `.cetra` wave.
+enum Cr01CetraPayload {
+    Header(Bytes),
+    Blocks(HashMap<(u64, u64), Bytes>),
+}
+
+/// The resume data of a `.ctpk` wave.
+enum PackResume {
+    /// The short edge check: the boundary pairs and the multi-chunk rows to decide with them.
+    EdgeTable {
+        pairs: Vec<(u32, u32)>,
+        decoded_rows: Cr01DecodedRows,
+    },
+    /// The long frames: boxed because it holds the frame groups and the dictionary.
+    Frames(Box<FramesWait>),
+}
+
+/// The frame groups awaiting their frames (and any trailing dictionary).
+struct FramesWait {
+    frame_groups: Vec<(u32, Vec<u32>)>,
+    dict: Option<Arc<PackDecoderDict>>,
+    has_trailing_dict: bool,
+    decoded_rows: Cr01DecodedRows,
+}
+
+/// A `.ctpk` wave: the ranges to yield (`yielded`, the coalesced spans when `coalesced` is set), the input ranges
+/// the bytes are unpacked against, and what resumes after the bytes arrive.
+struct PackWait {
+    yielded: Vec<Range<u64>>,
+    input: Vec<Range<u64>>,
+    coalesced: Option<PackCoalescedPlan>,
+    resume: PackResume,
+}
+
+/// Where a CR01 evaluation stands between its waves.
+enum Cr01State {
+    /// The next `step` runs this stage.
+    Working(Cr01Stage),
+    /// The inline fast path (Site 1) is due its next `step`.
+    RunInline(Box<InlineFastPathStepper>),
+    /// The inline fast path awaits `feed_cetra` for its current `.cetra` wave.
+    AwaitInline(Box<InlineFastPathStepper>),
+    /// Awaiting `feed_cetra` for a `.cetra` wave of Sites 2-4.
+    AwaitCetra(Box<Cr01CetraWait>),
+    /// The `.cetra` bytes are ready, resumed by the next `step`.
+    FedCetra(Box<Cr01CetraWait>, Cr01CetraPayload),
+    /// Awaiting `feed_pack` for a `.ctpk` wave of Site 5.
+    AwaitPack(Box<PackWait>),
+    /// The `.ctpk` bytes (one per input range) are ready, resumed by the next `step`.
+    FedPack(Box<PackWait>, Vec<Bytes>),
+    /// Finished: `matched` and `remaining` are final.
+    Done,
+    /// Sticky after any error or misuse.
+    Failed,
+}
+
+/// Owned `'static + Send` 2-target wave driver of one CR01 column evaluation (`eval_cr01_col_in_rg`): the same
+/// reads, in the same order, with the same results, yielding each `.cetra` and `.ctpk` wave to the caller.
+/// Manual privacy-safe `fmt::Debug`: it never prints the needle.
+pub(crate) struct Cr01ColEvalStepper {
+    rg_idx: usize,
+    cidx: usize,
+    needle: Vec<u8>,
+    case_insensitive: bool,
+    cr01_plan: Arc<Cr01PackPlan>,
+    rg_first_row: u32,
+    rg_end_row: u32,
+    threads: usize,
+    cetra_coalesce_remote: bool,
+    pack_coalesce_remote: bool,
+    exact_cetra_reads: bool,
+    cetra_retained_tail_start: Option<u64>,
+    pack_retained_tail_start: Option<u64>,
+    pack_chunk_count: usize,
+    pack_has_edges: bool,
+    ancestor_headers: Vec<usize>,
+    is_varlen_child: bool,
+    /// The `.cetra` block reader: the caller's, then the inline fast path's on-demand reader.
+    read_block: BlockCacheReader,
+    /// Dense slot `0..n` to the caller's `pos`.
+    positions: Vec<usize>,
+    /// Dense slot to the mini-block index.
+    mb_indices: Vec<usize>,
+    /// Dense slot to the mini-block row count (from the `(cidx 0)` block header).
+    mb_row_counts: Vec<usize>,
+    remaining: Vec<Bitmap>,
+    matched: Vec<Bitmap>,
+    /// Sorted by start: `(start, end, slot)` in RG-relative rows.
+    mb_spans: Vec<(u32, u32, usize)>,
+    needs_cr01: bool,
+    cr01: Option<Arc<ChunkRowIndexCache>>,
+    state: Cr01State,
+}
+
+impl fmt::Debug for Cr01ColEvalStepper {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let state = match &self.state {
+            Cr01State::Working(_) => "working",
+            Cr01State::RunInline(_) | Cr01State::AwaitInline(_) => "inline",
+            Cr01State::AwaitCetra(_) | Cr01State::AwaitPack(_) => "awaiting",
+            Cr01State::FedCetra(..) | Cr01State::FedPack(..) => "fed",
+            Cr01State::Done => "done",
+            Cr01State::Failed => "failed",
+        };
+        f.debug_struct("Cr01ColEvalStepper")
+            .field("state", &state)
+            .field("rg_idx", &self.rg_idx)
+            .field("cidx", &self.cidx)
+            .field("needle_len", &self.needle.len())
+            .field("case_insensitive", &self.case_insensitive)
+            .field("slots", &self.positions.len())
+            .field("needs_cr01", &self.needs_cr01)
+            .finish()
+    }
+}
+
+/// The `cand_cids` or `matched_cids` a lookup runs over, from the plan. Errors when the lookup does not belong to it.
+fn cr01_lookup_cids(plan: &Cr01PackPlan, lookup: Cr01Lookup) -> Result<&[u32], FormatError> {
+    match (plan, lookup) {
+        (Cr01PackPlan::Short { matched_cids, .. }, Cr01Lookup::ShortMatched) => {
+            Ok(matched_cids.as_slice())
+        }
+        (
+            Cr01PackPlan::Short {
+                boundary: Cr01BoundaryPlan::Candidates { cand_cids, .. },
+                ..
+            },
+            Cr01Lookup::ShortCandidates,
+        ) => Ok(cand_cids.as_slice()),
+        (Cr01PackPlan::Long { cand_cids }, Cr01Lookup::LongCandidates) => Ok(cand_cids.as_slice()),
+        _ => Err(FormatError::Corrupt {
+            reason: "cr01 col eval stepper lookup does not match its plan",
+        }),
+    }
+}
+
+/// Unpacks the bytes of a `.ctpk` wave: the coalesced plan's spans, or the exact input ranges.
+fn unpack_pack_wave(
+    input: &[Range<u64>],
+    coalesced: Option<&PackCoalescedPlan>,
+    bufs: Vec<Bytes>,
+) -> Result<Vec<Bytes>, FormatError> {
+    match coalesced {
+        Some(plan) => unpack_pack_coalesced_ranges(input, plan, bufs),
+        None => {
+            if bufs.len() != input.len() {
+                return Err(FormatError::Corrupt {
+                    reason: "pack wave buffer count mismatch",
+                });
+            }
+            for (r, buf) in input.iter().zip(&bufs) {
+                if r.end.checked_sub(r.start) != Some(buf.len() as u64) {
+                    return Err(FormatError::Corrupt {
+                        reason: "pack wave buffer length mismatch",
+                    });
+                }
+            }
+            Ok(bufs)
+        }
+    }
+}
+
+fn check_cr01_cancel(cancel: Option<&Arc<dyn CancelFlag>>) -> Result<(), FormatError> {
+    if cancel.is_some_and(|c| c.is_cancelled()) {
+        return Err(FormatError::Cancelled);
+    }
+    Ok(())
+}
+
+impl Cr01ColEvalStepper {
+    /// Plans one CR01 column evaluation over the `surviving_mbs` `(pos, mb_idx, mb_row_count, remaining)` of
+    /// the row group. Evaluates nothing: the inline fast path, the header and every read happen in `step`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        reader: &CetraReader,
+        rg_idx: usize,
+        cidx: usize,
+        needle: Vec<u8>,
+        case_insensitive: bool,
+        cr01_plan: Arc<Cr01PackPlan>,
+        pack_chunk_count: usize,
+        pack_has_edges: bool,
+        read_block: BlockCacheReader,
+        surviving_mbs: Vec<(usize, usize, usize, Bitmap)>,
+        threads: usize,
+        cetra_coalesce_remote: bool,
+        pack_coalesce_remote: bool,
+        exact_cetra_reads: bool,
+        cetra_retained_tail_start: Option<u64>,
+        pack_retained_tail_start: Option<u64>,
+    ) -> Result<Self, FormatError> {
+        let rg = &reader.meta.rg_dir[rg_idx];
+        let rg_first_row = rg.first_row;
+        let rg_end_row =
+            rg.first_row
+                .checked_add(rg.row_count)
+                .ok_or(FormatError::BoundsExceeded {
+                    reason: "rg_end_row overflow during CR01 evaluation",
+                })?;
+        let rg_blocks = reader.meta.rg_blocks(cidx, rg_idx);
+        let (ancestor_headers, is_varlen_child) = reader
+            .meta
+            .ancestor_headers_for_pidx(cidx)
+            .unwrap_or_default();
+
+        let mut positions = Vec::with_capacity(surviving_mbs.len());
+        let mut mb_indices = Vec::with_capacity(surviving_mbs.len());
+        let mut mb_row_counts = Vec::with_capacity(surviving_mbs.len());
+        let mut slot_blocks: Vec<BlockEntry> = Vec::with_capacity(surviving_mbs.len());
+        let mut remaining = Vec::with_capacity(surviving_mbs.len());
+        let mut matched = Vec::with_capacity(surviving_mbs.len());
+        let mut mb_spans: Vec<(u32, u32, usize)> = Vec::with_capacity(surviving_mbs.len());
+        for (pos, mb_idx, mb_row_count, mask) in surviving_mbs {
+            let blk = *rg_blocks.get(mb_idx).ok_or(FormatError::Corrupt {
+                reason: "cr01 mini-block index out of range",
+            })?;
+            if mask.all_zeros() || is_payload_blk_all_null(&blk) {
+                continue;
+            }
+            let slot = positions.len();
+            let s = blk.first_row.saturating_sub(rg_first_row);
+            let e = s.saturating_add(u32::from(blk.row_count));
+            positions.push(pos);
+            mb_indices.push(mb_idx);
+            mb_row_counts.push(mb_row_count);
+            slot_blocks.push(blk);
+            remaining.push(mask);
+            matched.push(Bitmap::new_zeroed(mb_row_count));
+            mb_spans.push((s, e, slot));
+        }
+        mb_spans.sort_unstable_by_key(|&(s, _, _)| s);
+
+        let mut inline_tasks: Vec<(usize, usize, usize, usize, BlockEntry, Bitmap)> = Vec::new();
+        for &(_, _, slot) in &mb_spans {
+            let blk = slot_blocks[slot];
+            if (blk.block_flags & BLOCK_FLAG_NO_INLINE_PAYLOADS) == 0 {
+                inline_tasks.push((
+                    slot,
+                    cidx,
+                    mb_indices[slot],
+                    mb_row_counts[slot],
+                    blk,
+                    remaining[slot].clone(),
+                ));
+            }
+        }
+
+        let needs_cr01 = match cr01_plan.as_ref() {
+            Cr01PackPlan::Short {
+                matched_cids,
+                boundary,
+            } => !matched_cids.is_empty() || !matches!(boundary, Cr01BoundaryPlan::Skip),
+            Cr01PackPlan::Long { cand_cids } => !cand_cids.is_empty(),
+        };
+
+        let state = if positions.is_empty() {
+            Cr01State::Done
+        } else if !inline_tasks.is_empty() {
+            Cr01State::RunInline(Box::new(InlineFastPathStepper::new(
+                reader,
+                rg_idx,
+                needle.clone(),
+                case_insensitive,
+                vec![pack_chunk_count],
+                vec![pack_has_edges],
+                read_block.clone(),
+                threads,
+                inline_tasks,
+                cetra_coalesce_remote,
+                exact_cetra_reads,
+                cetra_retained_tail_start,
+            )?))
+        } else if !needs_cr01 {
+            Cr01State::Done
+        } else {
+            Cr01State::Working(Cr01Stage::Header)
+        };
+
+        Ok(Self {
+            rg_idx,
+            cidx,
+            needle,
+            case_insensitive,
+            cr01_plan,
+            rg_first_row,
+            rg_end_row,
+            threads,
+            cetra_coalesce_remote,
+            pack_coalesce_remote,
+            exact_cetra_reads,
+            cetra_retained_tail_start,
+            pack_retained_tail_start,
+            pack_chunk_count,
+            pack_has_edges,
+            ancestor_headers,
+            is_varlen_child,
+            read_block,
+            positions,
+            mb_indices,
+            mb_row_counts,
+            remaining,
+            matched,
+            mb_spans,
+            needs_cr01,
+            cr01: None,
+            state,
+        })
+    }
+
+    /// Advances to the next `.cetra` or `.ctpk` wave, or to `Done`. A wave awaiting its `feed_*` is returned again
+    /// without re-running any work. An error leaves the stepper `Failed`.
+    pub(crate) fn step(
+        &mut self,
+        reader: &CetraReader,
+        pack: &ChunkPackReader,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+    ) -> Result<Cr01ColEvalWave, FormatError> {
+        loop {
+            match std::mem::replace(&mut self.state, Cr01State::Failed) {
+                Cr01State::Done => {
+                    self.state = Cr01State::Done;
+                    return Ok(Cr01ColEvalWave::Done);
+                }
+                Cr01State::Failed => {
+                    return Err(FormatError::Corrupt {
+                        reason: "cr01 col eval stepper already failed",
+                    });
+                }
+                Cr01State::AwaitCetra(wait) => {
+                    let ranges = wait.ranges().to_vec();
+                    self.state = Cr01State::AwaitCetra(wait);
+                    return Ok(Cr01ColEvalWave::NeedCetraRanges(ranges));
+                }
+                Cr01State::AwaitPack(wait) => {
+                    let ranges = wait.yielded.clone();
+                    self.state = Cr01State::AwaitPack(wait);
+                    return Ok(Cr01ColEvalWave::NeedPackRanges(ranges));
+                }
+                Cr01State::AwaitInline(mut inline) => {
+                    // Idempotent: the inline stepper returns the wave it is awaiting without any work.
+                    let CetraRangesWave::NeedCetraRanges(ranges) = inline.step(reader, cancel)?
+                    else {
+                        return Err(FormatError::Corrupt {
+                            reason: "cr01 col eval stepper inline wave has no pending read",
+                        });
+                    };
+                    self.state = Cr01State::AwaitInline(inline);
+                    return Ok(Cr01ColEvalWave::NeedCetraRanges(ranges));
+                }
+                Cr01State::RunInline(mut inline) => match inline.step(reader, cancel)? {
+                    CetraRangesWave::NeedCetraRanges(ranges) => {
+                        self.state = Cr01State::AwaitInline(inline);
+                        return Ok(Cr01ColEvalWave::NeedCetraRanges(ranges));
+                    }
+                    CetraRangesWave::Done => {
+                        let (hits, on_demand) = (*inline).into_result();
+                        self.read_block = on_demand;
+                        for (slot, bm) in hits {
+                            let hits = bm.and(&self.remaining[slot])?;
+                            if !hits.all_zeros() {
+                                self.matched[slot] = self.matched[slot].or(&hits)?;
+                                self.remaining[slot] = self.remaining[slot].and(&hits.not())?;
+                            }
+                        }
+                        self.state = if self
+                            .mb_spans
+                            .iter()
+                            .all(|&(_, _, slot)| self.remaining[slot].all_zeros())
+                            || !self.needs_cr01
+                        {
+                            Cr01State::Done
+                        } else {
+                            Cr01State::Working(Cr01Stage::Header)
+                        };
+                    }
+                },
+                Cr01State::Working(stage) => {
+                    check_cr01_cancel(cancel)?;
+                    if let Some(wave) = self.run_stage(stage, reader, pack, cancel)? {
+                        return Ok(wave);
+                    }
+                }
+                Cr01State::FedCetra(wait, payload) => {
+                    check_cr01_cancel(cancel)?;
+                    if let Some(wave) = self.resume_cetra(*wait, payload, reader, cancel)? {
+                        return Ok(wave);
+                    }
+                }
+                Cr01State::FedPack(wait, bufs) => {
+                    check_cr01_cancel(cancel)?;
+                    let PackWait { resume, .. } = *wait;
+                    match resume {
+                        PackResume::EdgeTable {
+                            pairs,
+                            decoded_rows,
+                        } => {
+                            let Some(bytes) = bufs.into_iter().next() else {
+                                return Err(FormatError::Corrupt {
+                                    reason: "cr01 edge table wave resumed without bytes",
+                                });
+                            };
+                            let edges = pack.install_edge_table(Some(bytes))?;
+                            self.finish_edges(edges, pairs, decoded_rows, cancel)?;
+                        }
+                        PackResume::Frames(frames) => {
+                            self.resume_frames(*frames, bufs, pack, cancel)?;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Delivers the `.cetra` buffers of the wave last returned by `step`. Feeding when no `.cetra` wave awaits
+    /// restores the previous state and returns `Corrupt`; wrong buffers make the stepper `Failed`.
+    pub(crate) fn feed_cetra(&mut self, bufs: Vec<Bytes>) -> Result<(), FormatError> {
+        match std::mem::replace(&mut self.state, Cr01State::Failed) {
+            Cr01State::AwaitInline(mut inline) => {
+                inline.feed(bufs)?;
+                self.state = Cr01State::RunInline(inline);
+                Ok(())
+            }
+            Cr01State::AwaitCetra(wait) => {
+                let payload = match wait.as_ref() {
+                    Cr01CetraWait::Header(range) => {
+                        let len =
+                            range
+                                .end
+                                .checked_sub(range.start)
+                                .ok_or(FormatError::Corrupt {
+                                    reason: "invalid cr01 header range",
+                                })?;
+                        let mut bufs = bufs;
+                        if bufs.len() != 1 {
+                            return Err(FormatError::Corrupt {
+                                reason: "short range count on cr01 header read",
+                            });
+                        }
+                        let Some(bytes) = bufs.pop() else {
+                            return Err(FormatError::Corrupt {
+                                reason: "short range count on cr01 header read",
+                            });
+                        };
+                        if bytes.len() as u64 != len {
+                            return Err(FormatError::Corrupt {
+                                reason: "short read on cr01 header",
+                            });
+                        }
+                        Cr01CetraPayload::Header(bytes)
+                    }
+                    Cr01CetraWait::Buckets { fetch, .. } | Cr01CetraWait::Blocks { fetch, .. } => {
+                        Cr01CetraPayload::Blocks(fetch.unpack(bufs)?)
+                    }
+                };
+                self.state = Cr01State::FedCetra(wait, payload);
+                Ok(())
+            }
+            other => {
+                self.state = other;
+                Err(FormatError::Corrupt {
+                    reason: "cr01 col eval stepper is not awaiting cetra ranges",
+                })
+            }
+        }
+    }
+
+    /// Delivers the `.ctpk` buffers of the wave last returned by `step`. Feeding when no `.ctpk` wave awaits
+    /// restores the previous state and returns `Corrupt`; wrong buffers make the stepper `Failed`.
+    pub(crate) fn feed_pack(&mut self, bufs: Vec<Bytes>) -> Result<(), FormatError> {
+        match std::mem::replace(&mut self.state, Cr01State::Failed) {
+            Cr01State::AwaitPack(wait) => {
+                let out = unpack_pack_wave(&wait.input, wait.coalesced.as_ref(), bufs)?;
+                self.state = Cr01State::FedPack(wait, out);
+                Ok(())
+            }
+            other => {
+                self.state = other;
+                Err(FormatError::Corrupt {
+                    reason: "cr01 col eval stepper is not awaiting pack ranges",
+                })
+            }
+        }
+    }
+
+    /// The hits `(pos, matched mask)` of every slot with a hit, once `Done`. Empty before that.
+    pub(crate) fn into_hits(self) -> Vec<(usize, Bitmap)> {
+        if !matches!(self.state, Cr01State::Done) {
+            return Vec::new();
+        }
+        self.positions
+            .into_iter()
+            .zip(self.matched)
+            .filter(|(_, bm)| !bm.all_zeros())
+            .collect()
+    }
+
+    fn all_remaining_zero(&self) -> bool {
+        self.mb_spans
+            .iter()
+            .all(|&(_, _, slot)| self.remaining[slot].all_zeros())
+    }
+
+    fn first_lookup(&self) -> Cr01Lookup {
+        match self.cr01_plan.as_ref() {
+            Cr01PackPlan::Short { .. } => Cr01Lookup::ShortMatched,
+            Cr01PackPlan::Long { .. } => Cr01Lookup::LongCandidates,
+        }
+    }
+
+    /// Runs one working stage. Returns the wave to yield when the stage awaits bytes; otherwise sets the next
+    /// state and returns `None`.
+    fn run_stage(
+        &mut self,
+        stage: Cr01Stage,
+        reader: &CetraReader,
+        pack: &ChunkPackReader,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+    ) -> Result<Option<Cr01ColEvalWave>, FormatError> {
+        match stage {
+            Cr01Stage::Header => match reader.meta.plan_chunk_row_index_header(self.cidx)? {
+                Cr01HeaderPlan::NoIndex => Err(FormatError::Corrupt {
+                    reason: "missing expected CR01 chunk row index",
+                }),
+                Cr01HeaderPlan::Ready(cr01) => {
+                    self.cr01 = Some(cr01);
+                    self.state = Cr01State::Working(Cr01Stage::Lookup(self.first_lookup()));
+                    Ok(None)
+                }
+                Cr01HeaderPlan::Fetch(range) => {
+                    let ranges = vec![range.clone()];
+                    self.state = Cr01State::AwaitCetra(Box::new(Cr01CetraWait::Header(range)));
+                    Ok(Some(Cr01ColEvalWave::NeedCetraRanges(ranges)))
+                }
+            },
+            Cr01Stage::Lookup(lookup) => self.run_lookup(lookup),
+            Cr01Stage::Load { items, long } => self.run_load(items, long, reader, cancel),
+            Cr01Stage::ShortEdges(blocks) => self.run_short_edges(blocks, pack, cancel),
+            Cr01Stage::LongFrames(blocks) => self.run_long_frames(blocks, pack, cancel),
+        }
+    }
+
+    /// Site 3: the bucket lookup of `lookup`'s CIDs, reading the missing buckets first.
+    fn run_lookup(&mut self, lookup: Cr01Lookup) -> Result<Option<Cr01ColEvalWave>, FormatError> {
+        let plan = Arc::clone(&self.cr01_plan);
+        let cids = cr01_lookup_cids(plan.as_ref(), lookup)?;
+        let Some(cr01) = self.cr01.clone() else {
+            return Err(FormatError::Corrupt {
+                reason: "cr01 col eval stepper looked up before the CR01 header",
+            });
+        };
+        let (first, end) = (self.rg_first_row, self.rg_end_row);
+        if cids.is_empty() || first >= end {
+            return self.after_lookup(lookup, &[]);
+        }
+        let missing = cr01.plan_missing_bucket_ranges(0, cids)?;
+        if missing.is_empty() {
+            let rows = cr01.lookup_cached_rows_in_rg(0, cids, first, end)?;
+            return self.after_lookup(lookup, &rows);
+        }
+        let raw: Vec<(u64, u64)> = missing.iter().map(|&(_, range)| range).collect();
+        let fetch = CetraFetch::plan(
+            &raw,
+            self.exact_cetra_reads,
+            self.cetra_coalesce_remote,
+            None,
+        )?;
+        let ranges = fetch.ranges().to_vec();
+        self.state = Cr01State::AwaitCetra(Box::new(Cr01CetraWait::Buckets {
+            lookup,
+            missing,
+            fetch,
+        }));
+        Ok(Some(Cr01ColEvalWave::NeedCetraRanges(ranges)))
+    }
+
+    /// After a lookup's rows: a hit lookup clears the matched rows and moves to the boundary candidates; a
+    /// candidate lookup builds the candidate masks and moves to Site 4.
+    fn after_lookup(
+        &mut self,
+        lookup: Cr01Lookup,
+        rows: &[u32],
+    ) -> Result<Option<Cr01ColEvalWave>, FormatError> {
+        match lookup {
+            Cr01Lookup::ShortMatched => {
+                apply_cr01_hit_rows(rows, &self.mb_spans, &mut self.remaining, &mut self.matched);
+                let has_candidates = matches!(
+                    self.cr01_plan.as_ref(),
+                    Cr01PackPlan::Short {
+                        boundary: Cr01BoundaryPlan::Candidates { .. },
+                        ..
+                    }
+                );
+                self.state = if has_candidates && !self.all_remaining_zero() {
+                    Cr01State::Working(Cr01Stage::Lookup(Cr01Lookup::ShortCandidates))
+                } else {
+                    Cr01State::Done
+                };
+                Ok(None)
+            }
+            Cr01Lookup::ShortCandidates | Cr01Lookup::LongCandidates => {
+                let masks =
+                    collect_cr01_cand_masks(rows, &self.mb_spans, &self.remaining, |slot| {
+                        self.mb_row_counts[slot]
+                    });
+                if masks.is_empty() {
+                    self.state = Cr01State::Done;
+                } else {
+                    let items: Vec<Cr01CandItem> = masks
+                        .into_iter()
+                        .map(|(slot, mask)| (slot, self.mb_indices[slot], mask))
+                        .collect();
+                    self.state = Cr01State::Working(Cr01Stage::Load {
+                        items,
+                        long: lookup == Cr01Lookup::LongCandidates,
+                    });
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    /// Site 4: loads the candidate blocks that are missing, then decodes the candidates.
+    fn run_load(
+        &mut self,
+        items: Vec<Cr01CandItem>,
+        long: bool,
+        reader: &CetraReader,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+    ) -> Result<Option<Cr01ColEvalWave>, FormatError> {
+        let needed = collect_cr01_cand_blocks(
+            &reader.meta,
+            self.rg_idx,
+            self.cidx,
+            &self.ancestor_headers,
+            &items,
+        );
+        let plan = plan_missing_blocks_on_demand(&needed, &self.read_block)?;
+        if plan.missing.is_empty() {
+            let blocks = decode_cr01_cand_blocks(
+                &reader.meta,
+                self.rg_idx,
+                self.cidx,
+                &self.ancestor_headers,
+                self.is_varlen_child,
+                items,
+                &self.read_block,
+                self.threads,
+                cancel,
+            )?;
+            self.state = Cr01State::Working(if long {
+                Cr01Stage::LongFrames(blocks)
+            } else {
+                Cr01Stage::ShortEdges(blocks)
+            });
+            return Ok(None);
+        }
+        let fetch = CetraFetch::plan(
+            &plan.missing,
+            self.exact_cetra_reads,
+            self.cetra_coalesce_remote,
+            self.cetra_retained_tail_start,
+        )?;
+        let ranges = fetch.ranges().to_vec();
+        self.state = Cr01State::AwaitCetra(Box::new(Cr01CetraWait::Blocks {
+            items,
+            long,
+            carried: plan.carried_from_primary,
+            fetch,
+        }));
+        Ok(Some(Cr01ColEvalWave::NeedCetraRanges(ranges)))
+    }
+
+    /// Resumes a `.cetra` wave with its bytes.
+    fn resume_cetra(
+        &mut self,
+        wait: Cr01CetraWait,
+        payload: Cr01CetraPayload,
+        reader: &CetraReader,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+    ) -> Result<Option<Cr01ColEvalWave>, FormatError> {
+        match (wait, payload) {
+            (Cr01CetraWait::Header(_), Cr01CetraPayload::Header(bytes)) => {
+                let cr01 = reader
+                    .meta
+                    .install_chunk_row_index_header(self.cidx, bytes)?;
+                self.cr01 = Some(cr01);
+                self.state = Cr01State::Working(Cr01Stage::Lookup(self.first_lookup()));
+                Ok(None)
+            }
+            (
+                Cr01CetraWait::Buckets {
+                    lookup, missing, ..
+                },
+                Cr01CetraPayload::Blocks(fetched),
+            ) => {
+                let Some(cr01) = self.cr01.clone() else {
+                    return Err(FormatError::Corrupt {
+                        reason: "cr01 col eval stepper looked up before the CR01 header",
+                    });
+                };
+                cr01.install_fetched_bucket_map(&missing, &fetched)?;
+                let plan = Arc::clone(&self.cr01_plan);
+                let cids = cr01_lookup_cids(plan.as_ref(), lookup)?;
+                let rows =
+                    cr01.lookup_cached_rows_in_rg(0, cids, self.rg_first_row, self.rg_end_row)?;
+                self.after_lookup(lookup, &rows)
+            }
+            (
+                Cr01CetraWait::Blocks {
+                    items,
+                    long,
+                    carried,
+                    ..
+                },
+                Cr01CetraPayload::Blocks(fetched),
+            ) => {
+                let on_demand = install_blocks_on_demand(&self.read_block, carried, fetched);
+                let blocks = decode_cr01_cand_blocks(
+                    &reader.meta,
+                    self.rg_idx,
+                    self.cidx,
+                    &self.ancestor_headers,
+                    self.is_varlen_child,
+                    items,
+                    &on_demand,
+                    self.threads,
+                    cancel,
+                )?;
+                self.state = Cr01State::Working(if long {
+                    Cr01Stage::LongFrames(blocks)
+                } else {
+                    Cr01Stage::ShortEdges(blocks)
+                });
+                Ok(None)
+            }
+            _ => Err(FormatError::Corrupt {
+                reason: "cr01 col eval stepper resumed with mismatched cetra bytes",
+            }),
+        }
+    }
+
+    /// Site 5, short needle: the boundary pairs, then the edge table and its match.
+    fn run_short_edges(
+        &mut self,
+        blocks: Vec<Cr01DecodedBlock>,
+        pack: &ChunkPackReader,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+    ) -> Result<Option<Cr01ColEvalWave>, FormatError> {
+        let plan = Arc::clone(&self.cr01_plan);
+        let Cr01PackPlan::Short {
+            boundary: Cr01BoundaryPlan::Candidates { filter, .. },
+            ..
+        } = plan.as_ref()
+        else {
+            return Err(FormatError::Corrupt {
+                reason: "cr01 col eval stepper short boundary without candidates",
+            });
+        };
+        let (pairs, decoded_rows) = collect_cr01_short_boundary_pairs(
+            blocks,
+            filter,
+            &pack.toc().chunks,
+            self.pack_chunk_count,
+            !self.pack_has_edges,
+        )?;
+        if pairs.is_empty() {
+            self.state = Cr01State::Done;
+            return Ok(None);
+        }
+        match pack.plan_edge_table_range()? {
+            Some(range) => {
+                let ranges = vec![range];
+                self.state = Cr01State::AwaitPack(Box::new(PackWait {
+                    yielded: ranges.clone(),
+                    input: ranges.clone(),
+                    coalesced: None,
+                    resume: PackResume::EdgeTable {
+                        pairs,
+                        decoded_rows,
+                    },
+                }));
+                Ok(Some(Cr01ColEvalWave::NeedPackRanges(ranges)))
+            }
+            None => {
+                let edges = pack.install_edge_table(None)?;
+                self.finish_edges(edges, pairs, decoded_rows, cancel)?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// Matches the boundary pairs against the edge table and clears the rows that cross a matched pair.
+    fn finish_edges(
+        &mut self,
+        edges: Arc<FlatEdgeTable>,
+        pairs: Vec<(u32, u32)>,
+        decoded_rows: Cr01DecodedRows,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+    ) -> Result<(), FormatError> {
+        let matched_pairs = match_edge_pairs_with_table(
+            edges,
+            pairs,
+            &self.needle,
+            self.case_insensitive,
+            self.threads,
+            cancel,
+        )?;
+        if !matched_pairs.is_empty() {
+            for (slot, local_r, refs) in decoded_rows {
+                if refs
+                    .windows(2)
+                    .any(|w| matched_pairs.contains(&(w[0].1, w[1].1)))
+                {
+                    let _ = self.matched[slot].set(local_r, true);
+                    let _ = self.remaining[slot].set(local_r, false);
+                }
+            }
+        }
+        self.state = Cr01State::Done;
+        Ok(())
+    }
+
+    /// Site 5, long needle: the candidate chunks' frames (and any trailing dictionary), then the long match.
+    fn run_long_frames(
+        &mut self,
+        blocks: Vec<Cr01DecodedBlock>,
+        pack: &ChunkPackReader,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+    ) -> Result<Option<Cr01ColEvalWave>, FormatError> {
+        let (unique_cids, decoded_rows) =
+            collect_cr01_long_chunk_ids(blocks, self.pack_chunk_count, !self.pack_has_edges)?;
+        if unique_cids.is_empty() {
+            self.state = Cr01State::Done;
+            return Ok(None);
+        }
+        pack.check_chunks_budget(&unique_cids, &mut 0usize, &mut 0usize)?;
+        let (frame_groups, ranges, dict, has_trailing_dict) =
+            pack.prepare_frame_chunk_groups(&unique_cids)?;
+        if ranges.len() != frame_groups.len() + usize::from(has_trailing_dict) {
+            return Err(FormatError::Corrupt {
+                reason: "read_ranges input range count mismatch",
+            });
+        }
+        let frames = FramesWait {
+            frame_groups,
+            dict,
+            has_trailing_dict,
+            decoded_rows,
+        };
+        if ranges.is_empty() {
+            self.resume_frames(frames, Vec::new(), pack, cancel)?;
+            return Ok(None);
+        }
+        if !self.pack_coalesce_remote || ranges.len() <= 1 {
+            let yielded = ranges.clone();
+            self.state = Cr01State::AwaitPack(Box::new(PackWait {
+                yielded: yielded.clone(),
+                input: ranges,
+                coalesced: None,
+                resume: PackResume::Frames(Box::new(frames)),
+            }));
+            return Ok(Some(Cr01ColEvalWave::NeedPackRanges(yielded)));
+        }
+        let plan = plan_pack_coalesced_ranges(&ranges, self.pack_retained_tail_start)?;
+        if plan.spans.is_empty() {
+            let bufs = unpack_pack_coalesced_ranges(&ranges, &plan, Vec::new())?;
+            self.resume_frames(frames, bufs, pack, cancel)?;
+            return Ok(None);
+        }
+        let yielded = plan.spans.clone();
+        self.state = Cr01State::AwaitPack(Box::new(PackWait {
+            yielded: yielded.clone(),
+            input: ranges,
+            coalesced: Some(plan),
+            resume: PackResume::Frames(Box::new(frames)),
+        }));
+        Ok(Some(Cr01ColEvalWave::NeedPackRanges(yielded)))
+    }
+
+    /// Installs the trailing dictionary, decompresses the frames and matches the long needle; sets `Done`.
+    fn resume_frames(
+        &mut self,
+        frames: FramesWait,
+        bufs: Vec<Bytes>,
+        pack: &ChunkPackReader,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+    ) -> Result<(), FormatError> {
+        let FramesWait {
+            frame_groups,
+            dict,
+            has_trailing_dict,
+            decoded_rows,
+        } = frames;
+        let mut fetched = bufs;
+        let dict = if has_trailing_dict {
+            let Some(dict_framed) = fetched.pop() else {
+                return Err(FormatError::Corrupt {
+                    reason: "read_ranges missing trailing pack dict range",
+                });
+            };
+            Some(pack.install_decoder_dict_from_framed(&dict_framed)?)
+        } else {
+            dict
+        };
+        let chunks = decompress_fetched_frame_groups_as_bytes_with_toc(
+            pack.toc(),
+            &frame_groups,
+            &fetched,
+            dict.as_deref(),
+        )?;
+        match_cr01_long_needle_rows(
+            &decoded_rows,
+            &chunks,
+            &self.needle,
+            self.case_insensitive,
+            cancel,
+            &mut self.remaining,
+            &mut self.matched,
+        )?;
+        self.state = Cr01State::Done;
+        Ok(())
+    }
+}
+
+/// Compile-time check: the steppers are `Send + 'static` (no borrows, no lock held across a yield).
+#[cfg(all(test, not(target_arch = "wasm32")))]
+const _: fn() = || {
+    fn assert_send_static<T: Send + 'static>() {}
+    assert_send_static::<InlineFastPathStepper>();
+    assert_send_static::<Cr01ColEvalStepper>();
+};
 
 /// Owned plan of `CetraReader::plan_inline_fast_path_blocks`: the surviving inline blocks, the missing full
 /// block ranges with their carried primary entries, and the split-inline prefix ranges.
@@ -7723,6 +8820,1272 @@ mod tests {
         let d_flat_null_b =
             DecodedDictColumn::try_new(flat_null_data, codes, Some(make_code_nulls())).unwrap();
         check_case(d_flat_null_b, &all_ones_4);
+    }
+
+    /// Helpers of the CR01 stepper wave tests: the `.cetra` tap reader, the fixture and the driver.
+    mod cr01_waves {
+        use super::super::{BlockCacheReader, Cr01ColEvalStepper, Cr01ColEvalWave};
+        use super::make_opt_test_pack_opts;
+        use crate::FormatError;
+        use crate::bitmap::Bitmap;
+        use crate::column::{
+            DecodedBatch, DecodedColumn, DecodedFlat, DecodedFlatColumn, Utf8Buffer,
+        };
+        use crate::payload::search::Cr01PackPlan;
+        use crate::reader::CetraReader;
+        use crate::types::{FormatField, FormatSchema, PhysicalType};
+        use std::collections::HashMap;
+        use std::ops::Range;
+        use std::sync::Arc;
+
+        /// A `.cetra` or pack reader of the CR01 stepper tests: serves ranges from memory and logs every range it serves.
+        pub(super) struct WaveTapReader {
+            data: bytes::Bytes,
+            remote: bool,
+            pub(super) log: std::sync::Mutex<Vec<Range<u64>>>,
+        }
+
+        impl WaveTapReader {
+            pub(super) fn new(data: bytes::Bytes, remote: bool) -> Arc<Self> {
+                Arc::new(Self {
+                    data,
+                    remote,
+                    log: std::sync::Mutex::new(Vec::new()),
+                })
+            }
+        }
+
+        impl crate::io::RangeReader for WaveTapReader {
+            fn file_len(&self) -> u64 {
+                self.data.len() as u64
+            }
+            fn is_remote(&self) -> bool {
+                self.remote
+            }
+            fn read_range(&self, range: Range<u64>) -> Result<bytes::Bytes, FormatError> {
+                self.log.lock().unwrap().push(range.clone());
+                Ok(self.data.slice(range.start as usize..range.end as usize))
+            }
+        }
+
+        /// The flat CR01 fixture: the `input` column (physical column 3) of a 65,536-row L1Compact file whose CR01
+        /// index is spilled out of the open tail and whose PayloadRefs mini-blocks are SplitInline, with the
+        /// external payloads in one pack. `dict` trains the pack's zstd dictionary.
+        pub(super) struct Cr01Fixture {
+            pub(super) reader: CetraReader,
+            pub(super) tap: Arc<WaveTapReader>,
+            pub(super) pack: Arc<crate::payload::pack::ChunkPackReader>,
+            pub(super) pack_bytes: bytes::Bytes,
+            pub(super) resolver: Arc<dyn crate::reader::PackResolver>,
+            pub(super) pack_id: [u8; 16],
+        }
+
+        pub(super) fn cr01_wave_fixture(exact: bool, dict: bool) -> Cr01Fixture {
+            let schema = Arc::new(
+                FormatSchema::try_new(vec![
+                    FormatField::new("id", PhysicalType::Int64, false),
+                    FormatField::new("trace_tag", PhysicalType::Utf8, false),
+                    FormatField::new("day", PhysicalType::Date32, false),
+                    FormatField::new("input", PhysicalType::Utf8, true),
+                ])
+                .unwrap(),
+            );
+            let n = 65_536usize;
+            let mut ids = Vec::with_capacity(n);
+            let mut tags = Vec::with_capacity(n);
+            let mut days = Vec::with_capacity(n);
+            let mut inputs = Vec::with_capacity(n);
+            let pad_300 = "payload_pad_".repeat(24);
+            let pad_10k = "payload_pad_".repeat(832);
+            for i in 0..n {
+                ids.push(i as i64);
+                tags.push(format!("trace_{:04}", i % 64));
+                days.push((i % 30) as i32);
+                if i % 16 == 0 {
+                    if i == 2_048 || i == 32_768 {
+                        inputs.push("$inline~prefix@hit#marker!".to_owned());
+                    } else {
+                        inputs.push(format!("in_{i:05}"));
+                    }
+                } else if i == 1 {
+                    inputs.push(format!("EXT_CR01_HIT_MARKER_{pad_10k}"));
+                } else {
+                    inputs.push(format!("row_{i:06}_{pad_300}"));
+                }
+            }
+            let batch = DecodedBatch::try_new_all(
+                Arc::clone(&schema),
+                vec![
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(DecodedFlat::Int64(ids), None).unwrap(),
+                    ),
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::Utf8(
+                                Utf8Buffer::try_from_slices(tags.iter().map(String::as_str))
+                                    .unwrap(),
+                            ),
+                            None,
+                        )
+                        .unwrap(),
+                    ),
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(DecodedFlat::Date32(days), None).unwrap(),
+                    ),
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::Utf8(
+                                Utf8Buffer::try_from_slices(inputs.iter().map(String::as_str))
+                                    .unwrap(),
+                            ),
+                            None,
+                        )
+                        .unwrap(),
+                    ),
+                ],
+                n,
+            )
+            .unwrap();
+
+            let pack_id = [0x92u8; 16];
+            let mut pb = if dict {
+                crate::payload::pack::ChunkPackBuilder::new_with_dict(
+                    pack_id,
+                    make_opt_test_pack_opts(),
+                )
+            } else {
+                crate::payload::pack::ChunkPackBuilder::new(pack_id, make_opt_test_pack_opts())
+            };
+            let mut opts = crate::writer::test_spans_write_options(crate::WriteProfile::L1Compact);
+            opts.pack_id = Some(pack_id);
+            opts.mini_block_size = 8_192;
+            opts.row_group_size = 65_536;
+            let mut statam_bytes = Vec::new();
+            {
+                let mut w = crate::writer::CetraWriter::new(
+                    std::io::Cursor::new(&mut statam_bytes),
+                    Arc::clone(&schema),
+                    opts,
+                    Some(&mut pb),
+                )
+                .unwrap();
+                w.write_batch(&batch).unwrap();
+                w.finish().unwrap();
+            }
+            let mut pack_bytes = Vec::new();
+            pb.finish(&mut pack_bytes).unwrap();
+            let mut resolver = crate::reader::InMemoryPackResolver::new();
+            resolver.insert_bytes(pack_id, pack_bytes.clone()).unwrap();
+            let resolver: Arc<dyn crate::reader::PackResolver> = Arc::new(resolver);
+
+            let tap = WaveTapReader::new(bytes::Bytes::from(statam_bytes), true);
+            let opened = CetraReader::open(
+                Arc::clone(&tap) as Arc<dyn crate::io::RangeReader>,
+                Some(Arc::clone(&resolver)),
+            )
+            .unwrap();
+            let reader = CetraReader::open_with_shared_meta_staged(
+                Arc::clone(&tap) as Arc<dyn crate::io::RangeReader>,
+                Arc::clone(&opened.meta),
+                Some(Arc::clone(&resolver)),
+                None,
+                exact,
+            )
+            .unwrap();
+            tap.log.lock().unwrap().clear();
+            let pack = reader.resolve_pack(pack_id).unwrap();
+            Cr01Fixture {
+                reader,
+                tap,
+                pack,
+                pack_bytes: bytes::Bytes::from(pack_bytes),
+                resolver,
+                pack_id,
+            }
+        }
+
+        /// The nested CR01 fixture (copied from `nested_external_payload_cr01_substring_search_and_embedded_pack`):
+        /// `messages` is a list of `{role, content}` structs and `messages.content` the embedded-pack CR01 column,
+        /// with 8 KiB chunks. Row 45 holds `BOUNDARY_SPLIT_TOKEN_45` across the first chunk edge, row 19 holds
+        /// `UniqueNestedToken_Alpha` in one chunk, and row 50 holds it in its second message.
+        pub(super) struct NestedFixture {
+            pub(super) reader: CetraReader,
+            pub(super) tap: Arc<WaveTapReader>,
+            pub(super) pack_bytes: bytes::Bytes,
+        }
+
+        /// A pack reader over `bytes` with no inline sections (the edge table, trigram section and dictionary are
+        /// read from the pack), as a standalone `.ctpk` file is. The TOC is taken from a fresh open, so nothing is
+        /// cached yet.
+        pub(super) fn standalone_pack(
+            bytes: bytes::Bytes,
+        ) -> crate::payload::pack::ChunkPackReader {
+            let base =
+                crate::payload::pack::ChunkPackReader::open(
+                    WaveTapReader::new(bytes.clone(), false) as Arc<dyn crate::io::RangeReader>,
+                )
+                .unwrap();
+            let toc = Arc::new(base.toc().clone());
+            crate::payload::pack::ChunkPackReader::open_with_toc(
+                WaveTapReader::new(bytes, false) as Arc<dyn crate::io::RangeReader>,
+                toc,
+            )
+            .unwrap()
+        }
+
+        /// `random`: `Some(k)` replaces the repetitive filler of row 45 by pseudo-random text, `k` bytes before the token.
+        pub(super) fn nested_wave_fixture(exact: bool, random: Option<usize>) -> NestedFixture {
+            let msg_fields = vec![
+                FormatField::new("role", PhysicalType::Utf8, false),
+                FormatField::new("content", PhysicalType::Utf8, true),
+            ];
+            let msg_struct_dt = PhysicalType::Struct(msg_fields.clone());
+            let schema = FormatSchema::try_new_arc(vec![
+                FormatField::new("id", PhysicalType::Int64, false),
+                FormatField::new("score", PhysicalType::Int64, false),
+                FormatField::new(
+                    "messages",
+                    PhysicalType::List(Box::new(msg_struct_dt.clone())),
+                    true,
+                ),
+            ])
+            .unwrap();
+            let n = 64usize;
+            let mut ids = Vec::with_capacity(n);
+            let mut scores = Vec::with_capacity(n);
+            let mut offsets = Vec::with_capacity(n + 1);
+            offsets.push(0u32);
+            let mut roles: Vec<&str> = Vec::new();
+            let mut contents: Vec<String> = Vec::new();
+            for r in 0..n {
+                ids.push(r as i64);
+                scores.push((r as i64) * 10);
+                if r == 7 {
+                    offsets.push(roles.len() as u32);
+                    continue;
+                }
+                roles.push("user");
+                let filler = " alpha_beta_gamma_padding ".repeat(350);
+                let first_msg = if r == 5 {
+                    format!("short inline hit RareInlineNeedle row_{r}")
+                } else if r == 19 {
+                    format!("nested single chunk UniqueNestedToken_Alpha_{filler}")
+                } else if r == 45 {
+                    let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+                    let mut noise = |n: usize| -> String {
+                        (0..n)
+                            .map(|_| {
+                                seed ^= seed << 13;
+                                seed ^= seed >> 7;
+                                seed ^= seed << 17;
+                                char::from(b'a' + (seed % 26) as u8)
+                            })
+                            .collect()
+                    };
+                    let (head, tail) = match random {
+                        Some(k) => (noise(k), noise(4096)),
+                        None => ("x".repeat(8185), "y".repeat(4096)),
+                    };
+                    let mut s = head;
+                    s.push_str("BOUNDARY_SPLIT_TOKEN_45");
+                    s.push_str(&tail);
+                    s
+                } else {
+                    format!("ordinary background message row_{r}_a {}", "z".repeat(400))
+                };
+                contents.push(first_msg);
+                roles.push("assistant");
+                let second_msg = if r == 50 {
+                    format!("reply also has UniqueNestedToken_Alpha {}", "w".repeat(500))
+                } else {
+                    format!("ordinary background reply row_{r}_b {}", "q".repeat(400))
+                };
+                contents.push(second_msg);
+                offsets.push(roles.len() as u32);
+            }
+            let batch = DecodedBatch::try_new_all(
+                Arc::clone(&schema),
+                vec![
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(DecodedFlat::Int64(ids), None).unwrap(),
+                    ),
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(DecodedFlat::Int64(scores), None).unwrap(),
+                    ),
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::List {
+                                item_type: msg_struct_dt,
+                                offsets,
+                                values: Box::new(DecodedColumn::Flat(
+                                    DecodedFlatColumn::try_new(
+                                        DecodedFlat::Struct {
+                                            fields: msg_fields,
+                                            columns: vec![
+                                                DecodedColumn::Flat(
+                                                    DecodedFlatColumn::try_new(
+                                                        DecodedFlat::Utf8(
+                                                            Utf8Buffer::try_from_slices(roles)
+                                                                .unwrap(),
+                                                        ),
+                                                        None,
+                                                    )
+                                                    .unwrap(),
+                                                ),
+                                                DecodedColumn::Flat(
+                                                    DecodedFlatColumn::try_new(
+                                                        DecodedFlat::Utf8(
+                                                            Utf8Buffer::try_from_slices(
+                                                                contents.iter().map(String::as_str),
+                                                            )
+                                                            .unwrap(),
+                                                        ),
+                                                        None,
+                                                    )
+                                                    .unwrap(),
+                                                ),
+                                            ],
+                                            row_count: 126,
+                                        },
+                                        None,
+                                    )
+                                    .unwrap(),
+                                )),
+                            },
+                            None,
+                        )
+                        .unwrap(),
+                    ),
+                ],
+                n,
+            )
+            .unwrap();
+            let pack_id = [0x77u8; 16];
+            let mut pack_opts = make_opt_test_pack_opts();
+            pack_opts.target_frame_raw_bytes = 8 * 1024;
+            let mut pb = crate::payload::pack::ChunkPackBuilder::new(pack_id, pack_opts);
+            let mut opts = crate::writer::WriteOptions::new(crate::WriteProfile::L1Compact);
+            opts.pack_id = Some(pack_id);
+            opts.mini_block_size = 16;
+            opts.row_group_size = 32;
+            opts.payload_cols = vec!["messages.content".to_owned()];
+            opts.narrow_trigram_cols = vec!["messages.role".to_owned()];
+            let mut file_bytes = Vec::new();
+            {
+                let mut w = crate::writer::CetraWriter::new(
+                    std::io::Cursor::new(&mut file_bytes),
+                    Arc::clone(&schema),
+                    opts,
+                    Some(&mut pb),
+                )
+                .unwrap();
+                w.write_batch(&batch).unwrap();
+                w.finish().unwrap();
+            }
+            let mut pack_bytes = Vec::new();
+            pb.finish(&mut pack_bytes).unwrap();
+            let mut resolver = crate::reader::InMemoryPackResolver::new();
+            resolver.insert_bytes(pack_id, pack_bytes.clone()).unwrap();
+            let resolver: Arc<dyn crate::reader::PackResolver> = Arc::new(resolver);
+            let tap = WaveTapReader::new(bytes::Bytes::from(file_bytes), true);
+            let opened = CetraReader::open(
+                Arc::clone(&tap) as Arc<dyn crate::io::RangeReader>,
+                Some(Arc::clone(&resolver)),
+            )
+            .unwrap();
+            let reader = CetraReader::open_with_shared_meta_staged(
+                Arc::clone(&tap) as Arc<dyn crate::io::RangeReader>,
+                Arc::clone(&opened.meta),
+                Some(Arc::clone(&resolver)),
+                None,
+                exact,
+            )
+            .unwrap();
+            tap.log.lock().unwrap().clear();
+            NestedFixture {
+                reader,
+                tap,
+                pack_bytes: bytes::Bytes::from(pack_bytes),
+            }
+        }
+
+        /// One wave the test driver read, as `(start, end)` pairs.
+        #[derive(Debug, PartialEq, Eq)]
+        pub(super) enum DrivenWave {
+            Cetra(Vec<(u64, u64)>),
+            Pack(Vec<(u64, u64)>),
+        }
+
+        pub(super) fn range_pairs(ranges: &[Range<u64>]) -> Vec<(u64, u64)> {
+            ranges.iter().map(|r| (r.start, r.end)).collect()
+        }
+
+        /// Drives `stepper` to `Done` the way `eval_cr01_col_in_rg` does, returning the waves it read in order.
+        pub(super) fn drive_cr01(
+            stepper: &mut Cr01ColEvalStepper,
+            reader: &CetraReader,
+            pack: &crate::payload::pack::ChunkPackReader,
+        ) -> Vec<DrivenWave> {
+            let mut waves = Vec::new();
+            loop {
+                match stepper.step(reader, pack, None).unwrap() {
+                    Cr01ColEvalWave::NeedCetraRanges(ranges) => {
+                        waves.push(DrivenWave::Cetra(range_pairs(&ranges)));
+                        let bufs = reader.reader.read_ranges(&ranges).unwrap();
+                        stepper.feed_cetra(bufs).unwrap();
+                    }
+                    Cr01ColEvalWave::NeedPackRanges(ranges) => {
+                        waves.push(DrivenWave::Pack(range_pairs(&ranges)));
+                        let bufs = pack.read_pack_ranges_raw(&ranges).unwrap();
+                        stepper.feed_pack(bufs).unwrap();
+                    }
+                    Cr01ColEvalWave::Done => return waves,
+                }
+            }
+        }
+
+        /// The stepper of CR01 column `cidx` in row group `rg_idx` over `active`, a list of
+        /// `(mini-block, remaining mask)` pairs whose index is the caller's `pos`.
+        pub(super) fn cr01_stepper_at(
+            reader: &CetraReader,
+            pack: &crate::payload::pack::ChunkPackReader,
+            rg_idx: usize,
+            cidx: usize,
+            needle: &[u8],
+            plan: Arc<Cr01PackPlan>,
+            active: Vec<(usize, Bitmap)>,
+        ) -> Cr01ColEvalStepper {
+            let rg0 = reader.meta().rg_blocks(0, rg_idx);
+            let surviving = active
+                .into_iter()
+                .enumerate()
+                .map(|(pos, (mb, mask))| (pos, mb, rg0[mb].row_count as usize, mask))
+                .collect();
+            Cr01ColEvalStepper::new(
+                reader,
+                rg_idx,
+                cidx,
+                needle.to_vec(),
+                false,
+                plan,
+                pack.toc().chunks.len(),
+                pack.postscript().edge_table_len > 0,
+                BlockCacheReader::Map {
+                    primary: Arc::new(HashMap::new()),
+                    fallback: None,
+                    missing_reason: "test: block not loaded",
+                    overflow_reason: "test: block range overflow",
+                },
+                surviving,
+                1,
+                reader.reader.is_remote(),
+                pack.is_remote(),
+                reader.staged_exact_reads,
+                reader.retained_tail_start,
+                pack.retained_tail_start(),
+            )
+            .unwrap()
+        }
+
+        /// [`cr01_stepper_at`] for CR01 column 3 in row group 0 (the flat fixture).
+        pub(super) fn cr01_stepper(
+            reader: &CetraReader,
+            pack: &crate::payload::pack::ChunkPackReader,
+            needle: &[u8],
+            plan: Arc<Cr01PackPlan>,
+            active: Vec<(usize, Bitmap)>,
+        ) -> Cr01ColEvalStepper {
+            cr01_stepper_at(reader, pack, 0, 3, needle, plan, active)
+        }
+
+        /// Like `drive_cr01`, but returns the error of the first failing step instead of panicking.
+        pub(super) fn try_drive_cr01(
+            stepper: &mut Cr01ColEvalStepper,
+            reader: &CetraReader,
+            pack: &crate::payload::pack::ChunkPackReader,
+        ) -> (Vec<DrivenWave>, Result<(), FormatError>) {
+            let mut waves = Vec::new();
+            loop {
+                match stepper.step(reader, pack, None) {
+                    Ok(Cr01ColEvalWave::NeedCetraRanges(ranges)) => {
+                        waves.push(DrivenWave::Cetra(range_pairs(&ranges)));
+                        let bufs = reader.reader.read_ranges(&ranges).unwrap();
+                        stepper.feed_cetra(bufs).unwrap();
+                    }
+                    Ok(Cr01ColEvalWave::NeedPackRanges(ranges)) => {
+                        waves.push(DrivenWave::Pack(range_pairs(&ranges)));
+                        let bufs = pack.read_pack_ranges_raw(&ranges).unwrap();
+                        stepper.feed_pack(bufs).unwrap();
+                    }
+                    Ok(Cr01ColEvalWave::Done) => return (waves, Ok(())),
+                    Err(e) => return (waves, Err(e)),
+                }
+            }
+        }
+
+        /// The `(start, end)` of the split-inline prefix of mini-block `mb` of column `pidx` in row group `rg`.
+        pub(super) fn split_prefix_range_at(
+            reader: &CetraReader,
+            pidx: usize,
+            rg: usize,
+            mb: usize,
+        ) -> (u64, u64) {
+            let blk = reader.meta().rg_blocks(pidx, rg)[mb];
+            let len = blk
+                .payload_split_inline_prefix_len()
+                .unwrap()
+                .expect("split-inline prefix");
+            (blk.offset, blk.offset + u64::from(len))
+        }
+
+        /// The `(start, end)` of the whole stored block of mini-block `mb` of column `pidx` in row group `rg`.
+        pub(super) fn full_block_range_at(
+            reader: &CetraReader,
+            pidx: usize,
+            rg: usize,
+            mb: usize,
+        ) -> (u64, u64) {
+            let blk = reader.meta().rg_blocks(pidx, rg)[mb];
+            let total = crate::format::BLOCK_FRAME_HEADER_LEN as u64 + u64::from(blk.stored_len);
+            (blk.offset, blk.offset + total)
+        }
+
+        /// The `(start, end)` of the lazy CR01 index of physical column `pidx` in the file.
+        pub(super) fn cr01_section_range_of(reader: &CetraReader, pidx: usize) -> (u64, u64) {
+            let entry = reader
+                .meta()
+                .lazy_dir
+                .iter()
+                .find(|e| {
+                    e.kind == crate::format::LazyIndexKind::ChunkRowIndex
+                        && e.phys_col_id as usize == pidx
+                })
+                .expect("CR01 index of the column");
+            (entry.offset, entry.offset + u64::from(entry.len))
+        }
+
+        /// Hits as `(pos, matched row ids)`, for asserting exact rows.
+        pub(super) fn hit_rows(hits: &[(usize, Bitmap)]) -> Vec<(usize, Vec<usize>)> {
+            hits.iter()
+                .map(|(pos, bm)| (*pos, bm.iter_ones().collect()))
+                .collect()
+        }
+    }
+
+    use cr01_waves::*;
+
+    /// Case 6, before Site 1: `feed_cetra` before the inline fast path has yielded its wave is `Corrupt` and restores
+    /// the state. The stepper then yields the same prefix wave and completes with the inline hits.
+    #[test]
+    fn cr01_stepper_feed_cetra_before_site1_is_corrupt_and_restores() {
+        use crate::bitmap::Bitmap;
+        use std::sync::Arc;
+
+        use crate::payload::search::prepare_cr01_pack_plan;
+        let f = cr01_wave_fixture(true, false);
+        let needle = b"$inline~prefix@hit#marker!".to_vec();
+        let plan = Arc::new(
+            prepare_cr01_pack_plan(&f.pack, &needle, false, 1, None)
+                .unwrap()
+                .expect("CR01 pack plan"),
+        );
+        let mut stepper = cr01_stepper(
+            &f.reader,
+            &f.pack,
+            &needle,
+            plan,
+            vec![(0, Bitmap::new_ones(8192)), (4, Bitmap::new_ones(8192))],
+        );
+        assert!(
+            stepper.feed_cetra(Vec::new()).is_err(),
+            "feed before Site 1 yields is Corrupt"
+        );
+        let waves = drive_cr01(&mut stepper, &f.reader, &f.pack);
+        assert_eq!(
+            waves,
+            vec![DrivenWave::Cetra(vec![
+                split_prefix_range_at(&f.reader, 3, 0, 0),
+                split_prefix_range_at(&f.reader, 3, 0, 4),
+            ])],
+            "case 6: the prefix wave is unchanged after the misuse"
+        );
+        assert_eq!(
+            hit_rows(&stepper.into_hits()),
+            vec![(0, vec![2048]), (1, vec![0])]
+        );
+    }
+
+    /// Case 2: a CR01 header that is not inline is fetched as one exact range (`Cr01HeaderPlan::Fetch`). The fixture
+    /// clones the meta with the column's inline CR01 header and index dropped, which is the same branch as a file
+    /// whose tail does not hold them. Then a Candidates plan whose matched chunk resolves every remaining row never
+    /// Case 3: a short boundary needle that crosses the 8 KiB chunk edge of row 45's nested `messages.content`.
+    /// Site 4 reads the candidate block and its ancestor headers; Site 5 yields the FlatEdgeTable range. The fixture
+    /// Case 4: a multi-chunk long needle, a dict-compressed pack read cold (trailing dictionary in the frame wave),
+    /// Case 2: a CR01 header that is not inline is fetched as one exact range (`Cr01HeaderPlan::Fetch`). The fixture
+    /// clones the meta with the column's inline CR01 header and index dropped, which is the same branch as a file
+    /// whose tail does not hold them. Part B: a `Candidates` plan whose matched chunk resolves the only remaining row
+    /// never reaches the candidate path (no candidate block, no pack wave).
+    #[test]
+    fn cr01_stepper_header_fetch_and_candidates_resolved_by_matched_rows() {
+        use crate::bitmap::Bitmap;
+        use crate::payload::search::Cr01PackPlan;
+        use crate::reader::CetraReader;
+        use std::sync::Arc;
+
+        use crate::format::LazyIndexKind;
+        use crate::payload::chunk_row_index::CR01_MAX_HEADER_BYTES;
+        use crate::payload::search::{Cr01BoundaryPlan, prepare_cr01_pack_plan};
+
+        // Part A: the header is fetched.
+        let base = cr01_wave_fixture(true, false);
+        let mut meta = base.reader.meta().clone();
+        let dropped: Vec<usize> = meta
+            .lazy_dir
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                e.phys_col_id == 3
+                    && matches!(
+                        e.kind,
+                        LazyIndexKind::ChunkRowIndex | LazyIndexKind::ChunkRowHeader
+                    )
+            })
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(
+            dropped.len(),
+            2,
+            "the CR01 index and its header are both inline in the fixture"
+        );
+        for i in dropped {
+            meta.inline_lazy.remove(&i);
+        }
+        let reader = CetraReader::open_with_shared_meta_staged(
+            Arc::clone(&base.tap) as Arc<dyn crate::io::RangeReader>,
+            Arc::new(meta),
+            Some(Arc::clone(&base.resolver)),
+            None,
+            true,
+        )
+        .unwrap();
+        base.tap.log.lock().unwrap().clear();
+        let pack = reader.resolve_pack(base.pack_id).unwrap();
+        let needle_short = b"EXT_CR01_HIT_MARKER".to_vec();
+        let plan = Arc::new(
+            prepare_cr01_pack_plan(&pack, &needle_short, false, 1, None)
+                .unwrap()
+                .expect("CR01 pack plan"),
+        );
+        let row1_only = Bitmap::from_bools(&(0..8192).map(|i| i == 1).collect::<Vec<_>>());
+        let mut stepper = cr01_stepper(&reader, &pack, &needle_short, plan, vec![(0, row1_only)]);
+        let waves = drive_cr01(&mut stepper, &reader, &pack);
+        let (sec_start, sec_end) = cr01_section_range_of(&reader, 3);
+        let header_len = (sec_end - sec_start).min(CR01_MAX_HEADER_BYTES as u64);
+        assert_eq!(waves.len(), 3, "prefix, header, bucket: {waves:?}");
+        assert_eq!(
+            waves[1],
+            DrivenWave::Cetra(vec![(sec_start, sec_start + header_len)])
+        );
+        assert_eq!(hit_rows(&stepper.into_hits()), vec![(0, vec![1])]);
+
+        // Part B (nested fixture): chunk 89 is matched and resolves row 45, the only remaining row of row group 1,
+        // mini-block 0. The `Candidates` boundary (candidate chunk 88) is never reached: no candidate block and no
+        // pack wave are read, and the hit is row 45.
+        let f = nested_wave_fixture(true, None);
+        let pack = standalone_pack(f.pack_bytes.clone());
+        let rfp = f
+            .reader
+            .meta()
+            .resolve_field_path("messages.content")
+            .unwrap()
+            .unwrap();
+        let cidx = rfp.phys_col_id;
+        let token = b"TOKEN_45yyyy".to_vec();
+        let filter = match prepare_cr01_pack_plan(&pack, &token, false, 1, None)
+            .unwrap()
+            .expect("CR01 pack plan")
+        {
+            Cr01PackPlan::Short {
+                matched_cids,
+                boundary: Cr01BoundaryPlan::Candidates { filter, .. },
+            } => {
+                assert_eq!(matched_cids, vec![89], "the token's matched chunk");
+                filter
+            }
+            other => panic!("token plan has candidates: {other:?}"),
+        };
+        let plan = Arc::new(Cr01PackPlan::Short {
+            matched_cids: vec![89],
+            boundary: Cr01BoundaryPlan::Candidates {
+                filter,
+                cand_cids: vec![88],
+            },
+        });
+        let pack = standalone_pack(f.pack_bytes.clone());
+        f.tap.log.lock().unwrap().clear();
+        let row13 = Bitmap::from_bools(&(0..16).map(|i| i == 13).collect::<Vec<_>>());
+        let mut stepper =
+            cr01_stepper_at(&f.reader, &pack, 1, cidx, &token, plan, vec![(0, row13)]);
+        let waves = drive_cr01(&mut stepper, &f.reader, &pack);
+        assert!(
+            !waves.iter().any(|w| matches!(w, DrivenWave::Pack(_))),
+            "B: no pack wave: {waves:?}"
+        );
+        let content = full_block_range_at(&f.reader, cidx, 1, 0);
+        assert!(
+            !waves
+                .iter()
+                .any(|w| matches!(w, DrivenWave::Cetra(r) if r.contains(&content))),
+            "B: the candidate block {content:?} is not read: {waves:?}"
+        );
+        assert_eq!(
+            hit_rows(&stepper.into_hits()),
+            vec![(0, vec![13])],
+            "B: the matched hit"
+        );
+    }
+
+    /// Case 3: a short boundary needle that crosses the 8 KiB chunk edge between chunks 88 and 89 of row 45's nested
+    /// `messages.content` (the needle is the last 12 bytes of chunk 88 and the first 12 of chunk 89). Site 4 reads the
+    /// candidate block and its ancestor header; Site 5 yields the FlatEdgeTable range as one `.ctpk` wave, and the
+    /// edge match yields row 45. The fixture also covers `feed_cetra` while awaiting pack bytes (Corrupt, state
+    /// restored).
+    #[test]
+    fn cr01_stepper_nested_short_boundary_edge_table_and_ancestor_waves() {
+        use super::Cr01ColEvalWave;
+        use crate::bitmap::Bitmap;
+        use crate::payload::search::Cr01PackPlan;
+        use std::sync::Arc;
+
+        use crate::payload::search::{Cr01BoundaryPlan, prepare_cr01_pack_plan};
+
+        let f = nested_wave_fixture(true, None);
+        let pack = standalone_pack(f.pack_bytes.clone());
+        let chunks = pack.read_chunks(&[88, 89]).unwrap();
+        let mut needle = chunks[&88][chunks[&88].len() - 12..].to_vec();
+        needle.extend_from_slice(&chunks[&89][..12]);
+        let rg = 1usize;
+        let cidx = f
+            .reader
+            .meta()
+            .resolve_field_path("messages.content")
+            .unwrap()
+            .unwrap()
+            .phys_col_id;
+        let plan = Arc::new(
+            prepare_cr01_pack_plan(
+                &standalone_pack(f.pack_bytes.clone()),
+                &needle,
+                false,
+                1,
+                None,
+            )
+            .unwrap()
+            .expect("CR01 pack plan"),
+        );
+        assert!(matches!(
+            plan.as_ref(),
+            Cr01PackPlan::Short {
+                boundary: Cr01BoundaryPlan::Candidates { .. },
+                ..
+            }
+        ));
+        // The edge table range is read from a fresh pack: the stepper's own pack caches it once installed.
+        let edge = standalone_pack(f.pack_bytes.clone())
+            .plan_edge_table_range()
+            .unwrap()
+            .expect("edge table range");
+        let pack = standalone_pack(f.pack_bytes.clone());
+        f.tap.log.lock().unwrap().clear();
+        // Row 45 is local row 13 of row group 1, mini-block 0 (rows 32..48).
+        let row13 = Bitmap::from_bools(&(0..16).map(|i| i == 13).collect::<Vec<_>>());
+        let mut stepper =
+            cr01_stepper_at(&f.reader, &pack, rg, cidx, &needle, plan, vec![(0, row13)]);
+
+        let mut waves = Vec::new();
+        let mut misuse_checked = false;
+        loop {
+            match stepper.step(&f.reader, &pack, None).unwrap() {
+                Cr01ColEvalWave::NeedCetraRanges(ranges) => {
+                    waves.push(DrivenWave::Cetra(range_pairs(&ranges)));
+                    let bufs = f.reader.reader.read_ranges(&ranges).unwrap();
+                    stepper.feed_cetra(bufs).unwrap();
+                }
+                Cr01ColEvalWave::NeedPackRanges(ranges) => {
+                    if !misuse_checked {
+                        // Case 6: feed_cetra while awaiting pack is Corrupt, and the wave is still the same.
+                        assert!(stepper.feed_cetra(Vec::new()).is_err());
+                        let again = match stepper.step(&f.reader, &pack, None).unwrap() {
+                            Cr01ColEvalWave::NeedPackRanges(r) => r,
+                            other => panic!("after misuse the pack wave is {other:?}"),
+                        };
+                        assert_eq!(again, ranges, "misuse restores the awaiting pack wave");
+                        misuse_checked = true;
+                    }
+                    waves.push(DrivenWave::Pack(range_pairs(&ranges)));
+                    let bufs = pack.read_pack_ranges_raw(&ranges).unwrap();
+                    stepper.feed_pack(bufs).unwrap();
+                }
+                Cr01ColEvalWave::Done => break,
+            }
+        }
+        assert!(misuse_checked, "the stepper reached the pack wave");
+
+        assert_eq!(
+            waves.last(),
+            Some(&DrivenWave::Pack(vec![(edge.start, edge.end)]))
+        );
+        assert_eq!(
+            waves
+                .iter()
+                .filter(|w| matches!(w, DrivenWave::Pack(_)))
+                .count(),
+            1,
+            "one pack wave: the edge table"
+        );
+        let cetra: Vec<(u64, u64)> = waves
+            .iter()
+            .filter_map(|w| match w {
+                DrivenWave::Cetra(r) => Some(r.clone()),
+                DrivenWave::Pack(_) => None,
+            })
+            .flatten()
+            .collect();
+        let (anc, _varlen) = f
+            .reader
+            .meta()
+            .ancestor_headers_for_pidx(cidx)
+            .expect("ancestor headers");
+        assert!(!anc.is_empty(), "nested column has ancestor headers");
+        for h in anc {
+            let want = full_block_range_at(&f.reader, h, rg, 0);
+            assert!(
+                cetra.contains(&want),
+                "ancestor {h} block {want:?} read: {waves:?}"
+            );
+        }
+        assert!(
+            cetra.contains(&full_block_range_at(&f.reader, cidx, rg, 0)),
+            "candidate block read"
+        );
+        assert_eq!(hit_rows(&stepper.into_hits()), vec![(0, vec![13])]);
+    }
+
+    /// Case 4: a multi-chunk long needle (the last 60 bytes of chunk 88 and the first 60 of chunk 89, so the match is
+    /// rebuilt across the edge), a dict-compressed pack reopened from its TOC without the inline dictionary (the
+    /// trailing dictionary is part of the frame wave), and the `MAX_BATCH_DECODED_BYTES` rejection through an
+    /// inflated `raw_len` in a cloned pack TOC.
+    #[test]
+    fn cr01_stepper_long_multi_chunk_trailing_dict_and_budget_rejection() {
+        use crate::FormatError;
+        use crate::bitmap::Bitmap;
+        use crate::payload::search::Cr01PackPlan;
+        use std::sync::Arc;
+
+        use crate::payload::search::prepare_cr01_pack_plan;
+
+        // (a) Multi-chunk long needle.
+        let f = nested_wave_fixture(true, None);
+        let pack = standalone_pack(f.pack_bytes.clone());
+        let chunks = pack.read_chunks(&[88, 89]).unwrap();
+        let (c88, c89) = (&chunks[&88], &chunks[&89]);
+        let mut long = c88[c88.len() - 60..].to_vec();
+        long.extend_from_slice(&c89[..60]);
+        let cidx = f
+            .reader
+            .meta()
+            .resolve_field_path("messages.content")
+            .unwrap()
+            .unwrap()
+            .phys_col_id;
+        let plan = Arc::new(
+            prepare_cr01_pack_plan(
+                &standalone_pack(f.pack_bytes.clone()),
+                &long,
+                false,
+                1,
+                None,
+            )
+            .unwrap()
+            .expect("CR01 pack plan"),
+        );
+        assert!(
+            matches!(plan.as_ref(), Cr01PackPlan::Long { .. }),
+            "(a) long plan"
+        );
+        let pack = standalone_pack(f.pack_bytes.clone());
+        let row13 = Bitmap::from_bools(&(0..16).map(|i| i == 13).collect::<Vec<_>>());
+        let mut stepper = cr01_stepper_at(&f.reader, &pack, 1, cidx, &long, plan, vec![(0, row13)]);
+        let waves = drive_cr01(&mut stepper, &f.reader, &pack);
+        assert_eq!(
+            hit_rows(&stepper.into_hits()),
+            vec![(0, vec![13])],
+            "(a) multi-chunk hit"
+        );
+        assert!(
+            matches!(waves.last(), Some(DrivenWave::Pack(r)) if !r.is_empty()),
+            "(a) the frames of the chunks come from the pack last: {waves:?}"
+        );
+
+        // (b) Dict-compressed pack with a trailing dictionary: a cold pack reopened from the TOC of a fresh open.
+        let flat = cr01_wave_fixture(true, true);
+        let needle_long = format!("EXT_CR01_HIT_MARKER_{}", "payload_pad_".repeat(8)).into_bytes();
+        let pack = standalone_pack(flat.pack_bytes.clone());
+        let plan = Arc::new(
+            prepare_cr01_pack_plan(&pack, &needle_long, false, 1, None)
+                .unwrap()
+                .expect("CR01 pack plan"),
+        );
+        let Cr01PackPlan::Long { cand_cids } = plan.as_ref() else {
+            panic!("(b) long plan");
+        };
+        let (groups, ranges, _dict, trailing) = standalone_pack(flat.pack_bytes.clone())
+            .prepare_frame_chunk_groups(cand_cids)
+            .unwrap();
+        assert!(
+            trailing,
+            "(b) the dictionary is a trailing range of a cold pack"
+        );
+        assert_eq!(
+            ranges.len(),
+            groups.len() + 1,
+            "(b) frames plus the trailing dictionary"
+        );
+        let row1 = Bitmap::from_bools(&(0..8192).map(|i| i == 1).collect::<Vec<_>>());
+        let pack = standalone_pack(flat.pack_bytes.clone());
+        let mut stepper = cr01_stepper(
+            &flat.reader,
+            &pack,
+            &needle_long,
+            plan,
+            vec![(0, row1.clone())],
+        );
+        let waves = drive_cr01(&mut stepper, &flat.reader, &pack);
+        assert_eq!(
+            waves.last(),
+            Some(&DrivenWave::Pack(range_pairs(&ranges))),
+            "(b) the frame wave is the frame ranges plus the trailing dictionary"
+        );
+        assert_eq!(
+            hit_rows(&stepper.into_hits()),
+            vec![(0, vec![1])],
+            "(b) dict hit"
+        );
+
+        // (c) Budget: every chunk's raw_len is inflated past MAX_BATCH_DECODED_BYTES in a cloned TOC.
+        let plain = cr01_wave_fixture(true, false);
+        let plan = Arc::new(
+            prepare_cr01_pack_plan(
+                &standalone_pack(plain.pack_bytes.clone()),
+                &needle_long,
+                false,
+                1,
+                None,
+            )
+            .unwrap()
+            .expect("CR01 pack plan"),
+        );
+        let mut toc = standalone_pack(plain.pack_bytes.clone()).toc().clone();
+        for chunk in toc.chunks.iter_mut() {
+            chunk.raw_len = u32::try_from(crate::format::MAX_BATCH_DECODED_BYTES + 1).unwrap();
+        }
+        let inflated = crate::payload::pack::ChunkPackReader::open_with_toc(
+            WaveTapReader::new(plain.pack_bytes.clone(), false) as Arc<dyn crate::io::RangeReader>,
+            Arc::new(toc),
+        )
+        .unwrap();
+        let mut stepper = cr01_stepper(
+            &plain.reader,
+            &inflated,
+            &needle_long,
+            plan,
+            vec![(0, row1)],
+        );
+        let (waves, result) = try_drive_cr01(&mut stepper, &plain.reader, &inflated);
+        assert!(
+            matches!(result, Err(FormatError::BoundsExceeded { .. })),
+            "(c) budget rejection, got {result:?}"
+        );
+        assert!(
+            waves.iter().all(|w| matches!(w, DrivenWave::Cetra(_))),
+            "(c) rejected before any frame read: {waves:?}"
+        );
+    }
+
+    /// Test 5 of the plan: the inline fast path reads no `.cetra` range for blocks whose narrow trigram blooms reject
+    /// the needle, and reads the split-inline prefixes for the same blocks when the needle is present (control).
+    #[test]
+    fn inline_fast_path_stepper_prunes_blocks_by_narrow_trigram_blooms() {
+        use crate::bitmap::Bitmap;
+        use crate::reader::eval::{BlockCacheReader, CetraRangesWave, InlineFastPathStepper};
+        use std::collections::HashMap;
+        use std::sync::Arc;
+
+        let Cr01Fixture {
+            reader, tap, pack, ..
+        } = cr01_wave_fixture(true, false);
+        reader.ensure_lazy_indexes_loaded(&[], &[3], &[]).unwrap();
+        tap.log.lock().unwrap().clear();
+        let rg0 = reader.meta().rg_blocks(0, 0);
+        let rg3 = reader.meta().rg_blocks(3, 0);
+        let tasks = || {
+            (0..8)
+                .map(|mb| {
+                    let rows = rg0[mb].row_count as usize;
+                    (mb, 3, mb, rows, rg3[mb], Bitmap::new_ones(rows))
+                })
+                .collect::<Vec<_>>()
+        };
+        let stepper_for = |needle: &[u8]| {
+            InlineFastPathStepper::new(
+                &reader,
+                0,
+                needle.to_vec(),
+                false,
+                vec![pack.toc().chunks.len()],
+                vec![pack.postscript().edge_table_len > 0],
+                BlockCacheReader::Map {
+                    primary: Arc::new(HashMap::new()),
+                    fallback: None,
+                    missing_reason: "test: block not loaded",
+                    overflow_reason: "test: block range overflow",
+                },
+                1,
+                tasks(),
+                true,
+                true,
+                None,
+            )
+            .unwrap()
+        };
+
+        // The needle's trigrams are absent from every narrow bloom: no item survives, nothing is read.
+        let mut absent = stepper_for(b"ZQXJKV");
+        assert!(
+            matches!(absent.step(&reader, None).unwrap(), CetraRangesWave::Done),
+            "pruned to Done"
+        );
+        assert!(
+            tap.log.lock().unwrap().is_empty(),
+            "pruned blocks read no range"
+        );
+
+        // Control: a needle present in the split-inline blocks is read as prefixes.
+        let mut present = stepper_for(b"$inline~prefix@hit#marker!");
+        assert!(
+            matches!(present.step(&reader, None).unwrap(), CetraRangesWave::NeedCetraRanges(r) if !r.is_empty()),
+            "present needle reads prefixes"
+        );
+    }
+
+    /// Waves of the CR01 stepper parity and wave-shape test (plan `2b-c.3`, Tests 1-6).
+    #[test]
+    fn cr01_col_eval_stepper_waves_split_inline_and_multi_target_parity() {
+        use super::Cr01ColEvalWave;
+        use crate::FormatError;
+        use crate::bitmap::Bitmap;
+        use crate::hooks::CancelFlag;
+        use crate::payload::search::{Cr01PackPlan, prepare_cr01_pack_plan};
+        use std::sync::Arc;
+
+        let Cr01Fixture {
+            reader, tap, pack, ..
+        } = cr01_wave_fixture(true, false);
+        let needle_inline = b"$inline~prefix@hit#marker!".to_vec();
+        let needle_short = b"EXT_CR01_HIT_MARKER".to_vec();
+        let needle_long = format!("EXT_CR01_HIT_MARKER_{}", "payload_pad_".repeat(8)).into_bytes();
+        let plan_for = |needle: &[u8]| {
+            Arc::new(
+                prepare_cr01_pack_plan(&pack, needle, false, 1, None)
+                    .unwrap()
+                    .expect("CR01 pack plan"),
+            )
+        };
+        let row1_only = || Bitmap::from_bools(&(0..8192).map(|i| i == 1).collect::<Vec<_>>());
+
+        // Test 1: the inline needle sits in two inline rows (MB 0 row 2048, MB 4 row 0). Only the two
+        // split-inline prefixes are read, in one exact wave, never a full block, and never the CR01 header.
+        let plan1 = plan_for(&needle_inline);
+        let mut stepper = cr01_stepper(
+            &reader,
+            &pack,
+            &needle_inline,
+            plan1,
+            vec![(0, Bitmap::new_ones(8192)), (4, Bitmap::new_ones(8192))],
+        );
+        let waves = drive_cr01(&mut stepper, &reader, &pack);
+        assert_eq!(
+            waves,
+            vec![DrivenWave::Cetra(vec![
+                split_prefix_range_at(&reader, 3, 0, 0),
+                split_prefix_range_at(&reader, 3, 0, 4),
+            ])],
+            "test 1: split-inline prefixes only"
+        );
+        assert_eq!(
+            hit_rows(&stepper.into_hits()),
+            vec![(0, vec![2048]), (1, vec![0])],
+            "test 1: inline hits"
+        );
+
+        // Test 2: row 1 (external payload) is the only remaining row of MB 0, and the short needle matches its
+        // chunk. The waves are the prefix, the CR01 header, then the bucket of the matched chunk. The matched
+        // rows clear the only remaining row, so the boundary candidates are never looked up.
+        let plan2 = plan_for(&needle_short);
+        let mut stepper =
+            cr01_stepper(&reader, &pack, &needle_short, plan2, vec![(0, row1_only())]);
+        let waves2 = drive_cr01(&mut stepper, &reader, &pack);
+        // The CR01 header of this fixture is inline (no header wave); the matched chunk's bucket is the second wave.
+        assert_eq!(
+            waves2.len(),
+            2,
+            "test 2: prefix then one bucket wave: {waves2:?}"
+        );
+        assert_eq!(
+            waves2[0],
+            DrivenWave::Cetra(vec![split_prefix_range_at(&reader, 3, 0, 0)])
+        );
+        let (sec_start, sec_end) = cr01_section_range_of(&reader, 3);
+        match &waves2[1] {
+            DrivenWave::Cetra(r) => assert!(
+                r.len() == 1 && r[0].0 >= sec_start && r[0].1 <= sec_end,
+                "test 2: bucket range {r:?} outside CR01 section"
+            ),
+            other => panic!("test 2: bucket wave is {other:?}"),
+        }
+        assert_eq!(
+            hit_rows(&stepper.into_hits()),
+            vec![(0, vec![1])],
+            "test 2: hit"
+        );
+        // Exact reads and coalesced reads of the same buckets emit the same single-bucket wave.
+        let Cr01Fixture {
+            reader: reader_c,
+            pack: pack_c,
+            ..
+        } = cr01_wave_fixture(false, false);
+        let mut stepper_c = cr01_stepper(
+            &reader_c,
+            &pack_c,
+            &needle_short,
+            plan_for(&needle_short),
+            vec![(0, row1_only())],
+        );
+        let waves2_c = drive_cr01(&mut stepper_c, &reader_c, &pack_c);
+        assert_eq!(waves2, waves2_c, "test 2: exact and coalesced waves match");
+
+        // Test 6: step idempotency while awaiting, cross-target misuse, wrong feed shape (sticky Failed) and
+        // the privacy-safe Debug output.
+        let mut stepper = cr01_stepper(
+            &reader,
+            &pack,
+            &needle_short,
+            plan_for(&needle_short),
+            vec![(0, row1_only())],
+        );
+        let log_before = tap.log.lock().unwrap().len();
+        let first = match stepper.step(&reader, &pack, None).unwrap() {
+            Cr01ColEvalWave::NeedCetraRanges(r) => r,
+            other => panic!("test 6: first wave is {other:?}"),
+        };
+        let again = match stepper.step(&reader, &pack, None).unwrap() {
+            Cr01ColEvalWave::NeedCetraRanges(r) => r,
+            other => panic!("test 6: re-step is {other:?}"),
+        };
+        assert_eq!(
+            first, again,
+            "test 6: step while awaiting returns the same wave"
+        );
+        assert_eq!(
+            tap.log.lock().unwrap().len(),
+            log_before,
+            "test 6: no read while awaiting"
+        );
+        assert!(
+            stepper.feed_pack(Vec::new()).is_err(),
+            "test 6: feed_pack while awaiting cetra"
+        );
+        let again2 = match stepper.step(&reader, &pack, None).unwrap() {
+            Cr01ColEvalWave::NeedCetraRanges(r) => r,
+            other => panic!("test 6: after misuse is {other:?}"),
+        };
+        assert_eq!(first, again2, "test 6: misuse restores the awaiting state");
+        let bufs = reader.reader.read_ranges(&first).unwrap();
+        assert!(
+            stepper
+                .feed_cetra(vec![bufs[0].clone(), bufs[0].clone()])
+                .is_err(),
+            "test 6: wrong buffer count"
+        );
+        assert!(
+            stepper.step(&reader, &pack, None).is_err(),
+            "test 6: Failed is sticky"
+        );
+        let debug = format!("{stepper:?}");
+        assert!(
+            debug.contains("Cr01ColEvalStepper"),
+            "test 6: debug names the stepper"
+        );
+        assert!(
+            !debug.contains("EXT_CR01"),
+            "test 6: debug never prints needle bytes"
+        );
+
+        // Test 6 (cancel): a flag raised between two waves stops the stepper with Cancelled, then sticks.
+        let mut stepper = cr01_stepper(
+            &reader,
+            &pack,
+            &needle_short,
+            plan_for(&needle_short),
+            vec![(0, row1_only())],
+        );
+        let atomic = Arc::new(crate::hooks::AtomicCancelFlag::new());
+        let flag: Arc<dyn CancelFlag> = atomic.clone();
+        let Cr01ColEvalWave::NeedCetraRanges(first) =
+            stepper.step(&reader, &pack, Some(&flag)).unwrap()
+        else {
+            panic!("test 6: cancel run starts with a cetra wave");
+        };
+        let bufs = reader.reader.read_ranges(&first).unwrap();
+        stepper.feed_cetra(bufs).unwrap();
+        atomic.cancel();
+        assert!(
+            matches!(
+                stepper.step(&reader, &pack, Some(&flag)),
+                Err(FormatError::Cancelled)
+            ),
+            "test 6: cancel between waves"
+        );
+        assert!(
+            stepper.step(&reader, &pack, Some(&flag)).is_err(),
+            "test 6: cancelled stepper is Failed"
+        );
+
+        // Test 4: the long needle (66+ bytes) takes the CR01 long path: the candidate block is read in full, then
+        // the frames of its chunk come from the pack in one wave.
+        let plan4 = plan_for(&needle_long);
+        assert!(
+            matches!(plan4.as_ref(), Cr01PackPlan::Long { .. }),
+            "test 4: long plan"
+        );
+        let mut stepper = cr01_stepper(&reader, &pack, &needle_long, plan4, vec![(0, row1_only())]);
+        let waves4 = drive_cr01(&mut stepper, &reader, &pack);
+        assert_eq!(
+            waves4.get(2),
+            Some(&DrivenWave::Cetra(vec![full_block_range_at(
+                &reader, 3, 0, 0
+            )])),
+            "test 4: candidate block read in full: {waves4:?}"
+        );
+        assert!(
+            matches!(waves4.last(), Some(DrivenWave::Pack(_))),
+            "test 4: frames from the pack last: {waves4:?}"
+        );
+        assert_eq!(
+            hit_rows(&stepper.into_hits()),
+            vec![(0, vec![1])],
+            "test 4: long hit"
+        );
     }
 }
 
