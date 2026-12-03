@@ -627,3 +627,24 @@ pub fn resolve_hf_bearer_token(explicit_token: Option<&str>) -> Option<String>;
 
 ### Commit
 `feat(format): add case-preserving HfUrl (hf://) parser and token resolver under object_store`
+
+---
+
+## Implementation amendments
+
+Recorded after implementation (branch `cf/m2b-pack-machines-and-steppers`).
+
+- **No-default test runs dropped from Done When (user decision).** `cargo nextest run -p cetra-format --no-default-features` (with or without `--features object_store`) does not compile at `84b1712`: about 800 errors in existing test modules (`codec/`, `payload/`, `reader/`, `format.rs`, `sans_io/scan.rs`, …) use writer-only items without a `write` cfg. None come from this milestone's code. The user chose to drop the two no-default `nextest` lines from Phases 2c-2.1–2c-2.3 instead of gating those tests; the no-default library builds (`check-format-wasm`, `check-format-msrv`, `cargo check --no-default-features --features object_store --lib`) still run. The new non-`write` tests (`async_slice_reader_and_in_memory_pack_resolver_bounds`, `object_store_range_reader_empty_oob_errors_and_privacy`, `hf_url_parse_case_preservation_and_sibling_resolution`) therefore run only with default features.
+- **Process.** Phases ran partly in parallel. The `HfUrl` / token part of 2c-2.3 was written in its own worktree while 2c-2.1 and 2c-2.2 were in progress, then merged on top of 2c-2.2. The `ObjectStorePackResolver::for_cetra_location` check of the 2c-2.3 test was added at the merge. 2c-2.2 ran in its own worktree cut from the 2c-2.1 commit.
+- **2c-2.1.** The `NeedPackOpen` / `NeedRanges` I/O of the stream and take loops lives in one private helper used by both (same behaviour, cancel checked before and after each await). The tests build their own fixture, because `sans_io/scan_tests.rs`' builders are private to `sans_io`. Test names differ from the plan's two names; the plan's cases are split over several tests. The full-scan prefetch case uses an id lookup and `open_with_tail_hint(Some(1))`: with the default tail hint the retained tail covers the small fixture and no `NeedRanges` carries `prefetch_packs`.
+- **2c-2.2.** `object_store` 0.13.2 with `default-features = false` still depends on `url`; the boundary check forbids only `tokio`, `reqwest`, `walkdir` and `rustls`. Turning off the default features removed no package from `Cargo.lock`, because `cetra-storage` enables `fs` and `aws`.
+- **Code review (Sonnet, two reviewers, no Blocker or Major).** The fixes add two rules beyond the plan:
+  - `HfUrl::parse` rejects `%2f` / `%5c` (any case) in `<org>`, `<repo>` and path segments, as `resolve_sibling` already did; `<rev>` may still hold `%2F` (`refs%2Fpr%2F1`).
+  - `ObjectStorePackResolver::open_pack` rejects percent-encoded dot segments (`%2e`, `%2e%2e`, `.%2e`, `%2e.`, any case) in `relative_path`, so a store that decodes keys into URLs cannot climb out of the prefix.
+
+  `check-format-boundary` now runs each `cargo tree` on its own line, so a failing `cargo tree` fails the recipe instead of passing an empty check.
+
+  Kept as the plan specifies:
+  - `fetch_ranges_for_target` returns `Corrupt` for an unopened pack; the sync drivers return `MissingPack`, but the machines never reach it.
+  - `HfUrl` derives `Debug`; it prints the repo path, which holds no payload or secret.
+  - `resolve_hf_bearer_token` trims only the ends; a token with inner control characters is left to the HTTP layer.
