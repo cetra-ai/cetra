@@ -351,8 +351,8 @@
     {
       "id": "search-phrase",
       "group": "search",
-      "label": "“machine learning”, two words",
-      "method": "In 0.6% of spans.",
+      "label": "Full-text search, “machine learning”",
+      "method": "Two-word search over 1M spans (in 0.6% of spans).",
       "unit": "ms",
       "better": "lower",
       "values": {
@@ -632,7 +632,14 @@
       }
     }
   ],
-  "headline": ["ingest-rate", "visibility-lag", "search-rare", "disk", "idle-memory"],
+  "headline": [
+    "ingest-rate",
+    "search-phrase",
+    "concurrent-throughput",
+    "restore",
+    "disk",
+    "idle-memory"
+  ],
   "home": ["ingest-rate", "idle-memory", "disk"],
   "whereOthersLead": [
     {

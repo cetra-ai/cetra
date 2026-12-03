@@ -97,8 +97,9 @@ test("lead picks the best comparable competitor", () => {
   const d = loadBenchmarks();
   const cases = [
     ["ingest-rate", "langfuse", "40.3×"],
-    ["visibility-lag", "phoenix", "19.5×"],
-    ["search-rare", "laminar", "11.2×"],
+    ["search-phrase", "laminar", "26.2×"],
+    ["concurrent-throughput", "laminar", "16×"],
+    ["restore", "phoenix", "66.4×"],
     ["disk", "phoenix", "10.2×"],
     ["idle-memory", "phoenix", "6.1×"],
   ];
@@ -173,10 +174,10 @@ test("home must be headline results", () => {
   assert.ok(validate(d, today()).includes("home must list 3 different headline results"));
 });
 
-test("headline must have five different results", () => {
+test("headline must have six different results", () => {
   const d = data();
   d.headline[1] = d.headline[0];
-  assert.ok(validate(d, today()).includes("headline must list 5 different results"));
+  assert.ok(validate(d, today()).includes("headline must list 6 different results"));
 });
 
 test("unknown product, missing cetra value, bad unit, bad better", () => {
@@ -303,7 +304,7 @@ test("not an object", () => {
 test("a headline id that names no result is rejected", () => {
   const b = data();
   b.headline[0] = "nope";
-  b.home = ["visibility-lag", "disk", "idle-memory"];
+  b.home = ["search-phrase", "disk", "idle-memory"];
   assert.ok(validate(b, today()).includes("headline nope: no such result"));
 });
 

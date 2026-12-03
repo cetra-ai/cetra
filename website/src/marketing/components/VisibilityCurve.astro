@@ -32,7 +32,7 @@ const maxLogX = Math.log10(sweep.rates[sweep.rates.length - 1]);
 const xOf = (r: number) => PAD.left + ((Math.log10(r) - minLogX) / (maxLogX - minLogX)) * PW;
 
 const LOG_MIN_Y = 5;
-const LOG_MAX_Y = 1_000_000; // ~16.7 min
+const LOG_MAX_Y = 1_000_000;
 const yLog = (ms: number) => {
   const clamped = Math.max(LOG_MIN_Y, Math.min(LOG_MAX_Y, ms));
   const t =
@@ -52,6 +52,11 @@ const LOG_TICKS = [
 
 const defaultRate = sweep.defaultRate;
 
+const fmtTick = (r: number) => {
+  if (r >= 1000) return `${(r / 1000).toFixed(r % 1000 === 0 ? 0 : 1)}k/s`;
+  return `${r}/s`;
+};
+
 const fmtAchieved = (n: number) =>
   `${new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }).format(Math.round(n))}/s`;
 
@@ -60,7 +65,7 @@ const columns = sweep.rates.map((r, idx) => {
   const prevX = idx === 0 ? PAD.left : (xOf(sweep.rates[idx - 1]) + x) / 2;
   const nextX =
     idx === sweep.rates.length - 1 ? PAD.left + PW : (x + xOf(sweep.rates[idx + 1])) / 2;
-  return { rate: r, x, hitX: prevX, hitW: nextX - prevX, label: formatRateLabel(r) };
+  return { rate: r, x, hitX: prevX, hitW: nextX - prevX, label: fmtTick(r) };
 });
 
 const seriesPaths = products.map((product) => {
@@ -125,26 +130,29 @@ const payloadJson = JSON.stringify({
 });
 ---
 
-<div class="sweep-block" id="visibility-sweep" data-visibility-curve>
+<div class="sweep-block" data-visibility-curve>
   <div class="sweep-head">
     <div>
-      <p class="eyebrow">Equal-rate burst sweep</p>
-      <h3 class="sweep-title">Visibility lag across ingest rates (100 to 40,000 spans/s)</h3>
+      <p class="eyebrow">Equal-rate 120-second burst sweep</p>
+      <h3 class="sweep-title">Under 29 ms from 100 to 40,000 spans/s</h3>
       <p class="muted sweep-lede">
         Identical {sweep.holdSecs}-second burst sent to every product with no visibility timeout ({sweep.runs} run per rate, clean reset between points).
-        cetra stays under 29 ms with zero errors all the way to 40,000 spans/s.
+        Click any rate column or pill below to inspect exact lag, achieved throughput, and errors.
       </p>
     </div>
-    <div class="scale-toggle" role="group" aria-label="Vertical axis scale">
-      <button type="button" class="scale-btn" data-curve-scale="log" aria-pressed="true">Log Y</button>
-      <button type="button" class="scale-btn" data-curve-scale="linear" aria-pressed="false">Linear Y</button>
+    <div class="sweep-actions">
+      <div class="scale-toggle" role="group" aria-label="Vertical axis scale">
+        <button type="button" class="scale-btn" data-curve-scale="log" aria-pressed="true">Log Y</button>
+        <button type="button" class="scale-btn" data-curve-scale="linear" aria-pressed="false">Linear Y</button>
+      </div>
+      <button type="button" class="replay-btn" data-curve-replay>Replay draw</button>
     </div>
   </div>
 
   <div class="sweep-legend" aria-label="Chart legend">
     {
       products.map((p) => (
-        <span class="legend-item">
+        <span class="legend-item" data-series-id={p.id}>
           <span class="legend-swatch" style={`background: ${COLORS[p.id] ?? "#a8a29e"}`} aria-hidden="true" />
           <span>{p.name}</span>
         </span>
@@ -230,9 +238,10 @@ const payloadJson = JSON.stringify({
 
       {
         seriesPaths.map((s) => (
-          <g>
+          <g class="series-group" data-series-id={s.product.id}>
             {s.ours && (
               <path
+                class="draw-path"
                 d={s.d}
                 fill="none"
                 stroke="rgb(45 212 191 / 0.24)"
@@ -242,7 +251,7 @@ const payloadJson = JSON.stringify({
               />
             )}
             {s.cliff && (
-              <g>
+              <g class="cliff-mark">
                 <line
                   x1={s.cliff.fromX.toFixed(1)}
                   y1={s.cliff.fromY.toFixed(1)}
@@ -261,6 +270,7 @@ const payloadJson = JSON.stringify({
               </g>
             )}
             <path
+              class="draw-path"
               d={s.d}
               fill="none"
               stroke={s.color}
@@ -305,7 +315,10 @@ const payloadJson = JSON.stringify({
   <div class="readouts" data-curve-readouts>
     {
       defaultCards.map((card) => (
-        <div class:list={["readout", card.ours && "readout--ours"]}>
+        <div
+          class:list={["readout", card.ours && "readout--ours"]}
+          data-product={card.product.id}
+        >
           <div class="readout-top">
             <span class="readout-name" style={`color: ${card.color}`}>{card.product.name}</span>
             <span class="readout-rate muted">{formatRateLabel(defaultRate)}</span>
@@ -326,7 +339,7 @@ const payloadJson = JSON.stringify({
 
 <style>
   .sweep-block {
-    margin-top: var(--space-7);
+    margin-top: var(--space-6);
     padding: var(--space-6);
     border: 1px solid var(--line-strong);
     border-radius: var(--radius-lg);
@@ -341,12 +354,19 @@ const payloadJson = JSON.stringify({
   }
   .sweep-title {
     margin-top: var(--space-1);
-    font-size: var(--text-lg);
+    font-size: var(--text-xl);
   }
   .sweep-lede {
     margin-top: var(--space-2);
     max-width: 66ch;
     font-size: var(--text-sm);
+  }
+  .sweep-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    flex-shrink: 0;
   }
   .scale-toggle {
     display: inline-flex;
@@ -354,7 +374,6 @@ const payloadJson = JSON.stringify({
     border-radius: 999px;
     border: 1px solid var(--line-strong);
     background: var(--band-bg);
-    flex-shrink: 0;
   }
   .scale-btn {
     font: inherit;
@@ -372,6 +391,21 @@ const payloadJson = JSON.stringify({
     color: var(--fg);
     font-weight: 600;
   }
+  .replay-btn {
+    font: inherit;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--accent);
+    background: transparent;
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
+    border-radius: 999px;
+    padding: 0.32rem 0.8rem;
+    cursor: pointer;
+    transition: background-color 0.15s ease;
+  }
+  .replay-btn:hover {
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+  }
   .sweep-legend {
     display: flex;
     flex-wrap: wrap;
@@ -383,6 +417,7 @@ const payloadJson = JSON.stringify({
     display: inline-flex;
     align-items: center;
     gap: 0.45rem;
+    transition: opacity 0.2s ease;
   }
   .legend-item--muted {
     color: var(--fg-muted);
@@ -407,6 +442,9 @@ const payloadJson = JSON.stringify({
     min-width: 560px;
     height: auto;
     user-select: none;
+  }
+  .svg-wrap :global(.series-group) {
+    transition: opacity 0.2s ease;
   }
   .svg-wrap :global(.col-hit) {
     cursor: pointer;
@@ -453,6 +491,7 @@ const payloadJson = JSON.stringify({
     border: 1px solid var(--line);
     border-radius: var(--radius);
     background: var(--band-bg);
+    transition: opacity 0.2s ease, border-color 0.2s ease;
   }
   .readouts :global(.readout--ours) {
     border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
@@ -530,6 +569,7 @@ const payloadJson = JSON.stringify({
     series: Record<string, SweepPoint[]>;
   }
 
+  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const root = document.querySelector<HTMLElement>("[data-visibility-curve]");
   const payloadEl = root?.querySelector<HTMLScriptElement>("[data-curve-payload]");
   if (root && payloadEl?.textContent) {
@@ -538,6 +578,7 @@ const payloadJson = JSON.stringify({
     const readoutsHost = root.querySelector<HTMLElement>("[data-curve-readouts]");
     const scaleBtns = Array.from(root.querySelectorAll<HTMLButtonElement>("[data-curve-scale]"));
     const rateBtns = Array.from(root.querySelectorAll<HTMLButtonElement>("[data-curve-pill]"));
+    const replayBtn = root.querySelector<HTMLButtonElement>("[data-curve-replay]");
 
     const W = 860;
     const H = 350;
@@ -549,8 +590,12 @@ const payloadJson = JSON.stringify({
     const maxLogX = Math.log10(data.rates[data.rates.length - 1]);
     const xOf = (r: number) => PAD.left + ((Math.log10(r) - minLogX) / (maxLogX - minLogX)) * PW;
 
-    const fmtNum = (n: number) => new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }).format(Math.round(n));
-    const fmtRate = (r: number) => (r >= 10_000 && r % 1000 === 0 ? `${r / 1000}k/s` : `${fmtNum(r)}/s`);
+    const fmtNum = (n: number) =>
+      new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }).format(Math.round(n));
+    const fmtTick = (r: number) =>
+      r >= 1000 ? `${(r / 1000).toFixed(r % 1000 === 0 ? 0 : 1)}k/s` : `${r}/s`;
+    const fmtRate = (r: number) =>
+      r >= 10_000 && r % 1000 === 0 ? `${r / 1000}k/s` : `${fmtNum(r)}/s`;
     const fmtErr = (n: number) => {
       if (n >= 100_000) return `${Math.round(n / 1000)}k`;
       if (n >= 1000) return `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k`;
@@ -561,7 +606,9 @@ const payloadJson = JSON.stringify({
         return ms >= 100 ? `${Math.round(ms)} ms` : `${(Math.round(ms * 10) / 10).toFixed(1)} ms`;
       }
       const secs = ms / 1000;
-      if (secs < 60) return `${secs >= 100 ? Math.round(secs) : (Math.round(secs * 10) / 10).toFixed(1)} s`;
+      if (secs < 60) {
+        return `${secs >= 100 ? Math.round(secs) : (Math.round(secs * 10) / 10).toFixed(1)} s`;
+      }
       const total = Math.round(secs);
       const mins = Math.floor(total / 60);
       const rem = total % 60;
@@ -573,7 +620,7 @@ const payloadJson = JSON.stringify({
 
     const LOG_MIN_Y = 5;
     const LOG_MAX_Y = 1_000_000;
-    const LIN_MAX_Y = 840_000; // 14 min
+    const LIN_MAX_Y = 840_000;
 
     const yOf = (ms: number) => {
       if (scale === "log") {
@@ -587,7 +634,26 @@ const payloadJson = JSON.stringify({
       return PAD.top + PH * (1 - clamped / LIN_MAX_Y);
     };
 
-    const render = () => {
+    const animatePaths = () => {
+      if (reduced || !svgHost) return;
+      const paths = Array.from(svgHost.querySelectorAll<SVGPathElement>(".draw-path"));
+      for (const path of paths) {
+        const len = path.getTotalLength();
+        path.style.transition = "none";
+        path.style.strokeDasharray = `${len}`;
+        path.style.strokeDashoffset = `${len}`;
+      }
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => {
+          for (const path of paths) {
+            path.style.transition = "stroke-dashoffset 1.35s cubic-bezier(0.22, 1, 0.36, 1)";
+            path.style.strokeDashoffset = "0";
+          }
+        });
+      });
+    };
+
+    const render = (shouldAnimate = false) => {
       const ticks =
         scale === "log"
           ? [
@@ -626,7 +692,7 @@ const payloadJson = JSON.stringify({
         const active = r === selectedRate;
         out += `<rect class="col-hit" data-curve-rate="${r}" x="${prevX.toFixed(1)}" y="${PAD.top}" width="${(nextX - prevX).toFixed(1)}" height="${PH}" fill="${active ? "rgb(45 212 191 / 0.09)" : "transparent"}" />`;
         out += `<line x1="${x.toFixed(1)}" y1="${PAD.top}" x2="${x.toFixed(1)}" y2="${PAD.top + PH}" stroke="${active ? "rgb(45 212 191 / 0.5)" : "rgb(255 255 255 / 0.05)"}" ${active ? 'stroke-dasharray="3 3"' : ""} />`;
-        out += `<text x="${x.toFixed(1)}" y="${H - 24}" text-anchor="middle" fill="${active ? "#2dd4bf" : "#a8a29e"}" font-weight="${active ? "700" : "400"}" font-size="12" font-family="var(--font-mono)">${fmtRate(r)}</text>`;
+        out += `<text x="${x.toFixed(1)}" y="${H - 24}" text-anchor="middle" fill="${active ? "#2dd4bf" : "#a8a29e"}" font-weight="${active ? "700" : "400"}" font-size="12" font-family="var(--font-mono)">${fmtTick(r)}</text>`;
       });
 
       out += `<text x="${PAD.left + PW / 2}" y="${H - 5}" text-anchor="middle" fill="#a8a29e" font-size="12">Offered ingest rate (spans/s, log scale · ${data.holdSecs} s burst)</text>`;
@@ -635,13 +701,19 @@ const payloadJson = JSON.stringify({
         const pts = data.series[prod.id] ?? [];
         const measured = pts
           .filter((p) => !p.rejected && p.ms !== undefined)
-          .map((p) => ({ rate: p.rate, ms: p.ms as number, x: xOf(p.rate), y: yOf(p.ms as number) }));
+          .map((p) => ({
+            rate: p.rate,
+            ms: p.ms as number,
+            x: xOf(p.rate),
+            y: yOf(p.ms as number),
+          }));
         const d = measured
           .map((p, i) => `${i === 0 ? "M" : "L"} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
           .join(" ");
 
+        out += `<g class="series-group" data-series-id="${prod.id}">`;
         if (prod.ours) {
-          out += `<path d="${d}" fill="none" stroke="rgb(45 212 191 / 0.24)" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" />`;
+          out += `<path class="draw-path" d="${d}" fill="none" stroke="rgb(45 212 191 / 0.24)" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" />`;
         }
 
         const firstRej = pts.find((p) => p.rejected);
@@ -653,12 +725,13 @@ const payloadJson = JSON.stringify({
           out += `<g transform="translate(${cx.toFixed(1)}, ${cy.toFixed(1)})"><circle r="7.5" fill="#1b1b1b" stroke="#fb7185" stroke-width="1.5" /><line x1="-3.2" y1="-3.2" x2="3.2" y2="3.2" stroke="#fb7185" stroke-width="2" /><line x1="3.2" y1="-3.2" x2="-3.2" y2="3.2" stroke="#fb7185" stroke-width="2" /></g>`;
         }
 
-        out += `<path d="${d}" fill="none" stroke="${prod.color}" stroke-width="${prod.ours ? 3 : 2.2}" stroke-linecap="round" stroke-linejoin="round" />`;
+        out += `<path class="draw-path" d="${d}" fill="none" stroke="${prod.color}" stroke-width="${prod.ours ? 3 : 2.2}" stroke-linecap="round" stroke-linejoin="round" />`;
 
         for (const pt of measured) {
           const sel = pt.rate === selectedRate;
           out += `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${sel ? 5.5 : prod.ours ? 4.2 : 3.4}" fill="${sel ? "#f5f5f4" : prod.color}" stroke="${prod.color}" stroke-width="${sel ? 2.2 : 1}" />`;
         }
+        out += "</g>";
       }
 
       out += "</svg>";
@@ -667,7 +740,7 @@ const payloadJson = JSON.stringify({
         svgHost.querySelectorAll<SVGElement>("[data-curve-rate]").forEach((el) => {
           el.addEventListener("click", () => {
             selectedRate = Number(el.dataset.curveRate ?? data.defaultRate);
-            render();
+            render(false);
           });
         });
       }
@@ -688,7 +761,7 @@ const payloadJson = JSON.stringify({
             const detail = pt
               ? `${fmtNum(pt.achieved)}/s achieved · ${pt.errors > 0 ? `${fmtErr(pt.errors)} errors` : "0 errors"}`
               : "";
-            return `<div class="readout${prod.ours ? " readout--ours" : ""}">
+            return `<div class="readout${prod.ours ? " readout--ours" : ""}" data-product="${prod.id}">
               <div class="readout-top">
                 <span class="readout-name" style="color: ${prod.color}">${prod.name}</span>
                 <span class="readout-rate muted">${fmtRate(selectedRate)}</span>
@@ -699,6 +772,8 @@ const payloadJson = JSON.stringify({
           })
           .join("");
       }
+
+      if (shouldAnimate) animatePaths();
     };
 
     for (const btn of scaleBtns) {
@@ -707,23 +782,39 @@ const payloadJson = JSON.stringify({
         for (const other of scaleBtns) {
           other.setAttribute("aria-pressed", String(other === btn));
         }
-        render();
+        render(true);
       });
     }
 
     for (const btn of rateBtns) {
       btn.addEventListener("click", () => {
         selectedRate = Number(btn.dataset.curvePill ?? data.defaultRate);
-        render();
+        render(false);
       });
     }
 
-    // Bind SSR column click listeners before first scale toggle.
+    replayBtn?.addEventListener("click", () => animatePaths());
+
     svgHost?.querySelectorAll<SVGElement>("[data-curve-rate]").forEach((el) => {
       el.addEventListener("click", () => {
         selectedRate = Number(el.dataset.curveRate ?? data.defaultRate);
-        render();
+        render(false);
       });
     });
+
+    if (!reduced && "IntersectionObserver" in window) {
+      let drawn = false;
+      const observer = new IntersectionObserver(
+        (entries) => {
+          if (!drawn && entries.some((entry) => entry.isIntersecting)) {
+            drawn = true;
+            observer.disconnect();
+            animatePaths();
+          }
+        },
+        { threshold: 0.25 },
+      );
+      observer.observe(root);
+    }
   }
 </script>

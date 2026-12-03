@@ -52,7 +52,7 @@ import { textProblems } from "./compare.mjs";
  */
 
 export const UNITS = ["spans/s", "req/s", "ms", "s", "MiB", "services"];
-export const HEADLINE_COUNT = 5;
+export const HEADLINE_COUNT = 6;
 export const HOME_COUNT = 3;
 /** A headline lead must still read above "1×" once rounded to one decimal. */
 export const MIN_HEADLINE_LEAD = 1.05;

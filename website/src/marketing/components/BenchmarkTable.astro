@@ -1,5 +1,11 @@
 ---
-import { formatEntry, formatRange, type loadBenchmarks } from "../data/benchmarks.mjs";
+import {
+  barPercent,
+  behind,
+  formatEntry,
+  formatRange,
+  type loadBenchmarks,
+} from "../data/benchmarks.mjs";
 
 type Benchmarks = ReturnType<typeof loadBenchmarks>;
 interface Props {
@@ -10,14 +16,14 @@ interface Props {
 const { group, results, products } = Astro.props;
 ---
 
-<div class="table-wrap" tabindex="0" role="region" aria-label={group.title}>
+<div class="table-wrap" tabindex="0" role="region" aria-label={group.title} data-bench-table>
   <table class="fact-table">
     <thead>
       <tr>
         <th scope="col">Test</th>
         {
           products.map((p) => (
-            <th scope="col" class:list={[p.id === "cetra" && "ours"]}>
+            <th scope="col" class:list={[p.id === "cetra" && "ours"]} data-col={p.id}>
               {p.name}
             </th>
           ))
@@ -26,39 +32,65 @@ const { group, results, products } = Astro.props;
     </thead>
     <tbody>
       {
-        results.map((r) => (
-          <tr>
-            <th scope="row">
-              {r.label}
-              <span class="method muted">{r.method}</span>
-            </th>
-            {products.map((p) => {
-              const v = r.values[p.id];
-              const range =
-                v && v.min !== undefined && v.max !== undefined
-                  ? formatRange(v.min, v.max, r.unit)
-                  : null;
-              return (
-                <td class:list={[p.id === "cetra" && "ours"]}>
-                  {v ? (
-                    <>
-                      {formatEntry(v, r.unit)}
-                      {range !== null && <span class="sub muted">range {range}</span>}
-                      {v.hits !== undefined && <span class="sub muted">{v.hits} returned</span>}
-                      {v.context !== undefined && <span class="sub muted">{v.context}</span>}
-                      {v.note !== undefined && <span class="sub muted">{v.note}</span>}
-                    </>
-                  ) : (
-                    <>
-                      <span aria-hidden="true">—</span>
-                      <span class="visually-hidden">not in this test</span>
-                    </>
-                  )}
-                </td>
-              );
-            })}
-          </tr>
-        ))
+        results.map((r) => {
+          const numeric = Object.values(r.values).flatMap((v) =>
+            v.value !== undefined ? [v.value] : [],
+          );
+          const rowMax = numeric.length > 0 ? Math.max(...numeric) : 1;
+          return (
+            <tr>
+              <th scope="row">
+                {r.label}
+                <span class="method muted">{r.method}</span>
+              </th>
+              {products.map((p) => {
+                const v = r.values[p.id];
+                const isOurs = p.id === "cetra";
+                const range =
+                  v && v.min !== undefined && v.max !== undefined
+                    ? formatRange(v.min, v.max, r.unit)
+                    : null;
+                const trail = behind(r, p.id);
+                const isTimeout = v?.timeoutSecs !== undefined;
+                const barW =
+                  v && v.value !== undefined ? barPercent(v.value, rowMax) : isTimeout ? 100 : 0;
+                return (
+                  <td class:list={[isOurs && "ours"]} data-col={p.id}>
+                    {v ? (
+                      <>
+                        <span class:list={["cell-val", isTimeout && "cell-val--timeout"]}>
+                          {formatEntry(v, r.unit)}
+                        </span>
+                        {barW > 0 && (
+                          <span class="micro-track" aria-hidden="true">
+                            <span
+                              class:list={[
+                                "micro-fill",
+                                isOurs && "micro-fill--ours",
+                                isTimeout && "micro-fill--timeout",
+                              ]}
+                              style={`width: ${barW}%`}
+                            />
+                          </span>
+                        )}
+                        {trail !== null && <span class="behind-pill">{trail}</span>}
+                        {range !== null && <span class="sub muted">range {range}</span>}
+                        {v.hits !== undefined && <span class="sub muted">{v.hits} returned</span>}
+                        {v.context !== undefined && <span class="sub muted">{v.context}</span>}
+                        {v.note !== undefined && <span class="sub muted">{v.note}</span>}
+                      </>
+                    ) : (
+                      <>
+                        <span aria-hidden="true">—</span>
+                        <span class="visually-hidden">not in this test</span>
+                      </>
+                    )}
+                  </td>
+                );
+              })}
+            </tr>
+          );
+        })
       }
     </tbody>
   </table>
@@ -70,7 +102,73 @@ const { group, results, products } = Astro.props;
     margin-top: var(--space-6);
   }
   table {
-    min-width: 640px;
+    min-width: 680px;
+  }
+  th[data-col],
+  td[data-col] {
+    transition: opacity 0.2s ease, background-color 0.2s ease;
+  }
+  th.ours,
+  td.ours {
+    background: color-mix(in srgb, var(--accent) 5%, transparent);
+  }
+  .cell-val {
+    display: block;
+    font-variant-numeric: tabular-nums;
+  }
+  .cell-val--timeout {
+    color: #fca5a5;
+  }
+  .micro-track {
+    display: block;
+    height: 4px;
+    width: 100%;
+    max-width: 8.5rem;
+    margin-top: 0.35rem;
+    border-radius: 999px;
+    background: var(--line);
+    overflow: hidden;
+  }
+  .micro-fill {
+    display: block;
+    height: 100%;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--fg-muted) 65%, transparent);
+    transform-origin: left center;
+    transition: transform 0.65s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .micro-fill--ours {
+    background: var(--accent);
+    box-shadow: 0 0 8px rgb(45 212 191 / 0.5);
+  }
+  .micro-fill--timeout {
+    background: repeating-linear-gradient(
+      -45deg,
+      rgb(251 113 133 / 0.55),
+      rgb(251 113 133 / 0.55) 4px,
+      rgb(251 113 133 / 0.16) 4px,
+      rgb(251 113 133 / 0.16) 8px
+    );
+  }
+  .table-wrap.is-armed .micro-fill {
+    transform: scaleX(0);
+    transition: none;
+  }
+  .table-wrap.is-armed.is-visible .micro-fill {
+    transform: scaleX(1);
+    transition: transform 0.65s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .behind-pill {
+    display: inline-block;
+    margin-top: 0.3rem;
+    padding: 0.08rem 0.45rem;
+    border-radius: 999px;
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
+    color: var(--fg-muted);
+    font-size: 0.7rem;
+    font-weight: 500;
+    line-height: 1.4;
   }
   .method,
   .sub {
@@ -84,11 +182,11 @@ const { group, results, products } = Astro.props;
     max-width: 14rem;
   }
   td {
-    /* Contains the absolutely positioned "not in this test" text, which would otherwise widen the page on phones. */
     position: relative;
     font-family: var(--font-mono);
     font-size: var(--text-xs);
     white-space: nowrap;
+    vertical-align: top;
   }
   .ours {
     color: var(--accent);
