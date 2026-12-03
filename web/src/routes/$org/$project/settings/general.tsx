@@ -160,7 +160,7 @@ function ProjectNameCard() {
           maxLength={48}
           error={(slugTouched ? slugClientError : undefined) ?? slugServerError}
           description="Part of every URL of this project. It can change until an API key is created for the project."
-          disabled={mutation.isPending}
+          disabled={!canEdit || mutation.isPending}
           onChange={(value) => {
             setSlug(value);
             setSlugTouched(true);
