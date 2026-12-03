@@ -11,7 +11,7 @@ import { ENTERPRISE, formatMoney, PLANS, SELF_HOSTED } from "./pricing.mjs";
 /**
  * @typedef {object} FeatureRow
  * @property {string} label
- * @property {string | null} doc docs page, e.g. "tracing/traces"; null only with `source`
+ * @property {string | null} doc docs page, e.g. "tracing/inspecting-traces"; null only with `source`
  * @property {string} [source] the decision that backs a row with no docs page, e.g. "D177"
  * @property {string} [claim] with `source`: a phrase of that decision's row that backs this row
  * @property {Cell[]} [cloud] Free, Starter, Pro, Enterprise; absent: not in the Cloud table
@@ -112,13 +112,13 @@ export const FEATURE_GROUPS = [
       },
       {
         label: "Annotation queues",
-        doc: "evaluation/annotation-queues",
+        doc: "evaluation/scores-and-annotation",
         cloud: ["1", "3", U, U],
         selfHosted: [U, U],
       },
       {
         label: "Issue sources",
-        doc: "evaluation/issues",
+        doc: "evaluation/online-evaluation-and-issues",
         cloud: ["1", "3", U, U],
         selfHosted: [U, U],
       },
@@ -128,8 +128,18 @@ export const FEATURE_GROUPS = [
     id: "tracing",
     title: "Tracing",
     rows: [
-      { label: "Trace tree and timeline", doc: "tracing/traces", cloud: ALL, selfHosted: BOTH },
-      { label: "Sessions and users", doc: "tracing/sessions", cloud: ALL, selfHosted: BOTH },
+      {
+        label: "Trace tree and timeline",
+        doc: "tracing/inspecting-traces",
+        cloud: ALL,
+        selfHosted: BOTH,
+      },
+      {
+        label: "Sessions and users",
+        doc: "tracing/sessions-and-users",
+        cloud: ALL,
+        selfHosted: BOTH,
+      },
       {
         label: "Cost and token tracking",
         doc: "tracing/cost-and-tokens",
@@ -138,12 +148,12 @@ export const FEATURE_GROUPS = [
       },
       {
         label: "Metadata, tags and environments",
-        doc: "tracing/metadata-and-tags",
+        doc: "tracing/metadata-tags-releases",
         cloud: ALL,
         selfHosted: BOTH,
       },
       { label: "Images, audio and files", doc: "tracing/media", cloud: ALL, selfHosted: BOTH },
-      { label: "Project dashboard", doc: "tracing/dashboard", cloud: ALL, selfHosted: BOTH },
+      { label: "Project dashboard", doc: "tracing/dashboards", cloud: ALL, selfHosted: BOTH },
     ],
   },
   {
@@ -152,19 +162,19 @@ export const FEATURE_GROUPS = [
     rows: [
       {
         label: "Filters, full-text search and saved views",
-        doc: "tracing/filters-and-search",
+        doc: "tracing/search-and-filters",
         cloud: ALL,
         selfHosted: BOTH,
       },
       {
         label: "SQL console with saved queries",
-        doc: "tracing/sql-console",
+        doc: "tracing/sql-analytics",
         cloud: ALL,
         selfHosted: BOTH,
       },
       {
         label: "Custom dashboards",
-        doc: "tracing/custom-dashboards",
+        doc: "tracing/dashboards",
         cloud: ALL,
         selfHosted: BOTH,
       },
@@ -189,19 +199,19 @@ export const FEATURE_GROUPS = [
       { label: "Webhook evaluators", doc: "evaluation/evaluators", cloud: ALL, selfHosted: BOTH },
       {
         label: "Evaluation rules on live traffic",
-        doc: "evaluation/online-rules",
+        doc: "evaluation/online-evaluation-and-issues",
         cloud: ALL,
         selfHosted: BOTH,
       },
       {
         label: "Spend caps per judge rule",
-        doc: "evaluation/online-rules",
+        doc: "evaluation/online-evaluation-and-issues",
         cloud: ALL,
         selfHosted: BOTH,
       },
       {
         label: "Scores from code, the API or the UI",
-        doc: "evaluation/scores",
+        doc: "evaluation/scores-and-annotation",
         cloud: ALL,
         selfHosted: BOTH,
       },
@@ -211,16 +221,21 @@ export const FEATURE_GROUPS = [
     id: "datasets",
     title: "Datasets and experiments",
     rows: [
-      { label: "Versioned datasets", doc: "evaluation/datasets", cloud: ALL, selfHosted: BOTH },
+      {
+        label: "Versioned datasets",
+        doc: "evaluation/datasets-and-experiments",
+        cloud: ALL,
+        selfHosted: BOTH,
+      },
       {
         label: "Datasets from production traces",
-        doc: "evaluation/datasets",
+        doc: "evaluation/datasets-and-experiments",
         cloud: ALL,
         selfHosted: BOTH,
       },
       {
         label: "Experiments, compared side by side and run in CI",
-        doc: "evaluation/experiments",
+        doc: "evaluation/datasets-and-experiments",
         cloud: ALL,
         selfHosted: BOTH,
       },
@@ -232,13 +247,13 @@ export const FEATURE_GROUPS = [
     rows: [
       {
         label: "Manual scoring of traces, spans and sessions",
-        doc: "evaluation/annotation",
+        doc: "evaluation/scores-and-annotation",
         cloud: ALL,
         selfHosted: BOTH,
       },
       {
         label: "Annotation queues",
-        doc: "evaluation/annotation-queues",
+        doc: "evaluation/scores-and-annotation",
         cloud: ALL,
         selfHosted: BOTH,
       },
@@ -250,19 +265,19 @@ export const FEATURE_GROUPS = [
     rows: [
       {
         label: "Prompt registry with versions and labels",
-        doc: "evaluation/prompts",
+        doc: "evaluation/prompts-and-playground",
         cloud: ALL,
         selfHosted: BOTH,
       },
       {
         label: "Prompt fetch with cache and fallback",
-        doc: "evaluation/prompts",
+        doc: "evaluation/prompts-and-playground",
         cloud: ALL,
         selfHosted: BOTH,
       },
       {
         label: "Playground with four models side by side",
-        doc: "evaluation/playground",
+        doc: "evaluation/prompts-and-playground",
         cloud: ALL,
         selfHosted: BOTH,
       },
@@ -274,17 +289,22 @@ export const FEATURE_GROUPS = [
     rows: [
       {
         label: "Errors grouped into issues",
-        doc: "evaluation/issues",
+        doc: "evaluation/online-evaluation-and-issues",
         cloud: ALL,
         selfHosted: BOTH,
       },
       {
         label: "Issues from bad scores and user feedback",
-        doc: "evaluation/issues",
+        doc: "evaluation/online-evaluation-and-issues",
         cloud: ALL,
         selfHosted: BOTH,
       },
-      { label: "Regression detection", doc: "evaluation/issues", cloud: ALL, selfHosted: BOTH },
+      {
+        label: "Regression detection",
+        doc: "evaluation/online-evaluation-and-issues",
+        cloud: ALL,
+        selfHosted: BOTH,
+      },
       {
         label: "Alerts to Slack, email and webhooks",
         doc: "platform/alerts",
@@ -297,8 +317,13 @@ export const FEATURE_GROUPS = [
     id: "agents",
     title: "Agents and integrations",
     rows: [
-      { label: "MCP server for coding agents", doc: "platform/mcp", cloud: ALL, selfHosted: BOTH },
-      { label: "In-app AI assistant", doc: "platform/assistant", cloud: ALL, selfHosted: BOTH },
+      {
+        label: "MCP server for coding agents",
+        doc: "platform/ai-and-mcp",
+        cloud: ALL,
+        selfHosted: BOTH,
+      },
+      { label: "In-app AI assistant", doc: "platform/ai-and-mcp", cloud: ALL, selfHosted: BOTH },
       {
         label: "cetra-cli for setup and queries",
         doc: "reference/cetra-cli",
@@ -328,19 +353,19 @@ export const FEATURE_GROUPS = [
     rows: [
       {
         label: "Masking and content capture controls",
-        doc: "tracing/privacy-controls",
+        doc: "tracing/privacy-and-sampling",
         cloud: ALL,
         selfHosted: BOTH,
       },
       {
         label: "Deletion and GDPR erasure",
-        doc: "platform/deletion-and-retention",
+        doc: "platform/data-retention-and-deletion",
         cloud: ALL,
         selfHosted: BOTH,
       },
       {
         label: "Retention controls per project",
-        doc: "platform/deletion-and-retention",
+        doc: "platform/data-retention-and-deletion",
         cloud: [false, false, true, true],
         selfHosted: BOTH,
       },
@@ -358,14 +383,14 @@ export const FEATURE_GROUPS = [
     rows: [
       {
         label: "One binary, Docker, Compose or Helm",
-        doc: "self-hosting/install",
+        doc: "self-hosting/deploy",
         selfHosted: BOTH,
       },
-      { label: "S3-compatible storage", doc: "self-hosting/s3", selfHosted: BOTH },
-      { label: "Online backup and restore", doc: "self-hosting/backup", selfHosted: BOTH },
+      { label: "S3-compatible storage", doc: "self-hosting/configure", selfHosted: BOTH },
+      { label: "Online backup and restore", doc: "self-hosting/operate", selfHosted: BOTH },
       {
         label: "Sign-in with GitHub, Google or OpenID Connect",
-        doc: "self-hosting/authentication",
+        doc: "self-hosting/configure",
         selfHosted: BOTH,
       },
     ],
@@ -376,20 +401,25 @@ export const FEATURE_GROUPS = [
     rows: [
       {
         label: "Organizations, projects and roles",
-        doc: "platform/organizations",
+        doc: "platform/organizations-and-access",
         cloud: ALL,
         selfHosted: BOTH,
       },
-      { label: "API keys with rotation", doc: "platform/api-keys", cloud: ALL, selfHosted: BOTH },
+      {
+        label: "API keys with rotation",
+        doc: "platform/organizations-and-access",
+        cloud: ALL,
+        selfHosted: BOTH,
+      },
       {
         label: "Single sign-on per org (OpenID Connect)",
-        doc: "platform/sso",
+        doc: "platform/enterprise-sso-and-audit",
         cloud: TEAMS,
         selfHosted: LICENCE,
       },
       {
         label: "Enforce single sign-on for your domains",
-        doc: "platform/sso",
+        doc: "platform/enterprise-sso-and-audit",
         cloud: TEAMS,
         selfHosted: LICENCE,
       },
@@ -397,7 +427,7 @@ export const FEATURE_GROUPS = [
         // Self-hosted only for now: the cloud gets SAML for Enterprise orgs when the control
         // plane federates it (D-SA-3).
         label: "SAML 2.0 single sign-on",
-        doc: "platform/sso",
+        doc: "platform/enterprise-sso-and-audit",
         selfHosted: LICENCE,
       },
       {
@@ -408,13 +438,13 @@ export const FEATURE_GROUPS = [
       },
       {
         label: "Audit logs",
-        doc: "platform/audit-log",
+        doc: "platform/enterprise-sso-and-audit",
         cloud: [false, false, false, true],
         selfHosted: LICENCE,
       },
       {
         label: "SCIM provisioning",
-        doc: "platform/scim",
+        doc: "platform/enterprise-sso-and-audit",
         cloud: [false, false, false, true],
         selfHosted: LICENCE,
       },
@@ -438,7 +468,12 @@ export const FEATURE_GROUPS = [
     id: "support",
     title: "Support",
     rows: [
-      { label: "GitHub issues and email", doc: "help/support", cloud: ALL, selfHosted: BOTH },
+      {
+        label: "GitHub issues and email",
+        doc: "platform/troubleshooting-and-support",
+        cloud: ALL,
+        selfHosted: BOTH,
+      },
       {
         label: "Email support, reply within 2 business days",
         doc: "platform/plans-and-licence",
@@ -470,7 +505,7 @@ export const FEATURE_GROUPS = [
 ];
 
 /**
- * The docs URL of a row's page: "tracing/traces" → "/docs/tracing/traces/".
+ * The docs URL of a row's page: "tracing/inspecting-traces" → "/docs/tracing/inspecting-traces/".
  * @param {string} doc
  */
 export function docHref(doc) {

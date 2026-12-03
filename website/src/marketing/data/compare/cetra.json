@@ -7,7 +7,10 @@
   "facts": {
     "selfHostStack": {
       "value": "One binary and one data folder; S3-compatible storage optional",
-      "sources": ["/docs/get-started/run-cetra/", "/docs/self-hosting/s3/"],
+      "sources": [
+        "/docs/self-hosting/deploy/",
+        "/docs/self-hosting/configure/#s3-compatible-object-storage"
+      ],
       "status": "yes",
       "short": "One binary"
     },
@@ -31,37 +34,37 @@
     },
     "otel": {
       "value": "OTLP over HTTP and gRPC; reads OpenTelemetry GenAI and OpenInference attributes",
-      "sources": ["/docs/get-started/opentelemetry/"],
+      "sources": ["/docs/get-started/instrument/#5-sending-plain-opentelemetry"],
       "status": "yes",
       "short": "OTLP HTTP + gRPC"
     },
     "sql": {
       "value": "SQL console in the UI, plus SQL over the API and MCP",
-      "sources": ["/docs/tracing/sql-console/", "/docs/platform/mcp/"],
+      "sources": ["/docs/tracing/sql-analytics/", "/docs/platform/ai-and-mcp/"],
       "status": "yes",
       "short": "SQL console, API, MCP"
     },
     "mcp": {
       "value": "MCP server over streamable HTTP: traces, spans, SQL, prompts and issues",
-      "sources": ["/docs/platform/mcp/"],
+      "sources": ["/docs/platform/ai-and-mcp/"],
       "status": "yes",
       "short": "MCP: traces, SQL, prompts, issues"
     },
     "onlineEvals": {
       "value": "LLM judges and checks on live traces, with a filter, sampling and a spending cap",
-      "sources": ["/docs/evaluation/online-rules/"],
+      "sources": ["/docs/evaluation/online-evaluation-and-issues/"],
       "status": "yes",
       "short": "LLM judges and checks, spend cap"
     },
     "datasetsExperiments": {
       "value": "Versioned datasets; experiments run from the Python and TypeScript SDKs",
-      "sources": ["/docs/evaluation/datasets/", "/docs/evaluation/experiments/"],
+      "sources": ["/docs/evaluation/datasets-and-experiments/"],
       "status": "yes",
       "short": "Versioned datasets, SDK experiments"
     },
     "promptManagement": {
       "value": "Versioned prompts with labels, SDK fetch with a cache and a fallback, and a playground",
-      "sources": ["/docs/evaluation/prompts/", "/docs/evaluation/playground/"],
+      "sources": ["/docs/evaluation/prompts-and-playground/"],
       "status": "yes",
       "short": "Versions, labels, playground"
     },
@@ -73,25 +76,25 @@
     },
     "alerts": {
       "value": "Error rate, cost, latency, scores and issue occurrences, to Slack, email or a signed webhook",
-      "sources": ["/docs/platform/alerts/", "/docs/evaluation/issues/"],
+      "sources": ["/docs/platform/alerts/", "/docs/evaluation/online-evaluation-and-issues/"],
       "status": "yes",
       "short": "Slack, email, signed webhook"
     },
     "issueDetection": {
       "value": "Errors grouped by fingerprint; bad scores, feedback and topics clustered on your LLM connection",
-      "sources": ["/docs/evaluation/issues/"],
+      "sources": ["/docs/evaluation/online-evaluation-and-issues/"],
       "status": "yes",
       "short": "Fingerprints and topic clusters"
     },
     "annotationQueues": {
       "value": "Queues of traces, spans or sessions, with instructions, score forms and a lease per reviewer",
-      "sources": ["/docs/evaluation/annotation-queues/"],
+      "sources": ["/docs/evaluation/scores-and-annotation/"],
       "status": "yes",
       "short": "Queues with reviewer leases"
     },
     "assistant": {
       "value": "Chat in the UI on your own LLM connection; drafts filters, SQL, dashboards and evaluators",
-      "sources": ["/docs/platform/assistant/"],
+      "sources": ["/docs/platform/ai-and-mcp/"],
       "status": "yes",
       "short": "Chat on your own LLM connection"
     },

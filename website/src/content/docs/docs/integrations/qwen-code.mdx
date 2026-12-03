@@ -13,7 +13,7 @@ The captured run asked Qwen Code to print a file. Qwen Code's file-read tool nee
 
 ## Connect Qwen Code
 
-1. Create a project key with the `ingest` scope in the project's [API keys](/docs/platform/api-keys/) page. Copy the `sk-cetra-…` value.
+1. Create a project key with the `ingest` scope in the project's [API keys](/docs/platform/organizations-and-access/) page. Copy the `sk-cetra-…` value.
 2. Install the `cetra` binary and run this in a terminal, with `<SK_CETRA_KEY>` set to your key and `<CETRA_URL>` set to your server:
 
 ```bash
@@ -67,7 +67,7 @@ Each trace has these fields:
 - the person and the repository and branch, from the hook. Qwen Code puts no person on its spans;
 - `metadata.coding_agent` set to `qwen-code`.
 
-Use the [Coding agents dashboard template](/docs/tracing/custom-dashboards/) to see API-equivalent cost per person, repository, branch and session, and tool usage.
+Use the [Coding agents dashboard template](/docs/tracing/dashboards/) to see API-equivalent cost per person, repository, branch and session, and tool usage.
 
 ## Content
 
@@ -89,6 +89,6 @@ API-equivalent cost is what the same tokens would cost at API prices. If you use
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
-- [Sessions](/docs/tracing/sessions/): the calls of one Qwen Code session.
-- [Custom dashboards](/docs/tracing/custom-dashboards/): build your own cost views, or start from the Coding agents template.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
+- [Sessions](/docs/tracing/sessions-and-users/): the calls of one Qwen Code session.
+- [Custom dashboards](/docs/tracing/dashboards/): build your own cost views, or start from the Coding agents template.

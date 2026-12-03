@@ -3,7 +3,6 @@ title: BeeAI Framework
 description: "Trace BeeAI Framework agents with cetra from Python: agent runs, model calls and tools."
 ---
 
-import { Tabs, TabItem } from "@astrojs/starlight/components";
 import Backing from "../../../../components/Backing.astro";
 
 Trace BeeAI Framework agents with cetra from Python: agent runs, model calls and tools.
@@ -12,20 +11,11 @@ Trace BeeAI Framework agents with cetra from Python: agent runs, model calls and
 
 ## Install
 
-<Tabs syncKey="lang">
-  <TabItem label="Python">
-
 ```bash
 pip install "cetra-sdk[beeai]" beeai-framework
 ```
 
-  </TabItem>
-</Tabs>
-
 ## Set up
-
-<Tabs syncKey="lang">
-  <TabItem label="Python">
 
 {/* untested: calls OpenAI through BeeAI and needs OPENAI_API_KEY */}
 ```python
@@ -62,9 +52,6 @@ asyncio.run(main())
 cetra.flush()
 ```
 
-  </TabItem>
-</Tabs>
-
 ## What you get
 
 - The run is an `agent` span named after the agent, with the final answer as a second `agent` span and a `tool` span.
@@ -82,6 +69,6 @@ cetra.flush()
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
-- [Online rules](/docs/evaluation/online-rules/): score these traces automatically.
+- [Online rules](/docs/evaluation/online-evaluation-and-issues/): score these traces automatically.

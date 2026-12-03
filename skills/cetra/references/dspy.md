@@ -16,10 +16,16 @@ pip install "cetra-sdk[dspy]" dspy
 
 ```python
 import cetra
+import dspy
 
 cetra.init(instrument=["dspy"])
 
-# Configure and call your DSPy modules as usual. They are traced from here on.
+dspy.configure(lm=dspy.LM("openai/gpt-4o-mini"))
+predict = dspy.Predict("question -> answer")
+result = predict(question="What is the capital of France?")
+print(result.answer)
+
+cetra.flush()
 ```
 
 ## What you get
@@ -33,6 +39,6 @@ cetra reads the spans of the OpenInference DSPy instrumentation with the OpenInf
 
 ## Next
 
-- [Traces](https://cetra.sh/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Inspecting traces](https://cetra.sh/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](https://cetra.sh/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
-- [Online rules](https://cetra.sh/docs/evaluation/online-rules/): score these traces automatically.
+- [Online evaluation and issues](https://cetra.sh/docs/evaluation/online-evaluation-and-issues/): score these traces automatically.

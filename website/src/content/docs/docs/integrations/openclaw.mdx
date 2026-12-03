@@ -13,7 +13,7 @@ The captured run used `openclaw agent --local`. The page also covers a run throu
 
 ## Connect OpenClaw
 
-1. Create a project key with the `ingest` scope in the project's [API keys](/docs/platform/api-keys/) page. Copy the `sk-cetra-…` value.
+1. Create a project key with the `ingest` scope in the project's [API keys](/docs/platform/organizations-and-access/) page. Copy the `sk-cetra-…` value.
 2. Install the `cetra` binary and run this in a terminal, with `<SK_CETRA_KEY>` set to your key and `<CETRA_URL>` set to your server:
 
 ```bash
@@ -84,7 +84,7 @@ cetra drops OpenClaw's per-run usage total, `openclaw.model.usage`, and its cont
 
 Each trace has `metadata.coding_agent` set to `openclaw`. OpenClaw's spans carry no session id, so a run is one trace on its own. OpenClaw sends no repository, branch or person, because it has no hook.
 
-Use the [Coding agents dashboard template](/docs/tracing/custom-dashboards/) to see API-equivalent cost per run and tool usage.
+Use the [Coding agents dashboard template](/docs/tracing/dashboards/) to see API-equivalent cost per run and tool usage.
 
 ## API-equivalent cost
 
@@ -104,5 +104,5 @@ API-equivalent cost is what the same tokens would cost at API prices. If you use
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
-- [Custom dashboards](/docs/tracing/custom-dashboards/): build your own cost views, or start from the Coding agents template.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
+- [Custom dashboards](/docs/tracing/dashboards/): build your own cost views, or start from the Coding agents template.

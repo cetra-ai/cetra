@@ -36,22 +36,22 @@ pub(crate) enum Agent {
     GeminiCli,
     #[value(name = "copilot")]
     Copilot,
-    /// Pi: its extension file is written by setup; no hook (D-IN-28 item 9).
+    /// Pi: its extension file is written by setup; no hook.
     #[value(name = "pi")]
     Pi,
-    /// Qwen Code: a Gemini CLI fork, set up like Gemini CLI (D-IN-28 item 7).
+    /// Qwen Code: a Gemini CLI fork, set up like Gemini CLI.
     #[value(name = "qwen-code")]
     QwenCode,
-    /// OpenClaw: setup installs its diagnostics plugin and merges its config (D-IN-28 items 5, 6).
+    /// OpenClaw: setup installs its diagnostics plugin and merges its config.
     #[value(name = "openclaw")]
     OpenClaw,
-    /// OpenCode: cetra's plugin and its config file are written by setup; no hook (D-IN-29).
+    /// OpenCode: cetra's plugin and its config file are written by setup; no hook.
     #[value(name = "opencode")]
     OpenCode,
-    /// Goose: setup prints its environment lines; no hook (D-IN-29).
+    /// Goose: setup prints its environment lines; no hook.
     #[value(name = "goose")]
     Goose,
-    /// Oh My Pi: setup writes its .env lines; no hook (D-IN-29).
+    /// Oh My Pi: setup writes its .env lines; no hook.
     #[value(name = "oh-my-pi")]
     OhMyPi,
 }

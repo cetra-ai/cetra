@@ -161,11 +161,7 @@ export function checkDarkModeOptOut(html) {
  * The findings for one built page, as messages (without the route).
  * `distFiles` holds the built paths, e.g. "/docs/index.html".
  */
-export function checkPage(
-  route,
-  html,
-  { noindex, distFiles = new Set(), launched = LAUNCHED, skipDocsLinks = false },
-) {
+export function checkPage(route, html, { noindex, distFiles = new Set(), launched = LAUNCHED }) {
   const findings = [];
   const stripped = stripBlocks(html);
 
@@ -227,7 +223,6 @@ export function checkPage(
     // From launch on, / is the homepage and its links are checked like any other.
     if (!launched && (href === "/" || href.startsWith("/#"))) continue;
     const path = href.replace(/[?#].*$/, "");
-    if (skipDocsLinks && (path === "/docs" || path.startsWith("/docs/"))) continue;
     const built = path.endsWith("/") ? distFiles.has(`${path}index.html`) : distFiles.has(path);
     if (!built) findings.push(`broken internal link: ${href}`);
   }
@@ -368,12 +363,7 @@ function run() {
       continue;
     }
     const html = readFileSync(file, "utf8");
-    // TODO(docs-rewrite M7): remove skipDocsLinks once marketing -> /docs/ links are reconciled.
-    for (const message of checkPage(route, html, {
-      noindex: isNoindex(route),
-      distFiles,
-      skipDocsLinks: true,
-    })) {
+    for (const message of checkPage(route, html, { noindex: isNoindex(route), distFiles })) {
       findings.push(`${route}: ${message}`);
     }
     const weight = pageWeight(html, readAsset);

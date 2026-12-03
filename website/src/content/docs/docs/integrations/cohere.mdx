@@ -3,7 +3,6 @@ title: Cohere
 description: "Trace Cohere chat calls with cetra from Python, with the OpenInference Cohere instrumentation."
 ---
 
-import { Tabs, TabItem } from "@astrojs/starlight/components";
 import Backing from "../../../../components/Backing.astro";
 
 Trace Cohere chat calls with cetra from Python, with the OpenInference Cohere instrumentation.
@@ -12,20 +11,11 @@ Trace Cohere chat calls with cetra from Python, with the OpenInference Cohere in
 
 ## Install
 
-<Tabs syncKey="lang">
-  <TabItem label="Python">
-
 ```bash
 pip install "cetra-sdk[cohere]" cohere
 ```
 
-  </TabItem>
-</Tabs>
-
 ## Set up
-
-<Tabs syncKey="lang">
-  <TabItem label="Python">
 
 {/* untested: calls Cohere and needs COHERE_API_KEY */}
 ```python
@@ -46,9 +36,6 @@ print(response.message.content[0].text)
 cetra.flush()
 ```
 
-  </TabItem>
-</Tabs>
-
 ## What you get
 
 - Each chat call is an `llm` span with the provider `cohere`.
@@ -64,6 +51,6 @@ cetra.flush()
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
 - [Custom model prices](/docs/tracing/cost-and-tokens/#custom-model-prices): price a model the built-in prices do not cover.

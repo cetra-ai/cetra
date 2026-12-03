@@ -3,7 +3,6 @@ title: Groq
 description: "Trace Groq model calls with cetra from Python, through the Groq SDK or the OpenAI client."
 ---
 
-import { Tabs, TabItem } from "@astrojs/starlight/components";
 import Backing from "../../../../components/Backing.astro";
 
 Trace Groq model calls with cetra from Python, through the Groq SDK or the OpenAI client.
@@ -12,20 +11,11 @@ Trace Groq model calls with cetra from Python, through the Groq SDK or the OpenA
 
 ## Install
 
-<Tabs syncKey="lang">
-  <TabItem label="Python">
-
 ```bash
 pip install "cetra-sdk[groq]" groq
 ```
 
-  </TabItem>
-</Tabs>
-
 ## Set up
-
-<Tabs syncKey="lang">
-  <TabItem label="Python">
 
 {/* untested: calls Groq and needs GROQ_API_KEY */}
 ```python
@@ -45,9 +35,6 @@ print(response.choices[0].message.content)
 
 cetra.flush()
 ```
-
-  </TabItem>
-</Tabs>
 
 ## Through the OpenAI client
 
@@ -86,6 +73,6 @@ cetra.flush()
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
 - [Custom model prices](/docs/tracing/cost-and-tokens/#custom-model-prices): price a model the built-in prices do not cover.

@@ -20,10 +20,24 @@ pip install "cetra-sdk[crewai]" crewai
 {/* untested: needs cetra-sdk[crewai] and a model key */}
 ```python
 import cetra
+from crewai import Agent, Crew, Task
 
 cetra.init(instrument=["crewai"])
 
-# Build and run your crew as usual. CrewAI runs are traced from here on.
+researcher = Agent(
+    role="Researcher",
+    goal="Answer the question concisely.",
+    backstory="Helpful research assistant.",
+)
+task = Task(
+    description="Summarize why OpenTelemetry helps debug AI agents.",
+    expected_output="Two sentences.",
+    agent=researcher,
+)
+crew = Crew(agents=[researcher], tasks=[task])
+crew.kickoff()
+
+cetra.flush()
 ```
 
 ## What you get
@@ -37,6 +51,6 @@ cetra reads the spans of the OpenInference CrewAI instrumentation with the OpenI
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Inspecting traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
-- [Online rules](/docs/evaluation/online-rules/): score these traces automatically.
+- [Online evaluation and issues](/docs/evaluation/online-evaluation-and-issues/): score these traces automatically.

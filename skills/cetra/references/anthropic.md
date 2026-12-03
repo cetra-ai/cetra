@@ -46,13 +46,9 @@ cetra.flush()
 import { init } from "@cetra-ai/sdk";
 import { anthropic } from "@cetra-ai/sdk/anthropic";
 import Anthropic from "@anthropic-ai/sdk";
-```
 
-```ts
 init({ apiKey: process.env.CETRA_API_KEY, instrument: [anthropic(Anthropic)] });
-```
 
-```ts
 const client = new Anthropic();
 await client.messages.create({
   model: "claude-sonnet-4-5",
@@ -73,7 +69,7 @@ await client.messages.create({
 
 Claude Managed Agents is Anthropic's hosted agent product, in beta: a session runs in a sandbox hosted by Anthropic (or self-hosted), and the model calls are made from Anthropic's servers, not from your app. The session spans are exported by the Claude Platform from Anthropic's servers to an OpenTelemetry destination an admin sets; your app sends nothing for them. Anthropic's documentation names the session spans `anthropic.session.turn`, `anthropic.model_request` and `anthropic.tool_use`, among others. This route is setup only: it was not run against cetra, because a session needs Anthropic's real Sessions API.
 
-Adding a destination needs the Console admin role, or the Admin API (`POST /v1/organizations/telemetry_destinations`). Point it at cetra as a "Custom" destination: the endpoint is a hostname on port 443, not an IP address, and Anthropic's API appends `/v1/traces` itself and sends gzip-compressed protobuf, which cetra accepts. Add a header `Authorization: Bearer sk-cetra-…` with your cetra API key, and set the destination's content mode to full content if you want prompts, messages and tool arguments recorded; the default, `metadata_only`, records no content. [Send OpenTelemetry](https://cetra.sh/docs/get-started/opentelemetry/) describes cetra's side of the endpoint.
+Adding a destination needs the Console admin role, or the Admin API (`POST /v1/organizations/telemetry_destinations`). Point it at cetra as a "Custom" destination: the endpoint is a hostname on port 443, not an IP address, and Anthropic's API appends `/v1/traces` itself and sends gzip-compressed protobuf, which cetra accepts. Add a header `Authorization: Bearer sk-cetra-…` with your cetra API key, and set the destination's content mode to full content if you want prompts, messages and tool arguments recorded; the default, `metadata_only`, records no content. [Send OpenTelemetry](https://cetra.sh/docs/get-started/instrument/) describes cetra's side of the endpoint.
 
 Because the spans leave from Anthropic's servers, cetra's endpoint must be reachable from the public internet: the hostname must resolve to a public IP. It must answer within 5 s for TLS and headers, and within 10 s in total. A `3xx` response disables the destination, and so do 24 hours of failed deliveries.
 
@@ -89,6 +85,6 @@ Because the spans leave from Anthropic's servers, cetra's endpoint must be reach
 
 ## Next
 
-- [Traces](https://cetra.sh/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](https://cetra.sh/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](https://cetra.sh/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
-- [Online rules](https://cetra.sh/docs/evaluation/online-rules/): score these traces automatically.
+- [Online rules](https://cetra.sh/docs/evaluation/online-evaluation-and-issues/): score these traces automatically.

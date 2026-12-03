@@ -47,13 +47,9 @@ cetra.flush()
 import { init } from "@cetra-ai/sdk";
 import { openai } from "@cetra-ai/sdk/openai";
 import OpenAI from "openai";
-```
 
-```ts
 init({ apiKey: process.env.CETRA_API_KEY, instrument: [openai(OpenAI)] });
-```
 
-```ts
 const client = new OpenAI();
 await client.chat.completions.create({
   model: "gpt-4o-mini",
@@ -77,6 +73,6 @@ await client.chat.completions.create({
 
 ## Next
 
-- [Traces](https://cetra.sh/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](https://cetra.sh/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](https://cetra.sh/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
-- [Online rules](https://cetra.sh/docs/evaluation/online-rules/): score these traces automatically.
+- [Online rules](https://cetra.sh/docs/evaluation/online-evaluation-and-issues/): score these traces automatically.

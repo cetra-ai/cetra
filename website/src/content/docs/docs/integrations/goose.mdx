@@ -11,7 +11,7 @@ This page shows how to send Goose's traces to cetra with `cetra agents setup goo
 
 ## Connect Goose
 
-1. Create a project key with the `ingest` scope in the project's [API keys](/docs/platform/api-keys/) page. Copy the `sk-cetra-…` value.
+1. Create a project key with the `ingest` scope in the project's [API keys](/docs/platform/organizations-and-access/) page. Copy the `sk-cetra-…` value.
 2. Install the `cetra` binary and run this in a terminal, with `<SK_CETRA_KEY>` set to your key and `<CETRA_URL>` set to your server:
 
 ```bash
@@ -56,7 +56,7 @@ Each trace has these fields:
 
 Goose sends no repository, branch or person, because it has no hook. cetra gets none of them for Goose traces.
 
-Use the [Coding agents dashboard template](/docs/tracing/custom-dashboards/) to see API-equivalent cost per session and tool usage.
+Use the [Coding agents dashboard template](/docs/tracing/dashboards/) to see API-equivalent cost per session and tool usage.
 
 ## Content
 
@@ -78,6 +78,6 @@ API-equivalent cost is what the same tokens would cost at API prices. If you use
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
-- [Sessions](/docs/tracing/sessions/): the calls of one Goose session.
-- [Custom dashboards](/docs/tracing/custom-dashboards/): build your own cost views, or start from the Coding agents template.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
+- [Sessions](/docs/tracing/sessions-and-users/): the calls of one Goose session.
+- [Custom dashboards](/docs/tracing/dashboards/): build your own cost views, or start from the Coding agents template.

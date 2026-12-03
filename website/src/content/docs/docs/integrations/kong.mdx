@@ -38,7 +38,7 @@ services:
             Authorization: Bearer <SK_CETRA_KEY>
 ```
 
-Point `traces_endpoint` at the host cetra runs on, and replace `<SK_CETRA_KEY>` with your `sk-cetra-…` API key. See [Send OpenTelemetry](/docs/get-started/opentelemetry/).
+Point `traces_endpoint` at the host cetra runs on, and replace `<SK_CETRA_KEY>` with your `sk-cetra-…` API key. See [Send OpenTelemetry](/docs/get-started/instrument/).
 
 Start Kong with request tracing on and every request sampled:
 
@@ -63,6 +63,6 @@ export KONG_TRACING_SAMPLING_RATE=1
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
 - [Custom model prices](/docs/tracing/cost-and-tokens/#custom-model-prices): price a model the built-in prices do not cover.

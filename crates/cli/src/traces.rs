@@ -90,7 +90,7 @@ pub(crate) struct TraceListArgs {
     /// Project UUID or org-slug/project-slug.
     #[arg(long, env = "CETRA_PROJECT", value_name = "PROJECT")]
     pub(crate) project: String,
-    /// Filter DSL over the traces view (spec 05), for example "status = 'error'".
+    /// Filter DSL over the traces view, for example "status = 'error'".
     #[arg(long, value_name = "DSL")]
     pub(crate) filter: Option<String>,
     /// Full-text search over span input, output, name and system instructions.

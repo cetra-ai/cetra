@@ -11,7 +11,7 @@ This page shows how to send Claude Code's traces to cetra with `cetra agents set
 
 ## Connect Claude Code
 
-1. Create a project key with the `ingest` scope in the project's [API keys](/docs/platform/api-keys/) page. Copy the `sk-cetra-…` value.
+1. Create a project key with the `ingest` scope in the project's [API keys](/docs/platform/organizations-and-access/) page. Copy the `sk-cetra-…` value.
 2. Install the `cetra` binary and run this in a terminal, with `<SK_CETRA_KEY>` set to your key and `<CETRA_URL>` set to your server:
 
 ```bash
@@ -55,7 +55,7 @@ Each trace has these fields:
 - the person: the account email Claude Code sends when you sign in to a Claude account, else the email the hook sent, else your account id. Claude Code's anonymous install id is used only when no other source is set;
 - `metadata.coding_agent` set to `claude-code`, and `metadata.repository` and `metadata.branch` when they are known. The repository comes from the hook, or from Claude Code's own repository attribute. The branch comes from the hook only.
 
-Use the [Coding agents dashboard template](/docs/tracing/custom-dashboards/) to see API-equivalent cost per person, repository, branch and session, and tool usage. Every cost in it is labelled API-equivalent cost (see API-equivalent cost below).
+Use the [Coding agents dashboard template](/docs/tracing/dashboards/) to see API-equivalent cost per person, repository, branch and session, and tool usage. Every cost in it is labelled API-equivalent cost (see API-equivalent cost below).
 
 ## Content
 
@@ -109,6 +109,6 @@ Replace `<CETRA_URL>` with your server's URL and `<SK_CETRA_KEY>` with your `sk-
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
-- [Sessions](/docs/tracing/sessions/): the turns of one Claude Code session.
-- [Custom dashboards](/docs/tracing/custom-dashboards/): build your own cost views, or start from the Coding agents template.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
+- [Sessions](/docs/tracing/sessions-and-users/): the turns of one Claude Code session.
+- [Custom dashboards](/docs/tracing/dashboards/): build your own cost views, or start from the Coding agents template.

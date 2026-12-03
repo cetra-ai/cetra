@@ -12,4 +12,4 @@ npx @cetra-ai/cli@latest init
 - `cetra-cli query` runs a SQL query on the linked project.
 - `cetra-cli login` signs in again and saves a new token.
 
-Read the full guide at [cetra.sh/docs/get-started/coding-agent](https://cetra.sh/docs/get-started/coding-agent/).
+Read the full guide at [cetra.sh/docs/get-started/quickstart](https://cetra.sh/docs/get-started/quickstart/).

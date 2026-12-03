@@ -29,7 +29,7 @@ export OTEL_LOGS_EXPORTER=none
 aigw run config.yaml --admin-port <ADMIN_PORT>
 ```
 
-Use your `sk-cetra-…` key for `$CETRA_API_KEY`. See [Send OpenTelemetry](/docs/get-started/opentelemetry/).
+Use your `sk-cetra-…` key for `$CETRA_API_KEY`. See [Send OpenTelemetry](/docs/get-started/instrument/).
 
 The configuration file holds Gateway API resources: a `Gateway` with a listener, an `AIGatewayRoute` that routes to an `AIServiceBackend` with `schema: OpenAI` (or `Anthropic` for the Messages API route), and a `BackendSecurityPolicy` that carries the provider's API key. Start from aigw's own example configurations.
 
@@ -60,6 +60,6 @@ aigw reports no cost, so cetra computes it from the token counts and the built-i
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
 - [Custom model prices](/docs/tracing/cost-and-tokens/#custom-model-prices): price a model the built-in prices do not cover.

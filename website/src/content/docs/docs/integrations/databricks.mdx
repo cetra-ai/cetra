@@ -53,20 +53,14 @@ cetra.flush()
   </TabItem>
   <TabItem label="TypeScript">
 
-{/* untested: the imports of the example below */}
+{/* untested: calls Databricks and needs DATABRICKS_TOKEN */}
 ```ts
 import { init } from "@cetra-ai/sdk";
 import { openai } from "@cetra-ai/sdk/openai";
 import OpenAI from "openai";
-```
 
-{/* example:integration-openai */}
-```ts
 init({ apiKey: process.env.CETRA_API_KEY, instrument: [openai(OpenAI)] });
-```
 
-{/* untested: calls Databricks and needs DATABRICKS_TOKEN */}
-```ts
 const client = new OpenAI({ baseURL: "https://<WORKSPACE_HOST>/serving-endpoints", apiKey: process.env.DATABRICKS_TOKEN });
 await client.chat.completions.create({
   model: "databricks-claude-sonnet-4-5",
@@ -94,6 +88,6 @@ await client.chat.completions.create({
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
 - [Custom model prices](/docs/tracing/cost-and-tokens/#custom-model-prices): price a model the built-in prices do not cover.

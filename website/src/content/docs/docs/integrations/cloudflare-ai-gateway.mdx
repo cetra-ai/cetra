@@ -56,20 +56,14 @@ cetra.flush()
   </TabItem>
   <TabItem label="TypeScript">
 
-{/* untested: the imports of the example below */}
+{/* untested: calls the Cloudflare AI Gateway and needs OPENAI_API_KEY */}
 ```ts
 import { init } from "@cetra-ai/sdk";
 import { openai } from "@cetra-ai/sdk/openai";
 import OpenAI from "openai";
-```
 
-{/* example:integration-openai */}
-```ts
 init({ apiKey: process.env.CETRA_API_KEY, instrument: [openai(OpenAI)] });
-```
 
-{/* untested: calls the Cloudflare AI Gateway and needs OPENAI_API_KEY */}
-```ts
 const client = new OpenAI({
   baseURL: "https://gateway.ai.cloudflare.com/v1/<ACCOUNT_TAG>/<GATEWAY>/openai",
   apiKey: process.env.OPENAI_API_KEY,
@@ -109,6 +103,6 @@ Setup only: no recorded export exists and cetra has not verified this route. The
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
 - [Custom model prices](/docs/tracing/cost-and-tokens/#custom-model-prices): price a model the built-in prices do not cover.

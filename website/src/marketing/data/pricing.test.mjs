@@ -134,8 +134,7 @@ test("suggested plan", () => {
   assert.equal(suggestedPlan(100_001), starter);
 });
 
-// TODO(docs-rewrite M7): re-enable after reconciling plans-and-licence.
-test.skip("licence features match the docs", () => {
+test("licence features match the docs", () => {
   const mdx = readFileSync(
     new URL("../../content/docs/docs/platform/plans-and-licence.mdx", import.meta.url),
     "utf8",
@@ -155,8 +154,7 @@ test.skip("licence features match the docs", () => {
   assert.equal(SELF_HOSTED.licence.features.length, 6);
 });
 
-// TODO(docs-rewrite M7): re-enable after reconciling plans-and-licence.
-test.skip("licence support matches D197 and the docs", () => {
+test("licence support matches D197 and the docs", () => {
   const d197 = decisions.split("\n").find((line) => line.startsWith("| D197 |"));
   assert.ok(
     d197?.includes(`"${SELF_HOSTED.licence.support}."`),

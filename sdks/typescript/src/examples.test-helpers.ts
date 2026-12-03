@@ -11,14 +11,9 @@
  * tsconfig.test.json only.
  */
 
-import Anthropic from "@anthropic-ai/sdk";
-import * as callbacksManager from "@langchain/core/callbacks/manager";
 import OpenAI from "openai";
 
-import { aiTelemetry } from "./ai.js";
-import { anthropic } from "./anthropic.js";
 import { withContext } from "./context.js";
-import { langchain } from "./langchain.js";
 import { withLlmSpan } from "./llm.js";
 import { openai } from "./openai.js";
 import { flush, init } from "./runtime.js";
@@ -64,33 +59,14 @@ export function withContextExample(): void {
 }
 
 // example:score
-export function scoreExample(): string | undefined {
-  // The returned id is yours to keep: pass it back as `scoreId` to update.
-  const id = score({ name: "helpful", value: 0.8, sessionId: "chat-42", reason: "human review" });
-  return id;
-}
-
-// example:ai-telemetry
-export function aiTelemetryExample(): void {
-  // Pass `telemetry` as `experimental_telemetry` to the Vercel AI SDK; the
-  // tracer it hands out is the cetra one, so AI spans land in cetra.
-  const telemetry = aiTelemetry({ sessionId: "chat-42", functionId: "chat" });
-  telemetry.tracer?.startSpan("ai.chat").end();
+export function scoreExample(): void {
+  // The returned id can be passed back as `scoreId` to update the score later.
+  score({ name: "helpful", value: 0.8, sessionId: "chat-42", reason: "human review" });
 }
 
 // example:integration-openai
 export function integrationOpenai(): void {
   init({ apiKey: process.env.CETRA_API_KEY, instrument: [openai(OpenAI)] });
-}
-
-// example:integration-anthropic
-export function integrationAnthropic(): void {
-  init({ apiKey: process.env.CETRA_API_KEY, instrument: [anthropic(Anthropic)] });
-}
-
-// example:integration-langchain
-export function integrationLangchain(): void {
-  init({ apiKey: process.env.CETRA_API_KEY, instrument: [langchain(callbacksManager)] });
 }
 
 // example:quickstart-nested

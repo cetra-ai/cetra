@@ -3,7 +3,6 @@ title: TanStack AI
 description: "Trace TanStack AI chats with cetra from TypeScript, through OpenInference's TanStack AI middleware: the chat, its model calls and its tool calls."
 ---
 
-import { Tabs, TabItem } from "@astrojs/starlight/components";
 import Backing from "../../../../components/Backing.astro";
 
 cetra traces TanStack AI chats from TypeScript, through OpenInference's TanStack AI middleware: the chat, its model calls and its tool calls.
@@ -12,22 +11,13 @@ cetra traces TanStack AI chats from TypeScript, through OpenInference's TanStack
 
 ## Install
 
-<Tabs syncKey="lang">
-  <TabItem label="TypeScript">
-
 ```bash
 npm install @tanstack/ai @tanstack/ai-openai @arizeai/openinference-tanstack-ai @opentelemetry/api @opentelemetry/sdk-trace-node @opentelemetry/exporter-trace-otlp-proto zod
 ```
 
-  </TabItem>
-</Tabs>
-
 ## Set up
 
 The middleware emits through the tracer you give it. Register a tracer provider with an OTLP exporter pointed at cetra, and pass the middleware to `chat`. Set `CETRA_API_KEY` to your `sk-cetra-…` key; the OpenAI adapter reads `OPENAI_API_KEY`.
-
-<Tabs syncKey="lang">
-  <TabItem label="TypeScript">
 
 {/* untested: calls OpenAI through TanStack AI and needs CETRA_API_KEY and OPENAI_API_KEY */}
 ```ts
@@ -73,9 +63,6 @@ for await (const chunk of stream) {
 }
 ```
 
-  </TabItem>
-</Tabs>
-
 ## What you get
 
 With one tool call, a chat produces:
@@ -93,6 +80,6 @@ With one tool call, a chat produces:
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
-- [Online rules](/docs/evaluation/online-rules/): score these traces automatically.
+- [Online rules](/docs/evaluation/online-evaluation-and-issues/): score these traces automatically.

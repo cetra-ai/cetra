@@ -28,7 +28,7 @@ provider.add_span_processor(
 OpenAIInstrumentor().instrument(tracer_provider=provider)
 ```
 
-Replace `<SK_CETRA_KEY>` with your `sk-cetra-` API key. See [Send OpenTelemetry](https://cetra.sh/docs/get-started/opentelemetry/) for the endpoint and the ports.
+Replace `<SK_CETRA_KEY>` with your `sk-cetra-` API key. See [Send OpenTelemetry](https://cetra.sh/docs/get-started/instrument/) for the endpoint and the ports.
 
 ## What carries over
 
@@ -44,6 +44,6 @@ Replace `<SK_CETRA_KEY>` with your `sk-cetra-` API key. See [Send OpenTelemetry]
 
 ## Next
 
-- [Traces](https://cetra.sh/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](https://cetra.sh/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](https://cetra.sh/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
-- [Online rules](https://cetra.sh/docs/evaluation/online-rules/): score these traces automatically.
+- [Online rules](https://cetra.sh/docs/evaluation/online-evaluation-and-issues/): score these traces automatically.

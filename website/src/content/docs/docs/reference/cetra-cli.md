@@ -7,9 +7,11 @@ description: "Every cetra-cli command and option: init, query and login."
 
 Human text goes to stderr. With `--json`, the result goes to stdout, and it never contains a key or a token. Run `cetra-cli <command> --help` for the options.
 
+## Commands
+
 ### `cetra-cli init`
 
-Signs in, picks a project, writes the env file, the project link and the skill, and prints the prompt for your coding agent. With no server at `--url` on this machine, it starts a local one first. See [Set up with your coding agent](/docs/get-started/coding-agent/) for the steps.
+Signs in, picks a project, writes the env file, the project link and the skill, and prints the prompt for your coding agent. With no server at `--url` on this machine, it starts a local one first. See [Set up with your coding agent](/docs/get-started/quickstart/) for the steps.
 
 ```bash
 npx @cetra-ai/cli@latest init [--url <URL>] [--project <org/project>] [--dir <PATH>]

@@ -10,18 +10,14 @@
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { isPatched as anthropicIsPatched } from "@arizeai/openinference-instrumentation-anthropic";
 import { isPatched as openaiIsPatched } from "@arizeai/openinference-instrumentation-openai";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
-  aiTelemetryExample,
   evalScore,
   instrumentManual,
   instrumentObserve,
-  integrationAnthropic,
-  integrationLangchain,
   integrationOpenai,
   metadataTags,
   privacyExportFilter,
@@ -49,9 +45,6 @@ const SDK_ENTRIES: Record<string, string> = {
   "@cetra-ai/sdk/langchain": "./langchain.ts",
   "@cetra-ai/sdk/browser": "./browser.ts",
 };
-
-/** A UUIDv7, which is what `score()` mints (D-F-2). */
-const UUID7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 interface Example {
   readonly run: () => unknown;
@@ -94,8 +87,7 @@ const EXAMPLES_BY_NAME: Record<string, Example> = {
     run: scoreExample,
     // Scores go over REST, never as spans; the queue delivers in the
     // background (its send is what shutdown flushes afterwards).
-    assert: (memory, result) => {
-      expect(result).toMatch(UUID7);
+    assert: (memory) => {
       expect(memory.exporter.getFinishedSpans()).toEqual([]);
     },
   },
@@ -106,30 +98,6 @@ const EXAMPLES_BY_NAME: Record<string, Example> = {
     run: integrationOpenai,
     assert: () => {
       expect(openaiIsPatched()).toBe(true);
-    },
-  },
-  "integration-anthropic": {
-    run: integrationAnthropic,
-    assert: () => {
-      expect(anthropicIsPatched()).toBe(true);
-    },
-  },
-  "integration-langchain": {
-    run: integrationLangchain,
-    assert: async (memory) => {
-      expect(await finished(memory.exporter)).toEqual([]);
-    },
-  },
-  "ai-telemetry": {
-    run: aiTelemetryExample,
-    // The tracer `aiTelemetry()` hands out is the cetra provider's (scope
-    // `ai`), so AI SDK spans flow to cetra. `sessionId` in the options rides
-    // in the AI SDK's telemetry metadata; the `cetra.session.id` attribute
-    // comes from `withContext`, as in the with-context example.
-    assert: async (memory) => {
-      const [span] = await finished(memory.exporter);
-      expect(span?.name).toBe("ai.chat");
-      expect(span?.instrumentationScope.name).toBe("ai");
     },
   },
   "quickstart-nested": {

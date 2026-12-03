@@ -42,14 +42,7 @@ export default defineConfig({
       // CI checks out one commit; git dates would all be the same.
       lastUpdated: false,
       plugins: [
-        // TODO(docs-rewrite M7): remove exclude once Integrations and Reference outbound links are reconciled.
-        starlightLinksValidator({
-          exclude: ({ slug }) =>
-            slug === "docs/integrations" ||
-            slug.startsWith("docs/integrations/") ||
-            slug === "docs/reference" ||
-            slug.startsWith("docs/reference/"),
-        }),
+        starlightLinksValidator(),
         starlightLlmsTxt({
           projectName: "cetra",
           description:

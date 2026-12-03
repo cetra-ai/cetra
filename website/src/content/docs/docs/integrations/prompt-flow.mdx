@@ -29,7 +29,7 @@ export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:8080/v1/traces
 export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer <SK_CETRA_KEY>"
 ```
 
-Replace `<SK_CETRA_KEY>` with your `sk-cetra-…` API key. See [Send OpenTelemetry](/docs/get-started/opentelemetry/).
+Replace `<SK_CETRA_KEY>` with your `sk-cetra-…` API key. See [Send OpenTelemetry](/docs/get-started/instrument/).
 
 {/* untested: the fixture's program is the same shape with a tool call and a fake model; this sample needs OPENAI_API_KEY and a running cetra */}
 ```python
@@ -75,5 +75,5 @@ Each `@trace` function is one `span`, and each chat call inside a traced functio
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.

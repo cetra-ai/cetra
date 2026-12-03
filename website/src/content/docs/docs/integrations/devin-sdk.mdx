@@ -11,7 +11,7 @@ The SDK's tracing is in its `@cognition-ai/sdk/tracing` module. It needs no CLI 
 
 The app owns the OpenTelemetry setup, not the SDK:
 
-1. Create a tracer provider in your app, with an OTLP/HTTP exporter that points at your cetra server. Send the header `Authorization: Bearer <SK_CETRA_KEY>`, with `<SK_CETRA_KEY>` set to a key that has the `ingest` scope, from the project's [API keys](/docs/platform/api-keys/) page.
+1. Create a tracer provider in your app, with an OTLP/HTTP exporter that points at your cetra server. Send the header `Authorization: Bearer <SK_CETRA_KEY>`, with `<SK_CETRA_KEY>` set to a key that has the `ingest` scope, from the project's [API keys](/docs/platform/organizations-and-access/) page.
 2. Pass a tracer from that provider to `traceSessions`, from `@cognition-ai/sdk/tracing`, in the options of `createDevin`.
 
 The SDK README shows the tracer provider and `traceSessions`, but not the OTLP exporter. So this page gives no code for the exporter. Set it up with the OpenTelemetry documentation for your language.
@@ -30,5 +30,5 @@ The SDK records prompts by default, from every prompt path, including images and
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read a trace as a tree and a timeline.
-- [API keys](/docs/platform/api-keys/): create the `ingest` key the exporter sends.
+- [Traces](/docs/tracing/inspecting-traces/): read a trace as a tree and a timeline.
+- [API keys](/docs/platform/organizations-and-access/): create the `ingest` key the exporter sends.

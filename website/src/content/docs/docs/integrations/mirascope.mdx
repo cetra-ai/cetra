@@ -3,7 +3,6 @@ title: Mirascope
 description: "Trace Mirascope calls and tool loops with cetra from Python: ops traces, sessions, model calls and tool calls."
 ---
 
-import { Tabs, TabItem } from "@astrojs/starlight/components";
 import Backing from "../../../../components/Backing.astro";
 
 cetra traces Mirascope calls with its ops tracing: each traced function is a `chain` span, and each model call is an `llm` span.
@@ -12,22 +11,13 @@ cetra traces Mirascope calls with its ops tracing: each traced function is a `ch
 
 ## Install
 
-<Tabs syncKey="lang">
-  <TabItem label="Python">
-
 ```bash
 pip install cetra-sdk "mirascope[openai,ops]"
 ```
 
-  </TabItem>
-</Tabs>
-
 ## Set up
 
 Mirascope writes its spans to the tracer provider that you pass to `ops.configure`. Start cetra first and pass it cetra's tracer provider. Set `CETRA_API_KEY` to your `sk-cetra-…` key and `OPENAI_API_KEY` to your OpenAI key.
-
-<Tabs syncKey="lang">
-  <TabItem label="Python">
 
 {/* untested: calls OpenAI through Mirascope and needs CETRA_API_KEY and OPENAI_API_KEY */}
 ```python
@@ -72,9 +62,6 @@ with ops.session(id="sess-1"):
 cetra.flush()
 ```
 
-  </TabItem>
-</Tabs>
-
 ## What you get
 
 With one tool call inside one session, a run produces:
@@ -94,6 +81,6 @@ The `ops.session` ID becomes the session of the `@ops.trace` spans.
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
-- [Online rules](/docs/evaluation/online-rules/): score these traces automatically.
+- [Online rules](/docs/evaluation/online-evaluation-and-issues/): score these traces automatically.

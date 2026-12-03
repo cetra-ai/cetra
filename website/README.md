@@ -5,7 +5,7 @@ The cetra website (D-W-1): the landing page at `https://cetra.sh/` and the user 
 ## Where pages live
 
 - `src/pages/index.astro` is the homepage (the marketing site); its sections are in `src/marketing/home/`.
-- Documentation pages are `.md` or `.mdx` files under `src/content/docs/docs/`. The URL is the path: `src/content/docs/docs/tracing/sessions.mdx` is `/docs/tracing/sessions/`, and `index.mdx` is the directory's page.
+- Documentation pages are `.md` or `.mdx` files under `src/content/docs/docs/`. The URL is the path: `src/content/docs/docs/tracing/sessions-and-users.mdx` is `/docs/tracing/sessions-and-users/`, and `index.mdx` is the directory's page.
 
 ## Marketing pages
 
@@ -37,7 +37,7 @@ Lints, tests the scripts, type-checks, checks terms and descriptions, and builds
 
 1. Create the file under `src/content/docs/docs/` with `title` and a one-sentence `description` (under 160 characters) in the frontmatter.
 2. Add it to the topic's `items` in `astro.config.mjs`.
-3. Link to other pages with absolute paths and a trailing slash, for example `/docs/tracing/sessions/`. The build fails on a broken link or anchor, and on a relative link.
+3. Link to other pages with absolute paths and a trailing slash, for example `/docs/tracing/sessions-and-users/`. The build fails on a broken link or anchor, and on a relative link.
 4. Run `just check-docs`.
 
 ## Screenshots

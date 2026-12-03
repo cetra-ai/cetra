@@ -205,7 +205,7 @@ enum AdminCommand {
         #[command(subcommand)]
         command: EntitlementsCommand,
     },
-    /// An org's single sign-on (track P M5).
+    /// An org's single sign-on.
     OrgSso {
         #[command(subcommand)]
         command: OrgSsoCommand,
@@ -664,7 +664,7 @@ async fn backup_command(to: &Path, meta_only: bool, config: Option<&Path>) -> an
             ) =>
         {
             anyhow::bail!(
-                "no running cetra serve answers on {}; start it, or for a stopped server copy the data directory (https://cetra.sh/docs/self-hosting/backup/)",
+                "no running cetra serve answers on {}; start it, or for a stopped server copy the data directory (https://cetra.sh/docs/self-hosting/operate/#backup-and-restore)",
                 socket.display()
             );
         }
@@ -1567,7 +1567,7 @@ mod tests {
         let text = format!("{error:#}");
         assert!(text.contains("admin.sock"), "{text}");
         assert!(
-            text.contains("https://cetra.sh/docs/self-hosting/backup/"),
+            text.contains("https://cetra.sh/docs/self-hosting/operate/#backup-and-restore"),
             "{text}"
         );
     }

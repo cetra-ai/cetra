@@ -76,8 +76,8 @@ scopes (the instrumentors'): for each attribute under a payload key —
 `cetra.input`, `cetra.output`, `gen_ai.input.messages`,
 `gen_ai.output.messages`, `gen_ai.system_instructions`, `input.value`,
 `output.value`, the `llm.input_messages.*` / `llm.output_messages.*` /
-`gen_ai.prompt.*` / `gen_ai.completion.` prefixes and the other keys of spec
-10 — the mask receives the decoded value (JSON-parsed when the string is a
+`gen_ai.prompt.*` / `gen_ai.completion.` prefixes and the other payload keys in
+[Span attributes](https://cetra.sh/docs/reference/attributes/) — the mask receives the decoded value (JSON-parsed when the string is a
 JSON object or array) and the result is serialized back. Only string values
 are masked; a non-string value under a payload key is deleted. If `mask`
 raises, the value becomes `[cetra: mask failed]` — the SDK fails closed, and

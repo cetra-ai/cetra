@@ -3,7 +3,6 @@ title: OpenHands
 description: "Trace OpenHands SDK agent runs with cetra from Python, through the Laminar SDK's OTLP export: conversations, steps, model calls and tools."
 ---
 
-import { Tabs, TabItem } from "@astrojs/starlight/components";
 import Backing from "../../../../components/Backing.astro";
 
 cetra traces OpenHands SDK agent runs. The OpenHands SDK sends its spans through the Laminar SDK, which exports them to cetra over OTLP.
@@ -12,22 +11,13 @@ cetra traces OpenHands SDK agent runs. The OpenHands SDK sends its spans through
 
 ## Install
 
-<Tabs syncKey="lang">
-  <TabItem label="Python">
-
 ```bash
 pip install "openhands-sdk==1.62.0"
 ```
 
-  </TabItem>
-</Tabs>
-
 The OpenHands SDK installs the `lmnr` package that exports the spans.
 
 ## Set up
-
-<Tabs syncKey="lang">
-  <TabItem label="Python">
 
 The Laminar SDK reads its OTLP settings from the environment, so set them before you start the run. Use your `sk-cetra-…` key, and never set `LMNR_PROJECT_API_KEY`: with it, Laminar sends the spans to its own cloud instead of to cetra.
 
@@ -66,9 +56,6 @@ with tempfile.TemporaryDirectory() as workspace:
 Laminar.force_flush()
 ```
 
-  </TabItem>
-</Tabs>
-
 `tools=[]` leaves only the built-in `finish` tool. Add your own tools with the `openhands-tools` package and your own tool definitions.
 
 ## What you get
@@ -92,6 +79,6 @@ The wrapper span is a `chain` span, so the reported cost and the computed cost o
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
-- [Send OpenTelemetry](/docs/get-started/opentelemetry/): the endpoint and the key for any OTLP exporter.
+- [Send OpenTelemetry](/docs/get-started/instrument/): the endpoint and the key for any OTLP exporter.

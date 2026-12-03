@@ -36,7 +36,7 @@ export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer <API_KEY>"
 | One attribute value (`ingest.max_attribute_bytes`) | 8 MiB | The value is cut and marked as truncated |
 | Request bytes held in memory at once (`ingest.max_inflight_bytes`) | 256 MiB | `503` with `Retry-After: 1` |
 
-The limits are set in the server configuration.
+The limits are set in the [server configuration](https://cetra.sh/docs/self-hosting/configure/).
 
 ## Answers
 

@@ -54,7 +54,7 @@ qdrant.upsert("docs", points=[PointStruct(id=1, vector=[0.1, 0.2], payload={"tex
 qdrant.query_points("docs", query=[0.15, 0.25], limit=1)
 ```
 
-Set `CETRA_API_KEY` to your `sk-cetra-…` API key. See [Send OpenTelemetry](/docs/get-started/opentelemetry/).
+Set `CETRA_API_KEY` to your `sk-cetra-…` API key. See [Send OpenTelemetry](/docs/get-started/instrument/).
 
 ## Set up through OpenLLMetry
 
@@ -83,7 +83,7 @@ collection.query(query_embeddings=[[0.15, 0.25]], n_results=1)
 provider.force_flush()
 ```
 
-Set `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_HEADERS` as on [Send OpenTelemetry](/docs/get-started/opentelemetry/).
+Set `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_HEADERS` as on [Send OpenTelemetry](/docs/get-started/instrument/).
 
 ## What you get
 
@@ -120,4 +120,4 @@ These two sections are setup only: the repository holds no capture of them.
 
 - [OpenLIT](/docs/integrations/openlit/): the instrumentation behind the OpenLIT route.
 - [OpenLLMetry](/docs/integrations/openllmetry/): the instrumentation behind the OpenLLMetry route.
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.

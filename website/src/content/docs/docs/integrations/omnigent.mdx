@@ -7,7 +7,7 @@ Omnigent is an open-source (Apache-2.0) layer for building and running AI agents
 
 ## Set up
 
-Omnigent reads its telemetry settings from the environment only. Set these variables in the shell where you start `omni` or `omnigent`. Replace `<CETRA_URL>` with your server, and `<SK_CETRA_KEY>` with a key that has the `ingest` scope, from the project's [API keys](/docs/platform/api-keys/) page. The header value is percent-encoded:
+Omnigent reads its telemetry settings from the environment only. Set these variables in the shell where you start `omni` or `omnigent`. Replace `<CETRA_URL>` with your server, and `<SK_CETRA_KEY>` with a key that has the `ingest` scope, from the project's [API keys](/docs/platform/organizations-and-access/) page. The header value is percent-encoded:
 
 {/* untested: the variables are set in the user's shell; Omnigent was run only against a fake model endpoint */}
 ```bash
@@ -40,5 +40,5 @@ export OMNIGENT_OTEL_CAPTURE_CONTENT=true
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read a trace as a tree and a timeline.
-- [API keys](/docs/platform/api-keys/): create the `ingest` key that Omnigent sends.
+- [Traces](/docs/tracing/inspecting-traces/): read a trace as a tree and a timeline.
+- [API keys](/docs/platform/organizations-and-access/): create the `ingest` key that Omnigent sends.
