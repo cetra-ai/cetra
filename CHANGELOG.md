@@ -18,6 +18,7 @@ with an `### Upgrade notes` section (https://cetra.sh/docs/self-hosting/upgrade/
 - Hovering the red error dot of a span in the trace tree shows its error message.
 - A Demo org in every account's org switcher: four sample projects you can explore and edit in the browser; changes reset on reload (D-C-35).
 - A project's slug can be changed in its settings until an API key is created for it; the project read answers `slug_changeable` to project admins (D-FR-6).
+- Every new organization comes with its first project, named Default unless you name it, so it opens on that project's traces.
 
 ### Changed
 
@@ -26,6 +27,8 @@ with an `### Upgrade notes` section (https://cetra.sh/docs/self-hosting/upgrade/
 - The Demo org is named "cetra demo" without a badge, and its org home shows current traces, costs and last ingest instead of frozen sample figures (D-C-36).
 - Opening cetra, or an organization's address, lands on the traces of the last project you opened in that organization, or its first project. The organization home still opens from the organization switcher and Home in the command palette.
 - The UI's Content-Security-Policy allows `blob:` media (`media-src 'self' blob:`), for the Demo org's images and audio (D-C-35).
+- `POST /api/v1/orgs` accepts `project_name` and answers the new org with its first `project`.
+- The control plane's org creation adds a random suffix to a taken slug and answers 503 `slug_unavailable` when it finds none; the membership lookup returns each org's name.
 
 ### Removed
 

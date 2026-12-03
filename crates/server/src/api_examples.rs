@@ -798,6 +798,7 @@ async fn generate() -> (BTreeMap<String, String>, Vec<Example>) {
             "static/orgs.json",
             "application/json",
         ),
+        example_status("post_org", "static/org-created.json", 201),
         example(
             "get_org",
             params(&[("org", "acme")]),

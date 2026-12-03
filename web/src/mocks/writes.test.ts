@@ -493,12 +493,23 @@ const rows: [string, string, string, string | undefined, number, Check?][] = [
     "post_org names the org",
     "POST",
     "/api/v1/orgs",
-    JSON.stringify({ name: "Beta" }),
+    JSON.stringify({ name: "Beta", project_name: "Bot" }),
     201,
     (json) => {
       expect(json.name).toBe("Beta");
       expect(json.slug).toBe("acme");
+      const project = part(json, "project");
+      expect(project.name).toBe("Bot");
+      expect(project.slug).toBe("support-bot");
     },
+  ],
+  [
+    "post_org names the first project by default",
+    "POST",
+    "/api/v1/orgs",
+    JSON.stringify({ name: "Beta" }),
+    201,
+    (json) => expect(part(json, "project").name).toBe("Support bot"),
   ],
   [
     "patch_org renames",

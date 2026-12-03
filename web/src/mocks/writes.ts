@@ -46,6 +46,7 @@ import onlineRulePreviewDocument from "../../../fixtures/api/static/online-rule-
 import onlineRuleResumedDocument from "../../../fixtures/api/static/online-rule-resumed.json";
 import orgDocument from "../../../fixtures/api/static/org.json";
 import orgAuditStreamDocument from "../../../fixtures/api/static/org-audit-stream.json";
+import orgCreatedDocument from "../../../fixtures/api/static/org-created.json";
 import orgMembersDocument from "../../../fixtures/api/static/org-members.json";
 import orgModelPricesDocument from "../../../fixtures/api/static/org-model-prices.json";
 import orgScimDocument from "../../../fixtures/api/static/org-scim.json";
@@ -672,7 +673,14 @@ const RESPONSES: Record<string, Respond> = {
 
   post_org: ({ body }) =>
     HttpResponse.json(
-      { ...orgDocument, name: trimmed(body.name) ?? orgDocument.name },
+      {
+        ...orgCreatedDocument,
+        name: trimmed(body.name) ?? orgCreatedDocument.name,
+        project: {
+          ...projectDocument,
+          name: trimmed(body.project_name) ?? projectDocument.name,
+        },
+      },
       { status: 201 },
     ),
   patch_org: ({ body }) =>

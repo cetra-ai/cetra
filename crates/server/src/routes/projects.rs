@@ -410,7 +410,7 @@ async fn update_project(
     Ok(error::Json(json))
 }
 
-fn project_json(project: &ProjectRow, role: Option<Role>) -> Project {
+pub(crate) fn project_json(project: &ProjectRow, role: Option<Role>) -> Project {
     Project {
         id: project.id,
         org_id: project.org_id,
@@ -675,25 +675,26 @@ mod tests {
         };
         assert_eq!(create("one").await.status, 201);
 
+        // The org's first project, "Default", counts too (D-FR-1): two projects exist here.
         set_limits(
             &app,
             org.id,
             "2026-01-01T00:00:00Z",
-            &serde_json::json!({"max_projects": 1}),
+            &serde_json::json!({"max_projects": 2}),
         );
         let refused = create("two").await;
         assert_eq!(refused.status, 403);
         assert_eq!(refused.problem().code, ProblemCode::PlanLimit);
         assert_eq!(
             refused.problem().detail.as_deref(),
-            Some("Your plan allows 1 project.")
+            Some("Your plan allows 2 projects.")
         );
 
         set_limits(
             &app,
             org.id,
             "2026-01-01T00:01:00Z",
-            &serde_json::json!({"max_projects": 2}),
+            &serde_json::json!({"max_projects": 3}),
         );
         assert_eq!(create("two").await.status, 201);
     }
@@ -767,9 +768,14 @@ mod tests {
             .send()
             .await;
         let members: Page<Project> = members.json();
-        assert_eq!(members.data.len(), 1);
-        assert_eq!(members.data[0].slug, "support-bot");
-        assert_eq!(members.data[0].role, Some(OrgRole::Member));
+        // The org's first project, "Default", is visible to a member too (D-FR-1).
+        assert_eq!(members.data.len(), 2);
+        let support_bot = members
+            .data
+            .iter()
+            .find(|project| project.slug == "support-bot")
+            .unwrap();
+        assert_eq!(support_bot.role, Some(OrgRole::Member));
 
         let viewers = app
             .request(Method::GET, "/api/v1/orgs/acme/projects")
@@ -777,7 +783,7 @@ mod tests {
             .send()
             .await;
         let viewers: Page<Project> = viewers.json();
-        assert_eq!(viewers.data.len(), 2);
+        assert_eq!(viewers.data.len(), 3);
         assert!(
             viewers
                 .data
@@ -791,7 +797,7 @@ mod tests {
             .send()
             .await;
         let owners: Page<Project> = owners.json();
-        assert_eq!(owners.data.len(), 2);
+        assert_eq!(owners.data.len(), 3);
         assert!(
             owners
                 .data
@@ -1084,10 +1090,12 @@ mod tests {
             .await
             .json();
 
+        // The org's first project was recorded with the org (D-FR-1); this create is the second.
         let rows = audit_rows(&app, "project.created").await;
+        assert_eq!(rows.len(), 2);
         assert_eq!(
-            rows,
-            vec![(Some(created.id.to_string()), serde_json::json!({}))]
+            rows[1],
+            (Some(created.id.to_string()), serde_json::json!({}))
         );
     }
 
@@ -1117,7 +1125,8 @@ mod tests {
         );
         assert_eq!(create("two").await.status, 403);
 
-        assert_eq!(audit_rows(&app, "project.created").await.len(), 1);
+        // The first project (D-FR-1) and "one"; the refused "two" records nothing.
+        assert_eq!(audit_rows(&app, "project.created").await.len(), 2);
     }
 
     #[tokio::test]
@@ -1462,8 +1471,15 @@ mod tests {
             .await;
         assert_eq!(response.status, 200);
         let body: serde_json::Value = response.json();
-        assert_eq!(body["data"].as_array().map(Vec::len), Some(1));
-        assert!(body["data"][0].get("last_ingest_at").is_none());
+        // The org's first project, "Default", is listed too (D-FR-1).
+        assert_eq!(body["data"].as_array().map(Vec::len), Some(2));
+        assert!(
+            body["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|project| project.get("last_ingest_at").is_none())
+        );
     }
 
     /// Creates a secret key of `project` with `cookie`; the answer carries `key.id`.
