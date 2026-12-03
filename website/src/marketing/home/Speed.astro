@@ -64,7 +64,8 @@ const raceLanes = rawLanes.map((lane) => ({
       <div class="race-controls">
         <div class="speed-toggle" role="group" aria-label="Simulation speed">
           <button type="button" class="speed-btn" data-speed="1" aria-pressed="false">1× real time</button>
-          <button type="button" class="speed-btn" data-speed="10" aria-pressed="true">10× speed</button>
+          <button type="button" class="speed-btn" data-speed="20" aria-pressed="true">20× speed</button>
+          <button type="button" class="speed-btn" data-speed="50" aria-pressed="false">50× speed</button>
         </div>
         <button type="button" class="run-btn" data-race-run>Replay race</button>
       </div>
@@ -357,7 +358,7 @@ const raceLanes = rawLanes.map((lane) => ({
       ours: el.classList.contains("lane--ours"),
     }));
 
-    let speed = 10;
+    let speed = 20;
     let raf = 0;
     let running = false;
     let autoPlayed = false;
@@ -400,7 +401,7 @@ const raceLanes = rawLanes.map((lane) => ({
 
     for (const btn of speedBtns) {
       btn.addEventListener("click", () => {
-        speed = Number(btn.dataset.speed ?? "10");
+        speed = Number(btn.dataset.speed ?? "20");
         for (const other of speedBtns) {
           other.setAttribute("aria-pressed", String(other === btn));
         }
