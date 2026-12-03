@@ -254,14 +254,20 @@ None — all design decisions are settled.
 - **Delivers:**
   - Owned `'static + Send` wave steppers `Cr01PackPlanStepper`, `PackRowSearchStepper`, `InlineFastPathStepper`, and `Cr01ColEvalStepper` (plus thin `ChunkPackReader` stepper accessors and the `< 3 B` `postscript_can_short_circuit_needle` guard), composed directly from M2b-b's compiled `plan_*` / `finish_*` helpers with zero GET-count or local-parallelism regressions — verified by `rustc`, `check-format-wasm`, and all existing read-counting tests before `M2c` is planned.
 - **Depends on:** Milestone 2b-b.
-- **Leaves out:** `StagedRangeReader`, `StagedPackResolver`, `TakeRowsMachine`, `ScanMachine`, sync/async `Send`/`!Send` drivers (`AsyncCetraReader`, `object_store`, `hf://`) (**M2c**); optional `arrow` `RecordBatch` API and wire format `v1` freeze (**M2d**).
+- **Leaves out:** `StagedRangeReader`, `StagedPackResolver`, `TakeRowsMachine`, `ScanMachine`, and `drive_take_sync`/`drive_scan_sync` (**M2c-1**); async `Send`/`!Send` drivers (`AsyncCetraReader`, `object_store`, `hf://`) (**M2c-2**); optional `arrow` `RecordBatch` API and wire format `v1` freeze (**M2d**).
 
-### Milestone 2c — Pure-Sync Scan/Take Machines & Async/`object_store`/`hf://` Drivers
+### Milestone 2c-1 — Pure-Sync Staged Readers, `TakeRowsMachine`, & `ScanMachine`
 
 - **Delivers:**
-  - `StagedRangeReader`, `StagedPackResolver`, `IoTarget`, `ScanStep`, `TakeRowsMachine`, `ScanMachine`, and `drive_take_sync`/`drive_scan_sync` built directly on M2a/M2b-c's compiled helpers and wave steppers with zero edits to `payload/search.rs` or `reader/eval.rs`.
-  - Runtime-agnostic `Send` (native) / `!Send` (`wasm32`) `AsyncRangeReader`, `AsyncPackResolver`, `AsyncCetraReader`, and `AsyncCetraScanStream` with zero `block_on`, plus optional `object_store` feature (`ObjectStoreRangeReader`, `ObjectStorePackResolver`, case-preserving `HfUrl` / `hf://`) pulling zero cloud/TLS deps by default.
+  - `StagedRangeReader`, `StagedPackResolver`, `IoTarget`, `ScanStep`, pure-sync (`Send` on native) `TakeRowsMachine` and `ScanMachine` (all scan modes, `CR01` / non-`CR01` / `SplitInline` / `L0P2` substring search, `Point`, `limit`/`sort_desc_hint`, `top_k` via shared `TakeRowsMachine`, cancellation, and `MemoryBudget` rollback), and `drive_take_sync` / `drive_scan_sync`, built directly on M2a/M2b-c's compiled helpers and wave steppers with zero new crate dependencies and zero behavioral edits to `payload/search.rs` or `reader/eval.rs` (only widening `postscript_can_short_circuit_needle` to `pub(crate)`).
 - **Depends on:** Milestone 2b-c.
+- **Leaves out:** Runtime-agnostic async `Send`/`!Send` drivers and optional `object_store` / `hf://` feature (**M2c-2**); optional `arrow` `RecordBatch` API and wire format `v1` freeze (**M2d**).
+
+### Milestone 2c-2 — Async `Send`/`!Send` Drivers & Optional `object_store` / `hf://` Feature
+
+- **Delivers:**
+  - Runtime-agnostic `Send` (native) / `!Send` (`wasm32`) `AsyncRangeReader`, `AsyncPackResolver`, `AsyncSliceReader`, `AsyncInMemoryPackResolver`, `AsyncCetraReader`, and `AsyncCetraScanStream` driving M2c-1's pure-sync machines with zero `block_on`, plus the optional `object_store` feature (`ObjectStoreRangeReader`, `ObjectStorePackResolver`, case-preserving `HfUrl` / `hf://`) pulling zero cloud/TLS deps by default and verified under `check-format-msrv` and `check-format-wasm`.
+- **Depends on:** Milestone 2c-1.
 - **Leaves out:** Optional `arrow` `RecordBatch` API and wire format `v1` freeze (**M2d**).
 
 ### Milestone 2d — Optional `arrow` Feature (`RecordBatch` API) & Wire Format `v1` Freeze
@@ -270,7 +276,7 @@ None — all design decisions are settled.
   - First-class safe zero-copy Arrow `RecordBatch` reader and writer API in `cetra-format` (optional `arrow` feature depending directly on `arrow-array`, `arrow-buffer`, `arrow-data`, `arrow-ipc`, `arrow-schema` matching workspace `59.x`, 0 Arrow in default-feature `cetra-cli`) covering the full `v1` Arrow type matrix (including lossless `Decimal32`/`Decimal64` widening), recursive `List<Struct<...>>`, panic-safe/DAG-OOM-bounded `arrow_schema_ipc` round-trips, automatic payload-column heuristics (with explicit overrides), single-file embedded `.ctpk` writes by default, and transparent external `.ctpk` resolution for Cetra buckets (`ArrowCetraWriter`, `ArrowCetraReader`, `AsyncArrowCetraReader`).
   - **Wire Format `v1` Freeze:** Derived directly from code (including `DEFAULT_TAIL_HINT = 192 KiB`), verified by end-to-end Parquet/Arrow round-trips on real datasets (WildChat, SWE-agent trajectories, ClickBench) and `wasm32` reads, accompanied by the published `v1` specification, backward-compatibility guarantee, and committed golden conformance vectors.
   - Publish-ready `cetra-format` (`0.1.0`, `Apache-2.0`, MSRV `1.88`) with Rustdoc quickstarts, passing all Cetra Zero-Regression & Arrow Speed Gates (§ 4).
-- **Depends on:** Milestone 2c.
+- **Depends on:** Milestone 2c-2.
 - **Leaves out:** Standalone CLI, Python, DuckDB, DataFusion, TS/WASM npm package, and launch site.
 
 ### Milestone 3 — Format CLI (`bindings/cli` + Lightweight `cetra format`)
