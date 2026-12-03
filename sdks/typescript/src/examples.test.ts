@@ -17,10 +17,13 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
   aiTelemetryExample,
+  instrumentManual,
+  instrumentObserve,
   integrationAnthropic,
   integrationLangchain,
   integrationOpenai,
   quickStart,
+  quickstartNested,
   scoreExample,
   withContextExample,
   withLlmSpanExample,
@@ -122,6 +125,50 @@ const EXAMPLES_BY_NAME: Record<string, Example> = {
       const [span] = await finished(memory.exporter);
       expect(span?.name).toBe("ai.chat");
       expect(span?.instrumentationScope.name).toBe("ai");
+    },
+  },
+  "quickstart-nested": {
+    run: quickstartNested,
+    assert: async (memory) => {
+      const spans = await finished(memory.exporter);
+      expect(spans.map((s) => s.name)).toEqual(["search_docs", "draft_answer", "answer_question"]);
+      const [tool, llm, root] = spans;
+      expect(tool?.attributes["cetra.span.kind"]).toBe("tool");
+      expect(llm?.attributes["gen_ai.provider.name"]).toBe("openai");
+      expect(llm?.attributes["gen_ai.request.model"]).toBe("gpt-4o-mini");
+      expect(llm?.attributes["gen_ai.usage.input_tokens"]).toBe(42);
+      expect(llm?.attributes["gen_ai.usage.output_tokens"]).toBe(18);
+      expect(root?.attributes["cetra.span.kind"]).toBe("chain");
+      expect(tool?.parentSpanContext?.spanId).toBe(root?.spanContext().spanId);
+      expect(llm?.parentSpanContext?.spanId).toBe(root?.spanContext().spanId);
+    },
+  },
+  "instrument-observe": {
+    run: instrumentObserve,
+    assert: async (memory) => {
+      const spans = await finished(memory.exporter);
+      expect(spans.map((s) => s.name)).toEqual(["fetch_context", "support_agent"]);
+      const [retriever, agent] = spans;
+      expect(retriever?.attributes["cetra.span.kind"]).toBe("retriever");
+      expect(agent?.attributes["cetra.span.kind"]).toBe("agent");
+      expect(agent?.attributes["cetra.output"]).toBe("Drafted answer using 3 passages.");
+      expect(retriever?.parentSpanContext?.spanId).toBe(agent?.spanContext().spanId);
+    },
+  },
+  "instrument-manual": {
+    run: instrumentManual,
+    assert: async (memory) => {
+      const spans = await finished(memory.exporter);
+      expect(spans.map((s) => s.name)).toEqual(["rerank_passages", "local_vllm_chat"]);
+      const [rerank, llm] = spans;
+      expect(rerank?.attributes["cetra.span.kind"]).toBe("reranker");
+      expect(rerank?.attributes["cetra.metadata.reranker"]).toBe("bge-reranker-v2");
+      expect(rerank?.attributes["cetra.output"]).toBe('["doc-4","doc-1"]');
+      expect(llm?.attributes["gen_ai.provider.name"]).toBe("vllm");
+      expect(llm?.attributes["gen_ai.request.model"]).toBe("llama-3.3-70b");
+      expect(llm?.attributes["gen_ai.request.temperature"]).toBe(0.2);
+      expect(llm?.attributes["gen_ai.usage.input_tokens"]).toBe(180);
+      expect(llm?.attributes["gen_ai.usage.output_tokens"]).toBe(12);
     },
   },
 };

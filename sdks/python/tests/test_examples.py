@@ -151,4 +151,8 @@ def test_required_examples_are_marked() -> None:
         "context-threads",
         "scores-datasets-experiments-scores",
     } <= slugs
-    # M2 re-pins the new onboarding slugs once Quickstart and Instrument your app exist.
+    if SITE.is_dir():
+        assert {
+            "quickstart-2-trace-an-llm-call",
+            "instrument-5-sending-plain-opentelemetry",
+        } <= slugs

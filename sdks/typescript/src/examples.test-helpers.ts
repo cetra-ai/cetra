@@ -23,7 +23,7 @@ import { withLlmSpan } from "./llm.js";
 import { openai } from "./openai.js";
 import { flush, init } from "./runtime.js";
 import { score } from "./scores.js";
-import { observe } from "./span.js";
+import { observe, withSpan } from "./span.js";
 
 // example:quick-start
 export async function quickStart(): Promise<void> {
@@ -91,4 +91,88 @@ export function integrationAnthropic(): void {
 // example:integration-langchain
 export function integrationLangchain(): void {
   init({ apiKey: process.env.CETRA_API_KEY, instrument: [langchain(callbacksManager)] });
+}
+
+// example:quickstart-nested
+export async function quickstartNested(): Promise<void> {
+  init({ apiKey: process.env.CETRA_API_KEY });
+
+  const searchDocs = observe(
+    (query: string) => [`WAL appends are fsynced before acknowledging writes (${query}).`],
+    { kind: "tool", name: "search_docs" },
+  );
+
+  const answer = observe(
+    (question: string) => {
+      const docs = searchDocs(question);
+      return withLlmSpan(
+        "draft_answer",
+        {
+          provider: "openai",
+          model: "gpt-4o-mini",
+          inputMessages: [{ role: "user", content: `${question}\nContext: ${docs[0]}` }],
+        },
+        (span) => {
+          const reply = `According to the docs: ${docs[0]}`;
+          span.setOutputMessages([{ role: "assistant", content: reply }]);
+          span.setUsage({ inputTokens: 42, outputTokens: 18 });
+          return reply;
+        },
+      );
+    },
+    { name: "answer_question" },
+  );
+
+  answer("How does WAL durability work?");
+  await flush();
+}
+
+// example:instrument-observe
+export async function instrumentObserve(): Promise<void> {
+  init({ apiKey: process.env.CETRA_API_KEY });
+
+  const fetchContext = observe(
+    (query: string, topK: number = 3) =>
+      Array.from({ length: topK }, (_, i) => `passage-${i} for ${query}`),
+    { kind: "retriever", name: "fetch_context" },
+  );
+
+  const handleTicket = observe(
+    (question: string) => {
+      const passages = fetchContext(question);
+      return `Drafted answer using ${passages.length} passages.`;
+    },
+    { kind: "agent", name: "support_agent" },
+  );
+
+  handleTicket("How do I rotate an API key?");
+  await flush();
+}
+
+// example:instrument-manual
+export async function instrumentManual(): Promise<void> {
+  init({ apiKey: process.env.CETRA_API_KEY });
+
+  withSpan("rerank_passages", { kind: "reranker", input: { count: 10 } }, (span) => {
+    const topDocs = ["doc-4", "doc-1"];
+    span.setMetadata({ reranker: "bge-reranker-v2" });
+    span.setOutput(topDocs);
+  });
+
+  withLlmSpan(
+    "local_vllm_chat",
+    {
+      provider: "vllm",
+      model: "llama-3.3-70b",
+      inputMessages: [{ role: "user", content: "Summarize doc-4 in one sentence." }],
+      params: { temperature: 0.2 },
+    },
+    (span) => {
+      span.recordFirstToken();
+      span.setOutputMessages([{ role: "assistant", content: "doc-4 explains key rotation." }]);
+      span.setUsage({ inputTokens: 180, outputTokens: 12 });
+    },
+  );
+
+  await flush();
 }
