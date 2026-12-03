@@ -1,12 +1,14 @@
 import { getResponse, type HttpHandler } from "msw";
 import { createBaseBrowserHandlers } from "./browser-handlers";
-import { createDataset, type Profile } from "./generated/dataset";
+import { createDataset } from "./generated/dataset";
 import { largeHandlers } from "./generated/handlers";
-import { CODING_STORY_PROFILE } from "./generated/story-coding";
-import { EXTRACTION_STORY_PROFILE } from "./generated/story-extraction";
-import { SUPPORT_STORY_PROFILE } from "./generated/story-support";
-import { VOICE_STORY_PROFILE } from "./generated/story-voice";
-import { projectHandlers, projectOfRef, type StoryId } from "./projects";
+import {
+  createProjectHandlers,
+  projectOfRef,
+  STORY_PROFILES,
+  STORY_TRACE_COUNTS,
+  type StoryId,
+} from "./projects";
 
 export type EmbedFetchOptions = {
   /** Base timestamp (ms since epoch) passed to `createDataset`. Defaults to `Date.now()`. */
@@ -16,20 +18,6 @@ export type EmbedFetchOptions = {
 };
 
 const PROJECT_API_PREFIX = "/api/v1/projects/";
-
-const STORY_TRACE_COUNTS: Record<StoryId, number> = {
-  support: 5_000,
-  coding: 8_000,
-  voice: 2_000,
-  extraction: 2_000,
-};
-
-const STORY_PROFILES: Record<StoryId, Profile> = {
-  support: SUPPORT_STORY_PROFILE,
-  coding: CODING_STORY_PROFILE,
-  voice: VOICE_STORY_PROFILE,
-  extraction: EXTRACTION_STORY_PROFILE,
-};
 
 function projectRefFromPath(pathname: string): string | undefined {
   if (!pathname.startsWith(PROJECT_API_PREFIX)) {
@@ -121,12 +109,12 @@ export type EmbedDispatch = (request: Request) => Promise<Response | undefined>;
 
 /**
  * The demo.cetra.sh mock layer as one function: the story projects' large datasets (built on
- * each project's first request, anchored at `now`), `projectHandlers` and the base browser
+ * each project's first request, anchored at `now`), the project handlers and the base browser
  * handlers. Throws the signal's reason when `request.signal` is already aborted or aborts before
  * the answer; the answer's body follows the signal.
  */
 export function createEmbedDispatcher(now: number): EmbedDispatch {
-  const baseHandlers = [...projectHandlers, ...createBaseBrowserHandlers()];
+  const baseHandlers = [...createProjectHandlers(now), ...createBaseBrowserHandlers()];
   const projectCache = new Map<StoryId, HttpHandler[]>();
 
   const handlersFor = (pathname: string): HttpHandler[] => {

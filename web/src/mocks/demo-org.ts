@@ -1,4 +1,4 @@
-import { DEMO_ORG_SLUG } from "@/lib/demo-org";
+import { DEMO_ORG_NAME, DEMO_ORG_SLUG } from "@/lib/demo-org";
 import { createEmbedDispatcher, type EmbedDispatch } from "./embed-fetch";
 import { MOCK_ORG } from "./projects";
 
@@ -53,6 +53,11 @@ export async function demoFetch(request: Request): Promise<Response> {
     signal: request.signal,
   });
   const response = await dispatcher(mocked);
+  if (response?.ok && request.method === "GET" && new URL(request.url).pathname === ORG_PATH) {
+    // The org itself: the Demo org's slug and name, not the mocks' (D-C-48).
+    const org = (await response.json()) as Record<string, unknown>;
+    return Response.json({ ...org, slug: DEMO_ORG_SLUG, name: DEMO_ORG_NAME });
+  }
   return (
     response ??
     Response.json(
