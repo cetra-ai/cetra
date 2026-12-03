@@ -136,8 +136,9 @@ impl AsyncArrowCetraReader {
         self.scan_with_hooks(req, None, None).await
     }
 
-    /// Hooked variant of [`Self::scan`] enforcing cooperative `cancel` and exact `budget` rollback
-    /// (on error, `budget.size()` returns to its value before the call).
+    /// Hooked variant of [`Self::scan`] enforcing cooperative `cancel` and exact `budget` rollback.
+    /// On success the budget keeps the charge of the returned batches; on error `budget.size()`
+    /// returns to its value before the call.
     pub async fn scan_with_hooks(
         &self,
         req: ScanRequest,
@@ -185,6 +186,8 @@ impl AsyncArrowCetraReader {
     }
 
     /// Hooked variant of [`Self::take_rows`] enforcing cooperative `cancel` and `budget` rollback.
+    /// On success the budget keeps the charge of the returned batches; on error `budget.size()`
+    /// returns to its value before the call.
     pub async fn take_rows_with_hooks(
         &self,
         row_ids: &[u64],
@@ -311,8 +314,8 @@ mod tests {
     use arrow_array::cast::AsArray;
     use arrow_array::types::Int64Type;
     use arrow_array::{
-        Array, ArrayRef, Int64Array, IntervalMonthDayNanoArray, ListArray, MapArray, RecordBatch,
-        StringArray, StringViewArray, StructArray, UInt32Array,
+        Array, ArrayRef, BinaryArray, Int64Array, IntervalMonthDayNanoArray, ListArray, MapArray,
+        RecordBatch, StringArray, StringViewArray, StructArray, UInt32Array,
     };
     use arrow_buffer::{IntervalMonthDayNano, OffsetBuffer};
     use arrow_schema::{DataType, Field, Fields, IntervalUnit, Schema};
@@ -355,11 +358,23 @@ mod tests {
         packs: TestPacks,
         ipc: Option<Vec<u8>>,
     ) -> WrittenFile {
+        write_file_with_payload(schema, batches, packs, ipc, &[])
+    }
+
+    /// Like [`write_file`], also promoting the `payload` columns to `ExternalPayload` chunks.
+    fn write_file_with_payload(
+        schema: &Arc<Schema>,
+        batches: &[RecordBatch],
+        packs: TestPacks,
+        ipc: Option<Vec<u8>>,
+        payload: &[&str],
+    ) -> WrittenFile {
         let format = Arc::new(arrow_schema_to_format(schema).unwrap());
         let mut opts = WriteOptions::new(WriteProfile::L1Compact);
         opts.row_group_size = 3;
         opts.mini_block_size = 64;
         opts.arrow_schema_ipc = ipc;
+        opts.payload_cols = payload.iter().map(|name| (*name).to_owned()).collect();
         let mut bytes = Vec::new();
         let pack = match packs {
             TestPacks::Embedded => {
@@ -505,6 +520,66 @@ mod tests {
 
     fn col_index(schema: &Schema, name: &str) -> usize {
         schema.index_of(name).unwrap()
+    }
+
+    /// The non-null keys of every row of a `Map<Utf8, Utf8>` array, in row order (`None` for a null row).
+    fn map_rows_keys(array: &dyn Array) -> Vec<Option<Vec<String>>> {
+        let map = array.as_any().downcast_ref::<MapArray>().unwrap();
+        let offsets = map.value_offsets();
+        let keys = map.keys().as_string::<i32>();
+        (0..map.len())
+            .map(|row| {
+                if map.is_null(row) {
+                    return None;
+                }
+                let range = offsets[row] as usize..offsets[row + 1] as usize;
+                Some(
+                    range
+                        .filter(|&i| keys.is_valid(i))
+                        .map(|i| keys.value(i).to_owned())
+                        .collect(),
+                )
+            })
+            .collect()
+    }
+
+    /// Nine rows of `id: Int64`, `text: Utf8` and `blob: Binary` in three batches. The `text` and
+    /// `blob` values are long and vary by row, so the payload tests can promote them.
+    fn payload_schema_and_batches() -> (Arc<Schema>, Vec<RecordBatch>) {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int64, false),
+            Field::new("text", DataType::Utf8, true),
+            Field::new("blob", DataType::Binary, true),
+        ]));
+        let batches = (0..3usize)
+            .map(|b| {
+                let rows: Vec<usize> = (b * 3..b * 3 + 3).collect();
+                let ids = Int64Array::from(rows.iter().map(|&i| i as i64).collect::<Vec<_>>());
+                let texts: Vec<Option<String>> = rows
+                    .iter()
+                    .map(|&i| {
+                        (i != 4)
+                            .then(|| format!("row-{i:03} {}", "lorem ipsum ".repeat(30 + 7 * i)))
+                    })
+                    .collect();
+                let blobs: Vec<Option<Vec<u8>>> = rows
+                    .iter()
+                    .map(|&i| (i != 5).then(|| vec![i as u8; 200 + 13 * i]))
+                    .collect();
+                RecordBatch::try_new(
+                    Arc::clone(&schema),
+                    vec![
+                        Arc::new(ids) as ArrayRef,
+                        Arc::new(StringArray::from_iter(texts.iter().map(Option::as_deref)))
+                            as ArrayRef,
+                        Arc::new(BinaryArray::from_iter(blobs.iter().map(Option::as_deref)))
+                            as ArrayRef,
+                    ],
+                )
+                .unwrap()
+            })
+            .collect();
+        (schema, batches)
     }
 
     /// Three rows of `id: Int64` and `messages: List<Struct<role: Utf8View (metadata), content: Utf8>>`.
@@ -889,15 +964,33 @@ mod tests {
             })
             .await
             .unwrap();
-        let mut values_seen = 0usize;
+        // KeysOnly keeps every row and its keys, with empty values.
+        let want_rows = map_rows_keys(expected.column(map_idx).as_ref());
+        let got_rows: Vec<Option<Vec<String>>> = keys_only
+            .iter()
+            .flat_map(|batch| map_rows_keys(batch.column(0).as_ref()))
+            .collect();
+        assert_eq!(got_rows.len(), expected.num_rows());
+        assert_eq!(got_rows, want_rows);
+        let mut key_set = std::collections::BTreeSet::new();
         for batch in &keys_only {
             let map = batch.column(0).as_any().downcast_ref::<MapArray>().unwrap();
             let values = map.values().as_string::<i32>();
-            assert!(values.iter().flatten().all(str::is_empty));
-            values_seen += values.len();
+            assert!(
+                values.iter().all(|v| v == Some("")),
+                "KeysOnly values must be empty"
+            );
+            key_set.extend(
+                map.keys()
+                    .as_string::<i32>()
+                    .iter()
+                    .flatten()
+                    .map(str::to_owned),
+            );
         }
-        assert!(values_seen > 0 || expected.num_rows() == 0);
+        assert_eq!(key_set.into_iter().collect::<Vec<_>>(), ["k1", "k2", "k3"]);
 
+        // Keys(["k1"]) keeps only the "k1" entry of each row; the other rows keep their nulls.
         let keys = reader
             .scan(ScanRequest {
                 projection: Some(vec![map_idx]),
@@ -909,16 +1002,22 @@ mod tests {
             })
             .await
             .unwrap();
-        for batch in &keys {
-            let map = batch.column(0).as_any().downcast_ref::<MapArray>().unwrap();
-            assert!(
-                map.keys()
-                    .as_string::<i32>()
-                    .iter()
-                    .flatten()
-                    .all(|k| k == "k1")
-            );
-        }
+        let want_k1: Vec<Option<Vec<String>>> = want_rows
+            .iter()
+            .map(|row| {
+                row.as_ref()
+                    .map(|ks| ks.iter().filter(|k| *k == "k1").cloned().collect())
+            })
+            .collect();
+        let got_k1: Vec<Option<Vec<String>>> = keys
+            .iter()
+            .flat_map(|batch| map_rows_keys(batch.column(0).as_ref()))
+            .collect();
+        assert_eq!(got_k1, want_k1);
+        assert!(
+            got_k1.iter().flatten().any(|ks| ks == &["k1".to_owned()]),
+            "the fixture has k1 rows, and they must keep k1"
+        );
 
         // Invalid map projections fail before any output.
         for bad in ["utf8", "no_such_column"] {
@@ -1014,7 +1113,216 @@ mod tests {
 
         // Tampered IPC bytes fail too.
         let tampered = write_file(&schema, &batches, TestPacks::Embedded, Some(vec![0xAB; 24]));
-        assert!(try_open_async(&tampered, None).await.is_err());
+        let err = try_open_async(&tampered, None).await.unwrap_err();
+        assert!(matches!(err, FormatError::Corrupt { .. }), "got {err:?}");
+    }
+
+    #[tokio::test]
+    async fn async_arrow_reader_payload_columns_read_through_every_pack_layout() {
+        let (schema, batches) = payload_schema_and_batches();
+        let expected = concat_batches(&schema, &batches).unwrap();
+        let needle = "row-007";
+        for packs in [
+            TestPacks::Embedded,
+            TestPacks::External,
+            TestPacks::ExternalWithPaths,
+        ] {
+            let written = write_file_with_payload(
+                &schema,
+                &batches,
+                packs,
+                encoded_ipc(&schema),
+                &["text", "blob"],
+            );
+            if let Some((_, pack_bytes)) = &written.pack {
+                assert!(!pack_bytes.is_empty());
+            }
+            // In-memory resolver (`open_async` registers the external pack under its id).
+            let reader = open_async(&written).await;
+            assert_same_rows(
+                &reader.scan(ScanRequest::default()).await.unwrap(),
+                &expected,
+            );
+            let taken = reader
+                .take_rows(&[8, 1, 4, 99], ScanRequest::default())
+                .await
+                .unwrap();
+            let want_taken =
+                take_record_batch(&expected, &UInt32Array::from(vec![1u32, 4, 8])).unwrap();
+            assert_same_rows(&taken, &want_taken);
+            let ilike = reader
+                .scan(ScanRequest {
+                    substrings: vec![vec![SubstringQuery::ilike("text", needle)]],
+                    ..ScanRequest::default()
+                })
+                .await
+                .unwrap();
+            assert_same_rows(
+                &ilike,
+                &take_record_batch(&expected, &UInt32Array::from(vec![7u32])).unwrap(),
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn async_arrow_reader_missing_external_pack_fails_the_scan() {
+        let (schema, batches) = payload_schema_and_batches();
+        let written = write_file_with_payload(
+            &schema,
+            &batches,
+            TestPacks::External,
+            encoded_ipc(&schema),
+            &["text", "blob"],
+        );
+        // The resolver has no entry for the pack's id.
+        let empty: Arc<dyn AsyncPackResolver> = Arc::new(AsyncInMemoryPackResolver::new());
+        let reader = AsyncArrowCetraReader::open(
+            Arc::new(AsyncSliceReader::new(written.bytes.clone())),
+            Some(empty),
+        )
+        .await
+        .unwrap();
+        let err = reader.scan(ScanRequest::default()).await.unwrap_err();
+        assert!(matches!(err, FormatError::MissingPack { .. }), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn async_arrow_reader_later_batch_failure_rolls_back_the_whole_scan() {
+        // The 3-row-group file: batch 1 succeeds and charges the budget, batch 2 does not fit.
+        let (schema, batches, _) = all_types_three_times();
+        let written = write_file(&schema, &batches, TestPacks::Embedded, encoded_ipc(&schema));
+        let reader = open_async(&written).await;
+
+        // Charge of the first batch, measured with an unlimited budget.
+        let mut probe = FixedMemoryBudget::new(usize::MAX);
+        let mut stream = reader.scan_stream(ScanRequest::default()).unwrap();
+        stream
+            .next_batch(None, Some(&mut probe))
+            .await
+            .unwrap()
+            .unwrap();
+        let first = probe.size();
+        assert!(first > 0);
+
+        let mut tight = FixedMemoryBudget::new(128 + first);
+        tight.try_grow(128).unwrap();
+        let err = reader
+            .scan_with_hooks(ScanRequest::default(), None, Some(&mut tight))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, FormatError::MemoryExceeded), "{err:?}");
+        assert_eq!(tight.size(), 128);
+
+        // scan_stream: cancel after batch 1. The cancelled call leaves the budget as it was, and the
+        // stream is then sticky-failed.
+        let flag = Arc::new(AtomicCancelFlag::new());
+        let cancel: Arc<dyn CancelFlag> = Arc::clone(&flag) as Arc<dyn CancelFlag>;
+        let mut budget = FixedMemoryBudget::new(usize::MAX);
+        let mut stream = reader.scan_stream(ScanRequest::default()).unwrap();
+        assert!(
+            stream
+                .next_batch(Some(&cancel), Some(&mut budget))
+                .await
+                .unwrap()
+                .is_some()
+        );
+        let after_first = budget.size();
+        assert!(after_first > 0);
+        flag.cancel();
+        let err = stream
+            .next_batch(Some(&cancel), Some(&mut budget))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, FormatError::Cancelled), "{err:?}");
+        assert_eq!(budget.size(), after_first);
+        assert!(matches!(
+            stream.next_batch(None, None).await,
+            Err(FormatError::Corrupt { .. })
+        ));
+    }
+
+    #[cfg(feature = "object_store")]
+    #[tokio::test]
+    async fn async_arrow_reader_payload_via_object_store_and_missing_pack() {
+        use object_store::memory::InMemory;
+        use object_store::{ObjectStoreExt, PutPayload};
+
+        let (schema, batches) = payload_schema_and_batches();
+        let expected = concat_batches(&schema, &batches).unwrap();
+        let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+
+        for (packs, prefix) in [
+            (TestPacks::External, "external"),
+            (TestPacks::ExternalWithPaths, "with-paths"),
+        ] {
+            let written = write_file_with_payload(
+                &schema,
+                &batches,
+                packs,
+                encoded_ipc(&schema),
+                &["text", "blob"],
+            );
+            let cetra_path = Path::from(format!("{prefix}/data.cetra"));
+            store
+                .put(&cetra_path, PutPayload::from(written.bytes.clone()))
+                .await
+                .unwrap();
+            let (pack_id, pack_bytes) = written.pack.as_ref().unwrap();
+            let pack_path = Path::from(format!("{prefix}/{}", pack_rel_path(packs, *pack_id)));
+            store
+                .put(&pack_path, PutPayload::from(pack_bytes.clone()))
+                .await
+                .unwrap();
+
+            let by_head = AsyncArrowCetraReader::open_object_store(
+                Arc::clone(&store),
+                cetra_path.clone(),
+                false,
+            )
+            .await
+            .unwrap();
+            assert_same_rows(
+                &by_head.scan(ScanRequest::default()).await.unwrap(),
+                &expected,
+            );
+            let by_len = AsyncArrowCetraReader::open_object_store_with_len(
+                Arc::clone(&store),
+                cetra_path,
+                written.bytes.len() as u64,
+                false,
+            )
+            .await
+            .unwrap();
+            assert_same_rows(
+                &by_len.scan(ScanRequest::default()).await.unwrap(),
+                &expected,
+            );
+        }
+
+        // The object is in the store, its external pack is not.
+        let written = write_file_with_payload(
+            &schema,
+            &batches,
+            TestPacks::External,
+            encoded_ipc(&schema),
+            &["text", "blob"],
+        );
+        store
+            .put(
+                &Path::from("missing-pack/data.cetra"),
+                PutPayload::from(written.bytes),
+            )
+            .await
+            .unwrap();
+        let reader = AsyncArrowCetraReader::open_object_store(
+            Arc::clone(&store),
+            Path::from("missing-pack/data.cetra"),
+            false,
+        )
+        .await
+        .unwrap();
+        let err = reader.scan(ScanRequest::default()).await.unwrap_err();
+        assert!(matches!(err, FormatError::MissingPack { .. }), "{err:?}");
     }
 
     #[tokio::test]

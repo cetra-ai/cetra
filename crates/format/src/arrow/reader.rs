@@ -57,7 +57,9 @@ impl ArrowCetraReader {
         Self::from_reader(Arc::new(CetraReader::open(reader, packs)?))
     }
 
-    /// Opens a local `.cetra` file with a single tail read.
+    /// Opens a local `.cetra` file. The tail is read with at most two reads
+    /// ([`CetraFileMeta::read_from`] does one read, plus one follow-up when the hot tail is larger
+    /// than its hint).
     ///
     /// Embedded `.ctpk` packs are read through the file itself. External `.ctpk` packs are
     /// resolved from the file's directory (`<uuid>.ctpk`, or `FLAG_HAS_PACK_PATHS` relative paths).
@@ -136,8 +138,9 @@ impl ArrowCetraReader {
             .collect()
     }
 
-    /// Hooked variant of [`Self::scan`] enforcing cooperative `cancel` and exact `budget` rollback
-    /// (on error, `budget.size()` returns to its value before the call).
+    /// Hooked variant of [`Self::scan`] enforcing cooperative `cancel` and exact `budget` rollback.
+    /// On success the budget keeps the charge of the returned batches; on error `budget.size()`
+    /// returns to its value before the call.
     pub fn scan_with_hooks(
         &self,
         req: ScanRequest,
@@ -187,6 +190,8 @@ impl ArrowCetraReader {
     }
 
     /// Hooked variant of [`Self::take_rows`] enforcing cooperative `cancel` and `budget` rollback.
+    /// On success the budget keeps the charge of the returned batches; on error `budget.size()`
+    /// returns to its value before the call.
     pub fn take_rows_with_hooks(
         &self,
         row_indices: &[u64],
@@ -265,8 +270,9 @@ impl ArrowCetraReader {
 
 /// Streaming synchronous Arrow scan cursor wrapping [`CetraScanIter`].
 ///
-/// After any error the cursor is sticky-failed: every later call returns
-/// `FormatError::Corrupt`. Its `Debug` output logs only the column count and failure flag.
+/// After any error the cursor is sticky-failed: every later `next_batch*` call returns
+/// `FormatError::Corrupt`, and [`Iterator::next`] returns `None`, so `flatten()` and
+/// `filter_map(Result::ok)` terminate. Its `Debug` output logs only the column count and failure flag.
 pub struct ArrowCetraScanIter {
     inner: CetraScanIter,
     target_schema: SchemaRef,
@@ -354,7 +360,12 @@ impl ArrowCetraScanIter {
 impl Iterator for ArrowCetraScanIter {
     type Item = Result<RecordBatch, FormatError>;
 
+    /// Yields the next batch, or the error that ended the scan once. After that (or after any
+    /// earlier failure) it yields `None`, so the iterator is fused.
     fn next(&mut self) -> Option<Self::Item> {
+        if self.failed {
+            return None;
+        }
         self.next_batch(None, None).transpose()
     }
 }
@@ -378,8 +389,8 @@ mod tests {
     use arrow_array::cast::AsArray;
     use arrow_array::types::Int64Type;
     use arrow_array::{
-        Array, ArrayRef, Int64Array, IntervalMonthDayNanoArray, ListArray, MapArray, RecordBatch,
-        StringArray, StringViewArray, StructArray, UInt32Array,
+        Array, ArrayRef, BinaryArray, Int64Array, IntervalMonthDayNanoArray, ListArray, MapArray,
+        RecordBatch, StringArray, StringViewArray, StructArray, UInt32Array,
     };
     use arrow_buffer::{IntervalMonthDayNano, OffsetBuffer};
     use arrow_schema::{DataType, Field, Fields, IntervalUnit, Schema};
@@ -418,11 +429,23 @@ mod tests {
         packs: TestPacks,
         ipc: Option<Vec<u8>>,
     ) -> WrittenFile {
+        write_file_with_payload(schema, batches, packs, ipc, &[])
+    }
+
+    /// Like [`write_file`], also promoting the `payload` columns to `ExternalPayload` chunks.
+    fn write_file_with_payload(
+        schema: &Arc<Schema>,
+        batches: &[RecordBatch],
+        packs: TestPacks,
+        ipc: Option<Vec<u8>>,
+        payload: &[&str],
+    ) -> WrittenFile {
         let format = Arc::new(arrow_schema_to_format(schema).unwrap());
         let mut opts = WriteOptions::new(WriteProfile::L1Compact);
         opts.row_group_size = 3;
         opts.mini_block_size = 64;
         opts.arrow_schema_ipc = ipc;
+        opts.payload_cols = payload.iter().map(|name| (*name).to_owned()).collect();
         let mut bytes = Vec::new();
         let pack = match packs {
             TestPacks::Embedded => {
@@ -479,11 +502,7 @@ mod tests {
         let path = dir.join("data.cetra");
         std::fs::write(&path, &written.bytes).unwrap();
         if let Some((pack_id, pack_bytes)) = &written.pack {
-            let rel = match packs {
-                TestPacks::ExternalWithPaths => "packs/p0.ctpk".to_owned(),
-                _ => format!("{}.ctpk", format_pack_uuid(*pack_id)),
-            };
-            let pack_path = dir.join(rel);
+            let pack_path = dir.join(pack_rel_path(packs, *pack_id));
             std::fs::create_dir_all(pack_path.parent().unwrap()).unwrap();
             std::fs::write(pack_path, pack_bytes).unwrap();
         }
@@ -537,6 +556,35 @@ mod tests {
 
     fn col_index(schema: &Schema, name: &str) -> usize {
         schema.index_of(name).unwrap()
+    }
+
+    /// The non-null keys of every row of a `Map<Utf8, Utf8>` array, in row order (`None` for a null row).
+    fn map_rows_keys(array: &dyn Array) -> Vec<Option<Vec<String>>> {
+        let map = array.as_any().downcast_ref::<MapArray>().unwrap();
+        let offsets = map.value_offsets();
+        let keys = map.keys().as_string::<i32>();
+        (0..map.len())
+            .map(|row| {
+                if map.is_null(row) {
+                    return None;
+                }
+                let range = offsets[row] as usize..offsets[row + 1] as usize;
+                Some(
+                    range
+                        .filter(|&i| keys.is_valid(i))
+                        .map(|i| keys.value(i).to_owned())
+                        .collect(),
+                )
+            })
+            .collect()
+    }
+
+    /// The pack's path relative to the `.cetra` file's directory, as [`materialize`] writes it.
+    fn pack_rel_path(packs: TestPacks, pack_id: [u8; 16]) -> String {
+        match packs {
+            TestPacks::ExternalWithPaths => "packs/p0.ctpk".to_owned(),
+            _ => format!("{}.ctpk", format_pack_uuid(pack_id)),
+        }
     }
 
     #[test]
@@ -742,15 +790,33 @@ mod tests {
                 ..ScanRequest::default()
             })
             .unwrap();
-        let mut values_seen = 0usize;
+        // KeysOnly keeps every row and its keys, with empty values.
+        let want_rows = map_rows_keys(expected.column(map_idx).as_ref());
+        let got_rows: Vec<Option<Vec<String>>> = keys_only
+            .iter()
+            .flat_map(|batch| map_rows_keys(batch.column(0).as_ref()))
+            .collect();
+        assert_eq!(got_rows.len(), expected.num_rows());
+        assert_eq!(got_rows, want_rows);
+        let mut key_set = std::collections::BTreeSet::new();
         for batch in &keys_only {
             let map = batch.column(0).as_any().downcast_ref::<MapArray>().unwrap();
             let values = map.values().as_string::<i32>();
-            assert!(values.iter().flatten().all(str::is_empty));
-            values_seen += values.len();
+            assert!(
+                values.iter().all(|v| v == Some("")),
+                "KeysOnly values must be empty"
+            );
+            key_set.extend(
+                map.keys()
+                    .as_string::<i32>()
+                    .iter()
+                    .flatten()
+                    .map(str::to_owned),
+            );
         }
-        assert!(values_seen > 0 || expected.num_rows() == 0);
+        assert_eq!(key_set.into_iter().collect::<Vec<_>>(), ["k1", "k2", "k3"]);
 
+        // Keys(["k1"]) keeps only the "k1" entry of each row; the other rows keep their nulls.
         let keys = reader
             .scan(&ScanRequest {
                 projection: Some(vec![map_idx]),
@@ -761,16 +827,22 @@ mod tests {
                 ..ScanRequest::default()
             })
             .unwrap();
-        for batch in &keys {
-            let map = batch.column(0).as_any().downcast_ref::<MapArray>().unwrap();
-            assert!(
-                map.keys()
-                    .as_string::<i32>()
-                    .iter()
-                    .flatten()
-                    .all(|k| k == "k1")
-            );
-        }
+        let want_k1: Vec<Option<Vec<String>>> = want_rows
+            .iter()
+            .map(|row| {
+                row.as_ref()
+                    .map(|ks| ks.iter().filter(|k| *k == "k1").cloned().collect())
+            })
+            .collect();
+        let got_k1: Vec<Option<Vec<String>>> = keys
+            .iter()
+            .flat_map(|batch| map_rows_keys(batch.column(0).as_ref()))
+            .collect();
+        assert_eq!(got_k1, want_k1);
+        assert!(
+            got_k1.iter().flatten().any(|ks| ks == &["k1".to_owned()]),
+            "the fixture has k1 rows, and they must keep k1"
+        );
 
         // Invalid map projections fail before any output.
         for bad in ["utf8", "no_such_column"] {
@@ -914,7 +986,8 @@ mod tests {
         // Tampered IPC bytes.
         let tampered = write_file(&schema, &batches, TestPacks::Embedded, Some(vec![0xAB; 24]));
         let path = materialize(dir.path(), &tampered, TestPacks::Embedded);
-        assert!(ArrowCetraReader::open_file(&path).is_err());
+        let err = ArrowCetraReader::open_file(&path).unwrap_err();
+        assert!(matches!(err, FormatError::Corrupt { .. }), "got {err:?}");
     }
 
     #[test]
@@ -992,9 +1065,199 @@ mod tests {
             iter.next_batch(None, None),
             Err(FormatError::Corrupt { .. })
         ));
+        // Iterator::next is fused after the error, so flatten terminates without a batch.
+        assert!(iter.next().is_none());
+        assert_eq!(iter.flatten().count(), 0);
+    }
+
+    /// Nine rows of `id: Int64`, `text: Utf8` and `blob: Binary` in three batches. The `text` and
+    /// `blob` values are long and vary by row, so the payload tests can promote them.
+    fn payload_schema_and_batches() -> (Arc<Schema>, Vec<RecordBatch>) {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int64, false),
+            Field::new("text", DataType::Utf8, true),
+            Field::new("blob", DataType::Binary, true),
+        ]));
+        let batches = (0..3usize)
+            .map(|b| {
+                let rows: Vec<usize> = (b * 3..b * 3 + 3).collect();
+                let ids = Int64Array::from(rows.iter().map(|&i| i as i64).collect::<Vec<_>>());
+                let texts: Vec<Option<String>> = rows
+                    .iter()
+                    .map(|&i| {
+                        (i != 4)
+                            .then(|| format!("row-{i:03} {}", "lorem ipsum ".repeat(30 + 7 * i)))
+                    })
+                    .collect();
+                let blobs: Vec<Option<Vec<u8>>> = rows
+                    .iter()
+                    .map(|&i| (i != 5).then(|| vec![i as u8; 200 + 13 * i]))
+                    .collect();
+                RecordBatch::try_new(
+                    Arc::clone(&schema),
+                    vec![
+                        Arc::new(ids) as ArrayRef,
+                        Arc::new(StringArray::from_iter(texts.iter().map(Option::as_deref)))
+                            as ArrayRef,
+                        Arc::new(BinaryArray::from_iter(blobs.iter().map(Option::as_deref)))
+                            as ArrayRef,
+                    ],
+                )
+                .unwrap()
+            })
+            .collect();
+        (schema, batches)
+    }
+
+    #[test]
+    fn arrow_cetra_reader_payload_columns_read_through_every_pack_layout() {
+        let (schema, batches) = payload_schema_and_batches();
+        let expected = concat_batches(&schema, &batches).unwrap();
+        let needle = "row-007";
+        let want_hits = expected
+            .column(1)
+            .as_string::<i32>()
+            .iter()
+            .flatten()
+            .filter(|s| s.to_ascii_lowercase().contains(needle))
+            .count();
+        assert_eq!(want_hits, 1);
+
+        for packs in [
+            TestPacks::Embedded,
+            TestPacks::External,
+            TestPacks::ExternalWithPaths,
+        ] {
+            let written = write_file_with_payload(
+                &schema,
+                &batches,
+                packs,
+                encoded_ipc(&schema),
+                &["text", "blob"],
+            );
+            let dir = tempfile::tempdir().unwrap();
+            let path = materialize(dir.path(), &written, packs);
+            let reader = ArrowCetraReader::open_file(&path).unwrap();
+            assert_eq!(
+                reader.meta().has_embedded_pack(),
+                matches!(packs, TestPacks::Embedded)
+            );
+
+            assert_same_rows(&reader.scan(&ScanRequest::default()).unwrap(), &expected);
+            let taken = reader
+                .take_rows(&[8, 1, 4, 99], &ScanRequest::default())
+                .unwrap();
+            let want_taken =
+                take_record_batch(&expected, &UInt32Array::from(vec![1u32, 4, 8])).unwrap();
+            assert_same_rows(&taken, &want_taken);
+            let ilike = reader
+                .scan(&ScanRequest {
+                    substrings: vec![vec![SubstringQuery::ilike("text", needle)]],
+                    ..ScanRequest::default()
+                })
+                .unwrap();
+            assert_same_rows(
+                &ilike,
+                &take_record_batch(&expected, &UInt32Array::from(vec![7u32])).unwrap(),
+            );
+
+            if let Some((pack_id, pack_bytes)) = &written.pack {
+                assert!(!pack_bytes.is_empty());
+                // The same external pack opens in memory with the pack registered under its id.
+                let mut resolver = InMemoryPackResolver::new();
+                resolver.insert_bytes(*pack_id, pack_bytes.clone()).unwrap();
+                let mem = ArrowCetraReader::open(
+                    Arc::new(SliceReader::new(written.bytes.clone())),
+                    Some(Arc::new(resolver)),
+                )
+                .unwrap();
+                assert_same_rows(&mem.scan(&ScanRequest::default()).unwrap(), &expected);
+            }
+        }
+    }
+
+    #[test]
+    fn arrow_cetra_reader_missing_external_pack_fails_the_scan() {
+        let (schema, batches) = payload_schema_and_batches();
+        for packs in [TestPacks::External, TestPacks::ExternalWithPaths] {
+            let written = write_file_with_payload(
+                &schema,
+                &batches,
+                packs,
+                encoded_ipc(&schema),
+                &["text", "blob"],
+            );
+            let dir = tempfile::tempdir().unwrap();
+            let path = materialize(dir.path(), &written, packs);
+            let (pack_id, _) = written.pack.as_ref().unwrap();
+            std::fs::remove_file(dir.path().join(pack_rel_path(packs, *pack_id))).unwrap();
+
+            let reader = ArrowCetraReader::open_file(&path).unwrap();
+            let err = reader.scan(&ScanRequest::default()).unwrap_err();
+            assert!(matches!(err, FormatError::MissingPack { .. }), "{err:?}");
+        }
+
+        // In memory: the resolver has no entry for the pack's id.
+        let written = write_file_with_payload(
+            &schema,
+            &batches,
+            TestPacks::External,
+            encoded_ipc(&schema),
+            &["text", "blob"],
+        );
+        let empty: Arc<dyn PackResolver> = Arc::new(InMemoryPackResolver::new());
+        let reader =
+            ArrowCetraReader::open(Arc::new(SliceReader::new(written.bytes)), Some(empty)).unwrap();
+        let err = reader.scan(&ScanRequest::default()).unwrap_err();
+        assert!(matches!(err, FormatError::MissingPack { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn arrow_cetra_reader_later_batch_failure_rolls_back_the_whole_scan() {
+        // The 3-row-group file: batch 1 succeeds and charges the budget, batch 2 does not fit.
+        let (schema, batches, _) = all_types_three_times();
+        let written = write_file(&schema, &batches, TestPacks::Embedded, encoded_ipc(&schema));
+        let dir = tempfile::tempdir().unwrap();
+        let path = materialize(dir.path(), &written, TestPacks::Embedded);
+        let reader = ArrowCetraReader::open_file(&path).unwrap();
+
+        // Charge of the first batch, measured with an unlimited budget.
+        let mut probe = FixedMemoryBudget::new(usize::MAX);
+        let mut iter = reader.scan_iter(ScanRequest::default()).unwrap();
+        iter.next_batch(None, Some(&mut probe)).unwrap().unwrap();
+        let first = probe.size();
+        assert!(first > 0);
+
+        let mut tight = FixedMemoryBudget::new(128 + first);
+        tight.try_grow(128).unwrap();
+        let err = reader
+            .scan_with_hooks(ScanRequest::default(), None, Some(&mut tight))
+            .unwrap_err();
+        assert!(matches!(err, FormatError::MemoryExceeded), "{err:?}");
+        assert_eq!(tight.size(), 128);
+
+        // scan_iter: cancel after batch 1. The cancelled call leaves the budget as it was, and the
+        // cursor is then sticky-failed.
+        let flag = Arc::new(AtomicCancelFlag::new());
+        let cancel: Arc<dyn CancelFlag> = Arc::clone(&flag) as Arc<dyn CancelFlag>;
+        let mut budget = FixedMemoryBudget::new(usize::MAX);
+        let mut iter = reader.scan_iter(ScanRequest::default()).unwrap();
+        assert!(
+            iter.next_batch(Some(&cancel), Some(&mut budget))
+                .unwrap()
+                .is_some()
+        );
+        let after_first = budget.size();
+        assert!(after_first > 0);
+        flag.cancel();
+        let err = iter
+            .next_batch(Some(&cancel), Some(&mut budget))
+            .unwrap_err();
+        assert!(matches!(err, FormatError::Cancelled), "{err:?}");
+        assert_eq!(budget.size(), after_first);
         assert!(matches!(
-            iter.next(),
-            Some(Err(FormatError::Corrupt { .. }))
+            iter.next_batch(None, None),
+            Err(FormatError::Corrupt { .. })
         ));
     }
 
@@ -1058,5 +1321,19 @@ mod tests {
         let err = iter.next_batch(None, Some(&mut budget)).unwrap_err();
         assert!(matches!(err, FormatError::Corrupt { .. }), "{err:?}");
         assert_eq!(budget.size(), 128);
+
+        // A fresh iterator yields the conversion error once, then ends: flatten terminates.
+        let mut fresh = reader.scan_iter(ScanRequest::default()).unwrap();
+        assert!(matches!(
+            fresh.next(),
+            Some(Err(FormatError::Overflow { .. }))
+        ));
+        assert!(fresh.next().is_none());
+        let ok_batches = reader
+            .scan_iter(ScanRequest::default())
+            .unwrap()
+            .flatten()
+            .count();
+        assert_eq!(ok_batches, 0);
     }
 }

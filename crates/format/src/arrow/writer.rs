@@ -23,14 +23,12 @@ use crate::bitmap::Bitmap;
 use crate::codec::WriteProfile;
 use crate::column::{DecodedBatch, DecodedColumn, DecodedFlat, DecodedFlatColumn};
 use crate::error::FormatError;
-use crate::format::{
-    MAX_ARROW_SCHEMA_BYTES, MAX_BATCH_DECODED_BYTES, MAX_LOGICAL_COLUMNS, MAX_MINI_BLOCK_SIZE,
-    MAX_ROW_GROUP_SIZE, validate_relative_pack_path,
-};
 use crate::payload::pack::ChunkPackBuilder;
 use crate::reader::CetraFileMeta;
 use crate::types::{FormatField, FormatSchema, PhysicalType, ScalarValue};
-use crate::writer::{CetraWriter, EmbeddedPackOptions, PackMode, WriteOptions, WriteStats};
+use crate::writer::{
+    CetraWriter, EmbeddedPackOptions, PackMode, WriteOptions, WriteStats, validate_write_options,
+};
 
 /// Tuning parameters for automatic `ExternalPayload` column detection in [`ArrowCetraWriter`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,6 +212,15 @@ struct LeafStats {
     max_bytes: usize,
 }
 
+impl LeafStats {
+    /// Adds the statistics of one batch's walk (`other`) to these running totals.
+    fn merge(&mut self, other: &LeafStats) {
+        self.non_null_count = self.non_null_count.saturating_add(other.non_null_count);
+        self.total_bytes = self.total_bytes.saturating_add(other.total_bytes);
+        self.max_bytes = self.max_bytes.max(other.max_bytes);
+    }
+}
+
 struct SamplingState<'a, W: Write, PW: Write> {
     out: W,
     pack_target: Option<PackTarget<'a, PW>>,
@@ -328,7 +335,7 @@ impl<'a, W: Write, PW: Write + 'static> ArrowCetraWriter<'a, W, PW> {
         } else {
             None
         };
-        validate_write_options(&write, format_schema.len(), pack_target.as_ref())?;
+        validate_write_options(format_schema.len(), &write, pack_target.is_some())?;
         if let Some(PackTarget::Owned(pb)) = pack_target.as_ref() {
             match write.pack_id {
                 None => write.pack_id = Some(pb.pack_id()),
@@ -465,13 +472,20 @@ impl<'a, W: Write, PW: Write + 'static> ArrowCetraWriter<'a, W, PW> {
         let flush = match &mut self.state {
             WriterState::Writing { writer, .. } => return writer.write_batch(&decoded),
             WriterState::Sampling(s) => {
-                for (cand, st) in s.candidates.iter().zip(s.stats.iter_mut()) {
+                // Walk into scratch statistics and merge only after every candidate succeeded, so a
+                // failing walk leaves `s.stats` as it was before this (unbuffered) batch.
+                let mut batch_stats: Vec<LeafStats> =
+                    s.candidates.iter().map(|_| LeafStats::default()).collect();
+                for (cand, st) in s.candidates.iter().zip(batch_stats.iter_mut()) {
                     let col = decoded
                         .column(cand.root_col)
                         .ok_or(FormatError::InvalidBatch {
                             reason: "candidate column index out of bounds",
                         })?;
                     walk_shredded_struct_column(col, &cand.steps, None, st)?;
+                }
+                for (total, batch) in s.stats.iter_mut().zip(&batch_stats) {
+                    total.merge(batch);
                 }
                 s.sampled_rows = s.sampled_rows.saturating_add(batch.num_rows());
                 s.sampled_bytes = s.sampled_bytes.saturating_add(decoded.memory_bytes());
@@ -575,86 +589,6 @@ impl<'a, W: Write, PW: Write + 'static> ArrowCetraWriter<'a, W, PW> {
     ) -> Result<(W, WriteStats, CetraFileMeta, Option<ChunkPackBuilder<PW>>), FormatError> {
         self.into_inner_writer()?.finish_with_meta()
     }
-}
-
-/// Checks `write`'s bounds and pack combinations eagerly, so `new` reports them even while
-/// sampling defers the inner [`CetraWriter`]. Mirrors the checks in `CetraWriter::new_inner`.
-fn validate_write_options<PW: Write>(
-    write: &WriteOptions,
-    schema_len: usize,
-    pack_target: Option<&PackTarget<'_, PW>>,
-) -> Result<(), FormatError> {
-    if schema_len > MAX_LOGICAL_COLUMNS {
-        return Err(FormatError::BoundsExceeded {
-            reason: "schema column count exceeds MAX_LOGICAL_COLUMNS",
-        });
-    }
-    if write.row_group_size == 0 || write.row_group_size > MAX_ROW_GROUP_SIZE {
-        return Err(FormatError::BoundsExceeded {
-            reason: "row_group_size must be in 1..=MAX_ROW_GROUP_SIZE",
-        });
-    }
-    if write.max_row_group_bytes == 0 || write.max_row_group_bytes > MAX_BATCH_DECODED_BYTES / 2 {
-        return Err(FormatError::BoundsExceeded {
-            reason: "max_row_group_bytes must be in 1..=MAX_BATCH_DECODED_BYTES / 2",
-        });
-    }
-    if write.mini_block_size == 0 || write.mini_block_size > MAX_MINI_BLOCK_SIZE {
-        return Err(FormatError::BoundsExceeded {
-            reason: "mini_block_size must be in 1..=MAX_MINI_BLOCK_SIZE",
-        });
-    }
-    if write.sort_cols.len() > u8::MAX as usize || write.sort_cols.len() > schema_len {
-        return Err(FormatError::SchemaMismatch {
-            reason: "invalid sort_cols count",
-        });
-    }
-    let mut seen_sort = HashSet::with_capacity(write.sort_cols.len());
-    for &sc in &write.sort_cols {
-        if sc as usize >= schema_len {
-            return Err(FormatError::SchemaMismatch {
-                reason: "sort column index out of bounds",
-            });
-        }
-        if !seen_sort.insert(sc) {
-            return Err(FormatError::SchemaMismatch {
-                reason: "duplicate sort column index",
-            });
-        }
-    }
-    if write.profile == WriteProfile::L0Fast && matches!(write.pack_mode, PackMode::Embedded(_)) {
-        return Err(FormatError::SchemaMismatch {
-            reason: "PackMode::Embedded requires WriteProfile::L1Compact",
-        });
-    }
-    if write.pack_mode == PackMode::LocalL0 && pack_target.is_some() {
-        return Err(FormatError::SchemaMismatch {
-            reason: "PackMode::LocalL0 cannot be combined with a ChunkPackBuilder",
-        });
-    }
-    if matches!(write.pack_mode, PackMode::Embedded(_))
-        && (pack_target.is_some() || !write.pack_paths.is_empty())
-    {
-        return Err(FormatError::SchemaMismatch {
-            reason: "PackMode::Embedded cannot be combined with external pack_builder or pack_paths",
-        });
-    }
-    for path in &write.pack_paths {
-        validate_relative_pack_path(path)?;
-    }
-    if let Some(ipc) = &write.arrow_schema_ipc {
-        if ipc.is_empty() {
-            return Err(FormatError::SchemaMismatch {
-                reason: "arrow_schema_ipc cannot be empty",
-            });
-        }
-        if ipc.len() > MAX_ARROW_SCHEMA_BYTES {
-            return Err(FormatError::BoundsExceeded {
-                reason: "arrow_schema_ipc exceeds MAX_ARROW_SCHEMA_BYTES",
-            });
-        }
-    }
-    Ok(())
 }
 
 /// Builds the inner [`CetraWriter`] for whichever pack target the writer was given.
@@ -1735,8 +1669,8 @@ mod tests {
             .unwrap();
         assert_same_rows(&got, &expected);
 
-        // Owned external pack: pack_id is taken from the pack, and set_pack_id to the same value
-        // while sampling is accepted.
+        // Owned external pack: pack_id is taken from the pack. `Explicit` starts writing at once,
+        // so this set_pack_id reaches the inner writer directly (no sampling; see the Auto test below).
         let mut owned_pb = ChunkPackBuilder::new(pack_id, PackWriteOptions::default());
         owned_pb.enable_boundary_tracking();
         let opts = ArrowWriteOptions::new(WriteProfile::L1Compact)
@@ -1843,6 +1777,189 @@ mod tests {
             .scan(&ScanRequest::default())
             .unwrap();
         assert_same_rows(&got, &expected);
+    }
+
+    /// A `Write` sink that accepts `limit` bytes and refuses any write beyond them.
+    struct LimitedSink {
+        limit: usize,
+        written: usize,
+    }
+
+    impl Write for LimitedSink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.written + buf.len() > self.limit {
+                return Err(std::io::Error::other("sink full"));
+            }
+            self.written += buf.len();
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn arrow_cetra_writer_sink_failure_while_draining_marks_the_writer_failed() {
+        // The 32-byte header fits in the sink. The first write_batch reaches the sample threshold
+        // and drains the buffered batch into the inner writer, whose row group write is refused.
+        let schema: SchemaRef =
+            Arc::new(Schema::new(vec![Field::new("text", DataType::Utf8, false)]));
+        let mut opts = ArrowWriteOptions::default().with_payload_policy(
+            PayloadColumnPolicy::auto_with_config(PayloadHeuristicConfig {
+                sample_rows: 2,
+                ..PayloadHeuristicConfig::default()
+            }),
+        );
+        opts.write.row_group_size = 1;
+        let mut writer = ArrowCetraWriter::new(
+            LimitedSink {
+                limit: 32,
+                written: 0,
+            },
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        let batch = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![Arc::new(StringArray::from(vec![
+                "SECRET-PAYLOAD-VALUE".repeat(200),
+                "b".repeat(9000),
+            ])) as ArrayRef],
+        )
+        .unwrap();
+        let err = writer.write_batch(&batch).unwrap_err();
+        assert!(matches!(err, FormatError::Io(_)), "got {err:?}");
+        assert!(writer.resolved_payload_cols().is_none());
+        assert!(matches!(
+            writer.write_batch(&batch),
+            Err(FormatError::Corrupt { .. })
+        ));
+        assert!(!format!("{writer:?}").contains("SECRET-PAYLOAD-VALUE"));
+        assert!(matches!(writer.finish(), Err(FormatError::Corrupt { .. })));
+    }
+
+    #[test]
+    fn arrow_cetra_writer_set_pack_id_while_sampling_reaches_the_file_meta() {
+        let schema = main_schema();
+        let batches: Vec<RecordBatch> = (0..3)
+            .map(|b| main_batch(&schema, b * ROWS_PER_BATCH))
+            .collect();
+        let expected = concat(&schema, &batches);
+        let pack_id = [0x55u8; 16];
+        let opts = ArrowWriteOptions::new(WriteProfile::L1Compact)
+            .with_pack_mode(PackMode::External)
+            .with_payload_policy(PayloadColumnPolicy::auto_with_config(
+                PayloadHeuristicConfig {
+                    sample_rows: 12,
+                    ..PayloadHeuristicConfig::default()
+                },
+            ));
+        let pb = ChunkPackBuilder::new(pack_id, PackWriteOptions::default());
+        let mut writer =
+            ArrowCetraWriter::new_with_owned_pack(Vec::new(), Arc::clone(&schema), opts, Some(pb))
+                .unwrap();
+        writer.write_batch(&batches[0]).unwrap();
+        assert!(writer.resolved_payload_cols().is_none(), "still sampling");
+        // Recorded while sampling; applied to the inner writer when the sample is flushed.
+        writer.set_pack_id(pack_id);
+        writer.write_batch(&batches[1]).unwrap();
+        writer.write_batch(&batches[2]).unwrap();
+        assert!(writer.resolved_payload_cols().is_some());
+
+        let (bytes, _stats, meta, owned) = writer.finish_with_meta().unwrap();
+        assert_eq!(meta.schema_meta.pack_ids, vec![pack_id]);
+        let owned = owned.unwrap();
+        let mut pack_bytes = Vec::new();
+        owned.finish(&mut pack_bytes).unwrap();
+        let pack = Some((pack_id, pack_bytes));
+        let got = sync_reader(&bytes, pack_ref(&pack))
+            .scan(&ScanRequest::default())
+            .unwrap();
+        assert_same_rows(&got, &expected);
+    }
+
+    #[test]
+    fn arrow_cetra_writer_promotes_a_list_struct_leaf_and_honours_exclude() {
+        // `x` is a List<Struct<role, content>>; its only long text is the leaf `x.content`.
+        let fields = Fields::from(vec![
+            Field::new("role", DataType::Utf8, false),
+            Field::new("content", DataType::Utf8, true),
+        ]);
+        let schema: SchemaRef = Arc::new(Schema::new(vec![Field::new(
+            "x",
+            DataType::List(Arc::new(Field::new(
+                "item",
+                DataType::Struct(fields.clone()),
+                true,
+            ))),
+            true,
+        )]));
+        let rows = 4usize;
+        let roles = StringArray::from(vec!["user"; rows * 2]);
+        let contents = StringArray::from_iter_values(
+            (0..rows * 2).map(|i| format!("m{i} {}", "q".repeat(1500))),
+        );
+        let structs = StructArray::new(
+            fields.clone(),
+            vec![Arc::new(roles) as ArrayRef, Arc::new(contents) as ArrayRef],
+            None,
+        );
+        let list = ListArray::new(
+            Arc::new(Field::new("item", DataType::Struct(fields), true)),
+            OffsetBuffer::new(ScalarBuffer::from(
+                (0..=rows).map(|r| (r * 2) as i32).collect::<Vec<_>>(),
+            )),
+            Arc::new(structs),
+            None,
+        );
+        let batch =
+            RecordBatch::try_new(Arc::clone(&schema), vec![Arc::new(list) as ArrayRef]).unwrap();
+        let sample_once = PayloadHeuristicConfig {
+            sample_rows: 1,
+            ..PayloadHeuristicConfig::default()
+        };
+
+        // Auto promotes the leaf; its bytes land in the embedded pack.
+        let opts = ArrowWriteOptions::default()
+            .with_payload_policy(PayloadColumnPolicy::auto_with_config(sample_once));
+        let mut writer =
+            ArrowCetraWriter::new(Vec::new(), Arc::clone(&schema), opts, None).unwrap();
+        writer.write_batch(&batch).unwrap();
+        assert_eq!(
+            writer.resolved_payload_cols(),
+            Some(&["x.content".to_owned()][..])
+        );
+        let (bytes, stats, _meta) = write_all(writer, &[]);
+        assert!(stats.embedded_pack_bytes > 0);
+        let got = sync_reader(&bytes, None)
+            .scan(&ScanRequest::default())
+            .unwrap();
+        assert_same_rows(&got, &batch);
+
+        // Excluding the list column `x` keeps the leaf out of the payload columns.
+        let opts = ArrowWriteOptions::default().with_payload_policy(PayloadColumnPolicy::Auto {
+            config: sample_once,
+            include: Vec::new(),
+            exclude: vec!["x".to_owned()],
+        });
+        let mut writer =
+            ArrowCetraWriter::new(Vec::new(), Arc::clone(&schema), opts, None).unwrap();
+        writer.write_batch(&batch).unwrap();
+        assert!(
+            writer
+                .resolved_payload_cols()
+                .is_some_and(<[String]>::is_empty)
+        );
+        let (bytes, stats, meta) = write_all(writer, &[]);
+        assert_eq!(stats.embedded_pack_bytes, 0);
+        assert!(!meta.has_embedded_pack());
+        let got = sync_reader(&bytes, None)
+            .scan(&ScanRequest::default())
+            .unwrap();
+        assert_same_rows(&got, &batch);
     }
 
     /// A `Write` sink that refuses every byte.

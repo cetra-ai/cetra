@@ -700,6 +700,95 @@ impl<W: Write, PW: Write> CetraWriter<'static, W, PW> {
     }
 }
 
+/// Checks the write options that do not need the pack builder's contents: column bounds, sort
+/// columns, profile and pack-mode combinations, pack paths and the Arrow schema IPC size.
+/// Shared by [`CetraWriter`] and `ArrowCetraWriter`, which calls it eagerly while it samples.
+pub(crate) fn validate_write_options(
+    schema_len: usize,
+    options: &WriteOptions,
+    has_pack_builder: bool,
+) -> Result<(), FormatError> {
+    if schema_len == 0 {
+        return Err(FormatError::SchemaMismatch {
+            reason: "schema must contain at least one field",
+        });
+    }
+    if schema_len > MAX_LOGICAL_COLUMNS {
+        return Err(FormatError::BoundsExceeded {
+            reason: "schema column count exceeds MAX_LOGICAL_COLUMNS",
+        });
+    }
+    if options.row_group_size == 0 || options.row_group_size > MAX_ROW_GROUP_SIZE {
+        return Err(FormatError::BoundsExceeded {
+            reason: "row_group_size must be in 1..=MAX_ROW_GROUP_SIZE",
+        });
+    }
+    if options.max_row_group_bytes == 0 || options.max_row_group_bytes > MAX_BATCH_DECODED_BYTES / 2
+    {
+        return Err(FormatError::BoundsExceeded {
+            reason: "max_row_group_bytes must be in 1..=MAX_BATCH_DECODED_BYTES / 2",
+        });
+    }
+    if options.mini_block_size == 0 || options.mini_block_size > MAX_MINI_BLOCK_SIZE {
+        return Err(FormatError::BoundsExceeded {
+            reason: "mini_block_size must be in 1..=MAX_MINI_BLOCK_SIZE",
+        });
+    }
+    if options.sort_cols.len() > u8::MAX as usize || options.sort_cols.len() > schema_len {
+        return Err(FormatError::SchemaMismatch {
+            reason: "invalid sort_cols count",
+        });
+    }
+    let mut seen_sort = HashSet::with_capacity(options.sort_cols.len());
+    for &sc in &options.sort_cols {
+        if (sc as usize) >= schema_len {
+            return Err(FormatError::SchemaMismatch {
+                reason: "sort column index out of bounds",
+            });
+        }
+        if !seen_sort.insert(sc) {
+            return Err(FormatError::SchemaMismatch {
+                reason: "duplicate sort column index",
+            });
+        }
+    }
+
+    if options.profile == WriteProfile::L0Fast && matches!(options.pack_mode, PackMode::Embedded(_))
+    {
+        return Err(FormatError::SchemaMismatch {
+            reason: "PackMode::Embedded requires WriteProfile::L1Compact",
+        });
+    }
+    if options.pack_mode == PackMode::LocalL0 && has_pack_builder {
+        return Err(FormatError::SchemaMismatch {
+            reason: "PackMode::LocalL0 cannot be combined with a ChunkPackBuilder",
+        });
+    }
+    if matches!(options.pack_mode, PackMode::Embedded(_))
+        && (has_pack_builder || !options.pack_paths.is_empty())
+    {
+        return Err(FormatError::SchemaMismatch {
+            reason: "PackMode::Embedded cannot be combined with external pack_builder or pack_paths",
+        });
+    }
+    for path in &options.pack_paths {
+        validate_relative_pack_path(path)?;
+    }
+    if let Some(ref ipc) = options.arrow_schema_ipc {
+        if ipc.is_empty() {
+            return Err(FormatError::SchemaMismatch {
+                reason: "arrow_schema_ipc cannot be empty",
+            });
+        }
+        if ipc.len() > MAX_ARROW_SCHEMA_BYTES {
+            return Err(FormatError::BoundsExceeded {
+                reason: "arrow_schema_ipc exceeds MAX_ARROW_SCHEMA_BYTES",
+            });
+        }
+    }
+    Ok(())
+}
+
 impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
     /// Creates a [`CetraWriter`] that borrows an external [`ChunkPackBuilder`] for the file's lifetime.
     pub(crate) fn new_with_borrowed_pack(
@@ -722,87 +811,9 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
         options: WriteOptions,
         mut pack_builder: Option<PackBuilderTarget<'a, PW>>,
     ) -> Result<Self, FormatError> {
+        validate_write_options(schema.len(), &options, pack_builder.is_some())?;
         let fields = schema.fields();
-        if fields.is_empty() {
-            return Err(FormatError::SchemaMismatch {
-                reason: "schema must contain at least one field",
-            });
-        }
-        if fields.len() > MAX_LOGICAL_COLUMNS {
-            return Err(FormatError::BoundsExceeded {
-                reason: "schema column count exceeds MAX_LOGICAL_COLUMNS",
-            });
-        }
-        if options.row_group_size == 0 || options.row_group_size > MAX_ROW_GROUP_SIZE {
-            return Err(FormatError::BoundsExceeded {
-                reason: "row_group_size must be in 1..=MAX_ROW_GROUP_SIZE",
-            });
-        }
-        if options.max_row_group_bytes == 0
-            || options.max_row_group_bytes > MAX_BATCH_DECODED_BYTES / 2
-        {
-            return Err(FormatError::BoundsExceeded {
-                reason: "max_row_group_bytes must be in 1..=MAX_BATCH_DECODED_BYTES / 2",
-            });
-        }
-        if options.mini_block_size == 0 || options.mini_block_size > MAX_MINI_BLOCK_SIZE {
-            return Err(FormatError::BoundsExceeded {
-                reason: "mini_block_size must be in 1..=MAX_MINI_BLOCK_SIZE",
-            });
-        }
-        if options.sort_cols.len() > u8::MAX as usize || options.sort_cols.len() > fields.len() {
-            return Err(FormatError::SchemaMismatch {
-                reason: "invalid sort_cols count",
-            });
-        }
-        let mut seen_sort = HashSet::with_capacity(options.sort_cols.len());
-        for &sc in &options.sort_cols {
-            if (sc as usize) >= fields.len() {
-                return Err(FormatError::SchemaMismatch {
-                    reason: "sort column index out of bounds",
-                });
-            }
-            if !seen_sort.insert(sc) {
-                return Err(FormatError::SchemaMismatch {
-                    reason: "duplicate sort column index",
-                });
-            }
-        }
 
-        if options.profile == WriteProfile::L0Fast
-            && matches!(options.pack_mode, PackMode::Embedded(_))
-        {
-            return Err(FormatError::SchemaMismatch {
-                reason: "PackMode::Embedded requires WriteProfile::L1Compact",
-            });
-        }
-        if options.pack_mode == PackMode::LocalL0 && pack_builder.is_some() {
-            return Err(FormatError::SchemaMismatch {
-                reason: "PackMode::LocalL0 cannot be combined with a ChunkPackBuilder",
-            });
-        }
-        if matches!(options.pack_mode, PackMode::Embedded(_))
-            && (pack_builder.is_some() || !options.pack_paths.is_empty())
-        {
-            return Err(FormatError::SchemaMismatch {
-                reason: "PackMode::Embedded cannot be combined with external pack_builder or pack_paths",
-            });
-        }
-        for path in &options.pack_paths {
-            validate_relative_pack_path(path)?;
-        }
-        if let Some(ref ipc) = options.arrow_schema_ipc {
-            if ipc.is_empty() {
-                return Err(FormatError::SchemaMismatch {
-                    reason: "arrow_schema_ipc cannot be empty",
-                });
-            }
-            if ipc.len() > MAX_ARROW_SCHEMA_BYTES {
-                return Err(FormatError::BoundsExceeded {
-                    reason: "arrow_schema_ipc exceeds MAX_ARROW_SCHEMA_BYTES",
-                });
-            }
-        }
         if let PackMode::Embedded(emb) = options.pack_mode {
             let emb_pack_id = options.pack_id.unwrap_or_else(generate_embedded_pack_id);
             let mut pb = ChunkPackBuilder::new_streaming(
