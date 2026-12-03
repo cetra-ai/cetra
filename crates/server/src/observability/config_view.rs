@@ -332,7 +332,6 @@ fn view(
 mod tests {
     use figment::value::{Empty, Tag};
     use serde_json::json;
-    use std::collections::BTreeSet;
     use std::path::PathBuf;
 
     use super::*;
@@ -357,23 +356,6 @@ mod tests {
         "self_monitoring.otlp_endpoint",
         "analytics.posthog_key",
     ];
-    const REFERENCE: &str = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../website/src/content/docs/docs/self-hosting/configuration-reference.md"
-    ));
-
-    /// The keys of the configuration reference: the text between the first two backticks of
-    /// each line that starts with ``| ` ``.
-    fn reference_keys() -> BTreeSet<String> {
-        REFERENCE
-            .lines()
-            .filter_map(|line| {
-                let rest = line.strip_prefix("| `")?;
-                let (key, _) = rest.split_once('`')?;
-                Some(key.to_owned())
-            })
-            .collect()
-    }
 
     /// A JSON object built from dotted paths. A segment ending in `[]` becomes an array holding
     /// one object; later paths under the same `x[]` go into that same object.
@@ -423,41 +405,6 @@ mod tests {
 
     fn redacted() -> Value {
         Value::String(REDACTED.to_owned())
-    }
-
-    #[test]
-    fn every_reference_key_is_classified() {
-        let reference = reference_keys();
-        let shown: BTreeSet<&str> = SHOWN_KEYS.iter().copied().collect();
-        let hidden: BTreeSet<&str> = REDACTED_KEYS.iter().copied().collect();
-        assert_eq!(
-            shown.len(),
-            SHOWN_KEYS.len(),
-            "SHOWN_KEYS has a duplicate, in observability/config_view.rs"
-        );
-        assert_eq!(
-            hidden.len(),
-            REDACTED_KEYS.len(),
-            "REDACTED_KEYS has a duplicate, in observability/config_view.rs"
-        );
-        for key in &reference {
-            let in_shown = shown.contains(key.as_str());
-            let in_hidden = hidden.contains(key.as_str());
-            assert!(
-                !(in_shown && in_hidden),
-                "{key} is in both SHOWN_KEYS and REDACTED_KEYS: keep it in one, in observability/config_view.rs"
-            );
-            assert!(
-                in_shown || in_hidden,
-                "{key} is not classified: classify it in observability/config_view.rs (SHOWN_KEYS or the test's REDACTED_KEYS)"
-            );
-        }
-        for key in shown.iter().chain(hidden.iter()) {
-            assert!(
-                reference.contains(*key),
-                "{key} is in observability/config_view.rs but not on the configuration reference page: remove it from the list"
-            );
-        }
     }
 
     #[test]

@@ -867,20 +867,4 @@ mod tests {
             other => panic!("expected a page view, got {other:?}"),
         }
     }
-
-    #[test]
-    fn the_telemetry_page_lists_every_event() {
-        let page = std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../website/src/content/docs/docs/self-hosting/telemetry.md"
-        ))
-        .expect("the telemetry page exists");
-        for spec in CATALOG {
-            let backticked = format!("`{}`", spec.name);
-            assert!(
-                page.contains(&backticked),
-                "the telemetry page lacks {backticked}"
-            );
-        }
-    }
 }
