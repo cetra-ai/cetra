@@ -4,6 +4,9 @@ import { readEventStream } from "@/lib/event-stream";
 /** The Demo org's URL slug (D-C-35). The server reserves it, so no real org takes it. */
 export const DEMO_ORG_SLUG = "demo";
 
+/** The Demo org project the first screen opens (D-FR-3): the mocks' `support-bot`. */
+export const DEMO_PROJECT_SLUG = "support-bot";
+
 /**
  * The Demo org's name in the app (D-C-48): the mocks call their org "Acme", which a user's own org
  * may be named too. The website previews keep "Acme".
