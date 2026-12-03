@@ -211,6 +211,7 @@ async fn setup(
             trace_completion_timeout_s,
             genai_log_events: None,
             last_ingest_at: None,
+            slug_changeable: None,
             role: Some(OrgRole::Owner),
             created_at: created.created.project.created_at,
         },

@@ -8,6 +8,9 @@ pub(crate) enum ProjectAction {
     /// Names are never recorded.
     #[serde(rename = "project.renamed")]
     Renamed,
+    /// Slugs are never recorded (D-EA-5).
+    #[serde(rename = "project.slug_changed")]
+    SlugChanged,
     #[serde(rename = "project.retention_changed")]
     #[serde(rename_all = "snake_case")]
     RetentionChanged {
