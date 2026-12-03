@@ -633,7 +633,7 @@
     }
   ],
   "headline": ["ingest-rate", "visibility-lag", "search-rare", "disk", "idle-memory"],
-  "home": ["ingest-rate", "visibility-lag", "disk"],
+  "home": ["ingest-rate", "idle-memory", "disk"],
   "whereOthersLead": [
     {
       "title": "Lower peak memory at low ingest rates",
