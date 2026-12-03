@@ -405,7 +405,7 @@ impl CetraScanIter {
     pub fn next_batch(
         &mut self,
         cancel: Option<&Arc<dyn CancelFlag>>,
-        res: Option<&mut dyn MemoryBudget>,
+        res: Option<&mut (dyn MemoryBudget + '_)>,
     ) -> Result<Option<DecodedBatch>, FormatError> {
         Ok(self.next_batch_inner(cancel, res, false)?.map(|(b, _)| b))
     }
@@ -418,7 +418,7 @@ impl CetraScanIter {
     pub fn next_batch_with_row_ids(
         &mut self,
         cancel: Option<&Arc<dyn CancelFlag>>,
-        res: Option<&mut dyn MemoryBudget>,
+        res: Option<&mut (dyn MemoryBudget + '_)>,
     ) -> Result<Option<(DecodedBatch, Vec<u64>)>, FormatError> {
         self.next_batch_inner(cancel, res, true)
     }

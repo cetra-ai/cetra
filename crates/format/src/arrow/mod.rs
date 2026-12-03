@@ -3,12 +3,14 @@
 //! Only `arrow-array`, `arrow-buffer`, `arrow-data`, `arrow-ipc` and `arrow-schema` are used, never
 //! the umbrella `arrow` crate, so default-feature builds stay free of Arrow.
 
+mod reader;
 mod schema;
 #[cfg(test)]
 mod test_fixtures;
 mod to_arrow;
 mod to_format;
 
+pub use reader::{ArrowCetraReader, ArrowCetraScanIter};
 pub use schema::{
     arrow_schema_to_format, decode_arrow_schema_ipc, encode_arrow_schema_ipc,
     format_schema_to_arrow, project_arrow_schema, validate_arrow_schema_compat,

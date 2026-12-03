@@ -11,6 +11,7 @@ use arrow_schema::{
 
 use crate::error::FormatError;
 use crate::format::{MAX_ARROW_SCHEMA_BYTES, MAX_LOGICAL_COLUMNS, MAX_PHYSICAL_COLUMNS};
+use crate::reader::CetraFileMeta;
 use crate::types::{
     FormatField, FormatSchema, MAX_DECIMAL128_PRECISION, MAX_DECIMAL256_PRECISION,
     MAX_FIXED_BINARY_WIDTH, MAX_FIXED_LIST_LEN, MAX_NESTING_DEPTH, PhysicalType, TimeUnit,
@@ -349,6 +350,42 @@ pub fn project_arrow_schema(
         Fields::from(out),
         arrow_schema.metadata().clone(),
     )))
+}
+
+/// Resolves a `.cetra` file's Arrow [`SchemaRef`]:
+/// - When `meta.schema_meta.arrow_schema_ipc` is `Some(bytes)`, decodes via
+///   [`decode_arrow_schema_ipc`] and validates structural compatibility via
+///   [`validate_arrow_schema_compat`] (failing closed with `Corrupt` / `BoundsExceeded` / `UnsupportedType`).
+/// - When `None`, synthesizes the canonical Arrow schema via [`format_schema_to_arrow`].
+pub(super) fn resolve_file_arrow_schema(meta: &CetraFileMeta) -> Result<SchemaRef, FormatError> {
+    match meta.schema_meta.arrow_schema_ipc.as_deref() {
+        Some(ipc) => {
+            let schema = decode_arrow_schema_ipc(ipc)?;
+            validate_arrow_schema_compat(&schema, meta.schema())?;
+            Ok(Arc::new(schema))
+        }
+        None => Ok(Arc::new(format_schema_to_arrow(meta.schema()))),
+    }
+}
+
+/// Checks that every top-level `projection` index is in bounds (`SchemaMismatch`, matching
+/// `CetraReader`'s error precedence), then projects `arrow_schema` with [`project_arrow_schema`].
+/// Runs before any I/O so out-of-bounds or over-wide requests fail without reading the file.
+pub(super) fn validate_and_project_arrow_schema(
+    arrow_schema: &Schema,
+    projection: Option<&[usize]>,
+    field_paths: &HashMap<String, Vec<String>>,
+) -> Result<SchemaRef, FormatError> {
+    if let Some(indices) = projection
+        && indices
+            .iter()
+            .any(|&idx| idx >= arrow_schema.fields().len())
+    {
+        return Err(FormatError::SchemaMismatch {
+            reason: "projection column index out of bounds",
+        });
+    }
+    project_arrow_schema(arrow_schema, projection, field_paths)
 }
 
 /// Effective nullability: in Arrow `RunArray` has no top-level validity bitmap and stores nulls

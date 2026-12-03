@@ -35,9 +35,9 @@ pub mod fuzz_entry;
 
 #[cfg(feature = "arrow")]
 pub use arrow::{
-    arrow_schema_to_format, decode_arrow_schema_ipc, decoded_batch_to_record_batch,
-    encode_arrow_schema_ipc, format_schema_to_arrow, project_arrow_schema,
-    record_batch_to_decoded_batch, validate_arrow_schema_compat,
+    ArrowCetraReader, ArrowCetraScanIter, arrow_schema_to_format, decode_arrow_schema_ipc,
+    decoded_batch_to_record_batch, encode_arrow_schema_ipc, format_schema_to_arrow,
+    project_arrow_schema, record_batch_to_decoded_batch, validate_arrow_schema_compat,
 };
 pub use async_io::{
     AsyncCetraReader, AsyncCetraScanStream, AsyncInMemoryPackResolver, AsyncMemoryBudget,
