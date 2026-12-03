@@ -5,7 +5,6 @@ import { findResult, formatEntry, loadBenchmarks } from "../data/benchmarks.mjs"
 
 const b = loadBenchmarks();
 const idle = findResult(b, "idle-memory");
-const coldStart = findResult(b, "cold-start");
 const restore = findResult(b, "restore");
 
 const idleCetra = formatEntry(idle.values.cetra, idle.unit);
@@ -18,29 +17,6 @@ const MODULES = [
   "Built-in queue",
   "Evals & alerts",
   "OTLP HTTP/gRPC",
-] as const;
-
-const DELTAS = [
-  {
-    label: "Services to run",
-    before: "7 containers",
-    after: "1 binary",
-  },
-  {
-    label: "Idle memory",
-    before: formatEntry(idle.values.langfuse, idle.unit),
-    after: idleCetra,
-  },
-  {
-    label: "Cold start",
-    before: formatEntry(coldStart.values.langfuse, coldStart.unit),
-    after: formatEntry(coldStart.values.cetra, coldStart.unit),
-  },
-  {
-    label: "Restart (1M spans)",
-    before: formatEntry(restore.values.langfuse, restore.unit),
-    after: restoreCetra,
-  },
 ] as const;
 ---
 
@@ -181,21 +157,6 @@ services:
       </div>
     </article>
   </div>
-
-  <dl class="deltas">
-    {
-      DELTAS.map((delta) => (
-        <div class="delta">
-          <dt class="delta-label">{delta.label}</dt>
-          <dd class="delta-values">
-            <span class="before">{delta.before}</span>
-            <span class="delta-arrow" aria-hidden="true">→</span>
-            <span class="after">{delta.after}</span>
-          </dd>
-        </div>
-      ))
-    }
-  </dl>
 </Section>
 
 <style>
@@ -444,63 +405,14 @@ services:
   .folder-desc {
     color: var(--fg-muted);
   }
-  /* 4 before/after delta cards */
-  .deltas {
-    margin: var(--space-5) 0 0;
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: var(--space-4);
-  }
-  .delta {
-    padding: var(--space-4);
-    border-radius: var(--radius);
-    border: 1px solid var(--line);
-    background: var(--surface);
-  }
-  .delta-label {
-    font-family: var(--font-mono);
-    font-size: var(--text-xs);
-    text-transform: uppercase;
-    letter-spacing: var(--tracking-label);
-    color: var(--fg-muted);
-  }
-  .delta-values {
-    margin: var(--space-2) 0 0;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 0.45rem;
-    font-family: var(--font-display);
-    font-size: var(--text-lg);
-    font-variant-numeric: tabular-nums;
-  }
-  .before {
-    color: var(--fg-muted);
-    text-decoration: line-through;
-    font-size: var(--text-sm);
-  }
-  .delta-arrow {
-    color: var(--fg-muted);
-    font-size: var(--text-sm);
-  }
-  .after {
-    color: var(--accent);
-    font-weight: 600;
-  }
   @media (max-width: 980px) {
     .compare-grid {
       grid-template-columns: minmax(0, 1fr);
-    }
-    .deltas {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
     }
   }
   @media (max-width: 560px) {
     .arch-card {
       padding: var(--space-4);
-    }
-    .deltas {
-      grid-template-columns: minmax(0, 1fr);
     }
   }
 </style>
