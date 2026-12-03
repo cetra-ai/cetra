@@ -17,7 +17,7 @@ function problem(name, next, codeText, configKeys) {
   const trimmed = name.replace(/_+$/, "");
   if (trimmed === "CETRA") return null; // the bare prefix, as in "`CETRA_` followed by …"
   if (trimmed.includes("__")) {
-    if (configKeys === null) return null;
+    if (configKeys == null) return null;
     const key = trimmed.slice("CETRA_".length).toLowerCase().replaceAll("__", ".");
     return configKeys.has(key) ? null : `${trimmed} is not a documented configuration key`;
   }

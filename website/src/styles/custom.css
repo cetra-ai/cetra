@@ -167,8 +167,11 @@ header.header {
   --sl-color-gray-5: #2b2b2b;
   --sl-color-gray-6: #1b1b1b;
   --sl-color-black: #141414;
+  --sl-color-bg-nav: #1b1b1b;
   --sl-color-text: var(--sl-color-gray-2);
   --sl-color-text-accent: #2dd4bf;
+  --sl-color-accent-low: #0a2e2b;
+  --sl-color-accent-high: #2dd4bf;
   --sl-color-hairline: var(--sl-color-gray-6);
   --sl-color-hairline-light: var(--sl-color-gray-5);
   --sl-color-hairline-shade: #2e2e2e;

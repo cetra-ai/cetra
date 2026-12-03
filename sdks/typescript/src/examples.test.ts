@@ -3,6 +3,9 @@
  * function marked `// example:<name>` in examples.test-helpers.ts runs against
  * `startMemory`, and its body (dedented) must be byte-identical to every block
  * preceded by an `example:<name>` marker in README.md or in the site pages.
+ * Optional leading `import` declarations from `@cetra-ai/sdk*` or peer
+ * packages are validated and stripped before comparing the remaining body
+ * byte-for-byte.
  */
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
