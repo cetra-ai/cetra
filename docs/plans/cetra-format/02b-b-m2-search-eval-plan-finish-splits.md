@@ -745,11 +745,13 @@ pub(crate) fn apply_cr01_hit_rows(
     clause_matched: &mut [Bitmap],
 );
 
-/// Sizes each newly created candidate `Bitmap` using `remaining[slot].len()` (so it requires neither `active` nor `rg_blocks0`).
+/// Sizes each newly created candidate `Bitmap` with `mb_row_count(slot)` (amended after review to keep the legacy sizing source).
 pub(crate) fn collect_cr01_cand_masks(
     cand_rows: &[u32],
     mb_spans: &[(u32, u32, usize)],
     remaining: &[Bitmap],
+    /// Callers pass `|pos| rg_blocks0[active[pos].0].row_count as usize`.
+    mb_row_count: impl Fn(usize) -> usize,
 ) -> Vec<(usize, Bitmap)>;
 
 pub(crate) fn collect_cr01_cand_blocks(
