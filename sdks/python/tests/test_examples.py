@@ -154,5 +154,5 @@ def test_required_examples_are_marked() -> None:
     if SITE.is_dir():
         assert {
             "quickstart-2-trace-an-llm-call",
-            "instrument-5-sending-plain-opentelemetry",
+            "instrument-sending-plain-opentelemetry",
         } <= slugs
