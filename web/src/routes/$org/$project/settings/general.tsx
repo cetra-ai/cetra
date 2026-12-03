@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { $api } from "@/api/client";
 import { fieldErrors, problemMessage, problemOf } from "@/api/problem";
 import { meQuery, projectListOptions, projectQuery } from "@/api/queries";
+import type { Schema } from "@/api/types";
 import { DangerZone } from "@/components/deletions/danger-zone";
 import { TextField } from "@/components/form/text-field";
 import { LockedFeature } from "@/components/plan/locked-feature";
@@ -18,6 +19,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { COMPLETION_TIMEOUT_MAX_S, COMPLETION_TIMEOUT_MIN_S } from "@/lib/completion-timeout";
 import { removeProjectReads } from "@/lib/deletions";
+import { projectSlugError } from "@/lib/project-slug";
 import { atLeast } from "@/lib/roles";
 
 export const Route = createFileRoute("/$org/$project/settings/general")({
@@ -27,46 +29,93 @@ export const Route = createFileRoute("/$org/$project/settings/general")({
 const REASON = "Only project admins can change these settings";
 const RETENTION_MAX_DAYS = 36500;
 
-/** Name of the project: the only field this card saves. */
+/** Name and, while it can change, slug of the project (D-FR-6). */
 function ProjectNameCard() {
   const { org, project, ref, data } = useProject();
   const canEdit = atLeast(data.role, "admin");
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
   const mutation = $api.useMutation("patch", "/api/v1/projects/{project}");
   const [name, setName] = useState(data.name);
   const [touched, setTouched] = useState(false);
   const [serverError, setServerError] = useState<string | undefined>();
+  const [slug, setSlug] = useState(data.slug);
+  const [slugTouched, setSlugTouched] = useState(false);
+  const [slugServerError, setSlugServerError] = useState<string | undefined>();
   const [error, setError] = useState<string | undefined>();
   const [saved, setSaved] = useState(false);
 
+  const slugChangeable = data.slug_changeable === true;
   const trimmed = name.trim();
   const clientError = trimmed.length === 0 ? "Enter a name." : undefined;
-  const dirty = trimmed !== data.name;
+  const nextSlug = slug.trim();
+  const slugClientError = slugChangeable ? projectSlugError(nextSlug) : undefined;
+  const nameDirty = trimmed !== data.name;
+  const slugDirty = slugChangeable && nextSlug !== data.slug;
+  const dirty = nameDirty || slugDirty;
+  const invalid = clientError !== undefined || slugClientError !== undefined;
 
   function onSubmit() {
     setSaved(false);
     setError(undefined);
     setServerError(undefined);
+    setSlugServerError(undefined);
     mutation.reset();
-    if (clientError !== undefined) {
+    if (invalid) {
       setTouched(true);
+      setSlugTouched(true);
       return;
     }
+    const body: Schema<"UpdateProjectRequest"> = {};
+    if (nameDirty) {
+      body.name = trimmed;
+    }
+    if (slugDirty) {
+      body.slug = nextSlug;
+    }
     mutation.mutate(
-      { params: { path: { project: ref } }, body: { name: trimmed } },
+      { params: { path: { project: ref } }, body },
       {
-        onSuccess: () => {
+        onSuccess: async () => {
           setSaved(true);
-          void queryClient.invalidateQueries({ queryKey: projectQuery(org, project).queryKey });
+          if (body.slug === undefined) {
+            void queryClient.invalidateQueries({ queryKey: projectQuery(org, project).queryKey });
+            void queryClient.invalidateQueries({ queryKey: projectListOptions(org).queryKey });
+            return;
+          }
+          // Navigate first: the project layout holds a suspense query on the old key, so it must
+          // not refetch the old ref (the same order as the delete flow).
+          await navigate({
+            to: "/$org/$project/settings/general",
+            params: { org, project: body.slug },
+            replace: true,
+            ignoreBlocker: true,
+          });
+          queryClient.removeQueries({ queryKey: projectQuery(org, project).queryKey });
+          removeProjectReads(queryClient, ref);
           void queryClient.invalidateQueries({ queryKey: projectListOptions(org).queryKey });
         },
         onError: (caught) => {
-          const message = fieldErrors(caught).name;
-          if (message !== undefined) {
-            setServerError(message);
+          const fields = fieldErrors(caught);
+          const problem = problemOf(caught);
+          if (fields.name !== undefined) {
+            setServerError(fields.name);
             return;
           }
-          if (problemOf(caught)?.status === 403) {
+          if (problem?.detail === "slug taken") {
+            setSlugServerError("This slug is taken.");
+            return;
+          }
+          if (problem?.detail === "slug fixed") {
+            setError("The slug can no longer change: an API key was created for this project.");
+            void queryClient.invalidateQueries({ queryKey: projectQuery(org, project).queryKey });
+            return;
+          }
+          if (fields.slug !== undefined) {
+            setSlugServerError(fields.slug);
+            return;
+          }
+          if (problem?.status === 403) {
             setError("Only project admins can change these settings.");
             return;
           }
@@ -80,7 +129,7 @@ function ProjectNameCard() {
     <SettingsFormCard
       title="Project"
       dirty={dirty}
-      invalid={clientError !== undefined}
+      invalid={invalid}
       pending={mutation.isPending}
       saved={saved}
       error={error}
@@ -102,12 +151,31 @@ function ProjectNameCard() {
           setServerError(undefined);
         }}
       />
-      <ReadOnlyCodeField
-        id="project-slug"
-        label="Slug"
-        value={data.slug}
-        description="Part of every URL of this project; cannot be changed."
-      />
+      {slugChangeable ? (
+        <TextField
+          id="project-slug"
+          label="Slug"
+          value={slug}
+          required
+          maxLength={48}
+          error={(slugTouched ? slugClientError : undefined) ?? slugServerError}
+          description="Part of every URL of this project. It can change until an API key is created for the project."
+          disabled={mutation.isPending}
+          onChange={(value) => {
+            setSlug(value);
+            setSlugTouched(true);
+            setSaved(false);
+            setSlugServerError(undefined);
+          }}
+        />
+      ) : (
+        <ReadOnlyCodeField
+          id="project-slug"
+          label="Slug"
+          value={data.slug}
+          description="Part of every URL of this project. It is fixed once the project has an API key."
+        />
+      )}
     </SettingsFormCard>
   );
 }
