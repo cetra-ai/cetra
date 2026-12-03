@@ -221,7 +221,7 @@ export function firstScreenPrompt(origin: string, org: string, project: string):
 ### Steps
 
 1. Create the file as above (no imports).
-2. `website/src/content/docs/docs/get-started/coding-agent.mdx`: after § The prompt (before § Self-hosted), add a section (the outer `~~~~` fence is the plan's, not the page's):
+2. `website/src/content/docs/docs/get-started/coding-agent.mdx`: after § The prompt (before § Self-hosted), add a section (the outer `~~~~` fence and the 3-space indent of every line are the plan's, not the page's: in the page the heading starts at column 0, and the prompt's own lines keep only their own leading spaces, so the block equals `firstScreenPrompt("<SERVER_URL>", "<ORG>", "<PROJECT>")` exactly):
    ~~~~md
    ## From the app
 
