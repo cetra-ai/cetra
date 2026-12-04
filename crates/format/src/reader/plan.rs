@@ -16,8 +16,8 @@ use crate::codec::nested::ShreddedSubCol;
 use crate::codec::{ZonePred, ZoneValue, zone_map_always_matches, zone_map_may_match};
 use crate::format::{
     BLOCK_FLAG_ALL_NULL, BLOCK_FLAG_HAS_NAN, BLOCK_FLAG_MIN_MAX_VALID, BLOCK_FRAME_HEADER_LEN,
-    BlockEntry, COL_FLAG_HAS_TRIGRAM_INDEX, Codec, Encoding, LocalityGroup, MAX_BLOCK_RAW_BYTES,
-    read_framed_block_checked_cow,
+    BlockEntry, COL_FLAG_HAS_FILE_DICT, COL_FLAG_HAS_TRIGRAM_INDEX, Codec, Encoding, LocalityGroup,
+    MAX_BLOCK_RAW_BYTES, read_framed_block_checked_cow,
 };
 use crate::io::RangeReader;
 use crate::payload::pack::{ChunkPackReader, PackToc};
@@ -29,9 +29,11 @@ use crate::payload::{FlatPayloadRefs, PayloadRefRow};
 
 use super::eval::id_lookup_zone_pred;
 use super::meta::ProjectedStructNode;
+use super::payload::ParsedL0Payload;
 use super::{
-    CetraReader, FilterExpr, IdLookup, MapReadMode, Predicate, REMOTE_SCAN_COALESCE_MAX_GAP,
-    SCAN_COALESCE_MAX_GAP, SCAN_COALESCE_MAX_SPAN, SubstringQuery, TimeRange,
+    CetraFileMeta, CetraReader, FilterExpr, IdLookup, MapReadMode, POINT_COALESCE_MAX_GAP,
+    Predicate, REMOTE_POINT_COALESCE_MAX_GAP, REMOTE_SCAN_COALESCE_MAX_GAP, SCAN_COALESCE_MAX_GAP,
+    SCAN_COALESCE_MAX_SPAN, SubstringQuery, TimeRange,
 };
 
 #[derive(Clone, Debug)]
@@ -1145,7 +1147,7 @@ fn collect_shredded_struct_pidxs(
 }
 
 pub(super) fn find_shredded_subcol_in_meta(
-    meta: &super::CetraFileMeta,
+    meta: &CetraFileMeta,
     logical_col: usize,
     key: &str,
 ) -> Option<(usize, u32)> {
@@ -1187,7 +1189,7 @@ fn zone_pred_has_nan(pred: &ZonePred) -> bool {
 /// Sound 3VL zone-map check: returns `false` ONLY if no row in `(rg_idx, mb_idx)` can
 /// evaluate `expr` to SQL `TRUE`.
 pub(super) fn filter_expr_may_be_true(
-    meta: &super::CetraFileMeta,
+    meta: &CetraFileMeta,
     rg_idx: usize,
     mb_idx: usize,
     expr: &ResolvedFilterExpr,
@@ -1223,7 +1225,7 @@ pub(super) fn filter_expr_may_be_true(
 /// Sound 3VL zone-map check: returns `false` ONLY if no row in `(rg_idx, mb_idx)` can
 /// evaluate `expr` to SQL `FALSE` (so `NOT expr` can never evaluate to SQL `TRUE`).
 fn filter_expr_may_be_false(
-    meta: &super::CetraFileMeta,
+    meta: &CetraFileMeta,
     rg_idx: usize,
     mb_idx: usize,
     expr: &ResolvedFilterExpr,
@@ -1318,6 +1320,281 @@ pub(crate) fn plan_coalesced_blocks(
         span_useful = e - s;
     }
     Ok((coalesced, groups))
+}
+
+/// Planned `.cetra` reads for one `CoalesceMode::Point` row group.
+pub(crate) struct PointRgPlan {
+    /// Coalesced spans in wire order (each `(s, e)` with `s < e`).
+    pub(crate) spans: Vec<Range<u64>>,
+    /// For each span in `spans`, the exact `(s, e)` block / L0 ranges inside it.
+    pub(crate) groups: Vec<Vec<(u64, u64)>>,
+    /// Exact `(l0_payload_offset, l0_payload_end)` span if L0 payload is needed.
+    pub(crate) l0_span: Option<(u64, u64)>,
+    /// Physical columns needing lazy file dictionaries for `Encoding::Dict` blocks.
+    pub(crate) dict_cols: Vec<usize>,
+}
+
+/// Coalesces `raw_ranges` for `CoalesceMode::Point` using bounded gap thresholds:
+/// `POINT_COALESCE_MAX_GAP` (`64 KiB`) on local readers and `REMOTE_POINT_COALESCE_MAX_GAP`
+/// (`256 KiB`, unconditional) on remote readers, capped at `SCAN_COALESCE_MAX_SPAN` (`4 MiB`),
+/// and never crossing `retained_tail_start`.
+pub(crate) fn plan_point_blocks(
+    raw_ranges: &[(u64, u64)],
+    is_remote: bool,
+    retained_tail_start: Option<u64>,
+) -> Result<CoalescedPlan, FormatError> {
+    let mut sorted: Vec<(u64, u64)> = raw_ranges.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+
+    let max_gap = if is_remote {
+        REMOTE_POINT_COALESCE_MAX_GAP
+    } else {
+        POINT_COALESCE_MAX_GAP
+    };
+    let mut coalesced: Vec<Range<u64>> = Vec::new();
+    let mut groups: Vec<Vec<(u64, u64)>> = Vec::new();
+    for &(s, e) in &sorted {
+        if s > e {
+            return Err(FormatError::Corrupt {
+                reason: "invalid block range with start > end",
+            });
+        }
+        if s == e {
+            continue;
+        }
+        if let Some(last_r) = coalesced.last_mut() {
+            let crosses_tail = retained_tail_start.is_some_and(|ts| last_r.start < ts && s >= ts);
+            let gap = s.saturating_sub(last_r.end);
+            let merged_end = last_r.end.max(e);
+            let new_span_len = merged_end.saturating_sub(last_r.start);
+            let within_span = e <= last_r.end || new_span_len <= SCAN_COALESCE_MAX_SPAN;
+            if !crosses_tail && within_span && gap <= max_gap {
+                last_r.end = merged_end;
+                if let Some(g) = groups.last_mut() {
+                    g.push((s, e));
+                }
+                continue;
+            }
+        }
+        coalesced.push(s..e);
+        groups.push(vec![(s, e)]);
+    }
+    Ok((coalesced, groups))
+}
+
+/// Plans all `.cetra` block and L0 payload reads for a `CoalesceMode::Point` row group.
+pub(crate) fn plan_point_rg(
+    meta: &CetraFileMeta,
+    rg_idx: usize,
+    surviving_mbs: &[usize],
+    plan: &RgIoPlan,
+    is_remote: bool,
+    retained_tail_start: Option<u64>,
+) -> Result<PointRgPlan, FormatError> {
+    let rg = meta.rg_dir.get(rg_idx).ok_or(FormatError::Corrupt {
+        reason: "scan row group index out of bounds",
+    })?;
+
+    let mut need_l0_payload = false;
+    let mut raw_ranges: Vec<(u64, u64)> = Vec::new();
+    for &pidx in plan.all_phys_cols() {
+        if meta.col_dir[pidx].locality_group == LocalityGroup::ExternalPayload
+            && rg.l0_payload_len > 0
+        {
+            need_l0_payload = true;
+        }
+        let blks = meta.rg_blocks(pidx, rg_idx);
+        let is_map = meta
+            .schema_meta
+            .schema
+            .fields()
+            .get(pidx)
+            .is_some_and(|f| f.data_type.is_map_utf8());
+        let in_phase1 = plan.phase1_phys_cols.contains(&pidx);
+        for &mb_idx in surviving_mbs {
+            if !in_phase1 && plan.phase2_skip_subcols.contains(&(mb_idx, pidx)) {
+                continue;
+            }
+            if is_map
+                && plan.phase2_map_fast_path.contains(&(mb_idx, pidx))
+                && (!in_phase1 || plan.phase1_map_fast_path.contains(&(mb_idx, pidx)))
+            {
+                continue;
+            }
+            let blk = blks.get(mb_idx).ok_or(FormatError::Corrupt {
+                reason: "scan mini-block index out of bounds",
+            })?;
+            if blk.stored_len > 0 {
+                let total = (BLOCK_FRAME_HEADER_LEN as u64)
+                    .checked_add(u64::from(blk.stored_len))
+                    .ok_or(FormatError::BoundsExceeded {
+                        reason: "point block length overflow",
+                    })?;
+                let end = blk
+                    .offset
+                    .checked_add(total)
+                    .ok_or(FormatError::BoundsExceeded {
+                        reason: "point block end overflow",
+                    })?;
+                raw_ranges.push((blk.offset, end));
+            }
+        }
+    }
+
+    let l0_span = if need_l0_payload {
+        let l0_end = rg
+            .l0_payload_offset
+            .checked_add(u64::from(rg.l0_payload_len))
+            .ok_or(FormatError::BoundsExceeded {
+                reason: "point RG l0_payload end overflow",
+            })?;
+        raw_ranges.push((rg.l0_payload_offset, l0_end));
+        Some((rg.l0_payload_offset, l0_end))
+    } else {
+        None
+    };
+
+    let dict_cols: Vec<usize> = plan
+        .all_phys_cols()
+        .copied()
+        .filter(|&pidx| {
+            (meta.col_dir[pidx].col_flags & COL_FLAG_HAS_FILE_DICT) != 0
+                && surviving_mbs.iter().any(|&mb| {
+                    meta.rg_blocks(pidx, rg_idx)
+                        .get(mb)
+                        .is_some_and(|b| b.encoding == Encoding::Dict)
+                })
+        })
+        .collect();
+
+    let (spans, groups) = plan_point_blocks(&raw_ranges, is_remote, retained_tail_start)?;
+    Ok(PointRgPlan {
+        spans,
+        groups,
+        l0_span,
+        dict_cols,
+    })
+}
+
+/// Builds the [`BlockCacheReader`] and optional parsed L0 payload from fetched Point RG spans.
+pub(crate) fn build_point_block_reader_and_l0(
+    point_plan: &PointRgPlan,
+    fetched: &HashMap<(u64, u64), Bytes>,
+) -> Result<(BlockCacheReader, Option<Arc<ParsedL0Payload>>), FormatError> {
+    if point_plan.spans.is_empty() {
+        return Ok((
+            BlockCacheReader::Slice {
+                base_offset: 0,
+                bytes: Bytes::new(),
+            },
+            None,
+        ));
+    }
+
+    if point_plan.spans.len() == 1 {
+        let span = &point_plan.spans[0];
+        let expected_range_len = span
+            .end
+            .checked_sub(span.start)
+            .ok_or(FormatError::Corrupt {
+                reason: "invalid Point RG byte range",
+            })?;
+        let bytes = fetched
+            .get(&(span.start, span.end))
+            .cloned()
+            .ok_or(FormatError::Corrupt {
+                reason: "missing Point RG range",
+            })?;
+        if bytes.len() as u64 != expected_range_len {
+            return Err(FormatError::Corrupt {
+                reason: "short read on Point RG range",
+            });
+        }
+
+        let l0_parsed = if let Some((l0_start, l0_end)) = point_plan.l0_span {
+            let rel_start = l0_start
+                .checked_sub(span.start)
+                .and_then(|v| usize::try_from(v).ok())
+                .ok_or(FormatError::Corrupt {
+                    reason: "L0 payload offset before Point RG range",
+                })?;
+            let l0_len = l0_end
+                .checked_sub(l0_start)
+                .and_then(|v| usize::try_from(v).ok())
+                .ok_or(FormatError::BoundsExceeded {
+                    reason: "L0 payload end overflows usize",
+                })?;
+            let rel_end = rel_start
+                .checked_add(l0_len)
+                .ok_or(FormatError::BoundsExceeded {
+                    reason: "L0 payload end overflows usize",
+                })?;
+            if rel_start > rel_end || rel_end > bytes.len() {
+                return Err(FormatError::Corrupt {
+                    reason: "L0 payload slice out of Point RG range",
+                });
+            }
+            Some(Arc::new(ParsedL0Payload::parse(
+                bytes.slice(rel_start..rel_end),
+            )?))
+        } else {
+            None
+        };
+
+        return Ok((
+            BlockCacheReader::Slice {
+                base_offset: span.start,
+                bytes,
+            },
+            l0_parsed,
+        ));
+    }
+
+    let mut fetched_vec = Vec::with_capacity(point_plan.spans.len());
+    for span in &point_plan.spans {
+        let expected_range_len = span
+            .end
+            .checked_sub(span.start)
+            .ok_or(FormatError::Corrupt {
+                reason: "invalid Point RG byte range",
+            })?;
+        let bytes = fetched
+            .get(&(span.start, span.end))
+            .cloned()
+            .ok_or(FormatError::Corrupt {
+                reason: "missing Point RG range",
+            })?;
+        if bytes.len() as u64 != expected_range_len {
+            return Err(FormatError::Corrupt {
+                reason: "short read on Point RG range",
+            });
+        }
+        fetched_vec.push(bytes);
+    }
+
+    let block_map = unpack_coalesced_blocks(&point_plan.spans, &point_plan.groups, fetched_vec)?;
+    let l0_parsed = if let Some(l0_key) = point_plan.l0_span {
+        let l0_bytes = block_map
+            .get(&l0_key)
+            .cloned()
+            .ok_or(FormatError::Corrupt {
+                reason: "L0 payload slice out of Point RG range",
+            })?;
+        Some(Arc::new(ParsedL0Payload::parse(l0_bytes)?))
+    } else {
+        None
+    };
+
+    Ok((
+        BlockCacheReader::Map {
+            primary: Arc::new(block_map),
+            fallback: None,
+            missing_reason: "missing Point RG block",
+            overflow_reason: "point block range overflow",
+        },
+        l0_parsed,
+    ))
 }
 
 /// Unpack loop of `fetch_coalesced_blocks`: checks the span count, then slices each member out of its span.

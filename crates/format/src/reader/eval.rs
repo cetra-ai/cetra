@@ -1755,26 +1755,30 @@ impl CetraFetch {
 /// The stage the inline fast path runs next.
 #[derive(Clone, Copy, Debug)]
 enum InlineStage {
-    /// Sub-wave 1a: the missing full blocks.
-    Full,
-    /// Sub-wave 1b: the exact split-inline prefixes.
-    Partial,
+    /// Single fused wave: any missing full blocks AND any split-inline prefixes together.
+    Fetch,
     /// Evaluates every surviving item.
     Finish,
+}
+
+/// Planned fused wave for missing full blocks and split-inline prefixes.
+struct FusedInlineFetch {
+    full: Option<CetraFetch>,
+    partial_ranges: Vec<Range<u64>>,
+    wire_ranges: Vec<Range<u64>>,
 }
 
 /// Where the inline fast path stands between its waves.
 enum InlineState {
     /// The next `step` runs this stage.
     Working(InlineStage),
-    /// Awaiting `feed` for the full-block wave.
-    AwaitFull(Box<CetraFetch>),
-    /// The full-block bytes are ready, resumed by the next `step`.
-    FedFull(HashMap<(u64, u64), Bytes>),
-    /// Awaiting `feed` for the exact split-inline prefix wave (`partial_ranges`).
-    AwaitPartial,
-    /// The prefix bytes are ready, resumed by the next `step`.
-    FedPartial(HashMap<(u64, u64), Bytes>),
+    /// Awaiting `feed` for the fused full + split-inline prefix wave.
+    AwaitFetch(Box<FusedInlineFetch>),
+    /// The fused bytes are ready, resumed by the next `step`.
+    FedFetch {
+        fetched_full: Option<HashMap<(u64, u64), Bytes>>,
+        partial_map: HashMap<(u64, u64), Bytes>,
+    },
     /// Finished: `hits` and `read_block` are final.
     Done,
     /// Sticky after any error or misuse.
@@ -1808,8 +1812,8 @@ impl fmt::Debug for InlineFastPathStepper {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let state = match &self.state {
             InlineState::Working(_) => "working",
-            InlineState::AwaitFull(_) | InlineState::AwaitPartial => "awaiting",
-            InlineState::FedFull(_) | InlineState::FedPartial(_) => "fed",
+            InlineState::AwaitFetch(_) => "awaiting",
+            InlineState::FedFetch { .. } => "fed",
             InlineState::Done => "done",
             InlineState::Failed => "failed",
         };
@@ -1878,7 +1882,7 @@ impl InlineFastPathStepper {
         stepper.missing_full = plan.missing_full_ranges;
         stepper.carried_full = plan.carried_full_from_primary;
         stepper.partial_ranges = plan.partial_ranges;
-        stepper.state = InlineState::Working(InlineStage::Full);
+        stepper.state = InlineState::Working(InlineStage::Fetch);
         Ok(stepper)
     }
 
@@ -1900,23 +1904,21 @@ impl InlineFastPathStepper {
                         reason: "inline fast path stepper already failed",
                     });
                 }
-                InlineState::AwaitFull(fetch) => {
-                    let ranges = fetch.ranges().to_vec();
-                    self.state = InlineState::AwaitFull(fetch);
+                InlineState::AwaitFetch(fetch) => {
+                    let ranges = fetch.wire_ranges.clone();
+                    self.state = InlineState::AwaitFetch(fetch);
                     return Ok(CetraRangesWave::NeedCetraRanges(ranges));
                 }
-                InlineState::AwaitPartial => {
-                    let ranges = self.partial_ranges.clone();
-                    self.state = InlineState::AwaitPartial;
-                    return Ok(CetraRangesWave::NeedCetraRanges(ranges));
-                }
-                InlineState::FedFull(fetched) => {
-                    let carried = std::mem::take(&mut self.carried_full);
-                    self.read_block = install_blocks_on_demand(&self.read_block, carried, fetched);
-                    self.state = InlineState::Working(InlineStage::Partial);
-                }
-                InlineState::FedPartial(map) => {
-                    self.partial_map = map;
+                InlineState::FedFetch {
+                    fetched_full,
+                    partial_map,
+                } => {
+                    if let Some(fetched) = fetched_full {
+                        let carried = std::mem::take(&mut self.carried_full);
+                        self.read_block =
+                            install_blocks_on_demand(&self.read_block, carried, fetched);
+                    }
+                    self.partial_map = partial_map;
                     self.state = InlineState::Working(InlineStage::Finish);
                 }
                 InlineState::Working(stage) => {
@@ -1924,29 +1926,33 @@ impl InlineFastPathStepper {
                         return Err(FormatError::Cancelled);
                     }
                     match stage {
-                        InlineStage::Full => {
-                            if self.missing_full.is_empty() {
-                                self.state = InlineState::Working(InlineStage::Partial);
+                        InlineStage::Fetch => {
+                            let full = if self.missing_full.is_empty() {
+                                None
                             } else {
                                 let missing = std::mem::take(&mut self.missing_full);
-                                let fetch = CetraFetch::plan(
+                                Some(CetraFetch::plan(
                                     &missing,
                                     self.exact_cetra_reads,
                                     self.coalesce_remote,
                                     self.cetra_retained_tail_start,
-                                )?;
-                                let ranges = fetch.ranges().to_vec();
-                                self.state = InlineState::AwaitFull(Box::new(fetch));
-                                return Ok(CetraRangesWave::NeedCetraRanges(ranges));
-                            }
-                        }
-                        InlineStage::Partial => {
-                            if self.partial_ranges.is_empty() {
+                                )?)
+                            };
+                            let partial_ranges = std::mem::take(&mut self.partial_ranges);
+                            if full.is_none() && partial_ranges.is_empty() {
                                 self.state = InlineState::Working(InlineStage::Finish);
                             } else {
-                                let ranges = self.partial_ranges.clone();
-                                self.state = InlineState::AwaitPartial;
-                                return Ok(CetraRangesWave::NeedCetraRanges(ranges));
+                                let full_ranges = full.as_ref().map_or(&[][..], CetraFetch::ranges);
+                                let mut wire_ranges =
+                                    Vec::with_capacity(full_ranges.len() + partial_ranges.len());
+                                wire_ranges.extend_from_slice(full_ranges);
+                                wire_ranges.extend_from_slice(&partial_ranges);
+                                self.state = InlineState::AwaitFetch(Box::new(FusedInlineFetch {
+                                    full,
+                                    partial_ranges,
+                                    wire_ranges: wire_ranges.clone(),
+                                }));
+                                return Ok(CetraRangesWave::NeedCetraRanges(wire_ranges));
                             }
                         }
                         InlineStage::Finish => {
@@ -1976,14 +1982,29 @@ impl InlineFastPathStepper {
     /// state and returns `Corrupt`; wrong buffers make the stepper `Failed`.
     pub(crate) fn feed(&mut self, bufs: Vec<Bytes>) -> Result<(), FormatError> {
         match std::mem::replace(&mut self.state, InlineState::Failed) {
-            InlineState::AwaitFull(fetch) => {
-                let fetched = fetch.unpack(bufs)?;
-                self.state = InlineState::FedFull(fetched);
-                Ok(())
-            }
-            InlineState::AwaitPartial => {
-                let fetched = unpack_split_inline_prefixes(&self.partial_ranges, bufs)?;
-                self.state = InlineState::FedPartial(fetched);
+            InlineState::AwaitFetch(fetch) => {
+                let full_count = fetch.full.as_ref().map_or(0, |f| f.ranges().len());
+                let expected_total = full_count + fetch.partial_ranges.len();
+                if bufs.len() != expected_total {
+                    return Err(FormatError::Corrupt {
+                        reason: "inline fast path range count mismatch",
+                    });
+                }
+                let mut full_bufs = bufs;
+                let partial_bufs = full_bufs.split_off(full_count);
+                let fetched_full = match fetch.full {
+                    Some(f) => Some(f.unpack(full_bufs)?),
+                    None => None,
+                };
+                let partial_map = if fetch.partial_ranges.is_empty() {
+                    HashMap::new()
+                } else {
+                    unpack_split_inline_prefixes(&fetch.partial_ranges, partial_bufs)?
+                };
+                self.state = InlineState::FedFetch {
+                    fetched_full,
+                    partial_map,
+                };
                 Ok(())
             }
             other => {
@@ -10394,6 +10415,210 @@ mod tests {
             matches!(present.step(&reader, None).unwrap(), CetraRangesWave::NeedCetraRanges(r) if !r.is_empty()),
             "present needle reads prefixes"
         );
+    }
+
+    #[test]
+    fn inline_fast_path_stepper_fuses_full_and_partial_into_single_wave() {
+        use crate::FormatError;
+        use crate::WriteProfile;
+        use crate::bitmap::Bitmap;
+        use crate::column::{
+            DecodedBatch, DecodedColumn, DecodedFlat, DecodedFlatColumn, Utf8Buffer,
+        };
+        use crate::io::RangeReader;
+        use crate::payload::pack::ChunkPackBuilder;
+        use crate::reader::CetraReader;
+        use crate::reader::eval::{BlockCacheReader, CetraRangesWave, InlineFastPathStepper};
+        use crate::types::{FormatField, FormatSchema, PhysicalType};
+        use crate::writer::CetraWriter;
+        use std::collections::HashMap;
+        use std::sync::Arc;
+
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("id", PhysicalType::Int64, false),
+            FormatField::new("input", PhysicalType::Utf8, true),
+        ])
+        .unwrap();
+        let n = 128usize;
+        let ids: Vec<i64> = (0..n as i64).collect();
+        let pad_10k = "external_chunk_pad_".repeat(600);
+        let mut inputs = Vec::with_capacity(n);
+        for i in 0..n {
+            if i == 1 {
+                inputs.push(format!("EXT_CHUNK_{pad_10k}"));
+            } else if i == 5 || i == 64 {
+                inputs.push("$inline~prefix@hit#marker!".to_owned());
+            } else {
+                inputs.push(format!("short_inline_row_{i:03}"));
+            }
+        }
+        let batch = DecodedBatch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Int64(ids), None).unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(inputs.iter().map(String::as_str)).unwrap(),
+                        ),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+            ],
+            n,
+        )
+        .unwrap();
+
+        let pack_id = [0xA5u8; 16];
+        let mut pb = ChunkPackBuilder::new(pack_id, make_opt_test_pack_opts());
+        let mut opts = crate::writer::test_spans_write_options(WriteProfile::L1Compact);
+        opts.pack_id = Some(pack_id);
+        opts.mini_block_size = 64;
+        opts.row_group_size = 128;
+        opts.payload_cols = vec!["input".to_owned()];
+        let mut file_bytes = Vec::new();
+        {
+            let mut w = CetraWriter::new(
+                std::io::Cursor::new(&mut file_bytes),
+                Arc::clone(&schema),
+                opts,
+                Some(&mut pb),
+            )
+            .unwrap();
+            w.write_batch(&batch).unwrap();
+            w.finish().unwrap();
+        }
+        let mut pack_bytes = Vec::new();
+        pb.finish(&mut pack_bytes).unwrap();
+        let pack = standalone_pack(bytes::Bytes::from(pack_bytes.clone()));
+        let mut resolver = crate::reader::InMemoryPackResolver::new();
+        resolver.insert_bytes(pack_id, pack_bytes).unwrap();
+        let resolver: Arc<dyn crate::reader::PackResolver> = Arc::new(resolver);
+
+        let tap = WaveTapReader::new(bytes::Bytes::from(file_bytes), true);
+        let opened = CetraReader::open(
+            Arc::clone(&tap) as Arc<dyn RangeReader>,
+            Some(Arc::clone(&resolver)),
+        )
+        .unwrap();
+        let reader = CetraReader::open_with_shared_meta_staged(
+            Arc::clone(&tap) as Arc<dyn RangeReader>,
+            Arc::clone(&opened.meta),
+            Some(resolver),
+            None,
+            true,
+        )
+        .unwrap();
+        reader.ensure_lazy_indexes_loaded(&[], &[1], &[]).unwrap();
+        tap.log.lock().unwrap().clear();
+
+        let rg0 = reader.meta().rg_blocks(0, 0);
+        let rg1 = reader.meta().rg_blocks(1, 0);
+        // MB 0 has both external (row 1) and inline rows -> split-inline (`partial_ranges`).
+        // MB 1 has only short inline rows (no external chunks) -> non-split-inline (`missing_full`).
+        assert!(
+            rg1[0].payload_split_inline_prefix_len().unwrap().is_some(),
+            "MB 0 must be split-inline"
+        );
+        assert!(
+            rg1[1].payload_split_inline_prefix_len().unwrap().is_none(),
+            "MB 1 must be a full non-split-inline block"
+        );
+
+        let tasks = vec![0usize, 1]
+            .into_iter()
+            .enumerate()
+            .map(|(pos, mb)| {
+                let rows = rg0[mb].row_count as usize;
+                (pos, 1, mb, rows, rg1[mb], Bitmap::new_ones(rows))
+            })
+            .collect::<Vec<_>>();
+
+        let empty_cache = BlockCacheReader::Map {
+            primary: Arc::new(HashMap::new()),
+            fallback: None,
+            missing_reason: "test: block not loaded",
+            overflow_reason: "test: block range overflow",
+        };
+        let make_stepper = || {
+            InlineFastPathStepper::new(
+                &reader,
+                0,
+                b"$inline~prefix@hit#marker!".to_vec(),
+                false,
+                vec![pack.toc().chunks.len()],
+                vec![pack.postscript().edge_table_len > 0],
+                empty_cache.clone(),
+                1,
+                tasks.clone(),
+                true,
+                true,
+                None,
+            )
+            .unwrap()
+        };
+
+        let mut stepper = make_stepper();
+        let expected_partial = split_prefix_range_at(&reader, 1, 0, 0);
+        let expected_full = full_block_range_at(&reader, 1, 0, 1);
+
+        // Wave 1 must fuse BOTH the missing full block and the split-inline prefix into a single wave.
+        let ranges = match stepper.step(&reader, None).unwrap() {
+            CetraRangesWave::NeedCetraRanges(r) => r,
+            CetraRangesWave::Done => panic!("expected fused NeedCetraRanges wave"),
+        };
+        assert_eq!(
+            ranges,
+            vec![
+                expected_full.0..expected_full.1,
+                expected_partial.0..expected_partial.1,
+            ],
+            "fused wave must contain both full block and split-inline prefix in one wave"
+        );
+
+        // Idempotent re-poll returns the exact same fused wave.
+        let ranges_again = match stepper.step(&reader, None).unwrap() {
+            CetraRangesWave::NeedCetraRanges(r) => r,
+            CetraRangesWave::Done => panic!("expected idempotent NeedCetraRanges wave"),
+        };
+        assert_eq!(ranges_again, ranges);
+
+        let bufs = tap.read_ranges(&ranges).unwrap();
+        stepper.feed(bufs).unwrap();
+
+        // Next step must immediately reach Done with exact hits across both MBs.
+        assert!(
+            matches!(stepper.step(&reader, None).unwrap(), CetraRangesWave::Done),
+            "expected Done immediately after feeding single fused wave"
+        );
+        let (hits, _) = stepper.into_result();
+        assert_eq!(hit_rows(&hits), vec![(0, vec![5]), (1, vec![0])]);
+        assert_eq!(
+            *tap.log.lock().unwrap(),
+            ranges,
+            "only the 2 fused ranges must be read"
+        );
+
+        // Error path: wrong bufs.len() fails and sticks in Failed.
+        let mut bad_stepper = make_stepper();
+        let CetraRangesWave::NeedCetraRanges(_) = bad_stepper.step(&reader, None).unwrap() else {
+            panic!("expected NeedCetraRanges");
+        };
+        assert!(matches!(
+            bad_stepper.feed(Vec::new()),
+            Err(FormatError::Corrupt {
+                reason: "inline fast path range count mismatch"
+            })
+        ));
+        assert!(matches!(
+            bad_stepper.step(&reader, None),
+            Err(FormatError::Corrupt {
+                reason: "inline fast path stepper already failed"
+            })
+        ));
     }
 
     /// Waves of the CR01 stepper parity and wave-shape test (plan `2b-c.3`, Tests 1-6).

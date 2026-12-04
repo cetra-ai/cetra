@@ -19193,3 +19193,504 @@ fn local_auto_id_lookup_uses_late_mat_and_skips_payload_on_miss_and_non_matching
         );
     }
 }
+
+#[test]
+fn point_coalesce_skips_large_unprojected_wide_gap_in_sync_stream_and_sans_io() {
+    use std::sync::Mutex;
+
+    struct CallRecordingReader {
+        data: Bytes,
+        remote: bool,
+        calls: Mutex<Vec<Vec<Range<u64>>>>,
+    }
+    impl CallRecordingReader {
+        fn new(data: Vec<u8>, remote: bool) -> Self {
+            Self {
+                data: Bytes::from(data),
+                remote,
+                calls: Mutex::new(Vec::new()),
+            }
+        }
+        fn take_calls(&self) -> Vec<Vec<Range<u64>>> {
+            std::mem::take(&mut *self.calls.lock().unwrap())
+        }
+    }
+    impl RangeReader for CallRecordingReader {
+        fn file_len(&self) -> u64 {
+            self.data.len() as u64
+        }
+        fn is_remote(&self) -> bool {
+            self.remote
+        }
+        fn read_range(&self, range: Range<u64>) -> Result<Bytes, FormatError> {
+            self.calls.lock().unwrap().push(vec![range.clone()]);
+            Ok(self.data.slice(range.start as usize..range.end as usize))
+        }
+        fn read_ranges(&self, ranges: &[Range<u64>]) -> Result<Vec<Bytes>, FormatError> {
+            self.calls.lock().unwrap().push(ranges.to_vec());
+            Ok(ranges
+                .iter()
+                .map(|r| self.data.slice(r.start as usize..r.end as usize))
+                .collect())
+        }
+    }
+
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("trace_id", PhysicalType::FixedSizeBinary(16), false),
+        FormatField::new("wide_pad_1", PhysicalType::Binary, false),
+        FormatField::new("mid_col", PhysicalType::Int64, false),
+        FormatField::new("wide_pad_2", PhysicalType::Binary, false),
+        FormatField::new("wide_pad_3", PhysicalType::Binary, false),
+        FormatField::new("tail_col", PhysicalType::Utf8, false),
+        FormatField::new("tail_pad", PhysicalType::Binary, false),
+    ])
+    .unwrap();
+
+    let n_rows = 1000usize;
+    let mut rng = 0x706f_696e_745f_3132u64;
+    let mut next_bytes = |len: usize| -> Vec<u8> {
+        let mut b = vec![0u8; len];
+        for chunk in b.chunks_mut(8) {
+            rng = rng
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let bytes = rng.to_le_bytes();
+            chunk.copy_from_slice(&bytes[..chunk.len()]);
+        }
+        b
+    };
+
+    let mut tids_raw = Vec::with_capacity(n_rows * 16);
+    for i in 0..n_rows {
+        let mut id = [0u8; 16];
+        id[..8].copy_from_slice(&(i as u64).to_be_bytes());
+        id[8..].copy_from_slice(&0xDEAD_BEEF_CAFE_0000u64.to_le_bytes());
+        tids_raw.extend_from_slice(&id);
+    }
+    let target_row = 423usize;
+    let target_id = tids_raw[target_row * 16..(target_row + 1) * 16].to_vec();
+
+    // `wide_pad_1` = ~120 KiB (< 200 KiB gap between `trace_id` and `mid_col` for remote coalesce test).
+    // `wide_pad_2` + `wide_pad_3` = ~600 KiB (total > 720 KiB gap between `trace_id` and `tail_col`).
+    // `tail_pad` = ~250 KiB so `tail_col` sits strictly before the 192 KiB retained tail.
+    let pad1: Vec<Vec<u8>> = (0..n_rows).map(|_| next_bytes(120)).collect();
+    let mid_vals: Vec<i64> = (0..n_rows as i64).map(|i| i * 17 + 5).collect();
+    let pad2: Vec<Vec<u8>> = (0..n_rows).map(|_| next_bytes(300)).collect();
+    let pad3: Vec<Vec<u8>> = (0..n_rows).map(|_| next_bytes(300)).collect();
+    let tail_vals: Vec<String> = (0..n_rows).map(|i| format!("tail_value_{i:04}")).collect();
+    let tail_pad: Vec<Vec<u8>> = (0..n_rows).map(|_| next_bytes(250)).collect();
+
+    let batch = DecodedBatch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::FixedSizeBinary(FixedBinaryBuffer::try_new(16, tids_raw).unwrap()),
+                    None,
+                )
+                .unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Binary(
+                        BinaryBuffer::try_from_slices(pad1.iter().map(Vec::as_slice)).unwrap(),
+                    ),
+                    None,
+                )
+                .unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(DecodedFlat::Int64(mid_vals.clone()), None).unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Binary(
+                        BinaryBuffer::try_from_slices(pad2.iter().map(Vec::as_slice)).unwrap(),
+                    ),
+                    None,
+                )
+                .unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Binary(
+                        BinaryBuffer::try_from_slices(pad3.iter().map(Vec::as_slice)).unwrap(),
+                    ),
+                    None,
+                )
+                .unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(
+                        Utf8Buffer::try_from_slices(tail_vals.iter().map(String::as_str)).unwrap(),
+                    ),
+                    None,
+                )
+                .unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Binary(
+                        BinaryBuffer::try_from_slices(tail_pad.iter().map(Vec::as_slice)).unwrap(),
+                    ),
+                    None,
+                )
+                .unwrap(),
+            ),
+        ],
+        n_rows,
+    )
+    .unwrap();
+
+    let mut opts = WriteOptions::new(WriteProfile::L1Compact);
+    opts.row_group_size = n_rows;
+    opts.mini_block_size = n_rows;
+    opts.bloom_cols = vec!["trace_id".to_owned()];
+    opts.hot_bloom_col = Some("trace_id".to_owned());
+    opts.layout.wide_cols = vec![
+        "wide_pad_1".to_owned(),
+        "mid_col".to_owned(),
+        "wide_pad_2".to_owned(),
+        "wide_pad_3".to_owned(),
+        "tail_col".to_owned(),
+        "tail_pad".to_owned(),
+    ];
+
+    let mut file_bytes = Vec::new();
+    {
+        let mut w = CetraWriter::new(
+            std::io::Cursor::new(&mut file_bytes),
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        w.write_batch(&batch).unwrap();
+        w.finish().unwrap();
+    }
+
+    let proj_schema =
+        FormatSchema::try_new_arc(vec![schema.fields()[0].clone(), schema.fields()[5].clone()])
+            .unwrap();
+
+    for is_remote in [false, true] {
+        let rec = Arc::new(CallRecordingReader::new(file_bytes.clone(), is_remote));
+        let reader = Arc::new(CetraReader::open(rec.clone(), None).unwrap());
+
+        let blk_tid = &reader.meta().rg_blocks(0, 0)[0];
+        let blk_tail = &reader.meta().rg_blocks(5, 0)[0];
+        let full_bbox_bytes =
+            (blk_tail.offset + BLOCK_FRAME_HEADER_LEN as u64 + u64::from(blk_tail.stored_len))
+                - blk_tid.offset;
+        assert!(
+            full_bbox_bytes > 600 * 1024,
+            "expected full bounding box > 600 KiB, got {full_bbox_bytes}"
+        );
+
+        let req = ScanRequest {
+            projection: Some(vec![0, 5]),
+            id_lookups: vec![IdLookup::eq("trace_id", target_id.clone())],
+            coalesce_mode: CoalesceMode::Point,
+            ..ScanRequest::default()
+        };
+
+        // 1. CetraReader::scan
+        rec.take_calls();
+        let sync_batches = reader.scan(&req).unwrap();
+        let sync_calls = rec.take_calls();
+        assert_eq!(
+            sync_calls.len(),
+            1,
+            "sync Point lookup must issue 1 wave (is_remote={is_remote})"
+        );
+        assert_eq!(
+            sync_calls[0].len(),
+            2,
+            "sync Point wave must split around >600 KiB gap (is_remote={is_remote}): {sync_calls:?}"
+        );
+        let sync_bytes: u64 = sync_calls[0].iter().map(|r| r.end - r.start).sum();
+        assert!(
+            sync_bytes * 2 < full_bbox_bytes,
+            "sync Point read {sync_bytes} >= 50% of bbox {full_bbox_bytes}"
+        );
+
+        // 2. CetraReader::scan_iter (streaming)
+        rec.take_calls();
+        let mut iter = Arc::clone(&reader).scan_iter(req.clone()).unwrap();
+        let mut stream_batches = Vec::new();
+        while let Some(b) = iter.next_batch(None, None).unwrap() {
+            stream_batches.push(b);
+        }
+        let stream_calls = rec.take_calls();
+        assert_eq!(stream_calls, sync_calls, "scan_iter calls must match scan");
+
+        // 3. ScanMachine (Sans-I/O)
+        let (meta, tail_start, tail) =
+            CetraFileMeta::read_from_with_tail(rec.as_ref(), None).unwrap();
+        let retained_tail =
+            (is_remote && tail_start < meta.hot_tail_start).then_some((tail_start, tail));
+        rec.take_calls();
+        let mut machine =
+            crate::sans_io::ScanMachine::new(Arc::new(meta), is_remote, retained_tail, req, false)
+                .unwrap();
+        let sans_batches =
+            crate::sans_io::drive_scan_sync(&mut machine, rec.as_ref(), None, None, None).unwrap();
+        let sans_calls = rec.take_calls();
+        assert_eq!(sans_calls, sync_calls, "ScanMachine calls must match scan");
+
+        // Identical rows across all three readers
+        for batches in [&sync_batches, &stream_batches, &sans_batches] {
+            let merged = concat_scanned_batches(&proj_schema, batches);
+            assert_eq!(merged.num_rows(), 1);
+            let got_tail = merged.column(1).unwrap().materialize().unwrap();
+            let DecodedFlat::Utf8(u) = got_tail.data() else {
+                panic!("expected Utf8");
+            };
+            assert_eq!(u.get(0), Some(tail_vals[target_row].as_str()));
+        }
+
+        // Nearby columns (< 200 KiB gap across wide_pad_1) still coalesce into 1 range on remote!
+        if is_remote {
+            let near_req = ScanRequest {
+                projection: Some(vec![0, 2]),
+                id_lookups: vec![IdLookup::eq("trace_id", target_id.clone())],
+                coalesce_mode: CoalesceMode::Point,
+                ..ScanRequest::default()
+            };
+            rec.take_calls();
+            let near_batches = reader.scan(&near_req).unwrap();
+            let near_calls = rec.take_calls();
+            assert_eq!(near_calls.len(), 1);
+            assert_eq!(
+                near_calls[0].len(),
+                1,
+                "remote Point lookup with < 200 KiB gap must coalesce into 1 range: {near_calls:?}"
+            );
+            let near_schema = FormatSchema::try_new_arc(vec![
+                schema.fields()[0].clone(),
+                schema.fields()[2].clone(),
+            ])
+            .unwrap();
+            let merged = concat_scanned_batches(&near_schema, &near_batches);
+            assert_eq!(merged.num_rows(), 1);
+            let got_mid = merged.column(1).unwrap().materialize().unwrap();
+            let DecodedFlat::Int64(vals) = got_mid.data() else {
+                panic!("expected Int64");
+            };
+            assert_eq!(vals[0], mid_vals[target_row]);
+        }
+    }
+}
+
+#[test]
+fn point_coalesce_l0_payload_multi_span() {
+    struct TestRemoteReader {
+        data: Bytes,
+        remote: bool,
+    }
+    impl RangeReader for TestRemoteReader {
+        fn file_len(&self) -> u64 {
+            self.data.len() as u64
+        }
+        fn is_remote(&self) -> bool {
+            self.remote
+        }
+        fn read_range(&self, range: Range<u64>) -> Result<Bytes, FormatError> {
+            Ok(self.data.slice(range.start as usize..range.end as usize))
+        }
+        fn read_ranges(&self, ranges: &[Range<u64>]) -> Result<Vec<Bytes>, FormatError> {
+            Ok(ranges
+                .iter()
+                .map(|r| self.data.slice(r.start as usize..r.end as usize))
+                .collect())
+        }
+    }
+
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("trace_id", PhysicalType::FixedSizeBinary(16), false),
+        FormatField::new("wide_pad_1", PhysicalType::Binary, false),
+        FormatField::new("wide_pad_2", PhysicalType::Binary, false),
+        FormatField::new("payload", PhysicalType::Utf8, false),
+    ])
+    .unwrap();
+
+    let n_rows = 400usize;
+    let mut rng = 0x4c30_5061_796c_6f61u64;
+    let mut next_bytes = |len: usize| -> Vec<u8> {
+        let mut b = vec![0u8; len];
+        for chunk in b.chunks_mut(8) {
+            rng = rng
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let bytes = rng.to_le_bytes();
+            chunk.copy_from_slice(&bytes[..chunk.len()]);
+        }
+        b
+    };
+
+    let mut tids_raw = Vec::with_capacity(n_rows * 16);
+    for i in 0..n_rows {
+        let mut id = [0u8; 16];
+        id[..8].copy_from_slice(&(i as u64).to_be_bytes());
+        id[8..].copy_from_slice(&0xCAFE_BABE_1234_5678u64.to_le_bytes());
+        tids_raw.extend_from_slice(&id);
+    }
+    let target_row = 177usize;
+    let target_id = tids_raw[target_row * 16..(target_row + 1) * 16].to_vec();
+
+    // > 320 KiB gap between `trace_id` and `payload`/`l0_payload`.
+    let pad1: Vec<Vec<u8>> = (0..n_rows).map(|_| next_bytes(450)).collect();
+    let pad2: Vec<Vec<u8>> = (0..n_rows).map(|_| next_bytes(450)).collect();
+    // Large strings (> 8 KiB each so L0Fast stores them in l0_payload and exceeds 192 KiB tail).
+    let payloads: Vec<String> = (0..n_rows)
+        .map(|i| format!("l0_row_{i:04}_{}", "payload_segment_".repeat(600)))
+        .collect();
+
+    let batch = DecodedBatch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::FixedSizeBinary(FixedBinaryBuffer::try_new(16, tids_raw).unwrap()),
+                    None,
+                )
+                .unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Binary(
+                        BinaryBuffer::try_from_slices(pad1.iter().map(Vec::as_slice)).unwrap(),
+                    ),
+                    None,
+                )
+                .unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Binary(
+                        BinaryBuffer::try_from_slices(pad2.iter().map(Vec::as_slice)).unwrap(),
+                    ),
+                    None,
+                )
+                .unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(
+                        Utf8Buffer::try_from_slices(payloads.iter().map(String::as_str)).unwrap(),
+                    ),
+                    None,
+                )
+                .unwrap(),
+            ),
+        ],
+        n_rows,
+    )
+    .unwrap();
+
+    let mut opts = WriteOptions::new(WriteProfile::L0Fast);
+    opts.row_group_size = n_rows;
+    opts.mini_block_size = n_rows;
+    opts.bloom_cols = vec!["trace_id".to_owned()];
+    opts.hot_bloom_col = Some("trace_id".to_owned());
+    opts.layout.wide_cols = vec!["wide_pad_1".to_owned(), "wide_pad_2".to_owned()];
+    opts.payload_cols = vec!["payload".to_owned()];
+
+    let mut file_bytes = Vec::new();
+    {
+        let mut w = CetraWriter::new(
+            std::io::Cursor::new(&mut file_bytes),
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        w.write_batch(&batch).unwrap();
+        w.finish().unwrap();
+    }
+
+    let proj_schema =
+        FormatSchema::try_new_arc(vec![schema.fields()[0].clone(), schema.fields()[3].clone()])
+            .unwrap();
+
+    for is_remote in [false, true] {
+        let sr = Arc::new(TestRemoteReader {
+            data: Bytes::from(file_bytes.clone()),
+            remote: is_remote,
+        });
+        let reader = Arc::new(CetraReader::open(sr.clone(), None).unwrap());
+        assert!(
+            reader.meta().rg_dir[0].l0_payload_len > 0,
+            "L0Fast payload must populate rg.l0_payload_len"
+        );
+
+        let req = ScanRequest {
+            projection: Some(vec![0, 3]),
+            id_lookups: vec![IdLookup::eq("trace_id", target_id.clone())],
+            coalesce_mode: CoalesceMode::Point,
+            ..ScanRequest::default()
+        };
+
+        let resolved_lookups = [(0usize, &req.id_lookups[0])];
+        let rg_plan = reader.build_rg_io_plan(
+            0,
+            &[0],
+            &[0, 3],
+            &HashMap::new(),
+            &HashMap::new(),
+            None,
+            &TimeRange::default(),
+            &resolved_lookups,
+            &[],
+            &[],
+            &[],
+        );
+        let point_plan = plan_point_rg(
+            reader.meta(),
+            0,
+            &[0],
+            &rg_plan,
+            is_remote,
+            reader.retained_tail_start,
+        )
+        .unwrap();
+        assert!(
+            point_plan.spans.len() > 1,
+            "expected multi-span Point plan across >300 KiB gap, got {:?}",
+            point_plan.spans
+        );
+        assert!(point_plan.l0_span.is_some());
+
+        // 1. CetraReader::scan
+        let sync_batches = reader.scan(&req).unwrap();
+
+        // 2. CetraReader::scan_iter
+        let mut iter = Arc::clone(&reader).scan_iter(req.clone()).unwrap();
+        let mut stream_batches = Vec::new();
+        while let Some(b) = iter.next_batch(None, None).unwrap() {
+            stream_batches.push(b);
+        }
+
+        // 3. ScanMachine
+        let (meta, tail_start, tail) =
+            CetraFileMeta::read_from_with_tail(sr.as_ref(), None).unwrap();
+        let retained_tail =
+            (is_remote && tail_start < meta.hot_tail_start).then_some((tail_start, tail));
+        let mut machine =
+            crate::sans_io::ScanMachine::new(Arc::new(meta), is_remote, retained_tail, req, false)
+                .unwrap();
+        let sans_batches =
+            crate::sans_io::drive_scan_sync(&mut machine, sr.as_ref(), None, None, None).unwrap();
+
+        for batches in [&sync_batches, &stream_batches, &sans_batches] {
+            let merged = concat_scanned_batches(&proj_schema, batches);
+            assert_eq!(merged.num_rows(), 1);
+            let got_payload = merged.column(1).unwrap().materialize().unwrap();
+            assert_eq!(
+                as_utf8_view(&got_payload).get(0),
+                Some(payloads[target_row].as_str())
+            );
+        }
+    }
+}

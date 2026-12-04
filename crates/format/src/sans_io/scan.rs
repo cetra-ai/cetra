@@ -57,7 +57,8 @@ use crate::reader::payload::{
 };
 use crate::reader::plan::{
     ActiveMiniBlock, BlockCacheReader, DecodedPhase1, ResolvedFilterExpr, ResolvedSubTarget,
-    RgIoPlan, plan_coalesced_blocks, resolve_time_column,
+    RgIoPlan, build_point_block_reader_and_l0, plan_coalesced_blocks, plan_point_rg,
+    resolve_time_column,
 };
 use crate::reader::top_k::{
     SharedTopKP1Plan, TopKHeapEntry, TopKOrderedRg, block_pruned_by_heap,
@@ -1783,153 +1784,41 @@ impl ScanMachine {
         }
     }
 
-    /// Branch A: one bounding span over every needed block (`open_rg_point`).
+    /// Branch A: bounded coalesced spans over needed blocks (`open_rg_point`).
     fn step_point_wave(
         &mut self,
         open: Box<RgOpen>,
     ) -> Result<(ScanState, Option<Emit>), FormatError> {
         let rg_idx = open.rg_idx;
         let plan = Arc::clone(&open.plan);
-        let rg = self.meta.rg_dir.get(rg_idx).ok_or(FormatError::Corrupt {
-            reason: "scan row group index out of bounds",
-        })?;
-
-        let mut need_l0_payload = false;
-        let mut min_off = u64::MAX;
-        let mut max_end = 0u64;
-        for &pidx in plan.all_phys_cols() {
-            if self.meta.col_dir[pidx].locality_group == LocalityGroup::ExternalPayload
-                && rg.l0_payload_len > 0
-            {
-                need_l0_payload = true;
-            }
-            let is_map = self
-                .meta
-                .schema_meta
-                .schema
-                .fields()
-                .get(pidx)
-                .is_some_and(|f| f.data_type.is_map_utf8());
-            let in_phase1 = plan.phase1_phys_cols.contains(&pidx);
-            for &mb_idx in &open.surviving {
-                if !in_phase1 && plan.phase2_skip_subcols.contains(&(mb_idx, pidx)) {
-                    continue;
-                }
-                if is_map
-                    && plan.phase2_map_fast_path.contains(&(mb_idx, pidx))
-                    && (!in_phase1 || plan.phase1_map_fast_path.contains(&(mb_idx, pidx)))
-                {
-                    continue;
-                }
-                let blk = self.rg_blocks_at(pidx, rg_idx, mb_idx)?;
-                if let Some((start, end)) =
-                    block_span(blk.offset, blk.stored_len, "point block length overflow")?
-                {
-                    min_off = min_off.min(start);
-                    max_end = max_end.max(end);
-                }
-            }
-        }
-
-        let dict_cols: Vec<usize> = plan
-            .all_phys_cols()
-            .copied()
-            .filter(|&pidx| {
-                (self.meta.col_dir[pidx].col_flags & COL_FLAG_HAS_FILE_DICT) != 0
-                    && open.surviving.iter().any(|&mb| {
-                        self.meta
-                            .rg_blocks(pidx, rg_idx)
-                            .get(mb)
-                            .is_some_and(|b| b.encoding == Encoding::Dict)
-                    })
-            })
-            .collect();
-
-        if need_l0_payload {
-            let l0_end = rg
-                .l0_payload_offset
-                .checked_add(u64::from(rg.l0_payload_len))
-                .ok_or(FormatError::BoundsExceeded {
-                    reason: "point RG l0_payload end overflow",
-                })?;
-            min_off = min_off.min(rg.l0_payload_offset);
-            max_end = max_end.max(l0_end);
-        }
-
-        let (range_start, range_end) = if max_end > min_off {
-            (min_off, max_end)
-        } else {
-            (0u64, 0u64)
-        };
-        let expected_range_len =
-            range_end
-                .checked_sub(range_start)
-                .ok_or(FormatError::Corrupt {
-                    reason: "invalid Point RG byte range",
-                })?;
+        let point_plan = plan_point_rg(
+            &self.meta,
+            rg_idx,
+            &open.surviving,
+            &plan,
+            self.is_remote,
+            self.staged_cetra.retained_tail_start(),
+        )?;
 
         let eligible_for_pack_prefetch = !self.resolved_lookups.is_empty()
             && self.has_non_null_payload(rg_idx, &open.surviving)?;
 
-        let blocks: Vec<(u64, u64)> = if range_end > range_start {
-            vec![(range_start, range_end)]
-        } else {
-            Vec::new()
-        };
-        let lazy = self.lazy_wave_ranges(&[], &[], &dict_cols)?;
-        let mut wanted = blocks.clone();
+        let point_span_pairs: Vec<(u64, u64)> =
+            point_plan.spans.iter().map(|r| (r.start, r.end)).collect();
+        let lazy = self.lazy_wave_ranges(&[], &[], &point_plan.dict_cols)?;
+        let mut wanted = point_span_pairs.clone();
         wanted.extend(lazy);
         if let Some(pending) = self.cetra_wave(&wanted, eligible_for_pack_prefetch)? {
             self.pending = Some(pending);
             return Ok((ScanState::RgWave1(open), Some(Emit::Need)));
         }
 
-        let fetched = self
-            .inner
-            .fetch_blocks_and_lazy(&blocks, &[], &[], &dict_cols)?;
+        let fetched =
+            self.inner
+                .fetch_blocks_and_lazy(&point_span_pairs, &[], &[], &point_plan.dict_cols)?;
         self.inner
             .refresh_dict_sub_bitmaps(&self.resolved_subs, &mut self.dict_sub_bitmaps);
-        let rg_slice =
-            if range_end > range_start {
-                let bytes = fetched.get(&(range_start, range_end)).cloned().ok_or(
-                    FormatError::Corrupt {
-                        reason: "missing Point RG range",
-                    },
-                )?;
-                if bytes.len() as u64 != expected_range_len {
-                    return Err(FormatError::Corrupt {
-                        reason: "short read on Point RG range",
-                    });
-                }
-                bytes
-            } else {
-                Bytes::new()
-            };
-
-        let l0_parsed = if need_l0_payload && rg.l0_payload_len > 0 {
-            let rel_start = rg
-                .l0_payload_offset
-                .checked_sub(range_start)
-                .and_then(|v| usize::try_from(v).ok())
-                .ok_or(FormatError::Corrupt {
-                    reason: "L0 payload offset before Point RG range",
-                })?;
-            let rel_end = rel_start.checked_add(rg.l0_payload_len as usize).ok_or(
-                FormatError::BoundsExceeded {
-                    reason: "L0 payload end overflows usize",
-                },
-            )?;
-            if rel_start > rel_end || rel_end > rg_slice.len() {
-                return Err(FormatError::Corrupt {
-                    reason: "L0 payload slice out of Point RG range",
-                });
-            }
-            Some(Arc::new(ParsedL0Payload::parse(
-                rg_slice.slice(rel_start..rel_end),
-            )?))
-        } else {
-            None
-        };
+        let (block_reader, l0_parsed) = build_point_block_reader_and_l0(&point_plan, &fetched)?;
 
         let RgOpen {
             rg_idx,
@@ -1940,10 +1829,7 @@ impl ScanMachine {
             ScanState::Active(Box::new(ActiveRg {
                 rg_idx,
                 plan,
-                block_reader: BlockCacheReader::Slice {
-                    base_offset: range_start,
-                    bytes: rg_slice,
-                },
+                block_reader,
                 l0_parsed,
                 phase: ActivePhase::Point(surviving.into()),
                 current: None,
