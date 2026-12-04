@@ -1085,7 +1085,7 @@ pub fn decode_mini_block(
 }
 
 /// Decodes one mini-block, only materializing `mask`-selected rows when the encoding
-/// supports sparse decode (`Fsst`, `Dict`, `Rle`, sparse `Plain` varlen/map, and nested blocks).
+/// supports sparse decode (`Fsst`, `Dict`, `Rle`, `Sparse`, sparse `Plain` varlen/map, and nested blocks).
 pub fn decode_mini_block_selected(
     raw_body: &[u8],
     entry: &BlockEntry,
@@ -7875,15 +7875,75 @@ mod tests {
         let _ = sparse_sel.set(125, true);
         let list_take = [125usize, 0, 5, 125, 1];
 
+        fn parse_child_header_prefix(
+            src: &[u8],
+            has_inline_dict_allowed: bool,
+        ) -> (u8, u8, &[u8], &[u8]) {
+            assert!(src.len() >= 28, "truncated child header");
+            let child_enc = src[0];
+            let child_flags = src[1];
+            let has_dict = src[27];
+            let mut pos = 28usize;
+            if has_dict == 1 {
+                assert!(has_inline_dict_allowed, "unexpected inline dict");
+                let dict_len =
+                    u32::from_le_bytes([src[pos + 1], src[pos + 2], src[pos + 3], src[pos + 4]])
+                        as usize;
+                pos += 5 + dict_len;
+            } else {
+                assert_eq!(has_dict, 0, "invalid has_dict flag");
+            }
+            let body_len =
+                u32::from_le_bytes([src[pos], src[pos + 1], src[pos + 2], src[pos + 3]]) as usize;
+            pos += 4;
+            let body = &src[pos..pos + body_len];
+            let rest = &src[pos + body_len..];
+            (child_enc, child_flags, body, rest)
+        }
+
         for (dt, col) in [
             (&list_i64_dt, &list_i64_col),
             (&list_struct_dt, &list_struct_col),
         ] {
             let (enc, entry, dec) = roundtrip_via_frame(col, dt, WriteProfile::L1Compact, None);
-            assert!(
-                enc.raw_body.contains(&(Encoding::Sparse as u8)),
-                "nested {dt:?} payload should use Sparse child encoding"
-            );
+            assert_eq!(enc.encoding, Encoding::ListEncoded);
+            let (_, after_nulls) =
+                read_optional_nulls(&enc.raw_body, list_rows, enc.block_flags).unwrap();
+            let bw = after_nulls[0];
+            let packed_len = packed_bytes_len(list_rows, bw).unwrap();
+            let child_hdr = &after_nulls[1 + packed_len..];
+            let (child_enc, child_flags, child_body, child_rest) =
+                parse_child_header_prefix(child_hdr, true);
+            assert!(child_rest.is_empty());
+            match dt {
+                PhysicalType::List(inner) if matches!(inner.as_ref(), PhysicalType::Int64) => {
+                    assert_eq!(
+                        child_enc,
+                        Encoding::Sparse as u8,
+                        "List<Int64> child encoding should be Sparse"
+                    );
+                }
+                PhysicalType::List(inner) if matches!(inner.as_ref(), PhysicalType::Struct(_)) => {
+                    assert_eq!(child_enc, Encoding::StructEncoded as u8);
+                    let (_, mut f_rest) =
+                        read_optional_nulls(child_body, elems, child_flags).unwrap();
+                    let (a_enc, _, _, next) = parse_child_header_prefix(f_rest, false);
+                    f_rest = next;
+                    let (b_enc, _, _, next) = parse_child_header_prefix(f_rest, true);
+                    assert!(next.is_empty());
+                    assert_eq!(
+                        a_enc,
+                        Encoding::Sparse as u8,
+                        "List<Struct>.a child encoding should be Sparse"
+                    );
+                    assert_eq!(
+                        b_enc,
+                        Encoding::Dict as u8,
+                        "List<Struct>.b low-cardinality L1Compact child encoding should be Dict"
+                    );
+                }
+                other => panic!("unexpected dt {other:?}"),
+            }
             assert!(dec.semantic_eq(col));
             let (_, _, raw_body) = {
                 let mut framed = Vec::new();

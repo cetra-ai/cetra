@@ -3065,7 +3065,7 @@ impl ScanMachine {
                 pos += 1;
                 continue;
             }
-            if self.meta.pack_hint(pack_id).is_some_and(|h| {
+            if self.meta.schema_meta.pack_hints.get(pos).is_some_and(|h| {
                 pack_hint_short_circuits_all(h, group.needle, group.case_insensitive)
             }) {
                 pos += 1;
@@ -3642,7 +3642,7 @@ impl ScanMachine {
                     let pack_idx = b.pack_idxs[b.pack_pos];
                     let pack_id = self.pack_id_of(pack_idx)?;
                     if b.stepper.is_none() {
-                        if let Some(hint) = self.meta.pack_hint(pack_id)
+                        if let Some(hint) = self.meta.schema_meta.pack_hints.get(pack_idx as usize)
                             && pack_hint_short_circuits_all(hint, &b.needle, b.case_insensitive)
                         {
                             let pack_chunk_count = hint.chunk_count as usize;
@@ -6613,8 +6613,8 @@ mod tests {
     /// `messages: List<Struct<role, content>>` with `content` an external payload (the shape of
     /// take.rs `take_rows_machine_nested_list_struct_payload_matches_reader_with_field_paths`).
     /// Rows 0..16 are NULL lists, 16..32 empty ones, 32..48 hold one message each. Every third
-    /// message starts with `NEEDLE_HIT_<row>`, and each content is 96 KiB of noise, so the pack
-    /// exceeds the tail hint and remote reads really issue ranges.
+    /// message starts with `NEEDLE_HIT_<row>`, and each content is 160 KiB of noise, so the pack
+    /// exceeds the 1 MiB remote S3 block prefetch (`S3_CACHE_BLOCK_BYTES`) and remote reads issue ranges.
     fn build_nested_fixture() -> Fixture {
         let msg_fields = vec![
             FormatField::new("role", PhysicalType::Utf8, false),
@@ -6648,7 +6648,7 @@ mod tests {
                 } else {
                     format!("plain_{r}_")
                 };
-                contents.push(format!("{marker}{}", noise(r, 96 * 1024)));
+                contents.push(format!("{marker}{}", noise(r, 160 * 1024)));
             }
             offsets.push(roles.len() as u32);
         }

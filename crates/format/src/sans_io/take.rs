@@ -4430,8 +4430,8 @@ mod tests {
         for r in 0..n {
             if r >= 32 {
                 roles.push(if r % 2 == 0 { "user" } else { "assistant" });
-                // 96 KiB of pseudo-random letters per row: most chunks lie outside the pack's retained tail.
-                let body: String = noise_bytes(r, 96 * 1024)
+                // 160 KiB of pseudo-random letters per row: compressed pack exceeds `S3_CACHE_BLOCK_BYTES` (1 MiB) so chunks lie outside the pack's retained tail.
+                let body: String = noise_bytes(r, 160 * 1024)
                     .iter()
                     .map(|b| char::from(b'a' + b % 26))
                     .collect();

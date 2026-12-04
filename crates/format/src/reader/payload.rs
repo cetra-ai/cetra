@@ -3642,7 +3642,7 @@ impl CetraReader {
                 .ok_or(FormatError::Corrupt {
                     reason: "payload ref pack_idx out of bounds",
                 })?;
-            if let Some(hint) = self.meta.pack_hint(pack_id)
+            if let Some(hint) = self.meta.schema_meta.pack_hints.get(pack_idx as usize)
                 && pack_hint_short_circuits_all(hint, needle, case_insensitive)
             {
                 let pack_chunk_count = hint.chunk_count as usize;

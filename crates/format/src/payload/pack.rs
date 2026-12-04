@@ -1964,11 +1964,17 @@ impl<W: Write> ChunkPackBuilder<W> {
         Ok(())
     }
 
-    /// Deterministically decides once after `DICT_TRAIN_MIN_RAW` (`2 MiB`) of non-bypass frames
-    /// whether to adapt `effective_target_frame_raw_bytes` from `256 KiB` to:
-    /// - `16 KiB` (+ auto-dict) for unique high-entropy prose streams (FineWeb),
-    /// - `512 KiB` for high-dedup streams (`2 * dedup_hits >= unique_chunks`, `>= 33%` dedup ratio, e.g. `W1_agents`),
-    /// - `128 KiB` for low-dedup non-prose streams (e.g. `W2` / `JSONBench`).
+    /// Deterministically adapts `effective_target_frame_raw_bytes` at most once per pack:
+    /// - In the default `Frame`-granularity adaptive `16–64 KiB` (or `16–32 KiB` with `frame32` cap)
+    ///   mode (`adaptive_large_target.is_some()`), starts at `16 KiB` (`ADAPTIVE_SMALL_FRAME_RAW_BYTES`)
+    ///   and ramps once after `ADAPTIVE_LARGE_PACK_RAW_THRESHOLD` (`8 MiB`) of non-bypass frames to
+    ///   `64 KiB` (`ADAPTIVE_LARGE_FRAME_RAW_BYTES`) or `32 KiB` (`FRAME32_CAP_BYTES`).
+    /// - Otherwise (legacy `2 MiB` heuristic when `target_frame_raw_bytes == DEFAULT_TARGET_FRAME_RAW_BYTES`),
+    ///   decides once after `DICT_TRAIN_MIN_RAW` (`2 MiB`) of non-bypass frames whether to adapt
+    ///   `effective_target_frame_raw_bytes` from `256 KiB` to:
+    ///   - `16 KiB` (+ auto-dict) for unique high-entropy prose streams (FineWeb),
+    ///   - `512 KiB` for high-dedup streams (`2 * dedup_hits >= unique_chunks`, `>= 33%` dedup ratio, e.g. `W1_agents`),
+    ///   - `128 KiB` for low-dedup non-prose streams (e.g. `W2` / `JSONBench`).
     ///
     /// Flushes `pending_frames` synchronously at this exact boundary so `1T` and `8T` inspect
     /// the identical committed frame set.
@@ -12676,7 +12682,6 @@ pub(crate) mod tests {
         assert_eq!(s3.counters().waves, 1);
     }
 
-    #[cfg(feature = "write")]
     #[test]
     fn adaptive_frame_sizing_keeps_16kib_under_8mib_and_ramps_to_64kib_deterministically() {
         let mut rng_state = 0x31a0_face_cafe_1234u64;

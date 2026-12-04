@@ -3728,7 +3728,7 @@ pub(crate) fn decode_narrow_column_take_with_len(
     .map(Some)
 }
 
-/// Decodes a narrow scalar mini-block (`ConstNull`, `Const`, `Rle`, `ForBitpack`,
+/// Decodes a narrow scalar mini-block (`ConstNull`, `Const`, `Rle`, `Sparse`, `ForBitpack`,
 /// `DeltaBitpack`, `Alp`, `Fsst`, `BitpackBool`, `Plain`).
 pub(crate) fn decode_narrow_column(
     raw_body: &[u8],
@@ -3738,7 +3738,7 @@ pub(crate) fn decode_narrow_column(
     decode_narrow_column_with_len(raw_body, entry, dt, entry.row_count as usize)
 }
 
-/// Decodes a narrow scalar mini-block (`ConstNull`, `Const`, `Rle`, `ForBitpack`,
+/// Decodes a narrow scalar mini-block (`ConstNull`, `Const`, `Rle`, `Sparse`, `ForBitpack`,
 /// `DeltaBitpack`, `Alp`, `Fsst`, `BitpackBool`, `Plain`) with an explicit `row_count: usize`.
 pub(crate) fn decode_narrow_column_with_len(
     raw_body: &[u8],

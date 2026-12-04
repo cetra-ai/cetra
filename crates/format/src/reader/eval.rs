@@ -1399,7 +1399,7 @@ impl CetraReader {
                     pack_has_edges.push(false);
                     continue;
                 }
-                if let Some(hint) = self.meta.pack_hint(pack_id)
+                if let Some(hint) = self.meta.schema_meta.pack_hints.get(pack_idx)
                     && pack_hint_short_circuits_all(hint, group.needle, group.case_insensitive)
                 {
                     pack_chunk_counts.push(hint.chunk_count as usize);
@@ -1441,11 +1441,17 @@ impl CetraReader {
                         {
                             for checked in &checked_packs {
                                 let sc = match checked {
-                                    ShortCircuitPack::Hint(pidx) => pack_hint_short_circuits_all(
-                                        &self.meta.schema_meta.pack_hints[*pidx],
-                                        &osq.needle,
-                                        osq.case_insensitive,
-                                    ),
+                                    ShortCircuitPack::Hint(pidx) => {
+                                        self.meta.schema_meta.pack_hints.get(*pidx).is_some_and(
+                                            |hint| {
+                                                pack_hint_short_circuits_all(
+                                                    hint,
+                                                    &osq.needle,
+                                                    osq.case_insensitive,
+                                                )
+                                            },
+                                        )
+                                    }
                                     ShortCircuitPack::Resolved(pack) => pack_short_circuits_all(
                                         pack,
                                         &osq.needle,

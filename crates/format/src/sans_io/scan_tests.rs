@@ -438,8 +438,8 @@ pub(crate) fn build_cr01_fixture_with(embedded: bool, inline_rows: bool, big_row
 
 /// `messages: List<Struct<role, content>>` with `content` an external payload (the shape of the
 /// take.rs nested field-paths test). Rows 0..16 are NULL lists, 16..32 empty ones, 32..48 hold one
-/// message each. Every third message starts with `NEEDLE_HIT_<row>_`, and each content is 96 KiB,
-/// so the pack exceeds the tail hint.
+/// message each. Every third message starts with `NEEDLE_HIT_<row>_`, and each content is 160 KiB,
+/// so the pack exceeds the 1 MiB remote S3 block prefetch (`S3_CACHE_BLOCK_BYTES`).
 pub(crate) fn build_nested_fixture() -> Fixture {
     let msg_fields = vec![
         FormatField::new("role", PhysicalType::Utf8, false),
@@ -473,7 +473,7 @@ pub(crate) fn build_nested_fixture() -> Fixture {
             } else {
                 format!("plain_{r}_")
             };
-            contents.push(format!("{marker}{}", noise(r, 96 * 1024)));
+            contents.push(format!("{marker}{}", noise(r, 160 * 1024)));
         }
         offsets.push(roles.len() as u32);
     }
