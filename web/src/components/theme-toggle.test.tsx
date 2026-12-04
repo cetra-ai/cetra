@@ -45,11 +45,36 @@ describe("ThemeToggle", () => {
     await user.click(screen.getByRole("menuitemradio", { name: "Dark" }));
 
     expect(document.documentElement).toHaveClass("dark");
-    await user.click(screen.getByRole("button", { name: "Theme" }));
+    expect(screen.getByRole("menu")).toBeInTheDocument();
     expect(screen.getByRole("menuitemradio", { name: "Dark" })).toHaveAttribute(
       "aria-checked",
       "true",
     );
+  });
+});
+
+describe("ThemeToggle stays open", () => {
+  it("keeps the menu open while the theme, density and palette are picked in turn", async () => {
+    const user = userEvent.setup();
+    render(
+      <ThemeProvider>
+        <ThemeToggle />
+      </ThemeProvider>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Theme" }));
+    for (const name of ["Light", "Comfortable", "Warm Graphite", "High contrast"]) {
+      await user.click(screen.getByRole("menuitemradio", { name }));
+      expect(screen.getByRole("menu")).toBeInTheDocument();
+      expect(screen.getByRole("menuitemradio", { name })).toHaveAttribute("aria-checked", "true");
+    }
+    expect(document.documentElement).not.toHaveClass("dark");
+    expect(document.documentElement.dataset.density).toBe("comfortable");
+    expect(document.documentElement.dataset.palette).toBe("contrast");
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(document.documentElement.dataset.palette).toBe("contrast");
   });
 });
 
@@ -95,7 +120,6 @@ describe("ThemeToggle palettes", () => {
     expect(document.documentElement.dataset.palette).toBe("slate");
     expect(localStorage.getItem(PALETTE_STORAGE_KEY)).toBe("slate");
 
-    await user.click(screen.getByRole("button", { name: "Theme" }));
     await user.click(screen.getByRole("menuitemradio", { name: "Obsidian Teal" }));
     expect(document.documentElement.dataset.palette).toBeUndefined();
   });
@@ -132,9 +156,12 @@ describe("ThemeToggle palettes", () => {
     await user.hover(screen.getByRole("menuitemradio", { name: "Linear Mono" }));
     await user.click(screen.getByRole("menuitemradio", { name: "Linear Mono" }));
 
-    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
     expect(document.documentElement.dataset.palette).toBe("linear");
     expect(localStorage.getItem(PALETTE_STORAGE_KEY)).toBe("linear");
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(document.documentElement.dataset.palette).toBe("linear");
   });
 });
 
@@ -157,7 +184,6 @@ describe("ThemeToggle density", () => {
     expect(document.documentElement.dataset.density).toBe("comfortable");
     expect(localStorage.getItem(DENSITY_STORAGE_KEY)).toBe("comfortable");
 
-    await user.click(screen.getByRole("button", { name: "Theme" }));
     expect(screen.getByRole("menuitemradio", { name: "Comfortable" })).toHaveAttribute(
       "aria-checked",
       "true",
@@ -166,7 +192,6 @@ describe("ThemeToggle density", () => {
     expect(document.documentElement.dataset.density).toBe("compact");
     expect(localStorage.getItem(DENSITY_STORAGE_KEY)).toBe("compact");
 
-    await user.click(screen.getByRole("button", { name: "Theme" }));
     await user.click(screen.getByRole("menuitemradio", { name: "Default" }));
     expect(document.documentElement.dataset.density).toBeUndefined();
     expect(localStorage.getItem(DENSITY_STORAGE_KEY)).toBe("default");

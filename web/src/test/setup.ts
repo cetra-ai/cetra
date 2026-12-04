@@ -2,6 +2,7 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, configure } from "@testing-library/react";
 import { HttpNetworkFrame } from "msw/experimental";
 import { afterAll, afterEach, beforeAll, beforeEach } from "vitest";
+import { resetAnalytics } from "@/lib/analytics";
 import { resetListAnchors } from "@/lib/list-anchor";
 import { resetAlertRuleSwitches } from "@/mocks/alert-rule-switches";
 import { dashboardHandlers, seedDashboards } from "../mocks/dashboards";
@@ -117,6 +118,7 @@ afterEach(async () => {
   cleanup();
   await settleTeardownRequests();
   server.resetHandlers();
+  resetAnalytics();
   localStorage.clear();
   sessionStorage.clear();
   resetListAnchors();

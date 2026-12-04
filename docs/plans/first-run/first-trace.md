@@ -35,6 +35,6 @@ Accepted: a project whose only traces are excluded by default (evaluation or exp
 
 ### M4 — The first-trace moment (cetra, `web/` and the analytics catalog)
 
-- **Delivers:** the traces page's probe polling and arrival (D-FR-7), the waiting project, its polling and the notice (D-FR-8), and `first_run.first_trace_seen` with the event override (D-FR-9), with spec 09 (the override), spec 11 (the arrival, the notice, and § analytics, whose events carry the route's parameters), spec 12 § Product analytics (its count of web events), the catalog variant and its dump `fixtures/analytics/catalog.json`, the telemetry docs page, the get-started docs page that shows the first run, `docs/roadmap.md`'s track FR row and `CHANGELOG.md`.
+- **Delivers:** the traces page's probe polling and arrival (D-FR-7), the waiting project, its polling and the notice (D-FR-8), and `first_run.first_trace_seen` with the event override (D-FR-9), with spec 09 (the override), spec 11 (the arrival, the notice, and § analytics, whose events carry the route's parameters), spec 12 § Product analytics (its count of web events), the catalog variant and its dump `fixtures/analytics/catalog.json`, the get-started docs page that shows the first run, `docs/roadmap.md`'s track FR row and `CHANGELOG.md`.
 - **Depends on:** M3b (the first screen and `first_run.shown`).
 - **Leaves out:** any server change other than the catalog's new event.

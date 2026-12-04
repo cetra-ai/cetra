@@ -5,8 +5,9 @@ import { afterEach, expect, it } from "vitest";
 import { NO_SIGN_IN_METHOD } from "@/components/auth/messages";
 import { setExternalNavigator } from "@/lib/external-navigation";
 import { authorizeHref } from "@/lib/redirect";
+import { readWaitingProject, setWaitingProject } from "@/lib/waiting-project";
 import { server } from "@/mocks/node";
-import { INVITE_TOKEN, ORG_ID } from "@/test/fixtures";
+import { ADA_ID, INVITE_TOKEN, ORG_ID } from "@/test/fixtures";
 import { problemResponse } from "@/test/problem";
 import { renderApp } from "@/test/render";
 import authConfig from "../../../../fixtures/api/static/auth-config.json";
@@ -165,6 +166,27 @@ it("asks a different signed-in user to sign out", async () => {
   expect(
     await screen.findByRole("button", { name: "Create account and join" }),
   ).toBeInTheDocument();
+});
+
+it("signing out from an invitation forgets the waiting project", async () => {
+  const OTHER_ID = "01900000-0000-7000-8000-0000000000aa";
+  let signedOutNow = false;
+  server.use(
+    http.get("/api/auth/me", () =>
+      signedOutNow ? problemResponse(401, "unauthorized") : HttpResponse.json(meFixture),
+    ),
+    http.post("/api/auth/logout", () => {
+      signedOutNow = true;
+      return new HttpResponse(null, { status: 204 });
+    }),
+    http.get("/api/v1/projects/:project/traces", ({ params }) =>
+      params.project === OTHER_ID ? HttpResponse.json({ data: [], next_cursor: null }) : undefined,
+    ),
+  );
+  setWaitingProject(ADA_ID, OTHER_ID);
+  const { user } = await renderApp(URL_PATH);
+  await user.click(await screen.findByRole("button", { name: "Sign out" }));
+  await waitFor(() => expect(readWaitingProject(ADA_ID)).toBeUndefined());
 });
 
 it("explains a failed sign-out", async () => {

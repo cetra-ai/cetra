@@ -14,6 +14,16 @@ export const api = createClient<paths>({
 
 api.use(unauthorizedMiddleware);
 
+/**
+ * `api` without the 401 handler: for background polls whose 401 must not send the user to sign-in
+ * (the waiting project's probe, D-FR-8).
+ */
+export const quietApi = createClient<paths>({
+  baseUrl: window.location.origin,
+  credentials: "same-origin",
+  fetch: (request: Request) => globalThis.fetch(request),
+});
+
 export const $api = createQueryHooks(api);
 
 /** Up to 2 retries. A problem response with status 400–499 is not retried. */
