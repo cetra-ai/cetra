@@ -196,7 +196,7 @@ pub(crate) fn preferred_block_codec(
 #[cfg(feature = "write")]
 #[derive(Clone)]
 pub struct EncodedMiniBlock {
-    /// Chosen column encoding (`0..=16`).
+    /// Chosen column encoding (`0..=17`).
     pub encoding: Encoding,
     /// `BLOCK_FLAG_*` bitmask.
     pub block_flags: u8,
@@ -967,7 +967,7 @@ pub(crate) fn decode_varlen_child_block_take(
         })?;
         u32_indices.push(idx_u32);
     }
-    let col = if !is_nested && entry.encoding != Encoding::Rle {
+    let col = if !is_nested && !matches!(entry.encoding, Encoding::Rle | Encoding::Sparse) {
         decode_narrow_column_selected_with_len(inner_body, entry, dt, item_count, &mask)?
     } else if let (Ok(rc_u16), Ok(nc_u16)) = (u16::try_from(item_count), u16::try_from(null_count))
     {
@@ -1135,6 +1135,10 @@ pub fn decode_mini_block_selected(
         if entry.encoding == Encoding::Rle && mask.count_ones().saturating_mul(16) < row_count {
             dt.validate(MAX_NESTING_DEPTH)?;
             return decode_rle_block_selected(raw_body, entry, dt, mask);
+        }
+        if entry.encoding == Encoding::Sparse {
+            dt.validate(MAX_NESTING_DEPTH)?;
+            return decode_narrow_column_selected(raw_body, entry, dt, mask);
         }
         if matches!(
             entry.encoding,

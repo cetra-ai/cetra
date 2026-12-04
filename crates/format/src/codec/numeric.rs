@@ -40,15 +40,13 @@ use crate::column::{
     FixedBinaryBuffer, MapUtf8Buffer, RawUtf8Buffer,
 };
 #[cfg(feature = "write")]
-use crate::format::BLOCK_FLAG_ALL_NULL;
-#[cfg(feature = "write")]
 use crate::format::MAX_DECOMPRESS_RATIO;
 #[cfg(feature = "write")]
 use crate::format::MAX_DECOMPRESS_SLACK;
 use crate::format::{
-    BLOCK_FLAG_CONST_EMPTY_COLLECTION, BLOCK_FLAG_FSST_SUBCHUNKED, BLOCK_FLAG_HAS_NULLS,
-    BLOCK_FLAG_PLAIN_SUBCHUNKED, BlockEntry, Codec, Encoding, check_decompress_bounds,
-    decompress_checked_into,
+    BLOCK_FLAG_ALL_NULL, BLOCK_FLAG_CONST_EMPTY_COLLECTION, BLOCK_FLAG_FSST_SUBCHUNKED,
+    BLOCK_FLAG_HAS_NULLS, BLOCK_FLAG_PLAIN_SUBCHUNKED, BlockEntry, Codec, Encoding,
+    check_decompress_bounds, decompress_checked_into,
 };
 use crate::parallel::{in_parallel_scope, parallel_map_in_order_static_with_ctx};
 #[cfg(feature = "write")]
@@ -898,6 +896,13 @@ pub(crate) fn encode_narrow_column_with_locality(
         }
     };
 
+    // Try Sparse when a Flat nullable column has < 15% non-null density (>= 16 rows).
+    if let DecodedColumn::Flat(flat) = col
+        && let Some(sparse_block) = try_encode_sparse(flat, dt, profile, zm)?
+    {
+        return Ok(sparse_block);
+    }
+
     // Try RLE when input is already Rle, constant >16B, or has average run length >= 4.
     if let Some(rle_block) = try_encode_rle(col, dt, profile, zm)? {
         return Ok(rle_block);
@@ -1283,6 +1288,109 @@ fn extract_varlen_slices(flat: &DecodedFlatColumn) -> Result<Vec<&[u8]>, FormatE
         }
     }
     Ok(out)
+}
+
+#[cfg(feature = "write")]
+const SPARSE_MIN_ROWS: usize = 16;
+#[cfg(feature = "write")]
+const SPARSE_MAX_DENSITY_PCT: usize = 15;
+
+#[inline]
+fn is_sparse_supported_type(dt: &PhysicalType) -> bool {
+    matches!(
+        dt,
+        PhysicalType::Bool
+            | PhysicalType::Int8
+            | PhysicalType::Int16
+            | PhysicalType::Int32
+            | PhysicalType::Int64
+            | PhysicalType::UInt8
+            | PhysicalType::UInt16
+            | PhysicalType::UInt32
+            | PhysicalType::UInt64
+            | PhysicalType::Float16
+            | PhysicalType::Float32
+            | PhysicalType::Float64
+            | PhysicalType::Decimal128 { .. }
+            | PhysicalType::Decimal256 { .. }
+            | PhysicalType::Date32
+            | PhysicalType::Date64
+            | PhysicalType::Time32(_)
+            | PhysicalType::Time64(_)
+            | PhysicalType::Timestamp { .. }
+            | PhysicalType::Duration(_)
+            | PhysicalType::Interval
+            | PhysicalType::FixedSizeBinary(_)
+            | PhysicalType::Utf8
+            | PhysicalType::Binary
+    )
+}
+
+#[cfg(feature = "write")]
+fn try_encode_sparse(
+    flat: &DecodedFlatColumn,
+    dt: &PhysicalType,
+    profile: WriteProfile,
+    zm: &ZoneMapSummary,
+) -> Result<Option<EncodedMiniBlock>, FormatError> {
+    if !is_sparse_supported_type(dt) {
+        return Ok(None);
+    }
+    let Some(nulls) = flat.nulls() else {
+        return Ok(None);
+    };
+    let row_count = flat.len();
+    let non_null_count = nulls.count_ones();
+    if row_count < SPARSE_MIN_ROWS
+        || non_null_count == 0
+        || non_null_count >= row_count
+        || non_null_count.saturating_mul(100) >= row_count.saturating_mul(SPARSE_MAX_DENSITY_PCT)
+    {
+        return Ok(None);
+    }
+    check_block_row_bytes(
+        row_count,
+        dt,
+        "Sparse logical bytes exceed MAX_BLOCK_RAW_BYTES",
+    )?;
+    let _ = u32::try_from(row_count).map_err(|_| FormatError::BoundsExceeded {
+        reason: "Sparse row_count exceeds u32::MAX",
+    })?;
+
+    let mut indices = Vec::with_capacity(non_null_count);
+    for idx in nulls.iter_ones() {
+        indices.push(idx as u32);
+    }
+    let mut deltas = Vec::with_capacity(indices.len());
+    deltas.push(indices[0]);
+    for w in indices.windows(2) {
+        deltas.push(w[1] - w[0] - 1);
+    }
+
+    let dense_values = flat.take(&indices, None)?;
+    let (inner_enc, inner_body) = encode_rle_inner(&dense_values, dt, profile)?;
+
+    let delta_bw = min_bits_u32(&deltas);
+    let packed_len = packed_bytes_len(non_null_count, delta_bw)?;
+    let mut raw = Vec::with_capacity(6 + packed_len + inner_body.len());
+    raw.extend_from_slice(&(non_null_count as u32).to_le_bytes());
+    raw.push(delta_bw);
+    pack_u32(&deltas, delta_bw, &mut raw)?;
+    raw.push(inner_enc as u8);
+    raw.extend_from_slice(&inner_body);
+
+    let preferred_codec = preferred_block_codec(profile, raw.len(), false);
+    Ok(Some(EncodedMiniBlock {
+        encoding: Encoding::Sparse,
+        block_flags: zm.block_flags | BLOCK_FLAG_HAS_NULLS,
+        null_count: zm.null_count,
+        min_inline_len: zm.min_inline_len,
+        max_inline_len: zm.max_inline_len,
+        min_inline: zm.min_inline,
+        max_inline: zm.max_inline,
+        raw_body: raw,
+        preferred_codec,
+    }))
 }
 
 #[cfg(feature = "write")]
@@ -2653,11 +2761,15 @@ pub(crate) fn decode_narrow_column_selected_with_len(
     }
 
     if !mask.all_ones() {
+        if entry.encoding == Encoding::Sparse {
+            return decode_sparse_block_selected(raw_body, row_count, entry.block_flags, dt, mask);
+        }
+
         let selected_count = mask.count_ones();
         let is_plain_map = entry.encoding == Encoding::Plain && dt.is_map_utf8();
 
         // Zero-allocation all-null & single-row DecodedColumn::Const short-circuit.
-        if entry.encoding != Encoding::Rle
+        if !matches!(entry.encoding, Encoding::Rle | Encoding::Sparse)
             && !is_plain_map
             && (selected_count <= 1 || selected_count.saturating_mul(16) < row_count)
         {
@@ -2749,7 +2861,9 @@ pub(crate) fn decode_narrow_column_selected_with_len(
             )?));
         }
 
-        if entry.encoding != Encoding::Rle && selected_count.saturating_mul(16) < row_count {
+        if !matches!(entry.encoding, Encoding::Rle | Encoding::Sparse)
+            && selected_count.saturating_mul(16) < row_count
+        {
             let (nulls, body) = read_optional_nulls(raw_body, row_count, entry.block_flags)?;
             return Ok(DecodedColumn::Flat(decode_inner_flat_selected(
                 body,
@@ -3573,6 +3687,16 @@ pub(crate) fn decode_narrow_column_take_with_len(
     if entry.encoding == Encoding::Rle {
         return decode_rle_block_take_with_len(raw_body, entry, dt, row_count, indices).map(Some);
     }
+    if entry.encoding == Encoding::Sparse {
+        return decode_sparse_block_take_with_len(
+            raw_body,
+            row_count,
+            entry.block_flags,
+            dt,
+            indices,
+        )
+        .map(Some);
+    }
 
     if (entry.block_flags & BLOCK_FLAG_PLAIN_SUBCHUNKED) != 0
         && !(entry.encoding == Encoding::Plain
@@ -3645,6 +3769,9 @@ pub(crate) fn decode_narrow_column_with_len(
 
     if entry.encoding == Encoding::Rle {
         return decode_rle_block(raw_body, row_count, entry.block_flags, dt);
+    }
+    if entry.encoding == Encoding::Sparse {
+        return decode_sparse_block(raw_body, row_count, entry.block_flags, dt);
     }
 
     let (nulls, body) = read_optional_nulls(raw_body, row_count, entry.block_flags)?;
@@ -4038,6 +4165,502 @@ pub(crate) fn decode_inner_data(
     };
 
     Ok(data)
+}
+
+pub(crate) struct ParsedSparseHeader<'a> {
+    pub(crate) indices: Vec<u32>,
+    pub(crate) inner_enc: Encoding,
+    pub(crate) inner_body: &'a [u8],
+}
+
+pub(crate) fn parse_sparse_header<'a>(
+    raw_body: &'a [u8],
+    row_count: usize,
+    block_flags: u8,
+    dt: &PhysicalType,
+) -> Result<ParsedSparseHeader<'a>, FormatError> {
+    if !is_sparse_supported_type(dt) {
+        return Err(FormatError::Corrupt {
+            reason: "unsupported physical type for Sparse encoding",
+        });
+    }
+    if (block_flags & BLOCK_FLAG_HAS_NULLS) == 0 || (block_flags & BLOCK_FLAG_ALL_NULL) != 0 {
+        return Err(FormatError::Corrupt {
+            reason: "invalid block_flags for Sparse encoding",
+        });
+    }
+    if raw_body.len() < 6 {
+        return Err(FormatError::Corrupt {
+            reason: "truncated Sparse block header",
+        });
+    }
+    let non_null_count =
+        u32::from_le_bytes([raw_body[0], raw_body[1], raw_body[2], raw_body[3]]) as usize;
+    let delta_bw = raw_body[4];
+    if row_count <= 1 || non_null_count == 0 || non_null_count >= row_count {
+        return Err(FormatError::Corrupt {
+            reason: "invalid Sparse non_null_count",
+        });
+    }
+    if delta_bw > 32 {
+        return Err(FormatError::Corrupt {
+            reason: "invalid Sparse delta bit_width",
+        });
+    }
+    check_mul(
+        non_null_count,
+        4,
+        "Sparse non_null_count exceeds MAX_BLOCK_RAW_BYTES",
+    )?;
+    let packed_len = packed_bytes_len(non_null_count, delta_bw)?;
+    let header_end = 5usize
+        .checked_add(packed_len)
+        .and_then(|n| n.checked_add(1))
+        .ok_or(FormatError::BoundsExceeded {
+            reason: "Sparse header size overflow",
+        })?;
+    if header_end > raw_body.len() {
+        return Err(FormatError::Corrupt {
+            reason: "truncated Sparse block body",
+        });
+    }
+
+    let mut deltas = Vec::with_capacity(non_null_count);
+    unpack_u32(
+        &raw_body[5..5 + packed_len],
+        non_null_count,
+        delta_bw,
+        &mut deltas,
+    )?;
+    if (deltas[0] as usize) >= row_count {
+        return Err(FormatError::Corrupt {
+            reason: "Sparse index out of bounds",
+        });
+    }
+    for i in 1..deltas.len() {
+        let next = deltas[i - 1]
+            .checked_add(1)
+            .and_then(|v| v.checked_add(deltas[i]))
+            .ok_or(FormatError::Corrupt {
+                reason: "Sparse index overflow",
+            })?;
+        if (next as usize) >= row_count {
+            return Err(FormatError::Corrupt {
+                reason: "Sparse index out of bounds",
+            });
+        }
+        deltas[i] = next;
+    }
+
+    let inner_enc = Encoding::from_u8(raw_body[5 + packed_len])?;
+    if !matches!(
+        inner_enc,
+        Encoding::BitpackBool
+            | Encoding::Plain
+            | Encoding::ForBitpack
+            | Encoding::DeltaBitpack
+            | Encoding::Alp
+            | Encoding::Fsst
+    ) {
+        return Err(FormatError::Corrupt {
+            reason: "unsupported inner encoding for Sparse block",
+        });
+    }
+    let inner_body = &raw_body[header_end..];
+    Ok(ParsedSparseHeader {
+        indices: deltas,
+        inner_enc,
+        inner_body,
+    })
+}
+
+fn scatter_slice<T: Copy>(src: &[T], dst_positions: &[usize], out_len: usize, fill: T) -> Vec<T> {
+    let mut out = vec![fill; out_len];
+    for (&v, &dst) in src.iter().zip(dst_positions) {
+        out[dst] = v;
+    }
+    out
+}
+
+fn scatter_varlen_offsets(
+    src_offsets: &[u32],
+    dst_positions: &[usize],
+    out_len: usize,
+) -> Result<Vec<u32>, FormatError> {
+    let off_len = out_len.checked_add(1).ok_or(FormatError::BoundsExceeded {
+        reason: "Sparse varlen offsets count overflow",
+    })?;
+    let mut out_offsets = Vec::with_capacity(off_len);
+    out_offsets.push(0);
+    let mut cursor = 0usize;
+    let mut cur_byte_off = 0u32;
+    for (dense_idx, &dst_pos) in dst_positions.iter().enumerate() {
+        while cursor < dst_pos {
+            out_offsets.push(cur_byte_off);
+            cursor += 1;
+        }
+        let item_len = src_offsets[dense_idx + 1] - src_offsets[dense_idx];
+        cur_byte_off += item_len;
+        out_offsets.push(cur_byte_off);
+        cursor += 1;
+    }
+    while cursor < out_len {
+        out_offsets.push(cur_byte_off);
+        cursor += 1;
+    }
+    Ok(out_offsets)
+}
+
+fn bitmap_from_positions(positions: &[usize], len: usize) -> Bitmap {
+    let mut bm = Bitmap::new_zeroed(len);
+    for &pos in positions {
+        let _ = bm.set(pos, true);
+    }
+    bm
+}
+
+fn scatter_dense_into_sparse(
+    dense: DecodedFlat,
+    dst_positions: &[usize],
+    out_len: usize,
+    dt: &PhysicalType,
+) -> Result<DecodedFlat, FormatError> {
+    if dense.len() != dst_positions.len() || !dense.matches_type(dt) {
+        return Err(FormatError::Corrupt {
+            reason: "Sparse dense scatter mismatch",
+        });
+    }
+    match dense {
+        DecodedFlat::Bool(bm) => {
+            let mut out = Bitmap::new_zeroed(out_len);
+            for (src_idx, &dst_pos) in dst_positions.iter().enumerate() {
+                if bm.get(src_idx) {
+                    let _ = out.set(dst_pos, true);
+                }
+            }
+            Ok(DecodedFlat::Bool(out))
+        }
+        DecodedFlat::Int8(vals) => Ok(DecodedFlat::Int8(scatter_slice(
+            &vals,
+            dst_positions,
+            out_len,
+            0,
+        ))),
+        DecodedFlat::Int16(vals) => Ok(DecodedFlat::Int16(scatter_slice(
+            &vals,
+            dst_positions,
+            out_len,
+            0,
+        ))),
+        DecodedFlat::Int32(vals) => Ok(DecodedFlat::Int32(scatter_slice(
+            &vals,
+            dst_positions,
+            out_len,
+            0,
+        ))),
+        DecodedFlat::Int64(vals) => Ok(DecodedFlat::Int64(scatter_slice(
+            &vals,
+            dst_positions,
+            out_len,
+            0,
+        ))),
+        DecodedFlat::UInt8(vals) => Ok(DecodedFlat::UInt8(scatter_slice(
+            &vals,
+            dst_positions,
+            out_len,
+            0,
+        ))),
+        DecodedFlat::UInt16(vals) => Ok(DecodedFlat::UInt16(scatter_slice(
+            &vals,
+            dst_positions,
+            out_len,
+            0,
+        ))),
+        DecodedFlat::UInt32(vals) => Ok(DecodedFlat::UInt32(scatter_slice(
+            &vals,
+            dst_positions,
+            out_len,
+            0,
+        ))),
+        DecodedFlat::UInt64(vals) => Ok(DecodedFlat::UInt64(scatter_slice(
+            &vals,
+            dst_positions,
+            out_len,
+            0,
+        ))),
+        DecodedFlat::Float16(vals) => Ok(DecodedFlat::Float16(scatter_slice(
+            &vals,
+            dst_positions,
+            out_len,
+            0,
+        ))),
+        DecodedFlat::Float32(vals) => Ok(DecodedFlat::Float32(scatter_slice(
+            &vals,
+            dst_positions,
+            out_len,
+            0.0,
+        ))),
+        DecodedFlat::Float64(vals) => Ok(DecodedFlat::Float64(scatter_slice(
+            &vals,
+            dst_positions,
+            out_len,
+            0.0,
+        ))),
+        DecodedFlat::Decimal128 {
+            values,
+            precision,
+            scale,
+        } => Ok(DecodedFlat::Decimal128 {
+            values: scatter_slice(&values, dst_positions, out_len, 0),
+            precision,
+            scale,
+        }),
+        DecodedFlat::Decimal256 {
+            values,
+            precision,
+            scale,
+        } => Ok(DecodedFlat::Decimal256 {
+            values: scatter_slice(&values, dst_positions, out_len, [0u8; 32]),
+            precision,
+            scale,
+        }),
+        DecodedFlat::Date32(vals) => Ok(DecodedFlat::Date32(scatter_slice(
+            &vals,
+            dst_positions,
+            out_len,
+            0,
+        ))),
+        DecodedFlat::Date64(vals) => Ok(DecodedFlat::Date64(scatter_slice(
+            &vals,
+            dst_positions,
+            out_len,
+            0,
+        ))),
+        DecodedFlat::Time32 { values, unit } => Ok(DecodedFlat::Time32 {
+            values: scatter_slice(&values, dst_positions, out_len, 0),
+            unit,
+        }),
+        DecodedFlat::Time64 { values, unit } => Ok(DecodedFlat::Time64 {
+            values: scatter_slice(&values, dst_positions, out_len, 0),
+            unit,
+        }),
+        DecodedFlat::Timestamp { values, unit, tz } => Ok(DecodedFlat::Timestamp {
+            values: scatter_slice(&values, dst_positions, out_len, 0),
+            unit,
+            tz,
+        }),
+        DecodedFlat::Duration { values, unit } => Ok(DecodedFlat::Duration {
+            values: scatter_slice(&values, dst_positions, out_len, 0),
+            unit,
+        }),
+        DecodedFlat::Interval(vals) => Ok(DecodedFlat::Interval(scatter_slice(
+            &vals,
+            dst_positions,
+            out_len,
+            Interval {
+                months: 0,
+                days: 0,
+                nanos: 0,
+            },
+        ))),
+        DecodedFlat::FixedSizeBinary(fb) => {
+            let width = fb.width();
+            let w = width as usize;
+            let out_bytes = check_mul(out_len, w, "Sparse FixedSizeBinary size overflow")?;
+            let mut out = vec![0u8; out_bytes];
+            let src = fb.bytes();
+            for (src_idx, &dst_pos) in dst_positions.iter().enumerate() {
+                out[dst_pos * w..(dst_pos + 1) * w]
+                    .copy_from_slice(&src[src_idx * w..(src_idx + 1) * w]);
+            }
+            Ok(DecodedFlat::FixedSizeBinary(FixedBinaryBuffer::try_new(
+                width, out,
+            )?))
+        }
+        DecodedFlat::Utf8Raw(raw) => {
+            let (src_offsets, bytes) = raw.into_parts();
+            let out_offsets = scatter_varlen_offsets(&src_offsets, dst_positions, out_len)?;
+            Ok(DecodedFlat::Utf8Raw(RawUtf8Buffer::from_monotonic_parts(
+                out_offsets,
+                bytes,
+            )))
+        }
+        DecodedFlat::Binary(bin) => {
+            let (src_offsets, bytes) = bin.into_parts();
+            let out_offsets = scatter_varlen_offsets(&src_offsets, dst_positions, out_len)?;
+            Ok(DecodedFlat::Binary(BinaryBuffer::from_monotonic_parts(
+                out_offsets,
+                bytes,
+            )))
+        }
+        _ => Err(FormatError::Corrupt {
+            reason: "unsupported physical type for Sparse encoding",
+        }),
+    }
+}
+
+pub(crate) fn decode_sparse_block(
+    raw_body: &[u8],
+    row_count: usize,
+    block_flags: u8,
+    dt: &PhysicalType,
+) -> Result<DecodedColumn, FormatError> {
+    check_block_row_bytes(
+        row_count,
+        dt,
+        "Sparse block decoded bytes exceed MAX_BLOCK_RAW_BYTES",
+    )?;
+    let hdr = parse_sparse_header(raw_body, row_count, block_flags, dt)?;
+    let dense = decode_inner_data(hdr.inner_body, hdr.inner_enc, hdr.indices.len(), dt, None)?;
+    let dst_positions: Vec<usize> = hdr.indices.iter().map(|&idx| idx as usize).collect();
+    let scattered = scatter_dense_into_sparse(dense, &dst_positions, row_count, dt)?;
+    let nulls = bitmap_from_positions(&dst_positions, row_count);
+    Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+        scattered,
+        Some(nulls),
+    )?))
+}
+
+pub(crate) fn decode_sparse_block_selected(
+    raw_body: &[u8],
+    row_count: usize,
+    block_flags: u8,
+    dt: &PhysicalType,
+    mask: &Bitmap,
+) -> Result<DecodedColumn, FormatError> {
+    if mask.len() != row_count {
+        return Err(FormatError::Corrupt {
+            reason: "selection mask length mismatch",
+        });
+    }
+    let hdr = parse_sparse_header(raw_body, row_count, block_flags, dt)?;
+    let mut hit_positions = Vec::new();
+    let mut hit_rows = Vec::new();
+    for (dense_idx, &row_u32) in hdr.indices.iter().enumerate() {
+        let row = row_u32 as usize;
+        if mask.get(row) {
+            hit_positions.push(dense_idx);
+            hit_rows.push(row);
+        }
+    }
+    if hit_positions.is_empty() {
+        validate_inner_take_body(hdr.inner_body, hdr.inner_enc, 0, dt, hdr.indices.len())?;
+        return Ok(DecodedColumn::Const {
+            value: ScalarValue::Null(dt.clone()),
+            len: row_count,
+        });
+    }
+    if mask.count_ones() == 1 {
+        let col = decode_inner_take(
+            hdr.inner_body,
+            hdr.inner_enc,
+            hdr.indices.len(),
+            None,
+            dt,
+            &hit_positions,
+        )?;
+        let value = col.get_scalar(0)?;
+        return Ok(DecodedColumn::Const {
+            value,
+            len: row_count,
+        });
+    }
+    check_block_row_bytes(
+        row_count,
+        dt,
+        "Sparse selected block bytes exceed MAX_BLOCK_RAW_BYTES",
+    )?;
+    let col = decode_inner_take(
+        hdr.inner_body,
+        hdr.inner_enc,
+        hdr.indices.len(),
+        None,
+        dt,
+        &hit_positions,
+    )?;
+    let dense = match col {
+        DecodedColumn::Flat(f) => f.into_parts().0,
+        _ => {
+            return Err(FormatError::Corrupt {
+                reason: "expected Flat column from Sparse inner take",
+            });
+        }
+    };
+    let scattered = scatter_dense_into_sparse(dense, &hit_rows, row_count, dt)?;
+    let nulls = bitmap_from_positions(&hit_rows, row_count);
+    Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+        scattered,
+        Some(nulls),
+    )?))
+}
+
+pub(crate) fn decode_sparse_block_take_with_len(
+    raw_body: &[u8],
+    row_count: usize,
+    block_flags: u8,
+    dt: &PhysicalType,
+    req_indices: &[usize],
+) -> Result<DecodedColumn, FormatError> {
+    check_block_row_bytes(
+        req_indices.len(),
+        dt,
+        "Sparse take decoded bytes exceed MAX_BLOCK_RAW_BYTES",
+    )?;
+    for &row in req_indices {
+        if row >= row_count {
+            return Err(FormatError::Corrupt {
+                reason: "narrow take index out of bounds",
+            });
+        }
+    }
+    let hdr = parse_sparse_header(raw_body, row_count, block_flags, dt)?;
+    if req_indices.is_empty() {
+        validate_inner_take_body(hdr.inner_body, hdr.inner_enc, 0, dt, hdr.indices.len())?;
+        return Ok(DecodedColumn::Flat(DecodedFlatColumn::empty(dt)));
+    }
+    let mut hit_dense_positions = Vec::new();
+    let mut hit_out_positions = Vec::new();
+    for (out_pos, &row_idx) in req_indices.iter().enumerate() {
+        if let Some(dense_idx) = u32::try_from(row_idx)
+            .ok()
+            .and_then(|r| hdr.indices.binary_search(&r).ok())
+        {
+            hit_dense_positions.push(dense_idx);
+            hit_out_positions.push(out_pos);
+        }
+    }
+    if hit_dense_positions.is_empty() {
+        validate_inner_take_body(hdr.inner_body, hdr.inner_enc, 0, dt, hdr.indices.len())?;
+        return Ok(DecodedColumn::Const {
+            value: ScalarValue::Null(dt.clone()),
+            len: req_indices.len(),
+        });
+    }
+    let col = decode_inner_take(
+        hdr.inner_body,
+        hdr.inner_enc,
+        hdr.indices.len(),
+        None,
+        dt,
+        &hit_dense_positions,
+    )?;
+    let dense = match col {
+        DecodedColumn::Flat(f) => f.into_parts().0,
+        _ => {
+            return Err(FormatError::Corrupt {
+                reason: "expected Flat column from Sparse inner take",
+            });
+        }
+    };
+    let scattered = scatter_dense_into_sparse(dense, &hit_out_positions, req_indices.len(), dt)?;
+    let nulls = if hit_out_positions.len() == req_indices.len() {
+        None
+    } else {
+        Some(bitmap_from_positions(&hit_out_positions, req_indices.len()))
+    };
+    Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+        scattered, nulls,
+    )?))
 }
 
 fn check_mul(a: usize, b: usize, reason: &'static str) -> Result<usize, FormatError> {
@@ -8190,5 +8813,510 @@ mod tests {
             decode_rle_block_selected(&rle_body, &entry, &PhysicalType::Utf8, &all_ones),
             Err(FormatError::BoundsExceeded { .. })
         ));
+    }
+
+    #[test]
+    fn sparse_roundtrip_full_selected_and_take_basic() {
+        use crate::codec::{
+            decode_mini_block, decode_mini_block_selected, decode_mini_block_take,
+            encode_mini_block,
+        };
+        use crate::format::Codec;
+
+        const ROW_COUNT: usize = 1024;
+        const NON_NULLS: usize = 50;
+        let mut is_valid = vec![false; ROW_COUNT];
+        for k in 0..NON_NULLS {
+            // Deterministic ~5% non-null positions spread across 0..1024.
+            is_valid[(k * 20 + 7) % ROW_COUNT] = true;
+        }
+        let nulls = Bitmap::from_bools(&is_valid);
+
+        let cols: Vec<(PhysicalType, DecodedFlat)> = vec![
+            (
+                PhysicalType::Int64,
+                DecodedFlat::Int64(
+                    (0..ROW_COUNT)
+                        .map(|i| {
+                            if is_valid[i] {
+                                (i as i64) * 100 - 500
+                            } else {
+                                0
+                            }
+                        })
+                        .collect(),
+                ),
+            ),
+            (
+                PhysicalType::Float64,
+                DecodedFlat::Float64(
+                    (0..ROW_COUNT)
+                        .map(|i| {
+                            if is_valid[i] {
+                                (i as f64) * 0.25 + 1.5
+                            } else {
+                                0.0
+                            }
+                        })
+                        .collect(),
+                ),
+            ),
+            (
+                PhysicalType::Utf8,
+                DecodedFlat::Utf8(
+                    Utf8Buffer::try_from_slices(
+                        (0..ROW_COUNT)
+                            .map(|i| {
+                                if is_valid[i] {
+                                    format!("sparse_row_{i:04}")
+                                } else {
+                                    String::new()
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .iter()
+                            .map(String::as_str),
+                    )
+                    .unwrap(),
+                ),
+            ),
+            (
+                PhysicalType::Bool,
+                DecodedFlat::Bool(Bitmap::from_bools(
+                    &(0..ROW_COUNT)
+                        .map(|i| is_valid[i] && (i % 2 == 1))
+                        .collect::<Vec<_>>(),
+                )),
+            ),
+            (
+                PhysicalType::Decimal128 {
+                    precision: 38,
+                    scale: 6,
+                },
+                DecodedFlat::Decimal128 {
+                    values: (0..ROW_COUNT)
+                        .map(|i| {
+                            if is_valid[i] {
+                                (i as i128) * 123_456
+                            } else {
+                                0
+                            }
+                        })
+                        .collect(),
+                    precision: 38,
+                    scale: 6,
+                },
+            ),
+            (
+                PhysicalType::Interval,
+                DecodedFlat::Interval(
+                    (0..ROW_COUNT)
+                        .map(|i| Interval {
+                            months: if is_valid[i] { i as i32 } else { 0 },
+                            days: if is_valid[i] { (i % 7) as i32 } else { 0 },
+                            nanos: if is_valid[i] { (i as i64) * 1_000 } else { 0 },
+                        })
+                        .collect(),
+                ),
+            ),
+            (
+                PhysicalType::FixedSizeBinary(8),
+                DecodedFlat::FixedSizeBinary(
+                    FixedBinaryBuffer::try_new(
+                        8,
+                        (0..ROW_COUNT)
+                            .flat_map(|i| {
+                                if is_valid[i] {
+                                    (i as u64).to_le_bytes()
+                                } else {
+                                    [0u8; 8]
+                                }
+                            })
+                            .collect(),
+                    )
+                    .unwrap(),
+                ),
+            ),
+        ];
+
+        // Find one null index and two non-null indices.
+        let null_idx = is_valid.iter().position(|&v| !v).unwrap();
+        let hit_indices: Vec<usize> = is_valid
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &v)| v.then_some(i))
+            .collect();
+        let first_hit = hit_indices[0];
+        let mid_hit = hit_indices[hit_indices.len() / 2];
+
+        for (dt, data) in cols {
+            let flat = DecodedFlatColumn::try_new(data, Some(nulls.clone())).unwrap();
+            let col = DecodedColumn::Flat(flat);
+            for profile in [WriteProfile::L0Fast, WriteProfile::L1Compact] {
+                let enc = encode_mini_block(&col, &dt, profile, None).unwrap();
+                assert_eq!(
+                    enc.encoding,
+                    Encoding::Sparse,
+                    "dt={dt:?} profile={profile:?}"
+                );
+                assert_ne!(enc.block_flags & BLOCK_FLAG_HAS_NULLS, 0);
+                assert_eq!(enc.block_flags & BLOCK_FLAG_ALL_NULL, 0);
+
+                // Compare raw_body size against Encoding::Rle on the same sparse column.
+                let zm = compute_zone_map(&col);
+                if let Some(rle_enc) = try_encode_rle(&col, &dt, profile, &zm).unwrap() {
+                    assert!(
+                        enc.raw_body.len() < rle_enc.raw_body.len(),
+                        "expected Sparse ({}) < Rle ({}) for dt={dt:?}",
+                        enc.raw_body.len(),
+                        rle_enc.raw_body.len()
+                    );
+                }
+
+                let entry = BlockEntry {
+                    first_row: 0,
+                    row_count: ROW_COUNT as u16,
+                    null_count: enc.null_count,
+                    offset: 0,
+                    stored_len: enc.raw_body.len() as u32,
+                    raw_len: enc.raw_body.len() as u32,
+                    encoding: enc.encoding,
+                    codec: Codec::None,
+                    block_flags: enc.block_flags,
+                    min_inline_len: enc.min_inline_len,
+                    max_inline_len: enc.max_inline_len,
+                    ext_flags: 0,
+                    reserved: [0; 2],
+                    min_inline: enc.min_inline,
+                    max_inline: enc.max_inline,
+                };
+
+                // 1. Full decode.
+                let full = decode_mini_block(&enc.raw_body, &entry, &dt, None).unwrap();
+                assert!(full.semantic_eq(&col), "full decode mismatch for {dt:?}");
+
+                // 2. Selected decode: 0 hits (empty mask and null-only mask).
+                let empty_mask = Bitmap::new_zeroed(ROW_COUNT);
+                let dec_empty =
+                    decode_mini_block_selected(&enc.raw_body, &entry, &dt, None, &empty_mask)
+                        .unwrap();
+                assert!(matches!(
+                    dec_empty,
+                    DecodedColumn::Const { ref value, len } if value.is_null() && len == ROW_COUNT
+                ));
+
+                let mut null_only_mask = Bitmap::new_zeroed(ROW_COUNT);
+                let _ = null_only_mask.set(null_idx, true);
+                let dec_null_only =
+                    decode_mini_block_selected(&enc.raw_body, &entry, &dt, None, &null_only_mask)
+                        .unwrap();
+                assert!(matches!(
+                    dec_null_only,
+                    DecodedColumn::Const { ref value, len } if value.is_null() && len == ROW_COUNT
+                ));
+
+                // 3. Selected decode: 1 hit -> Const fast path.
+                let mut one_hit_mask = Bitmap::new_zeroed(ROW_COUNT);
+                let _ = one_hit_mask.set(first_hit, true);
+                let dec_one =
+                    decode_mini_block_selected(&enc.raw_body, &entry, &dt, None, &one_hit_mask)
+                        .unwrap();
+                match &dec_one {
+                    DecodedColumn::Const { value, len } => {
+                        assert_eq!(*len, ROW_COUNT);
+                        assert!(value.semantic_eq(&col.get_scalar(first_hit).unwrap()));
+                    }
+                    other => panic!("expected Const fast path for 1-row hit, got {other:?}"),
+                }
+
+                // 4. Selected decode: partial hits & all hits.
+                let mut partial_mask = Bitmap::new_zeroed(ROW_COUNT);
+                let _ = partial_mask.set(null_idx, true);
+                let _ = partial_mask.set(first_hit, true);
+                let _ = partial_mask.set(mid_hit, true);
+                let dec_partial =
+                    decode_mini_block_selected(&enc.raw_body, &entry, &dt, None, &partial_mask)
+                        .unwrap();
+                for r in [null_idx, first_hit, mid_hit] {
+                    assert!(
+                        dec_partial
+                            .get_scalar(r)
+                            .unwrap()
+                            .semantic_eq(&col.get_scalar(r).unwrap())
+                    );
+                }
+
+                let all_ones = Bitmap::new_ones(ROW_COUNT);
+                let dec_all =
+                    decode_mini_block_selected(&enc.raw_body, &entry, &dt, None, &all_ones)
+                        .unwrap();
+                assert!(dec_all.semantic_eq(&col));
+
+                // 5. Take decode: empty, sorted, unsorted, duplicate indices, all-null selection.
+                let take_empty =
+                    decode_mini_block_take(&enc.raw_body, &entry, &dt, None, &[]).unwrap();
+                assert_eq!(take_empty.len(), 0);
+
+                let take_cases: &[Vec<usize>] = &[
+                    vec![first_hit, mid_hit],
+                    vec![mid_hit, null_idx, first_hit, mid_hit, null_idx],
+                    vec![null_idx, (null_idx + 1).min(ROW_COUNT - 1)],
+                ];
+                for req in take_cases {
+                    let dec_take =
+                        decode_mini_block_take(&enc.raw_body, &entry, &dt, None, req).unwrap();
+                    let u32_req: Vec<u32> = req.iter().map(|&r| r as u32).collect();
+                    let expected = col.take(&u32_req, None).unwrap();
+                    assert!(
+                        dec_take.semantic_eq(&expected),
+                        "take mismatch for {dt:?} req={req:?}"
+                    );
+                }
+
+                // All-null take explicitly returns Const(Null).
+                let all_null_take =
+                    decode_mini_block_take(&enc.raw_body, &entry, &dt, None, &[null_idx, null_idx])
+                        .unwrap();
+                assert!(matches!(
+                    all_null_take,
+                    DecodedColumn::Const { ref value, len: 2 } if value.is_null()
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn sparse_rejects_corrupt_inputs() {
+        use crate::codec::{
+            decode_mini_block, decode_mini_block_selected, decode_mini_block_take,
+            encode_mini_block,
+        };
+        use crate::format::Codec;
+
+        const ROW_COUNT: usize = 32;
+        let mut is_valid = vec![false; ROW_COUNT];
+        is_valid[3] = true;
+        is_valid[17] = true;
+        let nulls = Bitmap::from_bools(&is_valid);
+        let col = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(DecodedFlat::Int32(vec![42i32; ROW_COUNT]), Some(nulls))
+                .unwrap(),
+        );
+        let enc =
+            encode_mini_block(&col, &PhysicalType::Int32, WriteProfile::L0Fast, None).unwrap();
+        assert_eq!(enc.encoding, Encoding::Sparse);
+
+        let base_entry = BlockEntry {
+            first_row: 0,
+            row_count: ROW_COUNT as u16,
+            null_count: enc.null_count,
+            offset: 0,
+            stored_len: enc.raw_body.len() as u32,
+            raw_len: enc.raw_body.len() as u32,
+            encoding: Encoding::Sparse,
+            codec: Codec::None,
+            block_flags: enc.block_flags,
+            min_inline_len: 0,
+            max_inline_len: 0,
+            ext_flags: 0,
+            reserved: [0; 2],
+            min_inline: [0; 16],
+            max_inline: [0; 16],
+        };
+
+        // 1. Truncated < 6 bytes.
+        for len in 0..6 {
+            assert!(
+                parse_sparse_header(
+                    &enc.raw_body[..len],
+                    ROW_COUNT,
+                    BLOCK_FLAG_HAS_NULLS,
+                    &PhysicalType::Int32
+                )
+                .is_err()
+            );
+        }
+
+        // 2. Missing BLOCK_FLAG_HAS_NULLS or BLOCK_FLAG_ALL_NULL set.
+        assert!(parse_sparse_header(&enc.raw_body, ROW_COUNT, 0, &PhysicalType::Int32).is_err());
+        assert!(
+            parse_sparse_header(
+                &enc.raw_body,
+                ROW_COUNT,
+                BLOCK_FLAG_HAS_NULLS | BLOCK_FLAG_ALL_NULL,
+                &PhysicalType::Int32
+            )
+            .is_err()
+        );
+
+        // 3. non_null_count == 0 and non_null_count == row_count.
+        let mut zero_nn = enc.raw_body.clone();
+        zero_nn[..4].copy_from_slice(&0u32.to_le_bytes());
+        assert!(
+            parse_sparse_header(
+                &zero_nn,
+                ROW_COUNT,
+                BLOCK_FLAG_HAS_NULLS,
+                &PhysicalType::Int32
+            )
+            .is_err()
+        );
+
+        let mut full_nn = enc.raw_body.clone();
+        full_nn[..4].copy_from_slice(&(ROW_COUNT as u32).to_le_bytes());
+        assert!(
+            parse_sparse_header(
+                &full_nn,
+                ROW_COUNT,
+                BLOCK_FLAG_HAS_NULLS,
+                &PhysicalType::Int32
+            )
+            .is_err()
+        );
+
+        // 4. delta_bw > 32.
+        let mut bad_bw = enc.raw_body.clone();
+        bad_bw[4] = 33;
+        assert!(
+            parse_sparse_header(
+                &bad_bw,
+                ROW_COUNT,
+                BLOCK_FLAG_HAS_NULLS,
+                &PhysicalType::Int32
+            )
+            .is_err()
+        );
+
+        // 5. Truncated packed_deltas.
+        let mut trunc_deltas = Vec::new();
+        trunc_deltas.extend_from_slice(&2u32.to_le_bytes());
+        trunc_deltas.push(8); // 2 * 8 bits = 2 bytes needed, plus 1 byte inner_enc
+        trunc_deltas.push(0); // only 1 byte -> truncated
+        assert!(
+            parse_sparse_header(
+                &trunc_deltas,
+                ROW_COUNT,
+                BLOCK_FLAG_HAS_NULLS,
+                &PhysicalType::Int32
+            )
+            .is_err()
+        );
+
+        // 6. Index overflow >= row_count (both deltas[0] and prefix-summed deltas[1]).
+        for deltas in [vec![ROW_COUNT as u32, 0], vec![5, ROW_COUNT as u32 - 5]] {
+            let bw = min_bits_u32(&deltas);
+            let mut body = Vec::new();
+            body.extend_from_slice(&(deltas.len() as u32).to_le_bytes());
+            body.push(bw);
+            pack_u32(&deltas, bw, &mut body).unwrap();
+            body.push(Encoding::Plain as u8);
+            body.extend_from_slice(&[0u8; 8]);
+            assert!(
+                parse_sparse_header(&body, ROW_COUNT, BLOCK_FLAG_HAS_NULLS, &PhysicalType::Int32)
+                    .is_err()
+            );
+        }
+
+        // 7. Forbidden inner_enc (Sparse, Rle, Const, Dict).
+        let hdr_only_len = 5 + packed_bytes_len(2, enc.raw_body[4]).unwrap();
+        for forbidden in [
+            Encoding::Sparse,
+            Encoding::Rle,
+            Encoding::Const,
+            Encoding::Dict,
+        ] {
+            let mut bad_inner = enc.raw_body.clone();
+            bad_inner[hdr_only_len] = forbidden as u8;
+            assert!(
+                parse_sparse_header(
+                    &bad_inner,
+                    ROW_COUNT,
+                    BLOCK_FLAG_HAS_NULLS,
+                    &PhysicalType::Int32
+                )
+                .is_err()
+            );
+        }
+
+        // 8. Corrupt inner_body rejected even on 0-hit selected & take decode.
+        let mut corrupt_inner = enc.raw_body[..=hdr_only_len].to_vec();
+        corrupt_inner.extend_from_slice(&[0xFF; 1]); // truncated Plain Int32 (needs 8 bytes)
+        let mut corrupt_entry = base_entry;
+        corrupt_entry.raw_len = corrupt_inner.len() as u32;
+        corrupt_entry.stored_len = corrupt_inner.len() as u32;
+        let zero_mask = Bitmap::new_zeroed(ROW_COUNT);
+        assert!(
+            decode_mini_block_selected(
+                &corrupt_inner,
+                &corrupt_entry,
+                &PhysicalType::Int32,
+                None,
+                &zero_mask
+            )
+            .is_err()
+        );
+        assert!(
+            decode_mini_block_take(
+                &corrupt_inner,
+                &corrupt_entry,
+                &PhysicalType::Int32,
+                None,
+                &[]
+            )
+            .is_err()
+        );
+        assert!(
+            decode_mini_block_take(
+                &corrupt_inner,
+                &corrupt_entry,
+                &PhysicalType::Int32,
+                None,
+                &[0] // null row -> 0 hits
+            )
+            .is_err()
+        );
+
+        // 9. PhysicalType::Null rejected directly and in validate_list_child_header.
+        assert!(
+            parse_sparse_header(
+                &enc.raw_body,
+                ROW_COUNT,
+                BLOCK_FLAG_HAS_NULLS,
+                &PhysicalType::Null
+            )
+            .is_err()
+        );
+        let mut list_null_body = Vec::new();
+        let l_bw = min_bits_u32(&[ROW_COUNT as u32]);
+        list_null_body.push(l_bw);
+        pack_u32(&[ROW_COUNT as u32], l_bw, &mut list_null_body).unwrap();
+        list_null_body.push(Encoding::Sparse as u8);
+        list_null_body.push(BLOCK_FLAG_HAS_NULLS);
+        list_null_body.extend_from_slice(&(ROW_COUNT as u32).to_le_bytes());
+        list_null_body.extend_from_slice(&(ROW_COUNT as u32 - 2).to_le_bytes());
+        list_null_body.push(0); // min_inline_len
+        list_null_body.extend_from_slice(&[0u8; 16]);
+        list_null_body.push(0); // has_dict = 0
+        list_null_body.extend_from_slice(&(enc.raw_body.len() as u32).to_le_bytes());
+        list_null_body.extend_from_slice(&enc.raw_body);
+        let list_entry = BlockEntry {
+            first_row: 0,
+            row_count: 1,
+            null_count: 0,
+            offset: 0,
+            stored_len: list_null_body.len() as u32,
+            raw_len: list_null_body.len() as u32,
+            encoding: Encoding::ListEncoded,
+            codec: Codec::None,
+            block_flags: 0,
+            min_inline_len: 0,
+            max_inline_len: 0,
+            ext_flags: 0,
+            reserved: [0; 2],
+            min_inline: [0; 16],
+            max_inline: [0; 16],
+        };
+        let list_null_dt = PhysicalType::List(Box::new(PhysicalType::Null));
+        assert!(decode_mini_block(&list_null_body, &list_entry, &list_null_dt, None).is_err());
     }
 }

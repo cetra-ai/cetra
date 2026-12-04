@@ -378,7 +378,7 @@ impl Codec {
     }
 }
 
-/// Column mini-block encoding identifier (`0..=16`).
+/// Column mini-block encoding identifier (`0..=17`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum Encoding {
@@ -416,6 +416,8 @@ pub enum Encoding {
     StructEncoded = 15,
     /// Shredded `List<...<Struct>>` multi-layer lengths and validity header.
     ShreddedListHeader = 16,
+    /// Sparse nullable scalar encoding (delta-bitpacked non-null indices + dense values).
+    Sparse = 17,
 }
 
 impl Encoding {
@@ -439,6 +441,7 @@ impl Encoding {
             14 => Ok(Self::MapEncoded),
             15 => Ok(Self::StructEncoded),
             16 => Ok(Self::ShreddedListHeader),
+            17 => Ok(Self::Sparse),
             _ => Err(FormatError::Corrupt {
                 reason: "unknown column encoding",
             }),

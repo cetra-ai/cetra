@@ -45,7 +45,8 @@ use crate::codec::numeric::write_optional_nulls;
 use crate::codec::numeric::{
     PlainSubchunkedView, decode_const_block, decode_const_block_with_len, decode_inner_data,
     decode_plain_map_keys_only, decode_plain_map_selected, decode_plain_varlen_selected,
-    decode_rle_block, read_optional_nulls, read_u32_le_at, validate_plain_offsets_raw,
+    decode_rle_block, decode_sparse_block, read_optional_nulls, read_u32_le_at,
+    validate_plain_offsets_raw,
 };
 #[cfg(feature = "write")]
 use crate::codec::preferred_block_codec;
@@ -3498,11 +3499,15 @@ fn validate_list_child_header(
                 )
                 | (Encoding::StructEncoded, PhysicalType::Struct(_))
                 | (
-                    Encoding::BitpackBool | Encoding::Plain | Encoding::Rle,
+                    Encoding::BitpackBool | Encoding::Plain | Encoding::Rle | Encoding::Sparse,
                     PhysicalType::Bool
                 )
                 | (
-                    Encoding::Plain | Encoding::ForBitpack | Encoding::DeltaBitpack | Encoding::Rle,
+                    Encoding::Plain
+                        | Encoding::ForBitpack
+                        | Encoding::DeltaBitpack
+                        | Encoding::Rle
+                        | Encoding::Sparse,
                     PhysicalType::Int8
                         | PhysicalType::Int16
                         | PhysicalType::Int32
@@ -3519,21 +3524,21 @@ fn validate_list_child_header(
                         | PhysicalType::Duration(_)
                 )
                 | (
-                    Encoding::Plain | Encoding::ForBitpack | Encoding::Rle,
+                    Encoding::Plain | Encoding::ForBitpack | Encoding::Rle | Encoding::Sparse,
                     PhysicalType::Decimal128 { .. },
                 )
                 | (
-                    Encoding::Plain | Encoding::Alp | Encoding::Rle,
+                    Encoding::Plain | Encoding::Alp | Encoding::Rle | Encoding::Sparse,
                     PhysicalType::Float64
                 )
                 | (
-                    Encoding::Plain | Encoding::Fsst | Encoding::Rle,
+                    Encoding::Plain | Encoding::Fsst | Encoding::Rle | Encoding::Sparse,
                     PhysicalType::Utf8 | PhysicalType::Binary,
                 )
+                | (Encoding::Plain | Encoding::Rle, PhysicalType::Null)
                 | (
-                    Encoding::Plain | Encoding::Rle,
-                    PhysicalType::Null
-                        | PhysicalType::Float16
+                    Encoding::Plain | Encoding::Rle | Encoding::Sparse,
+                    PhysicalType::Float16
                         | PhysicalType::Float32
                         | PhysicalType::Decimal256 { .. }
                         | PhysicalType::Interval
@@ -3541,8 +3546,10 @@ fn validate_list_child_header(
         )
         || matches!(
             (child_enc, inner),
-            (Encoding::Plain | Encoding::Rle, PhysicalType::FixedSizeBinary(w))
-                if (1..=MAX_FIXED_BINARY_WIDTH).contains(w)
+            (
+                Encoding::Plain | Encoding::Rle | Encoding::Sparse,
+                PhysicalType::FixedSizeBinary(w)
+            ) if (1..=MAX_FIXED_BINARY_WIDTH).contains(w)
         );
     if !valid {
         return Err(FormatError::Corrupt {
@@ -5279,6 +5286,22 @@ fn decode_child_column(
                     budget,
                     logical,
                     "Rle child logical size exceeds MAX_BLOCK_RAW_BYTES",
+                )?;
+                return Ok(col);
+            }
+            if enc == Encoding::Sparse {
+                if let Some(min_logical) = logical_const_value_bytes(dt, 0, len)
+                    && min_logical > *budget
+                {
+                    return Err(FormatError::BoundsExceeded {
+                        reason: "nested child exceeds MAX_BLOCK_RAW_BYTES",
+                    });
+                }
+                let col = decode_sparse_block(body, len, flags, dt)?;
+                debit_budget(
+                    budget,
+                    col.memory_bytes(),
+                    "Sparse child logical size exceeds MAX_BLOCK_RAW_BYTES",
                 )?;
                 return Ok(col);
             }
