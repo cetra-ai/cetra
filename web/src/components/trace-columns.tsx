@@ -7,6 +7,7 @@ import { stringContains } from "@/components/filter-bar/logic";
 import { FilterHit, filterIdCell } from "@/components/filter-hit";
 import { LazyTooltip } from "@/components/lazy-tooltip";
 import { ScoreBadge } from "@/components/score-badge";
+import { SearchHighlighted } from "@/components/search-highlight";
 import { StatusDot } from "@/components/status-dot";
 import { TimeText } from "@/components/time-text";
 import { Badge } from "@/components/ui/badge";
@@ -401,7 +402,7 @@ export function Preview({ text, failed = false }: { text?: string; failed?: bool
   return (
     <LazyTooltip content={text}>
       <span className={cn("block truncate", failed ? "text-status-error" : "text-foreground/80")}>
-        {text}
+        <SearchHighlighted text={text} />
       </span>
     </LazyTooltip>
   );

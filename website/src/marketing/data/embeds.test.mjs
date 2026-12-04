@@ -139,5 +139,5 @@ test("every Explore example has a valid embed path", () => {
   assert.equal(sql.searchParams.get("autorun"), "1");
   assert.match(sql.searchParams.get("query") ?? "", /^SELECT\n/);
   const search = new URL(EXPLORE_EXAMPLE_ROUTES.search.path, DEFAULT_DEMO_ORIGIN);
-  assert.equal(search.searchParams.get("search"), "could not finish");
+  assert.equal(search.searchParams.get("search"), "password");
 });

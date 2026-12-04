@@ -63,7 +63,7 @@ export const EXPLORE_EXAMPLE_ROUTES = {
     path: `/acme/support-bot/sql?range=7d&autorun=1&query=${encodeURIComponent(EXPLORE_SQL)}`,
   },
   search: {
-    path: "/acme/support-bot/traces?range=7d&search=could+not+finish&cols=name,input,output",
+    path: "/acme/support-bot/traces?range=7d&search=password&cols=name,input,output",
   },
 };
 

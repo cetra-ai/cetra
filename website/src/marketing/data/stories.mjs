@@ -168,7 +168,8 @@ export const EXPLORE_EXAMPLES = /** @type {const} */ ([
     id: "search",
     label: "Search",
     frame: "Traces · Support bot",
-    caption: "Search every prompt and answer: “could not finish” finds the week's failed replies.",
+    caption:
+      "Search every prompt and answer: “password” finds the reset questions and the SSO answers that mention it.",
   },
 ]);
 

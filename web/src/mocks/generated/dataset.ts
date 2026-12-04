@@ -1563,6 +1563,8 @@ type Exchange = {
 /** A topic of a profile's traces: turn 1 is its question, later turns of a session its follow-ups. */
 export type Turn = Exchange & {
   heading: string;
+  /** The agent that answers this topic: the trace's name; absent: the drawn name is kept. */
+  agent?: string;
   /** The main answer's code block; absent: the LLM span answers with `summary` and `steps` only. */
   snippets?: { python: string; ts: string };
   /** Retrieved documents; absent: retriever and reranker spans return no documents. */
@@ -1593,6 +1595,7 @@ const RERANK_SCORES = [0.52, 0.91, 0.84] as const;
 export const SUPPORT_TURNS: readonly [Turn, ...Turn[]] = [
   {
     question: "How do I get a refund for a duplicate charge?",
+    agent: "billing-agent",
     heading: "Refunds for duplicate charges",
     summary: "A duplicate charge can be refunded from the billing page within 14 days.",
     steps: [
@@ -1633,6 +1636,7 @@ export const SUPPORT_TURNS: readonly [Turn, ...Turn[]] = [
   },
   {
     question: "I forgot my password. How do I reset it?",
+    agent: "account-agent",
     heading: "Resetting a password",
     summary: "Use the reset link on the sign-in page. The link expires after 30 minutes.",
     steps: [
@@ -1672,6 +1676,7 @@ export const SUPPORT_TURNS: readonly [Turn, ...Turn[]] = [
   },
   {
     question: "Why am I getting 429 errors from the API?",
+    agent: "api-support",
     heading: "API rate limits",
     summary: "A 429 response means the project passed its per-minute request limit.",
     steps: [
@@ -1711,6 +1716,7 @@ export const SUPPORT_TURNS: readonly [Turn, ...Turn[]] = [
   },
   {
     question: "How can I export my traces to a CSV file?",
+    agent: "export-agent",
     heading: "Exporting traces",
     summary: "Export from the Traces page, or call the export endpoint for large ranges.",
     steps: [
@@ -1751,6 +1757,7 @@ export const SUPPORT_TURNS: readonly [Turn, ...Turn[]] = [
   },
   {
     question: "How do I set up a webhook for new tickets?",
+    agent: "integrations-agent",
     heading: "Webhook setup",
     summary: "Register an HTTPS endpoint and subscribe it to the ticket.created event.",
     steps: [
@@ -1791,6 +1798,7 @@ export const SUPPORT_TURNS: readonly [Turn, ...Turn[]] = [
   },
   {
     question: "Why was my plan price changed this month?",
+    agent: "billing-agent",
     heading: "Plan price changes",
     summary: "Prices change at the start of a billing cycle, not in the middle.",
     steps: [
@@ -1978,6 +1986,8 @@ function withPreviews(
 ): Schema<"TraceSummary"> {
   return {
     ...trace,
+    // A drawn name becomes the topic's agent; a showcase's or a mark's own name stays.
+    ...(turn.topic.agent && profile.names.includes(trace.name) ? { name: turn.topic.agent } : {}),
     input_preview: turn.exchange.question,
     output_preview: firstLine(
       trace.error_count > 0 ? profile.failedAnswer : shortAnswer(turn.exchange),

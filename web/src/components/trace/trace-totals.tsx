@@ -49,6 +49,8 @@ type Props = {
   listStatus: "pending" | "error" | "success";
   /** Number of rows currently loaded in the table. */
   loaded?: number;
+  /** How long the list's search took, in ms; shown after the totals while a search is active. */
+  searchMs?: number;
 };
 
 function Sep() {
@@ -75,7 +77,7 @@ function Parts({ first, totals }: { first: string; totals: Totals }) {
   );
 }
 
-export function TraceTotalsLine({ selected, list, listStatus, loaded }: Props) {
+export function TraceTotalsLine({ selected, list, listStatus, loaded, searchMs }: Props) {
   return (
     <div className="flex h-7 shrink-0 items-center border-t border-border bg-surface px-3 font-mono text-caption tabular-nums text-muted-foreground">
       <section aria-label="Totals" className="flex min-w-0 items-center">
@@ -95,6 +97,14 @@ export function TraceTotalsLine({ selected, list, listStatus, loaded }: Props) {
         ) : (
           "Counting…"
         )}
+        {searchMs !== undefined ? (
+          <>
+            <Sep />
+            <span className="text-foreground/80" title="Search time">
+              {number(searchMs)} ms
+            </span>
+          </>
+        ) : null}
       </section>
       {loaded !== undefined ? (
         <span className="ml-auto shrink-0 tabular-nums">{loaded} loaded</span>

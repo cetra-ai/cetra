@@ -730,15 +730,15 @@ it("the support dataset holds the support hero only", () => {
   expect(hero?.user_id).toBe("user-012");
   for (const index of [4, 5, 6]) {
     const trace = dataset.traces[index];
-    expect(SUPPORT_PROFILE.names).toContain(trace?.name);
     const preview = trace?.input_preview;
-    expect(
-      SUPPORT_TURNS.some(
-        (topic) =>
-          topic.question === preview ||
-          topic.followUps.some((followUp) => followUp.question === preview),
-      ),
-    ).toBe(true);
+    const topic = SUPPORT_TURNS.find(
+      (candidate) =>
+        candidate.question === preview ||
+        candidate.followUps.some((followUp) => followUp.question === preview),
+    );
+    expect(topic).toBeDefined();
+    // A generated support trace is named after its topic's agent.
+    expect(trace?.name).toBe(topic?.agent);
   }
 });
 
@@ -763,9 +763,10 @@ function digestOf(dataset: Dataset): string {
 /**
  * The digest of the support output before M16 (P1): the profile with every showcase keeps it (the default now
  * holds the support hero only). Retaken when the coding showcase gained its fixture `read_file` and the
- * costly "write patch" call, which it includes.
+ * costly "write patch" call, which it includes, and again when generated support traces were named after
+ * their topic's agent.
  */
-const SUPPORT_DIGEST = "5bba68cb22db6fe9696090e862c369686bae9484c51656a48e2d6fcdacf01e47";
+const SUPPORT_DIGEST = "38c8436544b9c4105a3aa6a383a5610b0970098f7f64281657aef326d01847ab";
 
 it("keeps the support output byte-identical", () => {
   const explicit = createDataset({
