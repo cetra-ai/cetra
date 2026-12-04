@@ -677,6 +677,21 @@ impl<W: Write, PW: Write> CetraWriter<'static, W, PW> {
     pub fn new_with_owned_pack(
         out: W,
         schema: Arc<FormatSchema>,
+        options: WriteOptions,
+        pack: Option<ChunkPackBuilder<PW>>,
+    ) -> Result<Self, FormatError> {
+        Self::new_with_owned_pack_scoped(out, schema, options, pack)
+    }
+}
+
+impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
+    /// Creates a [`CetraWriter`] that takes ownership of its optional [`ChunkPackBuilder`]. The
+    /// writer's lifetime `'a` is free, so generic callers need no `PW: 'static` bound.
+    ///
+    /// Behaves exactly like [`CetraWriter::new_with_owned_pack`], which delegates here.
+    pub(crate) fn new_with_owned_pack_scoped(
+        out: W,
+        schema: Arc<FormatSchema>,
         mut options: WriteOptions,
         pack: Option<ChunkPackBuilder<PW>>,
     ) -> Result<Self, FormatError> {

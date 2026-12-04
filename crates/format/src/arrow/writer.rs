@@ -293,7 +293,7 @@ impl<'a, W: Write> ArrowCetraWriter<'a, W, std::io::Cursor<Vec<u8>>> {
     }
 }
 
-impl<W: Write, PW: Write + 'static> ArrowCetraWriter<'static, W, PW> {
+impl<W: Write, PW: Write> ArrowCetraWriter<'static, W, PW> {
     /// Creates a `'static` Arrow writer that owns its optional [`ChunkPackBuilder`].
     ///
     /// When `options.write.pack_id` is `None` and `pack` is `Some`, the pack's id is used.
@@ -312,7 +312,7 @@ impl<W: Write, PW: Write + 'static> ArrowCetraWriter<'static, W, PW> {
     }
 }
 
-impl<'a, W: Write, PW: Write + 'static> ArrowCetraWriter<'a, W, PW> {
+impl<'a, W: Write, PW: Write> ArrowCetraWriter<'a, W, PW> {
     fn new_inner(
         out: W,
         schema: SchemaRef,
@@ -548,8 +548,9 @@ impl<'a, W: Write, PW: Write + 'static> ArrowCetraWriter<'a, W, PW> {
         if let Some(pid) = pack_id_override {
             writer.set_pack_id(pid);
         }
-        for batch in &buffered {
-            writer.write_batch(batch)?;
+        // Each batch is freed as soon as it is written, not after the whole drain.
+        for batch in buffered {
+            writer.write_batch(&batch)?;
         }
         self.state = WriterState::Writing {
             writer,
@@ -592,7 +593,7 @@ impl<'a, W: Write, PW: Write + 'static> ArrowCetraWriter<'a, W, PW> {
 }
 
 /// Builds the inner [`CetraWriter`] for whichever pack target the writer was given.
-fn construct_cetra_writer<'a, W: Write, PW: Write + 'static>(
+fn construct_cetra_writer<'a, W: Write, PW: Write>(
     out: W,
     schema: Arc<FormatSchema>,
     options: WriteOptions,
@@ -603,9 +604,9 @@ fn construct_cetra_writer<'a, W: Write, PW: Write + 'static>(
             CetraWriter::new_with_borrowed_pack(out, schema, options, Some(pb))?
         }
         Some(PackTarget::Owned(pb)) => {
-            CetraWriter::new_with_owned_pack(out, schema, options, Some(*pb))?
+            CetraWriter::new_with_owned_pack_scoped(out, schema, options, Some(*pb))?
         }
-        None => CetraWriter::new_with_owned_pack(out, schema, options, None)?,
+        None => CetraWriter::new_with_borrowed_pack(out, schema, options, None)?,
     };
     Ok(Box::new(writer))
 }
@@ -1879,6 +1880,90 @@ mod tests {
             .scan(&ScanRequest::default())
             .unwrap();
         assert_same_rows(&got, &expected);
+    }
+
+    #[test]
+    fn arrow_cetra_writer_set_pack_id_while_sampling_applies_to_a_borrowed_pack() {
+        // A borrowed pack leaves `write.pack_id` unset, so only the recorded override can name
+        // the pack in the file meta.
+        let schema = main_schema();
+        let batches: Vec<RecordBatch> = (0..3)
+            .map(|b| main_batch(&schema, b * ROWS_PER_BATCH))
+            .collect();
+        let expected = concat(&schema, &batches);
+        let pack_id = [0x57u8; 16];
+        let opts = ArrowWriteOptions::new(WriteProfile::L1Compact)
+            .with_pack_mode(PackMode::External)
+            .with_payload_policy(PayloadColumnPolicy::auto_with_config(
+                PayloadHeuristicConfig {
+                    sample_rows: 12,
+                    ..PayloadHeuristicConfig::default()
+                },
+            ));
+        let mut pb = ChunkPackBuilder::new(pack_id, PackWriteOptions::default());
+        let mut writer =
+            ArrowCetraWriter::new(Vec::new(), Arc::clone(&schema), opts, Some(&mut pb)).unwrap();
+        writer.write_batch(&batches[0]).unwrap();
+        assert!(writer.resolved_payload_cols().is_none(), "still sampling");
+        writer.set_pack_id(pack_id);
+        writer.write_batch(&batches[1]).unwrap();
+        writer.write_batch(&batches[2]).unwrap();
+        let (bytes, _stats, meta) = {
+            let (bytes, stats, meta, owned) = writer.finish_with_meta().unwrap();
+            assert!(owned.is_none(), "a borrowed pack is not returned");
+            (bytes, stats, meta)
+        };
+        assert_eq!(meta.schema_meta.pack_ids, vec![pack_id]);
+        let mut pack_bytes = Vec::new();
+        pb.finish(&mut pack_bytes).unwrap();
+        let pack = Some((pack_id, pack_bytes));
+        let got = sync_reader(&bytes, pack_ref(&pack))
+            .scan(&ScanRequest::default())
+            .unwrap();
+        assert_same_rows(&got, &expected);
+    }
+
+    #[test]
+    fn arrow_cetra_writer_finish_surfaces_a_failing_sink() {
+        let schema = main_schema();
+        let batches: Vec<RecordBatch> = (0..2)
+            .map(|b| main_batch(&schema, b * ROWS_PER_BATCH))
+            .collect();
+        let opts = || ArrowWriteOptions::new(WriteProfile::L1Compact);
+
+        // The size of the complete file: `finish` writes its footer last.
+        let mut full =
+            ArrowCetraWriter::new(Vec::new(), Arc::clone(&schema), opts(), None).unwrap();
+        for batch in &batches {
+            full.write_batch(batch).unwrap();
+        }
+        let (bytes, _, _) = full.finish_into_inner().unwrap();
+        let total = bytes.len();
+
+        // One byte short: every batch is accepted, and the footer's write fails in `finish`.
+        let sink = LimitedSink {
+            limit: total - 1,
+            written: 0,
+        };
+        let mut writer = ArrowCetraWriter::new(sink, Arc::clone(&schema), opts(), None).unwrap();
+        for batch in &batches {
+            writer.write_batch(batch).unwrap();
+        }
+        assert!(
+            writer.finish().is_err(),
+            "finish must surface the sink error"
+        );
+    }
+
+    /// Compile-time check: a writer over a pack sink that is not `'static` still constructs.
+    #[allow(dead_code)]
+    fn generic_writer_has_no_static_bound<'a, W: Write, PW: Write>(
+        out: W,
+        schema: SchemaRef,
+        options: ArrowWriteOptions,
+        pack: &'a mut ChunkPackBuilder<PW>,
+    ) -> Result<ArrowCetraWriter<'a, W, PW>, FormatError> {
+        ArrowCetraWriter::new_inner(out, schema, options, Some(PackTarget::Borrowed(pack)))
     }
 
     #[test]

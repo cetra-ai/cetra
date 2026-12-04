@@ -672,8 +672,8 @@ impl<'a, W: Write, PW: Write> ArrowCetraWriter<'a, W, PW> {
 2. **State machine & eager validation in `crates/format/src/arrow/writer.rs`:**
    - Private `enum PackTarget<'a, PW: Write> { Borrowed(&'a mut ChunkPackBuilder<PW>), Owned(Box<ChunkPackBuilder<PW>>) }` and helper `construct_cetra_writer(out, schema, options, pack_target) -> Result<CetraWriter<'a, W, PW>, FormatError>`:
      * `Some(PackTarget::Borrowed(pb))` -> `CetraWriter::new_with_borrowed_pack(out, schema, options, Some(pb))`
-     * `Some(PackTarget::Owned(pb))` -> `CetraWriter::new_with_owned_pack(out, schema, options, Some(*pb))` (coerces `'static` -> `'a` via covariance!)
-     * `None` -> `CetraWriter::new_with_owned_pack(out, schema, options, None)`
+     * `Some(PackTarget::Owned(pb))` -> `CetraWriter::new_with_owned_pack_scoped(out, schema, options, Some(*pb))` (generic in `'a`, so no `PW: 'static` bound is needed)
+     * `None` -> `CetraWriter::new_with_borrowed_pack(out, schema, options, None)`
    - Private `enum WriterState<'a, W: Write, PW: Write>`:
      * `Sampling(Box<SamplingState<'a, W, PW>>)` — holds `out`, `pack_target`, `write_options: WriteOptions`, `config: PayloadHeuristicConfig`, `include: Vec<String>`, `utf8_paths: HashSet<String>`, `candidates: Vec<SamplingCandidate>`, `stats: Vec<LeafStats>`, `buffered: Vec<DecodedBatch>`, `sampled_rows: usize`, `sampled_bytes: usize`, `pack_id_override: Option<[u8; 16]>`.
      * `Writing { writer: CetraWriter<'a, W, PW>, resolved_payload_cols: Vec<String> }`.
@@ -776,7 +776,7 @@ Recorded after implementation (commits `4485a70`, `d604554`, `61eb11c`, `ffae083
 
 ### Phase 2d-2.3
 - `WriterState::Writing` holds `Box<CetraWriter>` (`clippy::large_enum_variant`).
-- The `ArrowCetraWriter` impl blocks bound `PW: Write + 'static`: `CetraWriter::new_with_owned_pack` exists only on `CetraWriter<'static, W, PW>`, which already implies it. The public borrowed constructor is the `Cursor<Vec<u8>>` one, so no caller is restricted.
+- The `ArrowCetraWriter` impl blocks have no `PW: 'static` bound. The plan's first draft required it, because `CetraWriter::new_with_owned_pack` lives on `CetraWriter<'static, W, PW>`. The fix moves the body to `pub(crate) CetraWriter::new_with_owned_pack_scoped` on the generic `impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW>`; `new_with_owned_pack` delegates to it, and `construct_cetra_writer` calls the scoped constructor for an owned pack. The public borrowed constructor is the `Cursor<Vec<u8>>` one, so no caller is restricted.
 - A private `peel_struct` mirrors `writer/mod.rs`'s private `peel_shredded_struct_type`.
 
 ### Code review (`ffae083`)

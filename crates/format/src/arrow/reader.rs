@@ -2,7 +2,7 @@
 //! streaming [`ArrowCetraScanIter`] over [`CetraScanIter`].
 //!
 //! Every method converts the native [`crate::DecodedBatch`] output to a [`RecordBatch`] whose
-//! schema restores the file's Arrow logical types (see [`super::resolve_file_arrow_schema`]).
+//! schema restores the file's Arrow logical types (see [`super::schema::resolve_file_arrow_schema`]).
 
 use std::collections::HashMap;
 use std::fmt;
@@ -155,6 +155,8 @@ impl ArrowCetraReader {
                 Ok(Some(batch)) => out.push(batch),
                 Ok(None) => return Ok(out),
                 Err(err) => {
+                    // Free the batches first, so the budget shrinks only after they are gone.
+                    drop(out);
                     shrink_to(budget, before);
                     return Err(err);
                 }
