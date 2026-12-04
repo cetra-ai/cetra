@@ -154,7 +154,7 @@ fn exercise_direct_mini_block_decoders(data: &[u8]) {
             FormatField::new("name", PhysicalType::Utf8, true),
         ]),
     };
-    let Ok(encoding) = Encoding::from_u8(data[1] % 17) else {
+    let Ok(encoding) = Encoding::from_u8(data[1] % 18) else {
         return;
     };
     let row_count = (u16::from_le_bytes([data[2], data[3]]) % 2_049) as usize;

@@ -22,7 +22,7 @@ use crate::codec::nested::{
     decode_shredded_residual_block, decode_shredded_struct_header, decode_shredded_subcol,
     decode_single_map_key,
 };
-use crate::codec::numeric::{PlainSubchunkedView, read_optional_nulls};
+use crate::codec::numeric::{PlainSubchunkedView, parse_sparse_header, read_optional_nulls};
 use crate::codec::{
     FastUtf8Ref, ZonePred, ZoneValue, decode_mini_block, decode_varlen_child_block, utf8_bytes_at,
     zone_map_always_matches, zone_map_may_match,
@@ -3831,7 +3831,12 @@ pub(crate) fn eval_narrow_sub_disjunct(
         && !decoded_p1.contains_key(&cidx)
         && matches!(
             blk.encoding,
-            Encoding::Const | Encoding::Rle | Encoding::Plain | Encoding::Fsst | Encoding::Dict
+            Encoding::Const
+                | Encoding::Rle
+                | Encoding::Sparse
+                | Encoding::Plain
+                | Encoding::Fsst
+                | Encoding::Dict
         )
     {
         let dict = if blk.encoding == Encoding::Dict {
@@ -6067,6 +6072,51 @@ pub(super) fn eval_utf8_block_substring_raw(
                 _ => {
                     return Err(FormatError::Corrupt {
                         reason: "incompatible Rle inner encoding for Utf8",
+                    });
+                }
+            }
+            Ok(Bitmap::from_words(out_words, mb_row_count)?)
+        }
+        Encoding::Sparse => {
+            let hdr = parse_sparse_header(raw, mb_row_count, blk.block_flags, &PhysicalType::Utf8)?;
+            let mut out_words = vec![0u64; mb_row_count.div_ceil(64)];
+            let mut matcher = NeedleMatcher::new(needle, case_insensitive);
+            match hdr.inner_enc {
+                Encoding::Plain => {
+                    let (off_raw, data) =
+                        parse_plain_varlen_slices(hdr.inner_body, hdr.indices.len())?;
+                    for (dense_idx, &row_u32) in hdr.indices.iter().enumerate() {
+                        let row = row_u32 as usize;
+                        if active_mask.get(row) {
+                            let start = read_u32_le_at(off_raw, dense_idx);
+                            let end = read_u32_le_at(off_raw, dense_idx + 1);
+                            if needle.is_empty() || matcher.matches(&data[start..end]) {
+                                out_words[row >> 6] |= 1u64 << (row & 63);
+                            }
+                        }
+                    }
+                }
+                Encoding::Fsst => {
+                    let view = FsstBlockView::parse(hdr.inner_body, hdr.indices.len())?;
+                    let mut scratch = Vec::new();
+                    for (dense_idx, &row_u32) in hdr.indices.iter().enumerate() {
+                        let row = row_u32 as usize;
+                        if active_mask.get(row) {
+                            let hit = if needle.is_empty() {
+                                true
+                            } else {
+                                let slice = view.decode_row_into(dense_idx, &mut scratch)?;
+                                matcher.matches(slice)
+                            };
+                            if hit {
+                                out_words[row >> 6] |= 1u64 << (row & 63);
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    return Err(FormatError::Corrupt {
+                        reason: "incompatible Sparse inner encoding for Utf8",
                     });
                 }
             }
@@ -10863,6 +10913,365 @@ mod tests {
             hit_rows(&stepper.into_hits()),
             vec![(0, vec![1])],
             "test 4: long hit"
+        );
+    }
+
+    #[test]
+    fn sparse_utf8_raw_substring_pushdown_case_sensitive_and_ilike() {
+        use crate::bitmap::Bitmap;
+        use crate::codec::{ZonePred, ZoneValue, zone_map_always_matches};
+        use crate::column::{DecodedBatch, DecodedColumn, DecodedFlat, DecodedFlatColumn};
+        use crate::format::{
+            BLOCK_FLAG_HAS_NULLS, BLOCK_FRAME_HEADER_LEN, Encoding, MAX_BLOCK_RAW_BYTES,
+            read_framed_block,
+        };
+        use crate::io::{RangeReader, SliceReader};
+        use crate::reader::{CetraReader, ScanRequest, SubstringQuery};
+        use crate::sans_io::{IoTarget, ScanMachine, ScanStep};
+        use crate::types::{FormatField, FormatSchema, PhysicalType};
+        use crate::{AsyncCetraReader, AsyncSliceReader, WriteProfile};
+        use std::io::Cursor;
+        use std::sync::Arc;
+
+        let n = 512usize;
+        let mb_size = 128usize;
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("id", PhysicalType::Int64, false),
+            FormatField::new("ts", PhysicalType::timestamp_utc(), false),
+            FormatField::new("fsst_msg", PhysicalType::Utf8, true),
+            FormatField::new("plain_msg", PhysicalType::Utf8, true),
+            FormatField::new("same_prefix", PhysicalType::Utf8, true),
+        ])
+        .unwrap();
+
+        let ids: Vec<i64> = (0..n as i64).collect();
+        let ts_vals: Vec<i64> = (0..n as i64)
+            .map(|i| 1_700_000_000_000 + i * 1_000)
+            .collect();
+
+        let mut fsst_vals: Vec<Option<String>> = vec![None; n];
+        let mut plain_vals: Vec<Option<String>> = vec![None; n];
+        let mut prefix_vals: Vec<Option<String>> = vec![None; n];
+
+        let mut expected_non_null_ids = Vec::new();
+        let mut expected_fsst_like = Vec::new();
+        let mut expected_fsst_ilike = Vec::new();
+        let mut expected_plain_like_cafe = Vec::new();
+        let mut expected_plain_ilike_cafe = Vec::new();
+
+        for r in (0..n).step_by(20) {
+            expected_non_null_ids.push(r as i64);
+            let fsst_s = if r % 40 == 0 {
+                expected_fsst_like.push(r as i64);
+                expected_fsst_ilike.push(r as i64);
+                format!(
+                    "https://api.example.com/v1/traces/AlphaNeedle/{r:04}/completion_payload_shared"
+                )
+            } else if r == 20 || r == 180 {
+                expected_fsst_ilike.push(r as i64);
+                format!(
+                    "https://api.example.com/v1/traces/alphaneedle/{r:04}/completion_payload_shared"
+                )
+            } else {
+                format!(
+                    "https://api.example.com/v1/traces/BetaOther/{r:04}/completion_payload_shared"
+                )
+            };
+            fsst_vals[r] = Some(fsst_s);
+
+            // > 2.8 KiB per non-null row -> > 16 KiB per 128-row mini-block so encode_rle_inner uses Plain.
+            let filler = "x".repeat(2_800);
+            let plain_s = if r == 20 || r == 260 {
+                expected_plain_like_cafe.push(r as i64);
+                expected_plain_ilike_cafe.push(r as i64);
+                format!("row_{r:04}_CAFÉ_marker_{filler}")
+            } else if r == 60 || r == 300 {
+                expected_plain_ilike_cafe.push(r as i64);
+                format!("row_{r:04}_café_marker_{filler}")
+            } else {
+                format!("row_{r:04}_plain_marker_{filler}")
+            };
+            plain_vals[r] = Some(plain_s);
+
+            prefix_vals[r] = Some(format!("SHARED_PREFIX_ONLY_{r:04}"));
+        }
+
+        let batch = DecodedBatch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Int64(ids), None).unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Timestamp {
+                            values: ts_vals,
+                            unit: crate::types::TimeUnit::Nanosecond,
+                            tz: Some("UTC".to_owned()),
+                        },
+                        None,
+                    )
+                    .unwrap(),
+                ),
+                opt_utf8_col(&fsst_vals),
+                opt_utf8_col(&plain_vals),
+                opt_utf8_col(&prefix_vals),
+            ],
+            n,
+        )
+        .unwrap();
+
+        let mut opts = crate::writer::WriteOptions::new(WriteProfile::L1Compact);
+        opts.mini_block_size = mb_size;
+        let mut cetra_bytes = Vec::new();
+        let mut writer = crate::writer::CetraWriter::new(
+            Cursor::new(&mut cetra_bytes),
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        writer.write_batch(&batch).unwrap();
+        writer.finish().unwrap();
+
+        let slice_reader = Arc::new(SliceReader::new(cetra_bytes.clone()));
+        let reader = Arc::new(CetraReader::open(slice_reader.clone(), None).unwrap());
+
+        // Verify fsst_msg uses Sparse(Fsst), plain_msg uses Sparse(Plain), and zone_map_always_matches is false.
+        let fsst_col_idx = schema.index_of("fsst_msg").unwrap();
+        let plain_col_idx = schema.index_of("plain_msg").unwrap();
+        let prefix_col_idx = schema.index_of("same_prefix").unwrap();
+        for (col_idx, expected_inner) in [
+            (fsst_col_idx, Encoding::Fsst),
+            (plain_col_idx, Encoding::Plain),
+        ] {
+            let blocks = reader.meta().rg_blocks(col_idx, 0);
+            assert_eq!(blocks.len(), 4);
+            for blk in blocks {
+                assert_eq!(blk.encoding, Encoding::Sparse);
+                assert_ne!(blk.block_flags & BLOCK_FLAG_HAS_NULLS, 0);
+                assert!(!zone_map_always_matches(
+                    blk,
+                    &PhysicalType::Utf8,
+                    &ZonePred::Prefix(b"".to_vec())
+                ));
+                assert!(!zone_map_always_matches(
+                    blk,
+                    &PhysicalType::Utf8,
+                    &ZonePred::Eq(ZoneValue::Bytes(b"https://".to_vec()))
+                ));
+                let framed = slice_reader
+                    .read_range(
+                        blk.offset
+                            ..blk.offset
+                                + BLOCK_FRAME_HEADER_LEN as u64
+                                + u64::from(blk.stored_len),
+                    )
+                    .unwrap();
+                let (_, _, raw_body) = read_framed_block(&framed, MAX_BLOCK_RAW_BYTES).unwrap();
+                let hdr = super::parse_sparse_header(
+                    &raw_body,
+                    blk.row_count as usize,
+                    blk.block_flags,
+                    &PhysicalType::Utf8,
+                )
+                .unwrap();
+                assert_eq!(hdr.inner_enc, expected_inner);
+            }
+        }
+        for blk in reader.meta().rg_blocks(prefix_col_idx, 0) {
+            assert_eq!(blk.encoding, Encoding::Sparse);
+            assert!(!zone_map_always_matches(
+                blk,
+                &PhysicalType::Utf8,
+                &ZonePred::Prefix(b"SHARED_PREFIX".to_vec())
+            ));
+            assert!(!zone_map_always_matches(
+                blk,
+                &PhysicalType::Utf8,
+                &ZonePred::Eq(ZoneValue::Bytes(b"SHARED_PREFIX_ONLY".to_vec()))
+            ));
+        }
+
+        let run_scan_machine = |req: ScanRequest| -> Vec<DecodedBatch> {
+            let mut machine =
+                ScanMachine::new(Arc::new(reader.meta().clone()), false, None, req, false).unwrap();
+            let mut out = Vec::new();
+            loop {
+                match machine.poll(None, None).unwrap() {
+                    ScanStep::Done => return out,
+                    ScanStep::Batch { batch, .. } => out.push(batch),
+                    ScanStep::NeedRanges { target, ranges, .. } => {
+                        assert_eq!(target, IoTarget::Cetra);
+                        let bufs = slice_reader.read_ranges(&ranges).unwrap();
+                        machine.feed_ranges(target, bufs).unwrap();
+                    }
+                    ScanStep::NeedPackOpen { .. } => panic!("unexpected external pack"),
+                }
+            }
+        };
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let async_reader = rt
+            .block_on(AsyncCetraReader::open(
+                Arc::new(AsyncSliceReader::new(cetra_bytes.clone())),
+                None,
+            ))
+            .unwrap();
+
+        let queries = [
+            (
+                SubstringQuery::like("fsst_msg", "AlphaNeedle"),
+                &expected_fsst_like,
+            ),
+            (
+                SubstringQuery::ilike("fsst_msg", "alphaneedle"),
+                &expected_fsst_ilike,
+            ),
+            (SubstringQuery::like("fsst_msg", ""), &expected_non_null_ids),
+            (
+                SubstringQuery::like("plain_msg", "CAFÉ"),
+                &expected_plain_like_cafe,
+            ),
+            (
+                SubstringQuery::ilike("plain_msg", "café"),
+                &expected_plain_ilike_cafe,
+            ),
+            (
+                SubstringQuery::like("plain_msg", ""),
+                &expected_non_null_ids,
+            ),
+        ];
+
+        for (sq, expected) in queries {
+            let req = ScanRequest {
+                projection: Some(vec![0, fsst_col_idx, plain_col_idx]),
+                substrings: vec![vec![sq]],
+                ..ScanRequest::default()
+            };
+
+            let got_scan = collect_i64_ids(&reader.scan(&req).unwrap());
+            assert_eq!(&got_scan, expected);
+
+            let mut iter = reader.scan_iter(req.clone()).unwrap();
+            let mut iter_batches = Vec::new();
+            while let Some(b) = iter.next_batch(None, None).unwrap() {
+                iter_batches.push(b);
+            }
+            assert_eq!(&collect_i64_ids(&iter_batches), expected);
+
+            let machine_batches = run_scan_machine(req.clone());
+            assert_eq!(&collect_i64_ids(&machine_batches), expected);
+
+            let stream_batches = rt.block_on(async {
+                let mut stream = async_reader.scan_stream(req.clone()).unwrap();
+                let mut out = Vec::new();
+                while let Some(b) = stream.next_batch(None, None).await.unwrap() {
+                    out.push(b);
+                }
+                out
+            });
+            assert_eq!(&collect_i64_ids(&stream_batches), expected);
+        }
+
+        // 0-hit query and take_rows parity.
+        let zero_req = ScanRequest {
+            projection: Some(vec![0]),
+            substrings: vec![vec![SubstringQuery::like(
+                "fsst_msg",
+                "NON_EXISTENT_NEEDLE",
+            )]],
+            ..ScanRequest::default()
+        };
+        assert!(collect_i64_ids(&reader.scan(&zero_req).unwrap()).is_empty());
+        assert!(collect_i64_ids(&run_scan_machine(zero_req)).is_empty());
+
+        let take_rows = [511u64, 0, 1, 20, 60, 140, 20];
+        let taken = reader.take_rows(&take_rows, None, 1).unwrap();
+        assert_eq!(taken.len(), 1);
+        for (pos, &orig_r) in [0usize, 1, 20, 60, 140, 511].iter().enumerate() {
+            assert_eq!(
+                taken[0].columns()[fsst_col_idx].get_scalar(pos).unwrap(),
+                batch.columns()[fsst_col_idx].get_scalar(orig_r).unwrap()
+            );
+            assert_eq!(
+                taken[0].columns()[plain_col_idx].get_scalar(pos).unwrap(),
+                batch.columns()[plain_col_idx].get_scalar(orig_r).unwrap()
+            );
+        }
+
+        // Direct eval_utf8_block_substring_raw edge cases: partial active_mask, disjoint active_mask,
+        // all-zero active_mask, and corrupt inner_enc validation.
+        let blk0 = &reader.meta().rg_blocks(fsst_col_idx, 0)[0];
+        let framed0 = slice_reader
+            .read_range(
+                blk0.offset
+                    ..blk0.offset + BLOCK_FRAME_HEADER_LEN as u64 + u64::from(blk0.stored_len),
+            )
+            .unwrap();
+        let (_, _, raw0) = read_framed_block(&framed0, MAX_BLOCK_RAW_BYTES).unwrap();
+        let mb_len = blk0.row_count as usize;
+        let mut null_only_mask = Bitmap::new_zeroed(mb_len);
+        let _ = null_only_mask.set(1, true);
+        let bm_null_only = super::eval_utf8_block_substring_raw(
+            &raw0,
+            blk0,
+            mb_len,
+            &null_only_mask,
+            b"",
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(bm_null_only.all_zeros());
+
+        let zero_mask = Bitmap::new_zeroed(mb_len);
+        assert!(
+            super::eval_utf8_block_substring_raw(
+                &raw0, blk0, mb_len, &zero_mask, b"Alpha", false, None, None,
+            )
+            .unwrap()
+            .all_zeros()
+        );
+
+        let mut partial_mask = Bitmap::new_zeroed(mb_len);
+        let _ = partial_mask.set(0, true);
+        let _ = partial_mask.set(20, true);
+        let bm_partial = super::eval_utf8_block_substring_raw(
+            &raw0,
+            blk0,
+            mb_len,
+            &partial_mask,
+            b"AlphaNeedle",
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(bm_partial.get(0));
+        assert!(!bm_partial.get(20));
+
+        // Corrupt inner_enc (`ForBitpack`) on Sparse Utf8 block is rejected even when active_mask misses all rows.
+        let mut corrupt_sparse = raw0.clone();
+        let hdr0 = super::parse_sparse_header(&raw0, mb_len, blk0.block_flags, &PhysicalType::Utf8)
+            .unwrap();
+        let enc_offset = raw0.len() - hdr0.inner_body.len() - 1;
+        corrupt_sparse[enc_offset] = Encoding::ForBitpack as u8;
+        assert!(
+            super::eval_utf8_block_substring_raw(
+                &corrupt_sparse,
+                blk0,
+                mb_len,
+                &null_only_mask,
+                b"Alpha",
+                false,
+                None,
+                None,
+            )
+            .is_err()
         );
     }
 }
