@@ -4,6 +4,7 @@ import { meQuery } from "@/api/queries";
 import { FirstScreen } from "@/components/onboarding/first-screen";
 import { WAITING_LINE } from "@/components/onboarding/snippets";
 import { useProject } from "@/components/shell/project-context";
+import { track } from "@/lib/analytics";
 import { demoOrgEnabled, isDemoOrg } from "@/lib/demo-org";
 import { atLeast } from "@/lib/roles";
 
@@ -12,11 +13,18 @@ export function OnboardingPanel({
   origin,
   createdKey,
   onKeyCreated,
+  nameForm,
+  slugFixedNotice,
+  onSlugFixed,
 }: {
   origin: string;
   /** The key the key area created, held by the traces page. */
   createdKey: string | undefined;
   onKeyCreated: (secret: string) => void;
+  /** `TracesPage`'s name area state for this project. */
+  nameForm: boolean;
+  slugFixedNotice: boolean;
+  onSlugFixed: () => void;
 }) {
   const { org, project, data } = useProject();
   if (isDemoOrg(org)) {
@@ -37,6 +45,14 @@ export function OnboardingPanel({
         demo={demoOrgEnabled()}
         createdKey={createdKey}
         onKeyCreated={onKeyCreated}
+        naming={
+          atLeast(data.role, "admin")
+            ? { form: nameForm, fixedNotice: slugFixedNotice, onSlugFixed }
+            : undefined
+        }
+        onPathChosen={(path) => {
+          track({ name: "first_run.path_chosen", properties: { path } });
+        }}
       />
     </div>
   );

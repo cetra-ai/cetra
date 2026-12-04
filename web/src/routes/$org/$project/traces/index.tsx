@@ -4,7 +4,7 @@ import { Trash2, Waypoints } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { problemOf } from "@/api/problem";
 import { projectRef } from "@/api/project-ref";
-import { spanDetailQuery, traceDetailQuery, traceTotalsQuery } from "@/api/queries";
+import { projectQuery, spanDetailQuery, traceDetailQuery, traceTotalsQuery } from "@/api/queries";
 import type { Schema } from "@/api/types";
 import { AddMatchingDialog } from "@/components/annotation-queues/add-matching-dialog";
 import {
@@ -65,6 +65,8 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { track } from "@/lib/analytics";
+import { isDemoOrg } from "@/lib/demo-org";
 import { appendFilter } from "@/lib/dsl/dsl";
 import { isEmbedMode } from "@/lib/embed";
 import { formatDuration } from "@/lib/format";
@@ -122,6 +124,16 @@ function TracesPage() {
   const { org, project, ref, data } = useProject();
   // The key the first screen's key area created: held here, so it survives the probe's refetch.
   const [firstRunKey, setFirstRunKey] = useState<{ ref: string; secret: string }>();
+  // The first screen's name area (D-FR-3): decided by `slug_changeable` when the page opened for
+  // this project, kept by project id so a slug change or the probe's refetch does not flip it.
+  const [naming, setNaming] = useState({
+    id: data.id,
+    form: data.slug_changeable === true,
+    fixedNotice: false,
+  });
+  if (naming.id !== data.id) {
+    setNaming({ id: data.id, form: data.slug_changeable === true, fixedNotice: false });
+  }
   const canDelete = atLeast(data.role, "admin");
   const search = Route.useSearch();
   const tableOnly = isEmbedMode() && search.focus === "table";
@@ -415,6 +427,21 @@ function TracesPage() {
     (projectProbe.isPending || (projectProbe.isFetching && probeRows === 0));
   const onboarding =
     listEmpty && !probing && onboardingShown(needsOnboarding, probeRows, projectProbe.isError);
+  // D-FR-5: once per visit of this project, when the probe found no trace (not when it failed),
+  // outside the Demo org, whose note is not the first screen.
+  const firstScreen = onboarding && !projectProbe.isError && probeRows === 0 && !isDemoOrg(org);
+  const shownFor = useRef<string | undefined>(undefined);
+  // Another project is another visit: its first screen is reported again on the way back.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new project id is the trigger
+  useEffect(() => {
+    shownFor.current = undefined;
+  }, [data.id]);
+  useEffect(() => {
+    if (firstScreen && shownFor.current !== data.id) {
+      shownFor.current = data.id;
+      track({ name: "first_run.shown" });
+    }
+  }, [firstScreen, data.id]);
   const totals = useQuery({
     ...traceTotalsQuery(org, project, {
       from: resolved.from,
@@ -785,6 +812,22 @@ function TracesPage() {
                           createdKey={firstRunKey?.ref === ref ? firstRunKey.secret : undefined}
                           onKeyCreated={(secret) => {
                             setFirstRunKey({ ref, secret });
+                            // A key fixes the slug (D-FR-6): the form gives way now, and the read says so.
+                            setNaming((previous) => ({
+                              id: data.id,
+                              form: false,
+                              fixedNotice: previous.id === data.id && previous.fixedNotice,
+                            }));
+                            void queryClient.invalidateQueries({
+                              queryKey: projectQuery(org, project).queryKey,
+                            });
+                          }}
+                          nameForm={
+                            naming.id === data.id ? naming.form : data.slug_changeable === true
+                          }
+                          slugFixedNotice={naming.id === data.id && naming.fixedNotice}
+                          onSlugFixed={() => {
+                            setNaming({ id: data.id, form: false, fixedNotice: true });
                           }}
                         />
                       </div>

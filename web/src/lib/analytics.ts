@@ -5,6 +5,9 @@
  * `analytics: true`. The catalog is `fixtures/analytics/catalog.json`.
  */
 
+/** The first screen's paths (D-FR-5). */
+export type FirstRunPath = "cli" | "agent_prompt" | "manual" | "demo" | "migration";
+
 /** The web events of the catalog, with their properties. */
 export type WebEvent =
   | { name: "page.viewed"; properties: { route: string } }
@@ -12,12 +15,16 @@ export type WebEvent =
   | { name: "live_tail.toggled"; properties: { on: boolean } }
   | { name: "list_layout.changed"; properties: { layout: "drawer" | "bottom" | "page" } }
   | { name: "theme.changed"; properties: { theme: "light" | "dark" | "system" } }
-  | { name: "assistant.panel_opened" };
+  | { name: "assistant.panel_opened" }
+  | { name: "first_run.shown" }
+  | { name: "first_run.path_chosen"; properties: { path: FirstRunPath } };
 
 /** The property keys of each web event, sorted (checked against the golden catalog). */
 export const WEB_EVENT_PROPERTIES: Record<WebEvent["name"], readonly string[]> = {
   "assistant.panel_opened": [],
   "command_palette.opened": [],
+  "first_run.path_chosen": ["path"],
+  "first_run.shown": [],
   "list_layout.changed": ["layout"],
   "live_tail.toggled": ["on"],
   "page.viewed": ["route"],

@@ -4,9 +4,16 @@ import { useEffect, useState } from "react";
 import { CopyButton } from "@/components/copy-button";
 import { firstScreenPrompt, initCommand } from "@/components/onboarding/agent-prompt";
 import { KeyInPlace, SecretKeyField } from "@/components/onboarding/key-in-place";
+import {
+  type Naming,
+  ProjectName,
+  SLUG_HINT_COMMAND,
+  SLUG_HINT_KEY,
+} from "@/components/onboarding/project-name";
 import { SnippetTabs } from "@/components/onboarding/snippet-tabs";
 import { PLACEHOLDER_KEY } from "@/components/onboarding/snippets";
 import { Button } from "@/components/ui/button";
+import type { FirstRunPath } from "@/lib/analytics";
 import { DEMO_ORG_SLUG, DEMO_PROJECT_SLUG } from "@/lib/demo-org";
 
 const MIGRATION_LINKS = [
@@ -25,6 +32,8 @@ export function FirstScreen({
   secret,
   createdKey,
   onKeyCreated,
+  naming,
+  onPathChosen,
 }: {
   origin: string;
   org: string;
@@ -40,6 +49,10 @@ export function FirstScreen({
   createdKey?: string;
   /** Called with the secret when the key area creates a key. Omitted with `secret`. */
   onKeyCreated?: (secret: string) => void;
+  /** Project admins on the traces page. Needs the project context. */
+  naming?: Naming;
+  /** Called when the user takes a path (D-FR-5). Only the traces page passes it. */
+  onPathChosen?: (path: FirstRunPath) => void;
 }) {
   return (
     <div className={demo ? "grid gap-8 md:grid-cols-2" : "grid gap-8"}>
@@ -52,8 +65,10 @@ export function FirstScreen({
         secret={secret}
         createdKey={createdKey}
         onKeyCreated={onKeyCreated}
+        naming={naming}
+        onPathChosen={onPathChosen}
       />
-      {demo ? <DemoColumn /> : null}
+      {demo ? <DemoColumn onPathChosen={onPathChosen} /> : null}
     </div>
   );
 }
@@ -67,6 +82,8 @@ function ConnectColumn({
   secret,
   createdKey,
   onKeyCreated,
+  naming,
+  onPathChosen,
 }: {
   origin: string;
   org: string;
@@ -76,15 +93,21 @@ function ConnectColumn({
   secret?: string;
   createdKey?: string;
   onKeyCreated?: (secret: string) => void;
+  naming?: Naming;
+  onPathChosen?: (path: FirstRunPath) => void;
 }) {
   return (
     <section aria-labelledby="first-screen-connect" className="flex min-w-0 flex-col gap-4">
       <h2 id="first-screen-connect" className="text-body font-medium">
         Connect your app
       </h2>
-      <p className="text-body text-muted-foreground">
-        Project: <span className="font-medium text-foreground">{projectName}</span>
-      </p>
+      {naming === undefined ? (
+        <p className="text-body text-muted-foreground">
+          Project: <span className="font-medium text-foreground">{projectName}</span>
+        </p>
+      ) : (
+        <ProjectName naming={naming} />
+      )}
       {secret !== undefined ? <SecretKeyField secret={secret} /> : null}
       {canConnect ? (
         <>
@@ -93,17 +116,27 @@ function ConnectColumn({
           </p>
           <div className="relative rounded-md border bg-muted/40">
             <div className="absolute top-2 right-2">
-              <CopyButton value={initCommand(origin, org, project)} label="init command" />
+              <CopyButton
+                value={initCommand(origin, org, project)}
+                label="init command"
+                onCopied={() => onPathChosen?.("cli")}
+              />
             </div>
             <pre className="overflow-auto p-3 pr-10 font-mono text-caption whitespace-pre">
               {initCommand(origin, org, project)}
             </pre>
           </div>
-          <PromptButton value={firstScreenPrompt(origin, org, project)} />
+          <PromptButton
+            value={firstScreenPrompt(origin, org, project)}
+            onCopied={() => onPathChosen?.("agent_prompt")}
+          />
           <p className="text-caption text-muted-foreground">
             The agent runs the command, you approve it in your browser, and it adds tracing to your
             app.
           </p>
+          {naming?.form ? (
+            <p className="text-caption text-muted-foreground">{SLUG_HINT_COMMAND}</p>
+          ) : null}
         </>
       ) : (
         <p className="text-body">Ask a project admin to connect the app.</p>
@@ -116,6 +149,7 @@ function ConnectColumn({
               target="_blank"
               rel="noopener noreferrer"
               className="underline underline-offset-4"
+              onClick={() => onPathChosen?.("migration")}
             >
               {link.label}
             </a>
@@ -126,17 +160,33 @@ function ConnectColumn({
         <summary className="cursor-pointer px-3 py-2 text-body font-medium">Manual setup</summary>
         <div className="flex flex-col gap-3 px-3 pb-3">
           {canConnect && secret === undefined && onKeyCreated !== undefined ? (
-            <KeyInPlace org={org} project={project} created={createdKey} onCreated={onKeyCreated} />
+            <KeyInPlace
+              org={org}
+              project={project}
+              created={createdKey}
+              onCreated={(created) => {
+                onKeyCreated(created);
+                onPathChosen?.("manual");
+              }}
+              slugHint={naming?.form ? SLUG_HINT_KEY : undefined}
+            />
           ) : null}
-          <SnippetTabs origin={origin} apiKey={secret ?? createdKey ?? PLACEHOLDER_KEY} />
+          <SnippetTabs
+            origin={origin}
+            apiKey={secret ?? createdKey ?? PLACEHOLDER_KEY}
+            onCopied={() => onPathChosen?.("manual")}
+          />
         </div>
       </details>
     </section>
   );
 }
 
-/** The copy button of the agent prompt: the icon turns into a check for 1.5 s. */
-function PromptButton({ value }: { value: string }) {
+/**
+ * The copy button of the agent prompt: the icon turns into a check for 1.5 s. `onCopied` runs
+ * after a successful write.
+ */
+function PromptButton({ value, onCopied }: { value: string; onCopied?: () => void }) {
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -160,6 +210,7 @@ function PromptButton({ value }: { value: string }) {
         void navigator.clipboard.writeText(value).then(
           () => {
             setCopied(true);
+            onCopied?.();
           },
           () => {
             // The clipboard can reject the write. Leave the icon as it is.
@@ -173,7 +224,7 @@ function PromptButton({ value }: { value: string }) {
   );
 }
 
-function DemoColumn() {
+function DemoColumn({ onPathChosen }: { onPathChosen?: (path: FirstRunPath) => void }) {
   return (
     <section
       aria-labelledby="first-screen-demo"
@@ -190,6 +241,7 @@ function DemoColumn() {
         <Link
           to="/$org/$project/traces"
           params={{ org: DEMO_ORG_SLUG, project: DEMO_PROJECT_SLUG }}
+          onClick={() => onPathChosen?.("demo")}
         >
           Open the Demo org
         </Link>

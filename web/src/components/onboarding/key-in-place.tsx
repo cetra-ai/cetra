@@ -17,12 +17,15 @@ export function KeyInPlace({
   project,
   created,
   onCreated,
+  slugHint,
 }: {
   org: string;
   project: string;
   /** The key it created earlier, held by the caller. Shown instead of the button. */
   created: string | undefined;
   onCreated: (secret: string) => void;
+  /** Shown above the button while the project's slug can still change (D-FR-6). */
+  slugHint?: string;
 }) {
   const queryClient = useQueryClient();
   // The same call and cache entry as Settings (`apiKeysInit`): the first page is all it reads.
@@ -86,6 +89,7 @@ export function KeyInPlace({
     : undefined;
   return (
     <div className="flex flex-col gap-2">
+      {slugHint ? <p className="text-caption text-muted-foreground">{slugHint}</p> : null}
       <Button
         type="button"
         className="w-fit"

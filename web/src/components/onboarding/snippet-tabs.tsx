@@ -16,11 +16,19 @@ const TABS = [
   { id: "vercel", label: "Vercel AI SDK", env: envSnippet, code: vercelSnippet },
 ] as const;
 
-function SnippetBlock({ value, label }: { value: string; label: string }) {
+function SnippetBlock({
+  value,
+  label,
+  onCopied,
+}: {
+  value: string;
+  label: string;
+  onCopied?: () => void;
+}) {
   return (
     <div className="relative rounded-md border bg-muted/40">
       <div className="absolute top-2 right-2">
-        <CopyButton value={value} label={label} />
+        <CopyButton value={value} label={label} onCopied={onCopied} />
       </div>
       <pre className="overflow-auto p-3 pr-10 font-mono text-caption whitespace-pre">{value}</pre>
     </div>
@@ -30,9 +38,11 @@ function SnippetBlock({ value, label }: { value: string; label: string }) {
 export function SnippetTabs({
   origin,
   apiKey = PLACEHOLDER_KEY,
+  onCopied,
 }: {
   origin: string;
   apiKey?: string;
+  onCopied?: () => void;
 }) {
   return (
     <Tabs defaultValue="otel">
@@ -48,8 +58,11 @@ export function SnippetTabs({
           <SnippetBlock
             value={tab.env(origin, apiKey)}
             label={tab.id === "otel" ? tab.label : `${tab.label} environment`}
+            onCopied={onCopied}
           />
-          {tab.code ? <SnippetBlock value={tab.code()} label={`${tab.label} code`} /> : null}
+          {tab.code ? (
+            <SnippetBlock value={tab.code()} label={`${tab.label} code`} onCopied={onCopied} />
+          ) : null}
         </TabsContent>
       ))}
     </Tabs>

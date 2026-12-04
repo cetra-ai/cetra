@@ -659,3 +659,26 @@ it("says when a key fixed the slug meanwhile", async () => {
   );
   await waitFor(() => expect(screen.queryByRole("textbox", { name: "Slug" })).toBeNull());
 });
+
+it("makes the slug read-only on a slug fixed refusal without a refetch", async () => {
+  server.use(
+    http.get("/api/v1/projects/:project", () =>
+      HttpResponse.json({ ...projectFixture, slug_changeable: true }),
+    ),
+    http.patch("/api/v1/projects/:project", () =>
+      problemResponse(409, "conflict", { detail: "slug fixed" }),
+    ),
+  );
+
+  const { user } = await renderApp("/acme/support-bot/settings/general");
+  const slug = await screen.findByRole("textbox", { name: "Slug" });
+  await user.clear(slug);
+  await user.type(slug, "bot");
+  await user.click(form("Project").getByRole("button", { name: "Save" }));
+
+  expect(await form("Project").findByRole("alert")).toHaveTextContent(
+    "The slug can no longer change: an API key was created for this project.",
+  );
+  await waitFor(() => expect(screen.queryByRole("textbox", { name: "Slug" })).toBeNull());
+  expect(form("Project").getByText("support-bot")).toBeInTheDocument();
+});
