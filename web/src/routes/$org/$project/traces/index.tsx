@@ -441,8 +441,6 @@ function TracesPage() {
   const listEmpty =
     !hold && list.data !== undefined && !list.isPlaceholderData && rows.length === 0;
   // The probe runs alongside the list, not after it answers empty, so onboarding costs no
-  // extra round trip. Once the list has rows the probe is not needed.
-  // The probe runs alongside the list, not after it answers empty, so onboarding costs no
   // extra round trip. Once the list has rows the probe is not needed. While the first screen
   // shows, the probe (not the list, whose window ends when the page opened) polls for the first
   // trace, also after an error (D-FR-7).
