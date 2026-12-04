@@ -12,11 +12,18 @@ export function OnboardingPanel({
   origin,
   createdKey,
   onKeyCreated,
+  nameForm,
+  slugFixedNotice,
+  onSlugFixed,
 }: {
   origin: string;
   /** The key the key area created, held by the traces page. */
   createdKey: string | undefined;
   onKeyCreated: (secret: string) => void;
+  /** `TracesPage`'s name area state for this project. */
+  nameForm: boolean;
+  slugFixedNotice: boolean;
+  onSlugFixed: () => void;
 }) {
   const { org, project, data } = useProject();
   if (isDemoOrg(org)) {
@@ -37,6 +44,11 @@ export function OnboardingPanel({
         demo={demoOrgEnabled()}
         createdKey={createdKey}
         onKeyCreated={onKeyCreated}
+        naming={
+          atLeast(data.role, "admin")
+            ? { form: nameForm, fixedNotice: slugFixedNotice, onSlugFixed }
+            : undefined
+        }
       />
     </div>
   );

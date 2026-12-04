@@ -4,6 +4,12 @@ import { useEffect, useState } from "react";
 import { CopyButton } from "@/components/copy-button";
 import { firstScreenPrompt, initCommand } from "@/components/onboarding/agent-prompt";
 import { KeyInPlace, SecretKeyField } from "@/components/onboarding/key-in-place";
+import {
+  type Naming,
+  ProjectName,
+  SLUG_HINT_COMMAND,
+  SLUG_HINT_KEY,
+} from "@/components/onboarding/project-name";
 import { SnippetTabs } from "@/components/onboarding/snippet-tabs";
 import { PLACEHOLDER_KEY } from "@/components/onboarding/snippets";
 import { Button } from "@/components/ui/button";
@@ -25,6 +31,7 @@ export function FirstScreen({
   secret,
   createdKey,
   onKeyCreated,
+  naming,
 }: {
   origin: string;
   org: string;
@@ -40,6 +47,8 @@ export function FirstScreen({
   createdKey?: string;
   /** Called with the secret when the key area creates a key. Omitted with `secret`. */
   onKeyCreated?: (secret: string) => void;
+  /** Project admins on the traces page. Needs the project context. */
+  naming?: Naming;
 }) {
   return (
     <div className={demo ? "grid gap-8 md:grid-cols-2" : "grid gap-8"}>
@@ -52,6 +61,7 @@ export function FirstScreen({
         secret={secret}
         createdKey={createdKey}
         onKeyCreated={onKeyCreated}
+        naming={naming}
       />
       {demo ? <DemoColumn /> : null}
     </div>
@@ -67,6 +77,7 @@ function ConnectColumn({
   secret,
   createdKey,
   onKeyCreated,
+  naming,
 }: {
   origin: string;
   org: string;
@@ -76,15 +87,20 @@ function ConnectColumn({
   secret?: string;
   createdKey?: string;
   onKeyCreated?: (secret: string) => void;
+  naming?: Naming;
 }) {
   return (
     <section aria-labelledby="first-screen-connect" className="flex min-w-0 flex-col gap-4">
       <h2 id="first-screen-connect" className="text-body font-medium">
         Connect your app
       </h2>
-      <p className="text-body text-muted-foreground">
-        Project: <span className="font-medium text-foreground">{projectName}</span>
-      </p>
+      {naming === undefined ? (
+        <p className="text-body text-muted-foreground">
+          Project: <span className="font-medium text-foreground">{projectName}</span>
+        </p>
+      ) : (
+        <ProjectName naming={naming} />
+      )}
       {secret !== undefined ? <SecretKeyField secret={secret} /> : null}
       {canConnect ? (
         <>
@@ -104,6 +120,9 @@ function ConnectColumn({
             The agent runs the command, you approve it in your browser, and it adds tracing to your
             app.
           </p>
+          {naming?.form ? (
+            <p className="text-caption text-muted-foreground">{SLUG_HINT_COMMAND}</p>
+          ) : null}
         </>
       ) : (
         <p className="text-body">Ask a project admin to connect the app.</p>
@@ -126,7 +145,13 @@ function ConnectColumn({
         <summary className="cursor-pointer px-3 py-2 text-body font-medium">Manual setup</summary>
         <div className="flex flex-col gap-3 px-3 pb-3">
           {canConnect && secret === undefined && onKeyCreated !== undefined ? (
-            <KeyInPlace org={org} project={project} created={createdKey} onCreated={onKeyCreated} />
+            <KeyInPlace
+              org={org}
+              project={project}
+              created={createdKey}
+              onCreated={onKeyCreated}
+              slugHint={naming?.form ? SLUG_HINT_KEY : undefined}
+            />
           ) : null}
           <SnippetTabs origin={origin} apiKey={secret ?? createdKey ?? PLACEHOLDER_KEY} />
         </div>

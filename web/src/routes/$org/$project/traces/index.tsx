@@ -4,7 +4,7 @@ import { Trash2, Waypoints } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { problemOf } from "@/api/problem";
 import { projectRef } from "@/api/project-ref";
-import { spanDetailQuery, traceDetailQuery, traceTotalsQuery } from "@/api/queries";
+import { projectQuery, spanDetailQuery, traceDetailQuery, traceTotalsQuery } from "@/api/queries";
 import type { Schema } from "@/api/types";
 import { AddMatchingDialog } from "@/components/annotation-queues/add-matching-dialog";
 import {
@@ -122,6 +122,16 @@ function TracesPage() {
   const { org, project, ref, data } = useProject();
   // The key the first screen's key area created: held here, so it survives the probe's refetch.
   const [firstRunKey, setFirstRunKey] = useState<{ ref: string; secret: string }>();
+  // The first screen's name area (D-FR-3): decided by `slug_changeable` when the page opened for
+  // this project, kept by project id so a slug change or the probe's refetch does not flip it.
+  const [naming, setNaming] = useState({
+    id: data.id,
+    form: data.slug_changeable === true,
+    fixedNotice: false,
+  });
+  if (naming.id !== data.id) {
+    setNaming({ id: data.id, form: data.slug_changeable === true, fixedNotice: false });
+  }
   const canDelete = atLeast(data.role, "admin");
   const search = Route.useSearch();
   const tableOnly = isEmbedMode() && search.focus === "table";
@@ -785,6 +795,18 @@ function TracesPage() {
                           createdKey={firstRunKey?.ref === ref ? firstRunKey.secret : undefined}
                           onKeyCreated={(secret) => {
                             setFirstRunKey({ ref, secret });
+                            // A key fixes the slug (D-FR-6): the form gives way now, and the read says so.
+                            setNaming({ id: data.id, form: false, fixedNotice: false });
+                            void queryClient.invalidateQueries({
+                              queryKey: projectQuery(org, project).queryKey,
+                            });
+                          }}
+                          nameForm={
+                            naming.id === data.id ? naming.form : data.slug_changeable === true
+                          }
+                          slugFixedNotice={naming.id === data.id && naming.fixedNotice}
+                          onSlugFixed={() => {
+                            setNaming({ id: data.id, form: false, fixedNotice: true });
                           }}
                         />
                       </div>

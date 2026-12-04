@@ -11,6 +11,7 @@ import { HttpResponse, http } from "msw";
 import { expect, it, vi } from "vitest";
 import { projectRef } from "@/api/project-ref";
 import { meQuery } from "@/api/queries";
+import type { Schema } from "@/api/types";
 import { OnboardingPanel } from "@/components/onboarding/panel";
 import { ProjectProvider } from "@/components/shell/project-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -22,7 +23,10 @@ const ORIGIN = "https://cell.example";
 const PROJECT = "playground";
 
 /** Renders the panel inside the project context of `org`; returns the user and the query client. */
-async function renderPanel(org: string) {
+async function renderPanel(
+  org: string,
+  options: { role?: Schema<"Project">["role"]; nameForm?: boolean } = {},
+) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const rootRoute = createRootRoute({
     component: () => (
@@ -31,11 +35,23 @@ async function renderPanel(org: string) {
           org,
           project: PROJECT,
           ref: projectRef(org, PROJECT),
-          data: { ...projectFixture, slug: PROJECT, name: "Playground", role: "owner" },
+          data: {
+            ...projectFixture,
+            slug: PROJECT,
+            name: "Playground",
+            role: options.role ?? "owner",
+          },
         }}
       >
         <TooltipProvider>
-          <OnboardingPanel origin={ORIGIN} createdKey={undefined} onKeyCreated={vi.fn()} />
+          <OnboardingPanel
+            origin={ORIGIN}
+            createdKey={undefined}
+            onKeyCreated={vi.fn()}
+            nameForm={options.nameForm ?? false}
+            slugFixedNotice={false}
+            onSlugFixed={vi.fn()}
+          />
         </TooltipProvider>
       </ProjectProvider>
     ),
@@ -80,4 +96,12 @@ it("shows the first screen outside the Demo org", async () => {
   await renderPanel("acme");
   expect(await screen.findByRole("heading", { name: "Connect your app" })).toBeInTheDocument();
   expect(screen.queryByText(/Projects in the Demo org hold sample data/)).toBeNull();
+});
+
+it("gives members the name only", async () => {
+  await renderPanel("acme", { role: "member", nameForm: true });
+  expect(await screen.findByText(/Project:/)).toBeInTheDocument();
+  expect(screen.getByText("Playground")).toBeInTheDocument();
+  expect(screen.queryByRole("form", { name: "Project name" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Rename" })).toBeNull();
 });

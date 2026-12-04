@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { beforeAll, expect, it, vi } from "vitest";
+import { projectQuery } from "@/api/queries";
 import type { Schema } from "@/api/types";
 import { columnChoiceKey } from "@/components/data-table/column-layout";
 import { ROW_HEIGHT } from "@/components/data-table/data-table";
@@ -9,6 +10,7 @@ import { traceProbeOptions } from "@/components/data-table/use-infinite-list";
 import { setLiveLimits } from "@/components/data-table/use-live-traces";
 import { ONBOARDING_POLL_MS, setOnboardingPollMs } from "@/components/onboarding/poll";
 import { otelSnippet } from "@/components/onboarding/snippets";
+import { SLUG_FIXED_MESSAGE } from "@/lib/project-rename";
 import { defaultCollapsed } from "@/lib/tree";
 import { createDataset, type Dataset } from "@/mocks/generated/dataset";
 import { largeHandlers } from "@/mocks/generated/handlers";
@@ -1568,6 +1570,25 @@ function projectAs(role: string) {
   );
 }
 
+/** A project whose GET reads `changeable()` for the slug, and whose PATCH saves into it. */
+function editableProject(changeable: () => boolean, refuse?: () => Response | undefined) {
+  let current: Record<string, unknown> = { ...projectFixture, slug_changeable: true };
+  return [
+    http.get("/api/v1/projects/:project", () =>
+      HttpResponse.json({ ...current, slug_changeable: changeable() }),
+    ),
+    http.patch("/api/v1/projects/:project", async ({ request }) => {
+      const refused = refuse?.();
+      if (refused) {
+        return refused;
+      }
+      const body = (await request.json()) as Record<string, unknown>;
+      current = { ...current, ...body };
+      return HttpResponse.json(current);
+    }),
+  ];
+}
+
 it("previews the delete of the traces the list shows", async () => {
   let previewBody: unknown;
   server.use(
@@ -2218,4 +2239,157 @@ it("says when the totals are unavailable", async () => {
     expect(screen.getByRole("region", { name: "Totals" }).textContent).toBe("Totals unavailable");
   });
   expect(screen.getByRole("grid", { name: "Traces" })).toBeInTheDocument();
+});
+
+it("names the project from the first screen", async () => {
+  savedViewHandlers([]);
+  server.use(
+    ...editableProject(() => true),
+    http.get("/api/v1/projects/:project/traces", () =>
+      HttpResponse.json({ data: [], next_cursor: null }),
+    ),
+  );
+  const { router, user } = await renderApp("/acme/support-bot/traces");
+  const name = await screen.findByRole("textbox", { name: "Name" });
+  await user.clear(name);
+  await user.type(name, "Checkout bot");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText("Saved")).toBeInTheDocument();
+
+  const slug = screen.getByRole("textbox", { name: "Slug" });
+  await user.clear(slug);
+  await user.type(slug, "checkout-bot");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => {
+    expect(router.state.location.pathname).toBe("/acme/checkout-bot/traces");
+  });
+  expect(await screen.findByText(/--project acme\/checkout-bot$/)).toBeInTheDocument();
+  expect(screen.getByRole("form", { name: "Project name" })).toBeInTheDocument();
+});
+
+it("switches to Rename once a key is created here", async () => {
+  savedViewHandlers([]);
+  let changeable = true;
+  server.use(
+    ...editableProject(() => changeable),
+    http.get("/api/v1/projects/:project/traces", () =>
+      HttpResponse.json({ data: [], next_cursor: null }),
+    ),
+    http.get("/api/v1/projects/:project/api-keys", () =>
+      HttpResponse.json({ data: [], next_cursor: null }),
+    ),
+    http.post("/api/v1/projects/:project/api-keys", () => {
+      changeable = false;
+      return HttpResponse.json(apiKeyCreated, { status: 201 });
+    }),
+  );
+  const { queryClient, user } = await renderApp("/acme/support-bot/traces");
+  await user.click(await screen.findByText("Manual setup"));
+  await user.click(await screen.findByRole("button", { name: "Create a secret key" }));
+
+  expect(await screen.findByRole("button", { name: "Rename" })).toBeInTheDocument();
+  expect(screen.queryByRole("form", { name: "Project name" })).toBeNull();
+  await waitFor(() => {
+    expect(queryClient.getQueryData(projectQuery("acme", "support-bot").queryKey)).toMatchObject({
+      slug_changeable: false,
+    });
+  });
+});
+
+it("keeps the name form while the probe refetches", async () => {
+  savedViewHandlers([]);
+  let changeable = true;
+  let holding = false;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  server.use(
+    ...editableProject(() => changeable),
+    http.get("/api/v1/projects/:project/traces", async () => {
+      if (holding) {
+        await gate;
+      }
+      return HttpResponse.json({ data: [], next_cursor: null });
+    }),
+    http.get("/api/v1/projects/:project/api-keys", () =>
+      HttpResponse.json({ data: [], next_cursor: null }),
+    ),
+  );
+  const { queryClient } = await renderApp("/acme/support-bot/traces");
+  expect(await screen.findByRole("form", { name: "Project name" })).toBeInTheDocument();
+
+  changeable = false;
+  await queryClient.invalidateQueries({ queryKey: projectQuery("acme", "support-bot").queryKey });
+  await waitFor(() => {
+    expect(queryClient.getQueryData(projectQuery("acme", "support-bot").queryKey)).toMatchObject({
+      slug_changeable: false,
+    });
+  });
+
+  holding = true;
+  void queryClient.invalidateQueries({
+    queryKey: traceProbeOptions("acme", "support-bot").queryKey,
+  });
+  expect(await screen.findByRole("status", { name: "Loading traces" })).toBeInTheDocument();
+  expect(screen.queryByRole("form", { name: "Project name" })).not.toBeInTheDocument();
+
+  release();
+  expect(await screen.findByRole("form", { name: "Project name" })).toBeInTheDocument();
+});
+
+it("keeps the slug fixed message for the visit", async () => {
+  savedViewHandlers([]);
+  let holding = false;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  server.use(
+    ...editableProject(
+      () => true,
+      () => problemResponse(409, "conflict", { detail: "slug fixed" }),
+    ),
+    http.get("/api/v1/projects/:project/traces", async () => {
+      if (holding) {
+        await gate;
+      }
+      return HttpResponse.json({ data: [], next_cursor: null });
+    }),
+    http.get("/api/v1/projects/:project/api-keys", () =>
+      HttpResponse.json({ data: [], next_cursor: null }),
+    ),
+  );
+  const { queryClient, user } = await renderApp("/acme/support-bot/traces");
+  await screen.findByRole("form", { name: "Project name" });
+
+  const slug = screen.getByRole("textbox", { name: "Slug" });
+  await user.clear(slug);
+  await user.type(slug, "checkout-bot");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(SLUG_FIXED_MESSAGE);
+  expect(screen.getByRole("button", { name: "Rename" })).toBeInTheDocument();
+
+  holding = true;
+  void queryClient.invalidateQueries({
+    queryKey: traceProbeOptions("acme", "support-bot").queryKey,
+  });
+  expect(await screen.findByRole("status", { name: "Loading traces" })).toBeInTheDocument();
+
+  release();
+  expect(await screen.findByRole("button", { name: "Rename" })).toBeInTheDocument();
+  expect(screen.getByRole("alert")).toHaveTextContent(SLUG_FIXED_MESSAGE);
+  expect(screen.queryByRole("form", { name: "Project name" })).toBeNull();
+});
+
+it("offers Rename when the slug is fixed", async () => {
+  savedViewHandlers([]);
+  server.use(
+    http.get("/api/v1/projects/:project/traces", () =>
+      HttpResponse.json({ data: [], next_cursor: null }),
+    ),
+  );
+  await renderApp("/acme/support-bot/traces");
+  expect(await screen.findByRole("button", { name: "Rename" })).toBeInTheDocument();
+  expect(screen.queryByRole("form", { name: "Project name" })).toBeNull();
 });

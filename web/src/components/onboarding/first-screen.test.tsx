@@ -5,19 +5,23 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { expect, it, vi } from "vitest";
+import { projectRef } from "@/api/project-ref";
 import type { Schema } from "@/api/types";
 import { firstScreenPrompt, initCommand } from "@/components/onboarding/agent-prompt";
 import { FirstScreen } from "@/components/onboarding/first-screen";
 import { hasActiveKey } from "@/components/onboarding/key-in-place";
+import { SLUG_HINT_COMMAND, SLUG_HINT_KEY } from "@/components/onboarding/project-name";
+import { ProjectProvider } from "@/components/shell/project-context";
 import { server } from "@/mocks/node";
 import { problemResponse } from "@/test/problem";
 import apiKeyCreated from "../../../../fixtures/api/static/api-key-created.json";
 import apiKeys from "../../../../fixtures/api/static/api-keys.json";
+import projectFixture from "../../../../fixtures/api/static/project.json";
 
 const ORIGIN = "https://cell.example";
 const PROPS = {
@@ -51,6 +55,26 @@ async function renderScreen(ui: ReactNode) {
 function Harness(props: Omit<ComponentProps<typeof FirstScreen>, "createdKey" | "onKeyCreated">) {
   const [created, setCreated] = useState<string>();
   return <FirstScreen {...props} createdKey={created} onKeyCreated={setCreated} />;
+}
+
+/** Wraps the element in the project context of an admin, as the traces page does. */
+function inProject(ui: ReactNode, slugChangeable = true) {
+  return (
+    <ProjectProvider
+      value={{
+        org: "acme",
+        project: "support-bot",
+        ref: projectRef("acme", "support-bot"),
+        data: {
+          ...projectFixture,
+          role: "owner",
+          slug_changeable: slugChangeable,
+        } as Schema<"Project">,
+      }}
+    >
+      {ui}
+    </ProjectProvider>
+  );
 }
 
 function stubClipboard() {
@@ -272,4 +296,57 @@ it("reports whether a key is active", () => {
   expect(hasActiveKey([key("secret", "2027-01-01T00:00:00Z")], now)).toBe(true);
   expect(hasActiveKey([key("secret", "2026-01-01T00:00:00Z")], now)).toBe(false);
   expect(hasActiveKey([key("public")], now)).toBe(false);
+});
+
+it("shows the slug hints with the name form", async () => {
+  server.use(
+    http.get("/api/v1/projects/:project/api-keys", () =>
+      HttpResponse.json({ data: [], next_cursor: null }),
+    ),
+  );
+  const { user } = await renderScreen(
+    inProject(
+      <Harness {...PROPS} naming={{ form: true, fixedNotice: false, onSlugFixed: vi.fn() }} />,
+    ),
+  );
+
+  await user.click(screen.getByText("Manual setup"));
+  expect(screen.getByText(SLUG_HINT_COMMAND)).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: "Create a secret key" })).toBeInTheDocument();
+  expect(screen.getByText(SLUG_HINT_KEY)).toBeInTheDocument();
+});
+
+it("leaves the key hint out when the project has a key", async () => {
+  const { user } = await renderScreen(
+    inProject(
+      <Harness {...PROPS} naming={{ form: true, fixedNotice: false, onSlugFixed: vi.fn() }} />,
+    ),
+  );
+
+  await user.click(screen.getByText("Manual setup"));
+  expect(
+    await screen.findByText(/This project has a key; it was shown once\./),
+  ).toBeInTheDocument();
+  expect(screen.getByText(SLUG_HINT_COMMAND)).toBeInTheDocument();
+  expect(screen.queryByText(SLUG_HINT_KEY)).toBeNull();
+});
+
+it("shows no hint without the form", async () => {
+  const { user } = await renderScreen(
+    inProject(
+      <Harness {...PROPS} naming={{ form: false, fixedNotice: false, onSlugFixed: vi.fn() }} />,
+      false,
+    ),
+  );
+
+  await user.click(screen.getByText("Manual setup"));
+  expect(screen.queryByText(SLUG_HINT_COMMAND)).toBeNull();
+  expect(screen.queryByText(SLUG_HINT_KEY)).toBeNull();
+  expect(screen.getByRole("button", { name: "Rename" })).toBeInTheDocument();
+
+  cleanup();
+  await renderScreen(<Harness {...PROPS} />);
+  expect(screen.queryByText(SLUG_HINT_COMMAND)).toBeNull();
+  expect(screen.queryByText(SLUG_HINT_KEY)).toBeNull();
+  expect(screen.queryByRole("button", { name: "Rename" })).toBeNull();
 });
