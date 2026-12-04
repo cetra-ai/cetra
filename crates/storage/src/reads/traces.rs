@@ -6111,13 +6111,15 @@ mod tests {
 
         for f in &files {
             let pack = f.pack.as_ref().expect("pack");
+            // 1:1 settled L1 `.cetra` files carry `ExternalPackHint::compact_trigram_bloom`, so a
+            // search miss prunes every settled L1 file in 0 pack opens without touching `.ctpk`.
             assert!(
                 storage
                     .qe_runtime
                     .metadata_cache
                     .get_pack(pack.id)
-                    .is_some(),
-                "expected PackToc cached in metadata_cache for {}",
+                    .is_none(),
+                "expected 0-GET pack hint pruning without opening PackToc for {}",
                 f.path
             );
         }
