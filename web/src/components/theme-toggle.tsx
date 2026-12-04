@@ -54,6 +54,11 @@ export function restoreSavedPaletteOnClose(open: boolean): void {
   }
 }
 
+/** A pick applies at once and leaves the menu open, so the options can be tried in turn. */
+function keepMenuOpen(event: Event): void {
+  event.preventDefault();
+}
+
 /** Theme, palette and density radio groups. Works in a menu or in a submenu. */
 export function ThemeMenuItems() {
   const { theme, setTheme, palette, setPalette, density, setDensity } = useTheme();
@@ -61,6 +66,7 @@ export function ThemeMenuItems() {
     <DropdownMenuRadioItem
       key={option.value}
       value={option.value}
+      onSelect={keepMenuOpen}
       onFocus={() => {
         // Radix focuses items on hover and arrow keys: preview only, do not save.
         applyPalette(option.value);
@@ -80,7 +86,7 @@ export function ThemeMenuItems() {
         }}
       >
         {OPTIONS.map((option) => (
-          <DropdownMenuRadioItem key={option.value} value={option.value}>
+          <DropdownMenuRadioItem key={option.value} value={option.value} onSelect={keepMenuOpen}>
             {option.label}
           </DropdownMenuRadioItem>
         ))}
@@ -94,7 +100,7 @@ export function ThemeMenuItems() {
         }}
       >
         {DENSITY_OPTIONS.map((option) => (
-          <DropdownMenuRadioItem key={option.value} value={option.value}>
+          <DropdownMenuRadioItem key={option.value} value={option.value} onSelect={keepMenuOpen}>
             {option.label}
           </DropdownMenuRadioItem>
         ))}
