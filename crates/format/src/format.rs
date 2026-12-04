@@ -7061,6 +7061,7 @@ mod tests {
     }
 
     /// Deterministic JSON-like payload (compressible, with varying ids) for Zstd frame tests.
+    #[cfg(not(miri))]
     fn zstd_test_payload(len: usize, seed: u32) -> Vec<u8> {
         let mut out = Vec::with_capacity(len + 128);
         let mut x = seed;
@@ -7079,6 +7080,7 @@ mod tests {
     }
 
     /// Compresses with C `zstd`, optionally with a dictionary, XXH64 checksum and dictionary ID.
+    #[cfg(not(miri))]
     fn zstd_c_compress(
         raw: &[u8],
         dict: Option<&[u8]>,
@@ -7097,6 +7099,7 @@ mod tests {
         comp.compress(raw).unwrap()
     }
 
+    #[cfg(not(miri))]
     fn pure_rust_decode(
         frame: &[u8],
         raw_len: usize,
@@ -7107,6 +7110,7 @@ mod tests {
         Ok(out)
     }
 
+    #[cfg(not(miri))]
     #[test]
     fn pure_rust_zstd_matches_c_zstd_plain_and_trained_dict_frames() {
         // Plain frames: 16 KiB (the `frame16` size), a small frame and a 64 KiB frame, with and
@@ -7289,6 +7293,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(miri))]
     #[test]
     fn pure_rust_zstd_rejects_malformed_frames_without_panicking() {
         let raw = zstd_test_payload(16 * 1024, 7);
@@ -7334,6 +7339,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(miri))]
     #[test]
     fn pure_rust_zstd_rejects_short_and_truncated_dictionaries_without_panicking() {
         let samples: Vec<Vec<u8>> = (0..200u32).map(|i| zstd_test_payload(512, i)).collect();

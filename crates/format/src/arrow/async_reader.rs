@@ -419,6 +419,7 @@ mod tests {
     }
 
     /// The pack's path relative to the `.cetra` object's directory (the object-store test).
+    #[cfg(feature = "object_store")]
     fn pack_rel_path(packs: TestPacks, pack_id: [u8; 16]) -> String {
         match packs {
             TestPacks::ExternalWithPaths => "packs/p0.ctpk".to_owned(),

@@ -5036,7 +5036,7 @@ fn eval_flat_pred(
             eval_bytes_rows(n, |r| utf8_bytes_at(offs, bytes, r), pred)
         }
         DecodedFlat::Binary(b) => eval_bytes_rows(n, |r| b.get(r), pred),
-        DecodedFlat::FixedSizeBinary(v) => eval_bytes_rows(n, |r| v.get(r), pred),
+        DecodedFlat::FixedSizeBinary(v) => eval_fixed_binary_pred(v, pred),
         DecodedFlat::Decimal256 { .. }
         | DecodedFlat::Interval(_)
         | DecodedFlat::List { .. }
@@ -5259,6 +5259,280 @@ fn eval_bytes_rows<'a>(
         }
     }
     out
+}
+
+/// Evaluates `pred` against a [`crate::column::FixedBinaryBuffer`] with compile-time fixed-width
+/// fast paths for 16-byte (`trace_id` / UUID) and 8-byte (`span_id`) values and hoisted predicate
+/// dispatch for arbitrary widths.
+fn eval_fixed_binary_pred(v: &crate::column::FixedBinaryBuffer, pred: &ZonePred) -> Bitmap {
+    let n = v.len();
+    if n == 0 {
+        return Bitmap::new_zeroed(0);
+    }
+    match v.width() {
+        16 => eval_fixed_binary_n::<16>(v.bytes().as_chunks::<16>().0, pred),
+        8 => eval_fixed_binary_n::<8>(v.bytes().as_chunks::<8>().0, pred),
+        w => eval_fixed_binary_generic(v.bytes(), w as usize, n, pred),
+    }
+}
+
+fn eval_fixed_binary_n<const N: usize>(chunks: &[[u8; N]], pred: &ZonePred) -> Bitmap {
+    let n = chunks.len();
+    match pred {
+        ZonePred::Eq(ZoneValue::Bytes(t)) => {
+            let Ok(target) = <[u8; N]>::try_from(t.as_slice()) else {
+                return Bitmap::new_zeroed(n);
+            };
+            let mut words = Vec::with_capacity(n.div_ceil(64));
+            for block in chunks.chunks(64) {
+                let mut bits = 0u64;
+                for (bit, chunk) in block.iter().enumerate() {
+                    if *chunk == target {
+                        bits |= 1u64 << bit;
+                    }
+                }
+                words.push(bits);
+            }
+            Bitmap::from_words(words, n).unwrap_or_else(|_| Bitmap::new_zeroed(n))
+        }
+        ZonePred::Ne(ZoneValue::Bytes(t)) => {
+            let Ok(target) = <[u8; N]>::try_from(t.as_slice()) else {
+                return Bitmap::new_ones(n);
+            };
+            let mut words = Vec::with_capacity(n.div_ceil(64));
+            for block in chunks.chunks(64) {
+                let mut bits = 0u64;
+                for (bit, chunk) in block.iter().enumerate() {
+                    if *chunk != target {
+                        bits |= 1u64 << bit;
+                    }
+                }
+                words.push(bits);
+            }
+            Bitmap::from_words(words, n).unwrap_or_else(|_| Bitmap::new_zeroed(n))
+        }
+        ZonePred::In(vs) => {
+            let targets: Vec<[u8; N]> = vs
+                .iter()
+                .filter_map(|v| match v {
+                    ZoneValue::Bytes(t) => <[u8; N]>::try_from(t.as_slice()).ok(),
+                    _ => None,
+                })
+                .collect();
+            if targets.is_empty() {
+                return Bitmap::new_zeroed(n);
+            }
+            let mut words = Vec::with_capacity(n.div_ceil(64));
+            if targets.len() > 8 {
+                let set: foldhash::HashSet<[u8; N]> = targets.into_iter().collect();
+                for block in chunks.chunks(64) {
+                    let mut bits = 0u64;
+                    for (bit, chunk) in block.iter().enumerate() {
+                        if set.contains(chunk) {
+                            bits |= 1u64 << bit;
+                        }
+                    }
+                    words.push(bits);
+                }
+            } else {
+                for block in chunks.chunks(64) {
+                    let mut bits = 0u64;
+                    for (bit, chunk) in block.iter().enumerate() {
+                        if targets.contains(chunk) {
+                            bits |= 1u64 << bit;
+                        }
+                    }
+                    words.push(bits);
+                }
+            }
+            Bitmap::from_words(words, n).unwrap_or_else(|_| Bitmap::new_zeroed(n))
+        }
+        ZonePred::Lt(ZoneValue::Bytes(t)) => {
+            let mut out = Bitmap::new_zeroed(n);
+            let t = t.as_slice();
+            for (r, c) in chunks.iter().enumerate() {
+                if c.as_slice() < t {
+                    let _ = out.set(r, true);
+                }
+            }
+            out
+        }
+        ZonePred::Le(ZoneValue::Bytes(t)) => {
+            let mut out = Bitmap::new_zeroed(n);
+            let t = t.as_slice();
+            for (r, c) in chunks.iter().enumerate() {
+                if c.as_slice() <= t {
+                    let _ = out.set(r, true);
+                }
+            }
+            out
+        }
+        ZonePred::Gt(ZoneValue::Bytes(t)) => {
+            let mut out = Bitmap::new_zeroed(n);
+            let t = t.as_slice();
+            for (r, c) in chunks.iter().enumerate() {
+                if c.as_slice() > t {
+                    let _ = out.set(r, true);
+                }
+            }
+            out
+        }
+        ZonePred::Ge(ZoneValue::Bytes(t)) => {
+            let mut out = Bitmap::new_zeroed(n);
+            let t = t.as_slice();
+            for (r, c) in chunks.iter().enumerate() {
+                if c.as_slice() >= t {
+                    let _ = out.set(r, true);
+                }
+            }
+            out
+        }
+        ZonePred::Between(ZoneValue::Bytes(lo), ZoneValue::Bytes(hi)) => {
+            let mut out = Bitmap::new_zeroed(n);
+            let (lo, hi) = (lo.as_slice(), hi.as_slice());
+            for (r, c) in chunks.iter().enumerate() {
+                let s = c.as_slice();
+                if s >= lo && s <= hi {
+                    let _ = out.set(r, true);
+                }
+            }
+            out
+        }
+        ZonePred::Prefix(p) => {
+            let mut out = Bitmap::new_zeroed(n);
+            let p = p.as_slice();
+            if p.len() > N {
+                return out;
+            }
+            for (r, c) in chunks.iter().enumerate() {
+                if c.starts_with(p) {
+                    let _ = out.set(r, true);
+                }
+            }
+            out
+        }
+        _ => Bitmap::new_zeroed(n),
+    }
+}
+
+fn eval_fixed_binary_generic(bytes: &[u8], w: usize, n: usize, pred: &ZonePred) -> Bitmap {
+    let mut out = Bitmap::new_zeroed(n);
+    if w == 0 {
+        return out;
+    }
+    match pred {
+        ZonePred::Eq(ZoneValue::Bytes(t)) => {
+            let t = t.as_slice();
+            if t.len() != w {
+                return out;
+            }
+            for (r, c) in bytes.chunks_exact(w).enumerate() {
+                if c == t {
+                    let _ = out.set(r, true);
+                }
+            }
+            out
+        }
+        ZonePred::Ne(ZoneValue::Bytes(t)) => {
+            let t = t.as_slice();
+            if t.len() != w {
+                return Bitmap::new_ones(n);
+            }
+            for (r, c) in bytes.chunks_exact(w).enumerate() {
+                if c != t {
+                    let _ = out.set(r, true);
+                }
+            }
+            out
+        }
+        ZonePred::In(vs) => {
+            if vs.len() > 8 {
+                let set: foldhash::HashSet<&[u8]> = vs
+                    .iter()
+                    .filter_map(|v| match v {
+                        ZoneValue::Bytes(t) if t.len() == w => Some(t.as_slice()),
+                        _ => None,
+                    })
+                    .collect();
+                if set.is_empty() {
+                    return out;
+                }
+                for (r, c) in bytes.chunks_exact(w).enumerate() {
+                    if set.contains(c) {
+                        let _ = out.set(r, true);
+                    }
+                }
+            } else {
+                for (r, c) in bytes.chunks_exact(w).enumerate() {
+                    if vs
+                        .iter()
+                        .any(|v| matches!(v, ZoneValue::Bytes(t) if c == t.as_slice()))
+                    {
+                        let _ = out.set(r, true);
+                    }
+                }
+            }
+            out
+        }
+        ZonePred::Lt(ZoneValue::Bytes(t)) => {
+            let t = t.as_slice();
+            for (r, c) in bytes.chunks_exact(w).enumerate() {
+                if c < t {
+                    let _ = out.set(r, true);
+                }
+            }
+            out
+        }
+        ZonePred::Le(ZoneValue::Bytes(t)) => {
+            let t = t.as_slice();
+            for (r, c) in bytes.chunks_exact(w).enumerate() {
+                if c <= t {
+                    let _ = out.set(r, true);
+                }
+            }
+            out
+        }
+        ZonePred::Gt(ZoneValue::Bytes(t)) => {
+            let t = t.as_slice();
+            for (r, c) in bytes.chunks_exact(w).enumerate() {
+                if c > t {
+                    let _ = out.set(r, true);
+                }
+            }
+            out
+        }
+        ZonePred::Ge(ZoneValue::Bytes(t)) => {
+            let t = t.as_slice();
+            for (r, c) in bytes.chunks_exact(w).enumerate() {
+                if c >= t {
+                    let _ = out.set(r, true);
+                }
+            }
+            out
+        }
+        ZonePred::Between(ZoneValue::Bytes(lo), ZoneValue::Bytes(hi)) => {
+            let (lo, hi) = (lo.as_slice(), hi.as_slice());
+            for (r, c) in bytes.chunks_exact(w).enumerate() {
+                if c >= lo && c <= hi {
+                    let _ = out.set(r, true);
+                }
+            }
+            out
+        }
+        ZonePred::Prefix(p) => {
+            let p = p.as_slice();
+            if p.len() > w {
+                return out;
+            }
+            for (r, c) in bytes.chunks_exact(w).enumerate() {
+                if c.starts_with(p) {
+                    let _ = out.set(r, true);
+                }
+            }
+            out
+        }
+        _ => out,
+    }
 }
 
 fn eval_f64_val(v: f64, pred: &ZonePred) -> bool {
@@ -10495,5 +10769,59 @@ mod on_demand_split_tests {
         )
         .expect("exact prefix map");
         assert_eq!(map.get(&(0, 4)).map(|b| b.as_ref()), Some(&b"abcd"[..]));
+    }
+
+    #[test]
+    fn eval_fixed_binary_pred_matches_generic_eval_bytes_rows() {
+        for width in [3u32, 8, 16] {
+            let w = width as usize;
+            let n = 131usize;
+            let mut raw = Vec::with_capacity(n * w);
+            for r in 0..n {
+                for b in 0..w {
+                    raw.push(((r * 7 + b * 13) % 251) as u8);
+                }
+            }
+            let buf = crate::column::FixedBinaryBuffer::try_new(width, raw).expect("valid buf");
+            let row0 = buf.get(0).expect("row0").to_vec();
+            let row64 = buf.get(64).expect("row64").to_vec();
+            let row130 = buf.get(130).expect("row130").to_vec();
+            let short = vec![0xAAu8; w - 1];
+            let long = vec![0xBBu8; w + 1];
+            let (lo, hi) = if row0 <= row130 {
+                (row0.clone(), row130.clone())
+            } else {
+                (row130.clone(), row0.clone())
+            };
+            let many_in: Vec<ZoneValue> = (0..12)
+                .map(|i| ZoneValue::Bytes(buf.get(i * 10).expect("row").to_vec()))
+                .chain(std::iter::once(ZoneValue::Bytes(short.clone())))
+                .collect();
+            let preds = vec![
+                ZonePred::Eq(ZoneValue::Bytes(row64.clone())),
+                ZonePred::Eq(ZoneValue::Bytes(short.clone())),
+                ZonePred::Eq(ZoneValue::Bytes(long.clone())),
+                ZonePred::Ne(ZoneValue::Bytes(row64.clone())),
+                ZonePred::Ne(ZoneValue::Bytes(short.clone())),
+                ZonePred::In(vec![
+                    ZoneValue::Bytes(row0.clone()),
+                    ZoneValue::Bytes(row64.clone()),
+                    ZoneValue::Bytes(short.clone()),
+                ]),
+                ZonePred::In(many_in),
+                ZonePred::Lt(ZoneValue::Bytes(row64.clone())),
+                ZonePred::Le(ZoneValue::Bytes(row64.clone())),
+                ZonePred::Gt(ZoneValue::Bytes(row64.clone())),
+                ZonePred::Ge(ZoneValue::Bytes(row64.clone())),
+                ZonePred::Between(ZoneValue::Bytes(lo), ZoneValue::Bytes(hi)),
+                ZonePred::Prefix(row64[..2].to_vec()),
+                ZonePred::Prefix(long),
+            ];
+            for pred in &preds {
+                let fast = eval_fixed_binary_pred(&buf, pred);
+                let slow = eval_bytes_rows(n, |r| buf.get(r), pred);
+                assert_eq!(fast, slow, "mismatch for width={width}, pred={pred:?}");
+            }
+        }
     }
 }

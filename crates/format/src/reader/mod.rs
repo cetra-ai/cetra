@@ -1234,24 +1234,42 @@ impl CetraReader {
         let schema = &self.meta.schema_meta.schema;
         let num_logical = schema.len();
 
+        let mut proj_has_dups = false;
         let proj_indices: Vec<usize> = match &req.projection {
             Some(v) => {
+                let mut seen_mask = 0u64;
                 for &idx in v {
                     if idx >= num_logical {
                         return Err(FormatError::SchemaMismatch {
                             reason: "projection column index out of bounds",
                         });
                     }
+                    if idx < 64 {
+                        let bit = 1u64 << idx;
+                        if (seen_mask & bit) != 0 {
+                            proj_has_dups = true;
+                        }
+                        seen_mask |= bit;
+                    } else {
+                        proj_has_dups = true;
+                    }
                 }
                 v.clone()
             }
             None => (0..num_logical).collect(),
         };
-        let (proj_schema, projected_structs) = self
-            .meta
-            .resolve_field_paths_and_proj_schema(&proj_indices, &req.field_paths)?;
-        let proj_schema = Arc::new(proj_schema);
-        let projected_structs = Arc::new(projected_structs);
+        // When `field_paths` is empty and every projected column index is distinct,
+        // `resolve_field_paths_and_proj_schema` is infallible (the file schema is already
+        // validated on open), so defer its schema/struct-map allocations until after
+        // `early_empty`, RG pruning, and bloom pruning.
+        let mut resolved_proj = if !req.field_paths.is_empty() || proj_has_dups {
+            let (ps, pstructs) = self
+                .meta
+                .resolve_field_paths_and_proj_schema(&proj_indices, &req.field_paths)?;
+            Some((Arc::new(ps), Arc::new(pstructs)))
+        } else {
+            None
+        };
 
         // Resolve & validate all query columns BEFORE any empty-file or empty-result early exit.
         let time_col_idx = resolve_time_column(schema, &req.time_range)?;
@@ -1480,6 +1498,16 @@ impl CetraReader {
 
         // Precompute matching-code Bitmap for any already-cached dict-encoded substring query.
         let mut dict_sub_bitmaps = self.build_dict_sub_bitmaps(&resolved_subs);
+
+        let (proj_schema, projected_structs) = match resolved_proj.take() {
+            Some(pair) => pair,
+            None => {
+                let (ps, pstructs) = self
+                    .meta
+                    .resolve_field_paths_and_proj_schema(&proj_indices, &req.field_paths)?;
+                (Arc::new(ps), Arc::new(pstructs))
+            }
+        };
 
         if let Some(spec) = req.top_k {
             let effective_k = top_k::effective_top_k_limit(req, spec);

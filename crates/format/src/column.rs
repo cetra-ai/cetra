@@ -1307,11 +1307,13 @@ impl FixedBinaryBuffer {
     }
 
     /// Element width in bytes.
+    #[inline]
     pub fn width(&self) -> u32 {
         self.width
     }
 
     /// Number of rows.
+    #[inline]
     pub fn len(&self) -> usize {
         if self.width == 0 {
             return 0;
@@ -1320,16 +1322,19 @@ impl FixedBinaryBuffer {
     }
 
     /// True when `len() == 0`.
+    #[inline]
     pub fn is_empty(&self) -> bool {
         self.bytes.is_empty()
     }
 
     /// Underlying flat byte slice.
+    #[inline]
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
 
     /// Element slice at `row`, or `None` if out of bounds.
+    #[inline]
     pub fn get(&self, row: usize) -> Option<&[u8]> {
         if row >= self.len() {
             return None;
