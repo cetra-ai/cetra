@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { beforeAll, expect, it, vi } from "vitest";
 import { projectQuery } from "@/api/queries";
@@ -8,17 +8,24 @@ import { ROW_HEIGHT } from "@/components/data-table/data-table";
 import { LIVE_BUFFER_MAX, LIVE_PAGE_MAX } from "@/components/data-table/live-list";
 import { traceProbeOptions } from "@/components/data-table/use-infinite-list";
 import { setLiveLimits } from "@/components/data-table/use-live-traces";
-import { ONBOARDING_POLL_MS, setOnboardingPollMs } from "@/components/onboarding/poll";
+import {
+  ONBOARDING_POLL_MS,
+  setOnboardingPollMs,
+  setWaitingPollMs,
+  WAITING_POLL_MS,
+} from "@/components/onboarding/poll";
 import { otelSnippet } from "@/components/onboarding/snippets";
 import { startAnalytics, type WireEvent } from "@/lib/analytics";
 import { SLUG_FIXED_MESSAGE } from "@/lib/project-rename";
 import { defaultCollapsed } from "@/lib/tree";
+import { readWaitingProject, setWaitingProject, waitingProjectKey } from "@/lib/waiting-project";
 import { createDataset, type Dataset } from "@/mocks/generated/dataset";
 import { largeHandlers } from "@/mocks/generated/handlers";
 import { server } from "@/mocks/node";
 import { savedViewHandlers, seedWithDefaultView } from "@/mocks/saved-views";
 import { type StreamEmit, spanStreamHandler, traceStreamHandler } from "@/mocks/sse";
 import { facetsHandler } from "@/test/facets";
+import { ADA_ID } from "@/test/fixtures";
 import { problemResponse } from "@/test/problem";
 import { renderApp } from "@/test/render";
 import { recordUrls } from "@/test/requests";
@@ -2836,4 +2843,308 @@ it("offers Rename when the slug is fixed", async () => {
   await renderApp("/acme/support-bot/traces");
   expect(await screen.findByRole("button", { name: "Rename" })).toBeInTheDocument();
   expect(screen.queryByRole("form", { name: "Project name" })).toBeNull();
+});
+
+const OTHER_ID = "01900000-0000-7000-8000-0000000000aa";
+
+/** A probe request: the project's all-time check, which has no window (`from`). */
+function isProbeRequest(url: URL): boolean {
+  return !url.searchParams.has("from");
+}
+
+it("remembers a new project as the waiting project when its first screen shows", async () => {
+  savedViewHandlers([]);
+  server.use(
+    newProject(),
+    http.get("/api/v1/projects/:project/traces", () =>
+      HttpResponse.json({ data: [], next_cursor: null }),
+    ),
+  );
+  await renderApp("/acme/support-bot/traces");
+  expect(await screen.findByRole("tab", { name: "OTel env vars" })).toBeInTheDocument();
+  expect(readWaitingProject(ADA_ID)?.projectId).toBe(projectFixture.id);
+});
+
+it("does not remember an old project", async () => {
+  savedViewHandlers([]);
+  server.use(
+    http.get("/api/v1/projects/:project/traces", () =>
+      HttpResponse.json({ data: [], next_cursor: null }),
+    ),
+  );
+  await renderApp("/acme/support-bot/traces");
+  expect(await screen.findByRole("tab", { name: "OTel env vars" })).toBeInTheDocument();
+  expect(readWaitingProject(ADA_ID)).toBeUndefined();
+});
+
+it("does not remember a project whose probe failed", async () => {
+  savedViewHandlers([]);
+  server.use(
+    newProject(),
+    http.get("/api/v1/projects/:project/traces", ({ request }) => {
+      if (isProbeRequest(new URL(request.url))) {
+        return problemResponse(500, "internal", { detail: "probe failed" });
+      }
+      return HttpResponse.json({ data: [], next_cursor: null });
+    }),
+  );
+  await renderApp("/acme/support-bot/traces");
+  expect(await screen.findByRole("tab", { name: "OTel env vars" })).toBeInTheDocument();
+  expect(readWaitingProject(ADA_ID)).toBeUndefined();
+});
+
+it("keeps the waiting time when the first screen shows again", async () => {
+  savedViewHandlers([]);
+  const setAt = Date.now() - 60_000;
+  setWaitingProject(ADA_ID, projectFixture.id, setAt);
+  server.use(
+    newProject(),
+    http.get("/api/v1/projects/:project/traces", () =>
+      HttpResponse.json({ data: [], next_cursor: null }),
+    ),
+  );
+  await renderApp("/acme/support-bot/traces");
+  expect(await screen.findByRole("tab", { name: "OTel env vars" })).toBeInTheDocument();
+  expect(readWaitingProject(ADA_ID)?.setAt).toBe(setAt);
+});
+
+it("clears the waiting project and sends first_trace_seen on arrival", async () => {
+  savedViewHandlers([]);
+  setOnboardingPollMs(20);
+  const { trace, arrival } = arrivingTrace(true);
+  const sent: WireEvent[] = [];
+  const stop = startAnalytics({
+    send: async (events) => {
+      sent.push(...events);
+    },
+    flushMs: 10,
+  });
+  try {
+    await renderApp("/acme/support-bot/traces");
+    expect(await screen.findByRole("tab", { name: "OTel env vars" })).toBeInTheDocument();
+    expect(readWaitingProject(ADA_ID)?.projectId).toBe(projectFixture.id);
+    trace.start_time = new Date(Date.now() - 1).toISOString();
+    arrival.ready = true;
+    expect(await screen.findByText("Your first trace arrived")).toBeInTheDocument();
+    expect(readWaitingProject(ADA_ID)).toBeUndefined();
+    await vi.waitFor(() =>
+      expect(sent.filter((event) => event.name === "first_run.first_trace_seen")).toHaveLength(1),
+    );
+    expect(sent).toContainEqual({ name: "first_run.first_trace_seen", project: projectFixture.id });
+  } finally {
+    stop();
+    setOnboardingPollMs(ONBOARDING_POLL_MS);
+  }
+});
+
+it("says Your first trace arrived for the waiting project even when it is old", async () => {
+  savedViewHandlers([]);
+  setOnboardingPollMs(20);
+  setWaitingProject(ADA_ID, projectFixture.id);
+  const { trace, arrival } = arrivingTrace(false);
+  try {
+    await renderApp("/acme/support-bot/traces");
+    expect(await screen.findByRole("tab", { name: "OTel env vars" })).toBeInTheDocument();
+    trace.start_time = new Date(Date.now() - 1).toISOString();
+    arrival.ready = true;
+    expect(await screen.findByText("Your first trace arrived")).toBeInTheDocument();
+    expect(screen.queryByText("Traces arrived")).toBeNull();
+  } finally {
+    setOnboardingPollMs(ONBOARDING_POLL_MS);
+  }
+});
+
+it("shows the arrival at once on the waiting project's list when a trace is there", async () => {
+  savedViewHandlers([]);
+  setWaitingProject(ADA_ID, projectFixture.id);
+  await renderApp("/acme/support-bot/traces");
+  expect(await screen.findByText("Your first trace arrived")).toBeInTheDocument();
+  expect(readWaitingProject(ADA_ID)).toBeUndefined();
+});
+
+it("watches the waiting project under a filter", async () => {
+  savedViewHandlers([]);
+  setWaitingPollMs(20);
+  setWaitingProject(ADA_ID, projectFixture.id);
+  const { trace, arrival } = arrivingTrace(false);
+  server.use(
+    http.get("/api/v1/projects/:project/traces", ({ request }) => {
+      // The list answers nothing under the filter; the probe is the arrivingTrace handler.
+      if (new URL(request.url).searchParams.has("from")) {
+        return HttpResponse.json({ data: [], next_cursor: null });
+      }
+      return undefined;
+    }),
+  );
+  try {
+    const filter = "name = 'missing'";
+    const { router } = await renderApp(
+      `/acme/support-bot/traces?filter=${encodeURIComponent(filter)}`,
+    );
+    expect(await screen.findByRole("heading", { name: "Traces" })).toBeInTheDocument();
+    trace.start_time = new Date(Date.now() - 1).toISOString();
+    arrival.ready = true;
+    expect(await screen.findByText("Your first trace arrived")).toBeInTheDocument();
+    expect(router.state.location.search.filter).toBe(filter);
+  } finally {
+    setWaitingPollMs(WAITING_POLL_MS);
+  }
+});
+
+it("keeps a custom range when the waiting project's trace arrives", async () => {
+  savedViewHandlers([]);
+  setWaitingPollMs(20);
+  setWaitingProject(ADA_ID, projectFixture.id);
+  const { trace, arrival } = arrivingTrace(false);
+  server.use(
+    http.get("/api/v1/projects/:project/traces", ({ request }) => {
+      if (new URL(request.url).searchParams.has("from")) {
+        return HttpResponse.json({ data: [], next_cursor: null });
+      }
+      return undefined;
+    }),
+  );
+  const recording = recordUrls();
+  try {
+    const { router } = await renderApp(
+      "/acme/support-bot/traces?from=2026-01-01T09:00:00.000Z&to=2026-01-01T11:00:00.000Z",
+    );
+    trace.start_time = new Date(Date.now() - 1).toISOString();
+    arrival.ready = true;
+    expect(await screen.findByText("Your first trace arrived")).toBeInTheDocument();
+    const mark = recording.urls.length;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(recording.urls.slice(mark).some(isListRequest)).toBe(false);
+    expect(router.state.location.search.from).toBe("2026-01-01T09:00:00.000Z");
+    expect(router.state.location.search.to).toBe("2026-01-01T11:00:00.000Z");
+  } finally {
+    recording.stop();
+    setWaitingPollMs(WAITING_POLL_MS);
+  }
+});
+
+it("stops watching when another tab clears the entry", async () => {
+  savedViewHandlers([]);
+  setWaitingPollMs(20);
+  setWaitingProject(ADA_ID, projectFixture.id);
+  let probes = 0;
+  server.use(
+    http.get("/api/v1/projects/:project/traces", ({ request }) => {
+      if (!isProbeRequest(new URL(request.url))) {
+        return undefined;
+      }
+      probes += 1;
+      return HttpResponse.json({ data: [], next_cursor: null });
+    }),
+  );
+  try {
+    await renderApp("/acme/support-bot/traces");
+    await waitFor(() => expect(probes).toBeGreaterThanOrEqual(2));
+    act(() => {
+      localStorage.removeItem(waitingProjectKey(ADA_ID));
+      window.dispatchEvent(new StorageEvent("storage", { key: waitingProjectKey(ADA_ID) }));
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const settled = probes;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(probes).toBe(settled);
+  } finally {
+    setWaitingPollMs(WAITING_POLL_MS);
+  }
+});
+
+it("sends no event when the entry changed before the arrival", async () => {
+  savedViewHandlers([]);
+  setOnboardingPollMs(20);
+  const { trace, arrival } = arrivingTrace(true);
+  server.use(
+    http.get("/api/v1/projects/:project/traces", ({ params }) => {
+      if (params.project === OTHER_ID) {
+        return HttpResponse.json({ data: [], next_cursor: null });
+      }
+      return undefined;
+    }),
+  );
+  const sent: WireEvent[] = [];
+  const stop = startAnalytics({
+    send: async (events) => {
+      sent.push(...events);
+    },
+    flushMs: 10,
+  });
+  try {
+    await renderApp("/acme/support-bot/traces");
+    expect(await screen.findByRole("tab", { name: "OTel env vars" })).toBeInTheDocument();
+    expect(readWaitingProject(ADA_ID)?.projectId).toBe(projectFixture.id);
+    act(() => setWaitingProject(ADA_ID, OTHER_ID));
+    trace.start_time = new Date(Date.now() - 1).toISOString();
+    arrival.ready = true;
+    expect(await screen.findByText("Your first trace arrived")).toBeInTheDocument();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(sent.filter((event) => event.name === "first_run.first_trace_seen")).toHaveLength(0);
+    expect(readWaitingProject(ADA_ID)?.projectId).toBe(OTHER_ID);
+  } finally {
+    stop();
+    setOnboardingPollMs(ONBOARDING_POLL_MS);
+  }
+});
+
+it("sets the waiting project once per visit", async () => {
+  savedViewHandlers([]);
+  setOnboardingPollMs(20);
+  let probes = 0;
+  let failNext = false;
+  let failed = false;
+  server.use(
+    newProject(),
+    http.get("/api/v1/projects/:project/traces", ({ request }) => {
+      const url = new URL(request.url);
+      if (!isProbeRequest(url)) {
+        return HttpResponse.json({ data: [], next_cursor: null });
+      }
+      probes += 1;
+      if (failNext && !failed) {
+        failed = true;
+        return problemResponse(500, "internal");
+      }
+      return HttpResponse.json({ data: [], next_cursor: null });
+    }),
+  );
+  try {
+    await renderApp("/acme/support-bot/traces");
+    expect(await screen.findByRole("tab", { name: "OTel env vars" })).toBeInTheDocument();
+    expect(readWaitingProject(ADA_ID)?.projectId).toBe(projectFixture.id);
+    act(() => setWaitingProject(ADA_ID, OTHER_ID));
+    failNext = true;
+    await waitFor(() => expect(failed).toBe(true));
+    const afterFailure = probes;
+    await waitFor(() => expect(probes).toBeGreaterThanOrEqual(afterFailure + 2));
+    expect(readWaitingProject(ADA_ID)?.projectId).toBe(OTHER_ID);
+  } finally {
+    setOnboardingPollMs(ONBOARDING_POLL_MS);
+  }
+});
+
+it("probes at once when the waiting project's page leaves its first screen", async () => {
+  savedViewHandlers([]);
+  let probes = 0;
+  server.use(
+    newProject(),
+    http.get("/api/v1/projects/:project/traces", ({ request }) => {
+      if (isProbeRequest(new URL(request.url))) {
+        probes += 1;
+      }
+      return HttpResponse.json({ data: [], next_cursor: null });
+    }),
+  );
+  const { router } = await renderApp("/acme/support-bot/traces");
+  expect(await screen.findByRole("tab", { name: "OTel env vars" })).toBeInTheDocument();
+  expect(readWaitingProject(ADA_ID)?.projectId).toBe(projectFixture.id);
+  const before = probes;
+  await router.navigate({
+    to: "/$org/$project/traces",
+    params: { org: "acme", project: "support-bot" },
+    search: { search: "x" },
+  });
+  await waitFor(() => expect(probes).toBeGreaterThan(before), { timeout: 200 });
 });

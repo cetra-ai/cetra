@@ -2,6 +2,8 @@ import { HttpResponse, http } from "msw";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   type AnalyticsContext,
+  analyticsOff,
+  MAX_BATCH,
   postEvents,
   startAnalytics,
   track,
@@ -153,4 +155,55 @@ it("postEvents posts JSON to the events endpoint", async () => {
   await postEvents([{ name: "command_palette.opened" }]);
   expect(captured?.type?.startsWith("application/json")).toBe(true);
   expect(captured?.body).toEqual({ events: [{ name: "command_palette.opened" }] });
+});
+
+it("sends a project event with the project's id alone", async () => {
+  const send = vi.fn(async (_events: WireEvent[]) => {});
+  const context: () => AnalyticsContext = () => ({ org: "acme", project: "support-bot" });
+  start({ send, context, flushMs: 10 });
+  track({ name: "first_run.first_trace_seen" }, { projectId: "p1" });
+  track({ name: "command_palette.opened" });
+  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+  expect(send.mock.calls[0]?.[0]).toEqual([
+    { name: "first_run.first_trace_seen", project: "p1" },
+    { name: "command_palette.opened", org: "acme", project: "support-bot" },
+  ]);
+  expect(send.mock.calls[0]?.[0][0]).not.toHaveProperty("org");
+});
+
+it("queues a project event tracked before start and sends it at the first flush", async () => {
+  const send = vi.fn(async (_events: WireEvent[]) => {});
+  track({ name: "first_run.first_trace_seen" }, { projectId: "p1" });
+  track({ name: "command_palette.opened" });
+  start({ send, flushMs: 10 });
+  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+  expect(send.mock.calls[0]?.[0]).toEqual([{ name: "first_run.first_trace_seen", project: "p1" }]);
+});
+
+it("drops the early project events once analytics is off", async () => {
+  const send = vi.fn(async (_events: WireEvent[]) => {});
+  track({ name: "first_run.first_trace_seen" }, { projectId: "p1" });
+  analyticsOff();
+  start({ send, flushMs: 10 });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(send).not.toHaveBeenCalled();
+});
+
+it("keeps at most 50 early project events", async () => {
+  const send = vi.fn(async (_events: WireEvent[]) => {});
+  for (let i = 0; i < MAX_BATCH + 1; i += 1) {
+    track({ name: "first_run.first_trace_seen" }, { projectId: `p${i}` });
+  }
+  start({ send, flushMs: 10 });
+  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+  expect(send.mock.calls[0]?.[0]).toHaveLength(MAX_BATCH);
+});
+
+it("drops a project event after stop", async () => {
+  const send = vi.fn(async (_events: WireEvent[]) => {});
+  const stop = start({ send, flushMs: 10 });
+  stop();
+  track({ name: "first_run.first_trace_seen" }, { projectId: "p1" });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(send).not.toHaveBeenCalled();
 });

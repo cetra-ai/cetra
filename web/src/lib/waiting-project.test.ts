@@ -1,9 +1,11 @@
+import { act, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   claimWaitingProject,
   clearWaitingProject,
   readWaitingProject,
   setWaitingProject,
+  useWaitingProject,
   WAITING_MAX_AGE_MS,
   waitingProjectKey,
 } from "@/lib/waiting-project";
@@ -97,4 +99,36 @@ it("survives blocked storage", () => {
   expect(() => setWaitingProject(USER, PROJECT)).not.toThrow();
   expect(() => clearWaitingProject(USER)).not.toThrow();
   expect(claimWaitingProject(USER, PROJECT)).toBe(false);
+});
+
+it("useWaitingProject follows this tab's writes", () => {
+  const { result } = renderHook(() => useWaitingProject(USER));
+  expect(result.current).toBeUndefined();
+  act(() => setWaitingProject(USER, PROJECT));
+  expect(result.current?.projectId).toBe(PROJECT);
+  act(() => {
+    claimWaitingProject(USER, PROJECT);
+  });
+  expect(result.current).toBeUndefined();
+  act(() => setWaitingProject(USER, PROJECT));
+  act(() => clearWaitingProject(USER));
+  expect(result.current).toBeUndefined();
+});
+
+it("useWaitingProject follows other tabs", () => {
+  const { result } = renderHook(() => useWaitingProject(USER));
+  localStorage.setItem(
+    waitingProjectKey(USER),
+    JSON.stringify({ project_id: PROJECT, set_at: Date.now() }),
+  );
+  act(() => {
+    window.dispatchEvent(new StorageEvent("storage", { key: waitingProjectKey(USER) }));
+  });
+  expect(result.current?.projectId).toBe(PROJECT);
+});
+
+it("useWaitingProject reads nothing without a user", () => {
+  setWaitingProject(USER, PROJECT);
+  const { result } = renderHook(() => useWaitingProject(undefined));
+  expect(result.current).toBeUndefined();
 });

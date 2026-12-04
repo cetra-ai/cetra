@@ -4,7 +4,13 @@ import { CircleCheck, Trash2, Waypoints } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { problemOf } from "@/api/problem";
 import { projectRef } from "@/api/project-ref";
-import { projectQuery, spanDetailQuery, traceDetailQuery, traceTotalsQuery } from "@/api/queries";
+import {
+  meQuery,
+  projectQuery,
+  spanDetailQuery,
+  traceDetailQuery,
+  traceTotalsQuery,
+} from "@/api/queries";
 import type { Schema } from "@/api/types";
 import { AddMatchingDialog } from "@/components/annotation-queues/add-matching-dialog";
 import {
@@ -45,7 +51,7 @@ import { TraceLayoutControls } from "@/components/layout-switcher";
 import { ListToolbar } from "@/components/list-toolbar";
 import { LiveToggle } from "@/components/live-toggle";
 import { OnboardingPanel } from "@/components/onboarding/panel";
-import { onboardingPollMs } from "@/components/onboarding/poll";
+import { onboardingPollMs, waitingPollMs } from "@/components/onboarding/poll";
 import {
   FIRST_TRACE_ARRIVED,
   isNewProject,
@@ -103,6 +109,7 @@ import {
 } from "@/lib/search/traces";
 import { traceStreamUrl } from "@/lib/sse";
 import { type RangeState, rangeFromSearch, resolveRange } from "@/lib/time-range";
+import { claimWaitingProject, setWaitingProject, useWaitingProject } from "@/lib/waiting-project";
 
 const TABLE_ID = "traces";
 const NO_TRACES: ReadonlySet<string> = new Set();
@@ -116,10 +123,12 @@ type ArrivalVisit = {
   shown: boolean;
   /** The trace whose arrival shows above the list for the rest of the visit. */
   arrival: { traceId: string; heading: string } | undefined;
+  /** This visit has set the waiting project (at most once per visit). */
+  waitingSet: boolean;
 };
 
 function newVisit(id: string): ArrivalVisit {
-  return { id, baseline: "unknown", shown: false, arrival: undefined };
+  return { id, baseline: "unknown", shown: false, arrival: undefined, waitingSet: false };
 }
 
 const SORT_COLUMN: Record<Schema<"TraceSort">, string> = {
@@ -143,6 +152,10 @@ export const Route = createFileRoute("/$org/$project/traces/")({
 
 function TracesPage() {
   const { org, project, ref, data } = useProject();
+  // The signed-in user, from the cache the `/$org` loader filled; never fetched here.
+  const userId = useQuery({ ...meQuery, enabled: false }).data?.user.id;
+  const waiting = useWaitingProject(userId);
+  const isWaiting = waiting?.projectId === data.id;
   // The key the first screen's key area created: held here, so it survives the probe's refetch.
   const [firstRunKey, setFirstRunKey] = useState<{ ref: string; secret: string }>();
   // The first screen's name area (D-FR-3): decided by `slug_changeable` when the page opened for
@@ -436,11 +449,24 @@ function TracesPage() {
   const firstScreenProbe = !hold && needsOnboarding && rows.length === 0;
   const projectProbe = useQuery({
     ...probe,
-    enabled: firstScreenProbe,
+    enabled: firstScreenProbe || (!hold && isWaiting),
     refetchOnWindowFocus: true,
-    refetchInterval: (query) =>
-      firstScreenProbe && (query.state.data?.data.length ?? 0) === 0 ? onboardingPollMs() : false,
+    refetchInterval: (query) => {
+      if (firstScreenProbe && (query.state.data?.data.length ?? 0) === 0) {
+        return onboardingPollMs();
+      }
+      return !hold && isWaiting ? waitingPollMs() : false;
+    },
   });
+  // The probe's key does not change when the first screen gives way (a filter, search, custom
+  // range or toggle), so the waiting watch asks at once itself (D-FR-7).
+  const wasFirstScreenProbe = useRef(firstScreenProbe);
+  useEffect(() => {
+    if (wasFirstScreenProbe.current && !firstScreenProbe && isWaiting && !hold) {
+      void projectProbe.refetch();
+    }
+    wasFirstScreenProbe.current = firstScreenProbe;
+  }, [firstScreenProbe, isWaiting, hold, projectProbe.refetch]);
   const probeRows = projectProbe.data?.data.length;
   // A cached empty answer is not trusted while it refetches at the start of a visit: a trace may
   // have arrived since. Once the first screen has shown on this visit, a poll keeps it up.
@@ -485,24 +511,63 @@ function TracesPage() {
       );
     }
   }, [onboarding, data.id]);
+  // A young project's first screen makes it the waiting project (D-FR-8): only when the visit's
+  // first answer was empty, outside the Demo org (`firstScreen`). Once per visit: a failed poll
+  // then an empty answer must not take the entry back from a project another tab set meanwhile.
+  useEffect(() => {
+    if (
+      firstScreen &&
+      !visit.waitingSet &&
+      visit.baseline === "empty" &&
+      userId !== undefined &&
+      isNewProject(data.created_at, Date.now())
+    ) {
+      setWaitingProject(userId, data.id);
+      setVisit((previous) =>
+        previous.id === data.id ? { ...previous, waitingSet: true } : previous,
+      );
+    }
+  }, [firstScreen, visit.waitingSet, visit.baseline, userId, data.id, data.created_at]);
   // The arrival (D-FR-7): a trace after an empty first answer. A layout effect, so the frame
   // between the probe's answer and the renewed window is never painted.
   const probeTrace = projectProbe.data?.data[0];
-  const armed = visit.baseline === "empty";
+  // The waiting project's own list page watches its probe too (D-FR-8), so its trace is an arrival.
+  const armed = visit.baseline === "empty" || isWaiting;
   useLayoutEffect(() => {
-    if (visit.arrival !== undefined || !armed || probeTrace === undefined || projectProbe.isFetching) {
+    if (
+      visit.arrival !== undefined ||
+      !armed ||
+      probeTrace === undefined ||
+      projectProbe.isFetching
+    ) {
       return;
     }
     if (range.kind === "preset") {
       listAnchor.renew();
     }
-    const heading = isNewProject(data.created_at, Date.now()) ? FIRST_TRACE_ARRIVED : TRACES_ARRIVED;
+    const heading =
+      isWaiting || isNewProject(data.created_at, Date.now()) ? FIRST_TRACE_ARRIVED : TRACES_ARRIVED;
     setVisit((previous) =>
       previous.id === data.id && previous.arrival === undefined
         ? { ...previous, arrival: { traceId: probeTrace.trace_id, heading } }
         : previous,
     );
-  }, [visit.arrival, armed, probeTrace, projectProbe.isFetching, range.kind, listAnchor.renew, data.id, data.created_at]);
+    // The tab that clears the entry sends the event (D-FR-8, D-FR-9).
+    if (isWaiting && userId !== undefined && claimWaitingProject(userId, data.id)) {
+      track({ name: "first_run.first_trace_seen" }, { projectId: data.id });
+    }
+  }, [
+    visit.arrival,
+    armed,
+    probeTrace,
+    projectProbe.isFetching,
+    range.kind,
+    listAnchor.renew,
+    data.id,
+    data.created_at,
+    isWaiting,
+    userId,
+  ]);
   const totals = useQuery({
     ...traceTotalsQuery(org, project, {
       from: resolved.from,

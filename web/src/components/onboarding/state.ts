@@ -1,4 +1,5 @@
 import type { RangeState } from "@/lib/time-range";
+import { WAITING_MAX_AGE_MS } from "@/lib/waiting-project";
 
 /** An empty list with no filter, search, custom range, or eval/experiment toggle. */
 export function tracesNeedOnboarding(
@@ -27,13 +28,10 @@ export function onboardingShown(
   return needs && (probeFailed || probeRows === 0);
 }
 
-/** A project younger than this is new (D-FR-7, D-FR-8): 14 days. */
-const NEW_PROJECT_MS = 14 * 24 * 60 * 60 * 1000;
-
-/** Whether a project created at `createdAt` (RFC 3339) is less than 14 days old at `now`; false for an unreadable date. */
+/** Whether a project created at `createdAt` (RFC 3339) is younger than `WAITING_MAX_AGE_MS` at `now` (D-FR-7, D-FR-8); false for an unreadable date. */
 export function isNewProject(createdAt: string, now: number): boolean {
   const created = Date.parse(createdAt);
-  return Number.isFinite(created) && now - created < NEW_PROJECT_MS;
+  return Number.isFinite(created) && now - created < WAITING_MAX_AGE_MS;
 }
 
 /** The arrival's heading on the traces page (D-FR-7). */

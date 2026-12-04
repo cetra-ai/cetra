@@ -1,3 +1,4 @@
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { STORAGE_PREFIX } from "@/product";
 
 /**
@@ -12,6 +13,15 @@ export type WaitingProject = { projectId: string; setAt: number };
 /** The `localStorage` key of a user's waiting project. */
 export function waitingProjectKey(userId: string): string {
   return `${STORAGE_PREFIX}first_run.waiting.${userId}`;
+}
+
+/** Called after each write this tab makes, so `useWaitingProject` re-reads the entry. */
+const listeners = new Set<() => void>();
+
+function notify(): void {
+  for (const listener of listeners) {
+    listener();
+  }
 }
 
 function parseWaitingProject(raw: string | null, now: number): WaitingProject | undefined {
@@ -56,7 +66,11 @@ export function readWaitingProject(
 }
 
 /** Makes `projectId` the user's waiting project, unless it already is (its time is then kept). */
-export function setWaitingProject(userId: string, projectId: string, now: number = Date.now()): void {
+export function setWaitingProject(
+  userId: string,
+  projectId: string,
+  now: number = Date.now(),
+): void {
   if (readWaitingProject(userId, now)?.projectId === projectId) {
     return;
   }
@@ -67,7 +81,9 @@ export function setWaitingProject(userId: string, projectId: string, now: number
     );
   } catch {
     // Storage can be blocked or full; the waiting project is then simply not remembered.
+    return;
   }
+  notify();
 }
 
 /**
@@ -87,6 +103,7 @@ export function claimWaitingProject(
   } catch {
     // Storage can be blocked; the caller still acts once in this tab.
   }
+  notify();
   return true;
 }
 
@@ -97,4 +114,43 @@ export function clearWaitingProject(userId: string): void {
   } catch {
     // Storage can be blocked; there is nothing to clear.
   }
+  notify();
+}
+
+/**
+ * The user's waiting project, kept current across this tab's writes and other tabs' (`storage`).
+ * Reads nothing without a user.
+ */
+export function useWaitingProject(userId: string | undefined): WaitingProject | undefined {
+  const subscribe = useCallback(
+    (callback: () => void) => {
+      listeners.add(callback);
+      const onStorage = (event: StorageEvent) => {
+        if (
+          userId !== undefined &&
+          (event.key === null || event.key === waitingProjectKey(userId))
+        ) {
+          callback();
+        }
+      };
+      window.addEventListener("storage", onStorage);
+      return () => {
+        listeners.delete(callback);
+        window.removeEventListener("storage", onStorage);
+      };
+    },
+    [userId],
+  );
+  const getSnapshot = useCallback((): string | null => {
+    if (userId === undefined) {
+      return null;
+    }
+    try {
+      return localStorage.getItem(waitingProjectKey(userId));
+    } catch {
+      return null;
+    }
+  }, [userId]);
+  const raw = useSyncExternalStore(subscribe, getSnapshot);
+  return useMemo(() => parseWaitingProject(raw, Date.now()), [raw]);
 }
