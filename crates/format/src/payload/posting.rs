@@ -43,6 +43,7 @@ pub(crate) const PB02_ZSTD_LEVEL: i32 = 1;
 pub(crate) const MAX_PB02_ENTRY_COUNT: usize = 1_048_576;
 pub(crate) const BLOCK16_SHIFT: u32 = 4;
 pub(crate) const FRAME16_CAP_BYTES: usize = 16 * 1024;
+pub(crate) const FRAME32_CAP_BYTES: usize = 32 * 1024;
 pub(crate) const FRAME64_CAP_BYTES: usize = 64 * 1024;
 #[cfg(feature = "write")]
 pub(crate) const HIGH_DENSITY_FRAME_TRIGRAMS: usize = 4_200;
@@ -92,15 +93,18 @@ impl PackPostingGranularity {
     /// Returns `(granularity, max_frame_raw_bytes_cap, canonical_label)`.
     pub fn parse_mode(raw: &str) -> (Self, Option<usize>, &'static str) {
         match raw.trim().to_ascii_lowercase().as_str() {
+            "adaptive" | "" => (Self::Frame, None, "adaptive"),
+            "adaptive32" => (Self::Frame, Some(FRAME32_CAP_BYTES), "adaptive32"),
             "frame" => (Self::Frame, None, "frame"),
             "frame16" => (Self::Frame, Some(FRAME16_CAP_BYTES), "frame16"),
+            "frame32" => (Self::Frame, Some(FRAME32_CAP_BYTES), "frame32"),
             "frame64" => (Self::Frame, Some(FRAME64_CAP_BYTES), "frame64"),
             "block16" => (Self::Block16, None, "block16"),
             "block16_16" => (Self::Block16, Some(FRAME16_CAP_BYTES), "block16_16"),
             "hybrid" => (Self::Hybrid, None, "hybrid"),
             "chunk" => (Self::Chunk, None, "chunk"),
             "chunk16" => (Self::Chunk, Some(FRAME16_CAP_BYTES), "chunk16"),
-            _ => (Self::Frame, Some(FRAME16_CAP_BYTES), "frame16"),
+            _ => (Self::Frame, None, "adaptive"),
         }
     }
 
@@ -116,7 +120,7 @@ impl PackPostingGranularity {
                 let (g, cap, _) = Self::parse_mode(&v);
                 (g, cap)
             }
-            Err(_) => (Self::Frame, Some(FRAME16_CAP_BYTES)),
+            Err(_) => (Self::Frame, None),
         }
     }
 
@@ -124,7 +128,7 @@ impl PackPostingGranularity {
     pub fn env_mode_label() -> &'static str {
         match std::env::var("CETRA_PACK_POSTING_MODE") {
             Ok(v) => Self::parse_mode(&v).2,
-            Err(_) => "frame16",
+            Err(_) => "adaptive",
         }
     }
 }
@@ -2095,6 +2099,38 @@ mod tests {
         );
         assert_eq!(
             PackPostingGranularity::parse_mode("unknown-mode"),
+            (PackPostingGranularity::Frame, None, "adaptive")
+        );
+        assert_eq!(
+            PackPostingGranularity::parse_mode(""),
+            (PackPostingGranularity::Frame, None, "adaptive")
+        );
+    }
+
+    #[test]
+    fn parse_mode_defaults_to_adaptive_and_supports_frame32() {
+        assert_eq!(
+            PackPostingGranularity::parse_mode(""),
+            (PackPostingGranularity::Frame, None, "adaptive")
+        );
+        assert_eq!(
+            PackPostingGranularity::parse_mode("adaptive"),
+            (PackPostingGranularity::Frame, None, "adaptive")
+        );
+        assert_eq!(
+            PackPostingGranularity::parse_mode("unknown"),
+            (PackPostingGranularity::Frame, None, "adaptive")
+        );
+        assert_eq!(
+            PackPostingGranularity::parse_mode("adaptive32"),
+            (
+                PackPostingGranularity::Frame,
+                Some(FRAME32_CAP_BYTES),
+                "adaptive32"
+            )
+        );
+        assert_eq!(
+            PackPostingGranularity::parse_mode("frame16"),
             (
                 PackPostingGranularity::Frame,
                 Some(FRAME16_CAP_BYTES),
@@ -2102,11 +2138,19 @@ mod tests {
             )
         );
         assert_eq!(
-            PackPostingGranularity::parse_mode(""),
+            PackPostingGranularity::parse_mode("frame32"),
             (
                 PackPostingGranularity::Frame,
-                Some(FRAME16_CAP_BYTES),
-                "frame16"
+                Some(FRAME32_CAP_BYTES),
+                "frame32"
+            )
+        );
+        assert_eq!(
+            PackPostingGranularity::parse_mode("frame64"),
+            (
+                PackPostingGranularity::Frame,
+                Some(FRAME64_CAP_BYTES),
+                "frame64"
             )
         );
     }

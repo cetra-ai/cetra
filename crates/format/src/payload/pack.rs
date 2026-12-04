@@ -64,6 +64,8 @@ use crate::parallel::{
     MAX_PARALLEL_THREADS, parallel_map_in_order_static_with_ctx, parallel_map_in_order_with_init,
 };
 #[cfg(feature = "write")]
+use crate::payload::posting::FRAME32_CAP_BYTES;
+#[cfg(feature = "write")]
 use crate::payload::posting::FramePostingInput;
 #[cfg(feature = "write")]
 use crate::payload::posting::HIGH_DENSITY_FRAME_TRIGRAMS;
@@ -168,6 +170,15 @@ const MIN_FRAME_FOR_TRIGRAM: usize = 1;
 /// Adapted target raw bytes per `.ctpk` frame for unique high-entropy prose streams (16 KiB).
 #[cfg(feature = "write")]
 const ADAPTIVE_PROSE_FRAME_RAW_BYTES: usize = 16 * 1024;
+/// Initial small-pack target raw bytes per `.ctpk` frame in adaptive `16–64 KiB` mode (16 KiB).
+#[cfg(feature = "write")]
+const ADAPTIVE_SMALL_FRAME_RAW_BYTES: usize = 16 * 1024;
+/// Non-bypass raw bytes threshold at which adaptive `16–64 KiB` mode ramps to the large target (8 MiB).
+#[cfg(feature = "write")]
+const ADAPTIVE_LARGE_PACK_RAW_THRESHOLD: u64 = 8 * 1024 * 1024;
+/// Default large-pack target raw bytes per `.ctpk` frame in adaptive `16–64 KiB` mode (64 KiB).
+#[cfg(feature = "write")]
+const ADAPTIVE_LARGE_FRAME_RAW_BYTES: usize = 64 * 1024;
 /// Minimum compression savings required for binary blob frames before falling back to `Codec::None`.
 #[cfg(feature = "write")]
 const BLOB_MIN_SAVINGS_PCT: u8 = 12;
@@ -455,6 +466,7 @@ pub struct ChunkPackBuilder<W: Write = Cursor<Vec<u8>>> {
     cur_is_bypass: bool,
     cur_min_savings_pct: u8,
     effective_target_frame_raw_bytes: usize,
+    adaptive_large_target: Option<usize>,
     adaptive_prose_active: bool,
     frame_size_decided: bool,
     observed_non_bypass_raw: u64,
@@ -492,6 +504,7 @@ impl<W: Write> fmt::Debug for ChunkPackBuilder<W> {
             .field("chunk_count", &self.chunk_locs.len())
             .field("has_posting_builder", &self.posting_builder.is_some())
             .field("unindexed_frames", &self.unindexed_frames.len())
+            .field("adaptive_large_target", &self.adaptive_large_target)
             .field("adaptive_prose_active", &self.adaptive_prose_active)
             .field("cur_raw_len", &self.cur_raw.len())
             .field("cur_chunk_count", &self.cur_chunks.len())
@@ -559,15 +572,32 @@ impl<W: Write> ChunkPackBuilder<W> {
     ) -> Self {
         options.target_frame_raw_bytes =
             options.target_frame_raw_bytes.clamp(1, MAX_FRAME_RAW_BYTES);
-        let enable_dict = enable_dict
-            || (options
-                .max_frame_raw_bytes_cap
-                .is_some_and(|c| c <= 32 * 1024)
-                && default_dict_enabled(options.codec));
-        let initial_effective = match options.max_frame_raw_bytes_cap {
-            Some(cap) => options.target_frame_raw_bytes.min(cap.max(1)),
-            None => options.target_frame_raw_bytes,
+        let adaptive_large_target = if options.target_frame_raw_bytes
+            == DEFAULT_TARGET_FRAME_RAW_BYTES
+            && options.posting_granularity == PackPostingGranularity::Frame
+        {
+            match options.max_frame_raw_bytes_cap {
+                None => Some(ADAPTIVE_LARGE_FRAME_RAW_BYTES),
+                Some(cap) if cap == FRAME32_CAP_BYTES => Some(FRAME32_CAP_BYTES),
+                Some(_) => None,
+            }
+        } else {
+            None
         };
+        let initial_effective = if adaptive_large_target.is_some() {
+            ADAPTIVE_SMALL_FRAME_RAW_BYTES
+        } else {
+            let base = options.target_frame_raw_bytes.max(1);
+            options
+                .max_frame_raw_bytes_cap
+                .map_or(base, |cap| base.min(cap.max(1)))
+        };
+        let enable_dict = enable_dict
+            || (default_dict_enabled(options.codec)
+                && (adaptive_large_target.is_some()
+                    || options
+                        .max_frame_raw_bytes_cap
+                        .is_some_and(|c| c <= 32 * 1024)));
         let posting_builder = options
             .enable_trigram_skip
             .then(|| PostingBuilder::new(options.posting_granularity));
@@ -588,6 +618,7 @@ impl<W: Write> ChunkPackBuilder<W> {
             cur_is_bypass: false,
             cur_min_savings_pct: 0,
             effective_target_frame_raw_bytes: initial_effective,
+            adaptive_large_target,
             adaptive_prose_active: false,
             frame_size_decided: false,
             observed_non_bypass_raw: 0,
@@ -1912,6 +1943,19 @@ impl<W: Write> ChunkPackBuilder<W> {
     /// Flushes `pending_frames` synchronously at this exact boundary so `1T` and `8T` inspect
     /// the identical committed frame set.
     fn maybe_decide_adaptive_frame_size(&mut self) -> Result<(), FormatError> {
+        if let Some(large_target) = self.adaptive_large_target {
+            if self.frame_size_decided
+                || self.observed_non_bypass_raw < ADAPTIVE_LARGE_PACK_RAW_THRESHOLD
+            {
+                return Ok(());
+            }
+            if !self.pending_frames.is_empty() {
+                self.flush_pending_frames()?;
+            }
+            self.frame_size_decided = true;
+            self.effective_target_frame_raw_bytes = large_target;
+            return Ok(());
+        }
         if self.frame_size_decided
             || self.options.target_frame_raw_bytes != DEFAULT_TARGET_FRAME_RAW_BYTES
             || self.observed_non_bypass_raw < DICT_TRAIN_MIN_RAW as u64
@@ -2058,6 +2102,7 @@ impl<W: Write> ChunkPackBuilder<W> {
         // because `maybe_decide_adaptive_frame_size` flushes `pending_frames` synchronously before
         // setting `frame_size_decided = true`.
         let need_frame_distinct = !self.frame_size_decided
+            && self.adaptive_large_target.is_none()
             && self.options.target_frame_raw_bytes == DEFAULT_TARGET_FRAME_RAW_BYTES;
         let encoded = parallel_map_in_order_static_with_ctx(
             (options, encoder_dict, need_frame_distinct),
@@ -2196,6 +2241,7 @@ impl<W: Write> ChunkPackBuilder<W> {
             self.options,
             is_bypass,
             !self.frame_size_decided
+                && self.adaptive_large_target.is_none()
                 && self.options.target_frame_raw_bytes == DEFAULT_TARGET_FRAME_RAW_BYTES,
         );
         self.commit_encoded_frame(
@@ -6749,7 +6795,7 @@ pub(crate) mod tests {
             [12u8; 16],
             PackWriteOptions {
                 posting_granularity: PackPostingGranularity::Frame,
-                max_frame_raw_bytes_cap: None,
+                max_frame_raw_bytes_cap: Some(DEFAULT_TARGET_FRAME_RAW_BYTES),
                 ..PackWriteOptions::default()
             },
         );
@@ -8212,7 +8258,7 @@ pub(crate) mod tests {
                 codec: test_codec(),
                 zstd_level: 1,
                 posting_granularity: PackPostingGranularity::Frame,
-                max_frame_raw_bytes_cap: None,
+                max_frame_raw_bytes_cap: Some(DEFAULT_TARGET_FRAME_RAW_BYTES),
                 write_threads: threads,
                 ..PackWriteOptions::default()
             };
@@ -8300,6 +8346,7 @@ pub(crate) mod tests {
         let opts = PackWriteOptions {
             codec: test_codec(),
             zstd_level: 1,
+            posting_granularity: PackPostingGranularity::Chunk,
             max_frame_raw_bytes_cap: None,
             ..PackWriteOptions::default()
         };
@@ -10184,7 +10231,7 @@ pub(crate) mod tests {
                 zstd_level: 1,
                 write_threads: threads,
                 posting_granularity: PackPostingGranularity::Frame,
-                max_frame_raw_bytes_cap: None,
+                max_frame_raw_bytes_cap: Some(DEFAULT_TARGET_FRAME_RAW_BYTES),
                 ..PackWriteOptions::default()
             };
             let mut pb = ChunkPackBuilder::new([0x27u8; 16], opts);
@@ -12597,5 +12644,175 @@ pub(crate) mod tests {
         assert_eq!(reader.toc().chunks.len(), 40_000);
         assert_eq!(s3.counters().gets, 1);
         assert_eq!(s3.counters().waves, 1);
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn adaptive_frame_sizing_keeps_16kib_under_8mib_and_ramps_to_64kib_deterministically() {
+        let mut rng_state = 0x31a0_face_cafe_1234u64;
+        let mut next_u64 = || {
+            rng_state ^= rng_state << 13;
+            rng_state ^= rng_state >> 7;
+            rng_state ^= rng_state << 17;
+            rng_state
+        };
+        let alpha = b"abcdefghijklmnoprstuvwy";
+        let vocab: Vec<Vec<u8>> = (0..1_600usize)
+            .map(|_| {
+                let wlen = 5 + (next_u64() as usize % 3);
+                (0..wlen)
+                    .map(|_| alpha[(next_u64() as usize) % alpha.len()])
+                    .collect()
+            })
+            .collect();
+
+        let mut make_chunks = |count: usize| -> Vec<Vec<u8>> {
+            (0..count)
+                .map(|idx| {
+                    let mut doc = Vec::with_capacity(2_100);
+                    doc.extend_from_slice(format!("prose_{idx:05}: ").as_bytes());
+                    while doc.len() < 2_000 {
+                        doc.extend_from_slice(&vocab[(next_u64() as usize) % vocab.len()]);
+                        doc.push(b' ');
+                    }
+                    doc
+                })
+                .collect()
+        };
+
+        // 1. Small pack (< 8 MiB, 2 MiB raw): every frame stays <= 16 KiB + max_chunk.
+        let small_chunks = make_chunks(1_000);
+        let max_small_chunk = small_chunks.iter().map(Vec::len).max().unwrap_or(0);
+        let mut small_pb = ChunkPackBuilder::new(
+            [0x31u8; 16],
+            PackWriteOptions {
+                codec: test_codec(),
+                zstd_level: 1,
+                ..PackWriteOptions::default()
+            },
+        );
+        for ch in &small_chunks {
+            small_pb.intern_chunk(ch).unwrap();
+        }
+        let mut small_bytes = Vec::new();
+        small_pb.finish(&mut small_bytes).unwrap();
+        let small_reader = ChunkPackReader::open(Arc::new(SliceReader::new(small_bytes))).unwrap();
+        assert!(!small_reader.toc().frames.is_empty());
+        for fe in &small_reader.toc().frames {
+            assert!(
+                (fe.raw_len as usize) <= ADAPTIVE_SMALL_FRAME_RAW_BYTES + max_small_chunk,
+                "small pack frame raw_len {} exceeded 16 KiB + max_chunk {}",
+                fe.raw_len,
+                max_small_chunk
+            );
+        }
+
+        // 2. Large pack (> 8 MiB, ~10 MiB raw of high-density prose): first 8 MiB stays ~16 KiB,
+        //    remaining frames ramp to ~64 KiB, and 1T == 4T bit-exactly.
+        let large_chunks = make_chunks(5_120);
+        let max_large_chunk = large_chunks.iter().map(Vec::len).max().unwrap_or(0);
+        let build_adaptive = |cap: Option<usize>, threads: usize| -> Vec<u8> {
+            let mut pb = ChunkPackBuilder::new(
+                [0x32u8; 16],
+                PackWriteOptions {
+                    codec: test_codec(),
+                    zstd_level: 1,
+                    max_frame_raw_bytes_cap: cap,
+                    write_threads: threads,
+                    ..PackWriteOptions::default()
+                },
+            );
+            for ch in &large_chunks {
+                pb.intern_chunk(ch).unwrap();
+            }
+            let mut out = Vec::new();
+            pb.finish(&mut out).unwrap();
+            out
+        };
+
+        let bytes_1t = build_adaptive(None, 1);
+        let bytes_4t = build_adaptive(None, 4);
+        assert_eq!(
+            bytes_1t, bytes_4t,
+            "1T and 4T adaptive 16->64 KiB packs must be byte-for-byte identical across the 8 MiB boundary"
+        );
+
+        let reader_64 = ChunkPackReader::open(Arc::new(SliceReader::new(bytes_1t))).unwrap();
+        let frames_64 = &reader_64.toc().frames;
+        let mut cum_raw = 0u64;
+        let mut early_max = 0usize;
+        let mut late_frames = Vec::new();
+        for fe in frames_64 {
+            if cum_raw < ADAPTIVE_LARGE_PACK_RAW_THRESHOLD {
+                early_max = early_max.max(fe.raw_len as usize);
+            } else {
+                late_frames.push(fe.raw_len as usize);
+            }
+            cum_raw += u64::from(fe.raw_len);
+        }
+        assert!(
+            early_max <= ADAPTIVE_SMALL_FRAME_RAW_BYTES + max_large_chunk,
+            "early frame (< 8 MiB) exceeded 16 KiB + max_chunk: {early_max}"
+        );
+        assert!(late_frames.len() >= 4, "expected >= 4 frames after 8 MiB");
+        let late_interior = &late_frames[..late_frames.len() - 1];
+        assert!(
+            late_interior
+                .iter()
+                .all(|&len| len >= 48 * 1024 && len <= 64 * 1024 + max_large_chunk),
+            "expected post-8 MiB frames to ramp to ~64 KiB, got {late_interior:?}"
+        );
+
+        // 3. `adaptive32` / `frame32` ramps from 16 KiB to 32 KiB after 8 MiB even on high-density prose.
+        let bytes_32 = build_adaptive(Some(FRAME32_CAP_BYTES), 1);
+        let reader_32 = ChunkPackReader::open(Arc::new(SliceReader::new(bytes_32))).unwrap();
+        let mut cum_32 = 0u64;
+        let mut late_32 = Vec::new();
+        for fe in &reader_32.toc().frames {
+            if cum_32 >= ADAPTIVE_LARGE_PACK_RAW_THRESHOLD {
+                late_32.push(fe.raw_len as usize);
+            } else {
+                assert!(
+                    (fe.raw_len as usize) <= ADAPTIVE_SMALL_FRAME_RAW_BYTES + max_large_chunk,
+                    "adaptive32 early frame exceeded 16 KiB: {}",
+                    fe.raw_len
+                );
+            }
+            cum_32 += u64::from(fe.raw_len);
+        }
+        assert!(late_32.len() >= 4);
+        let late_32_interior = &late_32[..late_32.len() - 1];
+        assert!(
+            late_32_interior
+                .iter()
+                .all(|&len| len >= 24 * 1024 && len <= FRAME32_CAP_BYTES + max_large_chunk),
+            "expected adaptive32 post-8 MiB frames to ramp to ~32 KiB, got {late_32_interior:?}"
+        );
+
+        // 4. Explicit 16 KiB cap override stays <= 16 KiB + max_chunk throughout all 10 MiB.
+        let bytes_16 = build_adaptive(Some(16 * 1024), 1);
+        let reader_16 = ChunkPackReader::open(Arc::new(SliceReader::new(bytes_16))).unwrap();
+        for fe in &reader_16.toc().frames {
+            assert!(
+                (fe.raw_len as usize) <= 16 * 1024 + max_large_chunk,
+                "explicit 16 KiB cap frame exceeded 16 KiB: {}",
+                fe.raw_len
+            );
+        }
+
+        // 5. `ChunkPackBuilder::new_with_dict` preserves `enable_dict = true` even when
+        //    `adaptive_large_target` is disabled by `Some(DEFAULT_TARGET_FRAME_RAW_BYTES)`.
+        let pb_dict = ChunkPackBuilder::new_with_dict(
+            [0x33u8; 16],
+            PackWriteOptions {
+                codec: Codec::Zstd,
+                max_frame_raw_bytes_cap: Some(DEFAULT_TARGET_FRAME_RAW_BYTES),
+                ..PackWriteOptions::default()
+            },
+        );
+        #[cfg(not(miri))]
+        assert!(pb_dict.enable_dict);
+        #[cfg(miri)]
+        assert!(!pb_dict.enable_dict);
     }
 }
