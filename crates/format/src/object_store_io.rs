@@ -131,7 +131,9 @@ impl ObjectStoreRangeReader {
         if range.start >= *tail_start && range.end <= self.file_len {
             let start = usize::try_from(range.start - *tail_start).ok()?;
             let end = usize::try_from(range.end - *tail_start).ok()?;
-            return Some(tail.slice(start..end));
+            if end <= tail.len() {
+                return Some(tail.slice(start..end));
+            }
         }
         None
     }
@@ -262,11 +264,24 @@ fn join_bytes(prefix: &[u8], suffix: &[u8]) -> Result<Bytes, FormatError> {
     Ok(joined.freeze())
 }
 
-fn concat_chunks(chunks: Vec<Bytes>, expected_len: u64) -> Result<Bytes, FormatError> {
-    let total = checked_capacity(expected_len)?;
+fn concat_chunks(
+    chunks: Vec<Bytes>,
+    wire_len: u64,
+    suffix: Option<&[u8]>,
+) -> Result<Bytes, FormatError> {
+    let suffix_len = suffix.map_or(0u64, |s| s.len() as u64);
+    let total_u64 = wire_len
+        .checked_add(suffix_len)
+        .ok_or(FormatError::BoundsExceeded {
+            reason: "object store range exceeds usize",
+        })?;
+    let total = checked_capacity(total_u64)?;
     let mut joined = BytesMut::with_capacity(total);
     for chunk in chunks {
         joined.extend_from_slice(&chunk);
+    }
+    if let Some(s) = suffix {
+        joined.extend_from_slice(s);
     }
     Ok(joined.freeze())
 }
@@ -357,6 +372,7 @@ impl AsyncRangeReader for ObjectStoreRangeReader {
     fn read_range(&self, range: Range<u64>) -> BoxFuture<'_, Result<Bytes, FormatError>> {
         Box::pin(async move {
             validate_range(&range, self.file_len)?;
+            checked_capacity(range.end - range.start)?;
             if range.start == range.end {
                 return Ok(Bytes::new());
             }
@@ -364,7 +380,7 @@ impl AsyncRangeReader for ObjectStoreRangeReader {
                 return Ok(cached);
             }
             let (wire_range, suffix) = self.trim_straddling_tail(range);
-            let wire_buf = if self.should_split(&wire_range) {
+            if self.should_split(&wire_range) {
                 let total_len = wire_range.end - wire_range.start;
                 let mut sub_ranges = Vec::new();
                 push_split_ranges(wire_range, self.max_range_bytes, &mut sub_ranges);
@@ -373,13 +389,13 @@ impl AsyncRangeReader for ObjectStoreRangeReader {
                     .map(|sub| move || self.fetch_one_checked(sub))
                     .collect();
                 let chunks = run_bounded_concurrent(tasks, self.max_concurrency).await?;
-                concat_chunks(chunks, total_len)?
+                concat_chunks(chunks, total_len, suffix.as_deref())
             } else {
-                self.fetch_one_checked(wire_range).await?
-            };
-            match suffix {
-                None => Ok(wire_buf),
-                Some(suffix) => join_bytes(&wire_buf, &suffix),
+                let wire_buf = self.fetch_one_checked(wire_range).await?;
+                match suffix {
+                    None => Ok(wire_buf),
+                    Some(suffix) => join_bytes(&wire_buf, &suffix),
+                }
             }
         })
     }
@@ -391,6 +407,7 @@ impl AsyncRangeReader for ObjectStoreRangeReader {
         Box::pin(async move {
             for range in ranges {
                 validate_range(range, self.file_len)?;
+                checked_capacity(range.end - range.start)?;
             }
             if ranges.is_empty() {
                 return Ok(Vec::new());
@@ -418,7 +435,7 @@ impl AsyncRangeReader for ObjectStoreRangeReader {
                 return Ok(out);
             }
 
-            let wire_bufs = if self.use_store_get_ranges {
+            if self.use_store_get_ranges {
                 let wire_ranges: Vec<Range<u64>> =
                     wire_items.iter().map(|item| item.range.clone()).collect();
                 let fetched = self
@@ -438,7 +455,12 @@ impl AsyncRangeReader for ObjectStoreRangeReader {
                         });
                     }
                 }
-                fetched
+                for (item, wire_buf) in wire_items.into_iter().zip(fetched) {
+                    out[item.slot] = match item.suffix {
+                        None => wire_buf,
+                        Some(suffix) => join_bytes(&wire_buf, &suffix)?,
+                    };
+                }
             } else {
                 let mut sub_ranges: Vec<Range<u64>> = Vec::with_capacity(wire_items.len());
                 let mut counts: Vec<usize> = Vec::with_capacity(wire_items.len());
@@ -468,14 +490,16 @@ impl AsyncRangeReader for ObjectStoreRangeReader {
                         .collect();
                     run_bounded_concurrent(tasks, self.max_concurrency).await?
                 };
-                let mut bufs = Vec::with_capacity(wire_items.len());
                 let mut sub_iter = sub_bufs.into_iter();
-                for (item, count) in wire_items.iter().zip(counts) {
-                    if count == 1 {
-                        let buf = sub_iter.next().ok_or(FormatError::Corrupt {
+                for (item, count) in wire_items.into_iter().zip(counts) {
+                    out[item.slot] = if count == 1 {
+                        let wire_buf = sub_iter.next().ok_or(FormatError::Corrupt {
                             reason: "missing concurrent object store result",
                         })?;
-                        bufs.push(buf);
+                        match item.suffix {
+                            None => wire_buf,
+                            Some(suffix) => join_bytes(&wire_buf, &suffix)?,
+                        }
                     } else {
                         let chunks: Vec<Bytes> = sub_iter.by_ref().take(count).collect();
                         if chunks.len() != count {
@@ -483,17 +507,13 @@ impl AsyncRangeReader for ObjectStoreRangeReader {
                                 reason: "missing concurrent object store result",
                             });
                         }
-                        bufs.push(concat_chunks(chunks, item.range.end - item.range.start)?);
-                    }
+                        concat_chunks(
+                            chunks,
+                            item.range.end - item.range.start,
+                            item.suffix.as_deref(),
+                        )?
+                    };
                 }
-                bufs
-            };
-
-            for (item, wire_buf) in wire_items.into_iter().zip(wire_bufs) {
-                out[item.slot] = match item.suffix {
-                    None => wire_buf,
-                    Some(suffix) => join_bytes(&wire_buf, &suffix)?,
-                };
             }
             Ok(out)
         })
@@ -2576,5 +2596,71 @@ mod tests {
                 reason: "object store read failed"
             })
         ));
+    }
+
+    #[tokio::test]
+    async fn split_range_straddling_cached_tail_reads_wire_prefix_in_chunks_and_appends_suffix() {
+        let inner = InMemory::new();
+        let loc = Path::from("split_straddle.cetra");
+        let mib = 1024 * 1024u64;
+        let len = (5 * mib) as usize;
+        let data: Vec<u8> = (0..len).map(|i| ((i * 17 + 11) % 251) as u8).collect();
+        inner
+            .put(&loc, PutPayload::from(data.clone()))
+            .await
+            .unwrap();
+
+        let tail_hint = 256 * 1024u32;
+        let tail_start = len as u64 - u64::from(tail_hint);
+        // Wire prefix is 4.75 MiB (> 2 MiB max_range_bytes -> 3 sub-GETs), suffix is 192 KiB.
+        let straddle_split = 0..(len as u64 - 64 * 1024);
+        let full_tail_hit = (tail_start + 32 * 1024)..(len as u64);
+        let expected_split = &data[straddle_split.start as usize..straddle_split.end as usize];
+        let expected_hit = &data[full_tail_hit.start as usize..full_tail_hit.end as usize];
+
+        let expected_wire_subranges =
+            vec![0..(2 * mib), (2 * mib)..(4 * mib), (4 * mib)..tail_start];
+
+        // 1. read_range on a remote range exceeding max_range_bytes and straddling cached_tail.
+        let store1 = Arc::new(CountingStore::new(inner.fork()));
+        let reader1 = ObjectStoreRangeReader::open_with_tail_hint(
+            store1.clone(),
+            loc.clone(),
+            true,
+            tail_hint,
+        )
+        .await
+        .unwrap();
+        assert_eq!(reader1.cached_tail_len(), Some(tail_hint));
+        let got = reader1.read_range(straddle_split.clone()).await.unwrap();
+        assert_eq!(&got[..], expected_split);
+        assert_eq!(store1.get_ranges_calls(), 0);
+        assert_eq!(store1.bounded_calls(&loc), 3);
+        let mut ranges1 = store1.bounded_ranges(&loc);
+        ranges1.sort_by_key(|r| r.start);
+        assert_eq!(ranges1, expected_wire_subranges);
+
+        // 2. read_ranges on the same split+straddling range alongside a full cached-tail hit.
+        let store2 = Arc::new(CountingStore::new(inner.fork()));
+        let reader2 = ObjectStoreRangeReader::open_with_tail_hint(
+            store2.clone(),
+            loc.clone(),
+            true,
+            tail_hint,
+        )
+        .await
+        .unwrap();
+        let batch = reader2
+            .read_ranges(&[full_tail_hit, straddle_split])
+            .await
+            .unwrap();
+        assert_eq!(batch.len(), 2);
+        assert_eq!(&batch[0][..], expected_hit);
+        assert_eq!(&batch[1][..], expected_split);
+        assert_eq!(store2.get_ranges_calls(), 0);
+        assert_eq!(store2.bounded_calls(&loc), 3);
+        let mut ranges2 = store2.bounded_ranges(&loc);
+        ranges2.sort_by_key(|r| r.start);
+        assert_eq!(ranges2, expected_wire_subranges);
     }
 }

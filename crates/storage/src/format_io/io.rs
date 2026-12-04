@@ -329,6 +329,15 @@ async fn map_fetch_error(
     }
 }
 
+fn checked_range_capacity(len: u64) -> Result<usize, FormatError> {
+    usize::try_from(len)
+        .ok()
+        .filter(|&n| n <= isize::MAX as usize)
+        .ok_or(FormatError::BoundsExceeded {
+            reason: "object store range exceeds usize",
+        })
+}
+
 async fn fetch_ranges_async(
     store: Arc<dyn ObjectStore>,
     path: ObjectPath,
@@ -360,6 +369,7 @@ async fn fetch_ranges_async(
     let mut sub_ranges: Vec<Range<u64>> = Vec::with_capacity(ranges.len());
     let mut plan: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
     for range in &ranges {
+        checked_range_capacity(range.end - range.start)?;
         let start_idx = sub_ranges.len();
         if is_remote && (range.end - range.start) > MAX_REMOTE_RAW_RANGE_BYTES {
             let mut pos = range.start;
@@ -427,12 +437,7 @@ async fn fetch_ranges_async(
                 .iter()
                 .map(|r| r.end - r.start)
                 .sum();
-            let cap = usize::try_from(total_len)
-                .ok()
-                .filter(|&n| n <= isize::MAX as usize)
-                .ok_or(FormatError::BoundsExceeded {
-                    reason: "object store range exceeds usize",
-                })?;
+            let cap = checked_range_capacity(total_len)?;
             let mut buf = BytesMut::with_capacity(cap);
             for _ in 0..count {
                 let Some(sub_buf) = iter.next() else {
