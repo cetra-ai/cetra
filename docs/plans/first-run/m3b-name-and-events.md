@@ -8,7 +8,7 @@ The first screen (M3) gets the project's naming (D-FR-6, D-FR-3): for project ad
 - `docs/plans/first-run/README.md`: D-FR-3 (the name area and the hint), D-FR-5 (the events), D-FR-6 (`slug_changeable`, the inline form, the Rename dialog, the move to the new URL), § Milestones M3b.
 - `docs/plans/first-run/m3-first-screen.md`: how the first screen was built, especially § Choices made here from the code (the key held by `TracesPage`).
 - `web/src/components/onboarding/first-screen.tsx`, `key-in-place.tsx`, `panel.tsx`, `snippet-tabs.tsx`, `first-trace.tsx`, and their tests `first-screen.test.tsx` (`renderScreen`, `Harness`, `stubClipboard`), `panel.test.tsx` (`renderPanel`).
-- `web/src/routes/$org/$project/traces/index.tsx`: `TracesPage` (line 121: `useProject()`; line 124: `firstRunKey`; line 228: `queryClient`), the probe (lines 400–418: `listEmpty`, `projectProbe`, `probeRows`, `probing`, `onboarding`), the `onboarding` branch (near line 781). Its test `index.test.tsx` lines 683–790 (the first-screen tests) and `stubClipboard` (near line 1556).
+- `web/src/routes/$org/$project/traces/index.tsx`: `TracesPage` (line 122: `useProject()`; line 124: `firstRunKey`; line 228: `queryClient`), the probe (lines 400–418: `listEmpty`, `projectProbe`, `probeRows`, `probing`, `onboarding`), the `onboarding` branch (near line 781). Its test `index.test.tsx` lines 683–790 (the first-screen tests) and `stubClipboard` (near line 1556).
 - `web/src/routes/$org/$project/settings/general.tsx` lines 1–181 (`ProjectNameCard`, the save logic this plan moves into the hook) and its test `general.test.tsx` (`savingProject` at line 20; the slug tests near lines 520–660).
 - `web/src/components/shell/project-context.tsx` (`useProject`, `ProjectContextValue`), `web/src/lib/project-slug.ts` (`projectSlugError`), `web/src/lib/deletions.ts` (`removeProjectReads`), `web/src/api/queries.ts` (`projectQuery`, `projectListOptions`), `web/src/test/problem.ts` (`problemResponse`).
 - `web/src/components/account/create-token-dialog.tsx` (the dialog pattern: the form mounted only while open), `web/src/components/ui/dialog.tsx`, `web/src/components/form/text-field.tsx`, `submit-button.tsx`, `form-error.tsx`, `web/src/components/copy-button.tsx` (`onCopied`).
@@ -49,6 +49,7 @@ Choices made here from the code (no product question left):
 - **"When the page opened", and the switch.** The panel unmounts and remounts while the probe refetches (M3 § Choices), so the name area's state cannot live in the panel. `TracesPage` keeps `naming = { id, form, fixedNotice }`, set from `data.slug_changeable === true` the first time it renders a project id (`data.id`, which a slug change does not change). It sets `form: false` when the key area creates a key, and `form: false, fixedNotice: true` when the form reports `slug fixed`. A slug change keeps the form (same id); another project gets its own value. `TracesPage` is not remounted when its `$project` param changes (no route sets `remountDeps`), so this state survives a slug change.
 - **One visit, one `first_run.shown`.** `TracesPage` remembers the project id it last sent the event for (a `useRef`); a remount of the page (leaving and coming back) is a new visit and sends again; a slug change does not (same id).
 - **The shared hook** lives in `web/src/lib/project-rename.ts` (`lib/` already holds hooks such as `use-delayed-flag.ts`): the settings card, the inline form and the dialog use it; its body is `ProjectNameCard`'s save logic, unchanged except for the navigation target, the `slug fixed` flag and two optional callbacks.
+- **Accepted edges of Q2.** A save that changes both the name and the slug and is refused with `slug fixed` switches to the Rename row and drops the typed name (the user renames again from the dialog). A key created in Settings → API keys in the same tab counts as "elsewhere": the project read is not refetched there, so the form stays until a slug save is refused. Migration links count clicks (`onClick`), not middle-clicks.
 - **The "Rename" link** is a `Button variant="link"` (it opens a dialog, so its role is button). The docs call it the Rename button.
 - **Event plumbing.** `FirstScreen` takes an optional `onPathChosen`; only `OnboardingPanel` passes it (calling `track`), so the setup screen sends nothing. `SnippetTabs` takes an optional `onCopied`; the Settings key dialog does not pass it.
 
@@ -76,7 +77,7 @@ P1, P2 and P5 run in parallel (disjoint files). P3 needs P2 (the hook). P4 needs
 
 Setup, once per worktree before the first web phase: `export PATH="$HOME/.local/share/nvm/v26.13.0/bin:$PATH"`, then `pnpm install --frozen-lockfile` at the repo root.
 
-Machine load rule for every phase: run only the touched tests while iterating (`pnpm --dir web exec vitest run <paths> --maxWorkers=8`), plus `pnpm --dir web run typecheck` (it generates the git-ignored `routeTree.gen.ts`, then runs `tsc -b`) and Biome on the touched files (`pnpm exec biome check <paths>` from the repo root). Rust compiles and tests run once, right before the commit, on the heavy-run host (P1 says how). The full `just check` runs once at the end of the plan, not in the phases.
+Machine load rule for every phase: run only the touched tests while iterating (`pnpm --dir web exec vitest run <paths> --maxWorkers=8`), plus `pnpm --dir web run typecheck` (it generates the git-ignored `routeTree.gen.ts`, then runs `tsc -b`) and Biome on the touched files (`pnpm exec biome check --write <paths>` from the repo root, which also formats them; then `pnpm exec biome check <paths>` must be clean). Rust compiles and tests run once, right before the commit, on the heavy-run host (P1 says how). The full `just check` runs once at the end of the plan, not in the phases.
 
 ---
 
@@ -179,7 +180,7 @@ export const WEB_EVENT_PROPERTIES: Record<WebEvent["name"], readonly string[]> =
 
 ### Steps
 
-1. `catalog.rs`: add the enum, the two variants, their arms in `name()` (`"first_run.path_chosen"`, `"first_run.shown"`), in `source()` (the `Source::Web` arm), in `properties()` (`FirstRunPathChosen { path }` inserts `"path"` with `enum_value(path)`; `FirstRunShown` joins the no-property arm), the `CATALOG` lines, and the `parse_web` arms, all in alphabetical place as the file keeps them.
+1. `catalog.rs`: add the enum, the two variants, their arms in `name()` (`"first_run.path_chosen"`, `"first_run.shown"`), in `source()` (the `Source::Web` arm), in `properties()` (`FirstRunPathChosen { path }` inserts `"path"` with `enum_value(path)`; `FirstRunShown` joins the no-property arm) and the `CATALOG` lines, in alphabetical place as the file keeps them; the `parse_web` arms go right before `_ => None` (that match is not alphabetical).
 2. Tests module: `every_event()` gains `Event::FirstRunPathChosen { path: FirstRunPath::AgentPrompt }` and `Event::FirstRunShown` in alphabetical place; its doc comment says 42 variants; `catalog_names_are_sorted_unique_and_dotted` and `every_variant_is_in_the_catalog` assert 42.
 3. `fixtures/analytics/catalog.json`: the two lines.
 4. `openapi.rs`: the description string.
@@ -187,11 +188,11 @@ export const WEB_EVENT_PROPERTIES: Record<WebEvent["name"], readonly string[]> =
 6. Regenerate and test on the heavy-run host (the worktree has no Rust build; its disk is shared with other sessions). From the worktree root:
    ```bash
    rsync -a --delete --exclude target --exclude node_modules --exclude .git ./ macbook-m4-vm:~/cetra-fr-m3b-p1/
-   ssh macbook-m4-vm 'cd ~/cetra-fr-m3b-p1 && export CARGO_TARGET_DIR=$HOME/cetra-fr-m3b-target && cargo test -p cetra-server --lib analytics:: && cargo test -p cetra-server --lib routes::analytics && cargo clippy -p cetra-server --all-targets -- -D warnings && cargo fmt --all --check && just openapi'
+   ssh macbook-m4-vm 'cd ~/cetra-fr-m3b-p1 && export CARGO_TARGET_DIR=$HOME/cetra-fr-m3b-target && cargo test -p cetra-server --lib analytics:: && cargo test -p cetra-server --lib routes::analytics && cargo clippy -p cetra-server --all-targets -- -D warnings && cargo fmt --all && just openapi'
    rsync macbook-m4-vm:~/cetra-fr-m3b-p1/crates/server/openapi.json crates/server/openapi.json
    rsync macbook-m4-vm:~/cetra-fr-m3b-p1/web/src/api/schema.gen.ts web/src/api/schema.gen.ts
    ```
-   `CARGO_TARGET_DIR` is this branch's own target on the host (the coordinating session reuses it for the final `just check`). `just openapi` runs `pnpm install --frozen-lockfile` on the host first (its `js-install` dependency); the host has Node and pnpm on its PATH. The first build takes several minutes: run the `ssh` command with a 30-minute timeout. `git diff --stat` must then show only the six files of **Edit**; the two generated files change only in the description string.
+   then bring back the formatted Rust file: `rsync macbook-m4-vm:~/cetra-fr-m3b-p1/crates/server/src/analytics/catalog.rs crates/server/src/analytics/catalog.rs` (rustfmt splits the new struct literals over several lines, as the file's other entries are). The copied `rust-toolchain.toml` is what lets the host's cargo pick the toolchain. `CARGO_TARGET_DIR` is this branch's own target on the host (the coordinating session reuses it for the final `just check`). `just openapi` runs `pnpm install --frozen-lockfile` on the host first (its `js-install` dependency); the host has Node and pnpm on its PATH. The first build takes several minutes: run the `ssh` command with a 30-minute timeout. `git diff --stat` must then show only the six files of **Edit**; the two generated files change only in the description string.
 
 ### Tests
 
@@ -211,7 +212,7 @@ export const WEB_EVENT_PROPERTIES: Record<WebEvent["name"], readonly string[]> =
 
 ## P2 — One hook for renaming a project
 
-**Goal:** the settings' Name card's save logic moves into `useProjectRename`, unchanged in behaviour, so the first screen can use it (refactor only).
+**Goal:** the settings' Name card's save logic moves into `useProjectRename`, so the first screen can use it; the one behaviour change is that a `slug fixed` refusal turns the card's slug read-only at once.
 
 **Edit:** `web/src/lib/project-rename.ts` (new), `web/src/routes/$org/$project/settings/general.tsx`, `web/src/routes/$org/$project/settings/general.test.tsx`.
 
@@ -538,12 +539,44 @@ export function ProjectName({ naming }: { naming: Naming }) { … }
    }}
    ```
    (`projectQuery` from `@/api/queries`; `queryClient` is the one declared at line 228.)
-6. `panel.test.tsx`: `renderPanel` becomes `renderPanel(org: string, options: { role?: string; nameForm?: boolean } = {})`: the provider's `data` uses `role: options.role ?? "owner"` (keep the existing cast pattern for the role), and `OnboardingPanel` gets `nameForm={options.nameForm ?? false}`, `slugFixedNotice={false}`, `onSlugFixed={vi.fn()}`. Existing calls keep working.
+6. `panel.test.tsx`: `renderPanel` becomes `renderPanel(org: string, options: { role?: Schema<"Project">["role"]; nameForm?: boolean } = {})` (`import type { Schema } from "@/api/types";`): the provider's `data` uses `role: options.role ?? "owner"` (no cast needed), and `OnboardingPanel` gets `nameForm={options.nameForm ?? false}`, `slugFixedNotice={false}`, `onSlugFixed={vi.fn()}`. Existing calls keep working.
 7. `first-screen.test.tsx`: the existing tests pass no `naming` and keep passing. For the new tests, add a helper `inProject(ui: ReactNode, slugChangeable = true)` returning `<ProjectProvider value={{ org: "acme", project: "support-bot", ref: projectRef("acme", "support-bot"), data: { ...projectFixture, role: "owner", slug_changeable: slugChangeable } as Schema<"Project"> }}>{ui}</ProjectProvider>` (imports: `ProjectProvider` from `@/components/shell/project-context`, `projectRef` from `@/api/project-ref`, `projectFixture` from `../../../../fixtures/api/static/project.json`), rendered through `renderScreen`.
 
 ### Tests
 
-`project-name.test.tsx` (new). Harness: a `QueryClientProvider` and a router whose root route renders `ProjectProvider` (org `acme`, project `support-bot`, `data: { ...projectFixture, role: "owner", slug_changeable: <case> }`) around `<ProjectName naming={…} />`, with a child route `/$org/$project/traces` (component `() => null`) so a move can be read from `router.state.location.pathname`; start at `/acme/support-bot/traces`. The provider's `data` is static, so a name-only save never settles "Saved" here (that is asserted in the traces page test). `server.use` a `PATCH /api/v1/projects/:project` handler that records each body and answers `{ ...projectFixture, ...body }`.
+`project-name.test.tsx` (new). Harness, exactly:
+```tsx
+async function renderName(naming: Naming, slugChangeable: boolean) {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const rootRoute = createRootRoute({
+    component: () => (
+      <ProjectProvider
+        value={{
+          org: "acme",
+          project: "support-bot",
+          ref: projectRef("acme", "support-bot"),
+          data: { ...projectFixture, role: "owner", slug_changeable: slugChangeable } as Schema<"Project">,
+        }}
+      >
+        <ProjectName naming={naming} />
+      </ProjectProvider>
+    ),
+  });
+  const traces = createRoute({ getParentRoute: () => rootRoute, path: "$org/$project/traces", component: () => null });
+  const router = createRouter({
+    routeTree: rootRoute.addChildren([traces]),
+    history: createMemoryHistory({ initialEntries: ["/acme/support-bot/traces"] }),
+  });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  await router.load();
+  return { user: userEvent.setup(), router };
+}
+```
+A move is read from `router.state.location.pathname`. The provider's `data` is static, so a name-only save never settles "Saved" here (that is asserted in the traces page test). `server.use` a `PATCH /api/v1/projects/:project` handler that records each body and answers `{ ...projectFixture, ...body }`.
 - `saves the name only`: `naming={{ form: true, fixedNotice: false, onSlugFixed: vi.fn() }}`, change Name to "Checkout bot", click "Save" → one PATCH, body exactly `{ name: "Checkout bot" }`; the pathname stays `/acme/support-bot/traces`.
 - `changes the slug and moves to the new URL`: change Slug to `checkout-bot`, Save → body `{ slug: "checkout-bot" }`; the pathname becomes `/acme/checkout-bot/traces`.
 - `checks the slug before sending`: Slug `Bad Slug`, Save → the handler is not called; the Slug field shows `projectSlugError("Bad Slug")`.
@@ -563,9 +596,29 @@ export function ProjectName({ naming }: { naming: Naming }) { … }
 `panel.test.tsx`:
 - `gives members the name only`: `renderPanel("acme", { role: "member", nameForm: true })` → `getByText(/Project:/)` and `getByText("Playground")`; no form "Project name"; no button "Rename".
 
-`traces/index.test.tsx` (empty traces list as in the other first-screen tests; a project handler pair like `general.test.tsx`'s `savingProject`, written locally: a GET answering `current` and a PATCH merging the body into `current`, starting from `{ ...projectFixture, slug_changeable: true }`; add `let changeable = true` where a case flips it):
+`traces/index.test.tsx` (empty traces list as in the other first-screen tests). Add this helper next to `projectAs` and use it in each case (`changeable` is read at each GET; `refuse`, when it returns a response, answers the PATCH instead):
+```ts
+function editableProject(changeable: () => boolean, refuse?: () => Response | undefined) {
+  let current: Record<string, unknown> = { ...projectFixture, slug_changeable: true };
+  return [
+    http.get("/api/v1/projects/:project", () =>
+      HttpResponse.json({ ...current, slug_changeable: changeable() }),
+    ),
+    http.patch("/api/v1/projects/:project", async ({ request }) => {
+      const refused = refuse?.();
+      if (refused) {
+        return refused;
+      }
+      const body = (await request.json()) as Record<string, unknown>;
+      current = { ...current, ...body };
+      return HttpResponse.json(current);
+    }),
+  ];
+}
+```
+Cases (`let changeable = true` and `editableProject(() => changeable)` where a case flips it; `problemResponse` from `@/test/problem`, `projectQuery` from `@/api/queries`):
 - `names the project from the first screen`: change Name to "Checkout bot", Save → "Saved" shows (the layout refetches the project); then change Slug to `checkout-bot`, Save → `router.state.location.pathname` is `/acme/checkout-bot/traces`, the text ending `--project acme/checkout-bot` shows, and the form "Project name" is still there.
-- `switches to Rename once a key is created here`: the api-keys list empty, `POST …/api-keys` → 201 `api-key-created.json` and sets `changeable = false` (the GET answers `slug_changeable: changeable`). Open Manual setup, click "Create a secret key" → the form "Project name" is gone, button "Rename" shows, and `await waitFor(() => expect(queryClient.getQueryData(projectQuery("acme", "support-bot").queryKey)?.slug_changeable).toBe(false))`.
+- `switches to Rename once a key is created here`: the api-keys list empty, `POST …/api-keys` → 201 `api-key-created.json` and sets `changeable = false` (the GET answers `slug_changeable: changeable`). Open Manual setup, click "Create a secret key" → the form "Project name" is gone, button "Rename" shows, and `await waitFor(() => expect(queryClient.getQueryData(projectQuery("acme", "support-bot").queryKey)).toMatchObject({ slug_changeable: false }))` (`getQueryData` is untyped for this key, so use `toMatchObject`, as `general.test.tsx:392` does).
 - `keeps the name form while the probe refetches`: GET answers `slug_changeable: changeable`; once the form shows, set `changeable = false`, invalidate `projectQuery("acme", "support-bot").queryKey` and wait for the cache to hold `slug_changeable: false` (as above); then hold and release the probe as in "keeps a created key while the probe refetches" → after the panel comes back, the form "Project name" is still shown.
 - `keeps the slug fixed message for the visit`: PATCH → `problemResponse(409, "conflict", { detail: "slug fixed" })`; change Slug, Save → button "Rename" and the alert `SLUG_FIXED_MESSAGE`; hold and release the probe → after the panel comes back, still "Rename" and the alert, no form.
 - `offers Rename when the slug is fixed`: the default project mock (`slug_changeable: false`, role owner) → button "Rename", no form "Project name".
@@ -625,7 +678,7 @@ export function ProjectName({ naming }: { naming: Naming }) { … }
 `first-screen.test.tsx` (each with `stubClipboard()` and `const onPathChosen = vi.fn()`):
 - `reports the paths`: `<FirstScreen {...PROPS} demo onPathChosen={onPathChosen} />`; copy the command → last call `"cli"`; click "Copy prompt for your coding agent" → `"agent_prompt"`; open Manual setup, click "Copy OTel env vars" → `"manual"`; click the link "Switching from Langfuse" → `"migration"`; click "Open the Demo org" → `"demo"`. Assert each with `await waitFor(() => expect(onPathChosen).toHaveBeenLastCalledWith(…))`. The two `<a>` and the `Link` navigate; the test router has only a root route, so give `renderScreen`'s router no extra routes and only assert the callback.
 - `reports a created key as manual`: `<Harness {...PROPS} onPathChosen={onPathChosen} />`, api-keys list empty, create → 201 `api-key-created.json` → called once with `"manual"`.
-- `reports nothing when the clipboard refuses`: `writeText` rejects (`vi.fn().mockRejectedValue(new Error("denied"))`) → copy the command → not called.
+- `reports nothing when the clipboard refuses`: after `renderScreen` returns (its `userEvent.setup()` installs its own clipboard, so a stub defined earlier is replaced), define `navigator.clipboard` with `writeText: vi.fn().mockRejectedValue(new Error("denied"))` → copy the command → not called. Every clipboard stub in P4's tests is defined after the render, as the existing tests do.
 
 `panel.test.tsx`:
 - `tracks the chosen path`: `renderPanel("acme")` with analytics started, `stubClipboard`-style clipboard stub (copy the helper from `first-screen.test.tsx`), click "Copy init command" → `sent.flat()` equals `[{ name: "first_run.path_chosen", properties: { path: "cli" } }]`.
@@ -659,11 +712,11 @@ export function ProjectName({ naming }: { naming: Naming }) { … }
    - Add a D-FR-5 row between the D-FR-4 and D-FR-6 rows, exactly:
      `| D-FR-5 | First-run measurements | **Two web events of the analytics catalog, sent wherever `[analytics]` is set.** `first_run.shown` (no properties) once per visit of a project's traces page when the first screen appears because its probe found no trace (not when the probe failed, not inside the Demo org); `first_run.path_chosen` with `path` `cli` (the `init` command copied), `agent_prompt` (the agent prompt copied), `manual` (a key created or a snippet copied), `demo` (the Demo org opened) or `migration` (a migration page opened). The setup screen sends none (self-hosted, where analytics is off). Ids and enums only. Rejected: measuring from page views (they carry the route template only, which cannot tell the first screen from an empty list). |`
    - D-FR-6 row: after "The change is audited as its own action, and the UI moves to the new URL." insert " The slug changes in the project settings, in the first screen's inline form and in its Rename dialog; the first screen says that running `init` or creating a key fixes the slug."
-3. `docs/spec/11-ui.md`, line 113 (the traces Empty state): replace "Connect your app shows the project's name;" with "Connect your app shows the project's name: for project admins, while `slug_changeable` was true when the page opened, a form with "Name" and "Slug" and its own "Save" (a slug change moves to the project's new URL; a key created in Manual setup, or a slug save refused with `slug fixed`, turns the form into the name with "Rename", the latter with the message "The slug can no longer change: an API key was created for this project."), otherwise the name and a "Rename" button opening a dialog with "Name", and "Slug" while the project read says `slug_changeable`; with the form, "Running this command or creating a key fixes the project's slug." under the command and "Creating a key fixes the project's slug." above the key button (D-FR-6); other roles, and the setup screen, show the name only;". Line 309 (§ Product analytics): after "`theme.changed` and `assistant.panel_opened`" insert ", and on a project's empty traces page `first_run.shown` (once per visit when the probe found no trace) and `first_run.path_chosen` with `path` `cli`, `agent_prompt`, `manual`, `demo` or `migration` (D-FR-5)". Line 10 (the setup screen): no change.
+3. `docs/spec/11-ui.md`, line 113 (the traces Empty state): replace "Connect your app shows the project's name;" with "Connect your app shows the project's name: for project admins, while `slug_changeable` was true when the page opened, a form with "Name" and "Slug" and its own "Save" (a slug change moves to the project's new URL; a key created in Manual setup, or a slug save refused with `slug fixed`, turns the form into the name with "Rename", the latter with the message "The slug can no longer change: an API key was created for this project."), otherwise the name and a "Rename" button opening a dialog with "Name", and "Slug" while the project read says `slug_changeable`; with the form, "Running this command or creating a key fixes the project's slug." under the command and "Creating a key fixes the project's slug." above the key button (D-FR-6); other roles, and the setup screen, show the name only;". Line 309 (§ Product analytics): after "`theme.changed` and `assistant.panel_opened`" insert ", and on a project's empty traces page `first_run.shown` (once per visit when the probe found no trace) and `first_run.path_chosen` with `path` `cli`, `agent_prompt`, `manual`, `demo` or `migration` (D-FR-5)". Line 10 (the setup screen): no change. Line 253 (§ Settings, project General): replace "an input for project admins while `slug_changeable` is true" with "an input for project admins while `slug_changeable` is true and no save was refused with `slug fixed` since the page opened" (read the line first; keep the rest).
 4. `docs/spec/12-operations.md`:
    - § Product analytics (line 165): replace the whole paragraph with exactly:
-     "One typed catalog (`crates/server/src/analytics/catalog.rs`, golden `fixtures/analytics/catalog.json`): 8 web events sent by the UI to `POST /api/v1/analytics/events` (at most 50 events and 64 KiB read per request, 60 requests a minute per user) and 34 server events recorded by API handlers and MCP tools with `analytics::record`. Events go to one place only, the operator's PostHog, through a sink that runs when `[analytics]` is set and restore mode is off; without it, recording does nothing and the endpoint drops what it receives. `GET /api/auth/config` says `analytics: true` only while the sink runs, and the UI sends only then. An event is sent when it has a user and its request carried neither `DNT: 1` nor `Sec-GPC: 1` (read by a middleware into a task-local; outside a request: opted out). The sink keeps a bounded queue of 10 000 (new events dropped when full) and posts batches of 100, or every 10 s, to `<posthog_host>/batch/`, with no retry, failures at `debug` at most once a minute, and its own HTTP client (no redirects, 10 s timeout). A capture carries `distinct_id` = the user's UUID, `$groups.org` = the org id, `project_id`, `via` (server events), the catalog properties, `$set.org_role` when the role is known, `$ip: null`, `$geoip_disable: true`, `$process_person_profile: true`; `$groupidentify` (with `distinct_id` `org_<org id>`, no person profile) sets the group's `plan` at most once an hour per org. A web event's org and project are resolved with the page's access checks, only while the sink runs; an event whose org or project cannot be resolved, or that exceeds the five contexts resolved per request, is dropped. Shutdown drops queued events. Nothing is counted for the heartbeat (D-TL-8 sends no usage counts)."
-     Before writing it, check each number and behaviour against `crates/server/src/analytics/mod.rs`, `posthog.rs` (`FLUSH_INTERVAL`, `MAX_BATCH`, `QUEUE_CAPACITY`, `REQUEST_TIMEOUT`, `FAILURE_LOG_INTERVAL`, `GROUP_REFRESH_NS`, `capture`, `group_identify`), `routes/analytics.rs` (`MAX_EVENTS`, `MAX_BODY_BYTES`, `MAX_CONTEXTS`, the drop of an unresolved context), `analytics/actor.rs` (`request_opted_out`) and `serve.rs` (the sink's worker is one of the background tasks aborted at shutdown); if any differs, stop and report it.
+     "One typed catalog (`crates/server/src/analytics/catalog.rs`, golden `fixtures/analytics/catalog.json`): 8 web events sent by the UI to `POST /api/v1/analytics/events` (at most 50 events and 64 KiB read per request, 60 requests a minute per user) and 34 server events recorded by API handlers and MCP tools with `analytics::record`. Events go to one place only, the operator's PostHog, through a sink that runs when `[analytics]` is set, restore mode is off and its HTTP client could be built (otherwise a warning is logged at startup); without it, recording does nothing and the endpoint drops what it receives. `GET /api/auth/config` says `analytics: true` only while the sink runs, and the UI sends only then. An event is sent when it has a user and its request carried neither `DNT: 1` nor `Sec-GPC: 1` (read by a middleware into a task-local; outside a request: opted out). The sink keeps a bounded queue of 10 000 (new events dropped when full) and posts batches of 100, or every 10 s, to `<posthog_host>/batch/`, with no retry, failures at `debug` at most once a minute, and its own HTTP client (no redirects, 10 s timeout). A capture carries `distinct_id` = the user's UUID, `$groups.org` = the org id, `project_id`, `via` (server events), the catalog properties, `$set.org_role` when the role is known, `$ip: null`, `$geoip_disable: true`, `$process_person_profile: true`; `$groupidentify` (with `distinct_id` `org_<org id>`, no person profile) sets the group's `plan` the first time an org's event is sent, when its plan changes, and otherwise at most once an hour. A web event's org and project are resolved with the page's access checks, only while the sink runs; an event whose org or project cannot be resolved, or that exceeds the five contexts resolved per request, is dropped. Shutdown drops queued events. Nothing is counted for the heartbeat (D-TL-8 sends no usage counts)."
+     Before writing it, check each number and behaviour against `crates/server/src/analytics/mod.rs`, `posthog.rs` (`FLUSH_INTERVAL`, `MAX_BATCH`, `QUEUE_CAPACITY`, `REQUEST_TIMEOUT`, `FAILURE_LOG_INTERVAL`, `GROUP_REFRESH_NS`, `group_due`, `capture`, `group_identify`), `routes/analytics.rs` (`MAX_EVENTS`, `MAX_BODY_BYTES`, `MAX_CONTEXTS`, the drop of an unresolved context), `analytics/actor.rs` (`request_opted_out`) and `serve.rs` (the sink's worker is one of the background tasks aborted at shutdown); if any differs, stop and report it.
    - § Telemetry (line 155): replace "`website/src/content/docs/docs/self-hosting/telemetry.md`" with "`website/src/content/docs/docs/self-hosting/security-and-telemetry.mdx` § What the daily heartbeat sends" (that page replaced it in the docs reset `cb25d7b`).
 5. `docs/roadmap.md`, the FR row (line 74): the plans column reads "`m1-plan.md`, `m2-plan.md`, `m3-first-screen.md` and `first-trace.md` (M4)"; make it "`m1-plan.md`, `m2-plan.md`, `m3-first-screen.md`, `m3b-name-and-events.md` and `first-trace.md` (M4)". Status column: "Design merged; **M1**, **M2** and **M3** merged; **M3b** (naming and events) in review".
 6. `CHANGELOG.md` § `[Unreleased]` § Added, right after the line that starts "- A project with no traces opens on a first screen": "- Project admins can name a new project and change its slug on its first screen until it has an API key, and rename it from there afterwards; where `[analytics]` is set, the first screen sends `first_run.shown` and `first_run.path_chosen` (D-FR-5, D-FR-6)."
