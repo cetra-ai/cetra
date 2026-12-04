@@ -37,7 +37,7 @@ export function ExperimentColumnHeader({
 }) {
   const { org, project } = useProject();
   return (
-    <span className="flex flex-col items-start gap-1">
+    <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
       <Link
         to="/$org/$project/experiments"
         params={{ org, project }}
