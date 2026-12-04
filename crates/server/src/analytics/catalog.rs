@@ -66,6 +66,8 @@ pub(crate) const CATALOG: &[EventSpec] = &[
     spec("evaluator.created", Source::Server, &["kind"]),
     spec("evaluator.run", Source::Server, &[]),
     spec("experiment.created", Source::Server, &[]),
+    spec("first_run.path_chosen", Source::Web, &["path"]),
+    spec("first_run.shown", Source::Web, &[]),
     spec("invite.created", Source::Server, &["role"]),
     spec("issue_source.created", Source::Server, &["kind"]),
     spec("list_layout.changed", Source::Web, &["layout"]),
@@ -193,6 +195,22 @@ pub(crate) enum Theme {
     System,
 }
 
+/// The first screen's path a user takes (D-FR-5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum FirstRunPath {
+    /// Copies the `init` command.
+    Cli,
+    /// Copies the agent prompt.
+    AgentPrompt,
+    /// Creates a key or copies a snippet in Manual setup.
+    Manual,
+    /// Opens the Demo org.
+    Demo,
+    /// Opens a migration page.
+    Migration,
+}
+
 /// How dataset items were added.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -263,6 +281,10 @@ pub(crate) enum Event {
     EvaluatorRun,
     /// An experiment is created.
     ExperimentCreated,
+    /// The user takes a path of the first screen.
+    FirstRunPathChosen { path: FirstRunPath },
+    /// The first screen appears because the project's probe found no trace.
+    FirstRunShown,
     /// An org invite is created.
     InviteCreated { role: OrgRole },
     /// An issue source is created.
@@ -329,6 +351,8 @@ impl Event {
             Self::EvaluatorCreated { .. } => "evaluator.created",
             Self::EvaluatorRun => "evaluator.run",
             Self::ExperimentCreated => "experiment.created",
+            Self::FirstRunPathChosen { .. } => "first_run.path_chosen",
+            Self::FirstRunShown => "first_run.shown",
             Self::InviteCreated { .. } => "invite.created",
             Self::IssueSourceCreated { .. } => "issue_source.created",
             Self::ListLayoutChanged { .. } => "list_layout.changed",
@@ -357,6 +381,8 @@ impl Event {
         match self {
             Self::AssistantPanelOpened
             | Self::CommandPaletteOpened
+            | Self::FirstRunPathChosen { .. }
+            | Self::FirstRunShown
             | Self::ListLayoutChanged { .. }
             | Self::LiveTailToggled { .. }
             | Self::PageViewed { .. }
@@ -458,6 +484,9 @@ impl Event {
             Self::SavedViewCreated { kind } => {
                 map.insert("kind".to_owned(), enum_value(kind));
             }
+            Self::FirstRunPathChosen { path } => {
+                map.insert("path".to_owned(), enum_value(path));
+            }
             Self::ThemeChanged { theme } => {
                 map.insert("theme".to_owned(), enum_value(theme));
             }
@@ -477,6 +506,7 @@ impl Event {
             | Self::DeviceApproved
             | Self::EvaluatorRun
             | Self::ExperimentCreated
+            | Self::FirstRunShown
             | Self::OrgCreated
             | Self::PlaygroundRun
             | Self::ProjectCreated
@@ -517,6 +547,10 @@ pub(crate) fn parse_web(name: &str, properties: &Map<String, Value>) -> Option<E
             theme: Theme::deserialize(properties.get("theme")?).ok()?,
         }),
         "assistant.panel_opened" => Some(Event::AssistantPanelOpened),
+        "first_run.shown" => Some(Event::FirstRunShown),
+        "first_run.path_chosen" => Some(Event::FirstRunPathChosen {
+            path: FirstRunPath::deserialize(properties.get("path")?).ok()?,
+        }),
         _ => None,
     }
 }
@@ -527,7 +561,7 @@ mod tests {
 
     use super::*;
 
-    /// One sample of each of the 40 variants.
+    /// One sample of each of the 42 variants.
     fn every_event() -> Vec<Event> {
         vec![
             Event::AlertRuleCreated,
@@ -564,6 +598,10 @@ mod tests {
             },
             Event::EvaluatorRun,
             Event::ExperimentCreated,
+            Event::FirstRunPathChosen {
+                path: FirstRunPath::AgentPrompt,
+            },
+            Event::FirstRunShown,
             Event::InviteCreated {
                 role: OrgRole::Member,
             },
@@ -651,7 +689,7 @@ mod tests {
 
     #[test]
     fn catalog_names_are_sorted_unique_and_dotted() {
-        assert_eq!(CATALOG.len(), 40);
+        assert_eq!(CATALOG.len(), 42);
         for pair in CATALOG.windows(2) {
             assert!(
                 pair[0].name < pair[1].name,
@@ -673,7 +711,7 @@ mod tests {
     #[test]
     fn every_variant_is_in_the_catalog() {
         let events = every_event();
-        assert_eq!(events.len(), 40);
+        assert_eq!(events.len(), 42);
         let mut names: Vec<&str> = events.iter().map(Event::name).collect();
         names.sort_unstable();
         let catalog: Vec<&str> = CATALOG.iter().map(|spec| spec.name).collect();
@@ -780,6 +818,14 @@ mod tests {
                 json!({}),
                 Event::AssistantPanelOpened,
             ),
+            ("first_run.shown", json!({}), Event::FirstRunShown),
+            (
+                "first_run.path_chosen",
+                json!({"path": "agent_prompt"}),
+                Event::FirstRunPathChosen {
+                    path: FirstRunPath::AgentPrompt,
+                },
+            ),
         ];
         for (name, properties, expected) in cases {
             assert_eq!(
@@ -842,10 +888,22 @@ mod tests {
             ("list_layout.changed", json!({"layout": "grid"})),
             ("theme.changed", json!({"theme": 1})),
             ("page.viewed", json!({"route": 5})),
+            ("first_run.path_chosen", json!({"path": "slack"})),
+            ("first_run.path_chosen", json!({"path": true})),
+            ("first_run.path_chosen", json!({})),
         ];
         for (name, properties) in cases {
             assert_eq!(parse_web(name, &props(properties)), None, "{name}");
         }
+    }
+
+    #[test]
+    fn first_run_paths_serialize_in_snake_case() {
+        assert_eq!(enum_value(FirstRunPath::Cli), json!("cli"));
+        assert_eq!(enum_value(FirstRunPath::AgentPrompt), json!("agent_prompt"));
+        assert_eq!(enum_value(FirstRunPath::Manual), json!("manual"));
+        assert_eq!(enum_value(FirstRunPath::Demo), json!("demo"));
+        assert_eq!(enum_value(FirstRunPath::Migration), json!("migration"));
     }
 
     #[test]
