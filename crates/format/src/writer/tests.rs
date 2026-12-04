@@ -2608,9 +2608,8 @@ fn streaming_pack_builder_is_bit_exact_with_in_memory_and_owned_writer() {
     writer.write_batch(&big_batch).unwrap();
     let (statam_c, w_stats, owned_pb) = writer.finish_into_inner().unwrap();
     assert_eq!(w_stats.pack_ids, vec![owned_pack_id]);
-    let owned_pb = owned_pb.unwrap();
-    assert!(owned_pb.chunk_count() > 0);
-    let (pack_c, p_stats) = owned_pb.finish_into_inner().unwrap();
+    let (pack_c, p_stats) = owned_pb.unwrap();
+    assert!(p_stats.chunk_count > 0);
     assert_eq!(p_stats.pack_id, owned_pack_id);
     assert!(p_stats.toc_stored_bytes > 0);
 
@@ -2666,7 +2665,7 @@ fn streaming_pack_builder_is_bit_exact_with_in_memory_and_owned_writer() {
     zero_writer.write_batch(&inline_batch).unwrap();
     let (zero_statam_c, zero_stats, zero_owned_pb) = zero_writer.finish_into_inner().unwrap();
     assert!(zero_stats.pack_ids.is_empty());
-    assert_eq!(zero_owned_pb.unwrap().chunk_count(), 0);
+    assert!(zero_owned_pb.is_none());
     let zero_reader =
         CetraReader::open(Arc::new(SliceReader::new(zero_statam_c.into_inner())), None).unwrap();
     zero_reader
@@ -3389,7 +3388,7 @@ fn cetra_writer_streams_to_non_seekable_writer() {
         writer.write_batch(&batch).unwrap();
         let (cetra_sink, cetra_stats, pack_opt) = writer.finish_into_inner().unwrap();
         assert_eq!(cetra_sink.0.len() as u64, cetra_stats.total_bytes);
-        let (pack_sink, pack_stats) = pack_opt.unwrap().finish_into_inner().unwrap();
+        let (pack_sink, pack_stats) = pack_opt.unwrap();
         assert_eq!(pack_sink.0.len() as u64, pack_stats.total_bytes);
 
         let hdr = FileHeader::decode(&cetra_sink.0[..FILE_HEADER_LEN]).unwrap();
@@ -6288,4 +6287,161 @@ fn hot_tail_soa_zstd_shrinks_wide_file_and_populates_l0_dir_len_and_pack_mask() 
         assert!(meta_nested.rg_dir[1].may_ref_pack(70));
         assert!(!meta_nested.rg_dir[1].may_ref_pack(2));
     }
+}
+
+#[test]
+fn owned_pack_emits_external_pack_hint_while_borrowed_and_empty_omit_it() {
+    use crate::format::{FLAG_HAS_PACK_HINTS, MAX_PACK_HINT_BLOOM_BYTES};
+
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("ts", PhysicalType::Int64, false),
+        FormatField::new("body", PhysicalType::Utf8, true),
+    ])
+    .unwrap();
+    let make_batch = |body_val: &str| {
+        DecodedBatch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Int64(vec![10, 20, 30, 40]), None)
+                        .unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices([
+                                body_val,
+                                &format!("{body_val}-row1"),
+                                &format!("{body_val}-row2"),
+                                &format!("{body_val}-row3"),
+                            ])
+                            .unwrap(),
+                        ),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+            ],
+            4,
+        )
+        .unwrap()
+    };
+
+    let big_payload = "hinted-external-payload-".repeat(200);
+    let big_batch = make_batch(&big_payload);
+    let mut opts = WriteOptions::new(WriteProfile::L1Compact);
+    opts.pack_mode = PackMode::External;
+    opts.payload_cols = vec!["body".to_owned()];
+
+    // 1. 1:1 owned external pack emits FLAG_HAS_PACK_HINTS and exact ExternalPackHint.
+    let owned_pack_id = [0x31u8; 16];
+    let owned_pb = ChunkPackBuilder::new_streaming(
+        owned_pack_id,
+        PackWriteOptions {
+            target_frame_raw_bytes: 2 * 1024,
+            ..PackWriteOptions::default()
+        },
+        std::io::Cursor::new(Vec::new()),
+    )
+    .unwrap();
+    let mut owned_writer = CetraWriter::new_with_owned_pack(
+        std::io::Cursor::new(Vec::new()),
+        Arc::clone(&schema),
+        opts.clone(),
+        Some(owned_pb),
+    )
+    .unwrap();
+    owned_writer.write_batch(&big_batch).unwrap();
+    let (cetra_cur, _wstats, meta, pack_opt) = owned_writer.finish_with_meta().unwrap();
+    let (pack_cur, pstats) = pack_opt.unwrap();
+    let pack_bytes = pack_cur.into_inner();
+    let cetra_bytes = cetra_cur.into_inner();
+
+    assert_ne!(meta.postscript.flags & FLAG_HAS_PACK_HINTS, 0);
+    let hint = meta
+        .pack_hint(owned_pack_id)
+        .expect("owned 1:1 pack must emit ExternalPackHint");
+    assert_eq!(hint.file_len, pstats.total_bytes);
+    assert_eq!(hint.file_len, pack_bytes.len() as u64);
+    assert_eq!(hint.toc_stored_len, pstats.toc_stored_bytes);
+    assert_eq!(hint.chunk_count, pstats.chunk_count);
+    assert_eq!(hint.ts03_off, pstats.trigram_section_off);
+    assert_eq!(hint.ts03_len, pstats.trigram_section_bytes);
+    assert_eq!(hint.dict_off, pstats.dict_section_off);
+    assert_eq!(hint.dict_len, pstats.dict_section_bytes);
+    assert_eq!(hint.has_edges, pstats.edge_table_bytes > 0);
+    let bloom = hint
+        .compact_trigram_bloom
+        .as_ref()
+        .expect("owned pack hint must carry compact trigram bloom");
+    assert!(bloom.as_bytes().len() <= MAX_PACK_HINT_BLOOM_BYTES);
+
+    let mut resolver = InMemoryPackResolver::new();
+    resolver.insert_bytes(owned_pack_id, pack_bytes).unwrap();
+    let reader = CetraReader::open(
+        Arc::new(SliceReader::new(cetra_bytes)),
+        Some(Arc::new(resolver)),
+    )
+    .unwrap();
+    assert_ne!(reader.meta().postscript.flags & FLAG_HAS_PACK_HINTS, 0);
+    assert_eq!(reader.meta().pack_hint(owned_pack_id), Some(hint));
+    reader.verify_full().unwrap();
+
+    // 2. 0-chunk owned pack returns None and omits FLAG_HAS_PACK_HINTS.
+    let inline_batch = make_batch("short");
+    let empty_pb = ChunkPackBuilder::new_streaming(
+        [0x32u8; 16],
+        PackWriteOptions::default(),
+        std::io::Cursor::new(Vec::new()),
+    )
+    .unwrap();
+    let mut empty_writer = CetraWriter::new_with_owned_pack(
+        std::io::Cursor::new(Vec::new()),
+        Arc::clone(&schema),
+        opts.clone(),
+        Some(empty_pb),
+    )
+    .unwrap();
+    empty_writer.write_batch(&inline_batch).unwrap();
+    let (empty_cur, _empty_stats, empty_meta, empty_pack) =
+        empty_writer.finish_with_meta().unwrap();
+    assert!(empty_pack.is_none());
+    assert_eq!(empty_meta.postscript.flags & FLAG_HAS_PACK_HINTS, 0);
+    assert!(empty_meta.schema_meta.pack_hints.is_empty());
+    assert!(empty_meta.pack_hint([0x32u8; 16]).is_none());
+    let empty_reader =
+        CetraReader::open(Arc::new(SliceReader::new(empty_cur.into_inner())), None).unwrap();
+    empty_reader.verify_full().unwrap();
+
+    // 3. Borrowed external pack (N:1) omits FLAG_HAS_PACK_HINTS and leaves pack_hints empty.
+    let borrowed_pack_id = [0x33u8; 16];
+    let mut borrowed_pb = ChunkPackBuilder::new(borrowed_pack_id, PackWriteOptions::default());
+    let mut borrowed_opts = opts;
+    borrowed_opts.pack_id = Some(borrowed_pack_id);
+    let mut borrowed_writer = CetraWriter::new(
+        std::io::Cursor::new(Vec::new()),
+        Arc::clone(&schema),
+        borrowed_opts,
+        Some(&mut borrowed_pb),
+    )
+    .unwrap();
+    borrowed_writer.write_batch(&big_batch).unwrap();
+    let (borrowed_cur, _bstats, borrowed_meta, borrowed_owned) =
+        borrowed_writer.finish_with_meta().unwrap();
+    assert!(borrowed_owned.is_none());
+    assert_eq!(borrowed_meta.postscript.flags & FLAG_HAS_PACK_HINTS, 0);
+    assert!(borrowed_meta.schema_meta.pack_hints.is_empty());
+    assert!(borrowed_meta.pack_hint(borrowed_pack_id).is_none());
+    let mut borrowed_pack_bytes = Vec::new();
+    borrowed_pb.finish(&mut borrowed_pack_bytes).unwrap();
+    let mut b_resolver = InMemoryPackResolver::new();
+    b_resolver
+        .insert_bytes(borrowed_pack_id, borrowed_pack_bytes)
+        .unwrap();
+    let b_reader = CetraReader::open(
+        Arc::new(SliceReader::new(borrowed_cur.into_inner())),
+        Some(Arc::new(b_resolver)),
+    )
+    .unwrap();
+    b_reader.verify_full().unwrap();
 }

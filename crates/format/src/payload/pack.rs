@@ -52,8 +52,8 @@ use crate::format::{
 };
 #[cfg(feature = "write")]
 use crate::format::{
-    FramedWriteInfo, PackDictCompressor, PackEncoderDict, compress_guarded,
-    write_framed_pack_frame, write_framed_pack_frame_with_compressor_min_savings,
+    FramedWriteInfo, MAX_PACK_HINT_BLOOM_BYTES, PackDictCompressor, PackEncoderDict,
+    compress_guarded, write_framed_pack_frame, write_framed_pack_frame_with_compressor_min_savings,
     write_framed_pack_frame_with_limit,
 };
 #[cfg(test)]
@@ -255,7 +255,7 @@ impl Default for PackWriteOptions {
 }
 
 /// Summary statistics emitted by [`ChunkPackBuilder::finish`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 #[cfg(feature = "write")]
 pub struct PackWriteStats {
     /// 128-bit pack identifier.
@@ -272,12 +272,48 @@ pub struct PackWriteStats {
     pub raw_chunk_bytes: u64,
     /// Total stored frame bytes (including `PF` headers, excluding padding).
     pub stored_frame_bytes: u64,
+    /// Byte offset of `TrigramSkipSection` (`0` when absent).
+    pub trigram_section_off: u64,
     /// Byte length of `TrigramSkipSection`.
     pub trigram_section_bytes: u32,
+    /// Byte offset of `DictSection` (`0` when absent).
+    pub dict_section_off: u64,
+    /// Byte length of `DictSection` (`0` when absent).
+    pub dict_section_bytes: u32,
     /// Byte length of `EdgeTable`.
     pub edge_table_bytes: u32,
     /// Stored byte length of Pack TOC + 112-byte Postscript.
     pub toc_stored_bytes: u32,
+    /// Compact folded pack trigram bloom filter (`<= 4 KiB`) when `TS03` pack bloom is present.
+    pub compact_trigram_bloom: Option<TrigramBloom>,
+}
+
+#[cfg(feature = "write")]
+impl fmt::Debug for PackWriteStats {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PackWriteStats")
+            .field("pack_id", &self.pack_id)
+            .field("total_bytes", &self.total_bytes)
+            .field("frame_count", &self.frame_count)
+            .field("chunk_count", &self.chunk_count)
+            .field("dedup_hits", &self.dedup_hits)
+            .field("raw_chunk_bytes", &self.raw_chunk_bytes)
+            .field("stored_frame_bytes", &self.stored_frame_bytes)
+            .field("trigram_section_off", &self.trigram_section_off)
+            .field("trigram_section_bytes", &self.trigram_section_bytes)
+            .field("dict_section_off", &self.dict_section_off)
+            .field("dict_section_bytes", &self.dict_section_bytes)
+            .field("edge_table_bytes", &self.edge_table_bytes)
+            .field("toc_stored_bytes", &self.toc_stored_bytes)
+            .field(
+                "compact_trigram_bloom_bytes",
+                &self
+                    .compact_trigram_bloom
+                    .as_ref()
+                    .map(|b| b.as_bytes().len()),
+            )
+            .finish()
+    }
 }
 
 #[derive(Default)]
@@ -1384,7 +1420,7 @@ impl<W: Write> ChunkPackBuilder<W> {
         };
         let mut posting_bytes = Vec::new();
         let mut trigram_section = Vec::new();
-        let (trigram_off, trigram_len, posting_len) = if let Some(builder) =
+        let (trigram_off, trigram_len, posting_len, compact_trigram_bloom) = if let Some(builder) =
             self.posting_builder.take()
         {
             let chunk_to_frame: Vec<u32> =
@@ -1412,7 +1448,7 @@ impl<W: Write> ChunkPackBuilder<W> {
                 self.options.write_threads,
             )?;
             if p_bytes.is_empty() || p_bytes.len() > MAX_POSTING_INDEX_BYTES {
-                (0u64, 0u32, 0u32)
+                (0u64, 0u32, 0u32, None)
             } else {
                 let edge_bytes: usize = if self.track_boundary_chunks && !self.has_any_boundary {
                     0
@@ -1544,7 +1580,7 @@ impl<W: Write> ChunkPackBuilder<W> {
                 }
 
                 if raw_body.len() > MAX_BLOOM_BYTES {
-                    (0u64, 0u32, 0u32)
+                    (0u64, 0u32, 0u32, None)
                 } else {
                     let uncompressed_body_len =
                         u32::try_from(raw_body.len()).map_err(|_| FormatError::BoundsExceeded {
@@ -1575,7 +1611,7 @@ impl<W: Write> ChunkPackBuilder<W> {
                             reason: "TS03 trigram section size overflow",
                         })?;
                     if total_len > MAX_BLOOM_BYTES {
-                        (0u64, 0u32, 0u32)
+                        (0u64, 0u32, 0u32, None)
                     } else {
                         let tri_len =
                             u32::try_from(total_len).map_err(|_| FormatError::BoundsExceeded {
@@ -1586,6 +1622,11 @@ impl<W: Write> ChunkPackBuilder<W> {
                                 reason: "PB02 posting index exceeds u32",
                             }
                         })?;
+                        let compact_bloom = if let Some(ref bloom) = pack_bloom {
+                            Some(bloom.fold_to(MAX_PACK_HINT_BLOOM_BYTES)?)
+                        } else {
+                            None
+                        };
                         trigram_section.reserve(total_len);
                         trigram_section.extend_from_slice(&PACK_TRIGRAM_V3_MAGIC);
                         trigram_section.extend_from_slice(&ts_flags.to_le_bytes());
@@ -1606,12 +1647,12 @@ impl<W: Write> ChunkPackBuilder<W> {
                         cur_off = cur_off.saturating_add(u64::from(post_len));
                         let tri_off = cur_off;
                         cur_off = cur_off.saturating_add(u64::from(tri_len));
-                        (tri_off, tri_len, post_len)
+                        (tri_off, tri_len, post_len, compact_bloom)
                     }
                 }
             }
         } else {
-            (0u64, 0u32, 0u32)
+            (0u64, 0u32, 0u32, None)
         };
 
         // 4. DictSection (optional `PF`-framed Zstd dictionary)
@@ -1753,9 +1794,13 @@ impl<W: Write> ChunkPackBuilder<W> {
                 dedup_hits: self.dedup_hits,
                 raw_chunk_bytes: self.raw_chunk_bytes,
                 stored_frame_bytes: self.stored_frame_bytes,
+                trigram_section_off: trigram_off,
                 trigram_section_bytes: trigram_len,
+                dict_section_off: dict_off,
+                dict_section_bytes: dict_len,
                 edge_table_bytes: edge_table_len,
                 toc_stored_bytes: toc_stored_len,
+                compact_trigram_bloom,
             },
         ))
     }

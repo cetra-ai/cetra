@@ -7492,6 +7492,7 @@ mod tests {
             pack_paths: Vec::new(),
             arrow_schema_ipc: None,
             shredded_structs: Vec::new(),
+            pack_hints: Vec::new(),
         };
         let sb = encode_schema(&schema_meta).unwrap();
         let cd0 = crate::format::ColumnDirEntry {

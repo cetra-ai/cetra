@@ -1687,6 +1687,7 @@ pub(crate) mod tests {
             pack_paths: Vec::new(),
             arrow_schema_ipc: None,
             shredded_structs: Vec::new(),
+            pack_hints: Vec::new(),
         };
         write(
             "seed-15-lowlevel-schema",

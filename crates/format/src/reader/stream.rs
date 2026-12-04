@@ -1539,7 +1539,7 @@ mod tests {
                     .unwrap();
             writer.write_batch(&batch).unwrap();
             let (statam_cursor, _stats, owned_pack) = writer.finish_into_inner().unwrap();
-            let (pack_cursor, _pstats) = owned_pack.unwrap().finish_into_inner().unwrap();
+            let (pack_cursor, _pstats) = owned_pack.unwrap();
             (
                 statam_cursor.into_inner(),
                 Some((pack_id, pack_cursor.into_inner())),
@@ -1988,7 +1988,7 @@ mod tests {
                 .unwrap();
         writer.write_batch(&batch).unwrap();
         let (statam_cursor, _, owned_pack) = writer.finish_into_inner().unwrap();
-        let (pack_cursor, _) = owned_pack.unwrap().finish_into_inner().unwrap();
+        let (pack_cursor, _) = owned_pack.unwrap();
         let statam_bytes = statam_cursor.into_inner();
         let pack_bytes = pack_cursor.into_inner();
 

@@ -23,7 +23,7 @@ use crate::bitmap::Bitmap;
 use crate::codec::WriteProfile;
 use crate::column::{DecodedBatch, DecodedColumn, DecodedFlat, DecodedFlatColumn};
 use crate::error::FormatError;
-use crate::payload::pack::ChunkPackBuilder;
+use crate::payload::pack::{ChunkPackBuilder, PackWriteStats};
 use crate::reader::CetraFileMeta;
 use crate::types::{FormatField, FormatSchema, PhysicalType, ScalarValue};
 use crate::writer::{
@@ -575,19 +575,19 @@ impl<'a, W: Write, PW: Write> ArrowCetraWriter<'a, W, PW> {
         self.into_inner_writer()?.finish()
     }
 
-    /// Finishes the file and returns `(out, stats, owned_pack_builder)`.
+    /// Finishes the file and returns `(out, stats, owned_pack)`.
     #[allow(clippy::type_complexity)]
     pub fn finish_into_inner(
         self,
-    ) -> Result<(W, WriteStats, Option<ChunkPackBuilder<PW>>), FormatError> {
+    ) -> Result<(W, WriteStats, Option<(PW, PackWriteStats)>), FormatError> {
         self.into_inner_writer()?.finish_into_inner()
     }
 
-    /// Finishes the file and returns `(out, stats, file_meta, owned_pack_builder)`.
+    /// Finishes the file and returns `(out, stats, file_meta, owned_pack)`.
     #[allow(clippy::type_complexity)]
     pub fn finish_with_meta(
         self,
-    ) -> Result<(W, WriteStats, CetraFileMeta, Option<ChunkPackBuilder<PW>>), FormatError> {
+    ) -> Result<(W, WriteStats, CetraFileMeta, Option<(PW, PackWriteStats)>), FormatError> {
         self.into_inner_writer()?.finish_with_meta()
     }
 }
@@ -1684,10 +1684,8 @@ mod tests {
             writer.write_batch(batch).unwrap();
         }
         let (bytes, _stats, owned) = writer.finish_into_inner().unwrap();
-        let owned = owned.unwrap();
-        assert_eq!(owned.pack_id(), pack_id);
-        let mut pack_bytes = Vec::new();
-        owned.finish(&mut pack_bytes).unwrap();
+        let (pack_cursor, _pstats) = owned.unwrap();
+        let pack_bytes = pack_cursor.into_inner();
         let pack = Some((pack_id, pack_bytes));
         let got = sync_reader(&bytes, pack_ref(&pack))
             .scan(&ScanRequest::default())
@@ -1867,9 +1865,8 @@ mod tests {
 
         let (bytes, _stats, meta, owned) = writer.finish_with_meta().unwrap();
         assert_eq!(meta.schema_meta.pack_ids, vec![pack_id]);
-        let owned = owned.unwrap();
-        let mut pack_bytes = Vec::new();
-        owned.finish(&mut pack_bytes).unwrap();
+        let (pack_cursor, _pstats) = owned.unwrap();
+        let pack_bytes = pack_cursor.into_inner();
         let pack = Some((pack_id, pack_bytes));
         let got = sync_reader(&bytes, pack_ref(&pack))
             .scan(&ScanRequest::default())
@@ -1935,9 +1932,9 @@ mod tests {
         let (bytes, _, _) = full.finish_into_inner().unwrap();
         let total = bytes.len();
 
-        // One byte short: every batch is accepted, and the footer's write fails in `finish`.
+        // 16 bytes short: every batch is accepted, and the footer's write fails in `finish`.
         let sink = LimitedSink {
-            limit: total - 1,
+            limit: total.saturating_sub(16),
             written: 0,
         };
         let mut writer = ArrowCetraWriter::new(sink, Arc::clone(&schema), opts(), None).unwrap();

@@ -15,7 +15,7 @@ use cetra_column::{
 use cetra_core::schema::{scores, spans, traces};
 use cetra_format::{
     CetraFileMeta, CetraReader, CetraWriter, ChunkPackBuilder, ChunkPackReader, FormatError,
-    Predicate, ScanRequest, TaskExecutor, WriteProfile, ZonePred, ZoneValue,
+    PackWriteStats, Predicate, ScanRequest, TaskExecutor, WriteProfile, ZonePred, ZoneValue,
 };
 use cetra_query::Expr;
 use cetra_query::exec::{SortKey, compare_rows};
@@ -488,7 +488,7 @@ impl<W: Write + Send, PW: Write + Send + 'static> BatchFileWriter<W, PW> {
     #[allow(clippy::type_complexity)]
     pub(crate) fn finish(
         self,
-    ) -> Result<(W, FileSummary, Option<ChunkPackBuilder<PW>>), FileWriteError> {
+    ) -> Result<(W, FileSummary, Option<(PW, PackWriteStats)>), FileWriteError> {
         let bounds = self
             .bounds
             .ok_or_else(|| FileWriteError::invalid("empty file"))?;
@@ -1158,9 +1158,8 @@ mod tests {
                 .unwrap();
         writer.write(&span_rows(&[big])).unwrap();
         let (statam_cursor, _summary, pb_opt) = writer.finish().unwrap();
-        let pb = pb_opt.unwrap();
-        assert!(pb.chunk_count() > 0);
-        let (pack_cursor, pstats) = pb.finish_into_inner().unwrap();
+        let (pack_cursor, pstats) = pb_opt.unwrap();
+        assert!(pstats.chunk_count > 0);
         assert!(pstats.toc_stored_bytes > 0);
         let back = read_stored_statam(
             Bytes::from(statam_cursor.into_inner()),
@@ -1183,7 +1182,7 @@ mod tests {
                 .unwrap();
         writer2.write(&span_rows(&[small])).unwrap();
         let (_statam_cursor2, _summary2, pb_opt2) = writer2.finish().unwrap();
-        assert_eq!(pb_opt2.unwrap().chunk_count(), 0);
+        assert!(pb_opt2.is_none());
     }
 
     #[test]
@@ -1330,7 +1329,7 @@ mod tests {
                 .unwrap();
         writer.write(&span_rows(&[big])).unwrap();
         let (st_buf, summary, pb_opt) = writer.finish().unwrap();
-        let (pk_buf, pstats) = pb_opt.unwrap().finish_into_inner().unwrap();
+        let (pk_buf, pstats) = pb_opt.unwrap();
         let st_bytes = Bytes::from(st_buf.into_inner());
         let pk_bytes = Bytes::from(pk_buf.into_inner());
         let st_path = "tables/spans/l1.cetra";

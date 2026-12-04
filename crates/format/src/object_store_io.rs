@@ -1828,7 +1828,7 @@ mod tests {
                     .unwrap();
                     writer.write_batch(&batch).unwrap();
                     let (cetra, _stats, owned_pack) = writer.finish_into_inner().unwrap();
-                    let (pack, _pack_stats) = owned_pack.unwrap().finish_into_inner().unwrap();
+                    let (pack, _pack_stats) = owned_pack.unwrap();
                     (cetra.into_inner(), Some(pack.into_inner()))
                 }
             }
@@ -1984,7 +1984,7 @@ mod tests {
                     .unwrap();
             writer.write_batch(&batch).unwrap();
             let (cetra_cur, _stats, owned_pack) = writer.finish_into_inner().unwrap();
-            let (pack_cur, _pack_stats) = owned_pack.unwrap().finish_into_inner().unwrap();
+            let (pack_cur, _pack_stats) = owned_pack.unwrap();
             let cetra_bytes = cetra_cur.into_inner();
             let pack_bytes = pack_cur.into_inner();
             assert!(

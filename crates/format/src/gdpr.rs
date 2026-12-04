@@ -12,9 +12,9 @@ use crate::codec::WriteProfile;
 use crate::column::{DecodedBatch, DecodedColumn};
 use crate::format::{
     COL_FLAG_IS_PAYLOAD_REFS, COL_FLAG_IS_SHREDDED_SUBCOL, COL_FLAG_IS_VARLEN_CHILD, ChunkLoc,
-    Codec, Encoding, FLAG_L1_COMPACT, LocalityGroup, MAX_BATCH_DECODED_BYTES, PACK_FLAG_HAS_DICT,
-    PACK_FLAG_HAS_POSTING, PACK_FLAG_HAS_TRIGRAM, PACK_FLAG_TOC_LZ4, PACK_FLAG_TOC_ZSTD,
-    PACK_FRAME_FLAG_USES_DICT,
+    Codec, Encoding, ExternalPackHint, FLAG_L1_COMPACT, LocalityGroup, MAX_BATCH_DECODED_BYTES,
+    PACK_FLAG_HAS_DICT, PACK_FLAG_HAS_POSTING, PACK_FLAG_HAS_TRIGRAM, PACK_FLAG_TOC_LZ4,
+    PACK_FLAG_TOC_ZSTD, PACK_FRAME_FLAG_USES_DICT,
 };
 use crate::hooks::CancelFlag;
 use crate::io::{RangeReader, SubRangeReader};
@@ -475,6 +475,9 @@ where
         }
     } else {
         writer.set_pack_ids(written_pack_id.into_iter().collect());
+        if let Some(ref stats) = pack_stats {
+            writer.set_pack_hints(vec![ExternalPackHint::from_pack_stats(stats)]);
+        }
     }
 
     for (rg_idx, (surviving_mask, surv_cnt)) in rg_surviving_masks
@@ -751,6 +754,9 @@ pub fn repack_l1_cetra_preserving_packs<W: Write>(
             None::<ChunkPackBuilder>,
         )?;
         w.set_pack_ids(meta.schema_meta.pack_ids.clone());
+        if !meta.schema_meta.pack_hints.is_empty() {
+            w.set_pack_hints(meta.schema_meta.pack_hints.clone());
+        }
         w
     };
 
@@ -3432,7 +3438,7 @@ mod tests {
         .unwrap();
         writer.write_batch(&batch).unwrap();
         let (old_statam_cursor, _, owned_pack) = writer.finish_into_inner().unwrap();
-        let (old_pack_cursor, _) = owned_pack.unwrap().finish_into_inner().unwrap();
+        let (old_pack_cursor, _) = owned_pack.unwrap();
         let old_statam_bytes = old_statam_cursor.into_inner();
         let old_pack_bytes = old_pack_cursor.into_inner();
 
@@ -3636,7 +3642,7 @@ mod tests {
         .unwrap();
         writer.write_batch(&batch).unwrap();
         let (old_statam_c, _, owned_pack) = writer.finish_into_inner().unwrap();
-        let (old_pack_c, _) = owned_pack.unwrap().finish_into_inner().unwrap();
+        let (old_pack_c, _) = owned_pack.unwrap();
 
         let (new_statam_c, _pack_out, stats) = gdpr_rewrite_single_file_streaming(
             Arc::new(SliceReader::new(old_statam_c.into_inner())),

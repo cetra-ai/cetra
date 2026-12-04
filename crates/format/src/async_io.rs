@@ -1325,7 +1325,7 @@ mod tests {
                     .unwrap();
                     writer.write_batch(&batch).unwrap();
                     let (cetra, _stats, owned_pack) = writer.finish_into_inner().unwrap();
-                    let (pack, _pack_stats) = owned_pack.unwrap().finish_into_inner().unwrap();
+                    let (pack, _pack_stats) = owned_pack.unwrap();
                     Fixture {
                         bytes: cetra.into_inner(),
                         pack: Some((pack_id, pack.into_inner())),

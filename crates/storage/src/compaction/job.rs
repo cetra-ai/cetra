@@ -599,7 +599,6 @@ impl Compactor {
                 };
                 let pack_file = std::io::BufWriter::with_capacity(1 << 20, pack_file);
                 let pack_id = *pack_uuid.as_bytes();
-                let pack_executor = write_parallel.executor.clone();
                 let pack_opts = PackWriteOptions {
                     write_threads: write_parallel.write_threads.clamp(1, 12),
                     ..PackWriteOptions::default()
@@ -661,22 +660,18 @@ impl Compactor {
                     rows,
                 } = merged;
                 let finished = tokio::task::spawn_blocking(move || {
-                    let (file, summary, pb_opt) = writer.finish()?;
+                    let (file, summary, pack_opt) = writer.finish()?;
                     let file = file
                         .into_inner()
                         .map_err(|e| FileWriteError::format(FormatError::Io(e.into_error())))?;
-                    let pack_done = match pb_opt {
-                        Some(pb) if pb.chunk_count() > 0 => {
-                            let _exec_guard =
-                                cetra_format::enter_executor_scope(pack_executor.as_ref());
-                            let (pf, pstats) =
-                                pb.finish_into_inner().map_err(FileWriteError::format)?;
+                    let pack_done = match pack_opt {
+                        Some((pf, pstats)) => {
                             let pf = pf.into_inner().map_err(|e| {
                                 FileWriteError::format(FormatError::Io(e.into_error()))
                             })?;
                             Some((pf, pstats))
                         }
-                        _ => None,
+                        None => None,
                     };
                     Ok::<_, CompactionError>((file, summary, pack_done))
                 })

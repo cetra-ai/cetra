@@ -3748,11 +3748,9 @@ pub(crate) mod tests {
             BatchFileWriter::new_with_pack(FileTable::Spans, 1, Cursor::new(Vec::new()), Some(pb))
                 .unwrap();
         writer.write(batch).unwrap();
-        let (statam_cursor, summary, pb_opt) = writer.finish().unwrap();
+        let (statam_cursor, summary, pack_opt) = writer.finish().unwrap();
         let statam_bytes = Bytes::from(statam_cursor.into_inner());
-        let pb = pb_opt.unwrap();
-        let pack_meta = if pb.chunk_count() > 0 {
-            let (pack_cursor, pstats) = pb.finish_into_inner().unwrap();
+        let pack_meta = if let Some((pack_cursor, pstats)) = pack_opt {
             let pack_bytes = Bytes::from(pack_cursor.into_inner());
             store
                 .put(

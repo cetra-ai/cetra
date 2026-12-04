@@ -17,12 +17,13 @@ use crate::format::{
     COL_FLAG_BLOOM_IN_HOT_TAIL, COL_FLAG_DICT_IN_HOT_TAIL, COL_FLAG_DICT_SORTED,
     COL_FLAG_HAS_FILE_DICT, COL_FLAG_IS_PAYLOAD_REFS, COL_FLAG_IS_SHREDDED_SUBCOL,
     COL_FLAG_IS_VARLEN_CHILD, COLUMN_DIR_ENTRY_LEN, Codec, ColumnDirEntry, DEFAULT_TAIL_HINT,
-    Encoding, FILE_HEADER_LEN, FLAG_EMBEDDED_PACK, FLAG_HAS_PACK_PATHS, FLAG_HAS_PACK_REFS,
-    FLAG_HAS_SHREDDED_STRUCTS, FLAG_HOT_TAIL_LZ4, FLAG_HOT_TAIL_ZSTD, FLAG_L1_COMPACT, FileHeader,
-    FileSchemaMeta, LAZY_INDEX_ENTRY_LEN, LazyIndexEntry, LazyIndexKind, LocalityGroup,
-    MAX_BATCH_DECODED_BYTES, MAX_CHUNK_ROW_INDEX_BYTES, MAX_CR01_HEADER_BYTES, MAX_HOT_TAIL_BYTES,
-    MAX_NESTING_DEPTH, PACK_HEADER_LEN, PACK_POSTSCRIPT_LEN, POSTSCRIPT_LEN, Postscript,
-    RowGroupEntry, STATIC_FILE_FLAGS, ShreddedStructDir, ShreddedStructField, decode_block_dir_soa,
+    Encoding, ExternalPackHint, FILE_HEADER_LEN, FLAG_EMBEDDED_PACK, FLAG_HAS_PACK_HINTS,
+    FLAG_HAS_PACK_PATHS, FLAG_HAS_PACK_REFS, FLAG_HAS_SHREDDED_STRUCTS, FLAG_HOT_TAIL_LZ4,
+    FLAG_HOT_TAIL_ZSTD, FLAG_L1_COMPACT, FileHeader, FileSchemaMeta, LAZY_INDEX_ENTRY_LEN,
+    LazyIndexEntry, LazyIndexKind, LocalityGroup, MAX_BATCH_DECODED_BYTES,
+    MAX_CHUNK_ROW_INDEX_BYTES, MAX_CR01_HEADER_BYTES, MAX_HOT_TAIL_BYTES, MAX_NESTING_DEPTH,
+    PACK_HEADER_LEN, PACK_POSTSCRIPT_LEN, POSTSCRIPT_LEN, Postscript, RowGroupEntry,
+    STATIC_FILE_FLAGS, ShreddedStructDir, ShreddedStructField, decode_block_dir_soa,
     decode_rg_dir_soa, decode_schema_with_flags, decompress_checked,
 };
 use crate::io::{RangeReader, SubRangeReader};
@@ -469,10 +470,20 @@ pub(crate) fn cetra_open_prefix(
             reason: "FLAG_HAS_PACK_PATHS requires FLAG_HAS_PACK_REFS",
         });
     }
+    if (ps.flags & FLAG_HAS_PACK_HINTS) != 0 && (ps.flags & FLAG_HAS_PACK_REFS) == 0 {
+        return Err(FormatError::Corrupt {
+            reason: "FLAG_HAS_PACK_HINTS requires FLAG_HAS_PACK_REFS",
+        });
+    }
     if (ps.flags & FLAG_EMBEDDED_PACK) != 0 {
         if (ps.flags & FLAG_HAS_PACK_PATHS) != 0 {
             return Err(FormatError::Corrupt {
                 reason: "FLAG_EMBEDDED_PACK and FLAG_HAS_PACK_PATHS are mutually exclusive",
+            });
+        }
+        if (ps.flags & FLAG_HAS_PACK_HINTS) != 0 {
+            return Err(FormatError::Corrupt {
+                reason: "FLAG_EMBEDDED_PACK and FLAG_HAS_PACK_HINTS are mutually exclusive",
             });
         }
         if (ps.flags & FLAG_HAS_PACK_REFS) == 0 {
@@ -1261,6 +1272,15 @@ impl CetraFileMeta {
                 .saturating_add(size_of::<String>())
                 .saturating_add(p.len());
         }
+        for hint in &self.schema_meta.pack_hints {
+            total = total
+                .saturating_add(size_of::<ExternalPackHint>())
+                .saturating_add(
+                    hint.compact_trigram_bloom
+                        .as_ref()
+                        .map_or(0, |b| b.as_bytes().len()),
+                );
+        }
         if let Some(ref ipc) = self.schema_meta.arrow_schema_ipc {
             total = total.saturating_add(ipc.len());
         }
@@ -1358,6 +1378,16 @@ impl CetraFileMeta {
     /// Returns `true` when this file embeds a self-contained `.ctpk` pack.
     pub fn has_embedded_pack(&self) -> bool {
         self.schema_meta.embedded_pack.is_some()
+    }
+
+    /// Returns the optional 1:1 [`ExternalPackHint`] recorded for `pack_id`, if present.
+    pub fn pack_hint(&self, pack_id: [u8; 16]) -> Option<&ExternalPackHint> {
+        let idx = self
+            .schema_meta
+            .pack_ids
+            .iter()
+            .position(|&id| id == pack_id)?;
+        self.schema_meta.pack_hints.get(idx)
     }
 
     /// Decodes (and caches) a Hot-Tail-resident SBBF bloom index (`BF01`/`BF02`) for physical column `pidx`, if present.

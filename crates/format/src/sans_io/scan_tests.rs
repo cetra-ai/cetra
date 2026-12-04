@@ -290,7 +290,7 @@ pub(crate) fn build_fixture_with(
                 .unwrap();
         writer.write_batch(&batch).unwrap();
         let (statam_cursor, _stats, owned_pack) = writer.finish_into_inner().unwrap();
-        let (pack_cursor, _pstats) = owned_pack.unwrap().finish_into_inner().unwrap();
+        let (pack_cursor, _pstats) = owned_pack.unwrap();
         Fixture {
             bytes: statam_cursor.into_inner(),
             pack: Some((pack_id, pack_cursor.into_inner())),

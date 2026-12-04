@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use crate::FormatError;
 use crate::simd::bitpack::{zigzag_decode_i64, zigzag_encode_i64};
+use crate::simd::trigram::{MIN_TRIGRAM_BLOOM_BYTES, TrigramBloom};
 use crate::types::{
     FormatField, FormatSchema, MAX_FIXED_BINARY_WIDTH, MAX_FIXED_LIST_LEN, MAX_TZ_BYTES,
     PhysicalType, TimeUnit,
@@ -115,6 +116,14 @@ pub const FLAG_HAS_ARROW_SCHEMA: u16 = 0x0100;
 pub const FLAG_HAS_SHREDDED_STRUCTS: u16 = 0x0200;
 /// Hot Tail body is Zstd compressed.
 pub const FLAG_HOT_TAIL_ZSTD: u16 = 0x0400;
+/// File carries optional 1:1 external `.ctpk` trailer hints + compact trigram filter parallel to `pack_ids`.
+pub const FLAG_HAS_PACK_HINTS: u16 = 0x0800;
+/// Maximum byte size of an optional folded pack trigram bloom embedded in [`ExternalPackHint`].
+pub const MAX_PACK_HINT_BLOOM_BYTES: usize = 4 * 1024;
+/// Bitmask in [`ExternalPackHint`] serialized `flags` byte: pack has a non-empty `EdgeTable`.
+const PACK_HINT_FLAG_HAS_EDGES: u8 = 0x01;
+/// Fixed serialized header bytes per [`ExternalPackHint`] entry before optional bloom bytes.
+const PACK_HINT_FIXED_LEN: usize = 43;
 /// Mask of all recognized `.cetra` file flags in v1.
 pub const KNOWN_FILE_FLAGS: u16 = FLAG_ENCRYPTED
     | FLAG_L1_COMPACT
@@ -126,7 +135,8 @@ pub const KNOWN_FILE_FLAGS: u16 = FLAG_ENCRYPTED
     | FLAG_HAS_PACK_PATHS
     | FLAG_HAS_ARROW_SCHEMA
     | FLAG_HAS_SHREDDED_STRUCTS
-    | FLAG_HOT_TAIL_ZSTD;
+    | FLAG_HOT_TAIL_ZSTD
+    | FLAG_HAS_PACK_HINTS;
 /// Static `.cetra` file flags known before streaming starts (mirrored in [`FileHeader::flags`]).
 pub const STATIC_FILE_FLAGS: u16 = FLAG_ENCRYPTED | FLAG_L1_COMPACT;
 /// Dynamic `.cetra` file flags finalized at EOF (present only in [`Postscript::flags`]).
@@ -138,7 +148,8 @@ pub const DYNAMIC_FILE_FLAGS: u16 = FLAG_HAS_PACK_REFS
     | FLAG_HAS_PACK_PATHS
     | FLAG_HAS_ARROW_SCHEMA
     | FLAG_HAS_SHREDDED_STRUCTS
-    | FLAG_HOT_TAIL_ZSTD;
+    | FLAG_HOT_TAIL_ZSTD
+    | FLAG_HAS_PACK_HINTS;
 
 // --- Pack flags ---
 
@@ -2743,6 +2754,157 @@ pub struct ShreddedStructDir {
     pub children: Vec<ShreddedStructField>,
 }
 
+/// Optional 1:1 external `.ctpk` trailer hint + compact pack trigram filter stored in [`FileSchemaMeta`].
+#[derive(Clone, PartialEq, Eq)]
+pub struct ExternalPackHint {
+    /// Total `.ctpk` file length in bytes.
+    pub file_len: u64,
+    /// Stored byte length of the Pack TOC + 112-byte Postscript.
+    pub toc_stored_len: u32,
+    /// Total number of chunks in the `.ctpk` pack.
+    pub chunk_count: u32,
+    /// Byte offset of `TS03` trigram skip section (`0` when absent).
+    pub ts03_off: u64,
+    /// Byte length of `TS03` trigram skip section (`0` when absent).
+    pub ts03_len: u32,
+    /// Byte offset of `DictSection` (`0` when absent).
+    pub dict_off: u64,
+    /// Byte length of `DictSection` (`0` when absent).
+    pub dict_len: u32,
+    /// Whether the `.ctpk` pack contains a non-empty `EdgeTable`.
+    pub has_edges: bool,
+    /// Optional folded compact trigram bloom filter (`<= MAX_PACK_HINT_BLOOM_BYTES`).
+    pub compact_trigram_bloom: Option<TrigramBloom>,
+}
+
+impl fmt::Debug for ExternalPackHint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExternalPackHint")
+            .field("file_len", &self.file_len)
+            .field("toc_stored_len", &self.toc_stored_len)
+            .field("chunk_count", &self.chunk_count)
+            .field("ts03_off", &self.ts03_off)
+            .field("ts03_len", &self.ts03_len)
+            .field("dict_off", &self.dict_off)
+            .field("dict_len", &self.dict_len)
+            .field("has_edges", &self.has_edges)
+            .field(
+                "compact_trigram_bloom_bytes",
+                &self
+                    .compact_trigram_bloom
+                    .as_ref()
+                    .map(|b| b.as_bytes().len()),
+            )
+            .finish()
+    }
+}
+
+impl ExternalPackHint {
+    /// Builds an [`ExternalPackHint`] from finalized `.ctpk` [`PackWriteStats`].
+    #[cfg(feature = "write")]
+    pub fn from_pack_stats(stats: &crate::payload::pack::PackWriteStats) -> Self {
+        Self {
+            file_len: stats.total_bytes,
+            toc_stored_len: stats.toc_stored_bytes,
+            chunk_count: stats.chunk_count,
+            ts03_off: stats.trigram_section_off,
+            ts03_len: stats.trigram_section_bytes,
+            dict_off: stats.dict_section_off,
+            dict_len: stats.dict_section_bytes,
+            has_edges: stats.edge_table_bytes > 0,
+            compact_trigram_bloom: stats.compact_trigram_bloom.clone(),
+        }
+    }
+}
+
+fn validate_external_pack_hint(hint: &ExternalPackHint) -> Result<(), FormatError> {
+    if (hint.toc_stored_len as usize) < PACK_POSTSCRIPT_LEN {
+        return Err(FormatError::Corrupt {
+            reason: "pack hint toc_stored_len smaller than PACK_POSTSCRIPT_LEN",
+        });
+    }
+    if (hint.toc_stored_len as usize) > MAX_HOT_TAIL_BYTES {
+        return Err(FormatError::BoundsExceeded {
+            reason: "pack hint toc_stored_len exceeds MAX_HOT_TAIL_BYTES",
+        });
+    }
+    let min_file_len = (PACK_HEADER_LEN as u64) + u64::from(hint.toc_stored_len);
+    if hint.file_len < min_file_len {
+        return Err(FormatError::Corrupt {
+            reason: "pack hint file_len smaller than header + TOC",
+        });
+    }
+    let data_end = hint.file_len - u64::from(hint.toc_stored_len);
+    if (hint.chunk_count as usize) > MAX_PACK_CHUNKS {
+        return Err(FormatError::BoundsExceeded {
+            reason: "pack hint chunk_count exceeds MAX_PACK_CHUNKS",
+        });
+    }
+    if (hint.ts03_len as usize) > MAX_BLOOM_BYTES {
+        return Err(FormatError::BoundsExceeded {
+            reason: "pack hint ts03_len exceeds MAX_BLOOM_BYTES",
+        });
+    }
+    if (hint.dict_len as usize) > MAX_PACK_DICT_BYTES + 1024 {
+        return Err(FormatError::BoundsExceeded {
+            reason: "pack hint dict_len exceeds MAX_PACK_DICT_BYTES + 1024",
+        });
+    }
+    if hint.ts03_len == 0 {
+        if hint.ts03_off != 0 {
+            return Err(FormatError::Corrupt {
+                reason: "pack hint ts03_off must be 0 when ts03_len is 0",
+            });
+        }
+    } else if hint.ts03_off < PACK_HEADER_LEN as u64
+        || hint
+            .ts03_off
+            .checked_add(u64::from(hint.ts03_len))
+            .is_none_or(|end| end > data_end)
+    {
+        return Err(FormatError::Corrupt {
+            reason: "pack hint ts03 range outside pack data bounds",
+        });
+    }
+    if hint.dict_len == 0 {
+        if hint.dict_off != 0 {
+            return Err(FormatError::Corrupt {
+                reason: "pack hint dict_off must be 0 when dict_len is 0",
+            });
+        }
+    } else if hint.dict_off < PACK_HEADER_LEN as u64
+        || hint
+            .dict_off
+            .checked_add(u64::from(hint.dict_len))
+            .is_none_or(|end| end > data_end)
+    {
+        return Err(FormatError::Corrupt {
+            reason: "pack hint dict range outside pack data bounds",
+        });
+    }
+    if let Some(ref bloom) = hint.compact_trigram_bloom {
+        if hint.ts03_len == 0 {
+            return Err(FormatError::Corrupt {
+                reason: "pack hint compact_trigram_bloom present with zero ts03_len",
+            });
+        }
+        let blen = bloom.as_bytes().len();
+        if blen > MAX_PACK_HINT_BLOOM_BYTES {
+            return Err(FormatError::BoundsExceeded {
+                reason: "pack hint compact_trigram_bloom exceeds MAX_PACK_HINT_BLOOM_BYTES",
+            });
+        }
+        if !(MIN_TRIGRAM_BLOOM_BYTES..=MAX_PACK_HINT_BLOOM_BYTES).contains(&blen)
+            || !blen.is_power_of_two()
+        {
+            return Err(FormatError::Corrupt {
+                reason: "invalid pack hint compact_trigram_bloom length",
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Complete decoded Schema & Table Metadata section (`schema_off..schema_off + schema_len`).
 #[derive(Clone, PartialEq, Eq)]
 pub struct FileSchemaMeta {
@@ -2764,6 +2926,8 @@ pub struct FileSchemaMeta {
     pub arrow_schema_ipc: Option<Vec<u8>>,
     /// Shredded struct directories (encoded strictly when `FLAG_HAS_SHREDDED_STRUCTS` is set).
     pub shredded_structs: Vec<ShreddedStructDir>,
+    /// Present iff `FLAG_HAS_PACK_HINTS` is set: 1:1 external `.ctpk` hints parallel to `pack_ids`.
+    pub pack_hints: Vec<ExternalPackHint>,
 }
 
 impl fmt::Debug for FileSchemaMeta {
@@ -2781,6 +2945,7 @@ impl fmt::Debug for FileSchemaMeta {
                 &self.arrow_schema_ipc.as_ref().map(Vec::len),
             )
             .field("shredded_structs_len", &self.shredded_structs.len())
+            .field("pack_hints_len", &self.pack_hints.len())
             .finish()
     }
 }
@@ -2889,6 +3054,21 @@ pub fn encode_schema(meta: &FileSchemaMeta) -> Result<Vec<u8>, FormatError> {
         }
         for path in &meta.pack_paths {
             validate_relative_pack_path(path)?;
+        }
+    }
+    if !meta.pack_hints.is_empty() {
+        if meta.embedded_pack.is_some() {
+            return Err(FormatError::SchemaMismatch {
+                reason: "embedded_pack and pack_hints are mutually exclusive",
+            });
+        }
+        if meta.pack_hints.len() != meta.pack_ids.len() {
+            return Err(FormatError::SchemaMismatch {
+                reason: "pack_hints length must match pack_ids length",
+            });
+        }
+        for hint in &meta.pack_hints {
+            validate_external_pack_hint(hint)?;
         }
     }
     if let Some(ref ipc) = meta.arrow_schema_ipc {
@@ -3032,6 +3212,34 @@ pub fn encode_schema(meta: &FileSchemaMeta) -> Result<Vec<u8>, FormatError> {
             }
         }
     }
+    if !meta.pack_hints.is_empty() {
+        for hint in &meta.pack_hints {
+            out.extend_from_slice(&hint.file_len.to_le_bytes());
+            out.extend_from_slice(&hint.toc_stored_len.to_le_bytes());
+            out.extend_from_slice(&hint.chunk_count.to_le_bytes());
+            out.extend_from_slice(&hint.ts03_off.to_le_bytes());
+            out.extend_from_slice(&hint.ts03_len.to_le_bytes());
+            out.extend_from_slice(&hint.dict_off.to_le_bytes());
+            out.extend_from_slice(&hint.dict_len.to_le_bytes());
+            let hint_flags = if hint.has_edges {
+                PACK_HINT_FLAG_HAS_EDGES
+            } else {
+                0u8
+            };
+            out.push(hint_flags);
+            if let Some(ref bloom) = hint.compact_trigram_bloom {
+                let bloom_bytes = bloom.as_bytes();
+                let bloom_len =
+                    u16::try_from(bloom_bytes.len()).map_err(|_| FormatError::BoundsExceeded {
+                        reason: "pack hint bloom_len exceeds u16::MAX",
+                    })?;
+                out.extend_from_slice(&bloom_len.to_le_bytes());
+                out.extend_from_slice(bloom_bytes);
+            } else {
+                out.extend_from_slice(&0u16.to_le_bytes());
+            }
+        }
+    }
 
     Ok(out)
 }
@@ -3084,6 +3292,18 @@ pub fn decode_schema_with_flags(
         return Err(FormatError::Corrupt {
             reason: "FLAG_EMBEDDED_PACK and FLAG_HAS_PACK_PATHS are mutually exclusive",
         });
+    }
+    if (file_flags & FLAG_HAS_PACK_HINTS) != 0 {
+        if (file_flags & FLAG_HAS_PACK_REFS) == 0 {
+            return Err(FormatError::Corrupt {
+                reason: "FLAG_HAS_PACK_HINTS requires FLAG_HAS_PACK_REFS",
+            });
+        }
+        if (file_flags & FLAG_EMBEDDED_PACK) != 0 {
+            return Err(FormatError::Corrupt {
+                reason: "FLAG_EMBEDDED_PACK and FLAG_HAS_PACK_HINTS are mutually exclusive",
+            });
+        }
     }
     let mut cur = Cursor::new(bytes);
 
@@ -3392,6 +3612,74 @@ pub fn decode_schema_with_flags(
         Vec::new()
     };
 
+    let pack_hints = if (file_flags & FLAG_HAS_PACK_HINTS) != 0 {
+        if pack_ids.is_empty() {
+            return Err(FormatError::Corrupt {
+                reason: "FLAG_HAS_PACK_HINTS requires non-empty pack_ids",
+            });
+        }
+        let min_hints_bytes =
+            pack_ids
+                .len()
+                .checked_mul(PACK_HINT_FIXED_LEN)
+                .ok_or(FormatError::BoundsExceeded {
+                    reason: "pack_hints table size overflow",
+                })?;
+        cur.require_bytes(min_hints_bytes, "truncated pack_hints")?;
+        let mut hints = Vec::with_capacity(pack_ids.len());
+        for _ in 0..pack_ids.len() {
+            cur.require_bytes(PACK_HINT_FIXED_LEN, "truncated pack_hint entry")?;
+            let file_len = cur.read_u64()?;
+            let toc_stored_len = cur.read_u32()?;
+            let chunk_count = cur.read_u32()?;
+            let ts03_off = cur.read_u64()?;
+            let ts03_len = cur.read_u32()?;
+            let dict_off = cur.read_u64()?;
+            let dict_len = cur.read_u32()?;
+            let hint_flags = cur.read_u8()?;
+            if (hint_flags & !PACK_HINT_FLAG_HAS_EDGES) != 0 {
+                return Err(FormatError::Corrupt {
+                    reason: "unknown ExternalPackHint flags",
+                });
+            }
+            let bloom_len = cur.read_u16()? as usize;
+            let compact_trigram_bloom = if bloom_len == 0 {
+                None
+            } else {
+                if bloom_len > MAX_PACK_HINT_BLOOM_BYTES {
+                    return Err(FormatError::BoundsExceeded {
+                        reason: "pack hint bloom_len exceeds MAX_PACK_HINT_BLOOM_BYTES",
+                    });
+                }
+                if !bloom_len.is_power_of_two()
+                    || !(MIN_TRIGRAM_BLOOM_BYTES..=MAX_PACK_HINT_BLOOM_BYTES).contains(&bloom_len)
+                {
+                    return Err(FormatError::Corrupt {
+                        reason: "invalid pack hint trigram bloom length",
+                    });
+                }
+                let bloom_bytes = cur.read_exact(bloom_len)?.to_vec();
+                Some(TrigramBloom::from_bytes(bloom_bytes)?)
+            };
+            let hint = ExternalPackHint {
+                file_len,
+                toc_stored_len,
+                chunk_count,
+                ts03_off,
+                ts03_len,
+                dict_off,
+                dict_len,
+                has_edges: (hint_flags & PACK_HINT_FLAG_HAS_EDGES) != 0,
+                compact_trigram_bloom,
+            };
+            validate_external_pack_hint(&hint)?;
+            hints.push(hint);
+        }
+        hints
+    } else {
+        Vec::new()
+    };
+
     if !cur.is_eof() {
         return Err(FormatError::Corrupt {
             reason: "trailing bytes after schema section",
@@ -3408,6 +3696,7 @@ pub fn decode_schema_with_flags(
         pack_paths,
         arrow_schema_ipc,
         shredded_structs,
+        pack_hints,
     })
 }
 
@@ -5843,6 +6132,7 @@ mod tests {
             pack_paths: Vec::new(),
             arrow_schema_ipc: None,
             shredded_structs: Vec::new(),
+            pack_hints: Vec::new(),
         };
 
         let encoded = encode_schema(&meta).unwrap();
@@ -6554,6 +6844,7 @@ mod tests {
             pack_paths: Vec::new(),
             arrow_schema_ipc: None,
             shredded_structs: Vec::new(),
+            pack_hints: Vec::new(),
         };
         let meta_dbg = format!("{meta:?}");
         assert!(meta_dbg.contains("fields_len"));
@@ -6887,6 +7178,7 @@ mod tests {
             pack_paths: Vec::new(),
             arrow_schema_ipc: None,
             shredded_structs: Vec::new(),
+            pack_hints: Vec::new(),
         };
         let encoded_valid = encode_schema(&valid_meta).unwrap();
         assert_eq!(decode_schema(&encoded_valid).unwrap(), valid_meta);
@@ -7637,6 +7929,7 @@ mod tests {
             pack_paths: Vec::new(),
             arrow_schema_ipc: None,
             shredded_structs: Vec::new(),
+            pack_hints: Vec::new(),
         };
         let base_bytes = encode_schema(&base).unwrap();
         assert_eq!(decode_schema(&base_bytes).unwrap(), base);
@@ -7833,6 +8126,7 @@ mod tests {
             pack_paths: Vec::new(),
             arrow_schema_ipc: None,
             shredded_structs: Vec::new(),
+            pack_hints: Vec::new(),
         };
         assert_eq!(decode_schema(&encode_schema(&meta).unwrap()).unwrap(), meta);
     }
@@ -8749,6 +9043,256 @@ mod tests {
         .encode();
         assert!(matches!(
             PackPostscript::decode(&too_small_pps),
+            Err(FormatError::Corrupt { .. })
+        ));
+    }
+
+    #[test]
+    fn external_pack_hint_schema_roundtrip_and_corrupt_validation() {
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("ts", PhysicalType::Int64, false),
+            FormatField::new("body", PhysicalType::Utf8, true),
+        ])
+        .unwrap();
+        let mut bloom_4k = TrigramBloom::new(MAX_PACK_HINT_BLOOM_BYTES);
+        bloom_4k.insert_bytes_ilike_folded(b"openai.chat.completions");
+
+        let hint_with_bloom = ExternalPackHint {
+            file_len: 100_000,
+            toc_stored_len: 4_096,
+            chunk_count: 128,
+            ts03_off: 80_000,
+            ts03_len: 4_096,
+            dict_off: 84_096,
+            dict_len: 11_808,
+            has_edges: true,
+            compact_trigram_bloom: Some(bloom_4k),
+        };
+        let hint_no_bloom = ExternalPackHint {
+            file_len: 50_000,
+            toc_stored_len: PACK_POSTSCRIPT_LEN as u32 + 64,
+            chunk_count: 16,
+            ts03_off: 0,
+            ts03_len: 0,
+            dict_off: 0,
+            dict_len: 0,
+            has_edges: false,
+            compact_trigram_bloom: None,
+        };
+
+        let meta = FileSchemaMeta {
+            sort_cols: vec![0],
+            pack_ids: vec![[0x11; 16], [0x22; 16]],
+            schema: Arc::clone(&schema),
+            locality_groups: vec![LocalityGroup::Core, LocalityGroup::ExternalPayload],
+            shredded_maps: Vec::new(),
+            embedded_pack: None,
+            pack_paths: Vec::new(),
+            arrow_schema_ipc: None,
+            shredded_structs: Vec::new(),
+            pack_hints: vec![hint_with_bloom.clone(), hint_no_bloom.clone()],
+        };
+        let encoded = encode_schema(&meta).unwrap();
+        let decoded =
+            decode_schema_with_flags(&encoded, FLAG_HAS_PACK_REFS | FLAG_HAS_PACK_HINTS).unwrap();
+        assert_eq!(decoded, meta);
+
+        // Debug never leaks bloom bytes.
+        let dbg = format!("{hint_with_bloom:?}");
+        assert!(dbg.contains("compact_trigram_bloom_bytes: Some(4096)"));
+        let meta_dbg = format!("{meta:?}");
+        assert!(meta_dbg.contains("pack_hints_len: 2"));
+
+        // 1. FLAG_HAS_PACK_HINTS without FLAG_HAS_PACK_REFS rejected.
+        assert!(matches!(
+            decode_schema_with_flags(&encoded, FLAG_HAS_PACK_HINTS),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // 2. FLAG_HAS_PACK_HINTS | FLAG_EMBEDDED_PACK rejected on both encode & decode.
+        assert!(matches!(
+            decode_schema_with_flags(
+                &encoded,
+                FLAG_HAS_PACK_REFS | FLAG_HAS_PACK_HINTS | FLAG_EMBEDDED_PACK
+            ),
+            Err(FormatError::Corrupt { .. })
+        ));
+        assert!(matches!(
+            encode_schema(&FileSchemaMeta {
+                pack_ids: vec![[0x11; 16]],
+                embedded_pack: Some((64, 512)),
+                pack_hints: vec![hint_no_bloom.clone()],
+                ..meta.clone()
+            }),
+            Err(FormatError::SchemaMismatch { .. })
+        ));
+
+        // 3. FLAG_HAS_PACK_HINTS with empty pack_ids rejected.
+        let empty_pack_meta = FileSchemaMeta {
+            pack_ids: Vec::new(),
+            pack_hints: Vec::new(),
+            ..meta.clone()
+        };
+        let empty_pack_bytes = encode_schema(&empty_pack_meta).unwrap();
+        assert!(matches!(
+            decode_schema_with_flags(&empty_pack_bytes, FLAG_HAS_PACK_REFS | FLAG_HAS_PACK_HINTS),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // Helper to serialize a single-hint schema with raw wire overrides for corruption tests.
+        let single_base = FileSchemaMeta {
+            pack_ids: vec![[0x11; 16]],
+            pack_hints: Vec::new(),
+            ..meta.clone()
+        };
+        let single_base_bytes = encode_schema(&single_base).unwrap();
+        let build_raw_hint_schema =
+            |h: &ExternalPackHint,
+             hint_flags: u8,
+             bloom: &[u8],
+             bloom_len_override: Option<u16>| {
+                let mut buf = single_base_bytes.clone();
+                buf.extend_from_slice(&h.file_len.to_le_bytes());
+                buf.extend_from_slice(&h.toc_stored_len.to_le_bytes());
+                buf.extend_from_slice(&h.chunk_count.to_le_bytes());
+                buf.extend_from_slice(&h.ts03_off.to_le_bytes());
+                buf.extend_from_slice(&h.ts03_len.to_le_bytes());
+                buf.extend_from_slice(&h.dict_off.to_le_bytes());
+                buf.extend_from_slice(&h.dict_len.to_le_bytes());
+                buf.push(hint_flags);
+                let blen = bloom_len_override.unwrap_or(bloom.len() as u16);
+                buf.extend_from_slice(&blen.to_le_bytes());
+                buf.extend_from_slice(bloom);
+                buf
+            };
+
+        // 4. Unknown hint_flags bits rejected.
+        let bad_flags = build_raw_hint_schema(&hint_no_bloom, 0x02, &[], None);
+        assert!(matches!(
+            decode_schema_with_flags(&bad_flags, FLAG_HAS_PACK_REFS | FLAG_HAS_PACK_HINTS),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // 5. Non-power-of-two and oversized bloom_len rejected.
+        let non_pow2_bloom = vec![0u8; 300];
+        let bad_pow2 = build_raw_hint_schema(
+            &hint_with_bloom,
+            PACK_HINT_FLAG_HAS_EDGES,
+            &non_pow2_bloom,
+            None,
+        );
+        assert!(matches!(
+            decode_schema_with_flags(&bad_pow2, FLAG_HAS_PACK_REFS | FLAG_HAS_PACK_HINTS),
+            Err(FormatError::Corrupt { .. })
+        ));
+        let oversized_bloom = vec![0u8; MAX_PACK_HINT_BLOOM_BYTES * 2];
+        let bad_oversize = build_raw_hint_schema(
+            &hint_with_bloom,
+            PACK_HINT_FLAG_HAS_EDGES,
+            &oversized_bloom,
+            None,
+        );
+        assert!(matches!(
+            decode_schema_with_flags(&bad_oversize, FLAG_HAS_PACK_REFS | FLAG_HAS_PACK_HINTS),
+            Err(FormatError::BoundsExceeded { .. })
+        ));
+
+        // 6. bloom_len > 0 when ts03_len == 0 rejected.
+        let bloom_without_ts03 =
+            build_raw_hint_schema(&hint_no_bloom, 0, &vec![0u8; MIN_TRIGRAM_BLOOM_BYTES], None);
+        assert!(matches!(
+            decode_schema_with_flags(
+                &bloom_without_ts03,
+                FLAG_HAS_PACK_REFS | FLAG_HAS_PACK_HINTS
+            ),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // 7. ts03_len > MAX_BLOOM_BYTES and dict_len > MAX_PACK_DICT_BYTES + 1024 rejected.
+        let bad_ts03_len = ExternalPackHint {
+            file_len: (MAX_BLOOM_BYTES as u64) + 8192,
+            ts03_off: PACK_HEADER_LEN as u64,
+            ts03_len: (MAX_BLOOM_BYTES + 1) as u32,
+            ..hint_no_bloom.clone()
+        };
+        assert!(
+            encode_schema(&FileSchemaMeta {
+                pack_ids: vec![[0x11; 16]],
+                pack_hints: vec![bad_ts03_len.clone()],
+                ..meta.clone()
+            })
+            .is_err()
+        );
+        let bad_ts03_wire = build_raw_hint_schema(&bad_ts03_len, 0, &[], None);
+        assert!(matches!(
+            decode_schema_with_flags(&bad_ts03_wire, FLAG_HAS_PACK_REFS | FLAG_HAS_PACK_HINTS),
+            Err(FormatError::BoundsExceeded { .. })
+        ));
+
+        let bad_dict_len = ExternalPackHint {
+            file_len: (MAX_PACK_DICT_BYTES as u64) + 8192,
+            dict_off: PACK_HEADER_LEN as u64,
+            dict_len: (MAX_PACK_DICT_BYTES + 1025) as u32,
+            ..hint_no_bloom.clone()
+        };
+        assert!(
+            encode_schema(&FileSchemaMeta {
+                pack_ids: vec![[0x11; 16]],
+                pack_hints: vec![bad_dict_len.clone()],
+                ..meta.clone()
+            })
+            .is_err()
+        );
+        let bad_dict_wire = build_raw_hint_schema(&bad_dict_len, 0, &[], None);
+        assert!(matches!(
+            decode_schema_with_flags(&bad_dict_wire, FLAG_HAS_PACK_REFS | FLAG_HAS_PACK_HINTS),
+            Err(FormatError::BoundsExceeded { .. })
+        ));
+
+        // 8. ts03_off / dict_off outside PACK_HEADER_LEN..data_end rejected.
+        let data_end = hint_no_bloom.file_len - u64::from(hint_no_bloom.toc_stored_len);
+        for bad_hint in [
+            ExternalPackHint {
+                ts03_off: (PACK_HEADER_LEN as u64) - 1,
+                ts03_len: 64,
+                ..hint_no_bloom.clone()
+            },
+            ExternalPackHint {
+                ts03_off: data_end - 32,
+                ts03_len: 64,
+                ..hint_no_bloom.clone()
+            },
+            ExternalPackHint {
+                dict_off: (PACK_HEADER_LEN as u64) - 1,
+                dict_len: 64,
+                ..hint_no_bloom.clone()
+            },
+            ExternalPackHint {
+                dict_off: data_end - 32,
+                dict_len: 64,
+                ..hint_no_bloom.clone()
+            },
+        ] {
+            assert!(
+                encode_schema(&FileSchemaMeta {
+                    pack_ids: vec![[0x11; 16]],
+                    pack_hints: vec![bad_hint.clone()],
+                    ..meta.clone()
+                })
+                .is_err()
+            );
+            let bad_wire = build_raw_hint_schema(&bad_hint, 0, &[], None);
+            assert!(matches!(
+                decode_schema_with_flags(&bad_wire, FLAG_HAS_PACK_REFS | FLAG_HAS_PACK_HINTS),
+                Err(FormatError::Corrupt { .. })
+            ));
+        }
+
+        // 9. Truncated entry rejected.
+        let valid_single_wire = build_raw_hint_schema(&hint_no_bloom, 0, &[], None);
+        let truncated = &valid_single_wire[..valid_single_wire.len() - 1];
+        assert!(matches!(
+            decode_schema_with_flags(truncated, FLAG_HAS_PACK_REFS | FLAG_HAS_PACK_HINTS),
             Err(FormatError::Corrupt { .. })
         ));
     }
