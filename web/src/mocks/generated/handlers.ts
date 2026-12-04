@@ -661,6 +661,9 @@ function scoreReason(traceId: string, name: string, value: Schema<"ScoreValue">)
       return "Directly answers the user's question despite the primary model rate limit.";
     }
   }
+  if (traceId === CODING_HERO_TRACE_ID && name === "tests_pass") {
+    return "Fails once, then 48 pass on the second attempt.";
+  }
   if (traceId === SUPPORT_HERO_TRACE_ID) {
     if (name === "correctness") {
       return "Covers CSV export steps accurately, including the 100k row limit and API fallback.";

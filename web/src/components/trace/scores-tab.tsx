@@ -115,7 +115,7 @@ function ScoreTable({ scores }: { scores: Schema<"Score">[] }) {
                 </td>
               ) : null}
               <td className="py-2 pr-2 text-muted-foreground">
-                <Reason reason={score.reason} />
+                <Reason reason={score.reason} wrap={!full} />
               </td>
               {full ? (
                 <>
@@ -163,9 +163,13 @@ function Source({ score }: { score: Schema<"Score"> }) {
   );
 }
 
-function Reason({ reason }: { reason: string | undefined }) {
+/** A reason cut to one line with a tooltip, or wrapped in full when there is room (a preview). */
+function Reason({ reason, wrap }: { reason: string | undefined; wrap: boolean }) {
   if (!reason) {
     return "—";
+  }
+  if (wrap) {
+    return reason;
   }
   return (
     <Tooltip>
