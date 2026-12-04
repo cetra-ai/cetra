@@ -10,7 +10,7 @@ cetra uses a two-tier workspace hierarchy — **Organizations** contain **Projec
 ## Organizations and projects
 
 - **Organizations** own billing/entitlements, member lists, invitations, organization LLM provider connections, organization model prices, SSO/SCIM settings, and org audit logs. Any signed-in user can create an organization (becoming its `owner`) unless a self-hosted operator sets `CETRA_ORGS__USER_CREATE=false`.
-- **Projects** isolate traces, spans, scores, prompts, datasets, experiments, evaluators, online rules, dashboards, alerts, retention policies, and API keys. A project's slug appears in its URLs and `<org>/<project>` references: an admin can change it under **Project Settings → General** until the first API key is created (even if that key is later revoked); organization slugs never change.
+- **Projects** isolate traces, spans, scores, prompts, datasets, experiments, evaluators, online rules, dashboards, alerts, retention policies, and API keys. A project's slug appears in its URLs and `<org>/<project>` references: an admin can change it under **Project Settings → General**, or on the project's first screen, until the first API key is created (even if that key is later revoked); organization slugs never change.
 - **Instance admins** (self-hosted): the first user created during initial setup (or via `cetra admin create-user --email <EMAIL> --instance-admin`) can manage `/admin/*` instance settings, licences, and users, but has **no implicit access** to any organization's or project's data.
 
 ## Roles and inheritance

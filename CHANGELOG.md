@@ -20,6 +20,7 @@ with an `### Upgrade notes` section (https://cetra.sh/docs/self-hosting/upgrade/
 - A project's slug can be changed in its settings until an API key is created for it; the project read answers `slug_changeable` to project admins (D-FR-6).
 - Every new organization comes with its first project, named Default unless you name it, so it opens on that project's traces.
 - A project with no traces opens on a first screen with two paths: connect your app with `npx @cetra-ai/cli@latest init` or a prompt for your coding agent, or explore the Demo org. Project admins can create an ingest-only key there, and the links for switching from Langfuse or Laminar are on it.
+- Project admins can name a new project and change its slug on its first screen until it has an API key, and rename it from there afterwards; where `[analytics]` is set, the first screen sends `first_run.shown` and `first_run.path_chosen` (D-FR-5, D-FR-6).
 
 ### Changed
 
