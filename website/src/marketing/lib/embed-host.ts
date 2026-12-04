@@ -26,8 +26,8 @@ export interface EmbedHostHandle {
 
 /**
  * Hydrates a `[data-live-embed]` element: syncs initial metadata (`applyMeta(initial)`), mounts
- * its iframe once it scrolls into view (so the app's entrance animations play where the visitor
- * sees them, on phones too, where even the hero's preview starts below the fold), listens for
+ * its iframe at once on wide screens, and on a phone once a good part of it is on screen (there
+ * even the hero's preview starts below the fold), listens for
  * `cetra:embed-ready` and `cetra:embed-blocked`, and exposes `select()` for zero-reload switches.
  */
 export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHostHandle {
@@ -187,18 +187,17 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
     viewObserver.observe(root);
   }
 
-  if ("IntersectionObserver" in window) {
-    // On a phone the hero's preview peeks in under the fold at load, so wait until a good part of
-    // it shows; wide screens start as soon as it appears.
-    const bootRatio = window.matchMedia("(width < 768px)").matches ? BOOT_RATIO_PHONE : 0;
+  // On a phone the hero's preview peeks in under the fold at load, so wait until a good part of it
+  // shows; wide screens load at once.
+  if ("IntersectionObserver" in window && window.matchMedia("(width < 768px)").matches) {
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries.some((entry) => entry.isIntersecting && entry.intersectionRatio >= bootRatio)) {
+        if (entries.some((entry) => entry.intersectionRatio >= BOOT_RATIO_PHONE)) {
           observer.disconnect();
           bootIframe();
         }
       },
-      { threshold: [0, BOOT_RATIO_PHONE] },
+      { threshold: BOOT_RATIO_PHONE },
     );
     observer.observe(root);
   } else {
