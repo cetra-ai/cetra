@@ -32,10 +32,10 @@ use super::*;
 use crate::WriteProfile;
 use crate::codec::ZoneValue;
 use crate::format::{
-    BLOCK_ENTRY_LEN, BLOCK_FLAG_CONST_EMPTY_COLLECTION, COL_FLAG_BLOOM_IN_HOT_TAIL,
-    COLUMN_DIR_ENTRY_LEN, ChunkLoc, Codec, ColumnDirEntry, FLAG_HOT_TAIL_LZ4, LAZY_INDEX_ENTRY_LEN,
+    BLOCK_FLAG_CONST_EMPTY_COLLECTION, COL_FLAG_BLOOM_IN_HOT_TAIL, COLUMN_DIR_ENTRY_LEN, ChunkLoc,
+    Codec, ColumnDirEntry, FLAG_HOT_TAIL_LZ4, FLAG_HOT_TAIL_ZSTD, LAZY_INDEX_ENTRY_LEN,
     LazyIndexEntry, LazyIndexKind, MAX_BATCH_DECODED_BYTES, POSTSCRIPT_LEN, Postscript,
-    ROW_GROUP_ENTRY_LEN,
+    decode_block_dir_soa, decode_rg_dir_soa, encode_block_dir_soa, encode_rg_dir_soa,
 };
 use crate::io::{SimulatedS3Config, SimulatedS3Reader, SliceReader};
 use crate::payload::pack::{ChunkPackBuilder, PackWriteOptions};
@@ -1880,7 +1880,7 @@ fn read_from_rejects_structural_corruption_and_short_reads() {
 
     let rebuild_uncompressed_tail = |mut raw_tail: Vec<u8>, mut ps: Postscript| -> Vec<u8> {
         let mut out = valid_bytes[..valid_bytes.len() - ps.hot_tail_len as usize].to_vec();
-        ps.flags &= !FLAG_HOT_TAIL_LZ4;
+        ps.flags &= !(FLAG_HOT_TAIL_LZ4 | FLAG_HOT_TAIL_ZSTD);
         ps.hot_tail_raw_len = raw_tail.len() as u32;
         ps.hot_tail_len = (raw_tail.len() + POSTSCRIPT_LEN) as u32;
         ps.hot_tail_crc32c = crc32c::crc32c(&raw_tail);
@@ -1907,23 +1907,48 @@ fn read_from_rejects_structural_corruption_and_short_reads() {
 
     // 2. Corrupt rg.wide_offset != rg.core_offset + rg.core_len
     {
-        let mut body = raw_body.clone();
-        let off = ps.rg_dir_off as usize;
-        let mut rg = RowGroupEntry::decode(&body[off..off + ROW_GROUP_ENTRY_LEN]).unwrap();
-        rg.wide_offset += 1;
-        rg.wide_len = rg.wide_len.saturating_sub(1);
-        body[off..off + ROW_GROUP_ENTRY_LEN].copy_from_slice(&rg.encode());
-        let mutated = rebuild_uncompressed_tail(body, ps);
+        let mut rgs = decode_rg_dir_soa(
+            &raw_body[ps.rg_dir_off as usize..],
+            ps.num_row_groups as usize,
+        )
+        .unwrap();
+        rgs[0].wide_offset += 1;
+        rgs[0].wide_len = rgs[0].wide_len.saturating_sub(1);
+        let new_rg_bytes = encode_rg_dir_soa(&rgs).unwrap();
+        let old_rg_bytes_len = 4 + u32::from_le_bytes(
+            raw_body[ps.rg_dir_off as usize..ps.rg_dir_off as usize + 4]
+                .try_into()
+                .unwrap(),
+        ) as usize;
+        let mut body = Vec::new();
+        body.extend_from_slice(&raw_body[..ps.rg_dir_off as usize]);
+        body.extend_from_slice(&new_rg_bytes);
+        body.extend_from_slice(&raw_body[ps.rg_dir_off as usize + old_rg_bytes_len..]);
+        let mut new_ps = ps;
+        let delta = new_rg_bytes.len() as isize - old_rg_bytes_len as isize;
+        new_ps.block_dir_off = (ps.block_dir_off as isize + delta) as u32;
+        let mutated = rebuild_uncompressed_tail(body, new_ps);
         assert!(CetraFileMeta::read_from(&SliceReader::new(mutated), None).is_err());
     }
 
     // 3. Corrupt block layout mismatch across physical columns in RG 0
     {
-        let mut body = raw_body;
-        let b1_off = ps.block_dir_off as usize + BLOCK_ENTRY_LEN;
-        let mut blk1 = BlockEntry::decode(&body[b1_off..b1_off + BLOCK_ENTRY_LEN]).unwrap();
-        blk1.row_count = 3;
-        body[b1_off..b1_off + BLOCK_ENTRY_LEN].copy_from_slice(&blk1.encode());
+        let mut blks = decode_block_dir_soa(
+            &raw_body[ps.block_dir_off as usize..],
+            ps.total_blocks as usize,
+        )
+        .unwrap();
+        blks[1].row_count = 3;
+        let new_blk_bytes = encode_block_dir_soa(&blks).unwrap();
+        let old_blk_bytes_len = 4 + u32::from_le_bytes(
+            raw_body[ps.block_dir_off as usize..ps.block_dir_off as usize + 4]
+                .try_into()
+                .unwrap(),
+        ) as usize;
+        let mut body = Vec::new();
+        body.extend_from_slice(&raw_body[..ps.block_dir_off as usize]);
+        body.extend_from_slice(&new_blk_bytes);
+        body.extend_from_slice(&raw_body[ps.block_dir_off as usize + old_blk_bytes_len..]);
         let mutated = rebuild_uncompressed_tail(body, ps);
         assert!(CetraFileMeta::read_from(&SliceReader::new(mutated), None).is_err());
     }
@@ -7080,7 +7105,9 @@ fn pass13_fix_m1_duplicate_lazy_index_entry_uses_matching_inline_slice() {
     let mut ps = Postscript::decode(&file_bytes[ps_start..]).unwrap();
     let hot_tail_start = file_bytes.len() - ps.hot_tail_len as usize;
     let stored_body = &file_bytes[hot_tail_start..ps_start];
-    let hot_codec = if ps.flags & FLAG_HOT_TAIL_LZ4 != 0 {
+    let hot_codec = if (ps.flags & FLAG_HOT_TAIL_ZSTD) != 0 {
+        Codec::Zstd
+    } else if (ps.flags & FLAG_HOT_TAIL_LZ4) != 0 {
         Codec::Lz4
     } else {
         Codec::None
@@ -7121,7 +7148,7 @@ fn pass13_fix_m1_duplicate_lazy_index_entry_uses_matching_inline_slice() {
     };
     raw_body.extend_from_slice(&dup.encode());
 
-    ps.flags &= !FLAG_HOT_TAIL_LZ4;
+    ps.flags &= !(FLAG_HOT_TAIL_LZ4 | FLAG_HOT_TAIL_ZSTD);
     ps.lazy_dir_len += LAZY_INDEX_ENTRY_LEN as u32;
     ps.hot_tail_raw_len = raw_body.len() as u32;
     ps.hot_tail_len = (raw_body.len() + POSTSCRIPT_LEN) as u32;
@@ -7130,7 +7157,7 @@ fn pass13_fix_m1_duplicate_lazy_index_entry_uses_matching_inline_slice() {
     // Keep header flags in sync with postscript flags.
     let mut crafted = file_bytes[..hot_tail_start].to_vec();
     let mut hdr = FileHeader::decode(&crafted[..FILE_HEADER_LEN]).unwrap();
-    hdr.flags &= !FLAG_HOT_TAIL_LZ4;
+    hdr.flags &= !(FLAG_HOT_TAIL_LZ4 | FLAG_HOT_TAIL_ZSTD);
     crafted[..FILE_HEADER_LEN].copy_from_slice(&hdr.encode());
     crafted.extend_from_slice(&raw_body);
     crafted.extend_from_slice(&ps.encode());
@@ -7580,7 +7607,9 @@ fn pass13_fix_n1_overlapping_lazy_index_entries_cap_inline_bytes() {
     let ps_start = file_bytes.len() - POSTSCRIPT_LEN;
     let mut ps = Postscript::decode(&file_bytes[ps_start..]).unwrap();
     let hot_tail_start = file_bytes.len() - ps.hot_tail_len as usize;
-    let hot_codec = if ps.flags & FLAG_HOT_TAIL_LZ4 != 0 {
+    let hot_codec = if (ps.flags & FLAG_HOT_TAIL_ZSTD) != 0 {
+        Codec::Zstd
+    } else if (ps.flags & FLAG_HOT_TAIL_LZ4) != 0 {
         Codec::Lz4
     } else {
         Codec::None
@@ -7623,7 +7652,7 @@ fn pass13_fix_n1_overlapping_lazy_index_entries_cap_inline_bytes() {
         raw_body.extend_from_slice(&bomb.encode());
     }
 
-    ps.flags &= !FLAG_HOT_TAIL_LZ4;
+    ps.flags &= !(FLAG_HOT_TAIL_LZ4 | FLAG_HOT_TAIL_ZSTD);
     ps.lazy_dir_len += (num_bomb_entries * LAZY_INDEX_ENTRY_LEN) as u32;
     ps.hot_tail_raw_len = raw_body.len() as u32;
     ps.hot_tail_len = (raw_body.len() + POSTSCRIPT_LEN) as u32;
@@ -7631,7 +7660,7 @@ fn pass13_fix_n1_overlapping_lazy_index_entries_cap_inline_bytes() {
 
     let mut crafted = file_bytes[..hot_tail_start].to_vec();
     let mut hdr = FileHeader::decode(&crafted[..FILE_HEADER_LEN]).unwrap();
-    hdr.flags &= !FLAG_HOT_TAIL_LZ4;
+    hdr.flags &= !(FLAG_HOT_TAIL_LZ4 | FLAG_HOT_TAIL_ZSTD);
     crafted[..FILE_HEADER_LEN].copy_from_slice(&hdr.encode());
     crafted.extend_from_slice(&raw_body);
     crafted.extend_from_slice(&ps.encode());
@@ -15886,8 +15915,8 @@ fn memory_budget_exceeded_returns_memory_exceeded_error() {
 fn header_rejects_dynamic_flag_bits_and_static_flag_mismatch() {
     use crate::format::{
         CHECKSUM_ALG_CRC32C, DYNAMIC_FILE_FLAGS, FILE_HEADER_LEN, FLAG_HAS_PACK_REFS,
-        FLAG_HAS_SHREDDED_MAPS, FLAG_HAS_TRIGRAM_INDEX, FLAG_HOT_TAIL_LZ4, FLAG_L1_COMPACT,
-        FORMAT_VERSION, FileHeader, POSTSCRIPT_LEN, Postscript,
+        FLAG_HAS_SHREDDED_MAPS, FLAG_HAS_TRIGRAM_INDEX, FLAG_HOT_TAIL_LZ4, FLAG_HOT_TAIL_ZSTD,
+        FLAG_L1_COMPACT, FORMAT_VERSION, FileHeader, POSTSCRIPT_LEN, Postscript,
     };
 
     let schema = FormatSchema::try_new_arc(vec![
@@ -15933,6 +15962,7 @@ fn header_rejects_dynamic_flag_bits_and_static_flag_mismatch() {
         FLAG_HAS_SHREDDED_MAPS,
         FLAG_HAS_TRIGRAM_INDEX,
         FLAG_HOT_TAIL_LZ4,
+        FLAG_HOT_TAIL_ZSTD,
         DYNAMIC_FILE_FLAGS,
     ] {
         let bad_hdr = FileHeader {
@@ -16211,7 +16241,7 @@ fn embedded_pack_rejects_overlap_and_mutual_exclusion_with_pack_paths() {
         new_body.extend_from_slice(&old_body[old_schema_len..]);
 
         let mut new_ps = old_ps;
-        new_ps.flags = new_flags & !FLAG_HOT_TAIL_LZ4;
+        new_ps.flags = new_flags & !(FLAG_HOT_TAIL_LZ4 | FLAG_HOT_TAIL_ZSTD);
         new_ps.schema_len = new_schema_bytes.len() as u32;
         new_ps.col_dir_off = shift(old_ps.col_dir_off);
         new_ps.rg_dir_off = shift(old_ps.rg_dir_off);
@@ -16730,34 +16760,49 @@ fn shredded_struct_corrupt_tree_orphan_pidx_and_varlen_mismatches_rejected() {
         let old_tail_start = base.len() - old_ps.hot_tail_len as usize;
         let old_body = &base[old_tail_start..base.len() - POSTSCRIPT_LEN];
         let new_schema_bytes = encode_schema(new_schema_meta).unwrap();
-        let old_schema_len = old_ps.schema_len as usize;
-        let delta = new_schema_bytes.len() as isize - old_schema_len as isize;
-        let shift = |off: u32| -> u32 { (off as isize + delta) as u32 };
+        let rg_dir = decode_rg_dir_soa(
+            &old_body[old_ps.rg_dir_off as usize..],
+            old_ps.num_row_groups as usize,
+        )
+        .unwrap();
+        let rg_dir_bytes = encode_rg_dir_soa(&rg_dir).unwrap();
+        let blk_dir_bytes = encode_block_dir_soa(new_block_dir).unwrap();
+        let old_blk_len = 4 + u32::from_le_bytes(
+            old_body[old_ps.block_dir_off as usize..old_ps.block_dir_off as usize + 4]
+                .try_into()
+                .unwrap(),
+        ) as usize;
+        let old_tail_suffix_start = old_ps.block_dir_off as usize + old_blk_len;
 
         let mut new_body = Vec::new();
         new_body.extend_from_slice(&new_schema_bytes);
-        new_body.extend_from_slice(&old_body[old_schema_len..]);
-
-        let col_off = shift(old_ps.col_dir_off) as usize;
-        for (i, cd) in new_col_dir.iter().enumerate() {
-            let s = col_off + i * COLUMN_DIR_ENTRY_LEN;
-            new_body[s..s + COLUMN_DIR_ENTRY_LEN].copy_from_slice(&cd.encode());
+        let col_dir_off = new_body.len() as u32;
+        for cd in new_col_dir {
+            new_body.extend_from_slice(&cd.encode());
         }
-        let blk_off = shift(old_ps.block_dir_off) as usize;
-        for (i, blk) in new_block_dir.iter().enumerate() {
-            let s = blk_off + i * BLOCK_ENTRY_LEN;
-            new_body[s..s + BLOCK_ENTRY_LEN].copy_from_slice(&blk.encode());
-        }
+        let rg_dir_off = new_body.len() as u32;
+        new_body.extend_from_slice(&rg_dir_bytes);
+        let block_dir_off = new_body.len() as u32;
+        new_body.extend_from_slice(&blk_dir_bytes);
+        let suffix_delta = new_body.len() as isize - old_tail_suffix_start as isize;
+        let shift_opt = |off: u32, len: u32| -> u32 {
+            if len == 0 {
+                0
+            } else {
+                (off as isize + suffix_delta) as u32
+            }
+        };
+        new_body.extend_from_slice(&old_body[old_tail_suffix_start..]);
 
         let mut new_ps = old_ps;
-        new_ps.flags = new_flags & !FLAG_HOT_TAIL_LZ4;
+        new_ps.flags = new_flags & !(FLAG_HOT_TAIL_LZ4 | FLAG_HOT_TAIL_ZSTD);
         new_ps.schema_len = new_schema_bytes.len() as u32;
-        new_ps.col_dir_off = shift(old_ps.col_dir_off);
-        new_ps.rg_dir_off = shift(old_ps.rg_dir_off);
-        new_ps.block_dir_off = shift(old_ps.block_dir_off);
-        new_ps.hot_bloom_off = shift(old_ps.hot_bloom_off);
-        new_ps.hot_dict_off = shift(old_ps.hot_dict_off);
-        new_ps.lazy_dir_off = shift(old_ps.lazy_dir_off);
+        new_ps.col_dir_off = col_dir_off;
+        new_ps.rg_dir_off = rg_dir_off;
+        new_ps.block_dir_off = block_dir_off;
+        new_ps.hot_bloom_off = shift_opt(old_ps.hot_bloom_off, old_ps.hot_bloom_len);
+        new_ps.hot_dict_off = shift_opt(old_ps.hot_dict_off, old_ps.hot_dict_len);
+        new_ps.lazy_dir_off = shift_opt(old_ps.lazy_dir_off, old_ps.lazy_dir_len);
         new_ps.hot_tail_raw_len = new_body.len() as u32;
         new_ps.hot_tail_len = (new_body.len() + POSTSCRIPT_LEN) as u32;
         new_ps.hot_tail_crc32c = crc32c::crc32c(&new_body);

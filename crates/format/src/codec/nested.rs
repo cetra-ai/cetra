@@ -7462,16 +7462,24 @@ mod tests {
         };
         let mut crafted = hdr.encode().to_vec();
         let core_offset = crafted.len() as u64;
-        id_b0.offset = crafted.len() as u64;
-        crafted.extend_from_slice(&id_f0);
-        id_b1.offset = crafted.len() as u64;
-        crafted.extend_from_slice(&id_f1);
-        id_b2.offset = crafted.len() as u64;
-        crafted.extend_from_slice(&id_f2);
+        if id_b0.stored_len > 0 {
+            id_b0.offset = crafted.len() as u64;
+            crafted.extend_from_slice(&id_f0);
+        }
+        if id_b1.stored_len > 0 {
+            id_b1.offset = crafted.len() as u64;
+            crafted.extend_from_slice(&id_f1);
+        }
+        if id_b2.stored_len > 0 {
+            id_b2.offset = crafted.len() as u64;
+            crafted.extend_from_slice(&id_f2);
+        }
         let core_len = (crafted.len() as u64 - core_offset) as u32;
         let wide_offset = crafted.len() as u64;
-        emb_b2.offset = crafted.len() as u64;
-        crafted.extend_from_slice(&emb_f2);
+        if emb_b2.stored_len > 0 {
+            emb_b2.offset = crafted.len() as u64;
+            crafted.extend_from_slice(&emb_f2);
+        }
         let wide_len = (crafted.len() as u64 - wide_offset) as u32;
 
         let schema_meta = FileSchemaMeta {
@@ -7528,6 +7536,8 @@ mod tests {
             l0_payload_offset: 0,
             l0_payload_len: 0,
             rg_flags: 0,
+            l0_dir_len: 0,
+            pack_mask: 0,
         };
 
         let mut hot_tail = Vec::new();
@@ -7538,11 +7548,12 @@ mod tests {
         hot_tail.extend_from_slice(&cd0.encode());
         hot_tail.extend_from_slice(&cd1.encode());
         let rg_dir_off = hot_tail.len() as u32;
-        hot_tail.extend_from_slice(&rg.encode());
+        hot_tail.extend_from_slice(&crate::format::encode_rg_dir_soa(&[rg]).unwrap());
         let block_dir_off = hot_tail.len() as u32;
-        for b in [&id_b0, &id_b1, &id_b2, &emb_b0, &emb_b1, &emb_b2] {
-            hot_tail.extend_from_slice(&b.encode());
-        }
+        hot_tail.extend_from_slice(
+            &crate::format::encode_block_dir_soa(&[id_b0, id_b1, id_b2, emb_b0, emb_b1, emb_b2])
+                .unwrap(),
+        );
         let hot_tail_raw_len = hot_tail.len() as u32;
         let hot_tail_len = hot_tail_raw_len + crate::format::POSTSCRIPT_LEN as u32;
         let hot_tail_crc32c = crc32c::crc32c(&hot_tail);

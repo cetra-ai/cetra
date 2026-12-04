@@ -63,6 +63,25 @@ const MAX_PAYLOAD_INLINE_TRIGRAM_DENSITY: f64 = 0.72;
 type PayloadPrefixCacheEntry = (usize, usize, Vec<(u16, u32)>);
 type PayloadExactCacheEntry = (usize, Vec<(u16, u32)>);
 
+pub(super) fn pack_mask_for_rows(rows: &[PayloadRefRow]) -> u64 {
+    let mut mask = 0u64;
+    for row in rows {
+        if let PayloadRefRow::Chunks(refs) = row {
+            for &(pack_idx, _) in refs {
+                if pack_idx == L0_LOCAL_PACK_IDX {
+                    continue;
+                }
+                if pack_idx < 63 {
+                    mask |= 1u64 << pack_idx;
+                } else {
+                    mask |= 1u64 << 63;
+                }
+            }
+        }
+    }
+    mask
+}
+
 pub(super) enum CoreWriteStep {
     Col(usize),
     HotShredded,
@@ -321,6 +340,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
         let mb_size = self.options.mini_block_size;
         let schema = Arc::clone(&self.schema);
         let fields = schema.fields();
+        let mut rg_pack_mask = 0u64;
 
         let (core_len, wide_offset) = if rg_threads > 1 {
             self.encode_rg_columns_parallel(
@@ -336,6 +356,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                 &mut core_buf,
                 &mut wide_buf,
                 &mut l0_local_builder,
+                &mut rg_pack_mask,
             )?
         } else {
             let mut deferred_wide_residuals: Vec<(usize, Vec<EncodedMiniBlock>, Vec<u16>)> =
@@ -499,6 +520,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                             prechunked.as_mut().map(|(m, l0)| (*m, l0.as_deref_mut())),
                             &mut wide_buf,
                             &mut l0_local_builder,
+                            &mut rg_pack_mask,
                         )?;
                     }
                 }
@@ -513,6 +535,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                     prechunked.as_mut().map(|(m, l0)| (*m, l0.as_deref_mut())),
                     &mut wide_buf,
                     &mut l0_local_builder,
+                    &mut rg_pack_mask,
                 )?;
             }
             (core_len, wide_offset)
@@ -555,6 +578,8 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
             l0_payload_offset,
             l0_payload_len,
             rg_flags: 0,
+            l0_dir_len: l0_finalized.dir_len(),
+            pack_mask: rg_pack_mask,
         });
 
         if !core_buf.is_empty() {
@@ -598,6 +623,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
         core_buf: &mut Vec<u8>,
         wide_buf: &mut Vec<u8>,
         l0_local_builder: &mut LocalL0PayloadBuilder,
+        rg_pack_mask: &mut u64,
     ) -> Result<(u32, u64), FormatError> {
         let num_logical = self.schema.len();
         let num_shredded = self.shredded_maps.len();
@@ -999,6 +1025,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                         prechunked.as_mut().map(|(m, l0)| (*m, l0.as_deref_mut())),
                         wide_buf,
                         l0_local_builder,
+                        rg_pack_mask,
                     )?;
                 }
             }
@@ -1013,6 +1040,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                 prechunked.as_mut().map(|(m, l0)| (*m, l0.as_deref_mut())),
                 wide_buf,
                 l0_local_builder,
+                rg_pack_mask,
             )?;
         }
 
@@ -1611,6 +1639,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
         mut prechunked: Option<PrechunkedRefs<'_>>,
         wide_buf: &mut Vec<u8>,
         l0_local: &mut LocalL0PayloadBuilder,
+        rg_pack_mask: &mut u64,
     ) -> Result<(), FormatError> {
         let track_trigram = self.narrow_trigram_col_set.contains(&cidx);
         if prechunked.is_none()
@@ -1655,17 +1684,20 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                     };
                     (f, enc, tri)
                 };
+                let pack_mask = pack_mask_for_rows(&partial);
                 mbs.push(PendingPayloadMb {
                     mb_len: mb_len as u16,
                     null_count,
                     extra_flags,
                     encoded,
                     inline_trigram,
+                    pack_mask,
                 });
             }
 
             let mut cur_first = first_row_u32;
             for mb in mbs {
+                *rg_pack_mask |= mb.pack_mask;
                 self.phys_col_meta[cidx].null_count_total = self.phys_col_meta[cidx]
                     .null_count_total
                     .saturating_add(u32::from(mb.null_count));
@@ -1933,6 +1965,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                 })?;
                 self.build_payload_ref_rows(cidx, fc, base_row_off + row_off, mb_len, l0_local)?
             };
+            *rg_pack_mask |= pack_mask_for_rows(&ref_rows);
             if self.options.profile == WriteProfile::L1Compact {
                 record_cr01_rows(&mut self.cr01_entries, cidx, mb_first_row, &ref_rows);
             }
@@ -3860,6 +3893,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
         mut prechunked: Option<PrechunkedRefs<'_>>,
         wide_buf: &mut Vec<u8>,
         l0_local: &mut LocalL0PayloadBuilder,
+        rg_pack_mask: &mut u64,
     ) -> Result<(), FormatError> {
         let mut by_pidx: std::collections::BTreeMap<usize, Vec<DeferredNestedPayloadMb>> =
             std::collections::BTreeMap::new();
@@ -4116,6 +4150,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                     )?
                 };
 
+                *rg_pack_mask |= pack_mask_for_rows(&ref_rows);
                 if self.options.profile == WriteProfile::L1Compact {
                     if let Some(owners) = &mb.item_owners {
                         let mut cur_row: Option<u32> = None;

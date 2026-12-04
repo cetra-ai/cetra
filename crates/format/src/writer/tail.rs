@@ -3,8 +3,8 @@
 use crate::FormatError;
 use crate::format::{
     COL_FLAG_BLOOM_IN_HOT_TAIL, COL_FLAG_DICT_IN_HOT_TAIL, COL_FLAG_HAS_TRIGRAM_INDEX,
-    COLUMN_DIR_ENTRY_LEN, ColumnDirEntry, LAZY_INDEX_ENTRY_LEN, LazyIndexEntry, LazyIndexKind,
-    MAX_BLOCK_RAW_BYTES, MAX_HOT_TAIL_BYTES, POSTSCRIPT_LEN,
+    COLUMN_DIR_ENTRY_LEN, Codec, ColumnDirEntry, LAZY_INDEX_ENTRY_LEN, LazyIndexEntry,
+    LazyIndexKind, MAX_BLOCK_RAW_BYTES, MAX_HOT_TAIL_BYTES, POSTSCRIPT_LEN, compress_guarded,
 };
 use crate::payload::chunk_row_index::ChunkRowIndexHeader;
 
@@ -21,7 +21,7 @@ pub(super) struct AssembledHotTail {
     pub(super) hot_tail_raw_len: u32,
     pub(super) hot_tail_len: u32,
     pub(super) hot_tail_stored: Vec<u8>,
-    pub(super) is_lz4: bool,
+    pub(super) hot_codec: Codec,
     pub(super) lazy_data_buf: Vec<u8>,
     pub(super) cur_file_off: u64,
     pub(super) schema_len: u32,
@@ -43,7 +43,8 @@ pub(super) fn assemble_hot_tail_and_lazy(
     rg_dir_bytes: &[u8],
     block_dir_bytes: &[u8],
     data_end_offset: u64,
-    compress_hot_tail_lz4: bool,
+    hot_tail_codec: Codec,
+    zstd_level: i32,
     primary_bloom: Option<&(usize, Vec<u8>, bool)>,
     dict_items: &[(usize, Vec<u8>, bool)],
     sec_blooms: &[(usize, Vec<u8>, bool)],
@@ -229,16 +230,7 @@ pub(super) fn assemble_hot_tail_and_lazy(
     };
 
     let hot_tail_raw_len = hot_tail_raw.len() as u32;
-    let (hot_tail_stored, is_lz4) = if compress_hot_tail_lz4 {
-        let compressed = lz4_flex::block::compress(&hot_tail_raw);
-        if compressed.len().saturating_add(16) < hot_tail_raw.len() {
-            (compressed, true)
-        } else {
-            (hot_tail_raw, false)
-        }
-    } else {
-        (hot_tail_raw, false)
-    };
+    let (hot_codec, hot_tail_stored) = compress_guarded(&hot_tail_raw, hot_tail_codec, zstd_level)?;
 
     let hot_tail_len = hot_tail_stored
         .len()
@@ -257,7 +249,7 @@ pub(super) fn assemble_hot_tail_and_lazy(
         hot_tail_raw_len,
         hot_tail_len,
         hot_tail_stored,
-        is_lz4,
+        hot_codec,
         lazy_data_buf,
         cur_file_off,
         schema_len,

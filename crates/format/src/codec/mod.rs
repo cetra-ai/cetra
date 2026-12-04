@@ -5502,9 +5502,9 @@ mod tests {
             min_inline: [0; 16],
             max_inline: [0; 16],
         };
-        let encoded_be = bad_entry.encode();
+        let encoded_be = crate::format::encode_block_dir_soa(&[bad_entry]).unwrap();
         assert!(matches!(
-            BlockEntry::decode(&encoded_be),
+            crate::format::decode_block_dir_soa(&encoded_be, 1),
             Err(FormatError::Corrupt {
                 reason: "BLOCK_FLAG_FSST_SUBCHUNKED set on non-Fsst encoding",
             })

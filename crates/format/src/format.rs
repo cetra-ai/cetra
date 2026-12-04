@@ -6,6 +6,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::FormatError;
+use crate::simd::bitpack::{zigzag_decode_i64, zigzag_encode_i64};
 use crate::types::{
     FormatField, FormatSchema, MAX_FIXED_BINARY_WIDTH, MAX_FIXED_LIST_LEN, MAX_TZ_BYTES,
     PhysicalType, TimeUnit,
@@ -68,10 +69,12 @@ pub const PACK_HEADER_LEN: usize = 48;
 pub const PACK_POSTSCRIPT_LEN: usize = 112;
 /// Exact serialized byte length of [`ColumnDirEntry`].
 pub const COLUMN_DIR_ENTRY_LEN: usize = 56;
-/// Exact serialized byte length of [`RowGroupEntry`].
-pub const ROW_GROUP_ENTRY_LEN: usize = 48;
-/// Exact serialized byte length of [`BlockEntry`].
-pub const BLOCK_ENTRY_LEN: usize = 64;
+/// Byte length of the `body_len: u32 LE` framing header on SoA directories.
+const SOA_DIR_HEADER_LEN: usize = 4;
+/// Minimum serialized byte length per entry in an SoA row-group directory (11 mandatory varints).
+const SOA_RG_DIR_MIN_ENTRY_BYTES: usize = 11;
+/// Minimum serialized byte length per entry in an SoA block directory (5 varints + 6 `u8` cols).
+const SOA_BLOCK_DIR_MIN_ENTRY_BYTES: usize = 11;
 /// Exact serialized byte length of [`FrameEntry`].
 pub const FRAME_ENTRY_LEN: usize = 40;
 /// Exact serialized byte length of [`ChunkLoc`].
@@ -105,6 +108,8 @@ pub const FLAG_HAS_PACK_PATHS: u16 = 0x0080;
 pub const FLAG_HAS_ARROW_SCHEMA: u16 = 0x0100;
 /// File contains shredded `Struct` / `List<...<Struct>>` physical child columns.
 pub const FLAG_HAS_SHREDDED_STRUCTS: u16 = 0x0200;
+/// Hot Tail body is Zstd compressed.
+pub const FLAG_HOT_TAIL_ZSTD: u16 = 0x0400;
 /// Mask of all recognized `.cetra` file flags in v1.
 pub const KNOWN_FILE_FLAGS: u16 = FLAG_ENCRYPTED
     | FLAG_L1_COMPACT
@@ -115,7 +120,8 @@ pub const KNOWN_FILE_FLAGS: u16 = FLAG_ENCRYPTED
     | FLAG_EMBEDDED_PACK
     | FLAG_HAS_PACK_PATHS
     | FLAG_HAS_ARROW_SCHEMA
-    | FLAG_HAS_SHREDDED_STRUCTS;
+    | FLAG_HAS_SHREDDED_STRUCTS
+    | FLAG_HOT_TAIL_ZSTD;
 /// Static `.cetra` file flags known before streaming starts (mirrored in [`FileHeader::flags`]).
 pub const STATIC_FILE_FLAGS: u16 = FLAG_ENCRYPTED | FLAG_L1_COMPACT;
 /// Dynamic `.cetra` file flags finalized at EOF (present only in [`Postscript::flags`]).
@@ -126,7 +132,8 @@ pub const DYNAMIC_FILE_FLAGS: u16 = FLAG_HAS_PACK_REFS
     | FLAG_EMBEDDED_PACK
     | FLAG_HAS_PACK_PATHS
     | FLAG_HAS_ARROW_SCHEMA
-    | FLAG_HAS_SHREDDED_STRUCTS;
+    | FLAG_HAS_SHREDDED_STRUCTS
+    | FLAG_HOT_TAIL_ZSTD;
 
 // --- Pack flags ---
 
@@ -745,13 +752,21 @@ impl Postscript {
                 reason: "hot tail exceeds MAX_HOT_TAIL_BYTES",
             });
         }
+        let hot_lz4 = (flags & FLAG_HOT_TAIL_LZ4) != 0;
+        let hot_zstd = (flags & FLAG_HOT_TAIL_ZSTD) != 0;
+        if hot_lz4 && hot_zstd {
+            return Err(FormatError::Corrupt {
+                reason: "hot tail cannot set both LZ4 and Zstd flags",
+            });
+        }
+        let hot_compressed = hot_lz4 || hot_zstd;
         let stored_body_len = (hot_tail_len as usize) - POSTSCRIPT_LEN;
-        if flags & FLAG_HOT_TAIL_LZ4 == 0 && (hot_tail_raw_len as usize) != stored_body_len {
+        if !hot_compressed && (hot_tail_raw_len as usize) != stored_body_len {
             return Err(FormatError::Corrupt {
                 reason: "uncompressed hot_tail_raw_len mismatch",
             });
         }
-        if flags & FLAG_HOT_TAIL_LZ4 != 0 {
+        if hot_compressed {
             check_decompress_bounds(
                 hot_tail_raw_len as usize,
                 stored_body_len,
@@ -831,18 +846,20 @@ impl Postscript {
                 reason: "column directory byte length overflow",
             })?;
         check_range_usize(col_dir_off as usize, col_dir_bytes, raw_limit)?;
-        let rg_dir_bytes = (num_row_groups as usize)
-            .checked_mul(ROW_GROUP_ENTRY_LEN)
+        let min_rg_dir_bytes = (num_row_groups as usize)
+            .checked_mul(SOA_RG_DIR_MIN_ENTRY_BYTES)
+            .and_then(|n| n.checked_add(SOA_DIR_HEADER_LEN))
             .ok_or(FormatError::BoundsExceeded {
                 reason: "row group directory byte length overflow",
             })?;
-        check_range_usize(rg_dir_off as usize, rg_dir_bytes, raw_limit)?;
-        let block_dir_bytes = (total_blocks as usize).checked_mul(BLOCK_ENTRY_LEN).ok_or(
-            FormatError::BoundsExceeded {
+        check_range_usize(rg_dir_off as usize, min_rg_dir_bytes, raw_limit)?;
+        let min_block_dir_bytes = (total_blocks as usize)
+            .checked_mul(SOA_BLOCK_DIR_MIN_ENTRY_BYTES)
+            .and_then(|n| n.checked_add(SOA_DIR_HEADER_LEN))
+            .ok_or(FormatError::BoundsExceeded {
                 reason: "block directory byte length overflow",
-            },
-        )?;
-        check_range_usize(block_dir_off as usize, block_dir_bytes, raw_limit)?;
+            })?;
+        check_range_usize(block_dir_off as usize, min_block_dir_bytes, raw_limit)?;
 
         if (hot_bloom_len as usize) > MAX_BLOOM_BYTES {
             return Err(FormatError::BoundsExceeded {
@@ -1393,7 +1410,7 @@ impl ColumnDirEntry {
     }
 }
 
-/// 48-byte Row-Group Directory Entry.
+/// Row-Group Directory Entry (stored as columnar SoA in Hot Tail).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RowGroupEntry {
     /// Starting global row index in file.
@@ -1414,73 +1431,28 @@ pub struct RowGroupEntry {
     pub l0_payload_len: u32,
     /// Row-group flags (`0` in v1).
     pub rg_flags: u32,
+    /// Exact byte length of the L0P2 directory prefix (`16 + frames*16 + chunks*12`,
+    /// equal to `L0PayloadDir`'s `frame_blooms_off`) when `l0_payload_len > 0`, else `0`.
+    pub l0_dir_len: u32,
+    /// Bitmask of external `pack_idx` values referenced by this RG:
+    /// bits `0..63` correspond to `pack_idx 0..63`; bit `63` is the conservative overflow
+    /// sentinel set whenever any referenced `pack_idx >= 63` (or `u64::MAX` when unknown).
+    pub pack_mask: u64,
 }
 
 impl RowGroupEntry {
-    /// Encodes a 48-byte [`RowGroupEntry`].
-    pub fn encode(&self) -> [u8; ROW_GROUP_ENTRY_LEN] {
-        let mut buf = [0u8; ROW_GROUP_ENTRY_LEN];
-        buf[0..4].copy_from_slice(&self.first_row.to_le_bytes());
-        buf[4..8].copy_from_slice(&self.row_count.to_le_bytes());
-        buf[8..16].copy_from_slice(&self.core_offset.to_le_bytes());
-        buf[16..20].copy_from_slice(&self.core_len.to_le_bytes());
-        buf[20..24].copy_from_slice(&self.wide_len.to_le_bytes());
-        buf[24..32].copy_from_slice(&self.wide_offset.to_le_bytes());
-        buf[32..40].copy_from_slice(&self.l0_payload_offset.to_le_bytes());
-        buf[40..44].copy_from_slice(&self.l0_payload_len.to_le_bytes());
-        buf[44..48].copy_from_slice(&self.rg_flags.to_le_bytes());
-        buf
-    }
-
-    /// Decodes a 48-byte [`RowGroupEntry`].
-    pub fn decode(buf: &[u8]) -> Result<Self, FormatError> {
-        if buf.len() != ROW_GROUP_ENTRY_LEN {
-            return Err(FormatError::Corrupt {
-                reason: "invalid row group directory entry length",
-            });
+    /// Returns `true` if this row group may reference external pack `pack_idx`.
+    #[inline]
+    pub fn may_ref_pack(&self, pack_idx: usize) -> bool {
+        if pack_idx < 63 {
+            (self.pack_mask & (1u64 << pack_idx)) != 0
+        } else {
+            (self.pack_mask & (1u64 << 63)) != 0
         }
-        let row_count = read_u32_le(buf, 4);
-        if (row_count as usize) > MAX_ROW_GROUP_SIZE {
-            return Err(FormatError::BoundsExceeded {
-                reason: "row group row_count exceeds MAX_ROW_GROUP_SIZE",
-            });
-        }
-        let core_offset = read_u64_le(buf, 8);
-        let core_len = read_u32_le(buf, 16);
-        let wide_len = read_u32_le(buf, 20);
-        let wide_offset = read_u64_le(buf, 24);
-        let expected_wide_offset =
-            core_offset
-                .checked_add(u64::from(core_len))
-                .ok_or(FormatError::BoundsExceeded {
-                    reason: "row group core_offset + core_len overflow",
-                })?;
-        if wide_offset != expected_wide_offset {
-            return Err(FormatError::Corrupt {
-                reason: "row group wide_offset not contiguous with core_offset + core_len",
-            });
-        }
-        let rg_flags = read_u32_le(buf, 44);
-        if rg_flags != 0 {
-            return Err(FormatError::Corrupt {
-                reason: "non-zero row group flags",
-            });
-        }
-        Ok(Self {
-            first_row: read_u32_le(buf, 0),
-            row_count,
-            core_offset,
-            core_len,
-            wide_len,
-            wide_offset,
-            l0_payload_offset: read_u64_le(buf, 32),
-            l0_payload_len: read_u32_le(buf, 40),
-            rg_flags,
-        })
     }
 }
 
-/// 64-byte Mini-Block Directory Entry (including inline 16-byte min/max zone map).
+/// Mini-Block Directory Entry (including inline 16-byte min/max zone map).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct BlockEntry {
     /// Starting row index relative to the file.
@@ -1535,121 +1507,6 @@ impl fmt::Debug for BlockEntry {
 }
 
 impl BlockEntry {
-    /// Encodes a 64-byte [`BlockEntry`].
-    pub fn encode(&self) -> [u8; BLOCK_ENTRY_LEN] {
-        let mut buf = [0u8; BLOCK_ENTRY_LEN];
-        buf[0..4].copy_from_slice(&self.first_row.to_le_bytes());
-        buf[4..6].copy_from_slice(&self.row_count.to_le_bytes());
-        buf[6..8].copy_from_slice(&self.null_count.to_le_bytes());
-        buf[8..16].copy_from_slice(&self.offset.to_le_bytes());
-        buf[16..20].copy_from_slice(&self.stored_len.to_le_bytes());
-        buf[20..24].copy_from_slice(&self.raw_len.to_le_bytes());
-        buf[24] = self.encoding as u8;
-        buf[25] = self.codec as u8;
-        buf[26] = self.block_flags;
-        buf[27] = self.min_inline_len;
-        buf[28] = self.max_inline_len;
-        buf[29] = self.ext_flags;
-        buf[30..32].copy_from_slice(&self.reserved);
-        buf[32..48].copy_from_slice(&self.min_inline);
-        buf[48..64].copy_from_slice(&self.max_inline);
-        buf
-    }
-
-    /// Decodes a 64-byte [`BlockEntry`].
-    pub fn decode(buf: &[u8]) -> Result<Self, FormatError> {
-        if buf.len() != BLOCK_ENTRY_LEN {
-            return Err(FormatError::Corrupt {
-                reason: "invalid block directory entry length",
-            });
-        }
-        let row_count = read_u16_le(buf, 4);
-        let null_count = read_u16_le(buf, 6);
-        if null_count > row_count {
-            return Err(FormatError::Corrupt {
-                reason: "mini-block null_count exceeds row_count",
-            });
-        }
-        let stored_len = read_u32_le(buf, 16);
-        if (stored_len as usize) > MAX_BLOCK_RAW_BYTES + 1024 {
-            return Err(FormatError::BoundsExceeded {
-                reason: "mini-block stored_len exceeds MAX_BLOCK_RAW_BYTES + 1024",
-            });
-        }
-        let raw_len = read_u32_le(buf, 20);
-        if (raw_len as usize) > MAX_BLOCK_RAW_BYTES {
-            return Err(FormatError::BoundsExceeded {
-                reason: "mini-block raw_len exceeds MAX_BLOCK_RAW_BYTES",
-            });
-        }
-        let encoding = Encoding::from_u8(buf[24])?;
-        let codec = Codec::from_u8(buf[25])?;
-        let block_flags = buf[26];
-        // All 8 bits of `block_flags` are currently allocated in `KNOWN_BLOCK_FLAGS` (0xFF).
-        let _ = KNOWN_BLOCK_FLAGS;
-        if (block_flags & BLOCK_FLAG_FSST_SUBCHUNKED) != 0 && encoding != Encoding::Fsst {
-            return Err(FormatError::Corrupt {
-                reason: "BLOCK_FLAG_FSST_SUBCHUNKED set on non-Fsst encoding",
-            });
-        }
-        if (block_flags & BLOCK_FLAG_PLAIN_SUBCHUNKED) != 0
-            && (encoding != Encoding::Plain || codec != Codec::None)
-        {
-            return Err(FormatError::Corrupt {
-                reason: "BLOCK_FLAG_PLAIN_SUBCHUNKED requires Plain encoding with Codec::None",
-            });
-        }
-        if (block_flags & BLOCK_FLAG_NO_INLINE_PAYLOADS) != 0 && encoding != Encoding::PayloadRefs {
-            return Err(FormatError::Corrupt {
-                reason: "BLOCK_FLAG_NO_INLINE_PAYLOADS set on non-PayloadRefs encoding",
-            });
-        }
-        let min_inline_len = buf[27];
-        let max_inline_len = buf[28];
-        if min_inline_len > 16 || max_inline_len > 16 {
-            return Err(FormatError::Corrupt {
-                reason: "inline zone-map length exceeds 16 bytes",
-            });
-        }
-        let ext_flags = buf[29];
-        if (ext_flags & !KNOWN_BLOCK_EXT_FLAGS) != 0 {
-            return Err(FormatError::Corrupt {
-                reason: "unknown ext_flags in block directory entry",
-            });
-        }
-        let mut reserved = [0u8; 2];
-        reserved.copy_from_slice(&buf[30..32]);
-        if reserved != [0; 2] {
-            return Err(FormatError::Corrupt {
-                reason: "non-zero reserved bytes in block directory entry",
-            });
-        }
-        let mut min_inline = [0u8; 16];
-        min_inline.copy_from_slice(&buf[32..48]);
-        let mut max_inline = [0u8; 16];
-        max_inline.copy_from_slice(&buf[48..64]);
-
-        let entry = Self {
-            first_row: read_u32_le(buf, 0),
-            row_count,
-            null_count,
-            offset: read_u64_le(buf, 8),
-            stored_len,
-            raw_len,
-            encoding,
-            codec,
-            block_flags,
-            min_inline_len,
-            max_inline_len,
-            ext_flags,
-            reserved,
-            min_inline,
-            max_inline,
-        };
-        entry.payload_split_inline_prefix_len()?;
-        Ok(entry)
-    }
-
     /// Returns the framed byte prefix length for a `PAYLOAD_REFS_MODE_SPLIT_INLINE` block,
     /// or `None` if this block is not a split-inline `PayloadRefs` block.
     pub(crate) fn payload_split_inline_prefix_len(&self) -> Result<Option<u32>, FormatError> {
@@ -1680,6 +1537,663 @@ impl BlockEntry {
         }
         Ok(Some(prefix_len))
     }
+}
+
+fn write_varint_u64(buf: &mut Vec<u8>, mut v: u64) {
+    while v >= 0x80 {
+        buf.push((v as u8) | 0x80);
+        v >>= 7;
+    }
+    buf.push(v as u8);
+}
+
+fn write_varint_u32(buf: &mut Vec<u8>, v: u32) {
+    write_varint_u64(buf, u64::from(v));
+}
+
+fn read_varint_u64(buf: &[u8], pos: &mut usize) -> Result<u64, FormatError> {
+    let mut res: u64 = 0;
+    let mut shift: u32 = 0;
+    for _ in 0..10 {
+        let &b = buf.get(*pos).ok_or(FormatError::Corrupt {
+            reason: "truncated varint in SoA directory",
+        })?;
+        *pos += 1;
+        let low = u64::from(b & 0x7F);
+        if shift == 63 && low > 1 {
+            return Err(FormatError::Corrupt {
+                reason: "varint overflow in SoA directory",
+            });
+        }
+        res |= low << shift;
+        if b & 0x80 == 0 {
+            return Ok(res);
+        }
+        shift += 7;
+    }
+    Err(FormatError::Corrupt {
+        reason: "overlong varint in SoA directory",
+    })
+}
+
+fn read_varint_u32(buf: &[u8], pos: &mut usize) -> Result<u32, FormatError> {
+    let v = read_varint_u64(buf, pos)?;
+    u32::try_from(v).map_err(|_| FormatError::Corrupt {
+        reason: "u32 varint overflow in SoA directory",
+    })
+}
+
+fn read_varint_u16(buf: &[u8], pos: &mut usize) -> Result<u16, FormatError> {
+    let v = read_varint_u64(buf, pos)?;
+    u16::try_from(v).map_err(|_| FormatError::Corrupt {
+        reason: "u16 varint overflow in SoA directory",
+    })
+}
+
+fn read_soa_u8_col<'a>(
+    body: &'a [u8],
+    pos: &mut usize,
+    count: usize,
+) -> Result<&'a [u8], FormatError> {
+    let end = pos.checked_add(count).ok_or(FormatError::BoundsExceeded {
+        reason: "SoA directory column offset overflow",
+    })?;
+    let slice = body.get(*pos..end).ok_or(FormatError::Corrupt {
+        reason: "truncated SoA directory column",
+    })?;
+    *pos = end;
+    Ok(slice)
+}
+
+/// Encodes `entries` into a self-framed columnar SoA row-group directory (`[body_len: u32 LE] || body`).
+pub fn encode_rg_dir_soa(entries: &[RowGroupEntry]) -> Result<Vec<u8>, FormatError> {
+    if entries.len() > MAX_ROW_GROUPS {
+        return Err(FormatError::BoundsExceeded {
+            reason: "num_row_groups exceeds MAX_ROW_GROUPS",
+        });
+    }
+    let mut buf = Vec::with_capacity(SOA_DIR_HEADER_LEN + entries.len() * 16);
+    buf.resize(SOA_DIR_HEADER_LEN, 0);
+    if !entries.is_empty() {
+        // 1. first_row (delta-zigzag from 0i64)
+        let mut prev_first = 0i64;
+        for e in entries {
+            let cur = i64::from(e.first_row);
+            write_varint_u64(&mut buf, zigzag_encode_i64(cur - prev_first));
+            prev_first = cur;
+        }
+        // 2. row_count
+        for e in entries {
+            write_varint_u32(&mut buf, e.row_count);
+        }
+        // 3. core_offset (delta-zigzag from 0u64)
+        let mut prev_core = 0u64;
+        for e in entries {
+            write_varint_u64(
+                &mut buf,
+                zigzag_encode_i64(e.core_offset.wrapping_sub(prev_core) as i64),
+            );
+            prev_core = e.core_offset;
+        }
+        // 4. core_len
+        for e in entries {
+            write_varint_u32(&mut buf, e.core_len);
+        }
+        // 5. wide_len
+        for e in entries {
+            write_varint_u32(&mut buf, e.wide_len);
+        }
+        // 6. wide_off_delta
+        for e in entries {
+            let expected = e.core_offset.wrapping_add(u64::from(e.core_len));
+            write_varint_u64(
+                &mut buf,
+                zigzag_encode_i64(e.wide_offset.wrapping_sub(expected) as i64),
+            );
+        }
+        // 7. l0_payload_offset (delta-zigzag from 0u64)
+        let mut prev_l0 = 0u64;
+        for e in entries {
+            write_varint_u64(
+                &mut buf,
+                zigzag_encode_i64(e.l0_payload_offset.wrapping_sub(prev_l0) as i64),
+            );
+            prev_l0 = e.l0_payload_offset;
+        }
+        // 8. l0_payload_len
+        for e in entries {
+            write_varint_u32(&mut buf, e.l0_payload_len);
+        }
+        // 9. l0_dir_len
+        for e in entries {
+            write_varint_u32(&mut buf, e.l0_dir_len);
+        }
+        // 10. rg_flags
+        for e in entries {
+            write_varint_u32(&mut buf, e.rg_flags);
+        }
+        // 11. pack_mask
+        for e in entries {
+            write_varint_u64(&mut buf, e.pack_mask);
+        }
+    }
+    let body_len =
+        u32::try_from(buf.len() - SOA_DIR_HEADER_LEN).map_err(|_| FormatError::BoundsExceeded {
+            reason: "SoA row group directory exceeds u32",
+        })?;
+    buf[..SOA_DIR_HEADER_LEN].copy_from_slice(&body_len.to_le_bytes());
+    Ok(buf)
+}
+
+/// Decodes `expected_count` entries from a self-framed columnar SoA row-group directory prefix in `buf`.
+pub fn decode_rg_dir_soa(
+    buf: &[u8],
+    expected_count: usize,
+) -> Result<Vec<RowGroupEntry>, FormatError> {
+    if expected_count > MAX_ROW_GROUPS {
+        return Err(FormatError::BoundsExceeded {
+            reason: "num_row_groups exceeds MAX_ROW_GROUPS",
+        });
+    }
+    if buf.len() < SOA_DIR_HEADER_LEN {
+        return Err(FormatError::Corrupt {
+            reason: "truncated SoA row group directory header",
+        });
+    }
+    let body_len = read_u32_le(buf, 0) as usize;
+    if body_len > buf.len() - SOA_DIR_HEADER_LEN {
+        return Err(FormatError::Corrupt {
+            reason: "SoA row group directory length exceeds buffer",
+        });
+    }
+    let min_body = expected_count
+        .checked_mul(SOA_RG_DIR_MIN_ENTRY_BYTES)
+        .ok_or(FormatError::BoundsExceeded {
+            reason: "row group directory byte length overflow",
+        })?;
+    if body_len < min_body {
+        return Err(FormatError::Corrupt {
+            reason: "SoA row group directory smaller than minimum entry bytes",
+        });
+    }
+    let body = &buf[SOA_DIR_HEADER_LEN..SOA_DIR_HEADER_LEN + body_len];
+    if expected_count == 0 {
+        if !body.is_empty() {
+            return Err(FormatError::Corrupt {
+                reason: "trailing bytes in SoA row group directory",
+            });
+        }
+        return Ok(Vec::new());
+    }
+
+    let mut out = vec![
+        RowGroupEntry {
+            first_row: 0,
+            row_count: 0,
+            core_offset: 0,
+            core_len: 0,
+            wide_len: 0,
+            wide_offset: 0,
+            l0_payload_offset: 0,
+            l0_payload_len: 0,
+            rg_flags: 0,
+            l0_dir_len: 0,
+            pack_mask: 0,
+        };
+        expected_count
+    ];
+    let mut pos = 0usize;
+
+    // 1. first_row
+    let mut prev_first = 0i64;
+    for e in &mut out {
+        let d = zigzag_decode_i64(read_varint_u64(body, &mut pos)?);
+        let next = prev_first.checked_add(d).ok_or(FormatError::Corrupt {
+            reason: "row group first_row delta overflow",
+        })?;
+        e.first_row = u32::try_from(next).map_err(|_| FormatError::Corrupt {
+            reason: "row group first_row out of u32 range",
+        })?;
+        prev_first = next;
+    }
+    // 2. row_count
+    for e in &mut out {
+        let rc = read_varint_u32(body, &mut pos)?;
+        if (rc as usize) > MAX_ROW_GROUP_SIZE {
+            return Err(FormatError::BoundsExceeded {
+                reason: "row group row_count exceeds MAX_ROW_GROUP_SIZE",
+            });
+        }
+        e.row_count = rc;
+    }
+    // 3. core_offset
+    let mut prev_core = 0u64;
+    for e in &mut out {
+        let d = zigzag_decode_i64(read_varint_u64(body, &mut pos)?) as u64;
+        let cur = prev_core.wrapping_add(d);
+        e.core_offset = cur;
+        prev_core = cur;
+    }
+    // 4. core_len
+    for e in &mut out {
+        e.core_len = read_varint_u32(body, &mut pos)?;
+    }
+    // 5. wide_len
+    for e in &mut out {
+        e.wide_len = read_varint_u32(body, &mut pos)?;
+    }
+    // 6. wide_off_delta
+    for e in &mut out {
+        let d = zigzag_decode_i64(read_varint_u64(body, &mut pos)?) as u64;
+        let expected_wide = e.core_offset.checked_add(u64::from(e.core_len)).ok_or(
+            FormatError::BoundsExceeded {
+                reason: "row group core_offset + core_len overflow",
+            },
+        )?;
+        let wide_offset = expected_wide.wrapping_add(d);
+        if wide_offset != expected_wide {
+            return Err(FormatError::Corrupt {
+                reason: "row group wide_offset not contiguous with core_offset + core_len",
+            });
+        }
+        e.wide_offset = wide_offset;
+    }
+    // 7. l0_payload_offset
+    let mut prev_l0 = 0u64;
+    for e in &mut out {
+        let d = zigzag_decode_i64(read_varint_u64(body, &mut pos)?) as u64;
+        let cur = prev_l0.wrapping_add(d);
+        e.l0_payload_offset = cur;
+        prev_l0 = cur;
+    }
+    // 8. l0_payload_len
+    for e in &mut out {
+        e.l0_payload_len = read_varint_u32(body, &mut pos)?;
+    }
+    // 9. l0_dir_len
+    for e in &mut out {
+        e.l0_dir_len = read_varint_u32(body, &mut pos)?;
+    }
+    // 10. rg_flags
+    for e in &mut out {
+        let f = read_varint_u32(body, &mut pos)?;
+        if f != 0 {
+            return Err(FormatError::Corrupt {
+                reason: "non-zero row group flags",
+            });
+        }
+        e.rg_flags = f;
+    }
+    // 11. pack_mask
+    for e in &mut out {
+        e.pack_mask = read_varint_u64(body, &mut pos)?;
+    }
+
+    if pos != body.len() {
+        return Err(FormatError::Corrupt {
+            reason: "trailing bytes in SoA row group directory",
+        });
+    }
+    Ok(out)
+}
+
+/// Encodes `entries` into a self-framed columnar SoA block directory (`[body_len: u32 LE] || body`).
+pub fn encode_block_dir_soa(entries: &[BlockEntry]) -> Result<Vec<u8>, FormatError> {
+    if entries.len() > MAX_TOTAL_BLOCKS {
+        return Err(FormatError::BoundsExceeded {
+            reason: "total_blocks exceeds MAX_TOTAL_BLOCKS",
+        });
+    }
+    for e in entries {
+        if e.min_inline_len > 16 || e.max_inline_len > 16 {
+            return Err(FormatError::Corrupt {
+                reason: "inline zone-map length exceeds 16 bytes",
+            });
+        }
+        if e.stored_len == 0 && e.offset != 0 {
+            return Err(FormatError::Corrupt {
+                reason: "non-zero block offset when stored_len is 0",
+            });
+        }
+    }
+
+    let mut buf = Vec::with_capacity(SOA_DIR_HEADER_LEN + entries.len() * 16);
+    buf.resize(SOA_DIR_HEADER_LEN, 0);
+    if !entries.is_empty() {
+        // 1. first_row (delta-zigzag from 0i64)
+        let mut prev_first = 0i64;
+        for e in entries {
+            let cur = i64::from(e.first_row);
+            write_varint_u64(&mut buf, zigzag_encode_i64(cur - prev_first));
+            prev_first = cur;
+        }
+        // 2. row_count
+        for e in entries {
+            write_varint_u32(&mut buf, u32::from(e.row_count));
+        }
+        // 3. null_count
+        for e in entries {
+            write_varint_u32(&mut buf, u32::from(e.null_count));
+        }
+        // 4. stored_len
+        for e in entries {
+            write_varint_u32(&mut buf, e.stored_len);
+        }
+        // 5. raw_len
+        for e in entries {
+            write_varint_u32(&mut buf, e.raw_len);
+        }
+        // 6. offset (only for stored_len > 0, delta-zigzag from 0u64)
+        let mut prev_off = 0u64;
+        for e in entries {
+            if e.stored_len > 0 {
+                write_varint_u64(
+                    &mut buf,
+                    zigzag_encode_i64(e.offset.wrapping_sub(prev_off) as i64),
+                );
+                prev_off = e.offset;
+            }
+        }
+        // 7. encoding
+        for e in entries {
+            buf.push(e.encoding as u8);
+        }
+        // 8. codec
+        for e in entries {
+            buf.push(e.codec as u8);
+        }
+        // 9. block_flags
+        for e in entries {
+            buf.push(e.block_flags);
+        }
+        // 10. ext_flags
+        for e in entries {
+            buf.push(e.ext_flags);
+        }
+        // 11. min_inline_len
+        for e in entries {
+            buf.push(e.min_inline_len);
+        }
+        // 12. max_inline_len
+        for e in entries {
+            buf.push(e.max_inline_len);
+        }
+        // 13. min_inline_blob (strictly keyed on min_inline_len)
+        for e in entries {
+            buf.extend_from_slice(&e.min_inline[..usize::from(e.min_inline_len)]);
+        }
+        // 14. max_inline_blob (strictly keyed on max_inline_len)
+        for e in entries {
+            buf.extend_from_slice(&e.max_inline[..usize::from(e.max_inline_len)]);
+        }
+        // 15. split_prefixes for split-inline PayloadRefs blocks where min_inline_len == 0
+        for e in entries {
+            if e.encoding == Encoding::PayloadRefs
+                && (e.block_flags & BLOCK_FLAG_MIN_MAX_VALID) == 0
+                && e.min_inline_len == 0
+            {
+                let prefix = u32::from_le_bytes([
+                    e.min_inline[0],
+                    e.min_inline[1],
+                    e.min_inline[2],
+                    e.min_inline[3],
+                ]);
+                write_varint_u32(&mut buf, prefix);
+            }
+        }
+    }
+    let body_len =
+        u32::try_from(buf.len() - SOA_DIR_HEADER_LEN).map_err(|_| FormatError::BoundsExceeded {
+            reason: "SoA block directory exceeds u32",
+        })?;
+    buf[..SOA_DIR_HEADER_LEN].copy_from_slice(&body_len.to_le_bytes());
+    Ok(buf)
+}
+
+/// Decodes `expected_count` entries from a self-framed columnar SoA block directory prefix in `buf`.
+pub fn decode_block_dir_soa(
+    buf: &[u8],
+    expected_count: usize,
+) -> Result<Vec<BlockEntry>, FormatError> {
+    if expected_count > MAX_TOTAL_BLOCKS {
+        return Err(FormatError::BoundsExceeded {
+            reason: "total_blocks exceeds MAX_TOTAL_BLOCKS",
+        });
+    }
+    if buf.len() < SOA_DIR_HEADER_LEN {
+        return Err(FormatError::Corrupt {
+            reason: "truncated SoA block directory header",
+        });
+    }
+    let body_len = read_u32_le(buf, 0) as usize;
+    if body_len > buf.len() - SOA_DIR_HEADER_LEN {
+        return Err(FormatError::Corrupt {
+            reason: "SoA block directory length exceeds buffer",
+        });
+    }
+    let min_body = expected_count
+        .checked_mul(SOA_BLOCK_DIR_MIN_ENTRY_BYTES)
+        .ok_or(FormatError::BoundsExceeded {
+            reason: "block directory byte length overflow",
+        })?;
+    if body_len < min_body {
+        return Err(FormatError::Corrupt {
+            reason: "SoA block directory smaller than minimum entry bytes",
+        });
+    }
+    let body = &buf[SOA_DIR_HEADER_LEN..SOA_DIR_HEADER_LEN + body_len];
+    if expected_count == 0 {
+        if !body.is_empty() {
+            return Err(FormatError::Corrupt {
+                reason: "trailing bytes in SoA block directory",
+            });
+        }
+        return Ok(Vec::new());
+    }
+
+    let mut out = vec![
+        BlockEntry {
+            first_row: 0,
+            row_count: 0,
+            null_count: 0,
+            offset: 0,
+            stored_len: 0,
+            raw_len: 0,
+            encoding: Encoding::Plain,
+            codec: Codec::None,
+            block_flags: 0,
+            min_inline_len: 0,
+            max_inline_len: 0,
+            ext_flags: 0,
+            reserved: [0; 2],
+            min_inline: [0; 16],
+            max_inline: [0; 16],
+        };
+        expected_count
+    ];
+    let mut pos = 0usize;
+
+    // 1. first_row
+    let mut prev_first = 0i64;
+    for e in &mut out {
+        let d = zigzag_decode_i64(read_varint_u64(body, &mut pos)?);
+        let next = prev_first.checked_add(d).ok_or(FormatError::Corrupt {
+            reason: "block first_row delta overflow",
+        })?;
+        e.first_row = u32::try_from(next).map_err(|_| FormatError::Corrupt {
+            reason: "block first_row out of u32 range",
+        })?;
+        prev_first = next;
+    }
+    // 2. row_count
+    for e in &mut out {
+        e.row_count = read_varint_u16(body, &mut pos)?;
+    }
+    // 3. null_count
+    for e in &mut out {
+        let nc = read_varint_u16(body, &mut pos)?;
+        if nc > e.row_count {
+            return Err(FormatError::Corrupt {
+                reason: "mini-block null_count exceeds row_count",
+            });
+        }
+        e.null_count = nc;
+    }
+    // 4. stored_len
+    for e in &mut out {
+        let sl = read_varint_u32(body, &mut pos)?;
+        if (sl as usize) > MAX_BLOCK_RAW_BYTES + 1024 {
+            return Err(FormatError::BoundsExceeded {
+                reason: "mini-block stored_len exceeds MAX_BLOCK_RAW_BYTES + 1024",
+            });
+        }
+        e.stored_len = sl;
+    }
+    // 5. raw_len
+    for e in &mut out {
+        let rl = read_varint_u32(body, &mut pos)?;
+        if (rl as usize) > MAX_BLOCK_RAW_BYTES {
+            return Err(FormatError::BoundsExceeded {
+                reason: "mini-block raw_len exceeds MAX_BLOCK_RAW_BYTES",
+            });
+        }
+        e.raw_len = rl;
+    }
+    // 6. offset (present iff stored_len > 0)
+    let mut prev_off = 0u64;
+    for e in &mut out {
+        if e.stored_len > 0 {
+            let d = zigzag_decode_i64(read_varint_u64(body, &mut pos)?) as u64;
+            let cur = prev_off.wrapping_add(d);
+            e.offset = cur;
+            prev_off = cur;
+        }
+    }
+    // 7. encoding
+    for (e, &b) in out
+        .iter_mut()
+        .zip(read_soa_u8_col(body, &mut pos, expected_count)?)
+    {
+        e.encoding = Encoding::from_u8(b)?;
+    }
+    // 8. codec
+    for (e, &b) in out
+        .iter_mut()
+        .zip(read_soa_u8_col(body, &mut pos, expected_count)?)
+    {
+        e.codec = Codec::from_u8(b)?;
+    }
+    // 9. block_flags
+    // All 8 bits of `block_flags` are currently allocated in `KNOWN_BLOCK_FLAGS` (0xFF).
+    let _ = KNOWN_BLOCK_FLAGS;
+    for (e, &block_flags) in out
+        .iter_mut()
+        .zip(read_soa_u8_col(body, &mut pos, expected_count)?)
+    {
+        if (block_flags & BLOCK_FLAG_FSST_SUBCHUNKED) != 0 && e.encoding != Encoding::Fsst {
+            return Err(FormatError::Corrupt {
+                reason: "BLOCK_FLAG_FSST_SUBCHUNKED set on non-Fsst encoding",
+            });
+        }
+        if (block_flags & BLOCK_FLAG_PLAIN_SUBCHUNKED) != 0
+            && (e.encoding != Encoding::Plain || e.codec != Codec::None)
+        {
+            return Err(FormatError::Corrupt {
+                reason: "BLOCK_FLAG_PLAIN_SUBCHUNKED requires Plain encoding with Codec::None",
+            });
+        }
+        if (block_flags & BLOCK_FLAG_NO_INLINE_PAYLOADS) != 0 && e.encoding != Encoding::PayloadRefs
+        {
+            return Err(FormatError::Corrupt {
+                reason: "BLOCK_FLAG_NO_INLINE_PAYLOADS set on non-PayloadRefs encoding",
+            });
+        }
+        e.block_flags = block_flags;
+    }
+    // 10. ext_flags
+    for (e, &ext_flags) in out
+        .iter_mut()
+        .zip(read_soa_u8_col(body, &mut pos, expected_count)?)
+    {
+        if (ext_flags & !KNOWN_BLOCK_EXT_FLAGS) != 0 {
+            return Err(FormatError::Corrupt {
+                reason: "unknown ext_flags in block directory entry",
+            });
+        }
+        e.ext_flags = ext_flags;
+    }
+    // 11. min_inline_len
+    for (e, &n) in out
+        .iter_mut()
+        .zip(read_soa_u8_col(body, &mut pos, expected_count)?)
+    {
+        if n > 16 {
+            return Err(FormatError::Corrupt {
+                reason: "inline zone-map length exceeds 16 bytes",
+            });
+        }
+        e.min_inline_len = n;
+    }
+    // 12. max_inline_len
+    for (e, &n) in out
+        .iter_mut()
+        .zip(read_soa_u8_col(body, &mut pos, expected_count)?)
+    {
+        if n > 16 {
+            return Err(FormatError::Corrupt {
+                reason: "inline zone-map length exceeds 16 bytes",
+            });
+        }
+        e.max_inline_len = n;
+    }
+    // 13. min_inline_blob
+    for e in &mut out {
+        let n = usize::from(e.min_inline_len);
+        if n > 0 {
+            let end = pos.checked_add(n).ok_or(FormatError::BoundsExceeded {
+                reason: "SoA min_inline_blob offset overflow",
+            })?;
+            let slice = body.get(pos..end).ok_or(FormatError::Corrupt {
+                reason: "truncated SoA min_inline_blob",
+            })?;
+            e.min_inline[..n].copy_from_slice(slice);
+            pos = end;
+        }
+    }
+    // 14. max_inline_blob
+    for e in &mut out {
+        let n = usize::from(e.max_inline_len);
+        if n > 0 {
+            let end = pos.checked_add(n).ok_or(FormatError::BoundsExceeded {
+                reason: "SoA max_inline_blob offset overflow",
+            })?;
+            let slice = body.get(pos..end).ok_or(FormatError::Corrupt {
+                reason: "truncated SoA max_inline_blob",
+            })?;
+            e.max_inline[..n].copy_from_slice(slice);
+            pos = end;
+        }
+    }
+    // 15. split_prefixes
+    for e in &mut out {
+        if e.encoding == Encoding::PayloadRefs
+            && (e.block_flags & BLOCK_FLAG_MIN_MAX_VALID) == 0
+            && e.min_inline_len == 0
+        {
+            let prefix = read_varint_u32(body, &mut pos)?;
+            e.min_inline[0..4].copy_from_slice(&prefix.to_le_bytes());
+        }
+    }
+
+    if pos != body.len() {
+        return Err(FormatError::Corrupt {
+            reason: "trailing bytes in SoA block directory",
+        });
+    }
+    for e in &out {
+        e.payload_split_inline_prefix_len()?;
+    }
+    Ok(out)
 }
 
 /// 40-byte `.ctpk` Pack Frame Directory Entry.
@@ -4877,11 +5391,16 @@ mod tests {
             l0_payload_offset: 32 + 4096 + 8192,
             l0_payload_len: 1024,
             rg_flags: 0,
+            l0_dir_len: 44,
+            pack_mask: 0x05,
         };
-        let rg_bytes = rg.encode();
-        assert_eq!(rg_bytes.len(), 48);
-        assert_eq!(RowGroupEntry::decode(&rg_bytes).unwrap(), rg);
+        let rg_bytes = encode_rg_dir_soa(&[rg]).unwrap();
+        assert_eq!(decode_rg_dir_soa(&rg_bytes, 1).unwrap(), vec![rg]);
 
+        let mut min_inline = [0u8; 16];
+        min_inline[..8].copy_from_slice(&[1; 8]);
+        let mut max_inline = [0u8; 16];
+        max_inline[..8].copy_from_slice(&[9; 8]);
         let blk = BlockEntry {
             first_row: 4096,
             row_count: 4096,
@@ -4896,12 +5415,11 @@ mod tests {
             max_inline_len: 8,
             ext_flags: 0,
             reserved: [0; 2],
-            min_inline: [1; 16],
-            max_inline: [9; 16],
+            min_inline,
+            max_inline,
         };
-        let blk_bytes = blk.encode();
-        assert_eq!(blk_bytes.len(), 64);
-        assert_eq!(BlockEntry::decode(&blk_bytes).unwrap(), blk);
+        let blk_bytes = encode_block_dir_soa(&[blk]).unwrap();
+        assert_eq!(decode_block_dir_soa(&blk_bytes, 1).unwrap(), vec![blk]);
 
         let frame = FrameEntry {
             offset: 48,
@@ -5277,11 +5795,11 @@ mod tests {
         ));
 
         // 5. BlockEntry::stored_len > MAX_BLOCK_RAW_BYTES + 1024 rejected.
-        let bad_block = BlockEntry {
+        let bad_block = encode_block_dir_soa(&[BlockEntry {
             first_row: 0,
             row_count: 1,
             null_count: 0,
-            offset: 0,
+            offset: 32,
             stored_len: (MAX_BLOCK_RAW_BYTES + 1025) as u32,
             raw_len: 100,
             encoding: Encoding::Plain,
@@ -5293,10 +5811,10 @@ mod tests {
             reserved: [0; 2],
             min_inline: [0; 16],
             max_inline: [0; 16],
-        }
-        .encode();
+        }])
+        .unwrap();
         assert!(matches!(
-            BlockEntry::decode(&bad_block),
+            decode_block_dir_soa(&bad_block, 1),
             Err(FormatError::BoundsExceeded { .. })
         ));
 
@@ -5429,7 +5947,7 @@ mod tests {
         ));
 
         // 8. RowGroupEntry core_offset + core_len overflow rejected (no saturating_add).
-        let overflow_rg = RowGroupEntry {
+        let overflow_rg = encode_rg_dir_soa(&[RowGroupEntry {
             first_row: 0,
             row_count: 1,
             core_offset: u64::MAX - 4,
@@ -5439,10 +5957,12 @@ mod tests {
             l0_payload_offset: 0,
             l0_payload_len: 0,
             rg_flags: 0,
-        }
-        .encode();
+            l0_dir_len: 0,
+            pack_mask: 0,
+        }])
+        .unwrap();
         assert!(matches!(
-            RowGroupEntry::decode(&overflow_rg),
+            decode_rg_dir_soa(&overflow_rg, 1),
             Err(FormatError::BoundsExceeded { .. })
         ));
 
@@ -5870,14 +6390,9 @@ mod tests {
 
         let mut bad_blk = blk;
         bad_blk.block_flags = 0x80;
+        let bad_blk_bytes = encode_block_dir_soa(&[bad_blk]).unwrap();
         assert!(matches!(
-            BlockEntry::decode(&bad_blk.encode()),
-            Err(FormatError::Corrupt { .. })
-        ));
-        bad_blk.block_flags = 0;
-        bad_blk.reserved = [1, 0];
-        assert!(matches!(
-            BlockEntry::decode(&bad_blk.encode()),
+            decode_block_dir_soa(&bad_blk_bytes, 1),
             Err(FormatError::Corrupt { .. })
         ));
 
@@ -5930,8 +6445,8 @@ mod tests {
 
         // 3. Postscript & PackPostscript enforce off == 0 when len == 0 and dict_len cap.
         let base_ps = Postscript {
-            hot_tail_len: POSTSCRIPT_LEN as u32,
-            hot_tail_raw_len: 0,
+            hot_tail_len: (POSTSCRIPT_LEN + 8) as u32,
+            hot_tail_raw_len: 8,
             format_version: FORMAT_VERSION,
             flags: 0,
             required_features: 0,
@@ -5944,7 +6459,7 @@ mod tests {
             schema_len: 0,
             col_dir_off: 0,
             rg_dir_off: 0,
-            block_dir_off: 0,
+            block_dir_off: 4,
             hot_bloom_off: 0,
             hot_bloom_len: 0,
             hot_dict_off: 0,
@@ -6945,7 +7460,8 @@ mod tests {
             min_inline: [0; 16],
             max_inline: [0; 16],
         };
-        assert_eq!(BlockEntry::decode(&base.encode()).unwrap(), base);
+        let base_bytes = encode_block_dir_soa(&[base]).unwrap();
+        assert_eq!(decode_block_dir_soa(&base_bytes, 1).unwrap(), vec![base]);
 
         let dbg = format!("{base:?}");
         assert!(dbg.contains("ext_flags"));
@@ -6954,21 +7470,11 @@ mod tests {
             ext_flags: 1,
             ..base
         };
+        let bad_ext_bytes = encode_block_dir_soa(&[bad_ext]).unwrap();
         assert!(matches!(
-            BlockEntry::decode(&bad_ext.encode()),
+            decode_block_dir_soa(&bad_ext_bytes, 1),
             Err(FormatError::Corrupt { .. })
         ));
-
-        for bad_res in [[1, 0], [0, 1]] {
-            let bad = BlockEntry {
-                reserved: bad_res,
-                ..base
-            };
-            assert!(matches!(
-                BlockEntry::decode(&bad.encode()),
-                Err(FormatError::Corrupt { .. })
-            ));
-        }
 
         // Canonical Arrow scalar types roundtrip in encode_schema / decode_schema.
         let scalar_fields = vec![
@@ -7361,5 +7867,276 @@ mod tests {
                 assert_eq!(out, raw, "truncated dictionary of {n} bytes");
             }
         }
+    }
+
+    #[test]
+    fn soa_rg_dir_and_block_dir_roundtrip_const_interval_nan_and_split_inline() {
+        // Empty directories roundtrip to exact 4-byte [0u32 LE] header.
+        let empty_rg = encode_rg_dir_soa(&[]).unwrap();
+        assert_eq!(empty_rg, [0, 0, 0, 0]);
+        assert!(decode_rg_dir_soa(&empty_rg, 0).unwrap().is_empty());
+        let empty_blk = encode_block_dir_soa(&[]).unwrap();
+        assert_eq!(empty_blk, [0, 0, 0, 0]);
+        assert!(decode_block_dir_soa(&empty_blk, 0).unwrap().is_empty());
+
+        // RowGroupEntry SoA roundtrip with l0_dir_len and pack_mask (bits 0..62 and bit 63 overflow).
+        let rgs = vec![
+            RowGroupEntry {
+                first_row: 0,
+                row_count: 131_072,
+                core_offset: 32,
+                core_len: 1024,
+                wide_len: 2048,
+                wide_offset: 32 + 1024,
+                l0_payload_offset: 32 + 1024 + 2048,
+                l0_payload_len: 512,
+                rg_flags: 0,
+                l0_dir_len: 44,
+                pack_mask: (1u64 << 0) | (1u64 << 62),
+            },
+            RowGroupEntry {
+                first_row: 131_072,
+                row_count: 500,
+                core_offset: 32 + 1024 + 2048 + 512,
+                core_len: 256,
+                wide_len: 0,
+                wide_offset: 32 + 1024 + 2048 + 512 + 256,
+                l0_payload_offset: 0,
+                l0_payload_len: 0,
+                rg_flags: 0,
+                l0_dir_len: 0,
+                pack_mask: 1u64 << 63,
+            },
+        ];
+        let rg_bytes = encode_rg_dir_soa(&rgs).unwrap();
+        let rg_decoded = decode_rg_dir_soa(&rg_bytes, rgs.len()).unwrap();
+        assert_eq!(rg_decoded, rgs);
+        assert!(rg_decoded[0].may_ref_pack(0));
+        assert!(!rg_decoded[0].may_ref_pack(1));
+        assert!(rg_decoded[0].may_ref_pack(62));
+        assert!(!rg_decoded[0].may_ref_pack(63));
+        assert!(!rg_decoded[1].may_ref_pack(0));
+        assert!(rg_decoded[1].may_ref_pack(63));
+        assert!(rg_decoded[1].may_ref_pack(70));
+
+        // BlockEntry SoA roundtrip covering Const Interval, Const all-NaN Float64,
+        // split-inline PayloadRefs, normal min/max [0..=16], and empty ConstNull.
+        let interval_bytes: [u8; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+        let mut nan_inline = [0u8; 16];
+        nan_inline[..8].copy_from_slice(&f64::NAN.to_bits().to_le_bytes());
+        let mut split_inline = [0u8; 16];
+        split_inline[0..4].copy_from_slice(&4096u32.to_le_bytes());
+        let mut norm_min = [0u8; 16];
+        norm_min[..5].copy_from_slice(b"alpha");
+        let mut norm_max = [0u8; 16];
+        norm_max[..5].copy_from_slice(b"omega");
+
+        let blocks = vec![
+            BlockEntry {
+                first_row: 0,
+                row_count: 8192,
+                null_count: 0,
+                offset: 0,
+                stored_len: 0,
+                raw_len: 0,
+                encoding: Encoding::Const,
+                codec: Codec::None,
+                block_flags: 0, // BLOCK_FLAG_MIN_MAX_VALID == 0!
+                min_inline_len: 16,
+                max_inline_len: 0,
+                ext_flags: 0,
+                reserved: [0; 2],
+                min_inline: interval_bytes,
+                max_inline: [0; 16],
+            },
+            BlockEntry {
+                first_row: 8192,
+                row_count: 8192,
+                null_count: 0,
+                offset: 0,
+                stored_len: 0,
+                raw_len: 0,
+                encoding: Encoding::Const,
+                codec: Codec::None,
+                block_flags: BLOCK_FLAG_HAS_NAN, // BLOCK_FLAG_MIN_MAX_VALID == 0!
+                min_inline_len: 8,
+                max_inline_len: 0,
+                ext_flags: 0,
+                reserved: [0; 2],
+                min_inline: nan_inline,
+                max_inline: [0; 16],
+            },
+            BlockEntry {
+                first_row: 16_384,
+                row_count: 8192,
+                null_count: 3,
+                offset: 128,
+                stored_len: 8192,
+                raw_len: 8192,
+                encoding: Encoding::PayloadRefs,
+                codec: Codec::None,
+                block_flags: BLOCK_FLAG_HAS_NULLS, // BLOCK_FLAG_MIN_MAX_VALID == 0!
+                min_inline_len: 0,
+                max_inline_len: 0,
+                ext_flags: 0,
+                reserved: [0; 2],
+                min_inline: split_inline,
+                max_inline: [0; 16],
+            },
+            BlockEntry {
+                first_row: 24_576,
+                row_count: 100,
+                null_count: 1,
+                offset: 16_500,
+                stored_len: 300,
+                raw_len: 900,
+                encoding: Encoding::Plain,
+                codec: Codec::Zstd,
+                block_flags: BLOCK_FLAG_HAS_NULLS | BLOCK_FLAG_MIN_MAX_VALID,
+                min_inline_len: 5,
+                max_inline_len: 5,
+                ext_flags: 0,
+                reserved: [0; 2],
+                min_inline: norm_min,
+                max_inline: norm_max,
+            },
+            BlockEntry {
+                first_row: 24_676,
+                row_count: 50,
+                null_count: 50,
+                offset: 0,
+                stored_len: 0,
+                raw_len: 0,
+                encoding: Encoding::ConstNull,
+                codec: Codec::None,
+                block_flags: BLOCK_FLAG_ALL_NULL | BLOCK_FLAG_HAS_NULLS,
+                min_inline_len: 0,
+                max_inline_len: 0,
+                ext_flags: 0,
+                reserved: [0; 2],
+                min_inline: [0; 16],
+                max_inline: [0; 16],
+            },
+        ];
+        let blk_bytes = encode_block_dir_soa(&blocks).unwrap();
+        let blk_decoded = decode_block_dir_soa(&blk_bytes, blocks.len()).unwrap();
+        assert_eq!(blk_decoded, blocks);
+        assert_eq!(
+            blk_decoded[2].payload_split_inline_prefix_len().unwrap(),
+            Some(4096)
+        );
+
+        // Corruption checks: truncated varint, trailing garbage bytes, body_len exceeding slice.
+        assert!(decode_block_dir_soa(&blk_bytes[..blk_bytes.len() - 1], blocks.len()).is_err());
+        let mut trailing = blk_bytes.clone();
+        let old_len = u32::from_le_bytes(trailing[..4].try_into().unwrap());
+        trailing[..4].copy_from_slice(&(old_len + 1).to_le_bytes());
+        trailing.push(0xAA);
+        assert!(matches!(
+            decode_block_dir_soa(&trailing, blocks.len()),
+            Err(FormatError::Corrupt { .. })
+        ));
+        let mut oversized_hdr = blk_bytes;
+        oversized_hdr[..4].copy_from_slice(&(old_len + 10).to_le_bytes());
+        assert!(matches!(
+            decode_block_dir_soa(&oversized_hdr, blocks.len()),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // Truncated varint in RgDir + trailing garbage + oversized body_len.
+        assert!(decode_rg_dir_soa(&rg_bytes[..rg_bytes.len() - 1], rgs.len()).is_err());
+        let mut rg_trailing = rg_bytes.clone();
+        let rg_old_len = u32::from_le_bytes(rg_trailing[..4].try_into().unwrap());
+        rg_trailing[..4].copy_from_slice(&(rg_old_len + 1).to_le_bytes());
+        rg_trailing.push(0x00);
+        assert!(matches!(
+            decode_rg_dir_soa(&rg_trailing, rgs.len()),
+            Err(FormatError::Corrupt { .. })
+        ));
+        let mut rg_oversized = rg_bytes;
+        rg_oversized[..4].copy_from_slice(&(rg_old_len + 10).to_le_bytes());
+        assert!(matches!(
+            decode_rg_dir_soa(&rg_oversized, rgs.len()),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // Corrupt min_inline_len > 16, invalid encoding/codec, ext_flags != 0.
+        let bad_inline_len = BlockEntry {
+            min_inline_len: 17,
+            ..blocks[3]
+        };
+        assert!(matches!(
+            encode_block_dir_soa(&[bad_inline_len]),
+            Err(FormatError::Corrupt { .. })
+        ));
+        // Mutate encoded min_inline_len to 17 on wire:
+        let single_blk = encode_block_dir_soa(&[blocks[3]]).unwrap();
+        let mut bad_wire_min_len = single_blk.clone();
+        // Layout for 1 block: 4 (hdr) + 5 varints (5 bytes) + enc(1) + codec(1) + flags(1) + ext(1) + min_len(1)
+        // Find where min_inline_len byte is (10 bytes before the 10 blob bytes):
+        let min_len_idx = bad_wire_min_len.len() - 10 - 2;
+        bad_wire_min_len[min_len_idx] = 17;
+        assert!(matches!(
+            decode_block_dir_soa(&bad_wire_min_len, 1),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        let mut bad_wire_ext = single_blk.clone();
+        let ext_idx = bad_wire_ext.len() - 10 - 3;
+        bad_wire_ext[ext_idx] = 1;
+        assert!(matches!(
+            decode_block_dir_soa(&bad_wire_ext, 1),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        let mut bad_wire_enc = single_blk.clone();
+        let enc_idx = bad_wire_enc.len() - 10 - 6;
+        bad_wire_enc[enc_idx] = 250;
+        assert!(matches!(
+            decode_block_dir_soa(&bad_wire_enc, 1),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        let mut bad_wire_codec = single_blk;
+        let codec_idx = bad_wire_codec.len() - 10 - 5;
+        bad_wire_codec[codec_idx] = 250;
+        assert!(matches!(
+            decode_block_dir_soa(&bad_wire_codec, 1),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // Postscript::decode rejects FLAG_HOT_TAIL_LZ4 | FLAG_HOT_TAIL_ZSTD simultaneously.
+        let bad_ps = Postscript {
+            hot_tail_len: (POSTSCRIPT_LEN + 8) as u32,
+            hot_tail_raw_len: 8,
+            format_version: FORMAT_VERSION,
+            flags: FLAG_L1_COMPACT | FLAG_HOT_TAIL_LZ4 | FLAG_HOT_TAIL_ZSTD,
+            required_features: 0,
+            row_count: 0,
+            num_logical_cols: 0,
+            num_phys_cols: 0,
+            num_row_groups: 0,
+            total_blocks: 0,
+            schema_off: 0,
+            schema_len: 0,
+            col_dir_off: 0,
+            rg_dir_off: 0,
+            block_dir_off: 4,
+            hot_bloom_off: 0,
+            hot_bloom_len: 0,
+            hot_dict_off: 0,
+            hot_dict_len: 0,
+            lazy_dir_off: 0,
+            lazy_dir_len: 0,
+            enc_envelope_len: 0,
+            enc_envelope_offset: 0,
+            hot_tail_crc32c: 0,
+            reserved: 0,
+        }
+        .encode();
+        assert!(matches!(
+            Postscript::decode(&bad_ps),
+            Err(FormatError::Corrupt { .. })
+        ));
     }
 }

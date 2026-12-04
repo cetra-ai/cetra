@@ -3237,7 +3237,8 @@ fn l0_payload_reuses_lz4_compress_table_across_frames() {
 fn cetra_writer_streams_to_non_seekable_writer() {
     use crate::format::{
         DYNAMIC_FILE_FLAGS, FILE_HEADER_LEN, FLAG_HAS_PACK_REFS, FLAG_HAS_SHREDDED_MAPS,
-        FLAG_HAS_TRIGRAM_INDEX, FLAG_HOT_TAIL_LZ4, FLAG_L1_COMPACT, FileHeader, STATIC_FILE_FLAGS,
+        FLAG_HAS_TRIGRAM_INDEX, FLAG_HOT_TAIL_LZ4, FLAG_HOT_TAIL_ZSTD, FLAG_L1_COMPACT, FileHeader,
+        STATIC_FILE_FLAGS,
     };
 
     struct WriteOnlySink(Vec<u8>);
@@ -3406,6 +3407,9 @@ fn cetra_writer_streams_to_non_seekable_writer() {
         assert_ne!(ps.flags & FLAG_HAS_PACK_REFS, 0);
         assert_ne!(ps.flags & FLAG_HAS_SHREDDED_MAPS, 0);
         assert_ne!(ps.flags & FLAG_HAS_TRIGRAM_INDEX, 0);
+        #[cfg(not(miri))]
+        assert_ne!(ps.flags & FLAG_HOT_TAIL_ZSTD, 0);
+        #[cfg(miri)]
         assert_ne!(ps.flags & FLAG_HOT_TAIL_LZ4, 0);
         let out = reader.scan(&ScanRequest::default()).unwrap();
         assert_eq!(out.iter().map(DecodedBatch::num_rows).sum::<usize>(), n);
@@ -5999,4 +6003,287 @@ fn shredded_map_subcolumn_mini_blocks_are_contiguous_and_multithread_bit_exact()
         }
     }
     assert_eq!(row_idx, n);
+}
+
+#[test]
+fn hot_tail_soa_zstd_shrinks_wide_file_and_populates_l0_dir_len_and_pack_mask() {
+    use crate::format::{FLAG_HOT_TAIL_LZ4, FLAG_HOT_TAIL_ZSTD, encode_block_dir_soa};
+
+    // 1. Wide L1Compact file (200 columns, 4 RGs): Zstd Hot Tail < 50% of uncompressed dir, 1T == 4T.
+    {
+        let num_cols = 200usize;
+        let fields: Vec<FormatField> = (0..num_cols)
+            .map(|c| FormatField::new(format!("c{c:03}"), PhysicalType::Int64, true))
+            .collect();
+        let schema = FormatSchema::try_new_arc(fields).unwrap();
+
+        let rg_size = 1024usize;
+        let mb_size = 256usize;
+        let total_rows = rg_size * 4;
+        let cols: Vec<DecodedColumn> = (0..num_cols)
+            .map(|c| {
+                let vals: Vec<i64> = (0..total_rows)
+                    .map(|r| (r as i64).wrapping_mul(17) + c as i64)
+                    .collect();
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Int64(vals), None).unwrap(),
+                )
+            })
+            .collect();
+        let batch = DecodedBatch::try_new_all(Arc::clone(&schema), cols, total_rows).unwrap();
+
+        let write_wide = |threads: usize| -> Vec<u8> {
+            let mut opts = WriteOptions::new(WriteProfile::L1Compact);
+            opts.row_group_size = rg_size;
+            opts.mini_block_size = mb_size;
+            opts.write_threads = threads;
+            let mut buf = Vec::new();
+            let mut w = CetraWriter::new(
+                std::io::Cursor::new(&mut buf),
+                Arc::clone(&schema),
+                opts,
+                None,
+            )
+            .unwrap();
+            w.write_batch(&batch).unwrap();
+            w.finish().unwrap();
+            buf
+        };
+
+        let bytes_1t = write_wide(1);
+        let bytes_4t = write_wide(4);
+        assert_eq!(
+            bytes_1t, bytes_4t,
+            "1T vs 4T wide L1Compact must be bit-exact"
+        );
+
+        let reader = CetraReader::open(Arc::new(SliceReader::new(bytes_1t)), None).unwrap();
+        let meta = reader.meta();
+        let ps = meta.postscript;
+        assert_eq!(meta.rg_dir.len(), 4);
+        #[cfg(not(miri))]
+        assert_ne!(ps.flags & FLAG_HOT_TAIL_ZSTD, 0);
+        #[cfg(miri)]
+        assert_ne!(ps.flags & FLAG_HOT_TAIL_LZ4, 0);
+
+        let raw_block_dir_len = encode_block_dir_soa(&meta.block_dir).unwrap().len();
+        assert!(
+            (ps.hot_tail_len as usize) * 2 < ps.hot_tail_raw_len as usize,
+            "compressed hot_tail_len {} must be < 50% of raw_len {}",
+            ps.hot_tail_len,
+            ps.hot_tail_raw_len
+        );
+        assert!(
+            (ps.hot_tail_len as usize) * 2 < raw_block_dir_len,
+            "compressed hot_tail_len {} must be < 50% of uncompressed SoA block_dir {}",
+            ps.hot_tail_len,
+            raw_block_dir_len
+        );
+    }
+
+    // 2. L0Fast with ExternalPayload: FLAG_HOT_TAIL_LZ4 set and exact rg.l0_dir_len == 16 + F*16 + C*12.
+    {
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("id", PhysicalType::Int64, false),
+            FormatField::new("payload", PhysicalType::Utf8, true),
+        ])
+        .unwrap();
+        let n = 64usize;
+        let ids: Vec<i64> = (0..n as i64).collect();
+        let payloads: Vec<String> = (0..n)
+            .map(|i| format!("l0_payload_{i:03}_{}", "z".repeat(400)))
+            .collect();
+        let refs: Vec<&str> = payloads.iter().map(String::as_str).collect();
+        let batch = DecodedBatch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Int64(ids), None).unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(Utf8Buffer::try_from_slices(refs).unwrap()),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+            ],
+            n,
+        )
+        .unwrap();
+
+        let mut opts = WriteOptions::new(WriteProfile::L0Fast);
+        opts.payload_cols = vec!["payload".to_owned()];
+        let mut buf = Vec::new();
+        let mut w = CetraWriter::new(
+            std::io::Cursor::new(&mut buf),
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        w.write_batch(&batch).unwrap();
+        w.finish().unwrap();
+
+        let reader = CetraReader::open(Arc::new(SliceReader::new(buf.clone())), None).unwrap();
+        let meta = reader.meta();
+        assert_ne!(meta.postscript.flags & FLAG_HOT_TAIL_LZ4, 0);
+        let rg = &meta.rg_dir[0];
+        assert!(rg.l0_payload_len > 0);
+        let off = rg.l0_payload_offset as usize;
+        assert_eq!(&buf[off..off + 4], L0_PAYLOAD_DIR_MAGIC);
+        let frames = u32::from_le_bytes(buf[off + 4..off + 8].try_into().unwrap());
+        let chunks = u32::from_le_bytes(buf[off + 8..off + 12].try_into().unwrap());
+        assert_eq!(rg.l0_dir_len, 16 + frames * 16 + chunks * 12);
+        assert_eq!(rg.pack_mask, 0);
+    }
+
+    // 3. Multi-RG pack_mask (pack 0 in RG 0, pack 1 in RG 1), nested List<Struct> pack_mask,
+    //    and synthetic pack_idx = 70 bit-63 overflow sentinel.
+    {
+        let msg_fields = vec![FormatField::new("content", PhysicalType::Utf8, true)];
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("id", PhysicalType::Int64, false),
+            FormatField::new("body", PhysicalType::Utf8, true),
+            FormatField::new(
+                "messages",
+                PhysicalType::List(Box::new(PhysicalType::Struct(msg_fields.clone()))),
+                true,
+            ),
+        ])
+        .unwrap();
+
+        let rg_size = 16usize;
+        let total_rows = rg_size * 2;
+        let ids: Vec<i64> = (0..total_rows as i64).collect();
+        let dummy_strs = vec!["x"; total_rows];
+        let msg_contents = vec!["m"; total_rows];
+        let list_offsets: Vec<u32> = (0..=total_rows as u32).collect();
+
+        let batch = DecodedBatch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Int64(ids), None).unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(Utf8Buffer::try_from_slices(dummy_strs).unwrap()),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::List(Box::new(DecodedList {
+                            item_type: PhysicalType::Struct(msg_fields.clone()),
+                            offsets: list_offsets,
+                            values: Box::new(DecodedColumn::Flat(
+                                DecodedFlatColumn::try_new(
+                                    DecodedFlat::Struct(Box::new(DecodedStruct {
+                                        fields: msg_fields,
+                                        columns: vec![DecodedColumn::Flat(
+                                            DecodedFlatColumn::try_new(
+                                                DecodedFlat::Utf8(
+                                                    Utf8Buffer::try_from_slices(msg_contents)
+                                                        .unwrap(),
+                                                ),
+                                                None,
+                                            )
+                                            .unwrap(),
+                                        )],
+                                        row_count: total_rows,
+                                    })),
+                                    None,
+                                )
+                                .unwrap(),
+                            )),
+                        })),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+            ],
+            total_rows,
+        )
+        .unwrap();
+
+        let pack_ids: Vec<[u8; 16]> = (0..72u8).map(|i| [i + 1; 16]).collect();
+        let mut opts = WriteOptions::new(WriteProfile::L1Compact);
+        opts.row_group_size = rg_size;
+        opts.mini_block_size = 8;
+        opts.payload_cols = vec!["body".to_owned(), "messages.content".to_owned()];
+
+        let mut buf = Vec::new();
+        let mut w = CetraWriter::new_with_owned_pack(
+            std::io::Cursor::new(&mut buf),
+            Arc::clone(&schema),
+            opts.clone(),
+            None::<ChunkPackBuilder>,
+        )
+        .unwrap();
+        w.set_pack_ids(pack_ids[..2].to_vec());
+        // Physical col 1 is `body`; physical col 3 is `messages.content` (col 2 is `messages`).
+        let mut body_refs = Vec::with_capacity(total_rows);
+        let mut nested_refs = Vec::with_capacity(total_rows);
+        for r in 0..total_rows {
+            if r < rg_size {
+                body_refs.push(PayloadRefRow::Chunks(vec![(0, r as u32)]));
+                nested_refs.push(PayloadRefRow::Chunks(vec![(0, (100 + r) as u32)]));
+            } else {
+                body_refs.push(PayloadRefRow::Chunks(vec![(1, r as u32)]));
+                nested_refs.push(PayloadRefRow::Chunks(vec![(1, (100 + r) as u32)]));
+            }
+        }
+        let mut prechunked = HashMap::new();
+        prechunked.insert(1usize, body_refs);
+        prechunked.insert(3usize, nested_refs);
+        w.write_batch_with_prechunked_refs(&batch, &prechunked, None)
+            .unwrap();
+        w.finish().unwrap();
+
+        let reader = CetraReader::open(Arc::new(SliceReader::new(buf)), None).unwrap();
+        let meta = reader.meta();
+        assert_eq!(meta.rg_dir.len(), 2);
+        assert_eq!(meta.rg_dir[0].pack_mask, 1);
+        assert_eq!(meta.rg_dir[1].pack_mask, 2);
+        assert!(meta.rg_dir[0].may_ref_pack(0));
+        assert!(!meta.rg_dir[0].may_ref_pack(1));
+        assert!(!meta.rg_dir[1].may_ref_pack(0));
+        assert!(meta.rg_dir[1].may_ref_pack(1));
+
+        // Nested-only List<Struct> external pack_mask check (without top-level `body` refs) + pack_idx 70 overflow sentinel.
+        let mut buf_nested = Vec::new();
+        let mut wn = CetraWriter::new_with_owned_pack(
+            std::io::Cursor::new(&mut buf_nested),
+            Arc::clone(&schema),
+            opts,
+            None::<ChunkPackBuilder>,
+        )
+        .unwrap();
+        wn.set_pack_ids(pack_ids);
+        let mut nested_only_refs = Vec::with_capacity(total_rows);
+        for r in 0..total_rows {
+            if r < rg_size {
+                nested_only_refs.push(PayloadRefRow::Chunks(vec![(2, r as u32)]));
+            } else {
+                nested_only_refs.push(PayloadRefRow::Chunks(vec![(70, r as u32)]));
+            }
+        }
+        let mut prechunked_nested = HashMap::new();
+        prechunked_nested.insert(3usize, nested_only_refs);
+        wn.write_batch_with_prechunked_refs(&batch, &prechunked_nested, None)
+            .unwrap();
+        wn.finish().unwrap();
+
+        let reader_nested =
+            CetraReader::open(Arc::new(SliceReader::new(buf_nested)), None).unwrap();
+        let meta_nested = reader_nested.meta();
+        assert_eq!(meta_nested.rg_dir[0].pack_mask, 1u64 << 2);
+        assert_eq!(meta_nested.rg_dir[1].pack_mask, 1u64 << 63);
+        assert!(meta_nested.rg_dir[0].may_ref_pack(2));
+        assert!(!meta_nested.rg_dir[0].may_ref_pack(70));
+        assert!(meta_nested.rg_dir[1].may_ref_pack(70));
+        assert!(!meta_nested.rg_dir[1].may_ref_pack(2));
+    }
 }

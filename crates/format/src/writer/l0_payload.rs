@@ -353,6 +353,7 @@ impl LocalL0PayloadBuilder {
                 frames: Vec::new(),
                 chunks: Vec::new(),
                 frame_bloom_bytes: 0,
+                dir_len: 0,
                 header_len: 0,
                 total_len: 0,
             });
@@ -381,13 +382,21 @@ impl LocalL0PayloadBuilder {
                 reason: "L0 payload frame blooms overflow",
             },
         )?;
-        let header_len = 16usize
+        let dir_len_usize = 16usize
             .checked_add(self.frames.len().saturating_mul(16))
             .and_then(|n| n.checked_add(self.chunks.len().saturating_mul(12)))
-            .and_then(|n| n.checked_add(blooms_len))
             .ok_or(FormatError::BoundsExceeded {
                 reason: "L0 payload directory size overflow",
             })?;
+        let dir_len = u32::try_from(dir_len_usize).map_err(|_| FormatError::BoundsExceeded {
+            reason: "L0 payload dir_len overflows u32",
+        })?;
+        let header_len =
+            dir_len_usize
+                .checked_add(blooms_len)
+                .ok_or(FormatError::BoundsExceeded {
+                    reason: "L0 payload directory size overflow",
+                })?;
         let mut rel_off = header_len as u64;
         for (off, _, _, framed, _) in &mut self.frames {
             *off = rel_off;
@@ -413,6 +422,7 @@ impl LocalL0PayloadBuilder {
             frames: self.frames,
             chunks: self.chunks,
             frame_bloom_bytes,
+            dir_len,
             header_len,
             total_len: total_len_u32,
         })
@@ -423,6 +433,7 @@ pub(super) struct FinalizedL0Payload {
     frames: Vec<(u64, u32, u32, Vec<u8>, TrigramBloom)>,
     chunks: Vec<ChunkLoc>,
     frame_bloom_bytes: usize,
+    dir_len: u32,
     header_len: usize,
     total_len: u32,
 }
@@ -431,6 +442,11 @@ impl FinalizedL0Payload {
     #[inline]
     pub(super) fn total_len(&self) -> u32 {
         self.total_len
+    }
+
+    #[inline]
+    pub(super) fn dir_len(&self) -> u32 {
+        self.dir_len
     }
 
     #[inline]

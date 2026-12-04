@@ -19,18 +19,19 @@ use crate::codec::WriteProfile;
 use crate::codec::dict::FileDict;
 use crate::column::{DecodedBatch, DecodedColumn, DecodedFlat, DecodedFlatColumn};
 use crate::format::{
-    BLOCK_ENTRY_LEN, BLOCK_FLAG_NO_INLINE_PAYLOADS, BLOCK_FRAME_HEADER_LEN, BlockEntry,
-    CHECKSUM_ALG_CRC32C, COL_FLAG_DICT_SORTED, COL_FLAG_HAS_FILE_DICT, COL_FLAG_IS_PAYLOAD_REFS,
+    BLOCK_FLAG_NO_INLINE_PAYLOADS, BLOCK_FRAME_HEADER_LEN, BlockEntry, CHECKSUM_ALG_CRC32C,
+    COL_FLAG_DICT_SORTED, COL_FLAG_HAS_FILE_DICT, COL_FLAG_IS_PAYLOAD_REFS,
     COL_FLAG_IS_SHREDDED_SUBCOL, COL_FLAG_IS_VARLEN_CHILD, COLUMN_DIR_ENTRY_LEN, Codec,
     ColumnDirEntry, DEFAULT_TAIL_HINT, FILE_HEADER_LEN, FLAG_EMBEDDED_PACK, FLAG_HAS_ARROW_SCHEMA,
     FLAG_HAS_PACK_PATHS, FLAG_HAS_PACK_REFS, FLAG_HAS_SHREDDED_MAPS, FLAG_HAS_SHREDDED_STRUCTS,
-    FLAG_HAS_TRIGRAM_INDEX, FLAG_HOT_TAIL_LZ4, FLAG_L1_COMPACT, FORMAT_VERSION, FileHeader,
-    FileSchemaMeta, LAZY_INDEX_ENTRY_LEN, LocalityGroup, MAX_ARROW_SCHEMA_BYTES,
+    FLAG_HAS_TRIGRAM_INDEX, FLAG_HOT_TAIL_LZ4, FLAG_HOT_TAIL_ZSTD, FLAG_L1_COMPACT, FORMAT_VERSION,
+    FileHeader, FileSchemaMeta, LAZY_INDEX_ENTRY_LEN, LocalityGroup, MAX_ARROW_SCHEMA_BYTES,
     MAX_BATCH_DECODED_BYTES, MAX_FRAME_RAW_BYTES, MAX_LOGICAL_COLUMNS, MAX_MINI_BLOCK_SIZE,
     MAX_PACK_REFS, MAX_PHYSICAL_COLUMNS, MAX_ROW_GROUP_SIZE, MAX_ROW_PAYLOAD_BYTES,
     MAX_TOTAL_BLOCKS, MINI_BLOCK_SIZE, PACK_HEADER_LEN, PACK_POSTSCRIPT_LEN, POSTSCRIPT_LEN,
-    Postscript, ROW_GROUP_ENTRY_LEN, ROW_GROUP_SIZE, RowGroupEntry, ShreddedMapDir,
-    ShreddedStructDir, ShreddedStructField, encode_schema, validate_relative_pack_path,
+    Postscript, ROW_GROUP_SIZE, RowGroupEntry, ShreddedMapDir, ShreddedStructDir,
+    ShreddedStructField, compress_guarded, encode_block_dir_soa, encode_rg_dir_soa, encode_schema,
+    validate_relative_pack_path,
 };
 use crate::payload::chunk_row_index::{ChunkRowIndexBuilder, choose_cr01_num_buckets};
 use crate::payload::chunker::{DedupBypassDetector, INLINE_PAYLOAD_THRESHOLD};
@@ -553,6 +554,7 @@ pub(super) struct PendingPayloadMb {
     pub(super) extra_flags: u8,
     pub(super) encoded: EncodedPayloadRefs,
     pub(super) inline_trigram: Option<Vec<u8>>,
+    pub(super) pack_mask: u64,
 }
 
 /// Streaming bounded-memory PAX writer producing `.cetra` files.
@@ -1746,6 +1748,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                                 extra_flags: 0,
                                 encoded,
                                 inline_trigram: None,
+                                pack_mask: 0,
                             });
                         partial.clear();
                     }
@@ -1762,6 +1765,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                         extra_flags: 0,
                         encoded: EncodedPayloadRefs::empty(),
                         inline_trigram: None,
+                        pack_mask: 0,
                     });
                 pos += mb_size;
             }
@@ -1855,6 +1859,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                         extra_flags: 0,
                         encoded,
                         inline_trigram: None,
+                        pack_mask: 0,
                     });
                 partial.clear();
             }
@@ -1895,6 +1900,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                     extra_flags: 0,
                     encoded: EncodedPayloadRefs::Raw(raw_body),
                     inline_trigram: None,
+                    pack_mask: 0,
                 });
             pos += mb_size;
         }
@@ -1959,6 +1965,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                             };
                             (f, enc, tri)
                         };
+                        let pack_mask = rg_encode::pack_mask_for_rows(partial);
                         self.pending_l0_mbs
                             .entry(cidx)
                             .or_default()
@@ -1968,6 +1975,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                                 extra_flags,
                                 encoded,
                                 inline_trigram,
+                                pack_mask,
                             });
                         partial.clear();
                     }
@@ -1984,6 +1992,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                         extra_flags: 0,
                         encoded: EncodedPayloadRefs::empty(),
                         inline_trigram: None,
+                        pack_mask: 0,
                     });
                 pos += mb_size;
             }
@@ -2040,6 +2049,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                     };
                     (f, enc, tri)
                 };
+                let pack_mask = rg_encode::pack_mask_for_rows(&partial);
                 self.pending_l0_mbs
                     .entry(cidx)
                     .or_default()
@@ -2049,6 +2059,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                         extra_flags,
                         encoded,
                         inline_trigram,
+                        pack_mask,
                     });
             } else {
                 self.pending_l0_partial.insert(cidx, partial);
@@ -2091,6 +2102,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                 };
                 (f, enc, tri)
             };
+            let pack_mask = rg_encode::pack_mask_for_rows(&refs);
             self.pending_l0_mbs
                 .entry(cidx)
                 .or_default()
@@ -2100,6 +2112,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                     extra_flags,
                     encoded,
                     inline_trigram,
+                    pack_mask,
                 });
             pos += mb_size;
         }
@@ -2442,19 +2455,21 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
         let schema_bytes = encode_schema(&schema_meta)?;
 
         let col_dir_bytes_len = col_dirs.len() * COLUMN_DIR_ENTRY_LEN;
-        let rg_dir_bytes_len = self.rg_entries.len() * ROW_GROUP_ENTRY_LEN;
-        let block_dir_bytes_len = total_blocks_usize * BLOCK_ENTRY_LEN;
-
-        let mut rg_dir_bytes = Vec::with_capacity(rg_dir_bytes_len);
-        for rg in &self.rg_entries {
-            rg_dir_bytes.extend_from_slice(&rg.encode());
-        }
-        let mut block_dir_bytes = Vec::with_capacity(block_dir_bytes_len);
+        let rg_dir_bytes = encode_rg_dir_soa(&self.rg_entries)?;
+        let mut all_blocks = Vec::with_capacity(total_blocks_usize);
         for col_blocks in &self.phys_blocks {
-            for blk in col_blocks {
-                block_dir_bytes.extend_from_slice(&blk.encode());
-            }
+            all_blocks.extend_from_slice(col_blocks);
         }
+        let block_dir_bytes = encode_block_dir_soa(&all_blocks)?;
+
+        let hot_tail_codec = if self.options.compress_hot_tail_lz4 {
+            match self.options.profile {
+                WriteProfile::L1Compact => default_l1_codec(),
+                WriteProfile::L0Fast => Codec::Lz4,
+            }
+        } else {
+            Codec::None
+        };
 
         // Measure compressed directory baseline (`schema + col_dir + rg_dir + block_dir`)
         // so normal files fit cleanly in <= 128 KiB (`DEFAULT_TAIL_HINT`) while small dicts/blooms
@@ -2462,7 +2477,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
         // and large files still keep primary bloom hot up to 1 MiB (`HOT_TAIL_HARD_BUDGET_BYTES`).
         let base_dirs_len =
             schema_bytes.len() + col_dir_bytes_len + rg_dir_bytes.len() + block_dir_bytes.len();
-        let base_compressed_len = if self.options.compress_hot_tail_lz4 {
+        let base_compressed_len = if hot_tail_codec != Codec::None {
             let mut base_raw = Vec::with_capacity(base_dirs_len);
             base_raw.extend_from_slice(&schema_bytes);
             for cd in &col_dirs {
@@ -2470,7 +2485,8 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
             }
             base_raw.extend_from_slice(&rg_dir_bytes);
             base_raw.extend_from_slice(&block_dir_bytes);
-            lz4_flex::block::compress(&base_raw)
+            compress_guarded(&base_raw, hot_tail_codec, self.options.zstd_level)?
+                .1
                 .len()
                 .min(base_dirs_len)
         } else {
@@ -2579,7 +2595,8 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
             &rg_dir_bytes,
             &block_dir_bytes,
             self.cur_data_offset,
-            self.options.compress_hot_tail_lz4,
+            hot_tail_codec,
+            self.options.zstd_level,
             primary_bloom.as_ref(),
             &dict_items,
             &sec_blooms,
@@ -2608,7 +2625,8 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                 &rg_dir_bytes,
                 &block_dir_bytes,
                 self.cur_data_offset,
-                self.options.compress_hot_tail_lz4,
+                hot_tail_codec,
+                self.options.zstd_level,
                 primary_bloom.as_ref(),
                 &dict_items,
                 &sec_blooms,
@@ -2620,7 +2638,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
         let hot_tail_raw_len = assembled.hot_tail_raw_len;
         let hot_tail_len = assembled.hot_tail_len;
         let hot_tail_stored = assembled.hot_tail_stored;
-        let is_lz4 = assembled.is_lz4;
+        let hot_codec = assembled.hot_codec;
         let lazy_data_buf = assembled.lazy_data_buf;
         let cur_file_off = assembled.cur_file_off;
         let schema_off = 0u32;
@@ -2648,8 +2666,10 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
         if has_any_trigram {
             flags |= FLAG_HAS_TRIGRAM_INDEX;
         }
-        if is_lz4 {
-            flags |= FLAG_HOT_TAIL_LZ4;
+        match hot_codec {
+            Codec::None => {}
+            Codec::Lz4 => flags |= FLAG_HOT_TAIL_LZ4,
+            Codec::Zstd => flags |= FLAG_HOT_TAIL_ZSTD,
         }
         if embedded_pack.is_some() {
             flags |= FLAG_EMBEDDED_PACK;

@@ -13,17 +13,17 @@ use crate::FormatError;
 use crate::codec::dict::FileDict;
 use crate::format::NARROW_TRIGRAM_MAGIC;
 use crate::format::{
-    BLOCK_ENTRY_LEN, BLOCK_FLAG_HAS_NULLS, BLOCK_FRAME_HEADER_LEN, BlockEntry, CHECKSUM_ALG_CRC32C,
+    BLOCK_FLAG_HAS_NULLS, BLOCK_FRAME_HEADER_LEN, BlockEntry, CHECKSUM_ALG_CRC32C,
     COL_FLAG_BLOOM_IN_HOT_TAIL, COL_FLAG_DICT_IN_HOT_TAIL, COL_FLAG_DICT_SORTED,
     COL_FLAG_HAS_FILE_DICT, COL_FLAG_IS_PAYLOAD_REFS, COL_FLAG_IS_SHREDDED_SUBCOL,
     COL_FLAG_IS_VARLEN_CHILD, COLUMN_DIR_ENTRY_LEN, Codec, ColumnDirEntry, DEFAULT_TAIL_HINT,
     Encoding, FILE_HEADER_LEN, FLAG_EMBEDDED_PACK, FLAG_HAS_PACK_PATHS, FLAG_HAS_PACK_REFS,
-    FLAG_HAS_SHREDDED_STRUCTS, FLAG_HOT_TAIL_LZ4, FLAG_L1_COMPACT, FileHeader, FileSchemaMeta,
-    LAZY_INDEX_ENTRY_LEN, LazyIndexEntry, LazyIndexKind, LocalityGroup, MAX_BATCH_DECODED_BYTES,
-    MAX_CHUNK_ROW_INDEX_BYTES, MAX_HOT_TAIL_BYTES, MAX_NESTING_DEPTH, PACK_HEADER_LEN,
-    PACK_POSTSCRIPT_LEN, POSTSCRIPT_LEN, Postscript, ROW_GROUP_ENTRY_LEN, RowGroupEntry,
-    STATIC_FILE_FLAGS, ShreddedStructDir, ShreddedStructField, decode_schema_with_flags,
-    decompress_checked,
+    FLAG_HAS_SHREDDED_STRUCTS, FLAG_HOT_TAIL_LZ4, FLAG_HOT_TAIL_ZSTD, FLAG_L1_COMPACT, FileHeader,
+    FileSchemaMeta, LAZY_INDEX_ENTRY_LEN, LazyIndexEntry, LazyIndexKind, LocalityGroup,
+    MAX_BATCH_DECODED_BYTES, MAX_CHUNK_ROW_INDEX_BYTES, MAX_HOT_TAIL_BYTES, MAX_NESTING_DEPTH,
+    PACK_HEADER_LEN, PACK_POSTSCRIPT_LEN, POSTSCRIPT_LEN, Postscript, RowGroupEntry,
+    STATIC_FILE_FLAGS, ShreddedStructDir, ShreddedStructField, decode_block_dir_soa,
+    decode_rg_dir_soa, decode_schema_with_flags, decompress_checked,
 };
 use crate::io::{RangeReader, SubRangeReader};
 use crate::payload::chunk_row_index::{
@@ -616,7 +616,9 @@ fn parse_hot_tail(
         });
     }
 
-    let hot_codec = if ps.flags & FLAG_HOT_TAIL_LZ4 != 0 {
+    let hot_codec = if (ps.flags & FLAG_HOT_TAIL_ZSTD) != 0 {
+        Codec::Zstd
+    } else if (ps.flags & FLAG_HOT_TAIL_LZ4) != 0 {
         Codec::Lz4
     } else {
         Codec::None
@@ -822,11 +824,9 @@ fn parse_hot_tail(
     }
 
     let num_row_groups = ps.num_row_groups as usize;
-    let mut rg_dir = Vec::with_capacity(num_row_groups);
+    let rg_dir = decode_rg_dir_soa(&raw_body[ps.rg_dir_off as usize..], num_row_groups)?;
     let mut expected_first_row = 0u64;
-    for idx in 0..num_row_groups {
-        let off = ps.rg_dir_off as usize + idx * ROW_GROUP_ENTRY_LEN;
-        let rg = RowGroupEntry::decode(&raw_body[off..off + ROW_GROUP_ENTRY_LEN])?;
+    for rg in &rg_dir {
         if u64::from(rg.first_row) != expected_first_row {
             return Err(FormatError::Corrupt {
                 reason: "row group first_row not contiguous",
@@ -837,8 +837,7 @@ fn parse_hot_tail(
             .ok_or(FormatError::BoundsExceeded {
                 reason: "row group row_count sum overflow",
             })?;
-        validate_rg_bounds(&rg, hot_tail_start)?;
-        rg_dir.push(rg);
+        validate_rg_bounds(rg, hot_tail_start)?;
     }
     if expected_first_row != ps.row_count {
         return Err(FormatError::Corrupt {
@@ -847,10 +846,8 @@ fn parse_hot_tail(
     }
 
     let total_blocks = ps.total_blocks as usize;
-    let mut block_dir = Vec::with_capacity(total_blocks);
-    for idx in 0..total_blocks {
-        let off = ps.block_dir_off as usize + idx * BLOCK_ENTRY_LEN;
-        let blk = BlockEntry::decode(&raw_body[off..off + BLOCK_ENTRY_LEN])?;
+    let block_dir = decode_block_dir_soa(&raw_body[ps.block_dir_off as usize..], total_blocks)?;
+    for blk in &block_dir {
         if blk.stored_len > 0 {
             let total_blk = (BLOCK_FRAME_HEADER_LEN as u64)
                 .checked_add(u64::from(blk.stored_len))
@@ -869,7 +866,6 @@ fn parse_hot_tail(
                 });
             }
         }
-        block_dir.push(blk);
     }
 
     // Validate every physical column's blocks partition each RG's exact row range
@@ -2162,7 +2158,17 @@ fn validate_rg_bounds(rg: &RowGroupEntry, hot_tail_start: u64) -> Result<(), For
             reason: "row group wide region overlaps hot tail",
         });
     }
-    if rg.l0_payload_len > 0 {
+    if rg.l0_payload_len == 0 {
+        if rg.l0_dir_len != 0 {
+            return Err(FormatError::Corrupt {
+                reason: "non-zero l0_dir_len with empty l0_payload",
+            });
+        }
+    } else if rg.l0_dir_len < 16 || rg.l0_dir_len > rg.l0_payload_len {
+        return Err(FormatError::Corrupt {
+            reason: "invalid l0_dir_len for L0 payload",
+        });
+    } else {
         if rg.l0_payload_offset != wide_end {
             return Err(FormatError::Corrupt {
                 reason: "row group l0_payload_offset not contiguous with wide_offset + wide_len",
