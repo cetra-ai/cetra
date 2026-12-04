@@ -42,7 +42,7 @@ if (!initialHero) throw new Error('Hero: missing "support" panel');
         caption={initialHero.caption}
         height={520}
         mobileHeight={520}
-        alert={{ rule: "Error rate above 15%", channel: "Pager webhook" }}
+        alert={{ rule: "Error rate above 15%", channel: "Slack #support-oncall" }}
         mobileMinWidth={760}
       />
     </div>
