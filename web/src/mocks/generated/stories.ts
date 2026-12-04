@@ -192,18 +192,26 @@ function traceIndex(traceId: string): (dataset: Dataset) => number {
 }
 
 /**
+ * The percent of a day's support traces the rate-limit issue takes, today first: it started six
+ * days ago and grows every day (the support dataset has about 700 traces a day over the last two
+ * days and about 35 a day before, so about 6, 9, 13, 18, 24, 35 and 35 occurrences a day).
+ */
+const RATE_LIMITED_PERCENT = [5, 5, 69, 51, 37, 26, 17] as const;
+
+/**
  * The support traces of the rate-limit issue: the hero trace, its newest, and before it the traces
- * of the last 20 hours (it started today), one in 19 by trace id (about 30 of the day's 700).
+ * of the last seven days, a growing share by trace id (`RATE_LIMITED_PERCENT`).
  */
 const rateLimited = (trace: Trace, now: number) => {
   if (trace.trace_id === SUPPORT_HERO_ERROR_TRACE_ID) {
     return true;
   }
   const age = now - Date.parse(trace.start_time);
+  const percent = RATE_LIMITED_PERCENT[Math.floor(age / DAY_MS)];
   return (
     age > 2 * MINUTE_MS &&
-    age < 20 * HOUR_MS &&
-    Number.parseInt(trace.trace_id.slice(-4), 16) % 19 === 7
+    percent !== undefined &&
+    Number.parseInt(trace.trace_id.slice(-4), 16) % 100 < percent
   );
 };
 
