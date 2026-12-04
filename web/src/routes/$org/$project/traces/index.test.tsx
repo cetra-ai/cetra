@@ -734,6 +734,7 @@ it("asks members to get an admin to connect the app", async () => {
 it("tracks the first screen once per visit", async () => {
   savedViewHandlers([]);
   let holding = false;
+  let held = 0;
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
     release = resolve;
@@ -741,6 +742,7 @@ it("tracks the first screen once per visit", async () => {
   server.use(
     http.get("/api/v1/projects/:project/traces", async () => {
       if (holding) {
+        held += 1;
         await gate;
       }
       return HttpResponse.json({ data: [], next_cursor: null });
@@ -761,7 +763,9 @@ it("tracks the first screen once per visit", async () => {
     void queryClient.invalidateQueries({
       queryKey: traceProbeOptions("acme", "support-bot").queryKey,
     });
-    expect(await screen.findByRole("status", { name: "Loading traces" })).toBeInTheDocument();
+    await waitFor(() => expect(held).toBeGreaterThan(0));
+    expect(screen.queryByRole("status", { name: "Loading traces" })).toBeNull();
+    expect(screen.getByRole("heading", { name: "Connect your app" })).toBeInTheDocument();
     release();
     expect(await screen.findByRole("heading", { name: "Connect your app" })).toBeInTheDocument();
   } finally {
@@ -855,6 +859,7 @@ it("tracks nothing when the project has traces", async () => {
 it("keeps a created key while the probe refetches", async () => {
   savedViewHandlers([]);
   let holding = false;
+  let held = 0;
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
     release = resolve;
@@ -862,6 +867,7 @@ it("keeps a created key while the probe refetches", async () => {
   server.use(
     http.get("/api/v1/projects/:project/traces", async () => {
       if (holding) {
+        held += 1;
         await gate;
       }
       return HttpResponse.json({ data: [], next_cursor: null });
@@ -883,8 +889,10 @@ it("keeps a created key while the probe refetches", async () => {
   void queryClient.invalidateQueries({
     queryKey: traceProbeOptions("acme", "support-bot").queryKey,
   });
-  expect(await screen.findByRole("status", { name: "Loading traces" })).toBeInTheDocument();
-  expect(screen.queryByRole("heading", { name: "Connect your app" })).not.toBeInTheDocument();
+  await waitFor(() => expect(held).toBeGreaterThan(0));
+  expect(screen.queryByRole("status", { name: "Loading traces" })).toBeNull();
+  expect(screen.getByRole("heading", { name: "Connect your app" })).toBeInTheDocument();
+  expect(screen.getByLabelText("Secret key")).toHaveValue(apiKeyCreated.secret);
 
   release();
   expect(await screen.findByRole("heading", { name: "Connect your app" })).toBeInTheDocument();
@@ -1006,7 +1014,54 @@ it("shows neither the empty range nor onboarding while the probe loads", async (
   }
 });
 
-it("hides onboarding while a cached empty probe refetches", async () => {
+it("hides a cached empty probe at the start of a new visit", async () => {
+  savedViewHandlers([]);
+  server.use(
+    http.get("/api/v1/projects/:project", ({ params }) =>
+      HttpResponse.json({ ...projectFixture, id: String(params.project) }),
+    ),
+  );
+  let holding = false;
+  let release: (() => void) | undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  server.use(
+    http.get("/api/v1/projects/:project/traces", async ({ params, request }) => {
+      if (!String(params.project).endsWith("support-bot")) {
+        return undefined;
+      }
+      if (holding && !new URL(request.url).searchParams.has("from")) {
+        await gate;
+      }
+      return HttpResponse.json({ data: [], next_cursor: null });
+    }),
+  );
+  try {
+    const { router } = await renderApp("/acme/support-bot/traces");
+    expect(await screen.findByRole("tab", { name: "OTel env vars" })).toBeInTheDocument();
+
+    await router.navigate({
+      to: "/$org/$project/traces",
+      params: { org: "acme", project: "code-agent" },
+    });
+    expect(await screen.findByText("Summarize the open ticket.")).toBeInTheDocument();
+
+    holding = true;
+    await router.navigate({
+      to: "/$org/$project/traces",
+      params: { org: "acme", project: "support-bot" },
+    });
+    expect(await screen.findByRole("status", { name: "Loading traces" })).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: "OTel env vars" })).not.toBeInTheDocument();
+    release?.();
+    expect(await screen.findByRole("tab", { name: "OTel env vars" })).toBeInTheDocument();
+  } finally {
+    release?.();
+  }
+});
+
+it("keeps the first screen up while the probe polls", async () => {
   savedViewHandlers([]);
   let probes = 0;
   let release: (() => void) | undefined;
@@ -1032,7 +1087,8 @@ it("hides onboarding while a cached empty probe refetches", async () => {
     });
     await waitFor(() => expect(probes).toBe(2));
     await new Promise((resolve) => setTimeout(resolve, 80));
-    expect(screen.queryByRole("tab", { name: "OTel env vars" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("status", { name: "Loading traces" })).toBeNull();
+    expect(screen.getByRole("tab", { name: "OTel env vars" })).toBeInTheDocument();
     expect(screen.queryByText("No traces in this time range.")).not.toBeInTheDocument();
     release?.();
     expect(await screen.findByRole("tab", { name: "OTel env vars" })).toBeInTheDocument();
@@ -1144,6 +1200,265 @@ it("shows the empty range, not onboarding, when the project has traces outside i
     expect(listed.length).toBe(before);
   } finally {
     server.events.removeListener("request:start", onStart);
+    setOnboardingPollMs(ONBOARDING_POLL_MS);
+  }
+});
+
+/** A trace list handler that honours the window, as the server does: `[from, to)` on `start_time`. */
+function inWindow(url: URL, trace: Schema<"TraceSummary">): boolean {
+  const from = url.searchParams.get("from");
+  const to = url.searchParams.get("to");
+  const start = Date.parse(trace.start_time);
+  return (from === null || start >= Date.parse(from)) && (to === null || start < Date.parse(to));
+}
+
+/** The project read with `created_at` now, so the project is new. */
+function newProject() {
+  return http.get("/api/v1/projects/:project", () =>
+    HttpResponse.json({ ...projectFixture, created_at: new Date().toISOString() }),
+  );
+}
+
+/**
+ * One trace that the probe answers once `arrival.ready` is set, and the list answers only inside
+ * its window, as the server does. `created` reads the project as new.
+ */
+function arrivingTrace(created: boolean) {
+  const dataset = createDataset({ seed: 1, now: Date.now(), traces: 1 });
+  const trace = dataset.traces[0];
+  if (!trace) {
+    throw new Error("missing trace");
+  }
+  const arrival = { ready: false };
+  server.use(
+    ...(created ? [newProject()] : []),
+    http.get("/api/v1/projects/:project/traces", ({ request }) => {
+      const url = new URL(request.url);
+      if (!url.searchParams.has("from")) {
+        return HttpResponse.json({ data: arrival.ready ? [trace] : [], next_cursor: null });
+      }
+      const inside = arrival.ready && inWindow(url, trace);
+      return HttpResponse.json({ data: inside ? [trace] : [], next_cursor: null });
+    }),
+  );
+  return { trace, arrival };
+}
+
+it("polls the probe, not the list, while the first screen shows", async () => {
+  savedViewHandlers([]);
+  setOnboardingPollMs(20);
+  const listed: URL[] = [];
+  const probed: URL[] = [];
+  const onStart = ({ request }: { request: Request }) => {
+    const url = new URL(request.url);
+    if (url.pathname.endsWith("/traces")) {
+      (url.searchParams.has("from") ? listed : probed).push(url);
+    }
+  };
+  server.events.on("request:start", onStart);
+  server.use(
+    http.get("/api/v1/projects/:project/traces", () =>
+      HttpResponse.json({ data: [], next_cursor: null }),
+    ),
+  );
+  try {
+    await renderApp("/acme/support-bot/traces");
+    expect(await screen.findByRole("tab", { name: "OTel env vars" })).toBeInTheDocument();
+    const probesBefore = probed.length;
+    const listedBefore = listed.length;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(probed.length - probesBefore).toBeGreaterThanOrEqual(3);
+    expect(listed.length).toBe(listedBefore);
+  } finally {
+    server.events.removeListener("request:start", onStart);
+    setOnboardingPollMs(ONBOARDING_POLL_MS);
+  }
+});
+
+it("keeps polling the probe after a failed poll", async () => {
+  savedViewHandlers([]);
+  setOnboardingPollMs(20);
+  let probes = 0;
+  server.use(
+    http.get("/api/v1/projects/:project/traces", ({ request }) => {
+      if (new URL(request.url).searchParams.has("from")) {
+        return HttpResponse.json({ data: [], next_cursor: null });
+      }
+      probes += 1;
+      return probes === 2
+        ? problemResponse(500, "internal")
+        : HttpResponse.json({ data: [], next_cursor: null });
+    }),
+  );
+  try {
+    await renderApp("/acme/support-bot/traces");
+    expect(await screen.findByRole("tab", { name: "OTel env vars" })).toBeInTheDocument();
+    await waitFor(() => expect(probes).toBeGreaterThanOrEqual(2));
+    const failedAt = probes;
+    await waitFor(() => expect(probes).toBeGreaterThanOrEqual(failedAt + 3));
+    expect(screen.getByRole("tab", { name: "OTel env vars" })).toBeInTheDocument();
+  } finally {
+    setOnboardingPollMs(ONBOARDING_POLL_MS);
+  }
+});
+
+it("shows the arrival of a trace that started after the page opened", async () => {
+  savedViewHandlers([]);
+  setOnboardingPollMs(20);
+  const { trace, arrival } = arrivingTrace(true);
+  try {
+    await renderApp("/acme/support-bot/traces");
+    expect(await screen.findByRole("tab", { name: "OTel env vars" })).toBeInTheDocument();
+    trace.start_time = new Date(Date.now() - 1).toISOString();
+    arrival.ready = true;
+    expect(await screen.findByText("Your first trace arrived")).toBeInTheDocument();
+    const grid = await screen.findByRole("grid", { name: "Traces" });
+    expect(grid).toHaveTextContent(trace.name);
+    expect(within(grid).getByText(trace.name).closest('[role="row"]')).toHaveClass("live-row");
+  } finally {
+    setOnboardingPollMs(ONBOARDING_POLL_MS);
+  }
+});
+
+it("opens the arrived trace", async () => {
+  savedViewHandlers([]);
+  setOnboardingPollMs(20);
+  const { trace, arrival } = arrivingTrace(true);
+  try {
+    const { router, user } = await renderApp("/acme/support-bot/traces");
+    expect(await screen.findByRole("tab", { name: "OTel env vars" })).toBeInTheDocument();
+    trace.start_time = new Date(Date.now() - 1).toISOString();
+    arrival.ready = true;
+    await user.click(await screen.findByRole("button", { name: "Open it" }));
+    await waitFor(() => {
+      expect(router.state.location.search.trace).toBe(trace.trace_id);
+    });
+  } finally {
+    setOnboardingPollMs(ONBOARDING_POLL_MS);
+  }
+});
+
+it("says Traces arrived for an older project", async () => {
+  savedViewHandlers([]);
+  setOnboardingPollMs(20);
+  const { trace, arrival } = arrivingTrace(false);
+  try {
+    await renderApp("/acme/support-bot/traces");
+    expect(await screen.findByRole("tab", { name: "OTel env vars" })).toBeInTheDocument();
+    trace.start_time = new Date(Date.now() - 1).toISOString();
+    arrival.ready = true;
+    expect(await screen.findByText("Traces arrived")).toBeInTheDocument();
+    expect(screen.queryByText("Your first trace arrived")).toBeNull();
+  } finally {
+    setOnboardingPollMs(ONBOARDING_POLL_MS);
+  }
+});
+
+it("shows the arrival of a trace outside any renewed window", async () => {
+  savedViewHandlers([]);
+  setOnboardingPollMs(20);
+  const { trace, arrival } = arrivingTrace(true);
+  try {
+    const { router, user } = await renderApp("/acme/support-bot/traces");
+    expect(await screen.findByRole("tab", { name: "OTel env vars" })).toBeInTheDocument();
+    trace.start_time = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+    arrival.ready = true;
+    expect(await screen.findByText("Your first trace arrived")).toBeInTheDocument();
+    expect(await screen.findByText("No traces in this time range.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Open it" }));
+    await waitFor(() => {
+      expect(router.state.location.search.trace).toBe(trace.trace_id);
+    });
+  } finally {
+    setOnboardingPollMs(ONBOARDING_POLL_MS);
+  }
+});
+
+it("shows no arrival when the visit's first answer had a trace", async () => {
+  savedViewHandlers([]);
+  setOnboardingPollMs(20);
+  const dataset = createDataset({ seed: 1, now: Date.now(), traces: 1 });
+  const trace = dataset.traces[0];
+  if (!trace) {
+    throw new Error("missing trace");
+  }
+  server.use(
+    newProject(),
+    http.get("/api/v1/projects/:project/traces", ({ request }) => {
+      const probe = !new URL(request.url).searchParams.has("from");
+      return HttpResponse.json({ data: probe ? [trace] : [], next_cursor: null });
+    }),
+  );
+  try {
+    await renderApp("/acme/support-bot/traces");
+    expect(await screen.findByText("No traces in this time range.")).toBeInTheDocument();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(screen.queryByText("Your first trace arrived")).toBeNull();
+    expect(screen.queryByText("Traces arrived")).toBeNull();
+  } finally {
+    setOnboardingPollMs(ONBOARDING_POLL_MS);
+  }
+});
+
+it("shows no arrival when the first probe failed and the next found a trace", async () => {
+  savedViewHandlers([]);
+  setOnboardingPollMs(20);
+  const dataset = createDataset({ seed: 1, now: Date.now(), traces: 1 });
+  const trace = dataset.traces[0];
+  if (!trace) {
+    throw new Error("missing trace");
+  }
+  let probes = 0;
+  server.use(
+    newProject(),
+    http.get("/api/v1/projects/:project/traces", ({ request }) => {
+      if (new URL(request.url).searchParams.has("from")) {
+        return HttpResponse.json({ data: [], next_cursor: null });
+      }
+      probes += 1;
+      if (probes === 1) {
+        return problemResponse(500, "internal");
+      }
+      return HttpResponse.json({ data: [trace], next_cursor: null });
+    }),
+  );
+  try {
+    await renderApp("/acme/support-bot/traces");
+    expect(await screen.findByText("No traces in this time range.")).toBeInTheDocument();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(screen.queryByText("Your first trace arrived")).toBeNull();
+    expect(screen.queryByText("Traces arrived")).toBeNull();
+  } finally {
+    setOnboardingPollMs(ONBOARDING_POLL_MS);
+  }
+});
+
+it("treats the first answer after a failed probe as the visit's first", async () => {
+  savedViewHandlers([]);
+  setOnboardingPollMs(20);
+  const dataset = createDataset({ seed: 1, now: Date.now(), traces: 1 });
+  const trace = dataset.traces[0];
+  if (!trace) {
+    throw new Error("missing trace");
+  }
+  let probes = 0;
+  server.use(
+    newProject(),
+    http.get("/api/v1/projects/:project/traces", ({ request }) => {
+      if (new URL(request.url).searchParams.has("from")) {
+        return HttpResponse.json({ data: [], next_cursor: null });
+      }
+      probes += 1;
+      if (probes === 1) {
+        return problemResponse(500, "internal");
+      }
+      return HttpResponse.json({ data: probes >= 3 ? [trace] : [], next_cursor: null });
+    }),
+  );
+  try {
+    await renderApp("/acme/support-bot/traces");
+    expect(await screen.findByText("Your first trace arrived")).toBeInTheDocument();
+  } finally {
     setOnboardingPollMs(ONBOARDING_POLL_MS);
   }
 });
@@ -2422,6 +2737,7 @@ it("keeps the name form while the probe refetches", async () => {
   savedViewHandlers([]);
   let changeable = true;
   let holding = false;
+  let held = 0;
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
     release = resolve;
@@ -2430,6 +2746,7 @@ it("keeps the name form while the probe refetches", async () => {
     ...editableProject(() => changeable),
     http.get("/api/v1/projects/:project/traces", async () => {
       if (holding) {
+        held += 1;
         await gate;
       }
       return HttpResponse.json({ data: [], next_cursor: null });
@@ -2453,8 +2770,9 @@ it("keeps the name form while the probe refetches", async () => {
   void queryClient.invalidateQueries({
     queryKey: traceProbeOptions("acme", "support-bot").queryKey,
   });
-  expect(await screen.findByRole("status", { name: "Loading traces" })).toBeInTheDocument();
-  expect(screen.queryByRole("form", { name: "Project name" })).not.toBeInTheDocument();
+  await waitFor(() => expect(held).toBeGreaterThan(0));
+  expect(screen.queryByRole("status", { name: "Loading traces" })).toBeNull();
+  expect(screen.getByRole("form", { name: "Project name" })).toBeInTheDocument();
 
   release();
   expect(await screen.findByRole("form", { name: "Project name" })).toBeInTheDocument();
@@ -2463,6 +2781,7 @@ it("keeps the name form while the probe refetches", async () => {
 it("keeps the slug fixed message for the visit", async () => {
   savedViewHandlers([]);
   let holding = false;
+  let held = 0;
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
     release = resolve;
@@ -2474,6 +2793,7 @@ it("keeps the slug fixed message for the visit", async () => {
     ),
     http.get("/api/v1/projects/:project/traces", async () => {
       if (holding) {
+        held += 1;
         await gate;
       }
       return HttpResponse.json({ data: [], next_cursor: null });
@@ -2496,7 +2816,9 @@ it("keeps the slug fixed message for the visit", async () => {
   void queryClient.invalidateQueries({
     queryKey: traceProbeOptions("acme", "support-bot").queryKey,
   });
-  expect(await screen.findByRole("status", { name: "Loading traces" })).toBeInTheDocument();
+  await waitFor(() => expect(held).toBeGreaterThan(0));
+  expect(screen.queryByRole("status", { name: "Loading traces" })).toBeNull();
+  expect(screen.getByRole("alert")).toHaveTextContent(SLUG_FIXED_MESSAGE);
 
   release();
   expect(await screen.findByRole("button", { name: "Rename" })).toBeInTheDocument();
