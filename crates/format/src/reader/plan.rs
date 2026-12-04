@@ -696,10 +696,14 @@ impl CetraReader {
                 let packs_opt = match resolved_packs {
                     Some(ref opt) => opt.as_ref(),
                     None => {
+                        let rg = &self.meta.rg_dir[rg_idx];
                         let loaded_opt = if allow_open_uncached_packs {
                             let mut loaded = Vec::with_capacity(pack_ids.len());
                             let mut missing = false;
-                            for &pack_id in pack_ids {
+                            for (pack_idx, &pack_id) in pack_ids.iter().enumerate() {
+                                if !rg.may_ref_pack(pack_idx) {
+                                    continue;
+                                }
                                 match self.resolve_pack(pack_id) {
                                     Ok(pack) => loaded.push(pack),
                                     Err(FormatError::MissingPack { .. }) => {
@@ -715,14 +719,22 @@ impl CetraReader {
                                 let guard = self.caches.lock().unwrap_or_else(|p| p.into_inner());
                                 pack_ids
                                     .iter()
-                                    .map(|pack_id| {
+                                    .enumerate()
+                                    .filter(|&(pack_idx, _)| rg.may_ref_pack(pack_idx))
+                                    .map(|(_, pack_id)| {
                                         guard.packs.get(pack_id).map(|p| Arc::clone(p.toc_arc()))
                                     })
                                     .collect()
                             };
-                            let mut loaded = Vec::with_capacity(pack_ids.len());
+                            let mut loaded = Vec::with_capacity(toc_slots.len());
                             let mut all_cached = true;
-                            for (&pack_id, slot) in pack_ids.iter().zip(toc_slots.drain(..)) {
+                            for (&pack_id, slot) in pack_ids
+                                .iter()
+                                .enumerate()
+                                .filter(|&(pack_idx, _)| rg.may_ref_pack(pack_idx))
+                                .map(|(_, pack_id)| pack_id)
+                                .zip(toc_slots.drain(..))
+                            {
                                 let toc = slot.or_else(|| {
                                     if !self.meta.has_embedded_pack() {
                                         self.packs.as_ref().and_then(|r| r.cached_toc(pack_id))

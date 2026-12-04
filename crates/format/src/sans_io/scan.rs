@@ -1711,6 +1711,10 @@ impl ScanMachine {
                         p.step = ProbeStep::Check { disj: 0, pack: 0 };
                         continue;
                     };
+                    if !self.meta.rg_dir[p.rg_idx].may_ref_pack(next) {
+                        p.step = ProbeStep::OpenPacks { next: next + 1 };
+                        continue;
+                    }
                     // Reference `Err(MissingPack) => return Ok(false)`: no further clause is probed.
                     if self.staged_packs.is_missing(pack_id) {
                         return Ok(ProbeOut::MissingPack);
@@ -1739,6 +1743,13 @@ impl ScanMachine {
                         };
                         continue;
                     };
+                    if !self.meta.rg_dir[p.rg_idx].may_ref_pack(pack) {
+                        p.step = ProbeStep::Check {
+                            disj,
+                            pack: pack + 1,
+                        };
+                        continue;
+                    }
                     let Some((_, reader)) = self.staged_packs.get_open(pack_id) else {
                         return Err(FormatError::MissingPack { pack_id });
                     };
@@ -3032,6 +3043,10 @@ impl ScanMachine {
         let mut pos = pack_pos;
         while let Some(&pack_id) = self.meta.schema_meta.pack_ids.get(pos) {
             check_cancel(cancel)?;
+            if !self.meta.rg_dir[ctx.rg_idx].may_ref_pack(pos) {
+                pos += 1;
+                continue;
+            }
             // A missing pack ends the probe with no inline path (reference `Err(MissingPack)`).
             if self.staged_packs.is_missing(pack_id) {
                 all_short = false;
@@ -3069,8 +3084,13 @@ impl ScanMachine {
             pack_chunk_counts,
             pack_has_edges,
         } = if all_short {
-            self.inner
-                .compute_inline_fast_path_meta(&subs, cs.clause, group, ctx.l0_local)?
+            self.inner.compute_inline_fast_path_meta(
+                &subs,
+                cs.clause,
+                group,
+                ctx.l0_local,
+                ctx.rg_idx,
+            )?
         } else {
             InlineFastPathMeta::default()
         };

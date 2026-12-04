@@ -1435,7 +1435,7 @@ impl TakeRowsMachine {
         }))
     }
 
-    /// Stages the `.cetra` header and directory bytes that `load_l0_dir` reads, unless it is cached.
+    /// Stages the `.cetra` directory bytes that `load_l0_dir` reads in one wave, unless it is cached.
     fn l0_header_need(&self, rg_idx: usize) -> Result<Option<Awaiting>, FormatError> {
         let cached = self
             .inner_reader
@@ -1454,7 +1454,12 @@ impl TakeRowsMachine {
                 reason: "truncated L0 payload header",
             });
         }
-        let init_len = region_len.min(64 * 1024);
+        let init_len = u64::from(rg.l0_dir_len);
+        if init_len < 16 || init_len > region_len {
+            return Err(FormatError::Corrupt {
+                reason: "invalid l0_dir_len for L0 payload",
+            });
+        }
         let init_end =
             rg.l0_payload_offset
                 .checked_add(init_len)
@@ -1464,27 +1469,6 @@ impl TakeRowsMachine {
         let init_range = rg.l0_payload_offset..init_end;
         if let Some(awaiting) = self.cetra_need(std::slice::from_ref(&init_range), Vec::new())? {
             return Ok(Some(awaiting));
-        }
-        let init = self.staged_cetra.read_range(init_range)?;
-        if init.len() as u64 != init_len {
-            return Err(FormatError::Corrupt {
-                reason: "short read on L0 payload directory",
-            });
-        }
-        let info = L0PayloadDir::parse_header(&init, region_len)?;
-        if info.frame_blooms_off > init.len() {
-            let tail_end = rg
-                .l0_payload_offset
-                .checked_add(info.frame_blooms_off as u64)
-                .ok_or(FormatError::BoundsExceeded {
-                    reason: "L0 dir tail range overflow",
-                })?;
-            let tail_range = init_end..tail_end;
-            if let Some(awaiting) =
-                self.cetra_need(std::slice::from_ref(&tail_range), Vec::new())?
-            {
-                return Ok(Some(awaiting));
-            }
         }
         Ok(None)
     }
@@ -3493,8 +3477,8 @@ mod tests {
     #[test]
     fn take_rows_machine_two_step_l0_directory_matches_the_reader() {
         let file = write_l0_wide(6000);
-        // The directory header must point past the first 64 KiB, so the reader fetches the tables in
-        // two steps; the machine must do the same and read the same bytes.
+        // The directory header points past 64 KiB; using `rg.l0_dir_len`, both the reader and the
+        // machine fetch the entire directory in one exact GET and read the same bytes.
         let (meta, _, _) =
             CetraFileMeta::read_from_with_tail(&SliceReader::new(file.clone()), None)
                 .expect("meta");

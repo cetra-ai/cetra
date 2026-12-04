@@ -635,7 +635,12 @@ impl CetraReader {
                 .ok_or(FormatError::BoundsExceeded {
                     reason: "L0 payload region end overflow",
                 })?;
-        let init_len = region_len.min(64 * 1024);
+        let init_len = u64::from(rg.l0_dir_len);
+        if init_len < 16 || init_len > region_len {
+            return Err(FormatError::Corrupt {
+                reason: "invalid l0_dir_len for L0 payload",
+            });
+        }
         let init_end =
             rg.l0_payload_offset
                 .checked_add(init_len)
@@ -649,28 +654,12 @@ impl CetraReader {
             });
         }
         let info = L0PayloadDir::parse_header(&init, region_len)?;
-        let dir = if info.frame_blooms_off <= init.len() {
-            L0PayloadDir::parse_tables(&init[..info.frame_blooms_off], &info, region_len)?
-        } else {
-            let tail_start = init_end;
-            let tail_end = rg
-                .l0_payload_offset
-                .checked_add(info.frame_blooms_off as u64)
-                .ok_or(FormatError::BoundsExceeded {
-                    reason: "L0 dir tail range overflow",
-                })?;
-            let remaining = info.frame_blooms_off - init.len();
-            let rest = self.reader.read_range(tail_start..tail_end)?;
-            if rest.len() != remaining {
-                return Err(FormatError::Corrupt {
-                    reason: "short read on L0 payload directory tail",
-                });
-            }
-            let mut combined = Vec::with_capacity(info.frame_blooms_off);
-            combined.extend_from_slice(&init);
-            combined.extend_from_slice(&rest);
-            L0PayloadDir::parse_tables(&combined, &info, region_len)?
-        };
+        if info.frame_blooms_off != init.len() {
+            return Err(FormatError::Corrupt {
+                reason: "L0 payload directory length mismatch",
+            });
+        }
+        let dir = L0PayloadDir::parse_tables(&init, &info, region_len)?;
         let dir = Arc::new(dir);
         let mut caches = self.caches.lock().unwrap_or_else(|p| p.into_inner());
         let entry = caches
@@ -752,6 +741,7 @@ impl CetraReader {
             return Ok(false);
         }
 
+        let rg = &self.meta.rg_dir[rg_idx];
         let mut resolved_packs: Option<Vec<Arc<ChunkPackReader>>> = None;
         let mut cached_tocs: Option<Option<Vec<Arc<PackToc>>>> = None;
 
@@ -794,7 +784,10 @@ impl CetraReader {
                     Some(ref p) => p.as_slice(),
                     None => {
                         let mut loaded = Vec::with_capacity(self.meta.schema_meta.pack_ids.len());
-                        for &pack_id in &self.meta.schema_meta.pack_ids {
+                        for (idx, &pack_id) in self.meta.schema_meta.pack_ids.iter().enumerate() {
+                            if !rg.may_ref_pack(idx) {
+                                continue;
+                            }
                             match self.resolve_pack(pack_id) {
                                 Ok(pack) => loaded.push(pack),
                                 Err(FormatError::MissingPack { .. }) => return Ok(false),
@@ -827,7 +820,9 @@ impl CetraReader {
                                 .schema_meta
                                 .pack_ids
                                 .iter()
-                                .map(|pack_id| {
+                                .enumerate()
+                                .filter(|&(idx, _)| rg.may_ref_pack(idx))
+                                .map(|(_, pack_id)| {
                                     guard.packs.get(pack_id).map(|p| Arc::clone(p.toc_arc()))
                                 })
                                 .collect()
@@ -839,6 +834,9 @@ impl CetraReader {
                             .schema_meta
                             .pack_ids
                             .iter()
+                            .enumerate()
+                            .filter(|&(idx, _)| rg.may_ref_pack(idx))
+                            .map(|(_, pack_id)| pack_id)
                             .zip(toc_slots.drain(..))
                         {
                             let toc = slot.or_else(|| {

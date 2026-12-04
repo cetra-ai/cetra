@@ -15603,24 +15603,23 @@ fn load_l0_dir_handles_directory_larger_than_64kib_initial_read() {
     );
     assert!(l0_info.chunk_count >= n_rows);
 
-    // First take_rows: rows near start -> triggers 64 KiB init read + tail read for L0 dir.
+    // First take_rows: rows near start -> triggers 1 exact read of l0_start..dir_end (`rg.l0_dir_len`).
     counting.take_ranges();
     let start_rows = [0u64, 1, 2];
     let b1 = reader.take_rows(&start_rows, Some(&[0, 1]), 1).unwrap();
     let ranges1 = counting.take_ranges();
-    let init_end = l0_start + 64 * 1024;
-    let dir_end = l0_start + l0_info.frame_blooms_off as u64;
-    assert!(
-        ranges1
-            .iter()
-            .any(|r| r.start == l0_start && r.end == init_end),
-        "expected initial 64 KiB L0 dir read {l0_start}..{init_end}, got {ranges1:?}"
+    let dir_end = l0_start + u64::from(rg0.l0_dir_len);
+    assert_eq!(dir_end, l0_start + l0_info.frame_blooms_off as u64);
+    assert_eq!(
+        ranges1.iter().filter(|r| r.start == l0_start).count(),
+        1,
+        "expected exactly 1 L0 dir read at {l0_start}, got {ranges1:?}"
     );
     assert!(
         ranges1
             .iter()
-            .any(|r| r.start == init_end && r.end == dir_end),
-        "expected L0 dir tail read {init_end}..{dir_end}, got {ranges1:?}"
+            .any(|r| r.start == l0_start && r.end == dir_end),
+        "expected exact 1-GET L0 dir read {l0_start}..{dir_end}, got {ranges1:?}"
     );
     let c1 = concat_scanned_batches(reader.meta().schema(), &b1);
     let pcol1 = c1.column(1).unwrap().materialize().unwrap();
@@ -15638,9 +15637,7 @@ fn load_l0_dir_handles_directory_larger_than_64kib_initial_read() {
     let b2 = reader.take_rows(&end_rows, Some(&[0, 1]), 1).unwrap();
     let ranges2 = counting.take_ranges();
     assert!(
-        !ranges2
-            .iter()
-            .any(|r| r.start == l0_start || r.start == init_end),
+        !ranges2.iter().any(|r| r.start == l0_start),
         "expected cached L0PayloadDir reuse without dir reads, got {ranges2:?}"
     );
     let c2 = concat_scanned_batches(reader.meta().schema(), &b2);
@@ -19989,4 +19986,519 @@ fn hot_tail_fits_within_64kib_default_tail_hint_for_wide_and_spans() {
         s3.counters().bytes_requested
     );
     reader.verify_full().unwrap();
+}
+
+#[test]
+fn l0_dir_len_reads_exact_directory_in_one_get_even_above_64kib() {
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("id", PhysicalType::Int64, false),
+        FormatField::new("payload", PhysicalType::Utf8, false),
+    ])
+    .unwrap();
+
+    // RG 0: 6_000 non-inline chunks -> L0P2 directory > 64 KiB.
+    // RG 1: 20 non-inline incompressible ~4.5 KiB chunks -> tiny L0P2 directory (< 4 KiB)
+    // located well before the 64 KiB retained tail.
+    let rg0_rows = 6_000usize;
+    let rg1_rows = 20usize;
+    let total_rows = rg0_rows + rg1_rows;
+    let pad = "Z".repeat(280);
+    let payloads: Vec<String> = (0..total_rows)
+        .map(|i| {
+            if i < rg0_rows {
+                format!("L0EX_{i:05}_{pad}")
+            } else {
+                let mut s = format!("L0RG1_{i:05}_");
+                let mut state = (i as u64).wrapping_mul(6364136223846793005).wrapping_add(1);
+                for _ in 0..4_500 {
+                    state = state
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
+                    let ch = b'A' + ((state >> 58) as u8 % 26);
+                    s.push(ch as char);
+                }
+                s
+            }
+        })
+        .collect();
+
+    let mut opts = test_spans_write_options(WriteProfile::L0Fast);
+    opts.row_group_size = rg0_rows;
+    opts.mini_block_size = 256;
+    opts.payload_cols = vec!["payload".to_owned()];
+
+    let mut file_bytes = Vec::new();
+    {
+        let mut w = CetraWriter::new(
+            std::io::Cursor::new(&mut file_bytes),
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        let make_batch = |start: usize, count: usize| {
+            DecodedBatch::try_new_all(
+                Arc::clone(&schema),
+                vec![
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::Int64((start..start + count).map(|r| r as i64).collect()),
+                            None,
+                        )
+                        .unwrap(),
+                    ),
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::Utf8(
+                                Utf8Buffer::try_from_slices(
+                                    payloads[start..start + count].iter().map(String::as_str),
+                                )
+                                .unwrap(),
+                            ),
+                            None,
+                        )
+                        .unwrap(),
+                    ),
+                ],
+                count,
+            )
+            .unwrap()
+        };
+        w.write_batch(&make_batch(0, rg0_rows)).unwrap();
+        w.write_batch(&make_batch(rg0_rows, rg1_rows)).unwrap();
+        w.finish().unwrap();
+    }
+
+    let counting = Arc::new(CountingL0Reader::new(file_bytes.clone()));
+    let reader = CetraReader::open(counting.clone(), None).unwrap();
+    assert_eq!(reader.meta().rg_dir.len(), 2);
+    let rg0 = reader.meta().rg_dir[0];
+    let rg1 = reader.meta().rg_dir[1];
+    assert!(
+        rg0.l0_dir_len > 64 * 1024,
+        "expected RG 0 l0_dir_len > 64 KiB, got {}",
+        rg0.l0_dir_len
+    );
+    assert!(
+        rg1.l0_dir_len < 4 * 1024 && rg1.l0_dir_len < rg1.l0_payload_len,
+        "expected RG 1 tiny l0_dir_len < 4 KiB and < l0_payload_len, got {} vs {}",
+        rg1.l0_dir_len,
+        rg1.l0_payload_len
+    );
+
+    let rg0_dir_range = rg0.l0_payload_offset..(rg0.l0_payload_offset + u64::from(rg0.l0_dir_len));
+    let rg1_dir_range = rg1.l0_payload_offset..(rg1.l0_payload_offset + u64::from(rg1.l0_dir_len));
+
+    // Sync CetraReader::take_rows across both RGs.
+    let target_rows = [0u64, 5999, 6000, 6019];
+    counting.take_ranges();
+    let sync_batches = reader.take_rows(&target_rows, Some(&[0, 1]), 1).unwrap();
+    let sync_ranges = counting.take_ranges();
+    assert_eq!(
+        sync_ranges
+            .iter()
+            .filter(|r| r.start == rg0_dir_range.start)
+            .count(),
+        1,
+        "sync: expected 1 exact L0 dir GET for RG 0 (>64 KiB), got {sync_ranges:?}"
+    );
+    assert!(
+        sync_ranges.contains(&rg0_dir_range),
+        "sync: expected exact RG 0 L0 dir range {rg0_dir_range:?}, got {sync_ranges:?}"
+    );
+    assert_eq!(
+        sync_ranges
+            .iter()
+            .filter(|r| r.start == rg1_dir_range.start)
+            .count(),
+        1,
+        "sync: expected 1 exact L0 dir GET for RG 1 (<4 KiB), got {sync_ranges:?}"
+    );
+    assert!(
+        sync_ranges.contains(&rg1_dir_range),
+        "sync: expected exact RG 1 L0 dir range {rg1_dir_range:?}, got {sync_ranges:?}"
+    );
+
+    // Sans-I/O TakeRowsMachine across both RGs (fresh reader so l0_dirs cache is empty).
+    let counting_sans = Arc::new(CountingL0Reader::new(file_bytes));
+    let (meta_sans, tail_start, tail_bytes) =
+        CetraFileMeta::read_from_with_tail(counting_sans.as_ref(), None).unwrap();
+    let retained_tail = (tail_start < meta_sans.hot_tail_start).then_some((tail_start, tail_bytes));
+    counting_sans.take_ranges();
+    let mut machine = crate::sans_io::TakeRowsMachine::new(
+        Arc::new(meta_sans),
+        false,
+        retained_tail,
+        &target_rows,
+        ScanRequest {
+            projection: Some(vec![0, 1]),
+            ..ScanRequest::default()
+        },
+    )
+    .unwrap();
+    let sans_batches =
+        crate::sans_io::drive_take_sync(&mut machine, counting_sans.as_ref(), None, None, None)
+            .unwrap();
+    let sans_ranges = counting_sans.take_ranges();
+    assert_eq!(
+        sans_ranges
+            .iter()
+            .filter(|r| r.start == rg0_dir_range.start)
+            .count(),
+        1,
+        "sans-io: expected 1 exact L0 dir GET for RG 0 (>64 KiB), got {sans_ranges:?}"
+    );
+    assert!(
+        sans_ranges.contains(&rg0_dir_range),
+        "sans-io: expected exact RG 0 L0 dir range {rg0_dir_range:?}, got {sans_ranges:?}"
+    );
+    assert_eq!(
+        sans_ranges
+            .iter()
+            .filter(|r| r.start == rg1_dir_range.start)
+            .count(),
+        1,
+        "sans-io: expected 1 exact L0 dir GET for RG 1 (<4 KiB), got {sans_ranges:?}"
+    );
+    assert!(
+        sans_ranges.contains(&rg1_dir_range),
+        "sans-io: expected exact RG 1 L0 dir range {rg1_dir_range:?}, got {sans_ranges:?}"
+    );
+
+    let sync_cat = concat_scanned_batches(reader.meta().schema(), &sync_batches);
+    let sans_cat = concat_scanned_batches(reader.meta().schema(), &sans_batches);
+    assert_eq!(sync_cat.num_rows(), target_rows.len());
+    assert_eq!(sans_cat.num_rows(), target_rows.len());
+    let sync_col = sync_cat.column(1).unwrap().materialize().unwrap();
+    let sans_col = sans_cat.column(1).unwrap().materialize().unwrap();
+    let sync_p = as_utf8_view(&sync_col);
+    let sans_p = as_utf8_view(&sans_col);
+    for (idx, &row) in target_rows.iter().enumerate() {
+        let want = payloads[row as usize].as_str();
+        assert_eq!(sync_p.get(idx), Some(want));
+        assert_eq!(sans_p.get(idx), Some(want));
+    }
+}
+
+#[test]
+fn pack_mask_skips_untouched_packs_in_multi_pack_file_sync_and_sans_io() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct InstrumentedMultiPackResolver {
+        packs: HashMap<[u8; 16], Bytes>,
+        opens_p0: AtomicUsize,
+        opens_p1: AtomicUsize,
+        pack0_id: [u8; 16],
+        pack1_id: [u8; 16],
+    }
+
+    impl InstrumentedMultiPackResolver {
+        fn new(pack0_id: [u8; 16], pack0: Vec<u8>, pack1_id: [u8; 16], pack1: Vec<u8>) -> Self {
+            let mut packs = HashMap::new();
+            packs.insert(pack0_id, Bytes::from(pack0));
+            packs.insert(pack1_id, Bytes::from(pack1));
+            Self {
+                packs,
+                opens_p0: AtomicUsize::new(0),
+                opens_p1: AtomicUsize::new(0),
+                pack0_id,
+                pack1_id,
+            }
+        }
+
+        fn reset_counts(&self) {
+            self.opens_p0.store(0, Ordering::Relaxed);
+            self.opens_p1.store(0, Ordering::Relaxed);
+        }
+
+        fn counts(&self) -> (usize, usize) {
+            (
+                self.opens_p0.load(Ordering::Relaxed),
+                self.opens_p1.load(Ordering::Relaxed),
+            )
+        }
+    }
+
+    impl PackResolver for InstrumentedMultiPackResolver {
+        fn resolve(&self, pack_id: [u8; 16]) -> Result<Arc<ChunkPackReader>, FormatError> {
+            if pack_id == self.pack0_id {
+                self.opens_p0.fetch_add(1, Ordering::Relaxed);
+            } else if pack_id == self.pack1_id {
+                self.opens_p1.fetch_add(1, Ordering::Relaxed);
+            }
+            let bytes = self
+                .packs
+                .get(&pack_id)
+                .ok_or(FormatError::MissingPack { pack_id })?;
+            Ok(Arc::new(ChunkPackReader::open(Arc::new(
+                SliceReader::new(bytes.clone()),
+            ))?))
+        }
+    }
+
+    let pack0_id = [0xA1u8; 16];
+    let pack1_id = [0xB2u8; 16];
+    let mut pb0 = ChunkPackBuilder::new(pack0_id, test_pack_opts());
+    let mut pb1 = ChunkPackBuilder::new(pack1_id, test_pack_opts());
+
+    let pad = "x".repeat(400);
+    let p0_hit = format!("PACK0_NEEDLE_ALPHA_{pad}");
+    let p0_miss = format!("PACK0_BORING_VALUE_{pad}");
+    let p1_hit = format!("PACK1_NEEDLE_BETA_{pad}");
+    let p1_miss = format!("PACK1_BORING_VALUE_{pad}");
+
+    let c0_hit = pb0.intern_chunk(p0_hit.as_bytes()).unwrap();
+    let c0_miss = pb0.intern_chunk(p0_miss.as_bytes()).unwrap();
+    let c1_hit = pb1.intern_chunk(p1_hit.as_bytes()).unwrap();
+    let c1_miss = pb1.intern_chunk(p1_miss.as_bytes()).unwrap();
+
+    let mut pack0_bytes = Vec::new();
+    pb0.finish(&mut pack0_bytes).unwrap();
+    let mut pack1_bytes = Vec::new();
+    pb1.finish(&mut pack1_bytes).unwrap();
+
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("id", PhysicalType::Int64, false),
+        FormatField::new("body", PhysicalType::Utf8, true),
+    ])
+    .unwrap();
+    let rg_size = 16usize;
+    let total_rows = 32usize;
+
+    let mut opts = test_spans_write_options(WriteProfile::L1Compact);
+    opts.row_group_size = rg_size;
+    opts.mini_block_size = 8;
+    opts.payload_cols = vec!["body".to_owned()];
+
+    let batch = DecodedBatch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Int64((0..total_rows as i64).collect()),
+                    None,
+                )
+                .unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(
+                        Utf8Buffer::try_from_slices((0..total_rows).map(|_| "")).unwrap(),
+                    ),
+                    None,
+                )
+                .unwrap(),
+            ),
+        ],
+        total_rows,
+    )
+    .unwrap();
+
+    // RG 0 (rows 0..16): references ONLY pack_0 (external chunks: hit on rows 2, 11).
+    // RG 1 (rows 16..32): references ONLY pack_1 (mix of inline hits on rows 18, 26 and pack_1 chunks).
+    let mut body_refs = Vec::with_capacity(total_rows);
+    for r in 0..total_rows {
+        if r < rg_size {
+            if r == 2 || r == 11 {
+                body_refs.push(PayloadRefRow::Chunks(vec![(0, c0_hit)]));
+            } else {
+                body_refs.push(PayloadRefRow::Chunks(vec![(0, c0_miss)]));
+            }
+        } else if r == 18 || r == 26 {
+            body_refs.push(PayloadRefRow::Inline(b"INLINE_RG1_ONLY_HIT".to_vec()));
+        } else if r == 20 {
+            body_refs.push(PayloadRefRow::Chunks(vec![(1, c1_hit)]));
+        } else {
+            body_refs.push(PayloadRefRow::Chunks(vec![(1, c1_miss)]));
+        }
+    }
+    let mut prechunked = HashMap::new();
+    prechunked.insert(1usize, body_refs);
+
+    let mut file_bytes = Vec::new();
+    {
+        let mut w = CetraWriter::new_with_owned_pack(
+            std::io::Cursor::new(&mut file_bytes),
+            Arc::clone(&schema),
+            opts,
+            None::<ChunkPackBuilder>,
+        )
+        .unwrap();
+        w.set_pack_ids(vec![pack0_id, pack1_id]);
+        w.write_batch_with_prechunked_refs(&batch, &prechunked, None)
+            .unwrap();
+        w.finish().unwrap();
+    }
+
+    let resolver = Arc::new(InstrumentedMultiPackResolver::new(
+        pack0_id,
+        pack0_bytes,
+        pack1_id,
+        pack1_bytes,
+    ));
+
+    // Verify pack_mask is set per RG as expected.
+    let probe = CetraReader::open(Arc::new(SliceReader::new(file_bytes.clone())), None).unwrap();
+    assert_eq!(probe.meta().rg_dir.len(), 2);
+    assert!(probe.meta().rg_dir[0].may_ref_pack(0));
+    assert!(!probe.meta().rg_dir[0].may_ref_pack(1));
+    assert!(!probe.meta().rg_dir[1].may_ref_pack(0));
+    assert!(probe.meta().rg_dir[1].may_ref_pack(1));
+
+    // Helper to run scan, scan_iter, and ScanMachine on a fresh reader/resolver.
+    let run_all_readers = |req: &ScanRequest| -> (Vec<i64>, (usize, usize)) {
+        // 1. CetraReader::scan
+        resolver.reset_counts();
+        let r1 = CetraReader::open(
+            Arc::new(SliceReader::new(file_bytes.clone())),
+            Some(resolver.clone() as Arc<dyn PackResolver>),
+        )
+        .unwrap();
+        let sync_batches = r1.scan(req).unwrap();
+        let sync_counts = resolver.counts();
+
+        // 2. CetraReader::scan_iter
+        resolver.reset_counts();
+        let r2 = Arc::new(
+            CetraReader::open(
+                Arc::new(SliceReader::new(file_bytes.clone())),
+                Some(resolver.clone() as Arc<dyn PackResolver>),
+            )
+            .unwrap(),
+        );
+        let mut iter = r2.scan_iter(req.clone()).unwrap();
+        let mut iter_batches = Vec::new();
+        while let Some(b) = iter.next_batch(None, None).unwrap() {
+            iter_batches.push(b);
+        }
+        let iter_counts = resolver.counts();
+        assert_eq!(
+            iter_counts, sync_counts,
+            "scan_iter pack opens must match scan"
+        );
+
+        // 3. ScanMachine (Sans-I/O)
+        resolver.reset_counts();
+        let slice = SliceReader::new(file_bytes.clone());
+        let (meta, tail_start, tail) = CetraFileMeta::read_from_with_tail(&slice, None).unwrap();
+        let retained_tail = (tail_start < meta.hot_tail_start).then_some((tail_start, tail));
+        let mut machine = crate::sans_io::ScanMachine::new(
+            Arc::new(meta),
+            false,
+            retained_tail,
+            req.clone(),
+            false,
+        )
+        .unwrap();
+        let sans_batches = crate::sans_io::drive_scan_sync(
+            &mut machine,
+            &slice,
+            Some(resolver.as_ref()),
+            None,
+            None,
+        )
+        .unwrap();
+        let sans_counts = resolver.counts();
+        assert_eq!(
+            sans_counts.0 == 0,
+            sync_counts.0 == 0,
+            "ScanMachine pack_0 open parity mismatch: sans={sans_counts:?} sync={sync_counts:?}"
+        );
+        assert_eq!(
+            sans_counts.1 == 0,
+            sync_counts.1 == 0,
+            "ScanMachine pack_1 open parity mismatch: sans={sans_counts:?} sync={sync_counts:?}"
+        );
+
+        let extract_ids = |batches: &[DecodedBatch]| -> Vec<i64> {
+            let Some(first) = batches.first() else {
+                return Vec::new();
+            };
+            let cat = concat_scanned_batches(first.schema(), batches);
+            let col = cat.column(0).unwrap().materialize().unwrap();
+            let DecodedFlat::Int64(vals) = col.data() else {
+                panic!("expected Int64");
+            };
+            vals.to_vec()
+        };
+        let sync_ids = extract_ids(&sync_batches);
+        assert_eq!(extract_ids(&iter_batches), sync_ids);
+        assert_eq!(extract_ids(&sans_batches), sync_ids);
+        (sync_ids, sync_counts)
+    };
+
+    // Case 1: Predicate prunes RG 1 (id < 16) + substring scan for PACK0_NEEDLE_ALPHA.
+    // Pack 1 must NEVER be opened (0 opens); pack 0 returns exact matching rows [2, 11].
+    let req_rg0 = ScanRequest {
+        projection: Some(vec![0, 1]),
+        predicates: vec![Predicate::new(
+            "id",
+            ZonePred::Lt(ZoneValue::I64(rg_size as i64)),
+        )],
+        substrings: vec![vec![SubstringQuery::like("body", "PACK0_NEEDLE_ALPHA")]],
+        ..ScanRequest::default()
+    };
+    let (ids_rg0, counts_rg0) = run_all_readers(&req_rg0);
+    assert_eq!(ids_rg0, vec![2, 11]);
+    assert!(counts_rg0.0 >= 1, "expected pack_0 to be opened");
+    assert_eq!(counts_rg0.1, 0, "pack_1 must NEVER be opened for RG 0");
+
+    // Case 2: Payload-only substring scan (no narrow predicate, so pre-probe / allow_open_packs
+    // runs!) with limit 1 matching row 2 in RG 0 -> pack_1 must NEVER be opened.
+    let req_rg0_unfiltered = ScanRequest {
+        projection: Some(vec![0]),
+        substrings: vec![vec![SubstringQuery::like("body", "PACK0_NEEDLE_ALPHA")]],
+        limit: Some(1),
+        ..ScanRequest::default()
+    };
+    let (ids_unfilt, counts_unfilt) = run_all_readers(&req_rg0_unfiltered);
+    assert_eq!(ids_unfilt, vec![2]);
+    assert!(counts_unfilt.0 >= 1, "expected pack_0 to be opened");
+    assert_eq!(
+        counts_unfilt.1, 0,
+        "pack_1 must NEVER be opened when limit stops in RG 0"
+    );
+
+    // Case 3: RG 1 only (id >= 16) + inline-only needle `INLINE_RG1_ONLY_HIT` (absent from pack_1,
+    // pack_0 unmasked!): exercises `compute_inline_fast_path_meta` with pack_0 unmasked so
+    // `pack_chunk_counts[1]` remains aligned while `pack_0` has 0 opens!
+    let req_rg1_inline = ScanRequest {
+        projection: Some(vec![0]),
+        predicates: vec![Predicate::new(
+            "id",
+            ZonePred::Ge(ZoneValue::I64(rg_size as i64)),
+        )],
+        substrings: vec![vec![SubstringQuery::like("body", "INLINE_RG1_ONLY_HIT")]],
+        ..ScanRequest::default()
+    };
+    let (ids_rg1, counts_rg1) = run_all_readers(&req_rg1_inline);
+    assert_eq!(ids_rg1, vec![18, 26]);
+    assert_eq!(counts_rg1.0, 0, "pack_0 must NEVER be opened for RG 1");
+    assert!(counts_rg1.1 >= 1, "expected pack_1 to be opened for RG 1");
+
+    // Verify `compute_inline_fast_path_meta` directly on RG 1 with pack_0 unmasked:
+    // `pack_chunk_counts[0] == 0` and `pack_chunk_counts[1] == 2` (c1_hit + c1_miss).
+    resolver.reset_counts();
+    let direct_reader = CetraReader::open(
+        Arc::new(SliceReader::new(file_bytes)),
+        Some(resolver.clone() as Arc<dyn PackResolver>),
+    )
+    .unwrap();
+    let subs = vec![vec![super::plan::ResolvedSubTarget {
+        phys_col: 1,
+        ancestor_headers: Vec::new(),
+        is_varlen_child: false,
+        query: SubstringQuery::like("body", "INLINE_RG1_ONLY_HIT"),
+    }]];
+    let group = eval::PayloadOrGroup {
+        needle: b"INLINE_RG1_ONLY_HIT",
+        case_insensitive: false,
+        targets: vec![&subs[0][0]],
+    };
+    let fast_meta = direct_reader
+        .compute_inline_fast_path_meta(&subs, 0, &group, None, 1)
+        .unwrap();
+    assert_eq!(fast_meta.pack_chunk_counts, vec![0, 2]);
+    assert_eq!(fast_meta.col_inline_ok.get(&1), Some(&true));
+    assert_eq!(resolver.counts().0, 0, "pack_0 must have 0 opens");
 }

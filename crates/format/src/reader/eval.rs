@@ -676,7 +676,7 @@ impl CetraReader {
                         })
                 });
                 let fast_meta = if needs_fast_path_meta {
-                    self.compute_inline_fast_path_meta(subs, ci, &group, l0_local)?
+                    self.compute_inline_fast_path_meta(subs, ci, &group, l0_local, rg_idx)?
                 } else {
                     InlineFastPathMeta::default()
                 };
@@ -1112,7 +1112,7 @@ impl CetraReader {
                         !decoded_p1.contains_key(&cidx) && !is_payload_blk_all_null(blk)
                     });
                 let fast_meta = if needs_fast_path_meta {
-                    self.compute_inline_fast_path_meta(subs, ci, &group, l0_local)?
+                    self.compute_inline_fast_path_meta(subs, ci, &group, l0_local, rg_idx)?
                 } else {
                     InlineFastPathMeta::default()
                 };
@@ -1368,6 +1368,7 @@ impl CetraReader {
         ci: usize,
         group: &PayloadOrGroup<'_>,
         l0_local: Option<&ParsedL0Payload>,
+        rg_idx: usize,
     ) -> Result<InlineFastPathMeta, FormatError> {
         let mut pack_chunk_counts = Vec::new();
         let mut pack_has_edges = Vec::new();
@@ -1379,7 +1380,13 @@ impl CetraReader {
             pack_chunk_counts.reserve(self.meta.schema_meta.pack_ids.len());
             pack_has_edges.reserve(self.meta.schema_meta.pack_ids.len());
             resolved_packs.reserve(self.meta.schema_meta.pack_ids.len());
-            for &pack_id in &self.meta.schema_meta.pack_ids {
+            let rg = &self.meta.rg_dir[rg_idx];
+            for (pack_idx, &pack_id) in self.meta.schema_meta.pack_ids.iter().enumerate() {
+                if !rg.may_ref_pack(pack_idx) {
+                    pack_chunk_counts.push(0);
+                    pack_has_edges.push(false);
+                    continue;
+                }
                 let pack = match self.resolve_pack(pack_id) {
                     Ok(p) => p,
                     Err(FormatError::MissingPack { .. }) => {
