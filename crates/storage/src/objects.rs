@@ -72,6 +72,7 @@ pub(crate) struct StorageIo {
     store: Arc<dyn ObjectStore>,
     local_root: Option<PathBuf>,
     is_remote: bool,
+    has_read_cache: bool,
 }
 
 impl StorageIo {
@@ -82,6 +83,7 @@ impl StorageIo {
             store,
             local_root: None,
             is_remote: false,
+            has_read_cache: false,
         }
     }
 
@@ -93,6 +95,7 @@ impl StorageIo {
             store,
             local_root: None,
             is_remote: true,
+            has_read_cache: false,
         }
     }
 
@@ -109,6 +112,11 @@ impl StorageIo {
     /// Whether this handle targets a remote store.
     pub(crate) fn is_remote(&self) -> bool {
         self.is_remote
+    }
+
+    /// Whether this handle routes reads through a [`ReadCache`].
+    pub(crate) fn has_read_cache(&self) -> bool {
+        self.has_read_cache
     }
 }
 
@@ -298,6 +306,7 @@ impl Objects {
             store: self.store(),
             is_remote: local_root.is_none(),
             local_root,
+            has_read_cache: self.cache.is_some(),
         }
     }
 
@@ -308,6 +317,7 @@ impl Objects {
             store: self.raw_store(),
             is_remote: local_root.is_none(),
             local_root,
+            has_read_cache: false,
         }
     }
 
