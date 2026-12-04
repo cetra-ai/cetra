@@ -39,6 +39,16 @@ export function resetListAnchors(): void {
   entries.clear();
 }
 
+/** Forgets every remembered window of one list of a project, so its next visit starts now (D-FR-8). */
+export function forgetListAnchors(org: string, project: string, list: AnchoredList): void {
+  const prefix = `${org}/${project}/${list}\n`;
+  for (const storedKey of [...entries.keys()]) {
+    if (storedKey.startsWith(prefix)) {
+      entries.delete(storedKey);
+    }
+  }
+}
+
 /** The store key: org, project, list and the window search. */
 export function anchorKey(
   org: string,

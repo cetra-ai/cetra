@@ -20,6 +20,7 @@
     {"name": "evaluator.created", "source": "server", "properties": ["kind"]},
     {"name": "evaluator.run", "source": "server", "properties": []},
     {"name": "experiment.created", "source": "server", "properties": []},
+    {"name": "first_run.first_trace_seen", "source": "web", "properties": []},
     {"name": "first_run.path_chosen", "source": "web", "properties": ["path"]},
     {"name": "first_run.shown", "source": "web", "properties": []},
     {"name": "invite.created", "source": "server", "properties": ["role"]},

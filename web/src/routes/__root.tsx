@@ -1,5 +1,6 @@
 import { createRootRouteWithContext, Outlet } from "@tanstack/react-router";
 import { requireSession } from "@/api/auth";
+import { FirstTraceNotice } from "@/components/onboarding/first-trace-notice";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { isPublicPath } from "@/lib/redirect";
 import type { RouterContext } from "@/router";
@@ -18,6 +19,7 @@ function RootLayout() {
   return (
     <TooltipProvider>
       <Outlet />
+      <FirstTraceNotice />
     </TooltipProvider>
   );
 }

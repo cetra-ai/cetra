@@ -29,7 +29,14 @@ export const Route = createFileRoute("/setup/")({
 });
 
 /** What a successful setup created. Held in `SetupPage`, so it survives the token leaving the URL. */
-type Created = { org: string; project: string; projectName: string; secret: string };
+type Created = {
+  org: string;
+  project: string;
+  projectId: string;
+  projectName: string;
+  secret: string;
+  userId: string;
+};
 
 function SetupPage() {
   const { data: config } = useSuspenseQuery(authConfigQuery);
@@ -40,8 +47,10 @@ function SetupPage() {
       <FirstTraceScreen
         org={created.org}
         project={created.project}
+        projectId={created.projectId}
         projectName={created.projectName}
         secret={created.secret}
+        userId={created.userId}
       />
     );
   }
@@ -111,8 +120,10 @@ function SetupForm({
       onCreated({
         org: response.org.slug,
         project: response.project.slug,
+        projectId: response.project.id,
         projectName: response.project.name,
         secret: response.secret_key,
+        userId: response.user.id,
       });
       setup.reset();
       // The one-time token leaves the URL; the created state above keeps the screen.

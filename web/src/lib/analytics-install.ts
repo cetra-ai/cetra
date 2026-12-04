@@ -1,6 +1,12 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { authConfigQuery } from "@/api/auth";
-import { type AnalyticsContext, type Sender, startAnalytics, track } from "@/lib/analytics";
+import {
+  type AnalyticsContext,
+  analyticsOff,
+  type Sender,
+  startAnalytics,
+  track,
+} from "@/lib/analytics";
 import { isPublicPath } from "@/lib/redirect";
 import type { AppRouter } from "@/router";
 
@@ -36,9 +42,11 @@ export async function installAnalytics(
   try {
     enabled = (await queryClient.fetchQuery(authConfigQuery)).analytics;
   } catch {
+    analyticsOff();
     return () => {};
   }
   if (!enabled) {
+    analyticsOff();
     return () => {};
   }
   const stop = startAnalytics({ ...options, context: () => pageContext(router) });

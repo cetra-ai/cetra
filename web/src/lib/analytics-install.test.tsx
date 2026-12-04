@@ -1,6 +1,6 @@
 import { HttpResponse, http } from "msw";
 import { afterEach, expect, it, vi } from "vitest";
-import type { WireEvent } from "@/lib/analytics";
+import { startAnalytics, track, type WireEvent } from "@/lib/analytics";
 import { installAnalytics } from "@/lib/analytics-install";
 import { server } from "@/mocks/node";
 import { problemResponse } from "@/test/problem";
@@ -35,6 +35,16 @@ it("installs nothing when analytics is off", async () => {
     params: { org: "acme", project: "support-bot" },
   });
   await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(send).not.toHaveBeenCalled();
+});
+
+it("turns analytics off when the server says so: a project event is dropped", async () => {
+  const { router, queryClient } = await renderApp("/acme/support-bot/traces");
+  const send = vi.fn(async (_events: WireEvent[]) => {});
+  uninstalls.push(await installAnalytics(router, queryClient, { send, flushMs: 10 }));
+  track({ name: "first_run.first_trace_seen" }, { projectId: "p1" });
+  const stop = startAnalytics({ send, flushMs: 10 });
+  stop();
   expect(send).not.toHaveBeenCalled();
 });
 

@@ -58,7 +58,15 @@ function WorkspacePage() {
   const [error, setError] = useState<unknown>();
   const [pending, setPending] = useState(false);
   const [created, setCreated] = useState<
-    { org: string; project: string; projectName: string; secret: string } | undefined
+    | {
+        org: string;
+        project: string;
+        projectId: string;
+        projectName: string;
+        secret: string;
+        userId: string | undefined;
+      }
+    | undefined
   >();
   const { data: config } = useQuery(authConfigQuery);
   // While the config loads, the form is shown. Off on a cloud cell (D-P-31).
@@ -122,8 +130,10 @@ function WorkspacePage() {
         setCreated({
           org: currentOrg.slug,
           project: currentOrg.project.slug,
+          projectId: currentOrg.project.id,
           projectName: currentOrg.project.name,
           secret: key.secret,
+          userId: queryClient.getQueryData<Schema<"Me">>(meQuery.queryKey)?.user.id,
         });
         setStep(undefined);
       } catch (caught) {
@@ -139,8 +149,10 @@ function WorkspacePage() {
       <FirstTraceScreen
         org={created.org}
         project={created.project}
+        projectId={created.projectId}
         projectName={created.projectName}
         secret={created.secret}
+        userId={created.userId}
       />
     );
   }

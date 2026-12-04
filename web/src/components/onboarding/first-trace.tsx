@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { CircleCheck, Loader2 } from "lucide-react";
+import { useEffect } from "react";
 import { api } from "@/api/client";
 import { projectRef } from "@/api/project-ref";
 import { AuthLayout } from "@/components/auth/auth-layout";
@@ -9,18 +10,24 @@ import { onboardingPollMs } from "@/components/onboarding/poll";
 import { WAITING_LINE } from "@/components/onboarding/snippets";
 import { Button } from "@/components/ui/button";
 import { demoOrgEnabled } from "@/lib/demo-org";
+import { claimWaitingProject, setWaitingProject } from "@/lib/waiting-project";
 
 /** The "Send your first trace" screen of the first run (D-L-3). */
 export function FirstTraceScreen({
   org,
   project,
+  projectId,
   projectName,
   secret,
+  userId,
 }: {
   org: string;
   project: string;
+  projectId: string;
   projectName: string;
   secret: string;
+  /** The signed-in user, whose browser keeps the waiting project (D-FR-8); undefined only if `me` is missing. */
+  userId: string | undefined;
 }) {
   const received =
     useQuery({
@@ -45,6 +52,19 @@ export function FirstTraceScreen({
       refetchInterval: (query) =>
         query.state.status === "error" || query.state.data === true ? false : onboardingPollMs(),
     }).data === true;
+
+  // The screen sets the waiting project (D-FR-8) and clears it when the trace is received.
+  useEffect(() => {
+    if (userId !== undefined) {
+      setWaitingProject(userId, projectId);
+    }
+  }, [userId, projectId]);
+  useEffect(() => {
+    if (received && userId !== undefined) {
+      // The result is ignored: this screen sends no event (D-FR-5).
+      claimWaitingProject(userId, projectId);
+    }
+  }, [received, userId, projectId]);
 
   return (
     <AuthLayout width="wide" title="Send your first trace">

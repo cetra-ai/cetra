@@ -66,6 +66,7 @@ pub(crate) const CATALOG: &[EventSpec] = &[
     spec("evaluator.created", Source::Server, &["kind"]),
     spec("evaluator.run", Source::Server, &[]),
     spec("experiment.created", Source::Server, &[]),
+    spec("first_run.first_trace_seen", Source::Web, &[]),
     spec("first_run.path_chosen", Source::Web, &["path"]),
     spec("first_run.shown", Source::Web, &[]),
     spec("invite.created", Source::Server, &["role"]),
@@ -281,6 +282,8 @@ pub(crate) enum Event {
     EvaluatorRun,
     /// An experiment is created.
     ExperimentCreated,
+    /// The waiting project's first trace is shown to the user (D-FR-9).
+    FirstRunFirstTraceSeen,
     /// The user takes a path of the first screen.
     FirstRunPathChosen { path: FirstRunPath },
     /// The first screen appears because the project's probe found no trace.
@@ -351,6 +354,7 @@ impl Event {
             Self::EvaluatorCreated { .. } => "evaluator.created",
             Self::EvaluatorRun => "evaluator.run",
             Self::ExperimentCreated => "experiment.created",
+            Self::FirstRunFirstTraceSeen => "first_run.first_trace_seen",
             Self::FirstRunPathChosen { .. } => "first_run.path_chosen",
             Self::FirstRunShown => "first_run.shown",
             Self::InviteCreated { .. } => "invite.created",
@@ -381,6 +385,7 @@ impl Event {
         match self {
             Self::AssistantPanelOpened
             | Self::CommandPaletteOpened
+            | Self::FirstRunFirstTraceSeen
             | Self::FirstRunPathChosen { .. }
             | Self::FirstRunShown
             | Self::ListLayoutChanged { .. }
@@ -506,6 +511,7 @@ impl Event {
             | Self::DeviceApproved
             | Self::EvaluatorRun
             | Self::ExperimentCreated
+            | Self::FirstRunFirstTraceSeen
             | Self::FirstRunShown
             | Self::OrgCreated
             | Self::PlaygroundRun
@@ -547,6 +553,7 @@ pub(crate) fn parse_web(name: &str, properties: &Map<String, Value>) -> Option<E
             theme: Theme::deserialize(properties.get("theme")?).ok()?,
         }),
         "assistant.panel_opened" => Some(Event::AssistantPanelOpened),
+        "first_run.first_trace_seen" => Some(Event::FirstRunFirstTraceSeen),
         "first_run.shown" => Some(Event::FirstRunShown),
         "first_run.path_chosen" => Some(Event::FirstRunPathChosen {
             path: FirstRunPath::deserialize(properties.get("path")?).ok()?,
@@ -561,7 +568,7 @@ mod tests {
 
     use super::*;
 
-    /// One sample of each of the 42 variants.
+    /// One sample of each of the 43 variants.
     fn every_event() -> Vec<Event> {
         vec![
             Event::AlertRuleCreated,
@@ -598,6 +605,7 @@ mod tests {
             },
             Event::EvaluatorRun,
             Event::ExperimentCreated,
+            Event::FirstRunFirstTraceSeen,
             Event::FirstRunPathChosen {
                 path: FirstRunPath::AgentPrompt,
             },
@@ -689,7 +697,7 @@ mod tests {
 
     #[test]
     fn catalog_names_are_sorted_unique_and_dotted() {
-        assert_eq!(CATALOG.len(), 42);
+        assert_eq!(CATALOG.len(), 43);
         for pair in CATALOG.windows(2) {
             assert!(
                 pair[0].name < pair[1].name,
@@ -711,7 +719,7 @@ mod tests {
     #[test]
     fn every_variant_is_in_the_catalog() {
         let events = every_event();
-        assert_eq!(events.len(), 42);
+        assert_eq!(events.len(), 43);
         let mut names: Vec<&str> = events.iter().map(Event::name).collect();
         names.sort_unstable();
         let catalog: Vec<&str> = CATALOG.iter().map(|spec| spec.name).collect();
@@ -817,6 +825,11 @@ mod tests {
                 "assistant.panel_opened",
                 json!({}),
                 Event::AssistantPanelOpened,
+            ),
+            (
+                "first_run.first_trace_seen",
+                json!({}),
+                Event::FirstRunFirstTraceSeen,
             ),
             ("first_run.shown", json!({}), Event::FirstRunShown),
             (

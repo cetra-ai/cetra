@@ -911,7 +911,7 @@ export interface paths {
         put?: never;
         /**
          * Send product analytics events
-         * @description Session only. Web events of the catalog (`page.viewed` with a route template, `command_palette.opened`, `live_tail.toggled`, `list_layout.changed`, `theme.changed`, `assistant.panel_opened`, `first_run.shown`, `first_run.path_chosen`). At most 50 events and 64 KiB are read, and 60 requests a minute per user. Unknown names and properties and invalid values are dropped; when a PostHog sink runs, events of orgs or projects the user cannot read are dropped too. The user comes from the session. `DNT: 1` or `Sec-GPC: 1` keeps the events out of PostHog. With no PostHog sink the events are dropped. Always 204 once signed in.
+         * @description Session only. Web events of the catalog (`page.viewed` with a route template, `command_palette.opened`, `live_tail.toggled`, `list_layout.changed`, `theme.changed`, `assistant.panel_opened`, `first_run.shown`, `first_run.path_chosen`, `first_run.first_trace_seen`). An event's `project` is the page's project, or a project id alone. At most 50 events and 64 KiB are read, and 60 requests a minute per user. Unknown names and properties and invalid values are dropped; when a PostHog sink runs, events of orgs or projects the user cannot read are dropped too. The user comes from the session. `DNT: 1` or `Sec-GPC: 1` keeps the events out of PostHog. With no PostHog sink the events are dropped. Always 204 once signed in.
          */
         post: operations["post_analytics_events"];
         delete?: never;
@@ -4760,7 +4760,7 @@ export interface components {
             name: string;
             /** @description The page's org, as in the URL (slug or id). Resolved by the server, never stored. */
             org?: string;
-            /** @description The page's project, as in the URL (slug or id). Resolved by the server, never stored. */
+            /** @description The page's project, as in the URL (slug or id), or a project's id alone (D-FR-9). Resolved by the server, never stored. */
             project?: string;
             /** @description The event's properties; unknown keys are dropped. */
             properties?: Record<string, never>;
