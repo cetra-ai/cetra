@@ -44,7 +44,7 @@ pub use arrow::{
 pub use arrow::{ArrowCetraWriter, ArrowWriteOptions, PayloadColumnPolicy, PayloadHeuristicConfig};
 pub use async_io::{
     AsyncCetraReader, AsyncCetraScanStream, AsyncInMemoryPackResolver, AsyncMemoryBudget,
-    AsyncPackResolver, AsyncRangeReader, AsyncSliceReader, BoxFuture,
+    AsyncPackCache, AsyncPackResolver, AsyncRangeReader, AsyncSliceReader, BoxFuture,
 };
 pub use bitmap::Bitmap;
 pub use codec::{

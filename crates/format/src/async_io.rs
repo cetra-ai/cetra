@@ -69,6 +69,14 @@ pub trait AsyncRangeReader: Send + Sync {
     fn is_remote(&self) -> bool {
         true
     }
+
+    /// If this reader already fetched and cached a trailing byte slice during open (e.g., via
+    /// an HTTP suffix-range GET), returns its length in bytes so [`AsyncCetraReader`] and
+    /// [`open_pack_async`] can align their initial tail request to hit it with 0 extra I/O.
+    /// Defaults to `None`.
+    fn cached_tail_len(&self) -> Option<u32> {
+        None
+    }
 }
 
 /// Asynchronous byte-range reader (`!Send` on `wasm32`).
@@ -97,6 +105,14 @@ pub trait AsyncRangeReader {
     /// Returns `true` when backed by a high-latency remote store (default: `true`).
     fn is_remote(&self) -> bool {
         true
+    }
+
+    /// If this reader already fetched and cached a trailing byte slice during open (e.g., via
+    /// an HTTP suffix-range GET), returns its length in bytes so [`AsyncCetraReader`] and
+    /// [`open_pack_async`] can align their initial tail request to hit it with 0 extra I/O.
+    /// Defaults to `None`.
+    fn cached_tail_len(&self) -> Option<u32> {
+        None
     }
 }
 
@@ -244,34 +260,70 @@ impl AsyncPackResolver for AsyncInMemoryPackResolver {
     }
 }
 
-/// An opened external pack, shared by every reader and scan stream on one [`AsyncCetraReader`].
+/// An opened external pack, shared by every reader and scan stream using the same [`AsyncPackCache`].
 struct CachedAsyncPack {
     reader: Arc<dyn AsyncRangeReader>,
     opened: OpenedPackToc,
 }
 
-type PackCache = Mutex<HashMap<[u8; 16], CachedAsyncPack>>;
+/// Thread-safe cache of opened external `.ctpk` packs shared across [`AsyncCetraReader`]
+/// and [`crate::AsyncArrowCetraReader`] instances.
+///
+/// Manual privacy-safe `fmt::Debug` (logs `cached_packs_len` only, never paths or bytes).
+#[derive(Default)]
+pub struct AsyncPackCache {
+    packs: Mutex<HashMap<[u8; 16], CachedAsyncPack>>,
+}
 
-/// Locks the pack cache. A poisoned lock still holds consistent entries (inserts are atomic), so
-/// the guard is recovered instead of panicking. Never hold the guard across an `.await`.
-fn lock_cache(cache: &PackCache) -> MutexGuard<'_, HashMap<[u8; 16], CachedAsyncPack>> {
+impl fmt::Debug for AsyncPackCache {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AsyncPackCache")
+            .field("cached_packs_len", &self.len())
+            .finish()
+    }
+}
+
+impl AsyncPackCache {
+    /// Creates an empty pack cache.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Number of opened packs currently cached.
+    pub fn len(&self) -> usize {
+        self.lock().len()
+    }
+
+    /// Returns `true` when no packs are cached.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Drops all cached pack entries.
+    pub fn clear(&self) {
+        self.lock().clear();
+    }
+
+    /// Locks the pack cache. A poisoned lock still holds consistent entries (inserts are atomic), so
+    /// the guard is recovered instead of panicking. Never hold the guard across an `.await`.
+    fn lock(&self) -> MutexGuard<'_, HashMap<[u8; 16], CachedAsyncPack>> {
+        self.packs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+fn is_cached(cache: &AsyncPackCache, pack_id: [u8; 16]) -> bool {
+    cache.lock().contains_key(&pack_id)
+}
+
+fn cached_opened(cache: &AsyncPackCache, pack_id: [u8; 16]) -> Option<OpenedPackToc> {
+    cache.lock().get(&pack_id).map(|entry| entry.opened.clone())
+}
+
+fn cached_reader(cache: &AsyncPackCache, pack_id: [u8; 16]) -> Option<Arc<dyn AsyncRangeReader>> {
     cache
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-fn is_cached(cache: &PackCache, pack_id: [u8; 16]) -> bool {
-    lock_cache(cache).contains_key(&pack_id)
-}
-
-fn cached_opened(cache: &PackCache, pack_id: [u8; 16]) -> Option<OpenedPackToc> {
-    lock_cache(cache)
-        .get(&pack_id)
-        .map(|entry| entry.opened.clone())
-}
-
-fn cached_reader(cache: &PackCache, pack_id: [u8; 16]) -> Option<Arc<dyn AsyncRangeReader>> {
-    lock_cache(cache)
         .get(&pack_id)
         .map(|entry| Arc::clone(&entry.reader))
 }
@@ -399,7 +451,7 @@ async fn open_pack_async(
     pack_id: [u8; 16],
     relative_path: &str,
     packs: Option<&dyn AsyncPackResolver>,
-    pack_cache: &PackCache,
+    pack_cache: &AsyncPackCache,
     cancel: Option<&Arc<dyn CancelFlag>>,
 ) -> Result<Option<OpenedPackToc>, FormatError> {
     if let Some(opened) = cached_opened(pack_cache, pack_id) {
@@ -417,7 +469,7 @@ async fn open_pack_async(
     let mut machine = Box::new(PackOpenMachine::new(
         pack_reader.file_len(),
         pack_reader.is_remote(),
-        None,
+        pack_reader.cached_tail_len(),
     )?);
     let opened = loop {
         match machine.poll()? {
@@ -436,7 +488,7 @@ async fn open_pack_async(
     }
     // Keep the first winning entry when two opens race, so an existing cache entry is never
     // replaced.
-    let mut cache = lock_cache(pack_cache);
+    let mut cache = pack_cache.lock();
     let entry = cache.entry(pack_id).or_insert_with(|| CachedAsyncPack {
         reader: pack_reader,
         opened: opened.clone(),
@@ -448,7 +500,7 @@ async fn open_pack_async(
 /// must have been opened by this machine's earlier `NeedPackOpen` step.
 async fn fetch_ranges_for_target(
     reader: &dyn AsyncRangeReader,
-    pack_cache: &PackCache,
+    pack_cache: &AsyncPackCache,
     target: IoTarget,
     ranges: &[Range<u64>],
 ) -> Result<Vec<Bytes>, FormatError> {
@@ -474,7 +526,7 @@ async fn fetch_ranges_for_target(
 async fn fetch_ranges_and_prefetch<'a>(
     reader: &'a dyn AsyncRangeReader,
     packs: Option<&'a dyn AsyncPackResolver>,
-    pack_cache: &'a PackCache,
+    pack_cache: &'a AsyncPackCache,
     target: IoTarget,
     ranges: &'a [Range<u64>],
     prefetch_packs: Vec<([u8; 16], String)>,
@@ -547,7 +599,7 @@ enum Fulfilled {
 async fn fulfill(
     reader: &dyn AsyncRangeReader,
     packs: Option<&dyn AsyncPackResolver>,
-    pack_cache: &PackCache,
+    pack_cache: &AsyncPackCache,
     cancel: Option<&Arc<dyn CancelFlag>>,
     step: ScanStep,
 ) -> Result<Fulfilled, FormatError> {
@@ -595,7 +647,7 @@ pub struct AsyncCetraReader {
     reader: Arc<dyn AsyncRangeReader>,
     packs: Option<Arc<dyn AsyncPackResolver>>,
     retained_tail: Option<(u64, Bytes)>,
-    pack_cache: Arc<PackCache>,
+    pack_cache: Arc<AsyncPackCache>,
 }
 
 impl fmt::Debug for AsyncCetraReader {
@@ -604,7 +656,7 @@ impl fmt::Debug for AsyncCetraReader {
             .field("meta", &self.meta)
             .field("is_remote", &self.reader.is_remote())
             .field("has_pack_resolver", &self.packs.is_some())
-            .field("cached_packs_len", &lock_cache(&self.pack_cache).len())
+            .field("cached_packs_len", &self.pack_cache.len())
             .finish()
     }
 }
@@ -625,7 +677,19 @@ impl AsyncCetraReader {
         packs: Option<Arc<dyn AsyncPackResolver>>,
         tail_hint: Option<u32>,
     ) -> Result<Self, FormatError> {
-        let mut machine = Box::new(OpenMachine::new(reader.file_len(), tail_hint)?);
+        Self::open_with_pack_cache(reader, packs, tail_hint, Arc::new(AsyncPackCache::new())).await
+    }
+
+    /// Like [`Self::open_with_tail_hint`], sharing an [`AsyncPackCache`] across readers so
+    /// external `.ctpk` packs referenced by multiple `.cetra` files are opened once.
+    pub async fn open_with_pack_cache(
+        reader: Arc<dyn AsyncRangeReader>,
+        packs: Option<Arc<dyn AsyncPackResolver>>,
+        tail_hint: Option<u32>,
+        pack_cache: Arc<AsyncPackCache>,
+    ) -> Result<Self, FormatError> {
+        let effective_hint = tail_hint.or_else(|| reader.cached_tail_len());
+        let mut machine = Box::new(OpenMachine::new(reader.file_len(), effective_hint)?);
         let opened = loop {
             match machine.poll()? {
                 OpenStep::NeedRange(range) => {
@@ -650,8 +714,13 @@ impl AsyncCetraReader {
             reader,
             packs,
             retained_tail,
-            pack_cache: Arc::new(Mutex::new(HashMap::new())),
+            pack_cache,
         })
+    }
+
+    /// The shared external pack cache used by this reader.
+    pub fn pack_cache(&self) -> &Arc<AsyncPackCache> {
+        &self.pack_cache
     }
 
     /// The file's decoded metadata.
@@ -788,7 +857,7 @@ pub struct AsyncCetraScanStream {
     machine: Box<ScanMachine>,
     reader: Arc<dyn AsyncRangeReader>,
     packs: Option<Arc<dyn AsyncPackResolver>>,
-    pack_cache: Arc<PackCache>,
+    pack_cache: Arc<AsyncPackCache>,
     failed: bool,
 }
 
@@ -860,7 +929,7 @@ async fn advance(
     machine: &mut ScanMachine,
     reader: &dyn AsyncRangeReader,
     packs: Option<&dyn AsyncPackResolver>,
-    pack_cache: &PackCache,
+    pack_cache: &AsyncPackCache,
     cancel: Option<&Arc<dyn CancelFlag>>,
     mut budget: Option<&mut AsyncMemoryBudget<'_>>,
 ) -> Result<Option<(DecodedBatch, Vec<u64>)>, FormatError> {
@@ -986,7 +1055,7 @@ mod tests {
         let mut packs = AsyncInMemoryPackResolver::new();
         // An unparseable pack: its bytes are not a `.ctpk` at all, so `PackOpenMachine` fails.
         packs.insert_bytes([3; 16], Bytes::from_static(b"not a pack"));
-        let cache: PackCache = Mutex::new(HashMap::new());
+        let cache = AsyncPackCache::new();
         let prefetch = vec![
             ([4; 16], "missing.ctpk".to_owned()),
             ([3; 16], "bad.ctpk".to_owned()),
@@ -1003,7 +1072,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(&bufs[0][..], b"12");
-        assert!(lock_cache(&cache).is_empty());
+        assert!(cache.is_empty());
     }
 
     #[tokio::test]
@@ -1013,7 +1082,7 @@ mod tests {
             reads: AtomicUsize::new(0),
         };
         let packs = AsyncInMemoryPackResolver::new();
-        let cache: PackCache = Mutex::new(HashMap::new());
+        let cache = AsyncPackCache::new();
         let flag = Arc::new(AtomicCancelFlag::default());
         flag.cancel();
         let dyn_flag: Arc<dyn CancelFlag> = flag;
@@ -1031,7 +1100,7 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, FormatError::Cancelled));
         assert_eq!(reader.reads.load(Ordering::SeqCst), 0);
-        assert!(lock_cache(&cache).is_empty());
+        assert!(cache.is_empty());
     }
 
     /// Completes each read only after returning `Pending` `yields` times, waking the waker each
@@ -1092,7 +1161,7 @@ mod tests {
                 yields: 1,
             }),
         );
-        let cache: PackCache = Mutex::new(HashMap::new());
+        let cache = AsyncPackCache::new();
         let bufs = fetch_ranges_and_prefetch(
             &reader,
             Some(&packs),
@@ -1105,7 +1174,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(&bufs[0][..], b"12");
-        assert!(lock_cache(&cache).is_empty());
+        assert!(cache.is_empty());
     }
 
     #[cfg(feature = "write")]
@@ -1455,6 +1524,12 @@ mod tests {
                 None,
                 Some(1),
             ));
+            assert_send(AsyncCetraReader::open_with_pack_cache(
+                Arc::clone(&file),
+                None,
+                None,
+                Arc::new(AsyncPackCache::new()),
+            ));
             assert_send(reader.scan(ScanRequest::default()));
             assert_send(reader.take_rows(&[0], ScanRequest::default()));
             let mut stream = reader.scan_stream(ScanRequest::default()).unwrap();
@@ -1491,7 +1566,7 @@ mod tests {
         .unwrap();
         let err = reader.scan(req.clone()).await.unwrap_err();
         assert!(is_corrupt(&err));
-        assert!(lock_cache(&reader.pack_cache).is_empty());
+        assert!(reader.pack_cache().is_empty());
 
         // A cancelled scan fails, and the stream stays failed afterwards.
         let good = async_packs(&fx);
@@ -1557,7 +1632,7 @@ mod tests {
         let fx = fixture(Some(PACK_ID));
         let mut packs = AsyncInMemoryPackResolver::new();
         packs.insert_bytes(PACK_ID, fx.pack.as_ref().unwrap().1.clone());
-        let cache: PackCache = Mutex::new(HashMap::new());
+        let cache = AsyncPackCache::new();
         let reader = AsyncSliceReader::new(fx.bytes.clone());
         let bufs = fetch_ranges_and_prefetch(
             &reader,
@@ -1727,7 +1802,7 @@ mod tests {
         let mut packs = AsyncInMemoryPackResolver::new();
         packs.insert_bytes(wrong_id, pack_bytes);
         let reader = AsyncSliceReader::new(fx.bytes.clone());
-        let cache: PackCache = Mutex::new(HashMap::new());
+        let cache = AsyncPackCache::new();
         let bufs = fetch_ranges_and_prefetch(
             &reader,
             Some(&packs),
@@ -1740,7 +1815,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(&bufs[0][..], &fx.bytes[1..3]);
-        assert!(lock_cache(&cache).is_empty());
+        assert!(cache.is_empty());
     }
 
     /// The prefetch and the range read both return `Pending` before completing. The call must not
@@ -1762,7 +1837,7 @@ mod tests {
             inner: AsyncSliceReader::new(fx.bytes.clone()),
             yields: 3,
         };
-        let cache: PackCache = Mutex::new(HashMap::new());
+        let cache = AsyncPackCache::new();
         let ranges = [1..3, 10..12];
         let bufs = fetch_ranges_and_prefetch(
             &reader,
@@ -1777,7 +1852,7 @@ mod tests {
         .unwrap();
         assert_eq!(&bufs[0][..], &fx.bytes[1..3]);
         assert_eq!(&bufs[1][..], &fx.bytes[10..12]);
-        assert!(lock_cache(&cache).contains_key(&PACK_ID));
+        assert!(cache.lock().contains_key(&PACK_ID));
     }
 
     /// The budget admits the first batch but not the second. The failing call rolls back to the
@@ -2425,5 +2500,157 @@ mod tests {
             rows(std::slice::from_ref(&expected))
         );
         assert!(budget.size() > 7);
+    }
+
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn shared_async_pack_cache_opens_external_pack_once_across_readers() {
+        use crate::writer::test_spans_write_options;
+        use crate::{
+            CetraWriter, ChunkPackBuilder, DecodedColumn, DecodedFlat, DecodedFlatColumn,
+            FormatField, FormatSchema, PackWriteOptions, PhysicalType, TimeUnit, Utf8Buffer,
+            WriteProfile,
+        };
+        use std::io::Cursor;
+
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("start_time", PhysicalType::timestamp_utc(), false),
+            FormatField::new("input", PhysicalType::Utf8, false),
+        ])
+        .unwrap();
+        let make_batch = |offset: usize, count: usize| {
+            let starts: Vec<i64> = (0..count)
+                .map(|i| 10_000 + (offset + i) as i64 * 100)
+                .collect();
+            let filler = "p".repeat(2_000);
+            let inputs: Vec<String> = (0..count)
+                .map(|i| format!("row_{}_{filler}", offset + i))
+                .collect();
+            DecodedBatch::try_new_all(
+                Arc::clone(&schema),
+                vec![
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::Timestamp {
+                                values: starts,
+                                unit: TimeUnit::Nanosecond,
+                                tz: Some("UTC".to_owned()),
+                            },
+                            None,
+                        )
+                        .unwrap(),
+                    ),
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::Utf8(
+                                Utf8Buffer::try_from_slices(inputs.iter().map(String::as_str))
+                                    .unwrap(),
+                            ),
+                            None,
+                        )
+                        .unwrap(),
+                    ),
+                ],
+                count,
+            )
+            .unwrap()
+        };
+
+        let mut pb = ChunkPackBuilder::new_streaming(
+            PACK_ID,
+            PackWriteOptions {
+                target_frame_raw_bytes: 32 * 1024,
+                ..PackWriteOptions::default()
+            },
+            Cursor::new(Vec::new()),
+        )
+        .unwrap();
+        let mut opts = test_spans_write_options(WriteProfile::L1Compact);
+        opts.sort_cols = vec![0];
+        opts.row_group_size = 64;
+        opts.mini_block_size = 32;
+        opts.pack_id = Some(PACK_ID);
+
+        let mut file1 = Vec::new();
+        {
+            let mut w1 = CetraWriter::new(
+                Cursor::new(&mut file1),
+                Arc::clone(&schema),
+                opts.clone(),
+                Some(&mut pb),
+            )
+            .unwrap();
+            w1.write_batch(&make_batch(0, 60)).unwrap();
+            w1.finish().unwrap();
+        }
+        let mut file2 = Vec::new();
+        {
+            let mut w2 = CetraWriter::new(
+                Cursor::new(&mut file2),
+                Arc::clone(&schema),
+                opts,
+                Some(&mut pb),
+            )
+            .unwrap();
+            w2.write_batch(&make_batch(60, 60)).unwrap();
+            w2.finish().unwrap();
+        }
+        let (pack_cursor, _) = pb.finish_into_inner().unwrap();
+        let pack_bytes = pack_cursor.into_inner();
+
+        let mut inner_packs = AsyncInMemoryPackResolver::new();
+        inner_packs.insert_bytes(PACK_ID, pack_bytes);
+        let counting_packs = Arc::new(CountingPacks {
+            inner: inner_packs,
+            opens: AtomicUsize::new(0),
+        });
+        let packs_dyn: Arc<dyn AsyncPackResolver> = counting_packs.clone();
+
+        let pack_cache = Arc::new(AsyncPackCache::new());
+        assert!(pack_cache.is_empty());
+        assert_eq!(pack_cache.len(), 0);
+
+        let r1 = AsyncCetraReader::open_with_pack_cache(
+            Arc::new(AsyncSliceReader::new(file1).with_remote_hint(true)),
+            Some(Arc::clone(&packs_dyn)),
+            None,
+            Arc::clone(&pack_cache),
+        )
+        .await
+        .unwrap();
+        let r2 = AsyncCetraReader::open_with_pack_cache(
+            Arc::new(AsyncSliceReader::new(file2).with_remote_hint(true)),
+            Some(packs_dyn),
+            None,
+            Arc::clone(&pack_cache),
+        )
+        .await
+        .unwrap();
+
+        let req = ScanRequest {
+            projection: Some(vec![0, 1]),
+            ..ScanRequest::default()
+        };
+        let b1 = r1.scan(req.clone()).await.unwrap();
+        assert_eq!(rows(&b1).len(), 60);
+        assert_eq!(counting_packs.opens.load(Ordering::SeqCst), 1);
+        assert_eq!(pack_cache.len(), 1);
+        assert!(!pack_cache.is_empty());
+
+        let b2 = r2.scan(req).await.unwrap();
+        assert_eq!(rows(&b2).len(), 60);
+        assert_eq!(
+            counting_packs.opens.load(Ordering::SeqCst),
+            1,
+            "second reader must reuse the shared AsyncPackCache"
+        );
+        assert_eq!(pack_cache.len(), 1);
+
+        let debug = format!("{pack_cache:?}");
+        assert!(debug.contains("cached_packs_len: 1"));
+        assert!(!debug.contains("row_"));
+
+        pack_cache.clear();
+        assert!(pack_cache.is_empty());
     }
 }
