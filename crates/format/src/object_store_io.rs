@@ -196,7 +196,9 @@ impl AsyncPackResolver for ObjectStorePackResolver {
     ) -> BoxFuture<'a, Result<Arc<dyn AsyncRangeReader>, FormatError>> {
         Box::pin(async move {
             validate_relative_pack_path(relative_path)?;
-            if relative_path.split('/').any(is_encoded_dot_segment) {
+            if relative_path.split('/').any(|seg| {
+                is_encoded_dot_segment(seg) || has_encoded_separator(seg) || seg.contains("%00")
+            }) {
                 return Err(FormatError::Corrupt {
                     reason: "invalid relative pack path segment",
                 });
@@ -272,13 +274,34 @@ fn has_encoded_separator(seg: &str) -> bool {
 }
 
 /// [`validate_hf_segment`] plus the encoded-separator rule, for org, repo and path segments.
-/// A revision is exempt: `refs%2Fpr%2F1` is a valid ref name.
+/// A revision is exempt: `refs%2Fpr%2F1` is a valid ref name (see [`validate_hf_rev_segment`]).
 fn validate_hf_name_segment(seg: &str) -> Result<(), FormatError> {
     validate_hf_segment(seg)?;
     if has_encoded_separator(seg) {
         return Err(FormatError::Corrupt {
             reason: "hf url segment contains an encoded separator",
         });
+    }
+    Ok(())
+}
+
+/// [`validate_hf_segment`] for a revision. A revision may hold `%2F` between ref parts
+/// (`refs%2Fpr%2F1`, `feature%2Fv2`), but no `%5C`, and no `%2F`-separated part may be empty or a
+/// dot segment, so a ref cannot climb out of `resolve/<rev>/`.
+fn validate_hf_rev_segment(rev: &str) -> Result<(), FormatError> {
+    validate_hf_segment(rev)?;
+    let lower = rev.to_ascii_lowercase();
+    if lower.contains("%5c") {
+        return Err(FormatError::Corrupt {
+            reason: "hf revision contains an encoded backslash",
+        });
+    }
+    for part in lower.split("%2f") {
+        if part.is_empty() || part == "." || part == ".." || is_encoded_dot_segment(part) {
+            return Err(FormatError::Corrupt {
+                reason: "hf revision contains an invalid ref part",
+            });
+        }
     }
     Ok(())
 }
@@ -298,6 +321,12 @@ fn validate_hf_segment(seg: &str) -> Result<(), FormatError> {
     if seg == "." || seg == ".." {
         return Err(FormatError::Corrupt {
             reason: "hf url segment is a dot segment",
+        });
+    }
+    // A NUL byte has no place in a URL path; the encoded form is rejected the same way.
+    if seg.to_ascii_lowercase().contains("%00") {
+        return Err(FormatError::Corrupt {
+            reason: "hf url segment contains an encoded NUL byte",
         });
     }
     // WHATWG URL parsing collapses encoded dot segments, so reject them too.
@@ -389,7 +418,7 @@ impl HfUrl {
         let (repo, rev) = match repo_and_rev.split_once('@') {
             Some((repo, rev)) => {
                 validate_hf_name_segment(repo)?;
-                validate_hf_segment(rev)?;
+                validate_hf_rev_segment(rev)?;
                 if rev.contains('@') {
                     return Err(FormatError::Corrupt {
                         reason: "hf revision cannot contain @",
@@ -446,8 +475,12 @@ impl HfUrl {
                 reason: "invalid hf object_path",
             });
         }
-        for seg in segs.iter().copied() {
-            validate_hf_segment(seg)?;
+        // Each segment is checked in its role: org, repo, revision and path parts.
+        validate_hf_name_segment(segs[idx])?;
+        validate_hf_name_segment(segs[idx + 1])?;
+        validate_hf_rev_segment(segs[idx + 3])?;
+        for seg in &segs[idx + 4..] {
+            validate_hf_name_segment(seg)?;
         }
 
         validate_relative_pack_path(relative_path)?;
@@ -477,6 +510,13 @@ impl HfUrl {
 /// `HUGGING_FACE_HUB_TOKEN`, trimming whitespace and ignoring empty/whitespace-only values so
 /// `HF_TOKEN=""` falls through cleanly to `None`.
 pub fn resolve_hf_bearer_token(explicit_token: Option<&str>) -> Option<String> {
+    // An explicit, non-blank token wins without reading the environment.
+    if let Some(token) = explicit_token
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+    {
+        return Some(token.to_owned());
+    }
     resolve_hf_bearer_token_from(
         explicit_token,
         std::env::var("HF_TOKEN").ok().as_deref(),
@@ -952,6 +992,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pack_paths_reject_encoded_separators_and_nul_bytes() {
+        let location = Path::from("datasets/Acme-Org/private/part-0.cetra");
+        let resolver =
+            ObjectStorePackResolver::for_cetra_location(Arc::new(InMemory::new()), &location, true);
+        for bad in [
+            "%2e%2e%2fsecret.ctpk",
+            "..%2fsecret.ctpk",
+            "%2e%2e%5csecret.ctpk",
+            "a%2Fb.ctpk",
+            "a%5cb.ctpk",
+            "a%00b.ctpk",
+        ] {
+            assert!(
+                matches!(
+                    resolver.open_pack([9; 16], bad).await,
+                    Err(FormatError::Corrupt {
+                        reason: "invalid relative pack path segment"
+                    })
+                ),
+                "{bad:?} must be rejected"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn pack_paths_reject_encoded_dot_segments_before_building_the_path() {
         let location = Path::from("datasets/Acme-Org/private/part-0.cetra");
         let resolver =
@@ -971,6 +1036,55 @@ mod tests {
                     })
                 ),
                 "{bad:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn hf_revision_rejects_encoded_traversal_separators_and_nul() {
+        for raw in [
+            "hf://Org/Repo@%2e%2e%2fx/f.cetra",
+            "hf://Org/Repo@refs%2F..%2F1/f.cetra",
+            "hf://Org/Repo@a%5cb/f.cetra",
+            "hf://Org/Repo@A%5Cb/f.cetra",
+            "hf://Org/Repo@%2Frefs/f.cetra",
+            "hf://Org/Repo@refs%2F/f.cetra",
+            "hf://Org/Repo@refs%2F%2Fx/f.cetra",
+            "hf://Org/Repo@a%00b/f.cetra",
+        ] {
+            assert!(HfUrl::parse(raw).is_err(), "parse must reject {raw:?}");
+        }
+        // Valid multi-part refs keep their encoded separators.
+        for (raw, object_path) in [
+            (
+                "hf://Org/Repo@feature%2Fv2/f.cetra",
+                "Org/Repo/resolve/feature%2Fv2/f.cetra",
+            ),
+            (
+                "hf://Org/Repo@refs%2Fpr%2F1/f.cetra",
+                "Org/Repo/resolve/refs%2Fpr%2F1/f.cetra",
+            ),
+        ] {
+            assert_eq!(ok(HfUrl::parse(raw)).object_path, object_path);
+        }
+    }
+
+    #[test]
+    fn hf_sibling_rejects_mutated_object_paths_with_bad_parts() {
+        let base = "https://huggingface.co";
+        for object_path in [
+            "datasets/Org/Repo/resolve/refs%2F..%2F1/part.cetra",
+            "datasets/Org/Repo/resolve/%2e%2e%2f/part.cetra",
+            "datasets/Org/Repo/resolve/a%5cb/part.cetra",
+            "datasets/Or%2fg/Repo/resolve/main/part.cetra",
+            "datasets/Org/Repo/resolve/main/dir%2f..%2fx/part.cetra",
+            "datasets/Org/Repo/resolve/main/a%00b.cetra",
+        ] {
+            assert!(
+                raw_hf(base, object_path)
+                    .resolve_sibling("other.cetra")
+                    .is_err(),
+                "resolve_sibling must reject {object_path:?}"
             );
         }
     }

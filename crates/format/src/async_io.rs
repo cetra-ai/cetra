@@ -298,6 +298,100 @@ fn shrink_to(budget: Option<&mut AsyncMemoryBudget<'_>>, before: Option<usize>) 
     }
 }
 
+/// Rolls a budget back to its size at construction when a call returns an error or its future is
+/// dropped while still armed, so an abandoned call leaves no reservation. Declare it before the
+/// values it protects so they drop first, and call [`Self::disarm`] right before an `Ok` return.
+/// Its `Drop` never panics and holds no `Send`-breaking state, so the futures stay `Send`.
+pub(crate) struct BudgetRollbackGuard<'a, 'b> {
+    budget: Option<&'a mut AsyncMemoryBudget<'b>>,
+    before: Option<usize>,
+    armed: bool,
+}
+
+impl<'a, 'b> BudgetRollbackGuard<'a, 'b> {
+    /// Records the budget's current size as the size to roll back to.
+    pub(crate) fn new(budget: Option<&'a mut AsyncMemoryBudget<'b>>) -> Self {
+        let before = budget.as_ref().map(|b| b.size());
+        Self {
+            budget,
+            before,
+            armed: true,
+        }
+    }
+
+    /// Reborrows the budget for one driver call.
+    pub(crate) fn budget(&mut self) -> Option<&mut AsyncMemoryBudget<'b>> {
+        self.budget.as_deref_mut()
+    }
+
+    /// Keeps the reservation: the call succeeded, so its batches own it now.
+    pub(crate) fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for BudgetRollbackGuard<'_, '_> {
+    fn drop(&mut self) {
+        if self.armed {
+            shrink_to(self.budget.as_deref_mut(), self.before);
+        }
+    }
+}
+
+/// Guards one streaming step (`next_batch_with_row_ids`). The machine keeps its reservations
+/// between steps, so a step that fails, or is dropped after the budget grew, marks the stream
+/// `failed` and shrinks the budget back to `before`. A step dropped before it reserved anything
+/// leaves `failed` unchanged, so ordinary `select!`-style cancellation keeps the stream usable.
+/// Declare it before the values it protects so they drop first.
+pub(crate) struct StreamStepGuard<'a, 'b, 'c> {
+    failed: &'a mut bool,
+    budget: Option<&'b mut AsyncMemoryBudget<'c>>,
+    before: Option<usize>,
+    armed: bool,
+}
+
+impl<'a, 'b, 'c> StreamStepGuard<'a, 'b, 'c> {
+    /// Records the budget's current size and borrows the stream's `failed` flag.
+    pub(crate) fn new(failed: &'a mut bool, budget: Option<&'b mut AsyncMemoryBudget<'c>>) -> Self {
+        let before = budget.as_ref().map(|b| b.size());
+        Self {
+            failed,
+            budget,
+            before,
+            armed: true,
+        }
+    }
+
+    /// Reborrows the budget for the step's driver call.
+    pub(crate) fn budget(&mut self) -> Option<&mut AsyncMemoryBudget<'c>> {
+        self.budget.as_deref_mut()
+    }
+
+    /// Ends the step successfully: the stream and its reservation stay as they are.
+    pub(crate) fn disarm(&mut self) {
+        self.armed = false;
+    }
+
+    /// Marks the stream failed and rolls the budget back to `before`.
+    pub(crate) fn poison(&mut self) {
+        *self.failed = true;
+        shrink_to(self.budget.as_deref_mut(), self.before);
+        self.armed = false;
+    }
+}
+
+impl Drop for StreamStepGuard<'_, '_, '_> {
+    fn drop(&mut self) {
+        let grew = match (self.budget.as_ref(), self.before) {
+            (Some(b), Some(before)) => b.size() > before,
+            _ => false,
+        };
+        if self.armed && grew {
+            self.poison();
+        }
+    }
+}
+
 /// Opens an external pack through `packs` and caches it. Returns `Ok(None)` when no resolver is
 /// configured or the pack is missing. Opens are only cached after their `pack_id` is verified,
 /// so a bad pack never poisons the cache.
@@ -306,6 +400,7 @@ async fn open_pack_async(
     relative_path: &str,
     packs: Option<&dyn AsyncPackResolver>,
     pack_cache: &PackCache,
+    cancel: Option<&Arc<dyn CancelFlag>>,
 ) -> Result<Option<OpenedPackToc>, FormatError> {
     if let Some(opened) = cached_opened(pack_cache, pack_id) {
         return Ok(Some(opened));
@@ -318,6 +413,7 @@ async fn open_pack_async(
         Err(FormatError::MissingPack { .. }) => return Ok(None),
         Err(err) => return Err(err),
     };
+    check_cancel(cancel)?;
     let mut machine = Box::new(PackOpenMachine::new(
         pack_reader.file_len(),
         pack_reader.is_remote(),
@@ -327,6 +423,7 @@ async fn open_pack_async(
         match machine.poll()? {
             PackOpenStep::NeedRange(range) => {
                 let bytes = pack_reader.read_range(range).await?;
+                check_cancel(cancel)?;
                 machine.feed(bytes)?;
             }
             PackOpenStep::Done(opened) => break opened,
@@ -403,7 +500,8 @@ async fn fetch_ranges_and_prefetch<'a>(
         .map(|(pack_id, relative_path)| -> BoxFuture<'a, ()> {
             Box::pin(async move {
                 // Prefetch errors are ignored: the machine asks for the pack again if it needs it.
-                let _ = open_pack_async(pack_id, &relative_path, Some(packs), pack_cache).await;
+                let _ =
+                    open_pack_async(pack_id, &relative_path, Some(packs), pack_cache, cancel).await;
             })
         })
         .collect();
@@ -459,7 +557,8 @@ async fn fulfill(
             relative_path,
         } => {
             check_cancel(cancel)?;
-            let opened = open_pack_async(pack_id, &relative_path, packs, pack_cache).await?;
+            let opened =
+                open_pack_async(pack_id, &relative_path, packs, pack_cache, cancel).await?;
             check_cancel(cancel)?;
             Ok(Fulfilled::PackOpen { pack_id, opened })
         }
@@ -571,19 +670,20 @@ impl AsyncCetraReader {
         &self,
         req: ScanRequest,
         cancel: Option<&Arc<dyn CancelFlag>>,
-        mut budget: Option<&mut AsyncMemoryBudget<'_>>,
+        budget: Option<&mut AsyncMemoryBudget<'_>>,
     ) -> Result<Vec<DecodedBatch>, FormatError> {
-        let res_before = budget.as_ref().map(|b| b.size());
-        let mut stream = self.scan_stream(req)?;
+        let mut guard = BudgetRollbackGuard::new(budget);
+        // Row IDs are not needed here, so the stream does not build them.
+        let mut stream = self.scan_stream_inner(req, false)?;
         let mut out = Vec::new();
         loop {
-            match stream.next_batch(cancel, budget.as_deref_mut()).await {
+            match stream.next_batch(cancel, guard.budget()).await {
                 Ok(Some(batch)) => out.push(batch),
-                Ok(None) => return Ok(out),
-                Err(err) => {
-                    shrink_to(budget, res_before);
-                    return Err(err);
+                Ok(None) => {
+                    guard.disarm();
+                    return Ok(out);
                 }
+                Err(err) => return Err(err),
             }
         }
     }
@@ -591,12 +691,20 @@ impl AsyncCetraReader {
     /// Creates a streaming [`AsyncCetraScanStream`]. The stream also returns row IDs, so both
     /// `next_batch` and `next_batch_with_row_ids` work.
     pub fn scan_stream(&self, req: ScanRequest) -> Result<AsyncCetraScanStream, FormatError> {
+        self.scan_stream_inner(req, true)
+    }
+
+    fn scan_stream_inner(
+        &self,
+        req: ScanRequest,
+        include_row_ids: bool,
+    ) -> Result<AsyncCetraScanStream, FormatError> {
         let machine = Box::new(ScanMachine::new(
             Arc::clone(&self.meta),
             self.reader.is_remote(),
             self.retained_tail.clone(),
             req,
-            true,
+            include_row_ids,
         )?);
         Ok(AsyncCetraScanStream {
             machine,
@@ -623,14 +731,12 @@ impl AsyncCetraReader {
         row_ids: &[u64],
         req: ScanRequest,
         cancel: Option<&Arc<dyn CancelFlag>>,
-        mut budget: Option<&mut AsyncMemoryBudget<'_>>,
+        budget: Option<&mut AsyncMemoryBudget<'_>>,
     ) -> Result<Vec<DecodedBatch>, FormatError> {
-        let res_before = budget.as_ref().map(|b| b.size());
-        let outcome = self
-            .drive_take(row_ids, req, cancel, budget.as_deref_mut())
-            .await;
-        if outcome.is_err() {
-            shrink_to(budget, res_before);
+        let mut guard = BudgetRollbackGuard::new(budget);
+        let outcome = self.drive_take(row_ids, req, cancel, guard.budget()).await;
+        if outcome.is_ok() {
+            guard.disarm();
         }
         outcome
     }
@@ -718,54 +824,60 @@ impl AsyncCetraScanStream {
     pub async fn next_batch_with_row_ids(
         &mut self,
         cancel: Option<&Arc<dyn CancelFlag>>,
-        mut budget: Option<&mut AsyncMemoryBudget<'_>>,
+        budget: Option<&mut AsyncMemoryBudget<'_>>,
     ) -> Result<Option<(DecodedBatch, Vec<u64>)>, FormatError> {
         if self.failed {
             return Err(FormatError::Corrupt {
                 reason: "async scan stream polled after failure",
             });
         }
-        let res_before = budget.as_ref().map(|b| b.size());
-        match self.advance(cancel, budget.as_deref_mut()).await {
-            Ok(next) => Ok(next),
+        let mut guard = StreamStepGuard::new(&mut self.failed, budget);
+        let step = advance(
+            &mut self.machine,
+            self.reader.as_ref(),
+            self.packs.as_deref(),
+            &self.pack_cache,
+            cancel,
+            guard.budget(),
+        )
+        .await;
+        match step {
+            Ok(next) => {
+                guard.disarm();
+                Ok(next)
+            }
             Err(err) => {
-                self.failed = true;
-                shrink_to(budget, res_before);
+                guard.poison();
                 Err(err)
             }
         }
     }
+}
 
-    async fn advance(
-        &mut self,
-        cancel: Option<&Arc<dyn CancelFlag>>,
-        mut budget: Option<&mut AsyncMemoryBudget<'_>>,
-    ) -> Result<Option<(DecodedBatch, Vec<u64>)>, FormatError> {
-        loop {
-            match self
-                .machine
-                .poll(cancel, budget.as_deref_mut().map(as_sync_budget))?
-            {
-                ScanStep::Batch { batch, row_ids } => {
-                    return Ok(Some((batch, row_ids.unwrap_or_default())));
-                }
-                ScanStep::Done => return Ok(None),
-                step => {
-                    let fulfilled = fulfill(
-                        self.reader.as_ref(),
-                        self.packs.as_deref(),
-                        &self.pack_cache,
-                        cancel,
-                        step,
-                    )
-                    .await?;
-                    match fulfilled {
-                        Fulfilled::PackOpen { pack_id, opened } => {
-                            self.machine.feed_pack_open(pack_id, opened)?;
-                        }
-                        Fulfilled::Ranges { target, bufs } => {
-                            self.machine.feed_ranges(target, bufs)?;
-                        }
+/// Drives `machine` until it yields a batch or is done, fulfilling its I/O requests. Split out of
+/// [`AsyncCetraScanStream`] so the caller can borrow the stream's `failed` flag beside it.
+async fn advance(
+    machine: &mut ScanMachine,
+    reader: &dyn AsyncRangeReader,
+    packs: Option<&dyn AsyncPackResolver>,
+    pack_cache: &PackCache,
+    cancel: Option<&Arc<dyn CancelFlag>>,
+    mut budget: Option<&mut AsyncMemoryBudget<'_>>,
+) -> Result<Option<(DecodedBatch, Vec<u64>)>, FormatError> {
+    loop {
+        match machine.poll(cancel, budget.as_deref_mut().map(as_sync_budget))? {
+            ScanStep::Batch { batch, row_ids } => {
+                return Ok(Some((batch, row_ids.unwrap_or_default())));
+            }
+            ScanStep::Done => return Ok(None),
+            step => {
+                let fulfilled = fulfill(reader, packs, pack_cache, cancel, step).await?;
+                match fulfilled {
+                    Fulfilled::PackOpen { pack_id, opened } => {
+                        machine.feed_pack_open(pack_id, opened)?;
+                    }
+                    Fulfilled::Ranges { target, bufs } => {
+                        machine.feed_ranges(target, bufs)?;
                     }
                 }
             }
@@ -1871,5 +1983,447 @@ mod tests {
         let want = sync_reader(&fx).scan(&req).unwrap();
         assert!(!want.is_empty());
         assert_eq!(rows(&got), rows(&want));
+    }
+
+    /// Serves reads from `inner`, and never completes the read whose index is `stall_at` or later,
+    /// so a driver stops in the middle of a call and can be dropped there.
+    #[cfg(feature = "write")]
+    struct StallingReader {
+        inner: AsyncSliceReader,
+        reads: AtomicUsize,
+        stall_at: usize,
+    }
+
+    #[cfg(feature = "write")]
+    impl AsyncRangeReader for StallingReader {
+        fn file_len(&self) -> u64 {
+            self.inner.file_len()
+        }
+
+        fn read_range(&self, range: Range<u64>) -> BoxFuture<'_, Result<Bytes, FormatError>> {
+            if self.reads.fetch_add(1, Ordering::SeqCst) >= self.stall_at {
+                return Box::pin(std::future::pending::<Result<Bytes, FormatError>>());
+            }
+            self.inner.read_range(range)
+        }
+
+        fn is_remote(&self) -> bool {
+            self.inner.is_remote()
+        }
+    }
+
+    /// Polls `fut` once and returns `Some` when it completes. The in-memory readers never yield,
+    /// so a call that is not done by then is stalled, and it is dropped here.
+    #[cfg(feature = "write")]
+    async fn complete_or_drop<F: Future>(fut: F) -> Option<F::Output> {
+        let mut fut = std::pin::pin!(fut);
+        std::future::poll_fn(move |cx| match fut.as_mut().poll(cx) {
+            Poll::Ready(out) => Poll::Ready(Some(out)),
+            Poll::Pending => Poll::Ready(None),
+        })
+        .await
+    }
+
+    /// Reports cancellation from its `after`-th poll on, so a call can be cancelled partway through.
+    #[cfg(feature = "write")]
+    struct CancelAfter {
+        polls: AtomicUsize,
+        after: usize,
+    }
+
+    #[cfg(feature = "write")]
+    impl CancelFlag for CancelAfter {
+        fn is_cancelled(&self) -> bool {
+            self.polls.fetch_add(1, Ordering::SeqCst) >= self.after
+        }
+    }
+
+    /// A [`FixedMemoryBudget`] that also remembers the largest size it reached, so a test can tell
+    /// whether a call had reserved anything before it failed or was dropped.
+    #[cfg(feature = "write")]
+    struct PeakBudget {
+        inner: FixedMemoryBudget,
+        peak: usize,
+    }
+
+    #[cfg(feature = "write")]
+    impl PeakBudget {
+        fn new(limit: usize) -> Self {
+            Self {
+                inner: FixedMemoryBudget::new(limit),
+                peak: 0,
+            }
+        }
+
+        fn peak(&self) -> usize {
+            self.peak
+        }
+    }
+
+    #[cfg(feature = "write")]
+    impl MemoryBudget for PeakBudget {
+        fn try_grow(&mut self, delta: usize) -> Result<(), FormatError> {
+            self.inner.try_grow(delta)?;
+            self.peak = self.peak.max(self.inner.size());
+            Ok(())
+        }
+
+        fn shrink(&mut self, delta: usize) {
+            self.inner.shrink(delta);
+        }
+
+        fn size(&self) -> usize {
+            self.inner.size()
+        }
+    }
+
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn dropped_scan_and_take_calls_roll_their_budget_back() {
+        let fx = fixture(None);
+        let req = ScanRequest {
+            projection: Some(vec![0, 4]),
+            ..ScanRequest::default()
+        };
+
+        // Reads spent by `open`, then by the first batch of a plain scan.
+        let probe = async_file(&fx, false);
+        let probe_reader = AsyncCetraReader::open(probe.clone(), None).await.unwrap();
+        let opened = probe.reads.load(Ordering::SeqCst);
+        let mut stream = probe_reader.scan_stream(req.clone()).unwrap();
+        let mut probe_budget = FixedMemoryBudget::new(usize::MAX / 2);
+        assert!(
+            stream
+                .next_batch(None, Some(&mut probe_budget))
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(probe_budget.size() > 0, "the first batch reserves memory");
+        let first_batch_reads = probe.reads.load(Ordering::SeqCst) - opened;
+
+        // A scan dropped after its first batch rolls back the batch's reservation, and keeps the
+        // reservation the caller held before the call.
+        let stalling = Arc::new(StallingReader {
+            inner: AsyncSliceReader::new(fx.bytes.clone()),
+            reads: AtomicUsize::new(0),
+            stall_at: opened + first_batch_reads,
+        });
+        let reader = AsyncCetraReader::open(stalling.clone(), None)
+            .await
+            .unwrap();
+        let mut budget = FixedMemoryBudget::new(usize::MAX / 2);
+        budget.try_grow(7).unwrap();
+        assert!(
+            complete_or_drop(reader.scan_with_hooks(req.clone(), None, Some(&mut budget)))
+                .await
+                .is_none()
+        );
+        assert_eq!(budget.size(), 7);
+
+        // A take dropped mid-flight leaves the caller's reservation alone. Stalling at every read of
+        // a complete take checks that at each point. A take reserves only after the reads of its
+        // wave (a fixture is one wave; a wave splits at 64 MiB of stored bytes), so these drops see
+        // no growth: the cancel sweep below is the one that exercises the rollback after growth.
+        let take_ids = [0u64, 17, 150, 299];
+        let probe = async_file(&fx, false);
+        let probe_reader = AsyncCetraReader::open(probe.clone(), None).await.unwrap();
+        let opened = probe.reads.load(Ordering::SeqCst);
+        let rows_taken = probe_reader
+            .take_rows(&take_ids, req.clone())
+            .await
+            .unwrap();
+        assert_eq!(rows_taken.iter().map(|b| b.num_rows()).sum::<usize>(), 4);
+        let take_reads = probe.reads.load(Ordering::SeqCst) - opened;
+        assert!(take_reads > 0);
+
+        for stall_at in opened..opened + take_reads {
+            let stalling = Arc::new(StallingReader {
+                inner: AsyncSliceReader::new(fx.bytes.clone()),
+                reads: AtomicUsize::new(0),
+                stall_at,
+            });
+            let reader = AsyncCetraReader::open(stalling, None).await.unwrap();
+            let mut budget = FixedMemoryBudget::new(usize::MAX / 2);
+            budget.try_grow(7).unwrap();
+            assert!(
+                complete_or_drop(reader.take_rows_with_hooks(
+                    &take_ids,
+                    req.clone(),
+                    None,
+                    Some(&mut budget)
+                ))
+                .await
+                .is_none(),
+                "read {stall_at} must stall the take"
+            );
+            assert_eq!(budget.size(), 7, "a take dropped at read {stall_at} leaks");
+        }
+    }
+
+    /// A take cancelled after one of its row groups reserved memory rolls the reservation back.
+    /// Cancellation is polled once per row group inside a wave, after the earlier row groups have
+    /// reserved, so cancelling after the `n`th poll for each `n` in turn reaches that state.
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn take_cancelled_after_a_row_group_reserved_rolls_its_budget_back() {
+        let fx = fixture(None);
+        let req = ScanRequest {
+            projection: Some(vec![0, 4]),
+            ..ScanRequest::default()
+        };
+        let take_ids = [0u64, 17, 150, 299];
+        let reader = AsyncCetraReader::open(async_file(&fx, false), None)
+            .await
+            .unwrap();
+
+        let mut grew_before_a_cancel = false;
+        for after in 0..256 {
+            let cancel: Arc<dyn CancelFlag> = Arc::new(CancelAfter {
+                polls: AtomicUsize::new(0),
+                after,
+            });
+            let mut budget = PeakBudget::new(usize::MAX / 2);
+            budget.try_grow(7).unwrap();
+            let outcome = reader
+                .take_rows_with_hooks(&take_ids, req.clone(), Some(&cancel), Some(&mut budget))
+                .await;
+            match outcome {
+                Ok(_) => {
+                    assert!(
+                        budget.size() > 7,
+                        "a completed take keeps its batches' reservation"
+                    );
+                    break;
+                }
+                Err(err) => {
+                    assert!(matches!(err, FormatError::Cancelled), "{err:?}");
+                    grew_before_a_cancel |= budget.peak() > 7;
+                    assert_eq!(
+                        budget.size(),
+                        7,
+                        "a take cancelled after {after} polls leaks"
+                    );
+                }
+            }
+        }
+        assert!(
+            grew_before_a_cancel,
+            "no cancel point came after a row group reserved memory"
+        );
+    }
+
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn dropped_top_k_step_rolls_back_to_the_size_before_the_step() {
+        let fx = fixture(None);
+        let topk = ScanRequest {
+            projection: Some(vec![0, 4]),
+            top_k: Some(TopKSpec {
+                col_idx: 0,
+                descending: true,
+                limit: 7,
+            }),
+            ..ScanRequest::default()
+        };
+
+        // Count the reads of `open` and of the whole top-k step.
+        let probe = async_file(&fx, false);
+        let probe_reader = AsyncCetraReader::open(probe.clone(), None).await.unwrap();
+        let opened = probe.reads.load(Ordering::SeqCst);
+        let mut stream = probe_reader.scan_stream(topk.clone()).unwrap();
+        let mut probe_budget = FixedMemoryBudget::new(usize::MAX / 2);
+        assert!(
+            stream
+                .next_batch_with_row_ids(None, Some(&mut probe_budget))
+                .await
+                .unwrap()
+                .is_some()
+        );
+        let total = probe.reads.load(Ordering::SeqCst);
+        assert!(total > opened + 1, "the top-k step must read");
+
+        // Stall the step at each of its reads in turn. Dropping it there, whether or not the
+        // budget had grown, leaves the caller's reservation as it was.
+        for stall_at in opened..total {
+            let stalling = Arc::new(StallingReader {
+                inner: AsyncSliceReader::new(fx.bytes.clone()),
+                reads: AtomicUsize::new(0),
+                stall_at,
+            });
+            let reader = AsyncCetraReader::open(stalling, None).await.unwrap();
+            let mut stream = reader.scan_stream(topk.clone()).unwrap();
+            let mut budget = FixedMemoryBudget::new(usize::MAX / 2);
+            budget.try_grow(7).unwrap();
+            assert!(
+                complete_or_drop(stream.next_batch_with_row_ids(None, Some(&mut budget)))
+                    .await
+                    .is_none(),
+                "read {stall_at} must stall the step"
+            );
+            assert_eq!(budget.size(), 7, "a step dropped at read {stall_at} leaks");
+        }
+    }
+
+    /// A top-k step dropped before it reserved anything leaves the stream usable: the budget does
+    /// not move, and the same stream resumes with the batch a fresh stream yields first.
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn dropped_top_k_step_that_reserved_nothing_leaves_the_top_k_stream_usable() {
+        let fx = fixture(None);
+        let topk = ScanRequest {
+            projection: Some(vec![0, 4]),
+            top_k: Some(TopKSpec {
+                col_idx: 0,
+                descending: true,
+                limit: 7,
+            }),
+            ..ScanRequest::default()
+        };
+        let plain = AsyncCetraReader::open(async_file(&fx, false), None)
+            .await
+            .unwrap();
+        let (expected, expected_ids) = plain
+            .scan_stream(topk.clone())
+            .unwrap()
+            .next_batch_with_row_ids(None, None)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let switch = Arc::new(SwitchReader {
+            inner: AsyncSliceReader::new(fx.bytes.clone()),
+            stalled: AtomicBool::new(false),
+        });
+        let reader = AsyncCetraReader::open(switch.clone(), None).await.unwrap();
+        let mut stream = reader.scan_stream(topk).unwrap();
+        switch.stalled.store(true, Ordering::SeqCst);
+        let mut budget = PeakBudget::new(usize::MAX / 2);
+        budget.try_grow(7).unwrap();
+        assert!(
+            complete_or_drop(stream.next_batch_with_row_ids(None, Some(&mut budget)))
+                .await
+                .is_none()
+        );
+        assert_eq!(
+            budget.peak(),
+            7,
+            "a step that reserved nothing never grew the budget"
+        );
+        assert_eq!(budget.size(), 7);
+
+        switch.stalled.store(false, Ordering::SeqCst);
+        let (batch, row_ids) = stream
+            .next_batch_with_row_ids(None, Some(&mut budget))
+            .await
+            .unwrap()
+            .expect("the resumed top-k stream yields its first batch");
+        assert_eq!(
+            rows(std::slice::from_ref(&batch)),
+            rows(std::slice::from_ref(&expected))
+        );
+        assert_eq!(row_ids, expected_ids);
+        assert!(budget.size() > 7);
+    }
+
+    /// The futures of the cetra-level calls stay `Send` on native, so a caller can spawn them.
+    #[cfg(all(feature = "write", not(target_arch = "wasm32")))]
+    #[tokio::test]
+    async fn cetra_async_call_futures_are_send() {
+        let fx = fixture(None);
+        let reader = AsyncCetraReader::open(async_file(&fx, false), None)
+            .await
+            .unwrap();
+        let mut budget = FixedMemoryBudget::new(usize::MAX);
+
+        assert_send(reader.scan_with_hooks(ScanRequest::default(), None, Some(&mut budget)));
+        assert_send(reader.take_rows_with_hooks(
+            &[0],
+            ScanRequest::default(),
+            None,
+            Some(&mut budget),
+        ));
+        let mut stream = reader.scan_stream(ScanRequest::default()).unwrap();
+        assert_send(stream.next_batch_with_row_ids(None, Some(&mut budget)));
+    }
+
+    /// Serves reads from `inner` while `stalled` is `false`. While it is `true`, every read stays
+    /// pending, so a driver can be dropped there and resumed later after the flag is cleared.
+    #[cfg(feature = "write")]
+    struct SwitchReader {
+        inner: AsyncSliceReader,
+        stalled: AtomicBool,
+    }
+
+    #[cfg(feature = "write")]
+    impl AsyncRangeReader for SwitchReader {
+        fn file_len(&self) -> u64 {
+            self.inner.file_len()
+        }
+
+        fn read_range(&self, range: Range<u64>) -> BoxFuture<'_, Result<Bytes, FormatError>> {
+            if self.stalled.load(Ordering::SeqCst) {
+                return Box::pin(std::future::pending::<Result<Bytes, FormatError>>());
+            }
+            self.inner.read_range(range)
+        }
+
+        fn is_remote(&self) -> bool {
+            self.inner.is_remote()
+        }
+    }
+
+    /// A stream step dropped before it reserved anything must not poison the stream: the budget
+    /// is unchanged, and the same stream resumes with the batch it would have yielded.
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn dropped_scan_step_that_reserved_nothing_leaves_the_stream_usable() {
+        let fx = fixture(None);
+        let req = ScanRequest {
+            projection: Some(vec![0, 4]),
+            ..ScanRequest::default()
+        };
+        let plain = AsyncCetraReader::open(async_file(&fx, false), None)
+            .await
+            .unwrap();
+        let expected = plain
+            .scan_stream(req.clone())
+            .unwrap()
+            .next_batch(None, None)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let switch = Arc::new(SwitchReader {
+            inner: AsyncSliceReader::new(fx.bytes.clone()),
+            stalled: AtomicBool::new(false),
+        });
+        let reader = AsyncCetraReader::open(switch.clone(), None).await.unwrap();
+        let mut stream = reader.scan_stream(req).unwrap();
+        switch.stalled.store(true, Ordering::SeqCst);
+        let mut budget = FixedMemoryBudget::new(usize::MAX / 2);
+        budget.try_grow(7).unwrap();
+        assert!(
+            complete_or_drop(stream.next_batch_with_row_ids(None, Some(&mut budget)))
+                .await
+                .is_none()
+        );
+        assert_eq!(
+            budget.size(),
+            7,
+            "a step that reserved nothing leaves the budget alone"
+        );
+
+        switch.stalled.store(false, Ordering::SeqCst);
+        let (batch, _) = stream
+            .next_batch_with_row_ids(None, Some(&mut budget))
+            .await
+            .unwrap()
+            .expect("the resumed stream yields its first batch");
+        assert_eq!(
+            rows(std::slice::from_ref(&batch)),
+            rows(std::slice::from_ref(&expected))
+        );
+        assert!(budget.size() > 7);
     }
 }
