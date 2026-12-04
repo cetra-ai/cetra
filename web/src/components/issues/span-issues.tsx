@@ -62,19 +62,22 @@ function SpanIssueCard({ issue }: { issue: Schema<"Issue"> }) {
         </span>
         <span className="text-caption font-mono text-muted-foreground">{facts.join(" · ")}</span>
       </span>
+      {/* On a square-root scale, so the quiet days stay visible next to a burst. */}
       {buckets === undefined ? null : (
         <span
           aria-hidden="true"
           data-testid="span-issue-trend"
-          className="flex h-5 shrink-0 items-end gap-px"
+          className="flex h-6 shrink-0 items-end gap-0.5"
         >
           {buckets.map(({ time, count }) => (
             <span
               key={time}
-              className={`w-1 rounded-[1px] ${count !== null && count > 0 ? "bg-status-error/70" : "bg-border"}`}
+              className={`w-1.5 rounded-[1px] ${count !== null && count > 0 ? "bg-status-error/70" : "bg-border"}`}
               style={{
                 height:
-                  count !== null && count > 0 ? `${Math.max(15, (count / peak) * 100)}%` : "10%",
+                  count !== null && count > 0
+                    ? `${Math.max(15, Math.sqrt(count / peak) * 100)}%`
+                    : "10%",
               }}
             />
           ))}
