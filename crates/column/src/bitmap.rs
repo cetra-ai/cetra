@@ -112,18 +112,19 @@ impl Bitmap {
     }
 
     /// Total number of bits.
-    #[inline]
+    #[inline(always)]
     pub fn len(&self) -> usize {
         self.len
     }
 
     /// True when `len == 0`.
+    #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
 
     /// Returns bit at `index`.
-    #[inline]
+    #[inline(always)]
     pub fn get(&self, index: usize) -> bool {
         if index >= self.len {
             return false;
@@ -132,7 +133,7 @@ impl Bitmap {
     }
 
     /// Sets bit at `index` to `value`.
-    #[inline]
+    #[inline(always)]
     pub fn set(&mut self, index: usize, value: bool) -> Result<(), ColumnError> {
         if index >= self.len {
             return Err(ColumnError::InvalidBatch {
@@ -182,6 +183,7 @@ impl Bitmap {
     }
 
     /// True if all `len` bits are `0`.
+    #[inline]
     pub fn all_zeros(&self) -> bool {
         if self.len == 0 {
             return true;
@@ -247,7 +249,7 @@ impl Bitmap {
     }
 
     /// Raw backing words.
-    #[inline]
+    #[inline(always)]
     pub fn words(&self) -> &[u64] {
         &self.words
     }
@@ -263,6 +265,7 @@ impl Bitmap {
     }
 
     /// Iterates indices of all set bits in ascending order.
+    #[inline]
     pub fn iter_ones(&self) -> impl Iterator<Item = usize> + '_ {
         BitmapIter {
             bitmap: self,
@@ -283,6 +286,7 @@ struct BitmapIter<'a> {
 impl Iterator for BitmapIter<'_> {
     type Item = usize;
 
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         while self.current_word == 0 {
             self.word_idx += 1;

@@ -2513,7 +2513,7 @@ pub(crate) fn decode_inner_flat_selected(
             let (offsets, data_bytes) =
                 decode_plain_varlen_selected(body, row_count, mask, nulls.as_ref())?;
             DecodedFlatColumn::try_new(
-                DecodedFlat::Utf8Raw(RawUtf8Buffer::try_new(offsets, data_bytes)?),
+                DecodedFlat::Utf8Raw(RawUtf8Buffer::from_monotonic_parts(offsets, data_bytes)),
                 nulls,
             )
         }
@@ -2521,7 +2521,7 @@ pub(crate) fn decode_inner_flat_selected(
             let (offsets, data_bytes) =
                 decode_plain_varlen_selected(body, row_count, mask, nulls.as_ref())?;
             DecodedFlatColumn::try_new(
-                DecodedFlat::Binary(BinaryBuffer::try_new(offsets, data_bytes)?),
+                DecodedFlat::Binary(BinaryBuffer::from_monotonic_parts(offsets, data_bytes)),
                 nulls,
             )
         }
@@ -2701,8 +2701,12 @@ pub(crate) fn decode_narrow_column_selected_with_len(
             let (offsets, bytes) =
                 view.decode_selected(mask, nulls.as_ref(), MAX_BLOCK_RAW_BYTES)?;
             let data = match dt {
-                PhysicalType::Utf8 => DecodedFlat::Utf8Raw(RawUtf8Buffer::try_new(offsets, bytes)?),
-                PhysicalType::Binary => DecodedFlat::Binary(BinaryBuffer::try_new(offsets, bytes)?),
+                PhysicalType::Utf8 => {
+                    DecodedFlat::Utf8Raw(RawUtf8Buffer::from_monotonic_parts(offsets, bytes))
+                }
+                PhysicalType::Binary => {
+                    DecodedFlat::Binary(BinaryBuffer::from_monotonic_parts(offsets, bytes))
+                }
                 _ => unreachable!(),
             };
             return Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
@@ -3289,7 +3293,7 @@ fn decode_inner_body_take(
             } else {
                 decode_plain_varlen_take(body, row_count, indices, active_nulls)?
             };
-            DecodedFlat::Utf8Raw(RawUtf8Buffer::try_new(offsets, bytes)?)
+            DecodedFlat::Utf8Raw(RawUtf8Buffer::from_monotonic_parts(offsets, bytes))
         }
         (Encoding::Plain, PhysicalType::Binary) => {
             let active_nulls = if has_mixed_nulls {
@@ -3302,7 +3306,7 @@ fn decode_inner_body_take(
             } else {
                 decode_plain_varlen_take(body, row_count, indices, active_nulls)?
             };
-            DecodedFlat::Binary(BinaryBuffer::try_new(offsets, bytes)?)
+            DecodedFlat::Binary(BinaryBuffer::from_monotonic_parts(offsets, bytes))
         }
         (Encoding::Fsst, PhysicalType::Utf8) => {
             let full_nulls =
@@ -3648,8 +3652,12 @@ pub(crate) fn decode_narrow_column_with_len(
         let view = PlainSubchunkedView::parse(body, row_count)?;
         let (offsets, bytes) = view.decode_all(MAX_BLOCK_RAW_BYTES)?;
         let data = match dt {
-            PhysicalType::Utf8 => DecodedFlat::Utf8Raw(RawUtf8Buffer::try_new(offsets, bytes)?),
-            PhysicalType::Binary => DecodedFlat::Binary(BinaryBuffer::try_new(offsets, bytes)?),
+            PhysicalType::Utf8 => {
+                DecodedFlat::Utf8Raw(RawUtf8Buffer::from_monotonic_parts(offsets, bytes))
+            }
+            PhysicalType::Binary => {
+                DecodedFlat::Binary(BinaryBuffer::from_monotonic_parts(offsets, bytes))
+            }
             _ => {
                 return Err(FormatError::Corrupt {
                     reason: "incompatible encoding for PhysicalType",
@@ -6022,8 +6030,8 @@ pub(crate) fn decode_plain_map_selected(
         out_offsets.resize(row_count + 1, tail_entries);
     }
 
-    let keys = RawUtf8Buffer::try_new(out_key_offsets, out_key_bytes)?;
-    let vals = RawUtf8Buffer::try_new(out_val_offsets, out_val_bytes)?;
+    let keys = RawUtf8Buffer::from_monotonic_parts(out_key_offsets, out_key_bytes);
+    let vals = RawUtf8Buffer::from_monotonic_parts(out_val_offsets, out_val_bytes);
     let out_val_nulls = if out_val_valid.iter().all(|&b| b) {
         None
     } else {
@@ -6157,8 +6165,8 @@ pub(crate) fn decode_plain_map_keys_only(
         for &chunk in key_off_raw.as_chunks::<4>().0 {
             out_key_offsets.push(u32::from_le_bytes(chunk));
         }
-        let keys = RawUtf8Buffer::try_new(out_key_offsets, key_blob.to_vec())?;
-        let vals = RawUtf8Buffer::try_new(vec![0u32; entry_count + 1], Vec::new())?;
+        let keys = RawUtf8Buffer::from_monotonic_parts(out_key_offsets, key_blob.to_vec());
+        let vals = RawUtf8Buffer::from_monotonic_parts(vec![0u32; entry_count + 1], Vec::new());
         let map = MapUtf8Buffer::try_new(out_offsets, keys, vals, None)?;
         return Ok(DecodedFlat::MapUtf8(Box::new(map)));
     }
@@ -6193,8 +6201,8 @@ pub(crate) fn decode_plain_map_keys_only(
         out_offsets.resize(row_count + 1, tail_entries);
     }
 
-    let keys = RawUtf8Buffer::try_new(out_key_offsets, out_key_bytes)?;
-    let vals = RawUtf8Buffer::try_new(vec![0u32; out_entry_count + 1], Vec::new())?;
+    let keys = RawUtf8Buffer::from_monotonic_parts(out_key_offsets, out_key_bytes);
+    let vals = RawUtf8Buffer::from_monotonic_parts(vec![0u32; out_entry_count + 1], Vec::new());
     let map = MapUtf8Buffer::try_new(out_offsets, keys, vals, None)?;
     Ok(DecodedFlat::MapUtf8(Box::new(map)))
 }

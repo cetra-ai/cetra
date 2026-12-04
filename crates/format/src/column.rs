@@ -2905,13 +2905,10 @@ impl DecodedFlatColumn {
     /// True iff `row < self.len()` and that row is null.
     #[inline(always)]
     pub fn is_null(&self, row: usize) -> bool {
-        if row >= self.len() {
-            return false;
+        if let Some(bm) = &self.nulls {
+            return row < bm.len() && !bm.get(row);
         }
-        if matches!(self.data, DecodedFlat::Null(_)) {
-            return true;
-        }
-        self.nulls.as_ref().is_some_and(|bm| !bm.get(row))
+        matches!(self.data, DecodedFlat::Null(n) if row < n)
     }
 
     /// Concrete [`PhysicalType`].

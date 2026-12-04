@@ -287,21 +287,25 @@ impl Utf8Data {
     }
 
     /// Number of rows (`offsets.len() - 1`).
+    #[inline(always)]
     pub fn len(&self) -> usize {
         self.offsets.len().saturating_sub(1)
     }
 
     /// True when `len() == 0`.
+    #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
     /// Row offsets (`len + 1` elements).
+    #[inline(always)]
     pub fn offsets(&self) -> &[u32] {
         &self.offsets
     }
 
     /// Contiguous UTF-8 bytes.
+    #[inline(always)]
     pub fn bytes(&self) -> &[u8] {
         self.bytes.as_bytes()
     }
@@ -321,7 +325,7 @@ impl Utf8Data {
     }
 
     /// String slice at `row`, or `None` if out of bounds. O(1) without UTF-8 re-scan.
-    #[inline]
+    #[inline(always)]
     pub fn get(&self, row: usize) -> Option<&str> {
         let start = *self.offsets.get(row)? as usize;
         let end = *self.offsets.get(row + 1)? as usize;
@@ -581,21 +585,25 @@ impl BinaryData {
     }
 
     /// Number of rows.
+    #[inline(always)]
     pub fn len(&self) -> usize {
         self.offsets.len().saturating_sub(1)
     }
 
     /// True when `len() == 0`.
+    #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
     /// Row offsets (`len + 1` elements).
+    #[inline(always)]
     pub fn offsets(&self) -> &[u32] {
         &self.offsets
     }
 
     /// Contiguous raw bytes.
+    #[inline(always)]
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
@@ -610,6 +618,7 @@ impl BinaryData {
     }
 
     /// Byte slice at `row`, or `None` if out of bounds.
+    #[inline(always)]
     pub fn get(&self, row: usize) -> Option<&[u8]> {
         if row >= self.len() {
             return None;
@@ -819,6 +828,7 @@ impl<const N: usize> FixedBytes<N> {
     }
 
     /// Underlying flat byte slice.
+    #[inline(always)]
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
     }
@@ -829,6 +839,7 @@ impl<const N: usize> FixedBytes<N> {
     }
 
     /// Safe `&[[u8; N]]` view via `slice::as_chunks`.
+    #[inline(always)]
     pub fn as_chunks(&self) -> &[[u8; N]] {
         const {
             assert!(N > 0, "FixedBytes width must be > 0");
@@ -837,11 +848,13 @@ impl<const N: usize> FixedBytes<N> {
     }
 
     /// Alias for [`Self::as_chunks`] matching `Vec::as_slice`.
+    #[inline(always)]
     pub fn as_slice(&self) -> &[[u8; N]] {
         self.as_chunks()
     }
 
     /// Number of `N`-byte entries.
+    #[inline(always)]
     pub fn len(&self) -> usize {
         const {
             assert!(N > 0, "FixedBytes width must be > 0");
@@ -850,6 +863,7 @@ impl<const N: usize> FixedBytes<N> {
     }
 
     /// True when `len() == 0`.
+    #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.bytes.is_empty()
     }
@@ -1840,7 +1854,7 @@ impl fmt::Debug for FlatData {
 
 impl FlatData {
     /// Logical row count.
-    #[inline]
+    #[inline(always)]
     pub fn len(&self) -> usize {
         match self {
             Self::Null(n) => *n,
@@ -1863,6 +1877,7 @@ impl FlatData {
     }
 
     /// True when `len() == 0`.
+    #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -2030,12 +2045,13 @@ impl FlatColumn {
     }
 
     /// Underlying flat values buffer.
+    #[inline(always)]
     pub fn data(&self) -> &FlatData {
         &self.data
     }
 
     /// Optional validity bitmap (`1` = valid, `0` = null).
-    #[inline]
+    #[inline(always)]
     pub fn nulls(&self) -> Option<&Bitmap> {
         self.nulls.as_ref()
     }
@@ -2046,12 +2062,13 @@ impl FlatColumn {
     }
 
     /// Row count.
-    #[inline]
+    #[inline(always)]
     pub fn len(&self) -> usize {
         self.data.len()
     }
 
     /// True when `len() == 0`.
+    #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.data.is_empty()
     }
@@ -2062,18 +2079,16 @@ impl FlatColumn {
     }
 
     /// True iff `row < self.len()` and that row is null (`FlatData::Null` is null for all `row < len`).
-    #[inline]
+    #[inline(always)]
     pub fn is_null(&self, row: usize) -> bool {
-        if row >= self.len() {
-            return false;
+        if let Some(bm) = &self.nulls {
+            return row < bm.len() && !bm.get(row);
         }
-        if matches!(self.data, FlatData::Null(_)) {
-            return true;
-        }
-        self.nulls.as_ref().is_some_and(|bm| !bm.get(row))
+        matches!(self.data, FlatData::Null(n) if row < n)
     }
 
     /// True if at least one row in `0..len` is null.
+    #[inline(always)]
     pub fn has_nulls(&self) -> bool {
         if matches!(self.data, FlatData::Null(n) if n > 0) {
             return true;
@@ -3733,6 +3748,7 @@ impl DictColumn {
     }
 
     /// Dictionary values table.
+    #[inline(always)]
     pub fn values(&self) -> &FlatColumn {
         &self.values
     }
@@ -3743,11 +3759,13 @@ impl DictColumn {
     }
 
     /// Dictionary codes (one per row).
+    #[inline(always)]
     pub fn codes(&self) -> &[u32] {
         &self.codes
     }
 
     /// Optional code-level validity bitmap (`1` = valid, `0` = null).
+    #[inline(always)]
     pub fn nulls(&self) -> Option<&Bitmap> {
         self.nulls.as_ref()
     }
@@ -3758,11 +3776,13 @@ impl DictColumn {
     }
 
     /// Row count (`codes.len()`).
+    #[inline(always)]
     pub fn len(&self) -> usize {
         self.codes.len()
     }
 
     /// True when `len() == 0`.
+    #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.codes.is_empty()
     }
@@ -3773,6 +3793,7 @@ impl DictColumn {
     }
 
     /// True iff `row < self.len()` and either code is null or `values.is_null(codes[row])`.
+    #[inline(always)]
     pub fn is_null(&self, row: usize) -> bool {
         if row >= self.codes.len() {
             return false;
@@ -3785,6 +3806,7 @@ impl DictColumn {
 
     /// True iff `self.nulls.is_some() || (self.values.has_nulls() && self.codes.iter().any(|&c| self.values.is_null(c as usize)))`.
     /// Does not falsely report nulls when `values` holds an unreferenced null entry after slicing.
+    #[inline(always)]
     pub fn has_nulls(&self) -> bool {
         self.nulls.is_some()
             || (self.values.has_nulls()
@@ -3959,6 +3981,7 @@ impl RleColumn {
     }
 
     /// One value per run (null runs encoded via `values.nulls()`).
+    #[inline(always)]
     pub fn values(&self) -> &FlatColumn {
         &self.values
     }
@@ -3969,6 +3992,7 @@ impl RleColumn {
     }
 
     /// Exclusive end row index of each run.
+    #[inline(always)]
     pub fn run_ends(&self) -> &[u32] {
         &self.run_ends
     }
@@ -3979,11 +4003,13 @@ impl RleColumn {
     }
 
     /// Logical row count.
+    #[inline(always)]
     pub fn len(&self) -> usize {
         self.run_ends.last().copied().unwrap_or(0) as usize
     }
 
     /// True when `len() == 0`.
+    #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -3994,6 +4020,7 @@ impl RleColumn {
     }
 
     /// True iff `row < self.len()` and its run value is null.
+    #[inline(always)]
     pub fn is_null(&self, row: usize) -> bool {
         if row >= self.len() {
             return false;
@@ -4003,6 +4030,7 @@ impl RleColumn {
     }
 
     /// True if any run is null (`values.has_nulls()`).
+    #[inline(always)]
     pub fn has_nulls(&self) -> bool {
         self.values.has_nulls()
     }
@@ -4148,6 +4176,7 @@ impl Column {
     }
 
     /// Logical row count.
+    #[inline(always)]
     pub fn len(&self) -> usize {
         match self {
             Self::Flat(f) => f.len(),
@@ -4158,6 +4187,7 @@ impl Column {
     }
 
     /// True when `len() == 0`.
+    #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -4173,6 +4203,7 @@ impl Column {
     }
 
     /// True iff `row < self.len()` and that row is null.
+    #[inline(always)]
     pub fn is_null(&self, row: usize) -> bool {
         match self {
             Self::Flat(f) => f.is_null(row),
@@ -4183,6 +4214,7 @@ impl Column {
     }
 
     /// True if at least one row in `0..len` is null (`Const { value: Null(_), len: 0 }` returns `false`).
+    #[inline(always)]
     pub fn has_nulls(&self) -> bool {
         match self {
             Self::Flat(f) => f.has_nulls(),
