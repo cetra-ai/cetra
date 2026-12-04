@@ -88,6 +88,12 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
 
   const showToast = () => {
     if (!toastEl) return;
+    if (!toastEl.hidden) {
+      // Already showing: hide it and force a reflow, so the notice visibly
+      // replays its entrance on every blocked click.
+      toastEl.hidden = true;
+      void toastEl.offsetWidth;
+    }
     toastEl.hidden = false;
     scheduleToastHide();
   };
