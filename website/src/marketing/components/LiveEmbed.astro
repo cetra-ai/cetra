@@ -15,7 +15,10 @@ interface Props {
   mobileMinWidth?: number;
   /** Caption alignment on wide screens ("center" | "start"). */
   captionAlign?: "center" | "start";
-  /** An alert notice that slides into the frame's corner once the preview is ready: its rule and channel. */
+  /**
+   * An alert notice that slides into the frame's corner, its rule and channel: a beat after the
+   * first hover, or a few seconds after the preview comes into view on a screen without hover.
+   */
   alert?: { rule: string; channel: string };
 }
 
@@ -117,6 +120,16 @@ const styleVars = [
     {caption}
   </p>
 </div>
+
+<script>
+  import { armEmbedAlert, browserEnv } from "../lib/embed-alert.mjs";
+
+  for (const root of document.querySelectorAll<HTMLElement>("[data-live-embed]")) {
+    if (root.querySelector(".embed-alert")) {
+      armEmbedAlert(root, browserEnv());
+    }
+  }
+</script>
 
 <style>
   .live-embed {
@@ -298,8 +311,9 @@ const styleVars = [
   .live-embed[data-embed-ready="true"] .live-pill {
     opacity: 1;
   }
-  /* The alert lands in the bottom-left corner, under the span tree, 1.5 s after the preview is
-     ready; the "Preview only" notice hides it while shown, since both sit at the bottom. */
+  /* The alert lands in the bottom-left corner, under the span tree, once embed-alert.mjs says so
+     and the preview is ready; the "Preview only" notice hides it while shown, since both sit at
+     the bottom. */
   .embed-alert {
     position: absolute;
     left: 14px;
@@ -322,9 +336,9 @@ const styleVars = [
     opacity: 0;
     visibility: hidden;
   }
-  .live-embed[data-embed-ready="true"] .embed-alert {
+  .live-embed[data-embed-ready="true"][data-embed-alert="shown"] .embed-alert {
     visibility: visible;
-    animation: embed-alert-in 0.3s ease-out 1.5s both;
+    animation: embed-alert-in 0.3s ease-out both;
   }
   .embed-stage-wrap:has(.embed-toast:not([hidden])) .embed-alert {
     visibility: hidden;
@@ -426,7 +440,7 @@ const styleVars = [
     }
   }
   @media (prefers-reduced-motion: reduce) {
-    .live-embed[data-embed-ready="true"] .embed-alert {
+    .live-embed[data-embed-ready="true"][data-embed-alert="shown"] .embed-alert {
       animation: none;
       opacity: 1;
     }
