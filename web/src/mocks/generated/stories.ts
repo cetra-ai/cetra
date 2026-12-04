@@ -7,6 +7,7 @@ import alertRulesFixture from "../../../../fixtures/api/static/alert-rules.json"
 import queuesFixture from "../../../../fixtures/api/static/annotation-queues.json";
 import issuesFixture from "../../../../fixtures/api/static/issues.json";
 import projectAlertEventsFixture from "../../../../fixtures/api/static/project-alert-events.json";
+import { withSwitch } from "../alert-rule-switches";
 import { projectOfRef, type StoryId, storyProject } from "../projects";
 
 /**
@@ -1213,8 +1214,8 @@ export function storyHandlers(dataset: Dataset, project?: string): HttpHandler[]
     http.get(`${prefix}/alert-rules`, () =>
       HttpResponse.json({
         data: [
-          ...rules.map((rule) => storyAlertRule(dataset, rule)),
-          ...(withAlertFixtures ? alertRulesFixture.data : []),
+          ...rules.map((rule) => withSwitch(storyAlertRule(dataset, rule))),
+          ...(withAlertFixtures ? alertRulesFixture.data.map((rule) => withSwitch(rule)) : []),
         ],
         next_cursor: null,
       }),
@@ -1239,7 +1240,7 @@ export function storyHandlers(dataset: Dataset, project?: string): HttpHandler[]
     }),
     http.get(`${prefix}/alert-rules/:id`, ({ params }) => {
       const rule = ruleById(idParam(params.id));
-      return rule ? HttpResponse.json(storyAlertRule(dataset, rule)) : undefined;
+      return rule ? HttpResponse.json(withSwitch(storyAlertRule(dataset, rule))) : undefined;
     }),
     http.get(`${prefix}/alert-rules/:id/events`, ({ params }) => {
       const rule = ruleById(idParam(params.id));
