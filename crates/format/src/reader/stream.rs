@@ -30,7 +30,8 @@ use super::plan::{
 };
 use super::{
     CetraReader, CoalesceMode, IO_WAVE_MAX_BYTES, IdLookup, MapReadMode, P2CandidateFetch,
-    Predicate, REMOTE_SINGLE_WAVE_P2_MAX_BYTES, ScanRequest, TimeRange, truncate_batch_selection,
+    Predicate, REMOTE_SINGLE_WAVE_P2_MAX_BYTES, ScanRequest, TimeRange,
+    rg_has_hint_pruned_external_sub_clause, truncate_batch_selection,
     truncate_batch_selection_tail,
 };
 
@@ -1010,6 +1011,12 @@ impl CetraScanIter {
             && self.resolved_filter_exprs.is_empty()
             && self.time_col_idx.is_none()
             && self.resolved_lookups.is_empty()
+            && !rg_has_hint_pruned_external_sub_clause(
+                &self.reader.meta,
+                rg_idx,
+                surviving_mbs,
+                &self.resolved_subs,
+            )
             && self.resolved_subs.iter().any(|cl| {
                 cl.iter().any(|t| {
                     self.reader.meta.col_dir[t.phys_col].locality_group

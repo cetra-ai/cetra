@@ -84,6 +84,27 @@ impl ObjectStoreRangeReader {
         open_with_suffix_or_head(store, location, is_remote, tail_hint, false, [0; 16]).await
     }
 
+    /// Zero-I/O constructor when `file_len` and a validated trailing slice are already fetched.
+    fn from_cached_tail(
+        store: Arc<dyn ObjectStore>,
+        location: Path,
+        file_len: u64,
+        is_remote: bool,
+        tail_start: u64,
+        tail_bytes: Bytes,
+    ) -> Self {
+        Self {
+            store,
+            location,
+            file_len,
+            is_remote,
+            cached_tail: Some((tail_start, tail_bytes)),
+            max_concurrency: DEFAULT_OBJECT_STORE_MAX_CONCURRENCY,
+            max_range_bytes: DEFAULT_REMOTE_MAX_RANGE_BYTES,
+            use_store_get_ranges: false,
+        }
+    }
+
     /// Zero-I/O constructor when `file_len` is already known (e.g. from a catalog or `head` call).
     pub fn with_len(
         store: Arc<dyn ObjectStore>,
@@ -592,6 +613,36 @@ impl ObjectStorePackResolver {
         self.use_store_get_ranges = enabled;
         self
     }
+
+    fn resolve_pack_path(&self, relative_path: &str) -> Result<Path, FormatError> {
+        validate_relative_pack_path(relative_path)?;
+        if relative_path.split('/').any(|seg| {
+            is_encoded_dot_segment(seg) || has_encoded_separator(seg) || seg.contains("%00")
+        }) {
+            return Err(FormatError::Corrupt {
+                reason: "invalid relative pack path segment",
+            });
+        }
+        // Each segment is parsed on its own: a whole `"packs/p0.ctpk"` string is not one
+        // path part, and `PathPart::from` would re-encode `%` and `~`.
+        let mut pack_path = self.parent.clone();
+        for seg in relative_path.split('/') {
+            let part = PathPart::parse(seg).map_err(|_| FormatError::Corrupt {
+                reason: "invalid relative pack path segment",
+            })?;
+            pack_path = pack_path.join(part);
+        }
+        Ok(pack_path)
+    }
+
+    fn configure_reader(&self, reader: ObjectStoreRangeReader) -> Arc<dyn AsyncRangeReader> {
+        Arc::new(
+            reader
+                .with_max_concurrency(self.max_concurrency)
+                .with_max_range_bytes(self.max_range_bytes)
+                .with_store_get_ranges(self.use_store_get_ranges),
+        )
+    }
 }
 
 impl AsyncPackResolver for ObjectStorePackResolver {
@@ -601,38 +652,75 @@ impl AsyncPackResolver for ObjectStorePackResolver {
         relative_path: &'a str,
     ) -> BoxFuture<'a, Result<Arc<dyn AsyncRangeReader>, FormatError>> {
         Box::pin(async move {
-            validate_relative_pack_path(relative_path)?;
-            if relative_path.split('/').any(|seg| {
-                is_encoded_dot_segment(seg) || has_encoded_separator(seg) || seg.contains("%00")
-            }) {
-                return Err(FormatError::Corrupt {
-                    reason: "invalid relative pack path segment",
-                });
+            let pack_path = self.resolve_pack_path(relative_path)?;
+            let reader = open_with_suffix_or_head(
+                Arc::clone(&self.store),
+                pack_path,
+                self.is_remote,
+                PACK_DEFAULT_TAIL_HINT,
+                true,
+                pack_id,
+            )
+            .await?;
+            Ok(self.configure_reader(reader))
+        })
+    }
+
+    fn open_pack_with_hint<'a>(
+        &'a self,
+        pack_id: [u8; 16],
+        relative_path: &'a str,
+        hint: Option<&'a crate::format::ExternalPackHint>,
+    ) -> BoxFuture<'a, Result<Arc<dyn AsyncRangeReader>, FormatError>> {
+        Box::pin(async move {
+            let pack_path = self.resolve_pack_path(relative_path)?;
+            if let Some(hint) = hint
+                && let Some(hint_start) = crate::async_io::hinted_pack_tail_start(hint)
+            {
+                let requested = hint_start..hint.file_len;
+                let opts = GetOptions {
+                    range: Some(GetRange::Bounded(requested.clone())),
+                    ..GetOptions::default()
+                };
+                match self.store.get_opts(&pack_path, opts).await {
+                    Err(object_store::Error::NotFound { .. }) => {
+                        return Err(FormatError::MissingPack { pack_id });
+                    }
+                    Ok(result) => {
+                        // Validate size and exact returned range BEFORE draining bytes so a
+                        // stale hint or range-ignoring proxy never buffers the whole object.
+                        if result.meta.size == hint.file_len && result.range == requested {
+                            let bytes = result
+                                .bytes()
+                                .await
+                                .map_err(|e| map_store_error(&e, "object store read failed"))?;
+                            if bytes.len() as u64 == hint.file_len - hint_start {
+                                return Ok(self.configure_reader(
+                                    ObjectStoreRangeReader::from_cached_tail(
+                                        Arc::clone(&self.store),
+                                        pack_path,
+                                        hint.file_len,
+                                        self.is_remote,
+                                        hint_start,
+                                        bytes,
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                    Err(_) => {}
+                }
             }
-            // Each segment is parsed on its own: a whole `"packs/p0.ctpk"` string is not one
-            // path part, and `PathPart::from` would re-encode `%` and `~`.
-            let mut pack_path = self.parent.clone();
-            for seg in relative_path.split('/') {
-                let part = PathPart::parse(seg).map_err(|_| FormatError::Corrupt {
-                    reason: "invalid relative pack path segment",
-                })?;
-                pack_path = pack_path.join(part);
-            }
-            let reader: Arc<dyn AsyncRangeReader> = Arc::new(
-                open_with_suffix_or_head(
-                    Arc::clone(&self.store),
-                    pack_path,
-                    self.is_remote,
-                    PACK_DEFAULT_TAIL_HINT,
-                    true,
-                    pack_id,
-                )
-                .await?
-                .with_max_concurrency(self.max_concurrency)
-                .with_max_range_bytes(self.max_range_bytes)
-                .with_store_get_ranges(self.use_store_get_ranges),
-            );
-            Ok(reader)
+            let reader = open_with_suffix_or_head(
+                Arc::clone(&self.store),
+                pack_path,
+                self.is_remote,
+                PACK_DEFAULT_TAIL_HINT,
+                true,
+                pack_id,
+            )
+            .await?;
+            Ok(self.configure_reader(reader))
         })
     }
 }
@@ -1970,7 +2058,7 @@ mod tests {
             opts.row_group_size = 96;
             opts.mini_block_size = 32;
             opts.pack_id = Some(PACK_ID);
-            let pb = ChunkPackBuilder::new_streaming(
+            let mut pb = ChunkPackBuilder::new_streaming(
                 PACK_ID,
                 PackWriteOptions {
                     target_frame_raw_bytes: 32 * 1024,
@@ -1980,11 +2068,10 @@ mod tests {
             )
             .unwrap();
             let mut writer =
-                CetraWriter::new_with_owned_pack(Cursor::new(Vec::new()), schema, opts, Some(pb))
-                    .unwrap();
+                CetraWriter::new(Cursor::new(Vec::new()), schema, opts, Some(&mut pb)).unwrap();
             writer.write_batch(&batch).unwrap();
-            let (cetra_cur, _stats, owned_pack) = writer.finish_into_inner().unwrap();
-            let (pack_cur, _pack_stats) = owned_pack.unwrap();
+            let (cetra_cur, _stats, _) = writer.finish_into_inner().unwrap();
+            let (pack_cur, _pack_stats) = pb.finish_into_inner().unwrap();
             let cetra_bytes = cetra_cur.into_inner();
             let pack_bytes = pack_cur.into_inner();
             assert!(
@@ -2662,5 +2749,235 @@ mod tests {
         let mut ranges2 = store2.bounded_ranges(&loc);
         ranges2.sort_by_key(|r| r.start);
         assert_eq!(ranges2, expected_wire_subranges);
+    }
+
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn open_pack_with_hint_fetches_exact_toc_dict_ts03_in_one_get_and_falls_back_on_stale_hint()
+     {
+        use std::io::Cursor;
+
+        use crate::sans_io::{PackOpenMachine, PackOpenStep};
+        use crate::writer::test_spans_write_options;
+        use crate::{
+            AsyncCetraReader, CetraFileMeta, CetraWriter, ChunkPackBuilder, DecodedBatch,
+            DecodedColumn, DecodedFlat, DecodedFlatColumn, FormatField, FormatSchema,
+            PackWriteOptions, PhysicalType, ScanRequest, Utf8Buffer, WriteProfile,
+            format_pack_uuid,
+        };
+
+        const PACK_ID: [u8; 16] = [0x77; 16];
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("id", PhysicalType::Int64, false),
+            FormatField::new("input", PhysicalType::Utf8, false),
+        ])
+        .unwrap();
+        let n = 1_200usize;
+        let ids: Vec<i64> = (0..n as i64).collect();
+        let rep_52 = "structured_observability_json_segment_".repeat(52);
+        let rep_650 = "structured_observability_json_segment_".repeat(650);
+        let inputs: Vec<String> = (0..n)
+            .map(|i| {
+                if i == 0 {
+                    format!("MULTI_CHUNK_EDGE_ROW_{rep_650}")
+                } else {
+                    format!(
+                        "{{\"role\":\"assistant\",\"model\":\"claude-3-7-sonnet\",\"span\":\"{i:06}\",\"payload\":\"{rep_52}\"}}"
+                    )
+                }
+            })
+            .collect();
+        let batch = DecodedBatch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Int64(ids), None).unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(inputs.iter().map(String::as_str)).unwrap(),
+                        ),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+            ],
+            n,
+        )
+        .unwrap();
+
+        let mut opts = test_spans_write_options(WriteProfile::L1Compact);
+        opts.sort_cols = vec![0];
+        opts.row_group_size = n;
+        opts.mini_block_size = 300;
+        opts.pack_id = Some(PACK_ID);
+        let pb = ChunkPackBuilder::new_with_dict(
+            PACK_ID,
+            PackWriteOptions {
+                target_frame_raw_bytes: 64 * 1024,
+                ..PackWriteOptions::default()
+            },
+        );
+        let mut writer =
+            CetraWriter::new_with_owned_pack(Cursor::new(Vec::new()), schema, opts, Some(pb))
+                .unwrap();
+        writer.write_batch(&batch).unwrap();
+        let (cetra_cur, _stats, owned_pack) = writer.finish_into_inner().unwrap();
+        let (pack_cur, _pack_stats) = owned_pack.unwrap();
+        let cetra_bytes = cetra_cur.into_inner();
+        let pack_bytes = pack_cur.into_inner();
+
+        let meta = CetraFileMeta::read_from(
+            &crate::io::SliceReader::new(Bytes::from(cetra_bytes.clone())),
+            None,
+        )
+        .unwrap();
+        let hint = meta
+            .pack_hint(PACK_ID)
+            .expect("1:1 owned pack must emit ExternalPackHint")
+            .clone();
+        assert!(hint.ts03_len > 0, "expected TS03 section");
+        assert!(hint.has_edges, "expected EdgeTable from multi-chunk row");
+        #[cfg(not(miri))]
+        assert!(hint.dict_len > 0, "expected Zstd dict section");
+        let expected_hint_start = crate::async_io::hinted_pack_tail_start(&hint).unwrap();
+        assert!(expected_hint_start <= hint.ts03_off);
+
+        let cetra_loc = Path::from("data/2026/hinted-part-0.cetra");
+        let pack_rel = format!("{}.ctpk", format_pack_uuid(PACK_ID));
+        let pack_loc = Path::parse(format!("data/2026/{pack_rel}")).unwrap();
+        let inner = InMemory::new();
+        inner
+            .put(&cetra_loc, PutPayload::from(cetra_bytes))
+            .await
+            .unwrap();
+        inner
+            .put(&pack_loc, PutPayload::from(pack_bytes))
+            .await
+            .unwrap();
+
+        // 1. AsyncCetraReader::scan uses 0 HEADs, 0 Suffix GETs, and 1 bounded GET covering ts03_off..file_len.
+        let store1 = Arc::new(CountingStore::new(inner.fork()));
+        let store1_dyn: Arc<dyn ObjectStore> = store1.clone();
+        let cetra_reader =
+            ObjectStoreRangeReader::open(Arc::clone(&store1_dyn), cetra_loc.clone(), true)
+                .await
+                .unwrap();
+        let resolver1 = Arc::new(ObjectStorePackResolver::for_cetra_location(
+            store1_dyn, &cetra_loc, true,
+        ));
+        let async_reader = AsyncCetraReader::open(Arc::new(cetra_reader), Some(resolver1))
+            .await
+            .unwrap();
+        let batches = async_reader
+            .scan(ScanRequest {
+                projection: Some(vec![0, 1]),
+                limit: Some(1),
+                ..ScanRequest::default()
+            })
+            .await
+            .unwrap();
+        let total_rows: usize = batches
+            .iter()
+            .map(|b| b.compact().unwrap().num_rows())
+            .sum();
+        assert_eq!(total_rows, 1);
+        assert_eq!(store1.head_calls(&pack_loc), 0);
+        assert_eq!(store1.suffix_calls(&pack_loc), 0);
+        let bounded = store1.bounded_ranges(&pack_loc);
+        assert!(!bounded.is_empty());
+        assert_eq!(bounded[0], expected_hint_start..hint.file_len);
+        for r in &bounded[1..] {
+            assert!(
+                r.end <= expected_hint_start,
+                "unexpected Dict/TS03/TOC re-read {r:?} after hinted open"
+            );
+        }
+
+        // Verify PackOpenMachine receives both inline_dict_framed and inline_trigram with 0 extra GETs.
+        let store2 = Arc::new(CountingStore::new(inner.fork()));
+        let resolver2 = ObjectStorePackResolver::for_cetra_location(
+            store2.clone() as Arc<dyn ObjectStore>,
+            &cetra_loc,
+            true,
+        );
+        let pack_reader = resolver2
+            .open_pack_with_hint(PACK_ID, &pack_rel, Some(&hint))
+            .await
+            .unwrap();
+        assert_eq!(store2.head_calls(&pack_loc), 0);
+        assert_eq!(store2.suffix_calls(&pack_loc), 0);
+        assert_eq!(store2.bounded_calls(&pack_loc), 1);
+        let mut machine = PackOpenMachine::new(
+            pack_reader.file_len(),
+            pack_reader.is_remote(),
+            pack_reader.cached_tail_len(),
+        )
+        .unwrap();
+        let opened = loop {
+            match machine.poll().unwrap() {
+                PackOpenStep::NeedRange(range) => {
+                    let bytes = pack_reader.read_range(range).await.unwrap();
+                    machine.feed(bytes).unwrap();
+                }
+                PackOpenStep::Done(opened) => break opened,
+            }
+        };
+        assert_eq!(store2.bounded_calls(&pack_loc), 1);
+        assert!(opened.inline_trigram.is_some());
+        #[cfg(not(miri))]
+        assert!(opened.inline_dict_framed.is_some());
+
+        // 2a. Stale hint with larger file_len falls back cleanly to open_with_suffix_or_head.
+        let store3 = Arc::new(CountingStore::new(inner.fork()));
+        let resolver3 = ObjectStorePackResolver::for_cetra_location(
+            store3.clone() as Arc<dyn ObjectStore>,
+            &cetra_loc,
+            true,
+        );
+        let mut stale_larger = hint.clone();
+        stale_larger.file_len = hint.file_len + 1024;
+        let r3 = resolver3
+            .open_pack_with_hint(PACK_ID, &pack_rel, Some(&stale_larger))
+            .await
+            .unwrap();
+        assert_eq!(r3.file_len(), hint.file_len);
+        assert_eq!(store3.suffix_calls(&pack_loc), 1);
+
+        // 2b. Stale hint with smaller file_len (meta.size != hint.file_len) falls back cleanly.
+        let store4 = Arc::new(CountingStore::new(inner.fork()));
+        let resolver4 = ObjectStorePackResolver::for_cetra_location(
+            store4.clone() as Arc<dyn ObjectStore>,
+            &cetra_loc,
+            true,
+        );
+        let mut stale_smaller = hint.clone();
+        stale_smaller.file_len = hint.file_len - 10;
+        let r4 = resolver4
+            .open_pack_with_hint(PACK_ID, &pack_rel, Some(&stale_smaller))
+            .await
+            .unwrap();
+        assert_eq!(r4.file_len(), hint.file_len);
+        assert_eq!(store4.suffix_calls(&pack_loc), 1);
+
+        // 3. Deleted pack immediately returns MissingPack with 0 fallback HEAD/suffix calls.
+        inner.delete(&pack_loc).await.unwrap();
+        let store5 = Arc::new(CountingStore::new(inner));
+        let resolver5 = ObjectStorePackResolver::for_cetra_location(
+            store5.clone() as Arc<dyn ObjectStore>,
+            &cetra_loc,
+            true,
+        );
+        let Err(err) = resolver5
+            .open_pack_with_hint(PACK_ID, &pack_rel, Some(&hint))
+            .await
+        else {
+            panic!("expected MissingPack error");
+        };
+        assert!(matches!(err, FormatError::MissingPack { pack_id } if pack_id == PACK_ID));
+        assert_eq!(store5.head_calls(&pack_loc), 0);
+        assert_eq!(store5.suffix_calls(&pack_loc), 0);
+        assert_eq!(store5.bounded_calls(&pack_loc), 1);
     }
 }

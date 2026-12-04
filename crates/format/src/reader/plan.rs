@@ -33,7 +33,7 @@ use super::payload::ParsedL0Payload;
 use super::{
     CetraFileMeta, CetraReader, FilterExpr, IdLookup, MapReadMode, POINT_COALESCE_MAX_GAP,
     Predicate, REMOTE_POINT_COALESCE_MAX_GAP, REMOTE_SCAN_COALESCE_MAX_GAP, SCAN_COALESCE_MAX_GAP,
-    SCAN_COALESCE_MAX_SPAN, SubstringQuery, TimeRange,
+    SCAN_COALESCE_MAX_SPAN, SubstringQuery, TimeRange, rg_pack_hints_short_circuit_query,
 };
 
 #[derive(Clone, Debug)]
@@ -615,7 +615,7 @@ impl CetraReader {
 
         let needs_pack_short_circuit = rg_has_no_l0_payload
             && !pack_ids.is_empty()
-            && self.has_pack_source()
+            && (self.has_pack_source() || !self.meta.schema_meta.pack_hints.is_empty())
             && subs.iter().any(|clause| {
                 clause.iter().any(|target| {
                     let sq = &target.query;
@@ -691,6 +691,19 @@ impl CetraReader {
                 }
                 let key = (sq.needle.as_slice(), sq.case_insensitive);
                 if pack_short_circuit_by_query.contains_key(&key) {
+                    continue;
+                }
+                if rg_pack_hints_short_circuit_query(
+                    &self.meta,
+                    rg_idx,
+                    &sq.needle,
+                    sq.case_insensitive,
+                ) {
+                    pack_short_circuit_by_query.insert(key, true);
+                    continue;
+                }
+                if !self.has_pack_source() {
+                    pack_short_circuit_by_query.insert(key, false);
                     continue;
                 }
                 let packs_opt = match resolved_packs {

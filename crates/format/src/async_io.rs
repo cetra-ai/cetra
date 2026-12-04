@@ -116,6 +116,33 @@ pub trait AsyncRangeReader {
     }
 }
 
+/// Maximum byte span fetched by a hinted pack open (`1 MiB`, matching `MAX_RETAINED_TAIL_BYTES`).
+pub(crate) const MAX_HINTED_PACK_TAIL_BYTES: u64 = MAX_RETAINED_TAIL_BYTES as u64;
+
+/// Computes the start offset of the single bounded tail GET covering `TOC` plus (when they fit
+/// within [`MAX_HINTED_PACK_TAIL_BYTES`]) `Dict` and `TS03`. Returns `None` if `hint` cannot be
+/// satisfied within the cap or has an empty `toc_stored_len`.
+pub(crate) fn hinted_pack_tail_start(hint: &crate::format::ExternalPackHint) -> Option<u64> {
+    if hint.toc_stored_len == 0 || u64::from(hint.toc_stored_len) > MAX_HINTED_PACK_TAIL_BYTES {
+        return None;
+    }
+    let data_end = hint.file_len.checked_sub(u64::from(hint.toc_stored_len))?;
+    let mut start = data_end;
+    if hint.dict_len > 0 && hint.dict_off < start {
+        let cand = hint.dict_off;
+        if hint.file_len.saturating_sub(cand) <= MAX_HINTED_PACK_TAIL_BYTES {
+            start = cand;
+        }
+    }
+    if hint.ts03_len > 0 && hint.ts03_off < start {
+        let cand = hint.ts03_off;
+        if hint.file_len.saturating_sub(cand) <= MAX_HINTED_PACK_TAIL_BYTES {
+            start = cand;
+        }
+    }
+    (start < hint.file_len).then_some(start)
+}
+
 /// Asynchronous resolver for external `.ctpk` chunk packs (`Send + Sync` on native).
 #[cfg(not(target_arch = "wasm32"))]
 pub trait AsyncPackResolver: Send + Sync {
@@ -125,6 +152,18 @@ pub trait AsyncPackResolver: Send + Sync {
         pack_id: [u8; 16],
         relative_path: &'a str,
     ) -> BoxFuture<'a, Result<Arc<dyn AsyncRangeReader>, FormatError>>;
+
+    /// Opens `pack_id` at `relative_path`, optionally using a 1:1 [`ExternalPackHint`] from the
+    /// `.cetra` file to issue one exact bounded tail GET covering `TOC + Dict + TS03` with zero
+    /// `HEAD` requests. Falls back to [`Self::open_pack`] by default.
+    fn open_pack_with_hint<'a>(
+        &'a self,
+        pack_id: [u8; 16],
+        relative_path: &'a str,
+        _hint: Option<&'a crate::format::ExternalPackHint>,
+    ) -> BoxFuture<'a, Result<Arc<dyn AsyncRangeReader>, FormatError>> {
+        self.open_pack(pack_id, relative_path)
+    }
 }
 
 /// Asynchronous resolver for external `.ctpk` chunk packs (`!Send` on `wasm32`).
@@ -136,6 +175,18 @@ pub trait AsyncPackResolver {
         pack_id: [u8; 16],
         relative_path: &'a str,
     ) -> BoxFuture<'a, Result<Arc<dyn AsyncRangeReader>, FormatError>>;
+
+    /// Opens `pack_id` at `relative_path`, optionally using a 1:1 [`ExternalPackHint`] from the
+    /// `.cetra` file to issue one exact bounded tail GET covering `TOC + Dict + TS03` with zero
+    /// `HEAD` requests. Falls back to [`Self::open_pack`] by default.
+    fn open_pack_with_hint<'a>(
+        &'a self,
+        pack_id: [u8; 16],
+        relative_path: &'a str,
+        _hint: Option<&'a crate::format::ExternalPackHint>,
+    ) -> BoxFuture<'a, Result<Arc<dyn AsyncRangeReader>, FormatError>> {
+        self.open_pack(pack_id, relative_path)
+    }
 }
 
 /// Zero-copy in-memory [`AsyncRangeReader`] backed by [`Bytes`].
@@ -452,6 +503,7 @@ async fn open_pack_async(
     relative_path: &str,
     packs: Option<&dyn AsyncPackResolver>,
     pack_cache: &AsyncPackCache,
+    meta: Option<&CetraFileMeta>,
     cancel: Option<&Arc<dyn CancelFlag>>,
 ) -> Result<Option<OpenedPackToc>, FormatError> {
     if let Some(opened) = cached_opened(pack_cache, pack_id) {
@@ -460,16 +512,26 @@ async fn open_pack_async(
     let Some(packs) = packs else {
         return Ok(None);
     };
-    let pack_reader = match packs.open_pack(pack_id, relative_path).await {
+    let hint = meta.and_then(|m| m.pack_hint(pack_id));
+    let pack_reader = match packs
+        .open_pack_with_hint(pack_id, relative_path, hint)
+        .await
+    {
         Ok(reader) => reader,
         Err(FormatError::MissingPack { .. }) => return Ok(None),
         Err(err) => return Err(err),
     };
     check_cancel(cancel)?;
+    let tail_hint = pack_reader.cached_tail_len().or_else(|| {
+        hint.filter(|h| h.file_len == pack_reader.file_len())
+            .and_then(|h| {
+                hinted_pack_tail_start(h).and_then(|start| u32::try_from(h.file_len - start).ok())
+            })
+    });
     let mut machine = Box::new(PackOpenMachine::new(
         pack_reader.file_len(),
         pack_reader.is_remote(),
-        pack_reader.cached_tail_len(),
+        tail_hint,
     )?);
     let opened = loop {
         match machine.poll()? {
@@ -523,10 +585,12 @@ async fn fetch_ranges_for_target(
 /// failure is ignored (it is only a hint). The request's own failure is returned, and it drops
 /// the remaining prefetches. A successful request waits for the prefetches to finish, so every
 /// verified pack is cached before the next step.
+#[allow(clippy::too_many_arguments)]
 async fn fetch_ranges_and_prefetch<'a>(
     reader: &'a dyn AsyncRangeReader,
     packs: Option<&'a dyn AsyncPackResolver>,
     pack_cache: &'a AsyncPackCache,
+    meta: Option<&'a CetraFileMeta>,
     target: IoTarget,
     ranges: &'a [Range<u64>],
     prefetch_packs: Vec<([u8; 16], String)>,
@@ -552,8 +616,15 @@ async fn fetch_ranges_and_prefetch<'a>(
         .map(|(pack_id, relative_path)| -> BoxFuture<'a, ()> {
             Box::pin(async move {
                 // Prefetch errors are ignored: the machine asks for the pack again if it needs it.
-                let _ =
-                    open_pack_async(pack_id, &relative_path, Some(packs), pack_cache, cancel).await;
+                let _ = open_pack_async(
+                    pack_id,
+                    &relative_path,
+                    Some(packs),
+                    pack_cache,
+                    meta,
+                    cancel,
+                )
+                .await;
             })
         })
         .collect();
@@ -600,6 +671,7 @@ async fn fulfill(
     reader: &dyn AsyncRangeReader,
     packs: Option<&dyn AsyncPackResolver>,
     pack_cache: &AsyncPackCache,
+    meta: Option<&CetraFileMeta>,
     cancel: Option<&Arc<dyn CancelFlag>>,
     step: ScanStep,
 ) -> Result<Fulfilled, FormatError> {
@@ -610,7 +682,7 @@ async fn fulfill(
         } => {
             check_cancel(cancel)?;
             let opened =
-                open_pack_async(pack_id, &relative_path, packs, pack_cache, cancel).await?;
+                open_pack_async(pack_id, &relative_path, packs, pack_cache, meta, cancel).await?;
             check_cancel(cancel)?;
             Ok(Fulfilled::PackOpen { pack_id, opened })
         }
@@ -624,6 +696,7 @@ async fn fulfill(
                 reader,
                 packs,
                 pack_cache,
+                meta,
                 target,
                 &ranges,
                 prefetch_packs,
@@ -834,6 +907,7 @@ impl AsyncCetraReader {
                         self.reader.as_ref(),
                         self.packs.as_deref(),
                         &self.pack_cache,
+                        Some(&self.meta),
                         cancel,
                         step,
                     )
@@ -940,7 +1014,15 @@ async fn advance(
             }
             ScanStep::Done => return Ok(None),
             step => {
-                let fulfilled = fulfill(reader, packs, pack_cache, cancel, step).await?;
+                let fulfilled = fulfill(
+                    reader,
+                    packs,
+                    pack_cache,
+                    Some(machine.meta()),
+                    cancel,
+                    step,
+                )
+                .await?;
                 match fulfilled {
                     Fulfilled::PackOpen { pack_id, opened } => {
                         machine.feed_pack_open(pack_id, opened)?;
@@ -1064,6 +1146,7 @@ mod tests {
             &reader,
             Some(&packs),
             &cache,
+            None,
             IoTarget::Cetra,
             std::slice::from_ref(&(1..3)),
             prefetch,
@@ -1091,6 +1174,7 @@ mod tests {
             &reader,
             Some(&packs),
             &cache,
+            None,
             IoTarget::Cetra,
             std::slice::from_ref(&(1..3)),
             prefetch,
@@ -1166,6 +1250,7 @@ mod tests {
             &reader,
             Some(&packs),
             &cache,
+            None,
             IoTarget::Cetra,
             std::slice::from_ref(&(1..3)),
             vec![([3; 16], "bad.ctpk".to_owned())],
@@ -1638,6 +1723,7 @@ mod tests {
             &reader,
             Some(&packs),
             &cache,
+            None,
             IoTarget::Cetra,
             std::slice::from_ref(&(0..4)),
             vec![(PACK_ID, "x.ctpk".to_owned())],
@@ -1807,6 +1893,7 @@ mod tests {
             &reader,
             Some(&packs),
             &cache,
+            None,
             IoTarget::Cetra,
             std::slice::from_ref(&(1..3)),
             vec![(wrong_id, "wrong.ctpk".to_owned())],
@@ -1843,6 +1930,7 @@ mod tests {
             &reader,
             Some(&packs),
             &cache,
+            None,
             IoTarget::Cetra,
             &ranges,
             vec![(PACK_ID, "p.ctpk".to_owned())],

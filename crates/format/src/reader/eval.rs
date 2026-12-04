@@ -45,7 +45,8 @@ use crate::payload::pack::{
 use crate::payload::search::{
     BoundaryPairFilter, Cr01BoundaryPlan, Cr01PackPlan, FastPairHasher, NeedleMatcher,
     RetainedPackChunks, extract_needle_trigram_probes, match_edge_pairs_with_table,
-    match_long_needle_chunk_iter, pack_short_circuits_all, prepare_cr01_pack_plan,
+    match_long_needle_chunk_iter, pack_hint_short_circuits_all, pack_short_circuits_all,
+    prepare_cr01_pack_plan,
 };
 use crate::payload::{
     FLAT_REF_NULL, FlatPayloadRefs, decode_payload_refs_flat, decode_payload_refs_selected,
@@ -762,21 +763,27 @@ impl CetraReader {
                         }
                     });
                     if any_cr01_col {
-                        let pack_opt = match self.resolve_pack(self.meta.schema_meta.pack_ids[0]) {
-                            Ok(pack) => Some(pack),
-                            Err(FormatError::MissingPack { .. }) => None,
-                            Err(e) => return Err(e),
-                        };
-                        if let Some(pack) = pack_opt
-                            && let Some(cr01_plan) = prepare_cr01_pack_plan(
-                                &pack,
-                                group.needle,
-                                group.case_insensitive,
-                                threads,
-                                cancel,
-                            )?
-                        {
-                            cr01_pack_and_plan = Some((pack, Arc::new(cr01_plan)));
+                        let pack_id = self.meta.schema_meta.pack_ids[0];
+                        let hint_short_circuits = self.meta.pack_hint(pack_id).is_some_and(|h| {
+                            pack_hint_short_circuits_all(h, group.needle, group.case_insensitive)
+                        });
+                        if !hint_short_circuits {
+                            let pack_opt = match self.resolve_pack(pack_id) {
+                                Ok(pack) => Some(pack),
+                                Err(FormatError::MissingPack { .. }) => None,
+                                Err(e) => return Err(e),
+                            };
+                            if let Some(pack) = pack_opt
+                                && let Some(cr01_plan) = prepare_cr01_pack_plan(
+                                    &pack,
+                                    group.needle,
+                                    group.case_insensitive,
+                                    threads,
+                                    cancel,
+                                )?
+                            {
+                                cr01_pack_and_plan = Some((pack, Arc::new(cr01_plan)));
+                            }
                         }
                     }
                 }
@@ -1370,21 +1377,34 @@ impl CetraReader {
         l0_local: Option<&ParsedL0Payload>,
         rg_idx: usize,
     ) -> Result<InlineFastPathMeta, FormatError> {
+        enum ShortCircuitPack {
+            Hint(usize),
+            Resolved(Arc<ChunkPackReader>),
+        }
+
         let mut pack_chunk_counts = Vec::new();
         let mut pack_has_edges = Vec::new();
-        let mut resolved_packs = Vec::new();
+        let mut checked_packs: Vec<ShortCircuitPack> = Vec::new();
         let mut all_short_circuit = false;
 
         if l0_local.is_none() && !self.meta.schema_meta.pack_ids.is_empty() {
             all_short_circuit = true;
             pack_chunk_counts.reserve(self.meta.schema_meta.pack_ids.len());
             pack_has_edges.reserve(self.meta.schema_meta.pack_ids.len());
-            resolved_packs.reserve(self.meta.schema_meta.pack_ids.len());
+            checked_packs.reserve(self.meta.schema_meta.pack_ids.len());
             let rg = &self.meta.rg_dir[rg_idx];
             for (pack_idx, &pack_id) in self.meta.schema_meta.pack_ids.iter().enumerate() {
                 if !rg.may_ref_pack(pack_idx) {
                     pack_chunk_counts.push(0);
                     pack_has_edges.push(false);
+                    continue;
+                }
+                if let Some(hint) = self.meta.pack_hint(pack_id)
+                    && pack_hint_short_circuits_all(hint, group.needle, group.case_insensitive)
+                {
+                    pack_chunk_counts.push(hint.chunk_count as usize);
+                    pack_has_edges.push(hint.has_edges);
+                    checked_packs.push(ShortCircuitPack::Hint(pack_idx));
                     continue;
                 }
                 let pack = match self.resolve_pack(pack_id) {
@@ -1401,7 +1421,7 @@ impl CetraReader {
                 }
                 pack_chunk_counts.push(pack.toc().chunks.len());
                 pack_has_edges.push(pack.postscript().edge_table_len > 0);
-                resolved_packs.push(pack);
+                checked_packs.push(ShortCircuitPack::Resolved(pack));
             }
         }
 
@@ -1419,12 +1439,20 @@ impl CetraReader {
                                 != (group.needle, group.case_insensitive))
                             && oc == cidx
                         {
-                            for pack in &resolved_packs {
-                                if !pack_short_circuits_all(
-                                    pack,
-                                    &osq.needle,
-                                    osq.case_insensitive,
-                                )? {
+                            for checked in &checked_packs {
+                                let sc = match checked {
+                                    ShortCircuitPack::Hint(pidx) => pack_hint_short_circuits_all(
+                                        &self.meta.schema_meta.pack_hints[*pidx],
+                                        &osq.needle,
+                                        osq.case_insensitive,
+                                    ),
+                                    ShortCircuitPack::Resolved(pack) => pack_short_circuits_all(
+                                        pack,
+                                        &osq.needle,
+                                        osq.case_insensitive,
+                                    )?,
+                                };
+                                if !sc {
                                     needed_by_other = true;
                                     break 'other;
                                 }

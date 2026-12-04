@@ -369,6 +369,31 @@ pub fn write_statam_files(
     if write_threads > 1 {
         pack_opts.write_threads = write_threads;
     }
+    if use_pack && batches.len() == 1 {
+        let b = &batches[0];
+        let mut opts = bench_write_options(table, profile);
+        opts.sort_cols = sort_cols;
+        if write_threads > 1 {
+            opts.write_threads = write_threads;
+        }
+        opts.pack_id = Some(PACK_ID);
+        let mut buf = Vec::new();
+        let pb = ChunkPackBuilder::new(PACK_ID, pack_opts);
+        let mut w = CetraWriter::new_with_owned_pack(
+            std::io::Cursor::new(&mut buf),
+            Arc::clone(b.schema()),
+            opts,
+            Some(pb),
+        )?;
+        w.write_batch(b)?;
+        let (_, _, pack_opt) = w.finish_into_inner()?;
+        let pack_bytes = pack_opt.map(|(cur, _)| Bytes::from(cur.into_inner()));
+        return Ok((
+            vec![Bytes::from(buf)],
+            pack_bytes,
+            t0.elapsed().as_secs_f64() * 1000.0,
+        ));
+    }
     let mut pb = use_pack.then(|| ChunkPackBuilder::new(PACK_ID, pack_opts));
     let mut files = Vec::with_capacity(batches.len());
     for b in batches {

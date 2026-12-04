@@ -447,7 +447,7 @@ fn write_generic_statam(
     if write_threads > 1 {
         pack_opts.write_threads = write_threads;
     }
-    let mut pb = use_pack.then(|| ChunkPackBuilder::new(PACK_ID, pack_opts));
+    let pb = use_pack.then(|| ChunkPackBuilder::new(PACK_ID, pack_opts));
 
     let mut opts = WriteOptions::new(profile);
     opts.sort_cols = sort_cols.to_vec();
@@ -467,21 +467,15 @@ fn write_generic_statam(
     }
 
     let mut buf = Vec::new();
-    let mut w = CetraWriter::new(
+    let mut w = CetraWriter::new_with_owned_pack(
         std::io::Cursor::new(&mut buf),
         Arc::clone(batch.schema()),
         opts,
-        pb.as_mut(),
+        pb,
     )?;
     w.write_batch(batch)?;
-    w.finish()?;
-    let pack_bytes = if let Some(builder) = pb {
-        let mut pbuf = Vec::new();
-        builder.finish(&mut pbuf)?;
-        Some(Bytes::from(pbuf))
-    } else {
-        None
-    };
+    let (_, _, pack_opt) = w.finish_into_inner()?;
+    let pack_bytes = pack_opt.map(|(cur, _)| Bytes::from(cur.into_inner()));
     Ok((
         Bytes::from(buf),
         pack_bytes,

@@ -20530,3 +20530,640 @@ fn pack_mask_skips_untouched_packs_in_multi_pack_file_sync_and_sans_io() {
     assert_eq!(fast_meta.col_inline_ok.get(&1), Some(&true));
     assert_eq!(resolver.counts().0, 0, "pack_0 must have 0 opens");
 }
+
+#[tokio::test]
+async fn pack_hint_compact_trigram_prunes_absent_needle_in_zero_pack_opens_sync_sans_io_and_async()
+{
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::async_io::{
+        AsyncCetraReader, AsyncPackResolver, AsyncRangeReader, AsyncSliceReader, BoxFuture,
+    };
+    use crate::format::{ExternalPackHint, FLAG_HAS_PACK_HINTS};
+    use crate::payload::pack::ChunkPackReader;
+    use crate::sans_io::{ScanMachine, drive_scan_sync};
+
+    struct CountingSyncPacks {
+        pack_id: [u8; 16],
+        pack_bytes: Bytes,
+        remote: bool,
+        opens: AtomicUsize,
+    }
+
+    impl PackResolver for CountingSyncPacks {
+        fn resolve(&self, pack_id: [u8; 16]) -> Result<Arc<ChunkPackReader>, FormatError> {
+            self.opens.fetch_add(1, Ordering::SeqCst);
+            if pack_id == self.pack_id {
+                let reader: Arc<dyn RangeReader> = if self.remote {
+                    Arc::new(SimulatedS3Reader::from_bytes(
+                        self.pack_bytes.to_vec(),
+                        SimulatedS3Config::default(),
+                    ))
+                } else {
+                    Arc::new(SliceReader::new(self.pack_bytes.clone()))
+                };
+                Ok(Arc::new(ChunkPackReader::open(reader)?))
+            } else {
+                Err(FormatError::MissingPack { pack_id })
+            }
+        }
+    }
+
+    struct CountingAsyncPacks {
+        pack_id: [u8; 16],
+        pack_bytes: Bytes,
+        opens: AtomicUsize,
+    }
+
+    impl AsyncPackResolver for CountingAsyncPacks {
+        fn open_pack<'a>(
+            &'a self,
+            pack_id: [u8; 16],
+            _relative_path: &'a str,
+        ) -> BoxFuture<'a, Result<Arc<dyn AsyncRangeReader>, FormatError>> {
+            Box::pin(async move {
+                self.opens.fetch_add(1, Ordering::SeqCst);
+                if pack_id == self.pack_id {
+                    Ok(Arc::new(
+                        AsyncSliceReader::new(self.pack_bytes.clone()).with_remote_hint(true),
+                    ) as Arc<dyn AsyncRangeReader>)
+                } else {
+                    Err(FormatError::MissingPack { pack_id })
+                }
+            })
+        }
+    }
+
+    let extract_ids = |batches: &[DecodedBatch]| -> Vec<i64> {
+        let Some(first) = batches.first() else {
+            return Vec::new();
+        };
+        let cat = concat_scanned_batches(first.schema(), batches);
+        let col = cat.column(0).unwrap().materialize().unwrap();
+        let DecodedFlat::Int64(vals) = col.data() else {
+            panic!("expected Int64");
+        };
+        vals.to_vec()
+    };
+
+    let make_sync_reader = |bytes: &Bytes, remote: bool| -> Arc<dyn RangeReader> {
+        if remote {
+            Arc::new(SimulatedS3Reader::from_bytes(
+                bytes.to_vec(),
+                SimulatedS3Config::default(),
+            ))
+        } else {
+            Arc::new(SliceReader::new(bytes.clone()))
+        }
+    };
+
+    let run_all_engines = |cetra_bytes: &[u8],
+                           pack_id: [u8; 16],
+                           pack_bytes: &[u8],
+                           req: &ScanRequest,
+                           test_without_packs: bool|
+     -> Vec<i64> {
+        let cetra = Bytes::from(cetra_bytes.to_vec());
+        let pack = Bytes::from(pack_bytes.to_vec());
+        let mut modes = vec![(false, true), (true, true)];
+        if test_without_packs {
+            modes.push((true, false));
+        }
+
+        // 1. Sync CetraReader::scan (local + remote [+ packs: None])
+        let mut expected: Option<Vec<i64>> = None;
+        for &(remote, with_packs) in &modes {
+            let resolver = Arc::new(CountingSyncPacks {
+                pack_id,
+                pack_bytes: pack.clone(),
+                remote,
+                opens: AtomicUsize::new(0),
+            });
+            let reader = CetraReader::open(
+                make_sync_reader(&cetra, remote),
+                with_packs.then(|| resolver.clone() as Arc<dyn PackResolver>),
+            )
+            .unwrap();
+            let got = extract_ids(&reader.scan(req).unwrap());
+            if let Some(ref exp) = expected {
+                assert_eq!(&got, exp);
+            } else {
+                expected = Some(got);
+            }
+        }
+
+        // 2. Sync CetraReader::scan_iter
+        for &(remote, with_packs) in &modes {
+            let resolver = Arc::new(CountingSyncPacks {
+                pack_id,
+                pack_bytes: pack.clone(),
+                remote,
+                opens: AtomicUsize::new(0),
+            });
+            let reader = Arc::new(
+                CetraReader::open(
+                    make_sync_reader(&cetra, remote),
+                    with_packs.then(|| resolver.clone() as Arc<dyn PackResolver>),
+                )
+                .unwrap(),
+            );
+            let mut iter = reader.scan_iter(req.clone()).unwrap();
+            let mut batches = Vec::new();
+            while let Some(b) = iter.next_batch(None, None).unwrap() {
+                batches.push(b);
+            }
+            assert_eq!(&extract_ids(&batches), expected.as_ref().unwrap());
+        }
+
+        // 3. Sans-I/O ScanMachine
+        for &(remote, with_packs) in &modes {
+            let resolver = CountingSyncPacks {
+                pack_id,
+                pack_bytes: pack.clone(),
+                remote,
+                opens: AtomicUsize::new(0),
+            };
+            let slice = make_sync_reader(&cetra, remote);
+            let (meta, tail_start, tail) =
+                CetraFileMeta::read_from_with_tail(slice.as_ref(), None).unwrap();
+            let retained_tail = (tail_start < meta.hot_tail_start).then_some((tail_start, tail));
+            let mut machine =
+                ScanMachine::new(Arc::new(meta), remote, retained_tail, req.clone(), false)
+                    .unwrap();
+            let batches = drive_scan_sync(
+                &mut machine,
+                slice.as_ref(),
+                with_packs.then_some(&resolver as &dyn PackResolver),
+                None,
+                None,
+            )
+            .unwrap();
+            assert_eq!(&extract_ids(&batches), expected.as_ref().unwrap());
+        }
+
+        expected.unwrap()
+    };
+
+    let assert_zero_pack_opens =
+        |cetra_bytes: &[u8], pack_id: [u8; 16], pack_bytes: &[u8], req: &ScanRequest| {
+            let cetra = Bytes::from(cetra_bytes.to_vec());
+            let pack = Bytes::from(pack_bytes.to_vec());
+
+            for (remote, with_packs) in [(false, true), (true, true), (true, false)] {
+                let resolver = Arc::new(CountingSyncPacks {
+                    pack_id,
+                    pack_bytes: pack.clone(),
+                    remote,
+                    opens: AtomicUsize::new(0),
+                });
+                let reader = Arc::new(
+                    CetraReader::open(
+                        make_sync_reader(&cetra, remote),
+                        with_packs.then(|| resolver.clone() as Arc<dyn PackResolver>),
+                    )
+                    .unwrap(),
+                );
+                assert!(reader.scan(req).unwrap().is_empty());
+                assert_eq!(resolver.opens.load(Ordering::SeqCst), 0);
+
+                let mut iter = reader.scan_iter(req.clone()).unwrap();
+                assert!(iter.next_batch(None, None).unwrap().is_none());
+                assert_eq!(resolver.opens.load(Ordering::SeqCst), 0);
+
+                let slice = make_sync_reader(&cetra, remote);
+                let (meta, tail_start, tail) =
+                    CetraFileMeta::read_from_with_tail(slice.as_ref(), None).unwrap();
+                let retained_tail =
+                    (tail_start < meta.hot_tail_start).then_some((tail_start, tail));
+                let mut machine =
+                    ScanMachine::new(Arc::new(meta), remote, retained_tail, req.clone(), false)
+                        .unwrap();
+                let sans_batches = drive_scan_sync(
+                    &mut machine,
+                    slice.as_ref(),
+                    with_packs.then_some(resolver.as_ref() as &dyn PackResolver),
+                    None,
+                    None,
+                )
+                .unwrap();
+                assert!(sans_batches.is_empty());
+                assert_eq!(resolver.opens.load(Ordering::SeqCst), 0);
+            }
+        };
+
+    // Build 1:1 owned-pack `.cetra` + `.ctpk` with:
+    //  - MB 0 (rows 0..16): pure external (`BLOCK_FLAG_NO_INLINE_PAYLOADS != 0`), row 0 is > 16 KiB
+    //    with unique boundary markers so CDC splits it into >= 2 chunks (`has_edges == true`).
+    //  - MB 1 (rows 16..32): mixed inline+external, row 20 is inline with `INLINE_MATCH_A PRESENT_SHARED_MARKER`.
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("id", PhysicalType::Int64, false),
+        FormatField::new("body", PhysicalType::Utf8, true),
+    ])
+    .unwrap();
+    let total_rows = 32usize;
+    let pack_id = [0xD3; 16];
+
+    let mut bodies = Vec::with_capacity(total_rows);
+    let mut big_row = String::with_capacity(24 * 1024);
+    for idx in 0..800usize {
+        big_row.push_str(&format!("EDGE_SEGMENT_{idx:04}_ABCDEFGH_"));
+    }
+    for r in 0..total_rows {
+        if r == 0 {
+            bodies.push(big_row.clone());
+        } else if r == 5 {
+            bodies.push(format!("PRESENT_SHARED_MARKER {}", "x".repeat(320)));
+        } else if r == 6 {
+            bodies.push(format!("PRESENT_EXT_ONLY {}", "y".repeat(320)));
+        } else if r < 16 {
+            bodies.push(format!("EXT_ROW_{r:02}_{}", "z".repeat(320)));
+        } else if r == 20 {
+            bodies.push("INLINE_MATCH_A PRESENT_SHARED_MARKER".to_owned());
+        } else if r % 2 == 0 {
+            bodies.push(format!("inline_row_{r:02}"));
+        } else {
+            bodies.push(format!("MIXED_EXT_ROW_{r:02}_{}", "w".repeat(320)));
+        }
+    }
+
+    let batch = DecodedBatch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Int64((0..total_rows as i64).collect()),
+                    None,
+                )
+                .unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(
+                        Utf8Buffer::try_from_slices(bodies.iter().map(String::as_str)).unwrap(),
+                    ),
+                    None,
+                )
+                .unwrap(),
+            ),
+        ],
+        total_rows,
+    )
+    .unwrap();
+
+    let mut opts = test_spans_write_options(WriteProfile::L1Compact);
+    opts.row_group_size = total_rows;
+    opts.mini_block_size = 16;
+    opts.payload_cols = vec!["body".to_owned()];
+    opts.pack_id = Some(pack_id);
+    let pb = ChunkPackBuilder::new(pack_id, test_pack_opts());
+    let mut w = CetraWriter::new_with_owned_pack(
+        std::io::Cursor::new(Vec::new()),
+        Arc::clone(&schema),
+        opts,
+        Some(pb),
+    )
+    .unwrap();
+    w.write_batch(&batch).unwrap();
+    let (cetra_cur, _stats, owned_pack) = w.finish_into_inner().unwrap();
+    let (pack_cur, _pstats) = owned_pack.unwrap();
+    let cetra_bytes = cetra_cur.into_inner();
+    let pack_bytes = pack_cur.into_inner();
+
+    let meta = CetraFileMeta::read_from(&SliceReader::new(Bytes::from(cetra_bytes.clone())), None)
+        .unwrap();
+    assert_ne!(meta.postscript.flags & FLAG_HAS_PACK_HINTS, 0);
+    let hint = meta.pack_hint(pack_id).expect("expected 1:1 pack hint");
+    assert!(hint.has_edges, "expected multi-chunk row to emit EdgeTable");
+    assert!(hint.compact_trigram_bloom.is_some());
+    assert_ne!(
+        meta.rg_blocks(1, 0)[0].block_flags & BLOCK_FLAG_NO_INLINE_PAYLOADS,
+        0
+    );
+    assert_eq!(
+        meta.rg_blocks(1, 0)[1].block_flags & BLOCK_FLAG_NO_INLINE_PAYLOADS,
+        0
+    );
+
+    // 1. Absent needle (len >= 6) across pure-external AND mixed inline+external MBs: 0 pack opens!
+    let absent_req = ScanRequest {
+        projection: Some(vec![0, 1]),
+        substrings: vec![vec![SubstringQuery::like(
+            "body",
+            "ZZZ_ABSENT_PACK_HINT_999",
+        )]],
+        ..ScanRequest::default()
+    };
+    assert_zero_pack_opens(&cetra_bytes, pack_id, &pack_bytes, &absent_req);
+    // Also async scan_stream (with resolver AND with packs: None).
+    for with_packs in [true, false] {
+        let async_resolver = Arc::new(CountingAsyncPacks {
+            pack_id,
+            pack_bytes: Bytes::from(pack_bytes.clone()),
+            opens: AtomicUsize::new(0),
+        });
+        let reader = AsyncCetraReader::open(
+            Arc::new(
+                AsyncSliceReader::new(Bytes::from(cetra_bytes.clone())).with_remote_hint(true),
+            ),
+            with_packs.then(|| async_resolver.clone() as Arc<dyn AsyncPackResolver>),
+        )
+        .await
+        .unwrap();
+        let mut stream = reader.scan_stream(absent_req.clone()).unwrap();
+        assert!(stream.next_batch(None, None).await.unwrap().is_none());
+        assert_eq!(async_resolver.opens.load(Ordering::SeqCst), 0);
+    }
+
+    // 1b. Absent needle of len == 5 on a 1:1 file with has_edges == false: 0 pack opens!
+    {
+        let single_bodies: Vec<String> = (0..16)
+            .map(|r| format!("SINGLE_CHUNK_ONLY_{r:02}_{}", "a".repeat(300)))
+            .collect();
+        let single_batch = DecodedBatch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Int64((0..16).collect()), None)
+                        .unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(single_bodies.iter().map(String::as_str))
+                                .unwrap(),
+                        ),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+            ],
+            16,
+        )
+        .unwrap();
+        let single_pack_id = [0xD4; 16];
+        let mut sopts = test_spans_write_options(WriteProfile::L1Compact);
+        sopts.row_group_size = 16;
+        sopts.mini_block_size = 16;
+        sopts.payload_cols = vec!["body".to_owned()];
+        sopts.pack_id = Some(single_pack_id);
+        let spb = ChunkPackBuilder::new(single_pack_id, test_pack_opts());
+        let mut sw = CetraWriter::new_with_owned_pack(
+            std::io::Cursor::new(Vec::new()),
+            Arc::clone(&schema),
+            sopts,
+            Some(spb),
+        )
+        .unwrap();
+        sw.write_batch(&single_batch).unwrap();
+        let (sc_cur, _, s_owned) = sw.finish_into_inner().unwrap();
+        let (sp_cur, _) = s_owned.unwrap();
+        let sc_bytes = sc_cur.into_inner();
+        let sp_bytes = sp_cur.into_inner();
+        let smeta =
+            CetraFileMeta::read_from(&SliceReader::new(Bytes::from(sc_bytes.clone())), None)
+                .unwrap();
+        assert!(!smeta.pack_hint(single_pack_id).unwrap().has_edges);
+
+        let req_len5 = ScanRequest {
+            projection: Some(vec![0, 1]),
+            substrings: vec![vec![SubstringQuery::like("body", "QZXWV")]],
+            ..ScanRequest::default()
+        };
+        assert_zero_pack_opens(&sc_bytes, single_pack_id, &sp_bytes, &req_len5);
+        let async_resolver = Arc::new(CountingAsyncPacks {
+            pack_id: single_pack_id,
+            pack_bytes: Bytes::from(sp_bytes),
+            opens: AtomicUsize::new(0),
+        });
+        let reader = AsyncCetraReader::open(
+            Arc::new(AsyncSliceReader::new(Bytes::from(sc_bytes)).with_remote_hint(true)),
+            Some(async_resolver.clone() as Arc<dyn AsyncPackResolver>),
+        )
+        .await
+        .unwrap();
+        let mut stream = reader.scan_stream(req_len5).unwrap();
+        assert!(stream.next_batch(None, None).await.unwrap().is_none());
+        assert_eq!(async_resolver.opens.load(Ordering::SeqCst), 0);
+    }
+
+    // 2. Multi-clause soundness: Clause A absent from pack (matches inline row 20) AND Clause B
+    //    present in pack & row 20 -> returns [20]; Disjunctive (A OR PRESENT_EXT_ONLY) -> [6, 20].
+    let and_req = ScanRequest {
+        projection: Some(vec![0]),
+        substrings: vec![
+            vec![SubstringQuery::like("body", "INLINE_MATCH_A")],
+            vec![SubstringQuery::like("body", "PRESENT_SHARED_MARKER")],
+        ],
+        ..ScanRequest::default()
+    };
+    assert_eq!(
+        run_all_engines(&cetra_bytes, pack_id, &pack_bytes, &and_req, true),
+        vec![20]
+    );
+    let async_resolver = Arc::new(CountingAsyncPacks {
+        pack_id,
+        pack_bytes: Bytes::from(pack_bytes.clone()),
+        opens: AtomicUsize::new(0),
+    });
+    let areader = AsyncCetraReader::open(
+        Arc::new(AsyncSliceReader::new(Bytes::from(cetra_bytes.clone())).with_remote_hint(true)),
+        Some(async_resolver as Arc<dyn AsyncPackResolver>),
+    )
+    .await
+    .unwrap();
+    let mut astream = areader.scan_stream(and_req).unwrap();
+    let mut abatches = Vec::new();
+    while let Some(b) = astream.next_batch(None, None).await.unwrap() {
+        abatches.push(b);
+    }
+    assert_eq!(extract_ids(&abatches), vec![20]);
+
+    let or_req = ScanRequest {
+        projection: Some(vec![0]),
+        substrings: vec![vec![
+            SubstringQuery::like("body", "INLINE_MATCH_A"),
+            SubstringQuery::like("body", "PRESENT_EXT_ONLY"),
+        ]],
+        ..ScanRequest::default()
+    };
+    assert_eq!(
+        run_all_engines(&cetra_bytes, pack_id, &pack_bytes, &or_req, false),
+        vec![6, 20]
+    );
+
+    // 3. Present boundary-spanning needle (has_edges == true, len == 5, 6, 10, like & ilike): 0 false negatives!
+    let pack_reader =
+        ChunkPackReader::open(Arc::new(SliceReader::new(Bytes::from(pack_bytes.clone())))).unwrap();
+    let cetra_slice = SliceReader::new(Bytes::from(cetra_bytes.clone()));
+    let blk0 = &meta.rg_blocks(1, 0)[0];
+    let row0_raw = cetra_slice
+        .read_range(
+            blk0.offset..(blk0.offset + BLOCK_FRAME_HEADER_LEN as u64 + u64::from(blk0.stored_len)),
+        )
+        .unwrap();
+    let row0_decompressed =
+        read_framed_block_checked_cow(&row0_raw, blk0, MAX_BATCH_DECODED_BYTES).unwrap();
+    let refs0 = decode_payload_refs_flat(&row0_decompressed, 16, MAX_BATCH_DECODED_BYTES).unwrap();
+    let (_, row0_cids) = refs0.chunk_refs(0);
+    assert!(row0_cids.len() >= 2, "row 0 must span >= 2 chunks");
+    let chunk_pairs = pack_reader
+        .read_chunks_as_bytes(&[row0_cids[0], row0_cids[1]])
+        .unwrap();
+    let c0_bytes = &chunk_pairs
+        .iter()
+        .find(|(cid, _)| **cid == row0_cids[0])
+        .unwrap()
+        .1;
+    let c1_bytes = &chunk_pairs
+        .iter()
+        .find(|(cid, _)| **cid == row0_cids[1])
+        .unwrap()
+        .1;
+    let b5 = [&c0_bytes[c0_bytes.len() - 2..], &c1_bytes[..3]].concat();
+    let b6 = [&c0_bytes[c0_bytes.len() - 3..], &c1_bytes[..3]].concat();
+    let b10 = [&c0_bytes[c0_bytes.len() - 5..], &c1_bytes[..5]].concat();
+    for boundary in [&b5, &b6, &b10] {
+        let needle_str = std::str::from_utf8(boundary).unwrap().to_owned();
+        for ci in [false, true] {
+            let q = if ci {
+                SubstringQuery::ilike("body", needle_str.to_ascii_lowercase())
+            } else {
+                SubstringQuery::like("body", needle_str.clone())
+            };
+            let req = ScanRequest {
+                projection: Some(vec![0]),
+                substrings: vec![vec![q]],
+                ..ScanRequest::default()
+            };
+            let ids = run_all_engines(&cetra_bytes, pack_id, &pack_bytes, &req, false);
+            assert!(
+                ids.contains(&0),
+                "boundary needle {needle_str:?} (ci={ci}) missed row 0: got {ids:?}"
+            );
+            let async_resolver = Arc::new(CountingAsyncPacks {
+                pack_id,
+                pack_bytes: Bytes::from(pack_bytes.clone()),
+                opens: AtomicUsize::new(0),
+            });
+            let reader = AsyncCetraReader::open(
+                Arc::new(
+                    AsyncSliceReader::new(Bytes::from(cetra_bytes.clone())).with_remote_hint(true),
+                ),
+                Some(async_resolver as Arc<dyn AsyncPackResolver>),
+            )
+            .await
+            .unwrap();
+            let mut stream = reader.scan_stream(req).unwrap();
+            let mut batches = Vec::new();
+            while let Some(b) = stream.next_batch(None, None).await.unwrap() {
+                batches.push(b);
+            }
+            assert!(extract_ids(&batches).contains(&0));
+        }
+    }
+
+    // 4. Corruption check: chunk_id >= hint.chunk_count on absent-needle query fails without opening pack.
+    {
+        let bad_cid = hint.chunk_count;
+        let corrupt_refs = vec![
+            PayloadRefRow::Inline(b"inline_seed".to_vec()),
+            PayloadRefRow::Chunks(vec![(0, bad_cid)]),
+            PayloadRefRow::Inline(b"inline_tail_1".to_vec()),
+            PayloadRefRow::Inline(b"inline_tail_2".to_vec()),
+        ];
+        let mut prechunked = HashMap::new();
+        prechunked.insert(1usize, corrupt_refs);
+        let corrupt_batch = DecodedBatch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Int64(vec![0, 1, 2, 3]), None).unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(Utf8Buffer::try_from_slices(["", "", "", ""]).unwrap()),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+            ],
+            4,
+        )
+        .unwrap();
+        let mut copts = test_spans_write_options(WriteProfile::L1Compact);
+        copts.row_group_size = 4;
+        copts.mini_block_size = 4;
+        copts.payload_cols = vec!["body".to_owned()];
+        let mut cbuf = Vec::new();
+        {
+            let mut cw = CetraWriter::new_with_owned_pack(
+                std::io::Cursor::new(&mut cbuf),
+                Arc::clone(&schema),
+                copts,
+                None::<ChunkPackBuilder>,
+            )
+            .unwrap();
+            cw.set_pack_ids(vec![pack_id]);
+            cw.set_pack_hints(vec![ExternalPackHint {
+                compact_trigram_bloom: hint.compact_trigram_bloom.clone(),
+                ..hint.clone()
+            }]);
+            cw.write_batch_with_prechunked_refs(&corrupt_batch, &prechunked, None)
+                .unwrap();
+            cw.finish().unwrap();
+        }
+        for proj in [vec![0, 1], vec![0]] {
+            let creq = ScanRequest {
+                projection: Some(proj),
+                substrings: vec![vec![SubstringQuery::like(
+                    "body",
+                    "ZZZ_ABSENT_PACK_HINT_999",
+                )]],
+                ..ScanRequest::default()
+            };
+            let resolver = Arc::new(CountingSyncPacks {
+                pack_id,
+                pack_bytes: Bytes::from(pack_bytes.clone()),
+                remote: false,
+                opens: AtomicUsize::new(0),
+            });
+            let reader = CetraReader::open(
+                Arc::new(SliceReader::new(Bytes::from(cbuf.clone()))),
+                Some(resolver.clone() as Arc<dyn PackResolver>),
+            )
+            .unwrap();
+            let err = reader.scan(&creq).unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    FormatError::Corrupt {
+                        reason: "payload ref chunk_id out of pack bounds"
+                    }
+                ),
+                "unexpected error: {err:?}"
+            );
+            assert_eq!(resolver.opens.load(Ordering::SeqCst), 0);
+
+            let async_resolver = Arc::new(CountingAsyncPacks {
+                pack_id,
+                pack_bytes: Bytes::from(pack_bytes.clone()),
+                opens: AtomicUsize::new(0),
+            });
+            let areader = AsyncCetraReader::open(
+                Arc::new(AsyncSliceReader::new(Bytes::from(cbuf.clone())).with_remote_hint(true)),
+                Some(async_resolver.clone() as Arc<dyn AsyncPackResolver>),
+            )
+            .await
+            .unwrap();
+            let mut astream = areader.scan_stream(creq).unwrap();
+            let aerr = astream.next_batch(None, None).await.unwrap_err();
+            assert!(matches!(
+                aerr,
+                FormatError::Corrupt {
+                    reason: "payload ref chunk_id out of pack bounds"
+                }
+            ));
+            assert_eq!(async_resolver.opens.load(Ordering::SeqCst), 0);
+        }
+    }
+}

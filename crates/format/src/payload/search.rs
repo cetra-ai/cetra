@@ -4917,14 +4917,12 @@ fn pack_rejects_boundary_pigeonhole_byte_splits(
     false
 }
 
-pub(crate) fn pack_rejects_boundary_pigeonhole(
-    edge_blooms: Option<&(TrigramBloom, TrigramBloom)>,
+fn pack_rejects_boundary_pigeonhole_pair(
+    tail_bloom: &TrigramBloom,
+    head_bloom: &TrigramBloom,
     needle: &[u8],
     case_insensitive: bool,
 ) -> bool {
-    let Some((tail_bloom, head_bloom)) = edge_blooms else {
-        return false;
-    };
     if !case_insensitive || needle.is_ascii() {
         return pack_rejects_boundary_pigeonhole_byte_splits(
             tail_bloom,
@@ -4984,6 +4982,17 @@ pub(crate) fn pack_rejects_boundary_pigeonhole(
         }
     }
     false
+}
+
+pub(crate) fn pack_rejects_boundary_pigeonhole(
+    edge_blooms: Option<&(TrigramBloom, TrigramBloom)>,
+    needle: &[u8],
+    case_insensitive: bool,
+) -> bool {
+    let Some((tail_bloom, head_bloom)) = edge_blooms else {
+        return false;
+    };
+    pack_rejects_boundary_pigeonhole_pair(tail_bloom, head_bloom, needle, case_insensitive)
 }
 
 #[inline]
@@ -5516,6 +5525,47 @@ fn trigram_section_short_circuits_all(
     split_short_needle_windows(needle, case_insensitive)
         .into_iter()
         .any(|w| trigram_section_short_circuits_all_short(ps, ts, w, case_insensitive))
+}
+
+fn pack_hint_short_circuits_all_short(
+    bloom: &TrigramBloom,
+    has_edges: bool,
+    needle: &[u8],
+    case_insensitive: bool,
+) -> bool {
+    if has_edges && !pack_rejects_boundary_pigeonhole_pair(bloom, bloom, needle, case_insensitive) {
+        return false;
+    }
+    let probes = extract_needle_trigram_probes(needle, case_insensitive);
+    !probes.is_empty() && !probes.may_match(bloom)
+}
+
+/// Returns `true` iff the compact pack trigram filter in `hint` mathematically proves that
+/// NO chunk (and no cross-chunk boundary when `hint.has_edges`) in the pack can contain
+/// `needle`. Zero false negatives.
+pub(crate) fn pack_hint_short_circuits_all(
+    hint: &crate::format::ExternalPackHint,
+    needle: &[u8],
+    case_insensitive: bool,
+) -> bool {
+    if hint.ts03_len == 0 || needle.len() < 3 {
+        return false;
+    }
+    let Some(ref bloom) = hint.compact_trigram_bloom else {
+        return false;
+    };
+    if !hint.has_edges {
+        return pack_hint_short_circuits_all_short(bloom, false, needle, case_insensitive);
+    }
+    if needle.len() < 5 {
+        return false;
+    }
+    if max_haystack_match_bytes(needle, case_insensitive) <= MAX_EDGE_NEEDLE_LEN {
+        return pack_hint_short_circuits_all_short(bloom, true, needle, case_insensitive);
+    }
+    split_short_needle_windows(needle, case_insensitive)
+        .into_iter()
+        .any(|w| pack_hint_short_circuits_all_short(bloom, true, w, case_insensitive))
 }
 
 pub(crate) fn pack_short_circuits_all(

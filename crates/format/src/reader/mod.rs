@@ -60,7 +60,7 @@ use crate::parallel::{
 };
 use crate::payload::pack::{ChunkPackReader, PackToc};
 use crate::payload::search::{
-    NeedleMatcher, RetainedPackChunks, pack_short_circuits_all,
+    NeedleMatcher, RetainedPackChunks, pack_hint_short_circuits_all, pack_short_circuits_all,
     pack_toc_short_circuits_all_if_cached,
 };
 use crate::simd::bloom::{BloomIndex, cetra_bloom_hash};
@@ -707,22 +707,61 @@ impl CetraReader {
             && self.has_uncached_packs()
     }
 
+    fn external_clause_active_disjuncts<'a>(
+        &self,
+        rg_idx: usize,
+        surviving_mbs: &[usize],
+        clause: &'a [ResolvedSubTarget],
+    ) -> Option<Vec<&'a SubstringQuery>> {
+        let mut active_disjuncts: Vec<&'a SubstringQuery> = Vec::new();
+        for target in clause {
+            let cidx = target.phys_col;
+            if self.meta.col_dir[cidx].locality_group != LocalityGroup::ExternalPayload {
+                return None;
+            }
+            let blks = self.meta.rg_blocks(cidx, rg_idx);
+            let mut has_non_null = false;
+            for &mb_idx in surviving_mbs {
+                let blk = &blks[mb_idx];
+                if blk.encoding == Encoding::ConstNull
+                    || (blk.block_flags & BLOCK_FLAG_ALL_NULL) != 0
+                {
+                    continue;
+                }
+                if blk.encoding != Encoding::PayloadRefs
+                    || (blk.block_flags & BLOCK_FLAG_NO_INLINE_PAYLOADS) == 0
+                {
+                    return None;
+                }
+                has_non_null = true;
+            }
+            if has_non_null {
+                active_disjuncts.push(&target.query);
+            }
+        }
+        Some(active_disjuncts)
+    }
+
     /// Returns `Ok(true)` if Row Group `rg_idx` is guaranteed to have zero matches for at least
     /// one CNF substring clause using ONLY external `.ctpk` trigram filters, allowing the caller
     /// to skip Wave 1 `.cetra` data fetches (`0` `.cetra` data GETs).
     ///
     /// Soundness invariants:
     /// 1. `rg.l0_payload_len == 0` (no local L0 chunks exist in this RG).
-    /// 2. `!self.meta.schema_meta.pack_ids.is_empty()` and `self.has_pack_source()`.
+    /// 2. `!self.meta.schema_meta.pack_ids.is_empty()` and `self.has_pack_source()` (or 1:1 hints).
     /// 3. Some non-empty CNF clause in `subs` contains ONLY `ExternalPayload` disjuncts whose
     ///    surviving mini-blocks are all either `Encoding::ConstNull` or
     ///    `(Encoding::PayloadRefs && (block_flags & BLOCK_FLAG_NO_INLINE_PAYLOADS) != 0)`.
-    /// 4. For every disjunct in that clause with at least one non-`ConstNull` surviving MB,
-    ///    every pack referenced by the RG's `pack_mask` (`rg.may_ref_pack(idx)`) resolves and
+    /// 4. Zero-I/O hint pre-pass: if 1:1 `ExternalPackHint`s are present and every active
+    ///    disjunct's needle (`len >= 3`) short-circuits all masked packs via
+    ///    `pack_hint_short_circuits_all`, returns `Ok(true)` in 0 pack opens (even when
+    ///    `!allow_open_packs` or `!has_pack_source()`).
+    /// 5. Otherwise, for every disjunct in that clause with at least one non-`ConstNull` surviving
+    ///    MB, every pack referenced by the RG's `pack_mask` (`rg.may_ref_pack(idx)`) resolves and
     ///    `pack_short_circuits_all(&pack, &sq.needle, sq.case_insensitive)?` returns `true`.
-    /// 5. When `!allow_open_packs` (narrow filters are also present and might prune the RG
+    /// 6. When `!allow_open_packs` (narrow filters are also present and might prune the RG
     ///    without opening `.ctpk`), only already-cached packs are consulted.
-    /// 6. If `resolve_pack` returns `Err(FormatError::MissingPack { .. })`, fall through to normal
+    /// 7. If `resolve_pack` returns `Err(FormatError::MissingPack { .. })`, fall through to normal
     ///    Wave 1 instead of failing early.
     pub(crate) fn rg_pruned_by_external_packs(
         &self,
@@ -734,10 +773,44 @@ impl CetraReader {
         let allow_open_packs = allow_open_packs && !self.staged_exact_reads;
         if subs.is_empty()
             || surviving_mbs.is_empty()
-            || !self.has_pack_source()
             || self.meta.schema_meta.pack_ids.is_empty()
             || self.meta.rg_dir[rg_idx].l0_payload_len != 0
         {
+            return Ok(false);
+        }
+
+        if !self.meta.schema_meta.pack_hints.is_empty()
+            && self.meta.schema_meta.pack_hints.len() == self.meta.schema_meta.pack_ids.len()
+        {
+            for clause in subs {
+                if clause.is_empty() {
+                    continue;
+                }
+                let Some(active_disjuncts) =
+                    self.external_clause_active_disjuncts(rg_idx, surviving_mbs, clause)
+                else {
+                    continue;
+                };
+                if active_disjuncts.is_empty() {
+                    return Ok(true);
+                }
+                if active_disjuncts.iter().any(|sq| sq.needle.len() < 3) {
+                    continue;
+                }
+                if active_disjuncts.iter().all(|sq| {
+                    rg_pack_hints_short_circuit_query(
+                        &self.meta,
+                        rg_idx,
+                        &sq.needle,
+                        sq.case_insensitive,
+                    )
+                }) {
+                    return Ok(true);
+                }
+            }
+        }
+
+        if !self.has_pack_source() {
             return Ok(false);
         }
 
@@ -745,41 +818,20 @@ impl CetraReader {
         let mut resolved_packs: Option<Vec<Arc<ChunkPackReader>>> = None;
         let mut cached_tocs: Option<Option<Vec<Arc<PackToc>>>> = None;
 
-        'clause: for clause in subs {
+        for clause in subs {
             if clause.is_empty() {
                 continue;
             }
-            let mut active_disjuncts: Vec<&SubstringQuery> = Vec::new();
-            for target in clause {
-                let cidx = target.phys_col;
-                if self.meta.col_dir[cidx].locality_group != LocalityGroup::ExternalPayload {
-                    continue 'clause;
-                }
-                let blks = self.meta.rg_blocks(cidx, rg_idx);
-                let mut has_non_null = false;
-                for &mb_idx in surviving_mbs {
-                    let blk = &blks[mb_idx];
-                    if blk.encoding == Encoding::ConstNull
-                        || (blk.block_flags & BLOCK_FLAG_ALL_NULL) != 0
-                    {
-                        continue;
-                    }
-                    if blk.encoding != Encoding::PayloadRefs
-                        || (blk.block_flags & BLOCK_FLAG_NO_INLINE_PAYLOADS) == 0
-                    {
-                        continue 'clause;
-                    }
-                    has_non_null = true;
-                }
-                if has_non_null {
-                    active_disjuncts.push(&target.query);
-                }
-            }
+            let Some(active_disjuncts) =
+                self.external_clause_active_disjuncts(rg_idx, surviving_mbs, clause)
+            else {
+                continue;
+            };
             if active_disjuncts.is_empty() {
                 return Ok(true);
             }
             if active_disjuncts.iter().any(|sq| sq.needle.len() < 3) {
-                continue 'clause;
+                continue;
             }
 
             let clause_pruned = if allow_open_packs {
@@ -888,6 +940,66 @@ impl CetraReader {
         }
         Ok(false)
     }
+}
+
+pub(crate) fn rg_pack_hints_short_circuit_query(
+    meta: &CetraFileMeta,
+    rg_idx: usize,
+    needle: &[u8],
+    case_insensitive: bool,
+) -> bool {
+    if meta.schema_meta.pack_hints.is_empty()
+        || meta.schema_meta.pack_hints.len() != meta.schema_meta.pack_ids.len()
+    {
+        return false;
+    }
+    let rg = &meta.rg_dir[rg_idx];
+    meta.schema_meta
+        .pack_hints
+        .iter()
+        .enumerate()
+        .all(|(idx, hint)| {
+            !rg.may_ref_pack(idx) || pack_hint_short_circuits_all(hint, needle, case_insensitive)
+        })
+}
+
+pub(crate) fn rg_has_hint_pruned_external_sub_clause(
+    meta: &CetraFileMeta,
+    rg_idx: usize,
+    surviving_mbs: &[usize],
+    subs: &[Vec<ResolvedSubTarget>],
+) -> bool {
+    if meta.schema_meta.pack_hints.is_empty()
+        || meta.schema_meta.pack_hints.len() != meta.schema_meta.pack_ids.len()
+        || meta.rg_dir[rg_idx].l0_payload_len != 0
+    {
+        return false;
+    }
+    subs.iter().any(|clause| {
+        let mut has_active_external = false;
+        for t in clause {
+            if meta.col_dir[t.phys_col].locality_group != LocalityGroup::ExternalPayload {
+                continue;
+            }
+            let blks = meta.rg_blocks(t.phys_col, rg_idx);
+            let active = surviving_mbs
+                .iter()
+                .any(|&mb| blks[mb].encoding != Encoding::ConstNull);
+            if !active {
+                continue;
+            }
+            has_active_external = true;
+            if !rg_pack_hints_short_circuit_query(
+                meta,
+                rg_idx,
+                &t.query.needle,
+                t.query.case_insensitive,
+            ) {
+                return false;
+            }
+        }
+        has_active_external
+    })
 }
 
 fn filter_expr_refs_col(expr: &ResolvedFilterExpr, pidx: usize) -> bool {
@@ -3076,7 +3188,12 @@ impl CetraReader {
                 && time_col_idx.is_none()
                 && lookups.is_empty()
                 && p1_wave.iter().any(|item| {
-                    subs.iter().any(|cl| {
+                    !rg_has_hint_pruned_external_sub_clause(
+                        &self.meta,
+                        item.rg_idx,
+                        &item.surviving_mbs,
+                        subs,
+                    ) && subs.iter().any(|cl| {
                         cl.iter().any(|t| {
                             self.meta.col_dir[t.phys_col].locality_group
                                 == LocalityGroup::ExternalPayload
@@ -3516,6 +3633,7 @@ impl CetraReader {
             && filter_exprs.is_empty()
             && time_col_idx.is_none()
             && lookups.is_empty()
+            && !rg_has_hint_pruned_external_sub_clause(&self.meta, rg_idx, surviving_mbs, subs)
             && subs.iter().any(|cl| {
                 cl.iter().any(|t| {
                     self.meta.col_dir[t.phys_col].locality_group == LocalityGroup::ExternalPayload

@@ -42,7 +42,8 @@ use crate::parallel::{MAX_PARALLEL_THREADS, TaskExecutor, enter_executor_scope};
 use crate::payload::pack::{ChunkPackReader, plan_pack_coalesced_ranges};
 use crate::payload::search::{
     Cr01PackPlan, Cr01PackPlanStepper, NeedleMatcher, PackRowSearchStepper, PackSearchWave,
-    RetainedPackChunks, pack_short_circuits_all, postscript_can_short_circuit_needle,
+    RetainedPackChunks, pack_hint_short_circuits_all, pack_short_circuits_all,
+    postscript_can_short_circuit_needle,
 };
 use crate::payload::{FLAT_REF_NULL, FlatPayloadRefs};
 use crate::reader::eval::{
@@ -53,7 +54,7 @@ use crate::reader::eval::{
 };
 use crate::reader::payload::{
     L0PayloadSource, ParsedL0Payload, PayloadWavePlan, ResolvedChunks, clone_decoded_p1_for_wave,
-    eval_l0_local_chunks_substring, scan_mb_pass1,
+    eval_l0_local_chunks_substring, scan_mb_pass1, validate_pack_refs_against_bounds,
 };
 use crate::reader::plan::{
     ActiveMiniBlock, BlockCacheReader, DecodedPhase1, ResolvedFilterExpr, ResolvedSubTarget,
@@ -67,7 +68,8 @@ use crate::reader::top_k::{
 use crate::reader::{
     CetraFileMeta, CetraReader, CoalesceMode, IO_WAVE_MAX_BYTES, IdLookup, MapReadMode,
     PackResolver, Predicate, REMOTE_SINGLE_WAVE_P2_MAX_BYTES, ScanRequest, TimeRange, TopKSpec,
-    truncate_batch_selection, truncate_batch_selection_tail,
+    rg_has_hint_pruned_external_sub_clause, truncate_batch_selection,
+    truncate_batch_selection_tail,
 };
 use crate::simd::bloom::cetra_bloom_hash;
 use crate::types::{FormatSchema, PhysicalType};
@@ -1056,6 +1058,11 @@ impl ScanMachine {
         &self.proj_schema
     }
 
+    /// Opened file metadata (used by async drivers to supply 1:1 pack trailer hints).
+    pub(crate) fn meta(&self) -> &CetraFileMeta {
+        &self.meta
+    }
+
     /// Advances the machine. Returns the next step; a batch is the only step that carries data.
     /// After `Done`, every call returns `Done`, even if `cancel` was set later. A `Failed` machine
     /// keeps returning its error. Otherwise `cancel` is checked before any other work; a cancel
@@ -1678,6 +1685,16 @@ impl ScanMachine {
         cancel: Option<&Arc<dyn CancelFlag>>,
     ) -> Result<ProbeOut, FormatError> {
         let subs = Arc::clone(&self.resolved_subs);
+        if matches!(p.step, ProbeStep::Analyse)
+            && self.inner.rg_pruned_by_external_packs(
+                p.rg_idx,
+                &p.surviving,
+                &subs[p.clause..],
+                false,
+            )?
+        {
+            return Ok(ProbeOut::Pruned);
+        }
         loop {
             check_cancel(cancel)?;
             let Some(clause) = subs.get(p.clause) else {
@@ -2112,7 +2129,8 @@ impl ScanMachine {
             && self.resolved_preds.is_empty()
             && self.resolved_filter_exprs.is_empty()
             && self.time_col_idx.is_none()
-            && self.resolved_lookups.is_empty();
+            && self.resolved_lookups.is_empty()
+            && !rg_has_hint_pruned_external_sub_clause(&self.meta, rg_idx, &open.surviving, &subs);
         if eligible_for_pack_prefetch {
             let mut any_non_null = false;
             'search: for t in subs.iter().flatten() {
@@ -3047,6 +3065,12 @@ impl ScanMachine {
                 pos += 1;
                 continue;
             }
+            if self.meta.pack_hint(pack_id).is_some_and(|h| {
+                pack_hint_short_circuits_all(h, group.needle, group.case_insensitive)
+            }) {
+                pos += 1;
+                continue;
+            }
             // A missing pack ends the probe with no inline path (reference `Err(MissingPack)`).
             if self.staged_packs.is_missing(pack_id) {
                 all_short = false;
@@ -3229,6 +3253,15 @@ impl ScanMachine {
             ))));
         }
         let pack_id = self.pack_id_of(0)?;
+        if self
+            .meta
+            .pack_hint(pack_id)
+            .is_some_and(|h| pack_hint_short_circuits_all(h, group.needle, group.case_insensitive))
+        {
+            return Ok(Flow::Next(GroupState::Cr01Targets(Box::new(
+                Cr01TargetsState::new(None, inline_ok),
+            ))));
+        }
         // Reference `resolve_pack` -> `MissingPack` -> no plan (eval.rs 765-769). A pack that is
         // missing is checked first, since `ensure_pack_open` fails on it.
         if self.staged_packs.is_missing(pack_id) {
@@ -3609,6 +3642,26 @@ impl ScanMachine {
                     let pack_idx = b.pack_idxs[b.pack_pos];
                     let pack_id = self.pack_id_of(pack_idx)?;
                     if b.stepper.is_none() {
+                        if let Some(hint) = self.meta.pack_hint(pack_id)
+                            && pack_hint_short_circuits_all(hint, &b.needle, b.case_insensitive)
+                        {
+                            let pack_chunk_count = hint.chunk_count as usize;
+                            let no_edges = !hint.has_edges;
+                            for (m, refs) in b.refs.iter().enumerate() {
+                                let Some(rows) = b.active_chunk_rows.get(m) else {
+                                    continue;
+                                };
+                                validate_pack_refs_against_bounds(
+                                    refs,
+                                    rows,
+                                    pack_idx,
+                                    pack_chunk_count,
+                                    no_edges,
+                                )?;
+                            }
+                            b.pack_pos += 1;
+                            continue;
+                        }
                         if self.ensure_pack_open(pack_id)? {
                             return Ok(None);
                         }
@@ -3631,25 +3684,13 @@ impl ScanMachine {
                                 let Some(rows) = b.active_chunk_rows.get(m) else {
                                     continue;
                                 };
-                                for &r in rows.iter() {
-                                    let (ps, cs) = refs.chunk_refs(r);
-                                    let mut pack_refs = 0usize;
-                                    for (&p, &cid) in ps.iter().zip(cs.iter()) {
-                                        if p == pack_idx {
-                                            if (cid as usize) >= pack_chunk_count {
-                                                return Err(FormatError::Corrupt {
-                                                    reason: "payload ref chunk_id out of pack bounds",
-                                                });
-                                            }
-                                            pack_refs += 1;
-                                            if no_edges && pack_refs > 1 {
-                                                return Err(FormatError::Corrupt {
-                                                    reason: "multi-chunk row references pack without edge table",
-                                                });
-                                            }
-                                        }
-                                    }
-                                }
+                                validate_pack_refs_against_bounds(
+                                    refs,
+                                    rows,
+                                    pack_idx,
+                                    pack_chunk_count,
+                                    no_edges,
+                                )?;
                             }
                             b.pack_pos += 1;
                             continue;
