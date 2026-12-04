@@ -28,7 +28,7 @@ import { useProject } from "@/components/shell/project-context";
 import { Button } from "@/components/ui/button";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { Skeleton } from "@/components/ui/skeleton";
-import { isEmbedMode } from "@/lib/embed";
+import { isEmbedMode, notifyEmbedBlocked } from "@/lib/embed";
 import {
   blockedMessages,
   type Column,
@@ -1017,8 +1017,13 @@ function PlaygroundWorkspace({
     [editDraft],
   );
 
+  // In the site's previews the draft is not the visitor's to build on: the click says so instead.
   const addAnswer = useCallback(
     (message: Message) => {
+      if (isEmbedMode()) {
+        notifyEmbedBlocked();
+        return;
+      }
       editDraft((previous) => ({ ...previous, entries: [...previous.entries, message] }));
     },
     [editDraft],

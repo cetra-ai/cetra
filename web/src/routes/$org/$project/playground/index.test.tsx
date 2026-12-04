@@ -984,3 +984,32 @@ it("ignores ?focus=runs and ?verdicts outside embed mode", async () => {
   expect(await screen.findByText("From prompt support-reply v2")).toBeInTheDocument();
   expect(screen.getByRole("textbox", { name: "Text of message 1" })).toBeInTheDocument();
 });
+
+it("adds the answer to the conversation, but only says it is a preview in embed mode", async () => {
+  server.use(http.post(RUNS, () => answer(["text", { delta: "Hi there" }], ["done", DONE])));
+  const parent = { postMessage: vi.fn() };
+  const vars = encodeURIComponent(JSON.stringify({ product: "Cetra", question: "Hello?" }));
+  resetEmbedModeForTests(true);
+  Object.defineProperty(window, "parent", { value: parent, configurable: true });
+  try {
+    const { user } = await renderApp(
+      `${PAGE}?prompt=support-reply&version=2&vars=${vars}&autorun=1`,
+    );
+    await user.click(await screen.findByRole("button", { name: "Add answer to conversation" }));
+    expect(parent.postMessage).toHaveBeenCalledWith({ type: "cetra:embed-blocked" }, "*");
+    expect(screen.queryByText("Hi there", { selector: "textarea" })).toBeNull();
+    expect(screen.getAllByRole("textbox", { name: /^Text of message/ })).toHaveLength(2);
+  } finally {
+    Reflect.deleteProperty(window, "parent");
+  }
+});
+
+it("adds the answer to the conversation outside embed mode", async () => {
+  server.use(http.post(RUNS, () => answer(["text", { delta: "Hi there" }], ["done", DONE])));
+  resetEmbedModeForTests(false);
+  const { user } = await renderApp(`${PAGE}?prompt=support-reply&version=2`);
+  await screen.findByText("From prompt support-reply v2");
+  await user.click(screen.getByRole("button", { name: /^Run all/ }));
+  await user.click(await screen.findByRole("button", { name: "Add answer to conversation" }));
+  expect(screen.getAllByRole("textbox", { name: /^Text of message/ })).toHaveLength(3);
+});
