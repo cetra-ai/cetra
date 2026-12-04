@@ -570,8 +570,9 @@ export function resetAnalytics(): void;
    - read the user and the entry near the top of `TracesPage`, after `useProject()`:
 
 ```ts
-  // The signed-in user, from the cache the `/$org` loader filled; never fetched here.
-  const userId = useQuery({ ...meQuery, enabled: false }).data?.user.id;
+  // The signed-in user, from the cache the `/$org` loader filled; not refetched on mount. Not
+  // `enabled: false`: a query whose only observers are disabled is skipped by `refetchQueries`.
+  const userId = useQuery({ ...meQuery, refetchOnMount: false }).data?.user.id;
   const waiting = useWaitingProject(userId);
   const isWaiting = waiting?.projectId === data.id;
 ```
@@ -758,7 +759,7 @@ export function FirstTraceNotice(): ReactNode;
    7. Return `{ kind: "arrived", org: org.slug, project: project.data.slug, projectName: project.data.name, traceId: row.trace_id }`.
 4. `FirstTraceNotice`:
    1. `const signedIn = useRouterState({ select: (state) => state.matches.some((match) => SIGNED_IN_ROUTES.has(match.routeId)) }) && !isEmbedMode();` with the module constant `const SIGNED_IN_ROUTES: ReadonlySet<string> = new Set(["/$org", "/account", "/admin"]);` (the route ids of `routes/$org/route.tsx`, `routes/account.tsx`, `routes/admin/route.tsx`).
-   2. `const userId = useQuery({ ...meQuery, enabled: false }).data?.user.id;` (cached by the root's `requireSession` on every signed-in page; never fetched here). `const activeUser = signedIn ? userId : undefined;`
+   2. The user: the component is split in two so that `me` is observed only on the signed-in pages. A `useQuery` observer with `enabled: false` makes TanStack Query treat `me` as disabled (`Query.isDisabled()` is true when every observer is disabled), and `refetchQueries` then skips it: `/setup/workspace`'s refresh of `me` after creating an org would be lost. So `FirstTraceNotice` (always mounted) holds `signedIn`, the `notice` state and the panel, and renders `{signedIn ? <WaitingPoll onArrived={setNotice} /> : null}`; `WaitingPoll` (a private component of the same file, rendering `null`) holds steps 2–7, with `const userId = useQuery({ ...meQuery, refetchOnMount: false }).data?.user.id;` (cached by the root's `requireSession` on every signed-in page; not refetched on mount) and `const activeUser = userId;`. The panel's user check reads `queryClient.getQueryData<Schema<"Me">>(meQuery.queryKey)?.user.id` (no observer). Since `WaitingPoll` unmounts off the signed-in pages, its `stopped` state resets there by itself (step 4's render-time reset is not needed).
    3. `const waitingId = useWaitingProject(activeUser)?.projectId;`, `const watched = useTracesPageProject();` Use `waitingId` (never `waiting.projectId`) everywhere below, in bodies and dependency lists.
    4. State: `const [stopped, setStopped] = useState<string>();` (the `"<user id>/<project id>"` a 401 stopped). A 401 ends at the sign-in page, which is not a signed-in route, and the password sign-in navigates inside the app, so the next signed-in visit must resume (D-FR-8): in render, `if (!signedIn && stopped !== undefined) { setStopped(undefined); }`. `const [notice, setNotice] = useState<{ userId: string } & Extract<WaitingPoll, { kind: "arrived" }>>();`
    5. `const pollKey = activeUser !== undefined && waitingId !== undefined ? \`${activeUser}/${waitingId}\` : undefined;`
