@@ -7,8 +7,6 @@ interface Props {
   iframeTitle: string;
   label: string;
   caption?: string;
-  /** True for below-the-fold embeds (Showcase, Coding agents); false for Hero. */
-  lazy?: boolean;
   /** Desktop viewport height in CSS px (default 560). */
   height?: number;
   /** Mobile (< 768px) viewport height in CSS px (defaults to `height`). */
@@ -24,7 +22,6 @@ const {
   iframeTitle,
   label,
   caption = "",
-  lazy = false,
   height = 560,
   mobileHeight,
   mobileMinWidth,
@@ -49,7 +46,6 @@ const styleVars = [
   id={id}
   data-live-embed
   data-demo-origin={demoOrigin}
-  data-embed-lazy={lazy ? "true" : "false"}
   style={styleVars}
 >
   <figure class="embed-frame">
@@ -381,8 +377,12 @@ const styleVars = [
     }
   }
   @media (width < 768px) {
-    .live-pill {
+    /* Room for the label and the Interactive pill on phones. */
+    .dot {
       display: none;
+    }
+    .label {
+      margin-left: 0;
     }
     .embed-stage-wrap {
       height: var(--embed-mobile-height, var(--embed-height, 560px));
