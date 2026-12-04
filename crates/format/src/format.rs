@@ -76,8 +76,12 @@ const SOA_DIR_HEADER_LEN: usize = 4;
 const SOA_RG_DIR_MIN_ENTRY_BYTES: usize = 11;
 /// Minimum serialized byte length per entry in an SoA block directory (5 varints + 6 `u8` cols).
 const SOA_BLOCK_DIR_MIN_ENTRY_BYTES: usize = 11;
-/// Exact serialized byte length of [`FrameEntry`].
-pub const FRAME_ENTRY_LEN: usize = 40;
+/// Minimum serialized bytes per `FrameEntry` in the SoA Pack TOC:
+/// 10 varint/u8 streams (min 1 byte each) + 4-byte `crc32c` = 14 bytes.
+pub const SOA_FRAME_ENTRY_MIN_BYTES: usize = 14;
+/// Minimum serialized bytes per `ChunkLoc` in the SoA Pack TOC:
+/// 3 varint streams (`frame_id`, `raw_len`, `offset_in_frame`, min 1 byte each) = 3 bytes.
+pub const SOA_CHUNK_LOC_MIN_BYTES: usize = 3;
 /// Exact serialized byte length of [`ChunkLoc`].
 pub const CHUNK_LOC_LEN: usize = 12;
 /// Exact serialized byte length of [`LazyIndexEntry`].
@@ -140,13 +144,13 @@ pub const DYNAMIC_FILE_FLAGS: u16 = FLAG_HAS_PACK_REFS
 
 /// Pack AEAD encryption envelope present.
 pub const PACK_FLAG_ENCRYPTED: u16 = 0x0001;
-/// Pack TOC body is raw-block LZ4 compressed.
+/// Pack TOC body is raw-block LZ4 compressed (SoA Pack TOC).
 pub const PACK_FLAG_TOC_LZ4: u16 = 0x0002;
 /// Pack contains a trigram skip section.
 pub const PACK_FLAG_HAS_TRIGRAM: u16 = 0x0004;
 /// Pack contains a trained dictionary section.
 pub const PACK_FLAG_HAS_DICT: u16 = 0x0008;
-/// Pack TOC body uses Zstd compression with delta-encoded `ChunkLoc` offsets.
+/// Pack TOC body is Zstd compressed (SoA Pack TOC).
 pub const PACK_FLAG_TOC_ZSTD: u16 = 0x0010;
 /// Pack contains a `PB02` trigram posting index section.
 pub const PACK_FLAG_HAS_POSTING: u16 = 0x0020;
@@ -1189,25 +1193,31 @@ impl PackPostscript {
             });
         }
 
-        let frames_bytes = (frame_count as usize).checked_mul(FRAME_ENTRY_LEN).ok_or(
-            FormatError::BoundsExceeded {
+        let min_frames_bytes = (frame_count as usize)
+            .checked_mul(SOA_FRAME_ENTRY_MIN_BYTES)
+            .ok_or(FormatError::BoundsExceeded {
                 reason: "pack frame table size overflow",
-            },
-        )?;
-        let chunks_bytes = (chunk_count as usize).checked_mul(CHUNK_LOC_LEN).ok_or(
-            FormatError::BoundsExceeded {
+            })?;
+        let min_chunks_bytes = (chunk_count as usize)
+            .checked_mul(SOA_CHUNK_LOC_MIN_BYTES)
+            .ok_or(FormatError::BoundsExceeded {
                 reason: "pack chunk table size overflow",
-            },
-        )?;
-        let expected_toc_raw =
-            frames_bytes
-                .checked_add(chunks_bytes)
+            })?;
+        let min_toc_raw =
+            min_frames_bytes
+                .checked_add(min_chunks_bytes)
                 .ok_or(FormatError::BoundsExceeded {
                     reason: "pack TOC total size overflow",
                 })?;
-        if (toc_raw_len as usize) != expected_toc_raw {
+        if frame_count == 0 && chunk_count == 0 {
+            if toc_raw_len != 0 {
+                return Err(FormatError::Corrupt {
+                    reason: "non-empty pack TOC for empty pack",
+                });
+            }
+        } else if (toc_raw_len as usize) < min_toc_raw {
             return Err(FormatError::Corrupt {
-                reason: "pack toc_raw_len does not match frame_count and chunk_count",
+                reason: "pack toc_raw_len smaller than minimum SoA size",
             });
         }
 
@@ -2197,7 +2207,7 @@ pub fn decode_block_dir_soa(
     Ok(out)
 }
 
-/// 40-byte `.ctpk` Pack Frame Directory Entry.
+/// `.ctpk` Pack Frame Directory Entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrameEntry {
     /// Absolute offset of the `PF` frame in the `.ctpk` file.
@@ -2224,70 +2234,348 @@ pub struct FrameEntry {
     pub crc32c: u32,
 }
 
-impl FrameEntry {
-    /// Encodes a 40-byte [`FrameEntry`].
-    pub fn encode(&self) -> [u8; FRAME_ENTRY_LEN] {
-        let mut buf = [0u8; FRAME_ENTRY_LEN];
-        buf[0..8].copy_from_slice(&self.offset.to_le_bytes());
-        buf[8..12].copy_from_slice(&self.stored_len.to_le_bytes());
-        buf[12..16].copy_from_slice(&self.raw_len.to_le_bytes());
-        buf[16] = self.codec as u8;
-        buf[17] = self.flags;
-        buf[18..20].copy_from_slice(&self.dict_id.to_le_bytes());
-        buf[20..24].copy_from_slice(&self.first_chunk_id.to_le_bytes());
-        buf[24..28].copy_from_slice(&self.chunk_count.to_le_bytes());
-        buf[28..32].copy_from_slice(&self.filter_off.to_le_bytes());
-        buf[32..36].copy_from_slice(&self.filter_len.to_le_bytes());
-        buf[36..40].copy_from_slice(&self.crc32c.to_le_bytes());
-        buf
+/// Encodes `.ctpk` Pack TOC `frames` and `chunks` as a columnar SoA delta/varint body.
+pub fn encode_pack_toc_soa(
+    frames: &[FrameEntry],
+    chunks: &[ChunkLoc],
+) -> Result<Vec<u8>, FormatError> {
+    if frames.len() > MAX_PACK_FRAMES {
+        return Err(FormatError::BoundsExceeded {
+            reason: "frame_count exceeds MAX_PACK_FRAMES",
+        });
+    }
+    if chunks.len() > MAX_PACK_CHUNKS {
+        return Err(FormatError::BoundsExceeded {
+            reason: "chunk_count exceeds MAX_PACK_CHUNKS",
+        });
+    }
+    if frames.is_empty() && chunks.is_empty() {
+        return Ok(Vec::new());
     }
 
-    /// Decodes a 40-byte [`FrameEntry`].
-    pub fn decode(buf: &[u8]) -> Result<Self, FormatError> {
-        if buf.len() != FRAME_ENTRY_LEN {
-            return Err(FormatError::Corrupt {
-                reason: "invalid pack frame entry length",
-            });
+    let cap = frames
+        .len()
+        .saturating_mul(16)
+        .saturating_add(chunks.len().saturating_mul(4));
+    let mut buf = Vec::with_capacity(cap);
+
+    if !frames.is_empty() {
+        // 1. stored_len
+        for f in frames {
+            write_varint_u32(&mut buf, f.stored_len);
         }
-        let stored_len = read_u32_le(buf, 8);
-        if (stored_len as usize) > MAX_FRAME_RAW_BYTES + 1024 {
-            return Err(FormatError::BoundsExceeded {
-                reason: "pack frame stored_len exceeds MAX_FRAME_RAW_BYTES + 1024",
-            });
+        // 2. offset (zigzag delta from expected contiguous frame offset)
+        let mut expected_off = PACK_HEADER_LEN as u64;
+        for f in frames {
+            write_varint_u64(
+                &mut buf,
+                zigzag_encode_i64(f.offset.wrapping_sub(expected_off) as i64),
+            );
+            expected_off = f
+                .offset
+                .wrapping_add(PACK_FRAME_HEADER_LEN as u64)
+                .wrapping_add(u64::from(f.stored_len));
         }
-        let raw_len = read_u32_le(buf, 12);
-        if (raw_len as usize) > MAX_FRAME_RAW_BYTES {
-            return Err(FormatError::BoundsExceeded {
-                reason: "pack frame raw_len exceeds MAX_FRAME_RAW_BYTES",
-            });
+        // 3. raw_len
+        for f in frames {
+            write_varint_u32(&mut buf, f.raw_len);
         }
-        let codec = Codec::from_u8(buf[16])?;
-        let flags = buf[17];
-        if flags & !PACK_FRAME_FLAG_USES_DICT != 0 {
-            return Err(FormatError::Corrupt {
-                reason: "unknown pack frame entry flags",
-            });
+        // 4. codec
+        for f in frames {
+            buf.push(f.codec as u8);
         }
-        let dict_id = read_u16_le(buf, 18);
-        if (flags & PACK_FRAME_FLAG_USES_DICT) == 0 && dict_id != 0 {
-            return Err(FormatError::Corrupt {
-                reason: "non-zero dict_id when PACK_FRAME_FLAG_USES_DICT is clear",
-            });
+        // 5. flags
+        for f in frames {
+            buf.push(f.flags);
         }
-        Ok(Self {
-            offset: read_u64_le(buf, 0),
-            stored_len,
-            raw_len,
-            codec,
-            flags,
-            dict_id,
-            first_chunk_id: read_u32_le(buf, 20),
-            chunk_count: read_u32_le(buf, 24),
-            filter_off: read_u32_le(buf, 28),
-            filter_len: read_u32_le(buf, 32),
-            crc32c: read_u32_le(buf, 36),
-        })
+        // 6. dict_id
+        for f in frames {
+            write_varint_u32(&mut buf, u32::from(f.dict_id));
+        }
+        // 7. chunk_count
+        for f in frames {
+            write_varint_u32(&mut buf, f.chunk_count);
+        }
+        // 8. first_chunk_id (zigzag delta from expected sequential chunk id)
+        let mut expected_cid = 0u32;
+        for f in frames {
+            write_varint_u64(
+                &mut buf,
+                zigzag_encode_i64(i64::from(f.first_chunk_id) - i64::from(expected_cid)),
+            );
+            expected_cid = f.first_chunk_id.wrapping_add(f.chunk_count);
+        }
+        // 9. filter_off
+        for f in frames {
+            write_varint_u32(&mut buf, f.filter_off);
+        }
+        // 10. filter_len
+        for f in frames {
+            write_varint_u32(&mut buf, f.filter_len);
+        }
+        // 11. crc32c
+        for f in frames {
+            buf.extend_from_slice(&f.crc32c.to_le_bytes());
+        }
     }
+
+    if !chunks.is_empty() {
+        // 1. frame_id (zigzag delta from prev_frame_id)
+        let mut prev_frame_id = 0u32;
+        for c in chunks {
+            write_varint_u64(
+                &mut buf,
+                zigzag_encode_i64(i64::from(c.frame_id) - i64::from(prev_frame_id)),
+            );
+            prev_frame_id = c.frame_id;
+        }
+        // 2. raw_len
+        for c in chunks {
+            write_varint_u32(&mut buf, c.raw_len);
+        }
+        // 3. offset_in_frame (zigzag delta from expected contiguous offset inside same frame)
+        let mut prev_frame_id = 0u32;
+        let mut prev_end = 0u32;
+        for (i, c) in chunks.iter().enumerate() {
+            let expected_off_in_frame = if i > 0 && c.frame_id == prev_frame_id {
+                prev_end
+            } else {
+                0u32
+            };
+            write_varint_u64(
+                &mut buf,
+                zigzag_encode_i64(i64::from(c.offset_in_frame) - i64::from(expected_off_in_frame)),
+            );
+            prev_frame_id = c.frame_id;
+            prev_end = c.offset_in_frame.wrapping_add(c.raw_len);
+        }
+    }
+
+    Ok(buf)
+}
+
+/// Decodes a columnar SoA delta/varint `.ctpk` Pack TOC body into `(frames, chunks)`.
+pub fn decode_pack_toc_soa(
+    buf: &[u8],
+    frame_count: usize,
+    chunk_count: usize,
+) -> Result<(Vec<FrameEntry>, Vec<ChunkLoc>), FormatError> {
+    if frame_count > MAX_PACK_FRAMES {
+        return Err(FormatError::BoundsExceeded {
+            reason: "frame_count exceeds MAX_PACK_FRAMES",
+        });
+    }
+    if chunk_count > MAX_PACK_CHUNKS {
+        return Err(FormatError::BoundsExceeded {
+            reason: "chunk_count exceeds MAX_PACK_CHUNKS",
+        });
+    }
+    if frame_count == 0 && chunk_count == 0 {
+        if !buf.is_empty() {
+            return Err(FormatError::Corrupt {
+                reason: "non-empty pack TOC for empty pack",
+            });
+        }
+        return Ok((Vec::new(), Vec::new()));
+    }
+
+    let min_frames =
+        frame_count
+            .checked_mul(SOA_FRAME_ENTRY_MIN_BYTES)
+            .ok_or(FormatError::BoundsExceeded {
+                reason: "pack frame table size overflow",
+            })?;
+    let min_chunks =
+        chunk_count
+            .checked_mul(SOA_CHUNK_LOC_MIN_BYTES)
+            .ok_or(FormatError::BoundsExceeded {
+                reason: "pack chunk table size overflow",
+            })?;
+    let min_bytes = min_frames
+        .checked_add(min_chunks)
+        .ok_or(FormatError::BoundsExceeded {
+            reason: "pack TOC total size overflow",
+        })?;
+    if buf.len() < min_bytes {
+        return Err(FormatError::Corrupt {
+            reason: "truncated SoA pack TOC",
+        });
+    }
+
+    let mut frames = vec![
+        FrameEntry {
+            offset: 0,
+            stored_len: 0,
+            raw_len: 0,
+            codec: Codec::None,
+            flags: 0,
+            dict_id: 0,
+            first_chunk_id: 0,
+            chunk_count: 0,
+            filter_off: 0,
+            filter_len: 0,
+            crc32c: 0,
+        };
+        frame_count
+    ];
+    let mut chunks = vec![
+        ChunkLoc {
+            frame_id: 0,
+            offset_in_frame: 0,
+            raw_len: 0,
+        };
+        chunk_count
+    ];
+
+    let mut pos = 0usize;
+
+    if frame_count > 0 {
+        // 1. stored_len
+        for e in &mut frames {
+            let stored_len = read_varint_u32(buf, &mut pos)?;
+            if (stored_len as usize) > MAX_FRAME_RAW_BYTES + 1024 {
+                return Err(FormatError::BoundsExceeded {
+                    reason: "frame stored_len exceeds bound",
+                });
+            }
+            e.stored_len = stored_len;
+        }
+        // 2. offset
+        let mut expected_off = PACK_HEADER_LEN as u64;
+        for e in &mut frames {
+            let delta = zigzag_decode_i64(read_varint_u64(buf, &mut pos)?) as u64;
+            let off = expected_off.wrapping_add(delta);
+            e.offset = off;
+            expected_off = off
+                .wrapping_add(PACK_FRAME_HEADER_LEN as u64)
+                .wrapping_add(u64::from(e.stored_len));
+        }
+        // 3. raw_len
+        for e in &mut frames {
+            let raw_len = read_varint_u32(buf, &mut pos)?;
+            if (raw_len as usize) > MAX_FRAME_RAW_BYTES {
+                return Err(FormatError::BoundsExceeded {
+                    reason: "frame raw_len exceeds MAX_FRAME_RAW_BYTES",
+                });
+            }
+            e.raw_len = raw_len;
+        }
+        // 4. codec
+        let codec_col = read_soa_u8_col(buf, &mut pos, frame_count)?;
+        for (e, &b) in frames.iter_mut().zip(codec_col) {
+            e.codec = Codec::from_u8(b)?;
+        }
+        // 5. flags
+        let flags_col = read_soa_u8_col(buf, &mut pos, frame_count)?;
+        for (e, &flags) in frames.iter_mut().zip(flags_col) {
+            if flags & !PACK_FRAME_FLAG_USES_DICT != 0 {
+                return Err(FormatError::Corrupt {
+                    reason: "unknown pack frame flags",
+                });
+            }
+            e.flags = flags;
+        }
+        // 6. dict_id
+        for e in &mut frames {
+            let dict_id = read_varint_u16(buf, &mut pos)?;
+            if (e.flags & PACK_FRAME_FLAG_USES_DICT) == 0 && dict_id != 0 {
+                return Err(FormatError::Corrupt {
+                    reason: "non-zero dict_id without USES_DICT flag",
+                });
+            }
+            e.dict_id = dict_id;
+        }
+        // 7. chunk_count
+        for e in &mut frames {
+            e.chunk_count = read_varint_u32(buf, &mut pos)?;
+        }
+        // 8. first_chunk_id
+        let mut expected_cid = 0u32;
+        for e in &mut frames {
+            let delta = zigzag_decode_i64(read_varint_u64(buf, &mut pos)?);
+            let next = i64::from(expected_cid)
+                .checked_add(delta)
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or(FormatError::Corrupt {
+                    reason: "pack TOC first_chunk_id out of u32 range",
+                })?;
+            e.first_chunk_id = next;
+            expected_cid = next.wrapping_add(e.chunk_count);
+        }
+        // 9. filter_off
+        for e in &mut frames {
+            e.filter_off = read_varint_u32(buf, &mut pos)?;
+        }
+        // 10. filter_len
+        for e in &mut frames {
+            e.filter_len = read_varint_u32(buf, &mut pos)?;
+        }
+        // 11. crc32c
+        let crc_bytes_len = frame_count
+            .checked_mul(4)
+            .ok_or(FormatError::BoundsExceeded {
+                reason: "pack frame CRC column size overflow",
+            })?;
+        let crc_col = read_soa_u8_col(buf, &mut pos, crc_bytes_len)?;
+        let (crc_chunks, _) = crc_col.as_chunks::<4>();
+        for (e, chunk) in frames.iter_mut().zip(crc_chunks) {
+            e.crc32c = u32::from_le_bytes(*chunk);
+        }
+    }
+
+    if chunk_count > 0 {
+        // 1. frame_id
+        let mut prev_frame_id = 0u32;
+        for c in &mut chunks {
+            let delta = zigzag_decode_i64(read_varint_u64(buf, &mut pos)?);
+            let fid = i64::from(prev_frame_id)
+                .checked_add(delta)
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or(FormatError::Corrupt {
+                    reason: "pack TOC frame_id out of u32 range",
+                })?;
+            c.frame_id = fid;
+            prev_frame_id = fid;
+        }
+        // 2. raw_len
+        for c in &mut chunks {
+            let raw_len = read_varint_u32(buf, &mut pos)?;
+            if (raw_len as usize) > MAX_FRAME_RAW_BYTES {
+                return Err(FormatError::BoundsExceeded {
+                    reason: "chunk raw_len exceeds MAX_FRAME_RAW_BYTES",
+                });
+            }
+            c.raw_len = raw_len;
+        }
+        // 3. offset_in_frame
+        let mut prev_frame_id = 0u32;
+        let mut prev_end = 0u32;
+        for (i, c) in chunks.iter_mut().enumerate() {
+            let expected_off_in_frame = if i > 0 && c.frame_id == prev_frame_id {
+                prev_end
+            } else {
+                0u32
+            };
+            let delta = zigzag_decode_i64(read_varint_u64(buf, &mut pos)?);
+            let off = i64::from(expected_off_in_frame)
+                .checked_add(delta)
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or(FormatError::Corrupt {
+                    reason: "pack TOC offset_in_frame out of u32 range",
+                })?;
+            c.offset_in_frame = off;
+            prev_frame_id = c.frame_id;
+            prev_end = off.wrapping_add(c.raw_len);
+        }
+    }
+
+    if pos != buf.len() {
+        return Err(FormatError::Corrupt {
+            reason: "trailing bytes in SoA pack TOC",
+        });
+    }
+
+    Ok((frames, chunks))
 }
 
 /// 12-byte `.ctpk` Chunk Location Entry.
@@ -5339,7 +5627,7 @@ mod tests {
 
         let pps = PackPostscript {
             toc_stored_len: 200,
-            toc_raw_len: 2 * FRAME_ENTRY_LEN as u32 + 5 * CHUNK_LOC_LEN as u32,
+            toc_raw_len: 2 * SOA_FRAME_ENTRY_MIN_BYTES as u32 + 5 * SOA_CHUNK_LOC_MIN_BYTES as u32,
             format_version: FORMAT_VERSION,
             flags: PACK_FLAG_TOC_LZ4 | PACK_FLAG_HAS_TRIGRAM | PACK_FLAG_HAS_POSTING,
             required_features: 0,
@@ -5435,10 +5723,6 @@ mod tests {
             filter_len: 1024,
             crc32c: 0xabcd_ef01,
         };
-        let frame_bytes = frame.encode();
-        assert_eq!(frame_bytes.len(), 40);
-        assert_eq!(FrameEntry::decode(&frame_bytes).unwrap(), frame);
-
         let chunk = ChunkLoc {
             frame_id: 3,
             offset_in_frame: 2048,
@@ -5447,6 +5731,12 @@ mod tests {
         let chunk_bytes = chunk.encode();
         assert_eq!(chunk_bytes.len(), 12);
         assert_eq!(ChunkLoc::decode(&chunk_bytes).unwrap(), chunk);
+
+        let toc_bytes = encode_pack_toc_soa(&[frame], &[chunk]).unwrap();
+        assert_eq!(
+            decode_pack_toc_soa(&toc_bytes, 1, 1).unwrap(),
+            (vec![frame], vec![chunk])
+        );
 
         let lazy = LazyIndexEntry {
             kind: LazyIndexKind::NarrowTrigram,
@@ -5819,7 +6109,7 @@ mod tests {
             Err(FormatError::BoundsExceeded { .. })
         ));
 
-        // 6. FrameEntry::stored_len > MAX_FRAME_RAW_BYTES + 1024 rejected.
+        // 6. SoA Pack TOC stored_len > MAX_FRAME_RAW_BYTES + 1024 rejected.
         let bad_frame = FrameEntry {
             offset: PACK_HEADER_LEN as u64,
             stored_len: (MAX_FRAME_RAW_BYTES + 1025) as u32,
@@ -5832,10 +6122,10 @@ mod tests {
             filter_off: 0,
             filter_len: 0,
             crc32c: 0,
-        }
-        .encode();
+        };
+        let bad_toc = encode_pack_toc_soa(&[bad_frame], &[]).unwrap();
         assert!(matches!(
-            FrameEntry::decode(&bad_frame),
+            decode_pack_toc_soa(&bad_toc, 1, 0),
             Err(FormatError::BoundsExceeded { .. })
         ));
 
@@ -6423,24 +6713,28 @@ mod tests {
             filter_len: 0,
             crc32c: 0,
         };
+        let bad_flags_toc = encode_pack_toc_soa(
+            &[FrameEntry {
+                flags: 0x02,
+                ..base_fe
+            }],
+            &[],
+        )
+        .unwrap();
         assert!(matches!(
-            FrameEntry::decode(
-                &FrameEntry {
-                    flags: 0x02,
-                    ..base_fe
-                }
-                .encode()
-            ),
+            decode_pack_toc_soa(&bad_flags_toc, 1, 0),
             Err(FormatError::Corrupt { .. })
         ));
+        let bad_dict_toc = encode_pack_toc_soa(
+            &[FrameEntry {
+                dict_id: 1,
+                ..base_fe
+            }],
+            &[],
+        )
+        .unwrap();
         assert!(matches!(
-            FrameEntry::decode(
-                &FrameEntry {
-                    dict_id: 1,
-                    ..base_fe
-                }
-                .encode()
-            ),
+            decode_pack_toc_soa(&bad_dict_toc, 1, 0),
             Err(FormatError::Corrupt { .. })
         ));
 
@@ -8137,6 +8431,324 @@ mod tests {
         .encode();
         assert!(matches!(
             Postscript::decode(&bad_ps),
+            Err(FormatError::Corrupt { .. })
+        ));
+    }
+
+    #[test]
+    fn pack_toc_soa_roundtrip_contiguous_non_contiguous_aliased_and_corrupt() {
+        // 1. Empty pack (0 frames, 0 chunks).
+        let empty = encode_pack_toc_soa(&[], &[]).unwrap();
+        assert!(empty.is_empty());
+        assert_eq!(decode_pack_toc_soa(&empty, 0, 0).unwrap(), (vec![], vec![]));
+        assert!(matches!(
+            decode_pack_toc_soa(&[0u8], 0, 0),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // 2. Contiguous multi-frame pack.
+        let f0 = FrameEntry {
+            offset: PACK_HEADER_LEN as u64,
+            stored_len: 100,
+            raw_len: 300,
+            codec: Codec::Zstd,
+            flags: PACK_FRAME_FLAG_USES_DICT,
+            dict_id: 0,
+            first_chunk_id: 0,
+            chunk_count: 2,
+            filter_off: 0,
+            filter_len: 0,
+            crc32c: 0x1122_3344,
+        };
+        let f1 = FrameEntry {
+            offset: PACK_HEADER_LEN as u64 + PACK_FRAME_HEADER_LEN as u64 + 100,
+            stored_len: 200,
+            raw_len: 500,
+            codec: Codec::Lz4,
+            flags: 0,
+            dict_id: 0,
+            first_chunk_id: 2,
+            chunk_count: 2,
+            filter_off: 128,
+            filter_len: 64,
+            crc32c: 0x5566_7788,
+        };
+        let c_contig = vec![
+            ChunkLoc {
+                frame_id: 0,
+                offset_in_frame: 0,
+                raw_len: 150,
+            },
+            ChunkLoc {
+                frame_id: 0,
+                offset_in_frame: 150,
+                raw_len: 150,
+            },
+            ChunkLoc {
+                frame_id: 1,
+                offset_in_frame: 0,
+                raw_len: 250,
+            },
+            ChunkLoc {
+                frame_id: 1,
+                offset_in_frame: 250,
+                raw_len: 250,
+            },
+        ];
+        let contig_bytes = encode_pack_toc_soa(&[f0, f1], &c_contig).unwrap();
+        assert_eq!(
+            decode_pack_toc_soa(&contig_bytes, 2, 4).unwrap(),
+            (vec![f0, f1], c_contig)
+        );
+
+        // 3. Non-contiguous / gap-padded frames + out-of-order / swapped ChunkLocs + aliased offset_in_frame = 0.
+        let gap_f0 = FrameEntry {
+            offset: 128,
+            stored_len: 50,
+            raw_len: 100,
+            codec: Codec::None,
+            flags: 0,
+            dict_id: 0,
+            first_chunk_id: 5,
+            chunk_count: 2,
+            filter_off: 0,
+            filter_len: 0,
+            crc32c: 1,
+        };
+        let gap_f1 = FrameEntry {
+            offset: 1024,
+            stored_len: 80,
+            raw_len: 200,
+            codec: Codec::Zstd,
+            flags: PACK_FRAME_FLAG_USES_DICT,
+            dict_id: 3,
+            first_chunk_id: 1,
+            chunk_count: 2,
+            filter_off: 0,
+            filter_len: 0,
+            crc32c: 2,
+        };
+        let odd_chunks = vec![
+            ChunkLoc {
+                frame_id: 1,
+                offset_in_frame: 20,
+                raw_len: 80,
+            },
+            ChunkLoc {
+                frame_id: 0,
+                offset_in_frame: 0,
+                raw_len: 100,
+            },
+            ChunkLoc {
+                frame_id: 0,
+                offset_in_frame: 0,
+                raw_len: 100,
+            },
+        ];
+        let odd_bytes = encode_pack_toc_soa(&[gap_f0, gap_f1], &odd_chunks).unwrap();
+        assert_eq!(
+            decode_pack_toc_soa(&odd_bytes, 2, 3).unwrap(),
+            (vec![gap_f0, gap_f1], odd_chunks)
+        );
+
+        // 4. Truncated buffer (< min_bytes) rejected cleanly without OOM.
+        assert!(matches!(
+            decode_pack_toc_soa(&[0u8; SOA_FRAME_ENTRY_MIN_BYTES - 1], 1, 0),
+            Err(FormatError::Corrupt { .. })
+        ));
+        assert!(matches!(
+            decode_pack_toc_soa(&[0u8; SOA_FRAME_ENTRY_MIN_BYTES + 2], 1, 1),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // 5. BoundsExceeded: frame stored_len, frame raw_len, chunk raw_len, frame_count, chunk_count.
+        let bad_stored = encode_pack_toc_soa(
+            &[FrameEntry {
+                stored_len: (MAX_FRAME_RAW_BYTES + 1025) as u32,
+                ..f0
+            }],
+            &[],
+        )
+        .unwrap();
+        assert!(matches!(
+            decode_pack_toc_soa(&bad_stored, 1, 0),
+            Err(FormatError::BoundsExceeded { .. })
+        ));
+        let bad_raw = encode_pack_toc_soa(
+            &[FrameEntry {
+                raw_len: (MAX_FRAME_RAW_BYTES + 1) as u32,
+                ..f0
+            }],
+            &[],
+        )
+        .unwrap();
+        assert!(matches!(
+            decode_pack_toc_soa(&bad_raw, 1, 0),
+            Err(FormatError::BoundsExceeded { .. })
+        ));
+        let bad_chunk_raw = encode_pack_toc_soa(
+            &[f0],
+            &[ChunkLoc {
+                frame_id: 0,
+                offset_in_frame: 0,
+                raw_len: (MAX_FRAME_RAW_BYTES + 1) as u32,
+            }],
+        )
+        .unwrap();
+        assert!(matches!(
+            decode_pack_toc_soa(&bad_chunk_raw, 1, 1),
+            Err(FormatError::BoundsExceeded { .. })
+        ));
+        assert!(matches!(
+            decode_pack_toc_soa(&[], MAX_PACK_FRAMES + 1, 0),
+            Err(FormatError::BoundsExceeded { .. })
+        ));
+        assert!(matches!(
+            decode_pack_toc_soa(&[], 0, MAX_PACK_CHUNKS + 1),
+            Err(FormatError::BoundsExceeded { .. })
+        ));
+
+        // 6. Corrupt frame flags, dict_id without USES_DICT, invalid Codec, trailing bytes.
+        let bad_flags = encode_pack_toc_soa(&[FrameEntry { flags: 0x04, ..f0 }], &[]).unwrap();
+        assert!(matches!(
+            decode_pack_toc_soa(&bad_flags, 1, 0),
+            Err(FormatError::Corrupt { .. })
+        ));
+        let bad_dict = encode_pack_toc_soa(
+            &[FrameEntry {
+                flags: 0,
+                dict_id: 2,
+                ..f0
+            }],
+            &[],
+        )
+        .unwrap();
+        assert!(matches!(
+            decode_pack_toc_soa(&bad_dict, 1, 0),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        let mut bad_codec_toc = encode_pack_toc_soa(
+            &[FrameEntry {
+                flags: 0,
+                dict_id: 0,
+                ..f0
+            }],
+            &[],
+        )
+        .unwrap();
+        // Frame columns for 1 frame: stored_len(100:1B), offset(0:1B), raw_len(300:2B), codec(index 4).
+        bad_codec_toc[4] = 250;
+        assert!(matches!(
+            decode_pack_toc_soa(&bad_codec_toc, 1, 0),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        let mut trailing = contig_bytes;
+        trailing.push(0xAA);
+        assert!(matches!(
+            decode_pack_toc_soa(&trailing, 2, 4),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // 7. i64::MAX zigzag delta overflow on first_chunk_id, frame_id, and offset_in_frame.
+        // Build a minimal 1-frame 0-chunk TOC with first_chunk_id delta = i64::MAX.
+        let mut bad_fcid = Vec::new();
+        write_varint_u32(&mut bad_fcid, 1); // stored_len
+        write_varint_u64(&mut bad_fcid, zigzag_encode_i64(0)); // offset
+        write_varint_u32(&mut bad_fcid, 1); // raw_len
+        bad_fcid.push(Codec::None as u8); // codec
+        bad_fcid.push(0); // flags
+        write_varint_u32(&mut bad_fcid, 0); // dict_id
+        write_varint_u32(&mut bad_fcid, 1); // chunk_count
+        write_varint_u64(&mut bad_fcid, zigzag_encode_i64(i64::MAX)); // first_chunk_id overflow
+        write_varint_u32(&mut bad_fcid, 0); // filter_off
+        write_varint_u32(&mut bad_fcid, 0); // filter_len
+        bad_fcid.extend_from_slice(&0u32.to_le_bytes()); // crc32c
+        assert!(matches!(
+            decode_pack_toc_soa(&bad_fcid, 1, 0),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // Build a minimal 1-frame 1-chunk TOC with chunk frame_id delta = i64::MAX.
+        let single_f = FrameEntry {
+            flags: 0,
+            dict_id: 0,
+            chunk_count: 1,
+            ..f0
+        };
+        let base_f_bytes = encode_pack_toc_soa(&[single_f], &[]).unwrap();
+        let mut bad_cfid = base_f_bytes.clone();
+        write_varint_u64(&mut bad_cfid, zigzag_encode_i64(i64::MAX)); // frame_id overflow
+        write_varint_u32(&mut bad_cfid, 1); // raw_len
+        write_varint_u64(&mut bad_cfid, zigzag_encode_i64(0)); // offset_in_frame
+        assert!(matches!(
+            decode_pack_toc_soa(&bad_cfid, 1, 1),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // Build a minimal 1-frame 1-chunk TOC with chunk offset_in_frame delta = i64::MAX.
+        let mut bad_coff = base_f_bytes;
+        write_varint_u64(&mut bad_coff, zigzag_encode_i64(0)); // frame_id
+        write_varint_u32(&mut bad_coff, 1); // raw_len
+        write_varint_u64(&mut bad_coff, zigzag_encode_i64(i64::MAX)); // offset_in_frame overflow
+        assert!(matches!(
+            decode_pack_toc_soa(&bad_coff, 1, 1),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // 8. PackPostscript::decode rejects toc_raw_len < min_toc_raw and non-zero toc_raw_len on empty pack.
+        let empty_bad_pps = PackPostscript {
+            toc_stored_len: (PACK_POSTSCRIPT_LEN + 1) as u32,
+            toc_raw_len: 1,
+            format_version: FORMAT_VERSION,
+            flags: 0,
+            required_features: 0,
+            pack_id: [0; 16],
+            frame_count: 0,
+            chunk_count: 0,
+            hash_table_off: 0,
+            trigram_off: 0,
+            trigram_len: 0,
+            edge_table_len: 0,
+            edge_table_off: 0,
+            dict_off: 0,
+            dict_len: 0,
+            enc_envelope_offset: 0,
+            enc_envelope_len: 0,
+            posting_len: 0,
+            toc_crc32c: 0,
+        }
+        .encode();
+        assert!(matches!(
+            PackPostscript::decode(&empty_bad_pps),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        let too_small_pps = PackPostscript {
+            toc_stored_len: (PACK_POSTSCRIPT_LEN + SOA_FRAME_ENTRY_MIN_BYTES - 1) as u32,
+            toc_raw_len: (SOA_FRAME_ENTRY_MIN_BYTES - 1) as u32,
+            format_version: FORMAT_VERSION,
+            flags: 0,
+            required_features: 0,
+            pack_id: [0; 16],
+            frame_count: 1,
+            chunk_count: 0,
+            hash_table_off: 0,
+            trigram_off: 0,
+            trigram_len: 0,
+            edge_table_len: 0,
+            edge_table_off: 0,
+            dict_off: 0,
+            dict_len: 0,
+            enc_envelope_offset: 0,
+            enc_envelope_len: 0,
+            posting_len: 0,
+            toc_crc32c: 0,
+        }
+        .encode();
+        assert!(matches!(
+            PackPostscript::decode(&too_small_pps),
             Err(FormatError::Corrupt { .. })
         ));
     }

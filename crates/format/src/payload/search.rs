@@ -11235,7 +11235,7 @@ mod tests {
 
     #[test]
     fn non_contiguous_chunk_loc_frame_id_sets_flag_false_and_avoids_false_negatives() {
-        use crate::format::{FRAME_ENTRY_LEN, PACK_POSTSCRIPT_LEN};
+        use crate::format::{PACK_POSTSCRIPT_LEN, encode_pack_toc_soa};
 
         let opts = PackWriteOptions {
             codec: test_codec(),
@@ -11289,12 +11289,11 @@ mod tests {
         let ps_orig = *orig_pack.postscript();
         let toc_start = pack_bytes.len() - ps_orig.toc_stored_len as usize;
         let mut crafted = pack_bytes[..toc_start].to_vec();
-        let mut new_toc = Vec::with_capacity(2 * FRAME_ENTRY_LEN + 2 * 12);
-        for f in &orig_pack.toc().frames {
-            new_toc.extend_from_slice(&f.encode());
-        }
-        new_toc.extend_from_slice(&orig_pack.toc().chunks[1].encode());
-        new_toc.extend_from_slice(&orig_pack.toc().chunks[0].encode());
+        let new_toc = encode_pack_toc_soa(
+            &orig_pack.toc().frames,
+            &[orig_pack.toc().chunks[1], orig_pack.toc().chunks[0]],
+        )
+        .unwrap();
         let new_crc = crc32c::crc32c(&new_toc);
         crafted.extend_from_slice(&new_toc);
 

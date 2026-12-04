@@ -2003,8 +2003,8 @@ mod tests {
         let erased_secret_0b = format!("ERASED_PII_MARKER_GAMMA_{}", "w".repeat(8_168));
         let erased_secret_1 = format!("ERASED_PII_MARKER_BETA_{}", "y".repeat(8_000));
         let shared_keep = format!("SHARED_SURVIVING_SYSTEM_PROMPT_{}", "s".repeat(8_160));
-        let live_frame2_a = format!("LIVE_VERBATIM_FRAME_A_{}", "z".repeat(8_000));
-        let live_frame2_b = format!("LIVE_VERBATIM_FRAME_B_{}", "q".repeat(8_160));
+        let live_frame2_a = format!("LIVE_VERBATIM_FRAME_A_{}", "z".repeat(4_000));
+        let live_frame2_b = format!("LIVE_VERBATIM_FRAME_B_{}", "q".repeat(400));
         let inline_erased = "ERASED_INLINE_SECRET_999";
 
         let mut opts = test_spans_write_options(WriteProfile::L1Compact);
@@ -2036,13 +2036,20 @@ mod tests {
         }
 
         // File B (100% surviving rows, referencing pack Frame 2 -> untouched rows, BUT references rewritten pack!)
-        let batch_b = build_gdpr_batch(
-            &schema,
-            &[
-                ("user_keep_2", "span_4", &live_frame2_a),
-                ("user_keep_2", "span_4b", &live_frame2_b),
-            ],
-        );
+        // Use enough >256 B external chunks inside Frame 2 (< 16 KiB total) so the SoA Pack TOC
+        // exceeds `compress_guarded`'s 16-byte savings floor in both source and rewritten packs.
+        let live_frame2_extras: Vec<String> = (0..18)
+            .map(|k| format!("LIVE_VERBATIM_FRAME_X_{k:02}_{}", "q".repeat(400)))
+            .collect();
+        let mut b_rows: Vec<(&str, &str, &str)> = vec![
+            ("user_keep_2", "span_4", &live_frame2_a),
+            ("user_keep_2", "span_4b", &live_frame2_b),
+        ];
+        let b_names: Vec<String> = (0..18).map(|k| format!("span_4x_{k:02}")).collect();
+        for (name, val) in b_names.iter().zip(live_frame2_extras.iter()) {
+            b_rows.push(("user_keep_2", name, val));
+        }
+        let batch_b = build_gdpr_batch(&schema, &b_rows);
         let mut file_b_bytes = Vec::new();
         {
             let mut wb = CetraWriter::new(
@@ -2210,7 +2217,7 @@ mod tests {
                     crate::types::ScalarValue::Utf8(shared_keep.clone())
                 );
             } else if rw.file_id == "file_b" {
-                assert_eq!(batches[0].num_rows(), 2);
+                assert_eq!(batches[0].num_rows(), 20);
                 assert_eq!(
                     batches[0].column(2).unwrap().get_scalar(0).unwrap(),
                     crate::types::ScalarValue::Utf8(live_frame2_a.clone())
@@ -2219,6 +2226,12 @@ mod tests {
                     batches[0].column(2).unwrap().get_scalar(1).unwrap(),
                     crate::types::ScalarValue::Utf8(live_frame2_b.clone())
                 );
+                for (k, extra) in live_frame2_extras.iter().enumerate() {
+                    assert_eq!(
+                        batches[0].column(2).unwrap().get_scalar(2 + k).unwrap(),
+                        crate::types::ScalarValue::Utf8(extra.clone())
+                    );
+                }
             }
         }
 
@@ -2761,7 +2774,7 @@ mod tests {
     ) -> Vec<u8> {
         use crate::format::{
             FORMAT_VERSION, FrameEntry, PACK_HEADER_LEN, PACK_POSTSCRIPT_LEN, PackHeader,
-            PackPostscript, write_framed_pack_frame,
+            PackPostscript, encode_pack_toc_soa, write_framed_pack_frame,
         };
 
         let mut buf = vec![0u8; PACK_HEADER_LEN];
@@ -2799,13 +2812,7 @@ mod tests {
             off
         };
 
-        let mut toc_raw = Vec::new();
-        for f in &frame_entries {
-            toc_raw.extend_from_slice(&f.encode());
-        }
-        for c in chunks {
-            toc_raw.extend_from_slice(&c.encode());
-        }
+        let toc_raw = encode_pack_toc_soa(&frame_entries, chunks).unwrap();
         let toc_crc32c = crc32c::crc32c(&toc_raw);
         let toc_stored_len = (toc_raw.len() + PACK_POSTSCRIPT_LEN) as u32;
         buf.extend_from_slice(&toc_raw);
