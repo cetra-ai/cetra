@@ -259,7 +259,10 @@ function answerComponents(onAsk: ((question: string) => void) | undefined): Comp
             type="button"
             disabled={onAsk === undefined}
             onClick={() => onAsk?.(question)}
-            className={cn(LINK_CLASS, "disabled:no-underline disabled:opacity-60")}
+            className={cn(
+              LINK_CLASS,
+              "enabled:cursor-pointer disabled:no-underline disabled:opacity-60",
+            )}
           >
             {children}
           </button>
@@ -319,6 +322,7 @@ function Actions({
             variant={variant}
             size="sm"
             disabled={onAsk === undefined}
+            className="enabled:cursor-pointer"
             onClick={() => onAsk?.(action.question)}
           >
             {action.label}
