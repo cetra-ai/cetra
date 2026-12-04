@@ -1,7 +1,7 @@
-import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { CircleCheck, Loader2 } from "lucide-react";
+import { useEffect } from "react";
 import { api } from "@/api/client";
 import { projectRef } from "@/api/project-ref";
 import { AuthLayout } from "@/components/auth/auth-layout";

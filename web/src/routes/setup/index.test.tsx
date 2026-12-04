@@ -5,8 +5,8 @@ import { expect, it } from "vitest";
 import { NO_SIGN_IN_METHOD } from "@/components/auth/messages";
 import { ONBOARDING_POLL_MS, setOnboardingPollMs } from "@/components/onboarding/poll";
 import { WAITING_LINE } from "@/components/onboarding/snippets";
-import { server } from "@/mocks/node";
 import { readWaitingProject } from "@/lib/waiting-project";
+import { server } from "@/mocks/node";
 import { problemResponse } from "@/test/problem";
 import { renderApp } from "@/test/render";
 import tracesFixture from "../../../../fixtures/api/responses/traces.json";
@@ -369,9 +369,7 @@ it("remembers the new project as the waiting project", async () => {
 it("clears the waiting project when the first trace is received", async () => {
   needsSetup();
   setupAnswers(() => HttpResponse.json(setupResponse, { status: 201 }));
-  server.use(
-    http.get("/api/v1/projects/:project/traces", () => HttpResponse.json(tracesFixture)),
-  );
+  server.use(http.get("/api/v1/projects/:project/traces", () => HttpResponse.json(tracesFixture)));
   const { user } = await renderApp("/setup?token=tok123");
   await fillForm(user);
   await submit(user);

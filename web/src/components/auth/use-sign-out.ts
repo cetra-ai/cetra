@@ -3,8 +3,8 @@ import { useNavigate } from "@tanstack/react-router";
 import { clearUserData } from "@/api/auth";
 import { $api } from "@/api/client";
 import { meQuery } from "@/api/queries";
-import type { Schema } from "@/api/types";
 import { setSigningOut } from "@/api/session";
+import type { Schema } from "@/api/types";
 import { clearWaitingProject } from "@/lib/waiting-project";
 
 /** POST /api/auth/logout, then /login?signed_out=1, which never starts a provider (D-S-6). A failed logout still leaves the page. */
