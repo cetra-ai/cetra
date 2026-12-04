@@ -82,3 +82,16 @@ describe("demoFetch", () => {
     ).rejects.toMatchObject({ name: "AbortError" });
   });
 });
+
+describe("demoFetch links", () => {
+  it("points the support story answer's links at the Demo org", async () => {
+    const response = await demoFetch(
+      new Request(
+        `${ORIGIN}/api/v1/projects/demo%2Fsupport-bot/assistant/conversations/01900000-0000-7000-8000-000000570801`,
+      ),
+    );
+    const text = JSON.stringify(await response.json());
+    expect(text).toContain("(/demo/support-bot/traces?");
+    expect(text).not.toContain("/{org}/");
+  });
+});

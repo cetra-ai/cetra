@@ -36,12 +36,12 @@ function UserBubble({ text, context }: { text: string; context?: Record<string, 
         {text}
       </div>
       {chips.length > 0 ? (
-        <ul aria-label="Context of this question" className="flex flex-wrap justify-end gap-1">
+        <ul
+          aria-label="Context of this question"
+          className="flex flex-wrap justify-end gap-x-2 text-caption text-muted-foreground/80"
+        >
           {chips.map(([key, value]) => (
-            <li
-              key={key}
-              className="rounded-sm border px-1.5 py-0.5 text-caption text-muted-foreground"
-            >
+            <li key={key}>
               {key}: {chipValue(value)}
             </li>
           ))}
@@ -56,11 +56,13 @@ function AssistantBubbleView({
   project,
   bubble,
   rate,
+  onAsk,
 }: {
   org: string;
   project: string;
   bubble: AssistantBubble;
   rate: Rate;
+  onAsk?: (question: string) => void;
 }) {
   const feedbackSeq = bubble.feedbackSeq;
   return (
@@ -68,7 +70,7 @@ function AssistantBubbleView({
       {bubble.blocks.map((block, index) => {
         if (block.type === "text") {
           // biome-ignore lint/suspicious/noArrayIndexKey: blocks only append, so a text block keeps its index
-          return <AnswerMarkdown key={`text-${index}`} text={block.text} />;
+          return <AnswerMarkdown key={`text-${index}`} text={block.text} onAsk={onAsk} />;
         }
         if (block.type === "step") {
           return <ToolStep key={`step-${block.step.id}`} step={block.step} />;
@@ -84,42 +86,47 @@ function AssistantBubbleView({
       {bubble.status === "failed" ? (
         <p className="text-caption text-destructive">This answer failed.</p>
       ) : null}
-      {bubble.status === "complete" && feedbackSeq !== undefined ? (
-        <div className="flex items-center gap-1">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Thumbs up"
-            aria-pressed={bubble.feedback === "up"}
-            onClick={() => {
-              rate(feedbackSeq, bubble.feedback === "up" ? null : "up");
-            }}
-          >
-            <ThumbsUp />
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Thumbs down"
-            aria-pressed={bubble.feedback === "down"}
-            onClick={() => {
-              rate(feedbackSeq, bubble.feedback === "down" ? null : "down");
-            }}
-          >
-            <ThumbsDown />
-          </Button>
+      {(bubble.status === "complete" && feedbackSeq !== undefined) ||
+      bubble.traceId !== undefined ? (
+        <div className="flex items-center gap-1 text-muted-foreground">
+          {bubble.status === "complete" && feedbackSeq !== undefined ? (
+            <>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Thumbs up"
+                aria-pressed={bubble.feedback === "up"}
+                onClick={() => {
+                  rate(feedbackSeq, bubble.feedback === "up" ? null : "up");
+                }}
+              >
+                <ThumbsUp />
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Thumbs down"
+                aria-pressed={bubble.feedback === "down"}
+                onClick={() => {
+                  rate(feedbackSeq, bubble.feedback === "down" ? null : "down");
+                }}
+              >
+                <ThumbsDown />
+              </Button>
+            </>
+          ) : null}
+          {bubble.traceId !== undefined ? (
+            <Link
+              to="/$org/$project/traces/$traceId"
+              params={{ org, project, traceId: bubble.traceId }}
+              className="ml-1 w-fit text-caption text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+            >
+              View trace
+            </Link>
+          ) : null}
         </div>
-      ) : null}
-      {bubble.traceId !== undefined ? (
-        <Link
-          to="/$org/$project/traces/$traceId"
-          params={{ org, project, traceId: bubble.traceId }}
-          className="w-fit text-caption text-primary underline underline-offset-2"
-        >
-          View trace
-        </Link>
       ) : null}
     </div>
   );
@@ -135,6 +142,7 @@ export function Transcript({
   conversationId,
   bubbles,
   empty,
+  onAsk,
 }: {
   org: string;
   project: string;
@@ -142,6 +150,8 @@ export function Transcript({
   bubbles: Bubble[];
   /** Shown while the chat has no messages. */
   empty: ReactNode;
+  /** Sends an answer's `ask:` follow-up question; undefined while one cannot be sent. */
+  onAsk?: (question: string) => void;
 }) {
   const ref = projectRef(org, project);
   const queryClient = useQueryClient();
@@ -202,6 +212,7 @@ export function Transcript({
               project={project}
               bubble={bubble}
               rate={rate}
+              onAsk={onAsk}
             />
           ),
         )

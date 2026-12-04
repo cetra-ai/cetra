@@ -10,7 +10,7 @@ use std::time::Duration;
 
 /// The system prompt (D-AS-13) and its version, recorded on every turn trace.
 pub(crate) const SYSTEM_PROMPT: &str = include_str!("prompt.md");
-pub(crate) const PROMPT_VERSION: &str = "1";
+pub(crate) const PROMPT_VERSION: &str = "2";
 
 use tokio::task::JoinHandle;
 

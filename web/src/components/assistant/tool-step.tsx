@@ -86,10 +86,11 @@ export function ToolStep({ step }: { step: Step }) {
   const ref = projectRef(org, project);
   const sqlReason = sqlTabsFullReason(ref);
   return (
-    <details className="rounded-md border bg-surface text-body">
-      <summary className="flex cursor-pointer items-center gap-2 px-2.5 py-1.5">
+    // Closed, the step is a small pill; open, it takes the answer's width.
+    <details className="group w-fit max-w-full rounded-full border bg-surface text-caption open:w-full open:rounded-md open:text-body">
+      <summary className="flex cursor-pointer items-center gap-1.5 px-2.5 py-0.5 group-open:py-1.5">
         <StatusIcon result={step.result} />
-        <span className="font-medium">{label}</span>
+        <span className="font-medium text-foreground/85">{label}</span>
         <span className="text-muted-foreground">{summaryOf(step.result)}</span>
       </summary>
       <div className="flex flex-col gap-2 border-t p-2.5">
