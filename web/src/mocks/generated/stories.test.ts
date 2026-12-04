@@ -770,6 +770,7 @@ it("gives every story queue its own score fields", () => {
     "01900000-0000-7000-8000-000000570610",
     "01900000-0000-7000-8000-000000570611",
     "01900000-0000-7000-8000-000000570612",
+    "01900000-0000-7000-8000-000000570613",
   ]);
   expect(
     STORY_SCORE_DEFINITIONS.filter((definition) => definition.data_type === "categorical").map(

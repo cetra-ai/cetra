@@ -29,7 +29,7 @@ export type EmbedChildMessage =
     };
 
 /** Single-pane embed focus modes accepted on specific routes in embed mode. */
-export type EmbedFocus = "conversation" | "transcript" | "chat" | "table" | "tree";
+export type EmbedFocus = "conversation" | "transcript" | "table" | "tree";
 
 /**
  * Compile-time guard: true only in `demo` builds and local dev/test runs (`MODE !== "server"`).

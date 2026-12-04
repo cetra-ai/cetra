@@ -1,12 +1,9 @@
-import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link, notFound } from "@tanstack/react-router";
 import { ChevronLeft } from "lucide-react";
 import { problemOf } from "@/api/problem";
-import { spanDetailQuery, traceDetailQuery } from "@/api/queries";
+import { traceDetailQuery } from "@/api/queries";
 import { useProject } from "@/components/shell/project-context";
-import { ChatTab } from "@/components/trace/chat-tab";
 import { TraceView } from "@/components/trace/trace-view";
-import { Skeleton } from "@/components/ui/skeleton";
 import { isEmbedMode } from "@/lib/embed";
 import { useListReturn } from "@/lib/list-return";
 import {
@@ -41,10 +38,6 @@ function TracePage() {
   const { org, project } = useProject();
   const ret = useListReturn("traces");
   const embed = isEmbedMode();
-
-  if (embed && search.focus === "chat" && search.span !== undefined) {
-    return <FocusedSpanChat traceId={traceId} spanId={search.span} />;
-  }
 
   return (
     <div className="relative h-full min-h-0 flex-1">
@@ -109,29 +102,6 @@ function TracePage() {
           }}
         />
       </div>
-    </div>
-  );
-}
-
-function FocusedSpanChat({ traceId, spanId }: { traceId: string; spanId: string }) {
-  const { org, project } = useProject();
-  const trace = useQuery(traceDetailQuery(org, project, traceId));
-  const span = useQuery(spanDetailQuery(org, project, traceId, spanId));
-
-  if (span.isPending || trace.isPending) {
-    return (
-      <div className="flex flex-col gap-2 p-3">
-        <Skeleton className="h-4 w-2/3" />
-        <Skeleton className="h-20 w-full" />
-      </div>
-    );
-  }
-  if (span.isError || trace.isError || !span.data || !trace.data) {
-    return <p className="p-3 text-body">Could not load this span</p>;
-  }
-  return (
-    <div className="h-full min-h-0 flex-1 overflow-auto p-3">
-      <ChatTab span={span.data} spans={trace.data.spans} />
     </div>
   );
 }

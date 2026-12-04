@@ -295,6 +295,7 @@ it("defines the generated scores so lists can colour them", async () => {
     ["vendor", "higher"],
     ["date", "higher"],
     ["token_budget", "higher"],
+    ["latency_budget", "higher"],
   ]);
 });
 
@@ -320,6 +321,7 @@ it("serves the story queues' score definitions after the generated ones", async 
     "01900000-0000-7000-8000-000000570610",
     "01900000-0000-7000-8000-000000570611",
     "01900000-0000-7000-8000-000000570612",
+    "01900000-0000-7000-8000-000000570613",
   ];
   const at = (id: string) => ids.indexOf(id);
   for (const id of generated) {
@@ -942,4 +944,19 @@ it("flags the coding showcase's write patch with a failing token budget check", 
   expect(onTrace.find((score) => score.name === "tests_pass")?.reason).toBe(
     "Fails once, then 48 pass on the second attempt.",
   );
+});
+
+it("fails the voice audio turn's latency budget check on the trace", async () => {
+  const dataset = createDataset({ seed: 1, now: NOW, traces: 300, profile: VOICE_PROFILE });
+  server.use(...largeHandlers(dataset, { project: "acme/voice-desk" }));
+  const traceId = "a000000000000000000000000000006e";
+  const scores = (
+    (await (await fetch(`${VOICE}/scores?trace_id=${traceId}&target=trace`)).json()) as {
+      data: Schema<"Score">[];
+    }
+  ).data;
+  const budget = scores.find((score) => score.name === "latency_budget");
+  expect(budget?.value).toEqual({ data_type: "boolean", value: false });
+  expect(budget?.source).toBe("check");
+  expect(budget?.reason).toMatch(/^\d+\.\d s turn, budget 1\.5 s\.$/);
 });

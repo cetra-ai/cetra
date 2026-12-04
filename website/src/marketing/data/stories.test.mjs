@@ -23,7 +23,7 @@ const EXPECTED = {
     support: "Each turn of a session, with its score, so the bad answer stands out.",
     coding:
       "A token-budget check flagged the call: one read_file pulled a 12,000-row fixture into the context.",
-    voice: "Hear the caller and the agent, and read what was said, in one voice turn.",
+    voice: "Hear the call, and see the availability check that took 2.9 s of a 3.5 s turn.",
     extraction: "A 200-invoice batch, with its three failed invoices at the top.",
   },
   explore: "Ask which prompt got worse, and get the numbers and the cause.",

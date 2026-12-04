@@ -87,7 +87,7 @@ export const PICTURES = [
       },
       voice: {
         alt: "A voice agent's turn in the Chat view: the caller's 3.4 s recording with its transcript, one line for the calendar check with its slots 9:30 and 11:00 and its 2.91 s, and the agent's spoken reply with its transcript.",
-        caption: "Hear the caller and the agent, and read what was said, in one voice turn.",
+        caption: "Hear the call, and see the availability check that took 2.9 s of a 3.5 s turn.",
       },
       extraction: {
         alt: "The trace list of the batch tagged batch-1119: process-invoice traces, each with its own invoice file, three failed ones at the top with the output Schema check failed twice, and a totals line of 200 traces, 3 errors and $0.48.",

@@ -748,6 +748,16 @@ export const STORY_SCORE_DEFINITIONS: Schema<"ScoreDefinition">[] = [
     created_at: DEFINED_AT,
     updated_at: DEFINED_AT,
   },
+  {
+    id: "01900000-0000-7000-8000-000000570613",
+    name: "latency_budget",
+    data_type: "boolean",
+    categories: [],
+    description: "Whether the voice turn answers within its latency budget.",
+    direction: "higher",
+    created_at: DEFINED_AT,
+    updated_at: DEFINED_AT,
+  },
 ];
 
 export const STORY_QUEUES: readonly StoryQueue[] = [

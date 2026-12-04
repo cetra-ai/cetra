@@ -56,7 +56,7 @@ export const SHOWCASE_EMBED_ROUTES = {
       path: "/acme/code-agent/traces/a0000000000000000000000000000004?mode=tree&span=0000000400000008&metrics=cost&focus=tree&collapse=000000040000000b&tab=scores",
     },
     voice: {
-      path: "/acme/voice-desk/traces/a000000000000000000000000000006e?span=0000006e00000008&focus=chat",
+      path: "/acme/voice-desk/traces/a000000000000000000000000000006e?mode=timeline&span=0000006e00000008&focus=tree&tab=chat",
     },
     extraction: {
       path: "/acme/invoice-pipeline/traces?filter=tags+%40%3E+%5B%27batch-1119%27%5D&cols=status,input,output&focus=table",
