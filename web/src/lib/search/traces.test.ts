@@ -98,14 +98,15 @@ it("keeps the trace list mode", () => {
   expect(parseTracesSearch({ mode: "chat" })).toEqual({});
 });
 
-it("keeps an embed's metric column order and drops a partial or repeated one", () => {
+it("keeps an embed's metric columns and drops a repeated or unknown one", () => {
   resetEmbedModeForTests(true);
   expect(parseTracePageSearch({ metrics: "cost,tokens,duration" })).toEqual({
     metrics: "cost,tokens,duration",
   });
   expect(metricOrderOf("cost,tokens,duration")).toEqual(["cost", "tokens", "duration"]);
   expect(metricOrderOf(undefined)).toBeUndefined();
-  expect(parseTracePageSearch({ metrics: "cost,tokens" })).toEqual({});
+  expect(parseTracePageSearch({ metrics: "cost" })).toEqual({ metrics: "cost" });
+  expect(metricOrderOf("cost")).toEqual(["cost"]);
   expect(parseTracePageSearch({ metrics: "cost,cost,duration" })).toEqual({});
   expect(parseTracePageSearch({ metrics: "cost,tokens,nope" })).toEqual({});
 });
@@ -120,4 +121,19 @@ it("keeps an embed's tree focus and ignores it outside an embed", () => {
   expect(parseTracePageSearch({ focus: "tree" })).toEqual({ focus: "tree" });
   resetEmbedModeForTests(false);
   expect(parseTracePageSearch({ focus: "tree" })).toEqual({});
+});
+
+it("keeps an embed's collapsed spans and span tab, and drops bad ones", () => {
+  resetEmbedModeForTests(true);
+  const ids = "000000040000000b,0000000400000003";
+  expect(parseTracePageSearch({ collapse: ids, tab: "scores" })).toEqual({
+    collapse: ids,
+    tab: "scores",
+  });
+  expect(parseTracePageSearch({ collapse: "nope", tab: "nope" })).toEqual({});
+  expect(parseTracePageSearch({ collapse: Array(21).fill("0000000400000003").join(",") })).toEqual(
+    {},
+  );
+  resetEmbedModeForTests(false);
+  expect(parseTracePageSearch({ collapse: ids, tab: "scores" })).toEqual({});
 });

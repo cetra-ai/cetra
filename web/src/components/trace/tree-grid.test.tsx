@@ -359,3 +359,8 @@ it("shows the metric columns in the given order", () => {
   const cells = screen.getAllByRole("gridcell");
   expect(cells.at(-1)?.textContent).toBe("2.00s");
 });
+
+it("shows only the given metric columns", () => {
+  render(gridElement(false, ["cost"]));
+  expect(screen.getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["Name", "Cost"]);
+});

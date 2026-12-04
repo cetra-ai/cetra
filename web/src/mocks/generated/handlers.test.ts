@@ -914,3 +914,21 @@ it("totals the traces the list matches", async () => {
     expect(Math.abs(totals.cost_total - cost), query).toBeLessThan(1e-9);
   }
 });
+
+it("flags the coding showcase's write patch with a failing token budget check", async () => {
+  const dataset = createDataset({ seed: 1, now: NOW, traces: 20, profile: CODING_PROFILE });
+  server.use(...largeHandlers(dataset, { project: "acme/code-agent" }));
+  const traceId = "a0000000000000000000000000000004";
+  const scoresOf = async (spanId: string) =>
+    (
+      (await (
+        await fetch(`${CODING}/scores?trace_id=${traceId}&target=span&span_id=${spanId}`)
+      ).json()) as { data: Schema<"Score">[] }
+    ).data;
+  const writePatch = await scoresOf("0000000400000008");
+  expect(writePatch.map((score) => [score.name, score.value, score.source])).toEqual([
+    ["token_budget", { data_type: "boolean", value: false }, "check"],
+  ]);
+  expect(writePatch[0]?.reason).toBe("95.4k tokens, budget 20k.");
+  expect(await scoresOf("0000000400000002")).toEqual([]);
+});

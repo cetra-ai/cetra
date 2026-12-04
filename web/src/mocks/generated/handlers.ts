@@ -646,6 +646,8 @@ function oneSpan(
 
 const SUPPORT_HERO_TRACE_ID = "a0000000000000000000000000000003";
 const SUPPORT_HERO_ERROR_TRACE_ID = "a000000000000000000000000000000b";
+/** The coding showcase (`CODING_SHOWCASE`): its "write patch" read a whole fixture into the context. */
+const CODING_HERO_TRACE_ID = "a0000000000000000000000000000004";
 const MOCK_PROJECT_ID = "01900000-0000-7000-8000-000000000001";
 const MOCK_EVALUATOR_ID = "01900000-0000-7000-8000-000000000501";
 const MOCK_AUTHOR_ID = "01900000-0000-7000-8000-000000000101";
@@ -734,6 +736,22 @@ function listScores(dataset: Dataset, request: Request): Response | undefined {
 
   if (target !== "trace" && spanId) {
     const matchedSpan = detail.spans.find((row) => row.span.span_id === spanId)?.span;
+    if (traceId === CODING_HERO_TRACE_ID && matchedSpan?.name === "write patch") {
+      scores.push({
+        score_id: deterministicScoreId(traceId, 101),
+        project_id: MOCK_PROJECT_ID,
+        target: { type: "span", trace_id: traceId, span_id: spanId },
+        name: "token_budget",
+        value: { data_type: "boolean", value: false },
+        source: "check",
+        reason: "95.4k tokens, budget 20k.",
+        evaluator_id: MOCK_EVALUATOR_ID,
+        created_at: timestamp,
+        updated_at: timestamp,
+        ingest_time: timestamp,
+        deleted: false,
+      });
+    }
     if (
       matchedSpan &&
       (matchedSpan.name === "draft answer" ||

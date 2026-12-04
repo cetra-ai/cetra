@@ -23,17 +23,29 @@ export const TREE_METRICS = ["duration", "tokens", "cost"] as const;
 
 export type TreeMetric = (typeof TREE_METRICS)[number];
 
+/** The span panel's tabs. */
+export const SPAN_TABS = ["chat", "io", "attributes", "scores", "annotate"] as const;
+
+export type SpanTab = (typeof SPAN_TABS)[number];
+
+/** The most span ids an embed's `collapse` names. */
+const COLLAPSE_MAX = 20;
+
 /** Search params of the full trace page. The list keeps its own URL. */
 export type TracePageSearch = {
   span?: string;
   mode?: TraceMode;
   /**
-   * Embed-only focus mode: `transcript` hides TraceHeader; `tree` hides it and widens the tree;
+   * Embed-only focus mode: `transcript` hides TraceHeader; `tree` hides it too, in Tree mode;
    * `chat` renders only the span ChatTab.
    */
   focus?: EmbedFocus;
-  /** Embed-only order of the Tree mode's metric columns: all three, each once (`cost,tokens,duration`). */
+  /** Embed-only Tree mode metric columns, in order, each once (`cost` or `cost,tokens,duration`). */
   metrics?: string;
+  /** Embed-only span ids collapsed when the tree loads, comma-separated. */
+  collapse?: string;
+  /** Embed-only tab the span panel opens on. */
+  tab?: SpanTab;
 };
 
 export function parseTracePageSearch(search: Record<string, unknown>): TracePageSearch {
@@ -44,16 +56,32 @@ export function parseTracePageSearch(search: Record<string, unknown>): TracePage
     (search.focus === "transcript" || search.focus === "chat" || search.focus === "tree")
       ? search.focus
       : undefined;
-  const metrics = isEmbedMode() ? parseMetricOrder(search.metrics) : undefined;
+  const embed = isEmbedMode();
+  const metrics = embed ? parseMetricOrder(search.metrics) : undefined;
+  const collapse = embed ? parseCollapse(search.collapse) : undefined;
+  const tab = embed ? parseEnum(search.tab, SPAN_TABS) : undefined;
   return {
     ...(span ? { span } : {}),
     ...(mode ? { mode } : {}),
     ...(focus ? { focus } : {}),
     ...(metrics ? { metrics } : {}),
+    ...(collapse ? { collapse } : {}),
+    ...(tab ? { tab } : {}),
   };
 }
 
-/** A comma-separated order of the three Tree metrics, each once; anything else is dropped. */
+/** Comma-separated span ids (16 lowercase hex), at most `COLLAPSE_MAX`; anything else is dropped. */
+function parseCollapse(value: unknown): string | undefined {
+  if (typeof value !== "string") {
+    return undefined;
+  }
+  const ids = value.split(",");
+  return ids.length <= COLLAPSE_MAX && ids.every((id) => parseHex(id, 16) === id)
+    ? value
+    : undefined;
+}
+
+/** A comma-separated list of Tree metrics, each once; anything else is dropped. */
 function parseMetricOrder(value: unknown): string | undefined {
   return typeof value === "string" && metricOrderOf(value) ? value : undefined;
 }
@@ -65,11 +93,7 @@ export function metricOrderOf(value: string | undefined): TreeMetric[] | undefin
   }
   const ids = value.split(",");
   const known: ReadonlySet<string> = new Set(TREE_METRICS);
-  if (
-    ids.length !== TREE_METRICS.length ||
-    new Set(ids).size !== ids.length ||
-    !ids.every((id) => known.has(id))
-  ) {
+  if (ids.length === 0 || new Set(ids).size !== ids.length || !ids.every((id) => known.has(id))) {
     return undefined;
   }
   return ids as TreeMetric[];

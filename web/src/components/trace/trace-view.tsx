@@ -23,7 +23,7 @@ import { cn } from "@/lib/cn";
 import { isEmbedMode } from "@/lib/embed";
 import { instantNs, nsBetween } from "@/lib/format";
 import type { ListReturn } from "@/lib/list-return";
-import type { TraceMode, TreeMetric } from "@/lib/search/traces";
+import type { SpanTab, TraceMode, TreeMetric } from "@/lib/search/traces";
 import { useStream } from "@/lib/sse";
 import { insertSpan } from "@/lib/tree";
 import { useDelayedFlag } from "@/lib/use-delayed-flag";
@@ -63,7 +63,8 @@ export function TraceView({
   stacked = false,
   hideHeader = false,
   metricOrder,
-  wideTree = false,
+  initialCollapsed,
+  initialSpanTab,
 }: {
   traceId: string;
   spanId?: string;
@@ -87,8 +88,10 @@ export function TraceView({
   hideHeader?: boolean;
   /** The Tree mode's metric column order (an embed's `metrics`); the default order when missing. */
   metricOrder?: readonly TreeMetric[];
-  /** Gives the Tree mode's tree more of the width (an embed's `focus=tree`). */
-  wideTree?: boolean;
+  /** Span ids collapsed when the tree loads (an embed's `collapse`). */
+  initialCollapsed?: readonly string[];
+  /** The tab the span panel opens on (an embed's `tab`). */
+  initialSpanTab?: SpanTab;
 }) {
   const { org, project } = useProject();
   const detailOptions = traceDetailQuery(org, project, traceId);
@@ -278,6 +281,7 @@ export function TraceView({
       detached={detached}
       onAddFilter={onAddFilter}
       spans={loaded.spans}
+      initialTab={initialSpanTab}
     />
   ) : null;
 
@@ -352,7 +356,7 @@ export function TraceView({
             <div className="flex h-full min-h-0 flex-col">{transcript}</div>
           ) : (
             <SplitPane
-              name={active === "timeline" ? "trace-timeline" : wideTree ? "trace-wide" : "trace"}
+              name={active === "timeline" ? "trace-timeline" : "trace"}
               mode={stacked ? "bottom" : "split"}
               still={stacked}
               start={
@@ -370,6 +374,7 @@ export function TraceView({
                     timeline={active === "timeline"}
                     highlightedSpanIds={highlighted}
                     metricOrder={metricOrder}
+                    initialCollapsed={initialCollapsed}
                   />
                 )
               }

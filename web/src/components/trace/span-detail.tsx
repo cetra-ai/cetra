@@ -15,11 +15,11 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import { isEmbedMode } from "@/lib/embed";
+import { SPAN_TABS, type SpanTab } from "@/lib/search/traces";
 import { useDelayedFlag } from "@/lib/use-delayed-flag";
 import { STORAGE_PREFIX } from "@/product";
 
 const TAB_KEY = `${STORAGE_PREFIX}span-tab`;
-type SpanTab = "chat" | "io" | "attributes" | "scores" | "annotate";
 
 export function SpanDetail({
   traceId,
@@ -28,6 +28,7 @@ export function SpanDetail({
   detached = false,
   onAddFilter,
   spans,
+  initialTab,
 }: {
   traceId: string;
   spanId: string;
@@ -37,6 +38,8 @@ export function SpanDetail({
   onAddFilter?: (conjunct: string) => void;
   /** The trace's tree: a tool call's duration comes from its tool span. */
   spans?: readonly Schema<"TreeSpan">[];
+  /** The tab to open on (an embed's `tab`); the stored choice when missing. */
+  initialTab?: SpanTab;
 }) {
   const { org, project } = useProject();
   // The previous span's body stays on screen while the next one loads, so switching does not flash.
@@ -46,7 +49,7 @@ export function SpanDetail({
   });
   const placeholder = span.isPlaceholderData;
   const slow = useDelayedFlag(placeholder);
-  const [choice, setChoice] = useState(readStoredTab);
+  const [choice, setChoice] = useState(() => initialTab ?? readStoredTab());
   function select(value: string) {
     if (!isSpanTab(value)) return;
     setChoice(value);
@@ -160,13 +163,7 @@ function hasMessages(span: Schema<"SpanDetail">): boolean {
 }
 
 function isSpanTab(value: string): value is SpanTab {
-  return (
-    value === "chat" ||
-    value === "io" ||
-    value === "attributes" ||
-    value === "scores" ||
-    value === "annotate"
-  );
+  return (SPAN_TABS as readonly string[]).includes(value);
 }
 
 function readStoredTab(): SpanTab | null {

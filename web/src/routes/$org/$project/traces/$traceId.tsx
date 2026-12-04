@@ -55,7 +55,8 @@ function TracePage() {
           mode={search.mode}
           metricOrder={metricOrderOf(search.metrics)}
           hideHeader={embed && (search.focus === "transcript" || search.focus === "tree")}
-          wideTree={embed && search.focus === "tree"}
+          initialCollapsed={search.collapse?.split(",")}
+          initialSpanTab={search.tab}
           backLink={
             embed ? undefined : (
               <>

@@ -140,6 +140,7 @@ export function TreeGrid({
   timeline,
   highlightedSpanIds,
   metricOrder = TREE_METRICS,
+  initialCollapsed,
 }: {
   spans: readonly Schema<"TreeSpan">[];
   trace: Schema<"TraceSummary">;
@@ -152,13 +153,17 @@ export function TreeGrid({
   highlightedSpanIds?: ReadonlySet<string>;
   /** The order of the Tree mode's metric columns. */
   metricOrder?: readonly TreeMetric[];
+  /** Span ids collapsed when the tree loads, on top of the default ones. */
+  initialCollapsed?: readonly string[];
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
   const timelineRef = useRef<HTMLDivElement>(null);
   const rowsRef = useRef<HTMLDivElement>(null);
   const [timelineWidth, setTimelineWidth] = useState(480);
-  const [collapsed, setCollapsed] = useState(() => collapsedWithPath(spans, selectedSpanId));
+  const [collapsed, setCollapsed] = useState(
+    () => new Set([...collapsedWithPath(spans, selectedSpanId), ...(initialCollapsed ?? [])]),
+  );
   const [query, setQuery] = useState("");
   const [errorsOnly, setErrorsOnly] = useState(false);
   const [view, setView] = useState<TimeWindow | null>(null);

@@ -22,7 +22,7 @@ const EXPECTED = {
   trace: {
     support: "Each turn of a session, with its score, so the bad answer stands out.",
     coding:
-      "One read_file pulled a 12,000-row fixture into the context, and the next call cost 10× the others.",
+      "A token-budget check flagged the call: one read_file pulled a 12,000-row fixture into the context.",
     voice: "Hear the caller and the agent, and read what was said, in one voice turn.",
     extraction: "A 200-invoice batch, with its three failed invoices at the top.",
   },
