@@ -114,3 +114,10 @@ it("ignores the metric column order outside an embed", () => {
   resetEmbedModeForTests(false);
   expect(parseTracePageSearch({ metrics: "cost,tokens,duration" })).toEqual({});
 });
+
+it("keeps an embed's tree focus and ignores it outside an embed", () => {
+  resetEmbedModeForTests(true);
+  expect(parseTracePageSearch({ focus: "tree" })).toEqual({ focus: "tree" });
+  resetEmbedModeForTests(false);
+  expect(parseTracePageSearch({ focus: "tree" })).toEqual({});
+});

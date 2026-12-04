@@ -27,7 +27,10 @@ export type TreeMetric = (typeof TREE_METRICS)[number];
 export type TracePageSearch = {
   span?: string;
   mode?: TraceMode;
-  /** Embed-only single-pane focus mode (`transcript` hides TraceHeader; `chat` renders only the span ChatTab). */
+  /**
+   * Embed-only focus mode: `transcript` hides TraceHeader; `tree` hides it and widens the tree;
+   * `chat` renders only the span ChatTab.
+   */
   focus?: EmbedFocus;
   /** Embed-only order of the Tree mode's metric columns: all three, each once (`cost,tokens,duration`). */
   metrics?: string;
@@ -37,7 +40,8 @@ export function parseTracePageSearch(search: Record<string, unknown>): TracePage
   const span = parseHex(search.span, 16);
   const mode = parseEnum(search.mode, TRACE_MODES);
   const focus =
-    isEmbedMode() && (search.focus === "transcript" || search.focus === "chat")
+    isEmbedMode() &&
+    (search.focus === "transcript" || search.focus === "chat" || search.focus === "tree")
       ? search.focus
       : undefined;
   const metrics = isEmbedMode() ? parseMetricOrder(search.metrics) : undefined;

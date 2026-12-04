@@ -63,6 +63,7 @@ export function TraceView({
   stacked = false,
   hideHeader = false,
   metricOrder,
+  wideTree = false,
 }: {
   traceId: string;
   spanId?: string;
@@ -86,6 +87,8 @@ export function TraceView({
   hideHeader?: boolean;
   /** The Tree mode's metric column order (an embed's `metrics`); the default order when missing. */
   metricOrder?: readonly TreeMetric[];
+  /** Gives the Tree mode's tree more of the width (an embed's `focus=tree`). */
+  wideTree?: boolean;
 }) {
   const { org, project } = useProject();
   const detailOptions = traceDetailQuery(org, project, traceId);
@@ -349,7 +352,7 @@ export function TraceView({
             <div className="flex h-full min-h-0 flex-col">{transcript}</div>
           ) : (
             <SplitPane
-              name={active === "timeline" ? "trace-timeline" : "trace"}
+              name={active === "timeline" ? "trace-timeline" : wideTree ? "trace-wide" : "trace"}
               mode={stacked ? "bottom" : "split"}
               still={stacked}
               start={

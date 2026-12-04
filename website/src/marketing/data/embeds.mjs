@@ -53,7 +53,7 @@ export const SHOWCASE_EMBED_ROUTES = {
       path: "/acme/support-bot/sessions/sess-0142?focus=conversation",
     },
     coding: {
-      path: "/acme/code-agent/traces/a0000000000000000000000000000004?mode=tree&span=0000000400000008&metrics=cost,tokens,duration",
+      path: "/acme/code-agent/traces/a0000000000000000000000000000004?mode=tree&span=0000000400000008&metrics=cost,tokens,duration&focus=tree",
     },
     voice: {
       path: "/acme/voice-desk/traces/a000000000000000000000000000006e?span=0000006e00000008&focus=chat",
