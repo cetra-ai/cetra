@@ -1057,6 +1057,8 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                 .map(|k| k.sub_col_idx as usize)
                 .collect();
 
+            let mut per_key_bufs: Vec<Vec<u8>> = vec![Vec::new(); sub_col_indices.len()];
+            let mut per_key_blocks: Vec<Vec<BlockEntry>> = vec![Vec::new(); sub_col_indices.len()];
             let mut mb_residuals = Vec::new();
             let mut mb_row_counts = Vec::new();
 
@@ -1076,47 +1078,21 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                 let flat = as_flat_cow(sliced)?;
                 let shredded = shred_map(&flat, &promoted_keys)?;
 
-                for (k_idx, &sub_pidx) in sub_col_indices.iter().enumerate() {
+                for k_idx in 0..sub_col_indices.len() {
                     self.shredded_maps[s_idx].keys[k_idx].residual_count =
                         self.shredded_maps[s_idx].keys[k_idx]
                             .residual_count
                             .saturating_add(shredded.residual_counts[k_idx]);
 
-                    let (sub_codec, sub_raw) = encode_shredded_subcol_with_codec(
+                    let entry = encode_and_frame_shredded_subcol_block(
                         &shredded.sub_cols[k_idx],
                         self.options.profile,
-                    )?;
-                    let blk_off = core_offset + core_buf.len() as u64;
-                    let info = write_framed_block_adaptive(
-                        Encoding::ShreddedMap,
-                        &sub_raw,
-                        sub_codec,
                         zstd_level,
-                        114,
-                        0,
-                        core_buf,
+                        mb_first_row,
+                        mb_len,
+                        &mut per_key_bufs[k_idx],
                     )?;
-                    let absent_count = u16::try_from(
-                        mb_len.saturating_sub(shredded.sub_cols[k_idx].in_map.count_ones()),
-                    )
-                    .unwrap_or(u16::MAX);
-                    self.phys_blocks[sub_pidx].push(BlockEntry {
-                        first_row: mb_first_row,
-                        row_count: mb_len as u16,
-                        null_count: absent_count,
-                        offset: blk_off,
-                        stored_len: info.stored_len,
-                        raw_len: info.raw_len,
-                        encoding: Encoding::ShreddedMap,
-                        codec: info.codec,
-                        block_flags: 0,
-                        min_inline_len: 0,
-                        max_inline_len: 0,
-                        ext_flags: 0,
-                        reserved: [0; 2],
-                        min_inline: [0; 16],
-                        max_inline: [0; 16],
-                    });
+                    per_key_blocks[k_idx].push(entry);
                 }
 
                 let res_enc = crate::codec::encode_shredded_residual_block(
@@ -1130,6 +1106,28 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                 mb_row_counts.push(mb_len as u16);
 
                 row_off += mb_len;
+            }
+
+            // Emit all mini-blocks of each shredded sub-column contiguously per key.
+            for ((&sub_pidx, key_buf), key_blocks) in
+                sub_col_indices.iter().zip(per_key_bufs).zip(per_key_blocks)
+            {
+                let key_base = core_offset.checked_add(core_buf.len() as u64).ok_or(
+                    FormatError::BoundsExceeded {
+                        reason: "shredded map sub-column offset overflow",
+                    },
+                )?;
+                for mut blk in key_blocks {
+                    if !matches!(blk.encoding, Encoding::ConstNull | Encoding::Const) {
+                        blk.offset = blk.offset.checked_add(key_base).ok_or(
+                            FormatError::BoundsExceeded {
+                                reason: "shredded map sub-column offset overflow",
+                            },
+                        )?;
+                    }
+                    self.phys_blocks[sub_pidx].push(blk);
+                }
+                core_buf.extend_from_slice(&key_buf);
             }
 
             deferred_wide_residuals.push((logical_col, mb_residuals, mb_row_counts));
@@ -4290,6 +4288,52 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
     }
 }
 
+/// Encodes and frames one shredded map sub-column mini-block into `out`,
+/// returning its `BlockEntry` with `offset` relative to the start of `out`.
+fn encode_and_frame_shredded_subcol_block(
+    sub: &crate::codec::nested::ShreddedSubCol,
+    profile: WriteProfile,
+    zstd_level: i32,
+    mb_first_row: u32,
+    mb_len: usize,
+    out: &mut Vec<u8>,
+) -> Result<BlockEntry, FormatError> {
+    let (sub_codec, sub_raw) = encode_shredded_subcol_with_codec(sub, profile)?;
+    let blk_off = out.len() as u64;
+    let info = if profile == WriteProfile::L1Compact && sub_codec == Codec::Zstd {
+        write_framed_block_adaptive(
+            Encoding::ShreddedMap,
+            &sub_raw,
+            sub_codec,
+            zstd_level,
+            114,
+            0,
+            out,
+        )?
+    } else {
+        write_framed_block(Encoding::ShreddedMap, &sub_raw, sub_codec, zstd_level, out)?
+    };
+    let absent_count =
+        u16::try_from(mb_len.saturating_sub(sub.in_map.count_ones())).unwrap_or(u16::MAX);
+    Ok(BlockEntry {
+        first_row: mb_first_row,
+        row_count: mb_len as u16,
+        null_count: absent_count,
+        offset: blk_off,
+        stored_len: info.stored_len,
+        raw_len: info.raw_len,
+        encoding: Encoding::ShreddedMap,
+        codec: info.codec,
+        block_flags: 0,
+        min_inline_len: 0,
+        max_inline_len: 0,
+        ext_flags: 0,
+        reserved: [0; 2],
+        min_inline: [0; 16],
+        max_inline: [0; 16],
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn encode_shredded_map_to_local(
     sm: &ShreddedMapDir,
@@ -4306,7 +4350,7 @@ fn encode_shredded_map_to_local(
     let promoted_keys: Vec<String> = sm.keys.iter().map(|k| k.key.clone()).collect();
     let sub_col_indices: Vec<usize> = sm.keys.iter().map(|k| k.sub_col_idx as usize).collect();
 
-    let mut local_core_buf = Vec::new();
+    let mut per_key_bufs: Vec<Vec<u8>> = vec![Vec::new(); sub_col_indices.len()];
     let mut sub_blocks = vec![Vec::new(); sub_col_indices.len()];
     let mut residual_counts = vec![0u32; sub_col_indices.len()];
     let mut res_null_count_total = 0u32;
@@ -4328,51 +4372,18 @@ fn encode_shredded_map_to_local(
         let flat = as_flat_cow(sliced)?;
         let shredded = shred_map(&flat, &promoted_keys)?;
 
-        for (k_idx, _) in sub_col_indices.iter().enumerate() {
+        for k_idx in 0..sub_col_indices.len() {
             residual_counts[k_idx] =
                 residual_counts[k_idx].saturating_add(shredded.residual_counts[k_idx]);
-            let (sub_codec, sub_raw) =
-                encode_shredded_subcol_with_codec(&shredded.sub_cols[k_idx], profile)?;
-            let blk_off = local_core_buf.len() as u64;
-            let info = if profile == WriteProfile::L1Compact && sub_codec == Codec::Zstd {
-                write_framed_block_adaptive(
-                    Encoding::ShreddedMap,
-                    &sub_raw,
-                    sub_codec,
-                    zstd_level,
-                    114,
-                    0,
-                    &mut local_core_buf,
-                )?
-            } else {
-                write_framed_block(
-                    Encoding::ShreddedMap,
-                    &sub_raw,
-                    sub_codec,
-                    zstd_level,
-                    &mut local_core_buf,
-                )?
-            };
-            let absent_count =
-                u16::try_from(mb_len.saturating_sub(shredded.sub_cols[k_idx].in_map.count_ones()))
-                    .unwrap_or(u16::MAX);
-            sub_blocks[k_idx].push(BlockEntry {
-                first_row: mb_first_row,
-                row_count: mb_len as u16,
-                null_count: absent_count,
-                offset: blk_off,
-                stored_len: info.stored_len,
-                raw_len: info.raw_len,
-                encoding: Encoding::ShreddedMap,
-                codec: info.codec,
-                block_flags: 0,
-                min_inline_len: 0,
-                max_inline_len: 0,
-                ext_flags: 0,
-                reserved: [0; 2],
-                min_inline: [0; 16],
-                max_inline: [0; 16],
-            });
+            let entry = encode_and_frame_shredded_subcol_block(
+                &shredded.sub_cols[k_idx],
+                profile,
+                zstd_level,
+                mb_first_row,
+                mb_len,
+                &mut per_key_bufs[k_idx],
+            )?;
+            sub_blocks[k_idx].push(entry);
         }
 
         let res_enc = crate::codec::encode_shredded_residual_block(&shredded.residual, profile)?;
@@ -4395,6 +4406,24 @@ fn encode_shredded_map_to_local(
         residual_blocks.push(res_entry);
 
         row_off += mb_len;
+    }
+
+    // Emit all mini-blocks of each shredded sub-column contiguously per key.
+    let total_len: usize = per_key_bufs.iter().map(Vec::len).sum();
+    let mut local_core_buf = Vec::with_capacity(total_len);
+    for (k_idx, key_buf) in per_key_bufs.into_iter().enumerate() {
+        let key_base = local_core_buf.len() as u64;
+        for blk in &mut sub_blocks[k_idx] {
+            if !matches!(blk.encoding, Encoding::ConstNull | Encoding::Const) {
+                blk.offset =
+                    blk.offset
+                        .checked_add(key_base)
+                        .ok_or(FormatError::BoundsExceeded {
+                            reason: "shredded map sub-column offset overflow",
+                        })?;
+            }
+        }
+        local_core_buf.extend_from_slice(&key_buf);
     }
 
     Ok(EncodedShreddedMap {

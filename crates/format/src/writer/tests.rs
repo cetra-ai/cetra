@@ -5802,3 +5802,201 @@ fn finish_with_meta_matches_read_from_for_l0_and_l1() {
         assert_meta_matches(&written_meta, &disk_meta, &[]);
     }
 }
+
+#[test]
+fn shredded_map_subcolumn_mini_blocks_are_contiguous_and_multithread_bit_exact() {
+    use std::collections::HashMap;
+
+    use crate::format::BLOCK_FRAME_HEADER_LEN;
+    use crate::io::{RangeReader, SimulatedS3Config, SimulatedS3Reader};
+    use crate::reader::MapReadMode;
+
+    let schema = FormatSchema::try_new_arc(vec![FormatField::new(
+        "attrs",
+        PhysicalType::map_utf8(),
+        false,
+    )])
+    .unwrap();
+
+    let n = 24_576usize;
+    let mut offsets = Vec::with_capacity(n + 1);
+    offsets.push(0u32);
+    let mut keys: Vec<&str> = Vec::with_capacity(n * 4 + 128);
+    let mut val_storage: Vec<String> = Vec::with_capacity(n * 4 + 128);
+
+    for i in 0..n {
+        // Mix non-trivial varied strings across 4 promoted keys (`k0..k3`) plus a rare
+        // residual key (`rare_r`), keeping keys sorted per row and unique per row so
+        // `residual_count == 0` for `k0..k3`.
+        let mix = (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        if !i.is_multiple_of(5) {
+            keys.push("k0");
+            val_storage.push(format!("v0-{:05}-{:08x}", i % 512, (mix >> 16) as u32));
+        }
+        keys.push("k1");
+        val_storage.push(format!(
+            "v1-{:05}-{:016x}-padding-payload-to-exceed-tail-hint",
+            i, mix
+        ));
+        keys.push("k2");
+        val_storage.push(format!(
+            "v2-{:05}-{:016x}-padding-payload-to-exceed-tail-hint",
+            i,
+            mix.rotate_left(17)
+        ));
+        keys.push("k3");
+        val_storage.push(format!(
+            "v3-{:05}-{:016x}-padding-payload-to-exceed-tail-hint",
+            i,
+            mix.rotate_left(33)
+        ));
+        if i.is_multiple_of(250) {
+            keys.push("rare_r");
+            val_storage.push(format!("res-{i}"));
+        }
+        offsets.push(keys.len() as u32);
+    }
+
+    let map_col = DecodedColumn::Flat(
+        DecodedFlatColumn::try_new(
+            DecodedFlat::MapUtf8(Box::new(
+                MapUtf8Buffer::try_new(
+                    offsets,
+                    RawUtf8Buffer::try_from_slices(keys).unwrap(),
+                    RawUtf8Buffer::try_from_slices(val_storage.iter().map(String::as_str)).unwrap(),
+                    None,
+                )
+                .unwrap(),
+            )),
+            None,
+        )
+        .unwrap(),
+    );
+    let batch = DecodedBatch::try_new_all(Arc::clone(&schema), vec![map_col], n).unwrap();
+
+    let write_with_threads = |threads: usize| -> Vec<u8> {
+        let mut opts = WriteOptions::new(WriteProfile::L1Compact);
+        opts.write_threads = threads;
+        let mut out = Vec::new();
+        let mut w = CetraWriter::new(
+            std::io::Cursor::new(&mut out),
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        w.write_batch(&batch).unwrap();
+        w.finish().unwrap();
+        out
+    };
+
+    let bytes_1t = write_with_threads(1);
+    let bytes_4t = write_with_threads(4);
+    assert_eq!(
+        bytes_1t, bytes_4t,
+        "L1Compact ShreddedMap output must be bit-exact between 1T and 4T"
+    );
+
+    let s3 = Arc::new(
+        SimulatedS3Reader::new(
+            Arc::new(SliceReader::new(bytes_4t)),
+            SimulatedS3Config::default().with_direct_mode(0),
+        )
+        .with_remote_hint(true),
+    );
+    let reader = CetraReader::open(Arc::clone(&s3) as Arc<dyn RangeReader>, None).unwrap();
+    reader.verify_full().unwrap();
+
+    let meta = reader.meta();
+    assert_eq!(meta.rg_dir.len(), 1);
+    assert_eq!(meta.schema_meta.shredded_maps.len(), 1);
+    let sm = &meta.schema_meta.shredded_maps[0];
+    assert_eq!(sm.keys.len(), 4);
+
+    for key_entry in &sm.keys {
+        assert_eq!(key_entry.residual_count, 0);
+        let sub_pidx = key_entry.sub_col_idx as usize;
+        let blocks: Vec<_> = meta
+            .rg_blocks(sub_pidx, 0)
+            .iter()
+            .filter(|b| b.stored_len > 0)
+            .collect();
+        assert!(
+            blocks.len() >= 3,
+            "expected >= 3 non-empty mini-blocks for key {}, got {}",
+            key_entry.key,
+            blocks.len()
+        );
+        for pair in blocks.windows(2) {
+            let expected_next =
+                pair[0].offset + BLOCK_FRAME_HEADER_LEN as u64 + u64::from(pair[0].stored_len);
+            assert_eq!(
+                pair[1].offset, expected_next,
+                "sub-column {} ({}) mini-blocks must be strictly contiguous",
+                sub_pidx, key_entry.key
+            );
+        }
+    }
+
+    let k0_entry = sm
+        .keys
+        .iter()
+        .find(|k| k.key == "k0")
+        .expect("k0 must be promoted");
+    let expected_k0_bytes: u64 = meta
+        .rg_blocks(k0_entry.sub_col_idx as usize, 0)
+        .iter()
+        .filter(|b| b.stored_len > 0)
+        .map(|b| BLOCK_FRAME_HEADER_LEN as u64 + u64::from(b.stored_len))
+        .sum();
+
+    s3.reset_counters();
+    let scanned = reader
+        .scan(&ScanRequest {
+            projection: Some(vec![0]),
+            map_projections: HashMap::from([(
+                "attrs".to_owned(),
+                MapReadMode::Keys(vec!["k0".to_owned()]),
+            )]),
+            ..ScanRequest::default()
+        })
+        .unwrap();
+    assert_eq!(
+        s3.counters().gets,
+        1,
+        "all contiguous mini-blocks of k0 must be fetched in 1 single coalesced GET"
+    );
+    assert_eq!(
+        s3.counters().bytes_from_s3,
+        expected_k0_bytes,
+        "single coalesced GET must read only k0's contiguous blocks with zero gap"
+    );
+
+    let scanned_rows: usize = scanned.iter().map(DecodedBatch::num_rows).sum();
+    assert_eq!(scanned_rows, n);
+    let mut row_idx = 0usize;
+    for b in &scanned {
+        let flat_col = b.column(0).unwrap().materialize().unwrap();
+        for r in 0..b.num_rows() {
+            let ScalarValue::Map(m) = flat_col.get_scalar(r).unwrap() else {
+                panic!("expected Map scalar at row {row_idx}");
+            };
+            if row_idx.is_multiple_of(5) {
+                assert!(m.entries.is_empty(), "row {row_idx} should not have k0");
+            } else {
+                let mix = (row_idx as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                let expected_val = format!("v0-{:05}-{:08x}", row_idx % 512, (mix >> 16) as u32);
+                assert_eq!(
+                    m.entries,
+                    vec![(
+                        ScalarValue::Utf8("k0".to_owned()),
+                        ScalarValue::Utf8(expected_val),
+                    )],
+                    "row {row_idx} k0 value mismatch"
+                );
+            }
+            row_idx += 1;
+        }
+    }
+    assert_eq!(row_idx, n);
+}
