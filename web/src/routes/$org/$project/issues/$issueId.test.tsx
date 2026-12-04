@@ -161,19 +161,26 @@ it("Escape cancels a title edit without a request", async () => {
   expect(bodies).toEqual([]);
 });
 
+/** Opens the issue's "More actions" menu and returns it. */
+async function openMoreActions(user: UserEvent): Promise<HTMLElement> {
+  await user.click(await screen.findByRole("button", { name: "More actions" }));
+  return screen.findByRole("menu");
+}
+
 it("shows a viewer no state, merge or edit controls, but View traces", async () => {
   roleAs("viewer");
   serveIssue();
-  await renderApp(PAGE);
+  const { user } = await renderApp(PAGE);
 
   await screen.findByRole("heading", { name: TITLE });
   expect(screen.queryByRole("button", { name: "Resolve" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Ignore" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Merge into…" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Edit title" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Edit description" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Send to queue" })).toBeNull();
-  expect(screen.getByRole("link", { name: "View traces" })).toBeInTheDocument();
+  const menu = await openMoreActions(user);
+  expect(within(menu).queryByRole("menuitem", { name: "Merge into…" })).toBeNull();
+  expect(within(menu).queryByRole("menuitem", { name: "Send to queue" })).toBeNull();
+  expect(within(menu).getByRole("menuitem", { name: "View traces" })).toBeInTheDocument();
 });
 
 it("the merge dialog lists the other open issues of the source and posts the chosen target", async () => {
@@ -192,7 +199,9 @@ it("the merge dialog lists the other open issues of the source and posts the cho
   );
   const { user, router } = await renderApp(PAGE);
 
-  await user.click(await screen.findByRole("button", { name: "Merge into…" }));
+  await user.click(
+    within(await openMoreActions(user)).getByRole("menuitem", { name: "Merge into…" }),
+  );
   const dialog = await screen.findByRole("dialog");
   const listbox = await within(dialog).findByRole("listbox", { name: "Issues to merge into" });
   expect(within(listbox).getAllByRole("option")).toHaveLength(1);
@@ -210,7 +219,9 @@ it("View traces opens the traces filtered to the issue and the issues merged int
   serveIssue();
   const { user, router } = await renderApp(PAGE);
 
-  await user.click(await screen.findByRole("link", { name: "View traces" }));
+  await user.click(
+    within(await openMoreActions(user)).getByRole("menuitem", { name: "View traces" }),
+  );
 
   await waitFor(() => expect(router.state.location.pathname).toBe("/acme/support-bot/traces"));
   expect(router.state.location.search).toMatchObject({
@@ -230,18 +241,15 @@ it("a merged issue shows the banner to its target and no actions", async () => {
     `/acme/support-bot/issues/${OTHER_ID}`,
   );
   expect(screen.queryByRole("button", { name: "Resolve" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Merge into…" })).toBeNull();
-  expect(screen.queryByRole("link", { name: "View traces" })).toBeNull();
-  expect(screen.queryByRole("link", { name: "Create alert" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Add examples to dataset" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Send to queue" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "More actions" })).toBeNull();
 });
 
 it("shows Create alert with the issue prefilled", async () => {
   serveIssue();
-  await renderApp(PAGE);
+  const { user } = await renderApp(PAGE);
 
-  expect(await screen.findByRole("link", { name: "Create alert" })).toHaveAttribute(
+  const menu = await openMoreActions(user);
+  expect(within(menu).getByRole("menuitem", { name: "Create alert" })).toHaveAttribute(
     "href",
     `/acme/support-bot/alerts/new?metric=issue_occurrences&issue_id=${ISSUE_ID}`,
   );
@@ -251,7 +259,9 @@ it("Create alert opens the prefilled rule form", async () => {
   serveIssue();
   const { user, router } = await renderApp(PAGE);
 
-  await user.click(await screen.findByRole("link", { name: "Create alert" }));
+  await user.click(
+    within(await openMoreActions(user)).getByRole("menuitem", { name: "Create alert" }),
+  );
 
   await waitFor(() => expect(router.state.location.pathname).toBe("/acme/support-bot/alerts/new"));
   expect(await screen.findByRole("combobox", { name: "Metric" })).toHaveTextContent(
@@ -261,28 +271,31 @@ it("Create alert opens the prefilled rule form", async () => {
 
 it("shows Add examples to dataset to members", async () => {
   serveIssue();
-  await renderApp(PAGE);
+  const { user } = await renderApp(PAGE);
 
+  const menu = await openMoreActions(user);
   expect(
-    await screen.findByRole("button", { name: "Add examples to dataset" }),
+    within(menu).getByRole("menuitem", { name: "Add examples to dataset" }),
   ).toBeInTheDocument();
 });
 
 it("shows Create alert and Add examples to dataset to members only", async () => {
   roleAs("viewer");
   serveIssue();
-  await renderApp(PAGE);
+  const { user } = await renderApp(PAGE);
 
   await screen.findByRole("heading", { name: TITLE });
-  expect(screen.queryByRole("link", { name: "Create alert" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Add examples to dataset" })).toBeNull();
+  const menu = await openMoreActions(user);
+  expect(within(menu).queryByRole("menuitem", { name: "Create alert" })).toBeNull();
+  expect(within(menu).queryByRole("menuitem", { name: "Add examples to dataset" })).toBeNull();
 });
 
 it("shows Send to queue to members", async () => {
   serveIssue();
-  await renderApp(PAGE);
+  const { user } = await renderApp(PAGE);
 
-  expect(await screen.findByRole("button", { name: "Send to queue" })).toBeInTheDocument();
+  const menu = await openMoreActions(user);
+  expect(within(menu).getByRole("menuitem", { name: "Send to queue" })).toBeInTheDocument();
 });
 
 /** Serves the queues of the project for every list request. */
@@ -304,7 +317,9 @@ function captureSends(answer: JsonBodyType = addedFixture, status = 201) {
 
 /** Opens "Send to queue" and returns its dialog. */
 async function openSendDialog(user: UserEvent): Promise<HTMLElement> {
-  await user.click(await screen.findByRole("button", { name: "Send to queue" }));
+  await user.click(
+    within(await openMoreActions(user)).getByRole("menuitem", { name: "Send to queue" }),
+  );
   return screen.findByRole("dialog");
 }
 

@@ -1,4 +1,4 @@
-import { Bar, BarChart, CartesianGrid, Tooltip, XAxis, YAxis } from "recharts";
+import { Bar, BarChart, CartesianGrid, ReferenceLine, Tooltip, XAxis, YAxis } from "recharts";
 import type { Schema } from "@/api/types";
 import type { CountBucket } from "@/components/charts/count-bar-chart";
 import { AXIS_TICK, axisStyle, BAR_RADIUS, formatTick } from "@/components/charts/plot-helpers";
@@ -42,13 +42,55 @@ export function occurrenceBuckets(
   });
 }
 
-/** Occurrences of an issue per UTC day over the last 14 days, with Y-axis scale and gridlines. */
+/** A day of the chart when the issue was resolved, or when it happened again after that. */
+export type OccurrenceMark = { time: number; label: "Resolved" | "Regressed" };
+
+const MARK_COLOR: Record<OccurrenceMark["label"], string> = {
+  Resolved: "var(--status-ok)",
+  Regressed: "var(--status-error)",
+};
+
+/**
+ * The marks of `events` on the chart's days from `fromMs`: a change to `resolved` is "Resolved",
+ * a `regressed` event "Regressed", each on its UTC day. Events outside the 14 days are left out.
+ */
+export function occurrenceMarks(
+  events: readonly Pick<Schema<"IssueEvent">, "kind" | "at" | "to_value">[],
+  fromMs: number,
+): OccurrenceMark[] {
+  const toMs = fromMs + OCCURRENCE_DAYS * DAY_MS;
+  const marks: OccurrenceMark[] = [];
+  for (const event of events) {
+    const label =
+      event.kind === "regressed"
+        ? "Regressed"
+        : event.kind === "state_changed" && event.to_value === "resolved"
+          ? "Resolved"
+          : undefined;
+    const at = epochMs(event.at);
+    if (label === undefined || at === undefined || at < fromMs || at >= toMs) {
+      continue;
+    }
+    const time = Math.floor(at / DAY_MS) * DAY_MS;
+    if (!marks.some((mark) => mark.time === time && mark.label === label)) {
+      marks.push({ time, label });
+    }
+  }
+  return marks.sort((left, right) => left.time - right.time);
+}
+
+/**
+ * Occurrences of an issue per UTC day over the last 14 days, with Y-axis scale and gridlines, and
+ * a labelled line on each day of `marks` (resolved, regressed).
+ */
 export function OccurrenceChart({
   days,
   fromMs,
+  marks = [],
 }: {
   days: readonly Pick<Schema<"IssueDay">, "day" | "count">[];
   fromMs: number;
+  marks?: readonly OccurrenceMark[];
 }) {
   const zone = useTimeZone();
   const rows = occurrenceBuckets(days, fromMs);
@@ -60,7 +102,15 @@ export function OccurrenceChart({
   } satisfies ChartConfig;
 
   return (
-    <div role="img" aria-label="Occurrences per day" className="h-24 w-full select-none">
+    <div
+      role="img"
+      aria-label={
+        marks.length > 0
+          ? `Occurrences per day, ${marks.map((mark) => mark.label.toLowerCase()).join(" then ")}`
+          : "Occurrences per day"
+      }
+      className="h-24 w-full select-none"
+    >
       <ChartContainer
         config={config}
         initialDimension={{ width: 640, height: 96 }}
@@ -70,7 +120,7 @@ export function OccurrenceChart({
           data={rows}
           barCategoryGap="20%"
           maxBarSize={28}
-          margin={{ top: 6, right: 12, bottom: 0, left: 0 }}
+          margin={{ top: marks.length > 0 ? 18 : 6, right: 12, bottom: 0, left: 0 }}
           accessibilityLayer={false}
         >
           <CartesianGrid
@@ -104,6 +154,20 @@ export function OccurrenceChart({
             cursor={{ fill: "var(--muted-foreground)", fillOpacity: 0.12 }}
             content={<OccurrenceTooltip zone={zone} />}
           />
+          {marks.map((mark) => (
+            <ReferenceLine
+              key={`${mark.label}-${mark.time}`}
+              x={mark.time}
+              stroke={MARK_COLOR[mark.label]}
+              strokeDasharray="3 3"
+              label={{
+                value: mark.label,
+                position: "top",
+                fill: MARK_COLOR[mark.label],
+                fontSize: 10,
+              }}
+            />
+          ))}
           <Bar
             dataKey="count"
             fill="var(--chart-1)"

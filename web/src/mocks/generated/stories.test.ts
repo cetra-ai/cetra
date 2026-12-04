@@ -17,6 +17,7 @@ import {
   storyAlertRule,
   storyHandlers,
   storyIssue,
+  storyIssueEvents,
   storyOccurrences,
   storyQueue,
   storyQueueItem,
@@ -979,4 +980,26 @@ it("a story's detail routes are scoped to its project", async () => {
   ).json()) as Schema<"AlertRule">;
   expect(rule.id).toBe(codingRule);
   expect(rule.name).toBe(storyAlertRule(dataset, oneOf(STORY_RULES, "coding")).name);
+});
+
+it("resolves the contradiction issue, keeps it quiet, then regresses it", () => {
+  const issue = STORY_ISSUES.find((item) => item.id === "01900000-0000-7000-8000-000000570105");
+  const history = issue?.history;
+  if (issue === undefined || history === undefined) {
+    throw new Error("the contradiction issue has a history");
+  }
+  const dataset = stories[issue.story];
+  const resolvedFrom = dataset.now - history.resolvedDaysAgo * DAY_MS;
+  const regressedFrom = dataset.now - history.regressedDaysAgo * DAY_MS;
+  const { all } = expectedTraces(dataset, issue);
+  const starts = all.map((trace) => Date.parse(trace.start_time));
+  expect(starts.some((start) => start >= resolvedFrom && start < regressedFrom)).toBe(false);
+  expect(storyIssue(dataset, issue)?.regressed).toBe(true);
+
+  const events = storyIssueEvents(dataset, issue)?.data ?? [];
+  expect(events.map((event) => event.kind)).toEqual(["regressed", "state_changed", "created"]);
+  expect(events[1]).toMatchObject({ from_value: "open", to_value: "resolved" });
+  expect(Date.parse(events[0]?.at ?? "")).toBe(
+    Math.min(...starts.filter((start) => start >= regressedFrom)),
+  );
 });

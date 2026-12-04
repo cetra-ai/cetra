@@ -122,6 +122,17 @@ type StoryIssue = {
    * is its own trace's question, so the examples show the questions the traces were asked.
    */
   reasons: readonly string[] | "input_preview";
+  /**
+   * The issue was resolved `resolvedDaysAgo` days before the dataset's clock and came back at its
+   * first occurrence from `regressedDaysAgo` days before it on: no occurrence falls between, the
+   * issue is open and `regressed`, and its history has both events (06 § Issues, Regression).
+   */
+  history?: {
+    resolvedDaysAgo: number;
+    regressedDaysAgo: number;
+    resolvedEventId: string;
+    regressedEventId: string;
+  };
 };
 
 const isSsoQuestion = (trace: Trace) =>
@@ -136,6 +147,31 @@ const contradictsSources = (trace: Trace, now: number) => {
   const pick = Number.parseInt(trace.trace_id.slice(-4), 16);
   return now - Date.parse(trace.start_time) < 2 * DAY_MS ? pick % 70 === 5 : pick % 5 === 2;
 };
+
+/** The contradiction issue's resolution and regression (the Issues picture's chart marks them). */
+const CONTRADICTION_HISTORY = {
+  resolvedDaysAgo: 6,
+  regressedDaysAgo: 3,
+  resolvedEventId: "01900000-0000-7000-8000-000000570125",
+  regressedEventId: "01900000-0000-7000-8000-000000570135",
+} as const;
+
+/** Whether `trace` started while the issue stayed resolved: no occurrence then. */
+function whileResolved(
+  history: NonNullable<StoryIssue["history"]>,
+  trace: Trace,
+  now: number,
+): boolean {
+  const start = Date.parse(trace.start_time);
+  return (
+    start >= now - history.resolvedDaysAgo * DAY_MS &&
+    start < now - history.regressedDaysAgo * DAY_MS
+  );
+}
+
+/** The contradiction issue's occurrences: the contradictions, but none while it stayed resolved. */
+const contradictsSourcesAfterReopen = (trace: Trace, now: number) =>
+  contradictsSources(trace, now) && !whileResolved(CONTRADICTION_HISTORY, trace, now);
 
 /** The reason of the example of `trace` at `position`: the issue's list entry, or the trace's question. */
 function reasonOf(issue: StoryIssue, trace: Trace, position: number): string | undefined {
@@ -238,8 +274,9 @@ export const STORY_ISSUES: readonly StoryIssue[] = [
     title: "Answer contradicts its sources",
     description:
       "The answer states a fact that the retrieved documents or tool results contradict.",
-    hero: { index: newestMatch(contradictsSources) },
-    matches: contradictsSources,
+    hero: { index: newestMatch(contradictsSourcesAfterReopen) },
+    matches: contradictsSourcesAfterReopen,
+    history: CONTRADICTION_HISTORY,
     reasons: [
       "Says refunds are open for 60 days; the policy says 30",
       "Quotes $49 a month; the pricing page says $59",
@@ -942,7 +979,7 @@ export function storyIssue(dataset: Dataset, issue: StoryIssue): Schema<"Issue">
     description: issue.description,
     score_name: `issue:${issue.id}`,
     state: "open",
-    regressed: false,
+    regressed: issue.history !== undefined,
     merged_from: [],
     first_seen: oldest.start_time,
     last_seen: newest.start_time,
@@ -962,7 +999,44 @@ export function storyIssueEvents(
   if (first === undefined) {
     return undefined;
   }
-  return { data: [{ id: issue.eventId, kind: "created", at: first.start_time }] };
+  const created: Schema<"IssueEvent"> = {
+    id: issue.eventId,
+    kind: "created",
+    at: first.start_time,
+  };
+  const { history } = issue;
+  if (history === undefined || traces === undefined) {
+    return { data: [created] };
+  }
+  // Newest first: the regression at the first occurrence after the quiet days, then the resolution.
+  const regressedFrom = dataset.now - history.regressedDaysAgo * DAY_MS;
+  const back = oldestFirst(traces.matched).find(
+    (trace) => Date.parse(trace.start_time) >= regressedFrom,
+  );
+  const resolvedAt = new Date(dataset.now - history.resolvedDaysAgo * DAY_MS).toISOString();
+  return {
+    data: [
+      ...(back === undefined
+        ? []
+        : [
+            {
+              id: history.regressedEventId,
+              kind: "regressed",
+              at: back.start_time,
+              from_value: "resolved",
+              to_value: "open",
+            } satisfies Schema<"IssueEvent">,
+          ]),
+      {
+        id: history.resolvedEventId,
+        kind: "state_changed",
+        at: resolvedAt,
+        from_value: "open",
+        to_value: "resolved",
+      },
+      created,
+    ],
+  };
 }
 
 export function storyAlertRule(dataset: Dataset, rule: StoryRule): Schema<"AlertRule"> {
