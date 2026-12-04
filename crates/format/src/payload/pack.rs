@@ -489,6 +489,9 @@ pub struct ChunkPackBuilder<W: Write = Cursor<Vec<u8>>> {
     used_dict_in_any_frame: bool,
     dedup_hits: u64,
     raw_chunk_bytes: u64,
+    /// Cumulative raw payload bytes written via high-entropy `DedupBypassDetector`
+    /// (`append_raw_bypass_with_edge`, distinct from both `append_blob` and GDPR `append_raw_frame`).
+    bypass_raw_bytes: u64,
     stored_frame_bytes: u64,
     prefix_cache: Vec<Option<PackPrefixEntry>>,
     track_boundary_chunks: bool,
@@ -520,6 +523,7 @@ impl<W: Write> fmt::Debug for ChunkPackBuilder<W> {
             .field("used_dict_in_any_frame", &self.used_dict_in_any_frame)
             .field("dedup_hits", &self.dedup_hits)
             .field("raw_chunk_bytes", &self.raw_chunk_bytes)
+            .field("bypass_raw_bytes", &self.bypass_raw_bytes)
             .field("stored_frame_bytes", &self.stored_frame_bytes)
             .field("track_boundary_chunks", &self.track_boundary_chunks)
             .field("has_any_boundary", &self.has_any_boundary)
@@ -641,6 +645,7 @@ impl<W: Write> ChunkPackBuilder<W> {
             used_dict_in_any_frame: false,
             dedup_hits: 0,
             raw_chunk_bytes: 0,
+            bypass_raw_bytes: 0,
             stored_frame_bytes: 0,
             prefix_cache: Vec::new(),
             track_boundary_chunks: false,
@@ -996,6 +1001,7 @@ impl<W: Write> ChunkPackBuilder<W> {
             tail,
         });
         self.raw_chunk_bytes = self.raw_chunk_bytes.saturating_add(bytes.len() as u64);
+        self.bypass_raw_bytes = self.bypass_raw_bytes.saturating_add(bytes.len() as u64);
 
         if self.cur_raw.len() >= target {
             self.flush_current_frame()?;
@@ -1451,6 +1457,15 @@ impl<W: Write> ChunkPackBuilder<W> {
             PackPostingGranularity::Chunk | PackPostingGranularity::Hybrid => chunk_count,
             PackPostingGranularity::Block16 => chunk_count.div_ceil(16),
         };
+        // High-entropy / bypass-dominated pack: omit TS03/PB02/EB01 cleanly using existing
+        // PACK_FLAG_HAS_TRIGRAM == 0 && PACK_FLAG_HAS_POSTING == 0 so readers stream frames
+        // in 1 parallel wave instead of running 3 useless index RTTs.
+        // Gated strictly on byte majority so mixed packs with tiny bypass payloads retain TS03.
+        let omit_high_entropy_index = self.bypass_raw_bytes > 0
+            && self.bypass_raw_bytes.saturating_mul(2) >= self.raw_chunk_bytes;
+        if omit_high_entropy_index {
+            self.posting_builder = None;
+        }
         let mut posting_bytes = Vec::new();
         let mut trigram_section = Vec::new();
         let (trigram_off, trigram_len, posting_len, compact_trigram_bloom) = if let Some(builder) =
@@ -12976,6 +12991,253 @@ pub(crate) mod tests {
                 stepper_hits, expected,
                 "PackRowSearchStepper mismatch for {needle:?}"
             );
+        }
+    }
+
+    #[test]
+    fn bypass_dominated_pack_omits_indexes_and_searches_in_one_frame_wave() {
+        use crate::payload::search::{
+            Cr01PackPlanStepper, PackRowSearchStepper, PackSearchWave, search_pack_chunks,
+            search_pack_rows,
+        };
+        use crate::sans_io::{PackOpenMachine, PackOpenStep, PackSearchMachine, PackSearchStep};
+
+        let pack_id = [0x4Bu8; 16];
+        let mut pb = ChunkPackBuilder::new(
+            pack_id,
+            PackWriteOptions {
+                codec: test_codec(),
+                zstd_level: 1,
+                enable_trigram_skip: true,
+                compress_toc_lz4: false,
+                write_threads: 1,
+                ..PackWriteOptions::default()
+            },
+        );
+
+        let short_needle = b"BYPASS_SHORT_HIT";
+        let long_needle =
+            b"LONG_NEEDLE_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz_99";
+        let absent_needle = b"ABSENT_SENTINEL_NEVER_PRESENT_IN_PACK";
+
+        let mut rng = 0x9e37_79b9_7f4a_7c15u64;
+        let mut make_chunk = |idx: usize, marker: Option<&[u8]>| -> Vec<u8> {
+            let mut buf = Vec::with_capacity(512);
+            buf.extend_from_slice(format!("chunk_{idx:04}_").as_bytes());
+            if let Some(m) = marker {
+                buf.extend_from_slice(m);
+            }
+            while buf.len() < 512 {
+                rng ^= rng << 13;
+                rng ^= rng >> 7;
+                rng ^= rng << 17;
+                buf.push(b'!' + ((rng >> 48) as u8 % 90));
+            }
+            buf
+        };
+
+        let mut rows = Vec::with_capacity(110);
+        // 10 normal indexed chunks followed by 100 bypass chunks -> bypass_raw_bytes * 2 >= raw_chunk_bytes.
+        for i in 0..10usize {
+            let marker = match i {
+                3 => Some(short_needle.as_slice()),
+                7 => Some(long_needle.as_slice()),
+                _ => None,
+            };
+            let chunk = make_chunk(i, marker);
+            let cid = pb.intern_chunk(&chunk).unwrap();
+            rows.push(crate::payload::PayloadRefRow::Chunks(vec![(0, cid)]));
+        }
+        for i in 10..110usize {
+            let marker = match i {
+                55 => Some(short_needle.as_slice()),
+                88 => Some(long_needle.as_slice()),
+                _ => None,
+            };
+            let chunk = make_chunk(i, marker);
+            let cid = pb.append_raw_bypass_with_edge(&chunk, true).unwrap();
+            rows.push(crate::payload::PayloadRefRow::Chunks(vec![(0, cid)]));
+        }
+
+        let mut pack_bytes = Vec::new();
+        pb.finish(&mut pack_bytes).unwrap();
+        let pack_data = Bytes::from(pack_bytes);
+
+        let local_reader =
+            ChunkPackReader::open(Arc::new(SliceReader::new(pack_data.to_vec()))).unwrap();
+        let ps = local_reader.postscript();
+        assert_eq!(ps.trigram_off, 0);
+        assert_eq!(ps.trigram_len, 0);
+        assert_eq!(ps.posting_len, 0);
+        assert_eq!(
+            ps.flags & (PACK_FLAG_HAS_TRIGRAM | PACK_FLAG_HAS_POSTING),
+            0
+        );
+        assert!(local_reader.read_pack_trigram_bloom().unwrap().is_none());
+        assert!(local_reader.read_posting_meta().unwrap().is_none());
+        assert!(local_reader.unindexed_frame_ids().unwrap().is_empty());
+
+        let frames_end = local_reader
+            .toc()
+            .frames
+            .iter()
+            .map(|f| f.offset + PACK_FRAME_HEADER_LEN as u64 + u64::from(f.stored_len))
+            .max()
+            .unwrap_or(PACK_HEADER_LEN as u64);
+
+        struct InstrumentedRemoteReader {
+            data: Bytes,
+            ranges: Mutex<Vec<Range<u64>>>,
+        }
+        impl RangeReader for InstrumentedRemoteReader {
+            fn file_len(&self) -> u64 {
+                self.data.len() as u64
+            }
+            fn is_remote(&self) -> bool {
+                true
+            }
+            fn read_range(&self, range: Range<u64>) -> Result<Bytes, FormatError> {
+                self.ranges.lock().unwrap().push(range.clone());
+                Ok(self.data.slice(range.start as usize..range.end as usize))
+            }
+            fn read_ranges(&self, ranges: &[Range<u64>]) -> Result<Vec<Bytes>, FormatError> {
+                let mut guard = self.ranges.lock().unwrap();
+                let mut out = Vec::with_capacity(ranges.len());
+                for r in ranges {
+                    guard.push(r.clone());
+                    out.push(self.data.slice(r.start as usize..r.end as usize));
+                }
+                Ok(out)
+            }
+        }
+
+        let rec = Arc::new(InstrumentedRemoteReader {
+            data: pack_data.clone(),
+            ranges: Mutex::new(Vec::new()),
+        });
+        // Small tail hint so frames sit outside retained_tail and must be fetched in 1 wave.
+        let rec_reader = ChunkPackReader::open_with_tail_hint(rec.clone(), Some(256)).unwrap();
+
+        let mut open_m = PackOpenMachine::new(pack_data.len() as u64, true, Some(256)).unwrap();
+        let opened = loop {
+            match open_m.poll().unwrap() {
+                PackOpenStep::NeedRange(r) => {
+                    open_m
+                        .feed(pack_data.slice(r.start as usize..r.end as usize))
+                        .unwrap();
+                }
+                PackOpenStep::Done(opened) => break opened,
+            }
+        };
+
+        let mut encoded_refs = Vec::new();
+        crate::payload::encode_payload_refs(&rows, &mut encoded_refs).unwrap();
+        let flat_refs = Arc::new(
+            crate::payload::decode_payload_refs_flat(&encoded_refs, rows.len(), 1024 * 1024)
+                .unwrap(),
+        );
+        let chunk_rows = Arc::new((0..rows.len()).collect::<Vec<usize>>());
+
+        let assert_only_frame_ranges = |ranges: &[Range<u64>], ctx: &str| {
+            assert!(!ranges.is_empty(), "{ctx}: expected non-empty frame wave");
+            for r in ranges {
+                assert!(
+                    r.start >= PACK_HEADER_LEN as u64 && r.end <= frames_end,
+                    "{ctx}: expected only frame ranges <= {frames_end}, got {r:?}"
+                );
+            }
+        };
+
+        let cases: &[(&[u8], &[u32], &[usize])] = &[
+            (short_needle.as_slice(), &[3, 55], &[3, 55]),
+            (long_needle.as_slice(), &[7, 88], &[7, 88]),
+            (absent_needle.as_slice(), &[], &[]),
+        ];
+
+        for &(needle, expected_cids, expected_rows) in cases {
+            // 1. PackSearchMachine: enters NeedFrames immediately, 0 TS03/PB02 waves, 1 frame wave.
+            let mut machine =
+                PackSearchMachine::new(&opened, None, true, needle.to_vec(), false, None, false)
+                    .unwrap();
+            assert!(
+                format!("{machine:?}").contains("NeedFrames"),
+                "PackSearchMachine must enter NeedFrames immediately when trigram_len == 0"
+            );
+            let mut m_waves = 0usize;
+            let m_out = loop {
+                match machine.poll().unwrap() {
+                    PackSearchStep::NeedRanges(ranges) => {
+                        m_waves += 1;
+                        assert_only_frame_ranges(&ranges, "PackSearchMachine");
+                        let bufs = ranges
+                            .iter()
+                            .map(|r| pack_data.slice(r.start as usize..r.end as usize))
+                            .collect();
+                        machine.feed(bufs).unwrap();
+                    }
+                    PackSearchStep::Done(out) => break out,
+                }
+            };
+            assert_eq!(m_waves, 1, "PackSearchMachine must complete in 1 wave");
+            assert_eq!(m_out.matching_chunks, expected_cids);
+
+            // 2. search_pack_chunks: 0 index GETs, exact chunk hits.
+            rec.ranges.lock().unwrap().clear();
+            let chunk_hits = search_pack_chunks(&rec_reader, needle, false).unwrap();
+            assert_only_frame_ranges(&rec.ranges.lock().unwrap(), "search_pack_chunks");
+            assert_eq!(chunk_hits, expected_cids);
+
+            // 3. search_pack_rows: 0 index GETs, exact row hits.
+            rec.ranges.lock().unwrap().clear();
+            let row_bm = search_pack_rows(&rec_reader, &rows, 0, needle, false).unwrap();
+            assert_only_frame_ranges(&rec.ranges.lock().unwrap(), "search_pack_rows");
+            let row_hits: Vec<usize> = row_bm.iter_ones().collect();
+            assert_eq!(row_hits, expected_rows);
+
+            // 4. Cr01PackPlanStepper: Done(None) immediately with 0 I/O.
+            rec.ranges.lock().unwrap().clear();
+            let mut cr01 = Cr01PackPlanStepper::new(
+                needle.to_vec(),
+                false,
+                1,
+                true,
+                rec_reader.retained_tail_start(),
+            );
+            let cr01_wave = cr01.step(&rec_reader, None).unwrap();
+            assert!(matches!(cr01_wave, PackSearchWave::Done));
+            assert!(cr01.into_result().is_none());
+            assert!(
+                rec.ranges.lock().unwrap().is_empty(),
+                "Cr01PackPlanStepper must issue 0 I/O when trigram_len == 0"
+            );
+
+            // 5. PackRowSearchStepper: 1 frame wave only, 0 index GETs, exact row hits.
+            rec.ranges.lock().unwrap().clear();
+            let mut stepper = PackRowSearchStepper::new(
+                vec![flat_refs.clone()],
+                vec![chunk_rows.clone()],
+                0,
+                needle.to_vec(),
+                false,
+                2,
+                rec_reader.is_remote(),
+                rec_reader.retained_tail_start(),
+            );
+            let mut s_waves = 0usize;
+            let mut wave = stepper.step(&rec_reader, None, None).unwrap();
+            while let PackSearchWave::NeedRanges(ranges) = wave {
+                s_waves += 1;
+                assert_only_frame_ranges(&ranges, "PackRowSearchStepper");
+                let bufs = rec_reader.read_pack_ranges_raw(&ranges).unwrap();
+                stepper.feed(bufs).unwrap();
+                wave = stepper.step(&rec_reader, None, None).unwrap();
+            }
+            assert_eq!(
+                s_waves, 1,
+                "PackRowSearchStepper must issue 1 frame wave only"
+            );
+            let stepper_hits: Vec<usize> = stepper.into_bitmaps()[0].iter_ones().collect();
+            assert_eq!(stepper_hits, expected_rows);
         }
     }
 }

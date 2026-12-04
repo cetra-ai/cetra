@@ -172,13 +172,19 @@ fn w4_bypass_writes_uncompressed_raw_pack_frames_without_trigrams() {
 
     let pack_reader =
         Arc::new(ChunkPackReader::open(Arc::new(SliceReader::new(pack_bytes))).unwrap());
+    let ps = pack_reader.postscript();
+    assert_eq!(ps.trigram_off, 0);
+    assert_eq!(ps.trigram_len, 0);
+    assert_eq!(ps.posting_len, 0);
+    assert_eq!(ps.flags & crate::format::PACK_FLAG_HAS_TRIGRAM, 0);
+    assert_eq!(ps.flags & crate::format::PACK_FLAG_HAS_POSTING, 0);
     assert!(
         pack_reader.read_pack_trigram_bloom().unwrap().is_none(),
-        "mixed W4 bypass pack must omit pack_bloom when unindexed_frames is non-empty"
+        "bypass-dominated W4 pack must omit TS03 pack_bloom"
     );
     assert!(
-        !pack_reader.unindexed_frame_ids().unwrap().is_empty(),
-        "W4 bypass frames must be recorded in TS03 unindexed_frames"
+        pack_reader.unindexed_frame_ids().unwrap().is_empty(),
+        "bypass-dominated W4 pack omits TS03 so unindexed_frame_ids must be empty"
     );
 
     // Also verify append_raw_bypass falls back to Codec::None on truly incompressible bytes.
@@ -218,6 +224,33 @@ fn w4_bypass_writes_uncompressed_raw_pack_frames_without_trigrams() {
         out[0].column(1).unwrap().get_scalar(120).unwrap(),
         ScalarValue::Utf8(payloads[120].clone())
     );
+
+    // Substring search still finds exact hits in both early indexed rows and bypass rows.
+    for (row_idx, needle) in [
+        (10usize, b"W4_ROW_0010_" as &[u8]),
+        (120usize, b"W4_ROW_0120_"),
+    ] {
+        let hits = reader
+            .scan(&ScanRequest {
+                substrings: vec![vec![SubstringQuery {
+                    column: "input".to_owned(),
+                    needle: needle.to_vec(),
+                    case_insensitive: false,
+                }]],
+                ..ScanRequest::default()
+            })
+            .unwrap();
+        let hit_rows: Vec<i64> = hits
+            .iter()
+            .flat_map(|b| {
+                (0..b.num_rows()).map(|r| match b.column(0).unwrap().get_scalar(r).unwrap() {
+                    ScalarValue::Int64(v) => v,
+                    other => panic!("unexpected id scalar: {other:?}"),
+                })
+            })
+            .collect();
+        assert_eq!(hit_rows, vec![row_idx as i64]);
+    }
 }
 
 #[test]
