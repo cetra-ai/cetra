@@ -56,7 +56,11 @@ Choices made here from the code (no product question left):
 - **"Answered on this visit"** is read from TanStack Query's state: an answer counts when the probe is enabled for the first screen, `isSuccess` is true and `isFetching` is false. A probe with a cached answer starts fetching on the render that enables it (its `staleTime` is 0), so the cached answer never counts.
 - **Pausing while hidden.** Both probes use TanStack Query's `refetchInterval` (which pauses while the document is hidden, `refetchIntervalInBackground` being false) and `refetchOnWindowFocus: true` on that query only (the app's default is false), which refetches a stale query when the document becomes visible. The 5 s first-screen poll pauses while hidden too; the note does not ask for it to run hidden, and the list's poll it replaces paused as well.
 - **The arrival's moment.** The arrival is applied in a `useLayoutEffect`, so the frame between "the probe found a trace" and "the window is renewed" is never painted with "No traces in this time range.".
-- **The app's poll skips the open traces page** through a small in-memory registry: `TracesPage` registers its project id while mounted; the notice reads it both to decide whether to poll and, right before acting, to drop an answer that the page now owns.
+- **The app's poll skips the open traces page** through a small in-memory registry: `TracesPage` registers its project id while mounted; the notice reads it to decide whether to poll, at the start of each poll (so the first poll, whose options were computed before the page's registration effect ran, sends no request), and right before acting, to drop an answer that the page now owns.
+- **Leaving the first screen.** When the waiting project's page leaves its first screen (a filter, search, custom range or toggle), the probe's options stay enabled with the same key, so the page refetches it explicitly at that moment ("at once", D-FR-7).
+- **Sign-out** clears the entry in `useSignOut` (the user menu and the home page) and in the invitation page's own sign-out.
+- **The notice's corner.** Bottom right, above the assistant window when both are there (the notice is small and closable; the assistant window can be moved).
+- **The arrival's highlight** keeps the row's `live-row` class for the visit; the animation may replay when the virtualized row remounts. Accepted.
 - **The notice's requests** use a second openapi-fetch client without the 401 middleware (`quietApi`), so a 401 never sends the user to sign-in; it is the same client otherwise.
 - **The notice's state** (the shown notice) lives in the root layout's component and carries the user id it was shown for; it shows only for that user.
 - **"On a fresh time window".** "Open it" forgets the project's remembered traces windows (`forgetListAnchors`) before it navigates. If that project's traces page is already open in this tab (the panel was left up), the mounted page keeps its window; accepted.
@@ -78,7 +82,7 @@ P6 docs, specs, decisions, changelog, roadmap  (parallel with P1–P5)
 | Phase | Files |
 |---|---|
 | P1 | `crates/server/src/analytics/catalog.rs`, `crates/server/src/routes/analytics.rs`, `fixtures/analytics/catalog.json`, `crates/server/src/api/openapi.rs`, `crates/server/openapi.json` (generated), `web/src/api/schema.gen.ts` (generated) |
-| P2 | `web/src/lib/waiting-project.ts` (new), `web/src/lib/waiting-project.test.ts` (new), `web/src/components/onboarding/first-trace.tsx`, `web/src/routes/setup/index.tsx`, `web/src/routes/setup/index.test.tsx`, `web/src/routes/setup/workspace.tsx`, `web/src/routes/setup/workspace.test.tsx`, `web/src/components/auth/use-sign-out.ts`, `web/src/components/user-menu.test.tsx` |
+| P2 | `web/src/lib/waiting-project.ts` (new), `web/src/lib/waiting-project.test.ts` (new), `web/src/components/onboarding/first-trace.tsx`, `web/src/routes/setup/index.tsx`, `web/src/routes/setup/index.test.tsx`, `web/src/routes/setup/workspace.tsx`, `web/src/routes/setup/workspace.test.tsx`, `web/src/components/auth/use-sign-out.ts`, `web/src/components/user-menu.test.tsx`, `web/src/routes/invite/$token.tsx`, `web/src/routes/invite/$token.test.tsx` |
 | P3 | `web/src/components/onboarding/state.ts`, `web/src/routes/$org/$project/traces/index.tsx`, `web/src/routes/$org/$project/traces/index.test.tsx` |
 | P4 | `web/src/lib/waiting-project.ts`, `web/src/lib/waiting-project.test.ts`, `web/src/components/onboarding/poll.ts`, `web/src/components/onboarding/state.ts`, `web/src/lib/analytics.ts`, `web/src/lib/analytics.test.ts`, `web/src/lib/analytics-install.ts`, `web/src/lib/analytics-install.test.tsx`, `web/src/test/setup.ts`, `web/src/routes/$org/$project/traces/index.tsx`, `web/src/routes/$org/$project/traces/index.test.tsx` |
 | P5 | `web/src/components/onboarding/first-trace-notice.tsx` (new), `web/src/components/onboarding/first-trace-notice.test.tsx` (new), `web/src/routes/__root.tsx`, `web/src/api/client.ts`, `web/src/lib/list-anchor.ts`, `web/src/lib/list-anchor.test.ts`, `web/src/lib/waiting-project.ts`, `web/src/lib/waiting-project.test.ts`, `web/src/routes/$org/$project/traces/index.tsx` |
@@ -170,7 +174,7 @@ New `Event` variant, in alphabetical place (after `ExperimentCreated`, before `F
 
 **Goal:** the browser keeps the waiting project per user; the setup's "Send your first trace" sets it and its "First trace received" clears it; sign-out clears it (D-FR-8).
 
-**Edit:** `web/src/lib/waiting-project.ts` (new), `web/src/lib/waiting-project.test.ts` (new), `web/src/components/onboarding/first-trace.tsx`, `web/src/routes/setup/index.tsx`, `web/src/routes/setup/index.test.tsx`, `web/src/routes/setup/workspace.tsx`, `web/src/routes/setup/workspace.test.tsx`, `web/src/components/auth/use-sign-out.ts`, `web/src/components/user-menu.test.tsx`.
+**Edit:** `web/src/lib/waiting-project.ts` (new), `web/src/lib/waiting-project.test.ts` (new), `web/src/components/onboarding/first-trace.tsx`, `web/src/routes/setup/index.tsx`, `web/src/routes/setup/index.test.tsx`, `web/src/routes/setup/workspace.tsx`, `web/src/routes/setup/workspace.test.tsx`, `web/src/components/auth/use-sign-out.ts`, `web/src/components/user-menu.test.tsx`, `web/src/routes/invite/$token.tsx`, `web/src/routes/invite/$token.test.tsx`.
 
 ### Contracts
 
@@ -214,7 +218,7 @@ Stored value (JSON): `{"project_id": "<uuid>", "set_at": <epoch ms>}`.
 ### Steps
 
 1. `waiting-project.ts`. Follow `lib/last-project.ts`: every `localStorage` call is in a `try`/`catch` that ignores the failure (storage blocked or full: reads give undefined, writes do nothing).
-   - `readWaitingProject`: `getItem(waitingProjectKey(userId))`; `null` → undefined. `JSON.parse` in a `try`; the value must be an object with `project_id` a non-empty string and `set_at` a finite number, else undefined. When `now - set_at >= WAITING_MAX_AGE_MS`, undefined (the stored item is left as is; the next `set` replaces it). Otherwise `{ projectId: project_id, setAt: set_at }`.
+   - a private `function parseWaitingProject(raw: string | null, now: number): WaitingProject | undefined` holds the parsing below, and `readWaitingProject` is `parseWaitingProject(<getItem(waitingProjectKey(userId)) in a try, null on failure>, now)`. Parsing: `null` → undefined. `JSON.parse` in a `try`; the value must be an object with `project_id` a non-empty string and `set_at` a finite number, else undefined. When `now - set_at >= WAITING_MAX_AGE_MS`, undefined (the stored item is left as is; the next `set` replaces it). Otherwise `{ projectId: project_id, setAt: set_at }`.
    - `setWaitingProject`: when `readWaitingProject(userId, now)?.projectId === projectId`, return. Otherwise `setItem(key, JSON.stringify({ project_id: projectId, set_at: now }))`.
    - `claimWaitingProject`: when `readWaitingProject(userId, now)?.projectId !== projectId`, return false. Otherwise `removeItem(key)` and return true (also true when `removeItem` throws: the caller acts once in this tab).
    - `clearWaitingProject`: `removeItem(key)`.
@@ -222,8 +226,9 @@ Stored value (JSON): `{"project_id": "<uuid>", "set_at": <epoch ms>}`.
    - an effect with deps `[userId, projectId]`: when `userId !== undefined`, `setWaitingProject(userId, projectId)`;
    - an effect with deps `[received, userId, projectId]`: when `received && userId !== undefined`, `claimWaitingProject(userId, projectId)` (its result is ignored: the setup screen sends no event, D-FR-5). Place both effects after the `received` computation; the polling query is unchanged.
 3. `routes/setup/index.tsx`: extend `Created` with `projectId: string; userId: string`; in `onSuccess` set `projectId: response.project.id` and `userId: response.user.id`; pass `projectId={created.projectId}` and `userId={created.userId}` to `FirstTraceScreen`.
-4. `routes/setup/workspace.tsx`: extend the `created` state type with `projectId: string; userId: string | undefined`; in `onSubmit`, in the `setCreated({...})` call, add `projectId: currentOrg.project.id` and `userId: queryClient.getQueryData(meQuery.queryKey)?.user.id` (the page needs a session, so `me` is cached; `meQuery` is already imported); pass both to `FirstTraceScreen`.
-5. `use-sign-out.ts`: import `meQuery` from `@/api/queries` and `clearWaitingProject`. In `signOut`, before `setSigningOut(true)`, read `const userId = queryClient.getQueryData(meQuery.queryKey)?.user.id;` and, when defined, `clearWaitingProject(userId)`.
+4. `routes/setup/workspace.tsx`: extend the `created` state type with `projectId: string; userId: string | undefined`; in `onSubmit`, in the `setCreated({...})` call, add `projectId: currentOrg.project.id` and `userId: queryClient.getQueryData<Schema<"Me">>(meQuery.queryKey)?.user.id` (the page needs a session, so `me` is cached; `meQuery` and `Schema` are already imported; openapi-react-query's keys carry no data type, so the type argument is required, as in `org-switcher.test.tsx:153`); pass both to `FirstTraceScreen`.
+5. `use-sign-out.ts`: import `meQuery` from `@/api/queries`, `type Schema` from `@/api/types` and `clearWaitingProject`. In `signOut`, before `setSigningOut(true)`, read `const userId = queryClient.getQueryData<Schema<"Me">>(meQuery.queryKey)?.user.id;` and, when defined, `clearWaitingProject(userId)`.
+6. `routes/invite/$token.tsx`: the sign-out of the "signed in as someone else" panel (the component around line 245, whose button calls `logout.mutate(` near line 267) clears the entry too: right before `logout.mutate(`, `const userId = queryClient.getQueryData<Schema<"Me">>(meQuery.queryKey)?.user.id; if (userId !== undefined) { clearWaitingProject(userId); }` (`queryClient` is already in that component; add the imports that are missing).
 
 ### Tests
 
@@ -244,12 +249,15 @@ Stored value (JSON): `{"project_id": "<uuid>", "set_at": <epoch ms>}`.
 - "clears the waiting project when the first trace is received": a traces handler that answers one trace; after "First trace received" shows, `readWaitingProject(setupResponse.user.id)` is undefined.
 
 `routes/setup/workspace.test.tsx`:
-- "remembers the org's first project as the waiting project": after the flow of "creates the org with its project and a secret key, then shows the key", `readWaitingProject(meFixture.user.id)?.projectId` equals `projectFixture.id` (`created.project` is `projectFixture` in that file).
+- "remembers the org's first project as the waiting project": with `server.use(http.get("/api/v1/projects/:project/traces", () => HttpResponse.json({ data: [], next_cursor: null })))` (the default mocks answer with traces, which would show "First trace received" and clear the entry), after the flow of "creates the org with its project and a secret key, then shows the key", `readWaitingProject(meFixture.user.id)?.projectId` equals `projectFixture.id` (`created.project` is `projectFixture` in that file).
 
 `components/user-menu.test.tsx`:
-- "signing out forgets the waiting project": `setWaitingProject(ADA_ID, PROJECT_ID)` before `renderApp("/acme")`, sign out as "signs out and opens the login page" does; then `readWaitingProject(ADA_ID)` is undefined.
+- "signing out forgets the waiting project": `const OTHER_ID = "01900000-0000-7000-8000-0000000000aa";` (no project of the mocks), a traces handler answering `[]` for `params.project === OTHER_ID` and falling through otherwise (`return undefined`), `setWaitingProject(ADA_ID, OTHER_ID)` before `renderApp("/acme")`; right before clicking "Sign out", `readWaitingProject(ADA_ID)?.projectId` is `OTHER_ID`; sign out as "signs out and opens the login page" does; then `readWaitingProject(ADA_ID)` is undefined.
 
-**Done when:** `pnpm --dir web exec vitest run src/lib/waiting-project.test.ts src/routes/setup/index.test.tsx src/routes/setup/workspace.test.tsx src/components/user-menu.test.tsx --maxWorkers=8`, the typecheck and Biome on the touched files pass.
+`routes/invite/$token.test.tsx`:
+- "signing out from an invitation forgets the waiting project": as "asks a different signed-in user to sign out", with `setWaitingProject(ADA_ID, OTHER_ID)` before rendering (same `OTHER_ID` and `[]` traces handler); after the sign-out click, `readWaitingProject(ADA_ID)` is undefined.
+
+**Done when:** `pnpm --dir web exec vitest run src/lib/waiting-project.test.ts src/routes/setup/index.test.tsx src/routes/setup/workspace.test.tsx src/components/user-menu.test.tsx 'src/routes/invite/$token.test.tsx' --maxWorkers=8`, the typecheck and Biome on the touched files pass.
 
 **Commit:** `Remember the waiting project in the browser`
 
@@ -457,7 +465,7 @@ function newProject() {
 Change these existing tests, whose refetch of the probe after the first screen showed used to show a loading state; each now checks the first screen stays up while the held refetch runs, then that it is still there after `release()`:
 - "tracks the first screen once per visit" (line 734): after the invalidation, wait until the held probe request started (count probe requests as "hides onboarding while a cached empty probe refetches" does), then `expect(screen.queryByRole("status", { name: "Loading traces" })).toBeNull()` and the "Connect your app" heading is present; after `release()`, still one `first_run.shown`.
 - "keeps a created key while the probe refetches" (line 855): the same, and the key field keeps its value throughout.
-- "hides onboarding while a cached empty probe refetches" (line 1009): rename to "hides a cached empty probe at the start of a new visit"; first screen on support-bot, navigate to `code-agent` (the default mocks answer it with traces), hold the probe, navigate back to support-bot: "Loading traces" shows and the first screen does not; after `release()`, the first screen shows. Add a new test "keeps the first screen up while the probe polls" with the old test's flow (invalidate on the same visit, held): no "Loading traces", the "OTel env vars" tab stays.
+- "hides onboarding while a cached empty probe refetches" (line 1009): rename to "hides a cached empty probe at the start of a new visit". The default mocks give every project the same id, so override the project read as "tracks the first screen again on a later visit" does (lines 775–778: `{ ...projectFixture, id: String(params.project) }`), and make the traces handler answer `[]` for support-bot only and fall through otherwise (lines 779–782), holding support-bot's probe (a request without `from`) once `holding` is set. First screen on support-bot; navigate to `code-agent` (its traces show); set `holding = true`; navigate back to support-bot: "Loading traces" shows and the first screen does not; after `release()`, the first screen shows. Add a new test "keeps the first screen up while the probe polls" with the old test's flow (invalidate on the same visit, held): no "Loading traces", the "OTel env vars" tab stays.
 - "keeps the name form while the probe refetches" (line 2421) and "keeps the slug fixed message for the visit" (line 2463): no loading state while held; the form (or the message) is present before and after `release()`.
 
 New tests:
@@ -543,7 +551,7 @@ export function resetAnalytics(): void;
 1. `poll.ts`: add the contracts. Update the comment of `ONBOARDING_POLL_MS` to "How often the project's probe refetches while the first screen shows (D-FR-7)." `state.ts`: delete P3's local `NEW_PROJECT_MS` and use `WAITING_MAX_AGE_MS` (imported from `@/lib/waiting-project`) in `isNewProject`, whose comment then says "A project younger than `WAITING_MAX_AGE_MS` is new".
 2. `waiting-project.ts`:
    - add a module-level `const listeners = new Set<() => void>();` and `function notify(): void { for (const listener of listeners) listener(); }`; call `notify()` at the end of `setWaitingProject` (only when it wrote), of `claimWaitingProject` (only when it returns true) and of `clearWaitingProject`;
-   - `useWaitingProject` with `useSyncExternalStore`: `subscribe(callback)` adds `callback` to `listeners` and a `window` `storage` listener that calls it when `event.key === null` or `event.key === waitingProjectKey(userId)` (only when `userId` is defined); it returns the cleanup that removes both. `getSnapshot` returns the raw stored string (`localStorage.getItem(waitingProjectKey(userId))` in a `try`, `null` on failure or when `userId` is undefined), so the snapshot is a stable primitive. The hook returns `useMemo(() => userId === undefined ? undefined : readWaitingProject(userId), [userId, raw])`. Wrap `subscribe` in `useCallback` with `[userId]`.
+   - `useWaitingProject` with `useSyncExternalStore`: `subscribe(callback)` adds `callback` to `listeners` and a `window` `storage` listener that calls it when `event.key === null` or `event.key === waitingProjectKey(userId)` (only when `userId` is defined); it returns the cleanup that removes both. `getSnapshot` returns the raw stored string (`localStorage.getItem(waitingProjectKey(userId))` in a `try`, `null` on failure or when `userId` is undefined), so the snapshot is a stable primitive. The hook returns `useMemo(() => parseWaitingProject(raw, Date.now()), [raw])` (`raw` is `null` without a user). Wrap `subscribe` and `getSnapshot` in `useCallback` with `[userId]`.
 3. `analytics.ts`:
    - add the `WebEvent` member, the `WEB_EVENT_PROPERTIES` entry and the `TrackOptions` interface above;
    - add module state: `let phase: "unknown" | "on" | "off" = "unknown";` and `let early: WireEvent[] = [];` with the doc comment "Project events tracked before analytics started: sent at start, dropped when analytics is off. At most `MAX_BATCH`.";
@@ -577,6 +585,19 @@ export function resetAnalytics(): void;
 ```
 
      `probeAnswered` keeps `firstScreenProbe` (the waiting watch never sets the baseline).
+   - probe at once when the waiting project's page leaves its first screen (D-FR-7): after the probe query,
+
+```ts
+  // The probe's key does not change when the first screen gives way (a filter, search, custom
+  // range or toggle), so the waiting watch asks at once itself (D-FR-7).
+  const wasFirstScreenProbe = useRef(firstScreenProbe);
+  useEffect(() => {
+    if (wasFirstScreenProbe.current && !firstScreenProbe && isWaiting && !hold) {
+      void projectProbe.refetch();
+    }
+    wasFirstScreenProbe.current = firstScreenProbe;
+  }, [firstScreenProbe, isWaiting, hold, projectProbe.refetch]);
+```
    - set the waiting project, an effect after the baseline effect:
 
 ```ts
@@ -609,7 +630,7 @@ export function resetAnalytics(): void;
 
 `waiting-project.test.ts` (with `renderHook` from `@testing-library/react`):
 - "useWaitingProject follows this tab's writes" (set, claim, clear each re-render the hook's value).
-- "useWaitingProject follows other tabs" (write the item directly with `localStorage.setItem`, then `window.dispatchEvent(new StorageEvent("storage", { key: waitingProjectKey(ADA_ID) }))` inside `act`: the hook returns the entry; a `storage` event for another key does not re-read).
+- "useWaitingProject follows other tabs" (write the item directly with `localStorage.setItem`, then `window.dispatchEvent(new StorageEvent("storage", { key: waitingProjectKey(ADA_ID) }))` inside `act`: the hook returns the entry).
 - "useWaitingProject reads nothing without a user".
 
 `analytics.test.ts`:
@@ -621,11 +642,11 @@ export function resetAnalytics(): void;
 - "drops a project event after stop".
 
 `analytics-install.test.tsx`:
-- "turns analytics off when the server says so": with `analytics: false` in the config, after `installAnalytics`, a `track` with a `projectId` and then `startAnalytics({ send })` sends nothing. Follow the file's existing setup for the config.
+- "turns analytics off when the server says so": with `analytics: false` in the config, after `installAnalytics`, a `track` with a `projectId`, then `const stop = startAnalytics({ send, flushMs: 10 })` and `stop()` (which flushes): `send` was never called. Follow the file's existing setup for the config.
 
 `analytics-catalog.test.ts` passes once P1's golden file and this phase's `WEB_EVENT_PROPERTIES` meet (the final check).
 
-`index.test.tsx` (`ADA_ID` from `@/test/fixtures`, `readWaitingProject`, `setWaitingProject` from `@/lib/waiting-project`, `setWaitingPollMs`, `WAITING_POLL_MS` from `@/components/onboarding/poll`; restore the poll intervals in `finally`):
+`index.test.tsx` (`ADA_ID` from `@/test/fixtures`, `readWaitingProject`, `setWaitingProject`, `waitingProjectKey` from `@/lib/waiting-project`, `setWaitingPollMs`, `WAITING_POLL_MS` from `@/components/onboarding/poll`; restore the poll intervals in `finally`):
 - "remembers a new project as the waiting project when its first screen shows": `newProject()`, probe `[]`: after the first screen, `readWaitingProject(ADA_ID)?.projectId` is `projectFixture.id`.
 - "does not remember an old project": the fixture project: nothing stored.
 - "does not remember a project whose probe failed": `newProject()`, probe 500: nothing stored.
@@ -634,9 +655,10 @@ export function resetAnalytics(): void;
 - "says Your first trace arrived for the waiting project even when it is old": the fixture project (2026-01-01), the entry set to it; the arrival flow: "Your first trace arrived".
 - "shows the arrival at once on the waiting project's list when a trace is there": entry set to `projectFixture.id`; the default mocks (the list and the probe have traces): "Your first trace arrived" shows without the first screen, the entry is cleared, the event is sent.
 - "watches the waiting project under a filter": `setWaitingPollMs(20)`; entry set; open `/acme/support-bot/traces?filter=name%20%3D%20%27missing%27`; the list answers `[]`, the probe `[]` then `[trace]` (with `ready`): "Your first trace arrived" shows and `router.state.location.search.filter` is unchanged.
-- "keeps a custom range when the waiting project's trace arrives": entry set; an absolute range in the URL (`from`/`to` search params as `rangeFromSearch` reads them; take the format from `web/src/lib/time-range.ts`); after the arrival, every list request since the page opened has the same `to`.
+- "keeps a custom range when the waiting project's trace arrives": entry set; an absolute range in the URL (`from`/`to` search params as `rangeFromSearch` reads them; take the format from `web/src/lib/time-range.ts`); count list requests (with `from`); after "Your first trace arrived" shows, wait 100 ms: no list request started after the arrival, and `router.state.location.search.from`/`.to` are unchanged.
 - "stops watching when another tab clears the entry": `setWaitingPollMs(20)`; entry set; probe `[]` with rows in the list (default list mocks, probe overridden to `[]`); after two probes, `localStorage.removeItem(waitingProjectKey(ADA_ID))` and dispatch the `storage` event in `act`; after 150 ms, no more probe requests.
-- "sends no event when the entry is gone before the arrival": entry set to another project id; the arrival flow of P3 with `newProject()`: "Your first trace arrived" shows (new project) and no `first_run.first_trace_seen` is sent.
+- "sends no event when the entry changed before the arrival": `newProject()`; `const OTHER_ID = "01900000-0000-7000-8000-0000000000aa";` with a traces handler answering `[]` for `params.project === OTHER_ID` (so P5's notice, once it exists, finds nothing there); capture events; the arrival flow of P3, except that after the first screen shows and `readWaitingProject(ADA_ID)?.projectId` is `projectFixture.id`, run `act(() => setWaitingProject(ADA_ID, OTHER_ID))` (another tab's or a later first screen's replacement), then set `ready = true`: "Your first trace arrived" shows (new project), no `first_run.first_trace_seen` is sent, and the entry still holds `OTHER_ID`.
+- "probes at once when the waiting project's page leaves its first screen": `newProject()`, the default poll intervals (no `set…PollMs`); count probe requests; after the first screen shows (the entry is set), type a search or navigate to the same page with `search: { search: "x" }`; within 200 ms one more probe request starts.
 
 **Done when:** `pnpm --dir web exec vitest run src/lib/waiting-project.test.ts src/lib/analytics.test.ts src/lib/analytics-install.test.tsx src/lib/analytics-catalog.test.ts 'src/routes/$org/$project/traces/index.test.tsx' --maxWorkers=8` (the catalog test may fail only on the missing golden line when P1 is not merged into the worktree yet; report it), the typecheck and Biome on the touched files pass.
 
@@ -713,6 +735,7 @@ export function FirstTraceNotice(): ReactNode;
 1. `client.ts`, `list-anchor.ts`: the contracts above.
 2. `waiting-project.ts`: the registry above. `index.tsx`: in `TracesPage`, after the `isWaiting` line, `useEffect(() => watchFromTracesPage(data.id), [data.id]);` (import it).
 3. `pollWaitingProject(projectId, signal)`:
+   0. When `tracesPageWatches(projectId)`, return `{ kind: "waiting" }` without a request (the page registered after this poll's options were computed; it owns the project).
    1. `const probe = await quietApi.GET("/api/v1/projects/{project}/traces", { params: { path: { project: projectId }, query: { limit: 1 } }, signal });`
    2. `probe.response.status` 401 → `{ kind: "unauthorized" }`; 403 or 404 → `{ kind: "gone" }`; any other `probe.error`, or no `probe.data` → `throw new Error(\`waiting probe failed: ${probe.response.status}\`)` (status only, no body).
    3. `const row = probe.data.data[0];` undefined → `{ kind: "waiting" }`.
@@ -723,16 +746,16 @@ export function FirstTraceNotice(): ReactNode;
 4. `FirstTraceNotice`:
    1. `const signedIn = useRouterState({ select: (state) => state.matches.some((match) => SIGNED_IN_ROUTES.has(match.routeId)) }) && !isEmbedMode();` with the module constant `const SIGNED_IN_ROUTES: ReadonlySet<string> = new Set(["/$org", "/account", "/admin"]);` (the route ids of `routes/$org/route.tsx`, `routes/account.tsx`, `routes/admin/route.tsx`).
    2. `const userId = useQuery({ ...meQuery, enabled: false }).data?.user.id;` (cached by the root's `requireSession` on every signed-in page; never fetched here). `const activeUser = signedIn ? userId : undefined;`
-   3. `const waiting = useWaitingProject(activeUser);`, `const watched = useTracesPageProject();`
+   3. `const waitingId = useWaitingProject(activeUser)?.projectId;`, `const watched = useTracesPageProject();` Use `waitingId` (never `waiting.projectId`) everywhere below, in bodies and dependency lists.
    4. State: `const [stopped, setStopped] = useState<string>();` (the `"<user id>/<project id>"` a 401 stopped), `const [notice, setNotice] = useState<{ userId: string } & Extract<WaitingPoll, { kind: "arrived" }>>();`
-   5. `const pollKey = activeUser !== undefined && waiting !== undefined ? \`${activeUser}/${waiting.projectId}\` : undefined;`
+   5. `const pollKey = activeUser !== undefined && waitingId !== undefined ? \`${activeUser}/${waitingId}\` : undefined;`
    6. The poll:
 
 ```ts
   const poll = useQuery({
     queryKey: ["first-trace-notice", pollKey],
-    queryFn: ({ signal }) => pollWaitingProject(waiting?.projectId ?? "", signal),
-    enabled: pollKey !== undefined && watched !== waiting?.projectId && stopped !== pollKey,
+    queryFn: ({ signal }) => pollWaitingProject(waitingId ?? "", signal),
+    enabled: pollKey !== undefined && watched !== waitingId && stopped !== pollKey,
     staleTime: 0,
     gcTime: 0,
     retry: false,
@@ -741,11 +764,12 @@ export function FirstTraceNotice(): ReactNode;
   });
 ```
 
-   7. An effect with deps `[poll.data, poll.dataUpdatedAt, activeUser, waiting?.projectId, pollKey]` acts on `poll.data` (return early when `activeUser`, `waiting` or `poll.data` is undefined):
+   7. An effect with deps `[poll.data, activeUser, waitingId, pollKey]` acts on `poll.data` (return early when `activeUser`, `waitingId`, `pollKey` or `poll.data` is undefined; a repeated identical result needs no action, so `dataUpdatedAt` is not a dependency):
       - `unauthorized` → `setStopped(pollKey)` (the entry is kept);
-      - `gone` → `claimWaitingProject(activeUser, waiting.projectId)` (result ignored);
+      - `gone` → `claimWaitingProject(activeUser, waitingId)` (result ignored);
       - `waiting`, `unresolved` → nothing (the next poll retries);
-      - `arrived` → if `tracesPageWatches(waiting.projectId)`, nothing (the page owns it). Else if `claimWaitingProject(activeUser, waiting.projectId)`: `setNotice({ userId: activeUser, ...poll.data })` and `track({ name: "first_run.first_trace_seen" }, { projectId: waiting.projectId })`.
+      - `arrived` → if `tracesPageWatches(waitingId)`, nothing (the page owns it). Else if `claimWaitingProject(activeUser, waitingId)`: `setNotice({ userId: activeUser, ...poll.data })` and `track({ name: "first_run.first_trace_seen" }, { projectId: waitingId })`.
+      If Biome's `useExhaustiveDependencies` asks for a different list, follow it as long as the body stays as written, and report it.
    8. Render `null` unless `signedIn && notice !== undefined && notice.userId === userId`. Otherwise:
 
 ```tsx
@@ -778,7 +802,7 @@ export function FirstTraceNotice(): ReactNode;
 `waiting-project.test.ts`:
 - "registers the open traces page and unregisters it" (a cleanup of an older registration leaves the newer one).
 
-`first-trace-notice.test.tsx` (new; `renderApp`, `server.use`, `setWaitingProject(ADA_ID, NEW_ID)` before rendering with `const NEW_ID = "01900000-0000-7000-8000-0000000000aa"`, a project read for `NEW_ID` answering `{ ...projectFixture, id: NEW_ID, slug: "new-app", name: "New app" }`, a traces handler that answers the probe of `NEW_ID` (`params.project === NEW_ID`) and leaves other requests to the default mocks; `setWaitingPollMs(20)` restored in `finally`; count requests whose path contains `NEW_ID`):
+`first-trace-notice.test.tsx` (new; the trace is `createDataset({ seed: 1, now: Date.now(), traces: 1 }).traces[0]` from `@/mocks/generated/dataset`, as in `index.test.tsx`; `renderApp`, `server.use`, `setWaitingProject(ADA_ID, NEW_ID)` before rendering with `const NEW_ID = "01900000-0000-7000-8000-0000000000aa"`, a project read for `NEW_ID` answering `{ ...projectFixture, id: NEW_ID, slug: "new-app", name: "New app" }`, a traces handler that answers the probe of `NEW_ID` (`params.project === NEW_ID`) and leaves other requests to the default mocks; `setWaitingPollMs(20)` restored in `finally`; count requests whose path contains `NEW_ID`):
 - "shows the notice when the waiting project's first trace arrives": on `/account`; the probe answers `[trace]`: the section "First trace arrived" shows "Your first trace arrived in New app"; the entry is cleared; one `{ name: "first_run.first_trace_seen", project: NEW_ID }` is sent (`startAnalytics` capture).
 - "opens the project's traces with the trace": click "Open it": `router.state.location.pathname` is `/acme/new-app/traces`, `search.trace` is the trace id, and the notice is gone.
 - "closes": click "Close": the notice is gone and the entry stays cleared.
@@ -788,9 +812,11 @@ export function FirstTraceNotice(): ReactNode;
 - "clears the entry on 404" and "clears the entry on 403".
 - "retries when the project cannot be read": the project read answers 500 once, then the project: no notice after the first poll, then the notice.
 - "does not poll on the waiting project's own traces page": entry set to `PROJECT_ID` (support-bot), render `/acme/support-bot/traces`: no request path contains `PROJECT_ID` (the page probes by `acme/support-bot`).
-- "does not poll on public pages": entry set, render `/login`: no request for `NEW_ID` after 100 ms.
+- "does not poll on the device and setup pages": entry set; render `/device` (signed in, outside the listed routes): no request for `NEW_ID` after 100 ms; the same for `/setup/workspace`. (Not `/login`: it redirects a signed-in user to `/`, `login.tsx:30-41`.)
 - "ignores another user's entry": `setWaitingProject(BOB_ID, NEW_ID)`: no request for `NEW_ID`.
-- "pauses while the tab is hidden and probes when it shows again": `Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true })` and dispatch `visibilitychange` after the first probe; after 100 ms the count is unchanged; set `"visible"`, dispatch `visibilitychange`: a probe follows. Delete the property in `finally` (as `analytics.test.ts` does).
+- "pauses while the tab is hidden": `setWaitingPollMs(20)`; the probe answers `[]`; after the first probe, `Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true })` and `window.dispatchEvent(new Event("visibilitychange"))` (TanStack's `focusManager` listens on `window`); after 100 ms the count is unchanged. Delete the property in `finally` (as `analytics.test.ts` does).
+- "probes at once when the tab shows again": the default 30 s interval; one probe at mount; hide as above, then set `"visible"` and dispatch again on `window`: a second probe starts within 100 ms.
+- "does not request the waiting project's probe on its own traces page's first render": covered by "does not poll on the waiting project's own traces page" (the poll's step 0).
 
 **Done when:** `pnpm --dir web exec vitest run src/components/onboarding/first-trace-notice.test.tsx src/lib/list-anchor.test.ts src/lib/waiting-project.test.ts 'src/routes/$org/$project/traces/index.test.tsx' --maxWorkers=8`, the typecheck and Biome on the touched files pass.
 
@@ -824,7 +850,7 @@ export function FirstTraceNotice(): ReactNode;
 ```
 
    - line 10 (the `/setup` row): after "the first screen with the new key leading its Connect column (D-L-3, D-FR-3)", add "; it makes its project the waiting project (D-FR-8)".
-   - § Product analytics (line 309): replace "and on a project's empty traces page `first_run.shown` (once per visit when the probe found no trace) and `first_run.path_chosen` with `path` `cli`, `agent_prompt`, `manual`, `demo` or `migration` (D-FR-5). Each event carries the leaf route's `org` and `project` parameters." with "on a project's empty traces page `first_run.shown` (once per visit when the probe found no trace) and `first_run.path_chosen` with `path` `cli`, `agent_prompt`, `manual`, `demo` or `migration` (D-FR-5), and `first_run.first_trace_seen` when the waiting project's arrival shows on its traces page or in the notice (D-FR-9). Each event carries the leaf route's `org` and `project` parameters, except `first_run.first_trace_seen`, which carries the waiting project's id alone as `project` and, tracked before analytics starts, waits for it (dropped when analytics is off)."
+   - § Product analytics (line 309): replace "and on a project's empty traces page `first_run.shown` (once per visit when the probe found no trace) and `first_run.path_chosen` with `path` `cli`, `agent_prompt`, `manual`, `demo` or `migration` (D-FR-5). Each event carries the leaf route's `org` and `project` parameters." with "and on a project's empty traces page `first_run.shown` (once per visit when the probe found no trace) and `first_run.path_chosen` with `path` `cli`, `agent_prompt`, `manual`, `demo` or `migration` (D-FR-5), and `first_run.first_trace_seen` when the waiting project's arrival shows on its traces page or in the notice (D-FR-9). Each event carries the leaf route's `org` and `project` parameters, except `first_run.first_trace_seen`, which carries the waiting project's id alone as `project` and, tracked before analytics starts, waits for it (dropped when analytics is off)."
 4. `docs/spec/12-operations.md` § Product analytics: "8 web events" → "9 web events".
 5. `docs/plans/first-run/first-trace.md` § Milestone M4, **Delivers**: delete "the telemetry docs page, " (it lists no events since the docs reset, as M3b found).
 6. `docs/roadmap.md`, the FR row: the plans cell ends "… `m3b-name-and-events.md`, `first-trace.md` and `m4-first-trace.md` (M4)"; the status cell becomes "Design merged; **M1**, **M2**, **M3** and **M3b** merged; **M4** (the first-trace moment) in review".
