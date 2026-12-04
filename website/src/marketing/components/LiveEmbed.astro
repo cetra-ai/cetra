@@ -310,10 +310,11 @@ const styleVars = [
   .live-embed[data-embed-ready="true"] .live-pill {
     opacity: 1;
   }
-  /* The alert lands in the bottom-right corner 1.5 s after the preview is ready. */
+  /* The alert lands in the bottom-left corner, under the span tree, 1.5 s after the preview is
+     ready; the "Preview only" notice hides it while shown, since both sit at the bottom. */
   .embed-alert {
     position: absolute;
-    right: 14px;
+    left: 14px;
     bottom: 14px;
     z-index: 15;
     display: inline-flex;
@@ -336,6 +337,9 @@ const styleVars = [
   .live-embed[data-embed-ready="true"] .embed-alert {
     visibility: visible;
     animation: embed-alert-in 0.3s ease-out 1.5s both;
+  }
+  .embed-stage-wrap:has(.embed-toast:not([hidden])) .embed-alert {
+    visibility: hidden;
   }
   .embed-alert-icon {
     width: 14px;
