@@ -718,7 +718,7 @@ impl CetraReader {
     ///    surviving mini-blocks are all either `Encoding::ConstNull` or
     ///    `(Encoding::PayloadRefs && (block_flags & BLOCK_FLAG_NO_INLINE_PAYLOADS) != 0)`.
     /// 4. For every disjunct in that clause with at least one non-`ConstNull` surviving MB,
-    ///    every pack in `self.meta.schema_meta.pack_ids` resolves and
+    ///    every pack referenced by the RG's `pack_mask` (`rg.may_ref_pack(idx)`) resolves and
     ///    `pack_short_circuits_all(&pack, &sq.needle, sq.case_insensitive)?` returns `true`.
     /// 5. When `!allow_open_packs` (narrow filters are also present and might prune the RG
     ///    without opening `.ctpk`), only already-cached packs are consulted.
@@ -777,6 +777,9 @@ impl CetraReader {
             }
             if active_disjuncts.is_empty() {
                 return Ok(true);
+            }
+            if active_disjuncts.iter().any(|sq| sq.needle.len() < 3) {
+                continue 'clause;
             }
 
             let clause_pruned = if allow_open_packs {

@@ -45,10 +45,11 @@ pub const POSTING_BUCKET_MAGIC: [u8; 4] = *b"PB02";
 pub const FORMAT_VERSION: u16 = 1;
 /// Checksum algorithm identifier: CRC-32C.
 pub const CHECKSUM_ALG_CRC32C: u8 = 1;
-/// Default tail fetch size (64 KiB) for 1-GET cold open covering compact SoA Hot Tails
-/// and inline `CR01` headers while staying inside the final 1 MiB ReadCache block on typical
-/// tail remainders; Hot Tail remains hard-capped at `1 MiB`.
-pub const DEFAULT_TAIL_HINT: u32 = 64 * 1024;
+/// Default tail fetch size (192 KiB) for 1-GET cold open covering SoA+Zstd Hot Tails and
+/// inline `CR01` headers (including wide schemas and multi-RG spans/scores up to ~181 KiB)
+/// while staying inside the final 1 MiB ReadCache block on typical tail remainders; Hot Tail
+/// remains hard-capped at `1 MiB`.
+pub const DEFAULT_TAIL_HINT: u32 = 192 * 1024;
 
 /// Target rows per PAX Row Group.
 pub const ROW_GROUP_SIZE: usize = 131_072;

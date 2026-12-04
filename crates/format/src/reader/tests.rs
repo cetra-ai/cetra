@@ -6362,7 +6362,7 @@ fn pass13a_multi_rg_take_rows_and_scans_collapse_waves() {
 #[test]
 fn pass13a_inline_lazy_index_slicing_from_statam_tail() {
     // Construct a file with a dictionary large enough to spill out of `HOT_DICT_MAX_BYTES` (8 KiB)
-    // into `lazy_dir`, yet small enough (< ~35 KiB) to be captured inside the 64 KiB
+    // into `lazy_dir`, yet small enough (< ~35 KiB) to be captured inside the 192 KiB
     // `DEFAULT_TAIL_HINT` prefetch!
     let schema = FormatSchema::try_new_arc(vec![
         FormatField::new("id", PhysicalType::Int64, false),
@@ -6372,7 +6372,7 @@ fn pass13a_inline_lazy_index_slicing_from_statam_tail() {
 
     // ~600 distinct ~72-byte strings repeated 4x (~2,400 rows, ~25 KiB Zstd dict -> spills past
     // `HOT_DICT_MAX_BYTES = 8 KiB` into `lazy_dir`, sits right before `hot_tail_start` within
-    // `DEFAULT_TAIL_HINT = 64 KiB`!).
+    // `DEFAULT_TAIL_HINT = 192 KiB`!).
     let distinct = 600usize;
     let n = distinct * 4;
     let mut rng = 0x1234_5678_9abc_def0u64;
@@ -7912,7 +7912,7 @@ fn pass13_single_flight_pack_open_trigram_and_edge_table_under_parallel_scan() {
 
 #[test]
 fn pass18_tail_cache_zero_post_open_gets_on_small_statam_and_stpk_and_followup_skips_wrap() {
-    // 1. Small `.cetra` (< 64 KiB) and small `.ctpk` (< 256 KiB):
+    // 1. Small `.cetra` (< 192 KiB) and small `.ctpk` (< 256 KiB):
     //    `with_remote_hint(true)` retains the tail in `TailCachedReader` -> 0 post-open GETs!
     //    `with_remote_hint(false)` does NOT wrap -> post-open reads hit the inner reader as before.
     let schema = FormatSchema::try_new_arc(vec![
@@ -7978,7 +7978,7 @@ fn pass18_tail_cache_zero_post_open_gets_on_small_statam_and_stpk_and_followup_s
     pb.finish(&mut pack_bytes).unwrap();
     assert!(
         file_bytes.len() < crate::format::DEFAULT_TAIL_HINT as usize,
-        "expected small .cetra < 64 KiB, got {} B",
+        "expected small .cetra < 192 KiB, got {} B",
         file_bytes.len()
     );
     assert!(
@@ -19018,6 +19018,25 @@ fn staged_exact_reads_suppresses_pre_wave1_pack_opens() {
             assert!(calls_b >= 1, "(b) unstaged: pack opened before Wave 1");
         }
     }
+
+    // (c) < 3-byte needle short-circuits pre-probe without opening any external pack.
+    let short_subs = vec![vec![ResolvedSubTarget {
+        phys_col: 1,
+        ancestor_headers: vec![],
+        is_varlen_child: false,
+        query: SubstringQuery::like("input", "ab"),
+    }]];
+    let short_resolver = new_resolver();
+    let short_reader = open(&short_resolver, false);
+    let short_pruned = short_reader
+        .rg_pruned_by_external_packs(0, &all_mbs, &short_subs, true)
+        .unwrap();
+    assert!(!short_pruned);
+    assert_eq!(
+        short_resolver.resolve_calls.load(Ordering::Relaxed),
+        0,
+        "needle < 3B must skip external pack opens in rg_pruned_by_external_packs"
+    );
 }
 
 #[test]
@@ -19742,7 +19761,7 @@ fn point_coalesce_l0_payload_multi_span() {
 
 #[test]
 fn cr01_header_is_inline_in_hot_tail_even_with_small_tail_hint() {
-    use crate::format::{DEFAULT_TAIL_HINT, FILE_HEADER_LEN, FileHeader};
+    use crate::format::{FILE_HEADER_LEN, FileHeader};
     use crate::reader::meta::Cr01HeaderPlan;
 
     let schema = FormatSchema::try_new_arc(vec![
@@ -19805,7 +19824,10 @@ fn cr01_header_is_inline_in_hot_tail_even_with_small_tail_hint() {
         )
         .with_remote_hint(true),
     );
-    let reader = CetraReader::open(s3.clone(), Some(Arc::new(resolver))).unwrap();
+    let small_tail_hint = 64 * 1024u32;
+    let (meta, _, _) =
+        CetraFileMeta::read_from_with_tail(s3.as_ref(), Some(small_tail_hint)).unwrap();
+    let reader = CetraReader::open_with_meta(s3.clone(), meta, Some(Arc::new(resolver))).unwrap();
     assert_eq!(s3.counters().gets, 1, "open must complete in 1 GET");
 
     let cr01_idx = reader
@@ -19821,7 +19843,7 @@ fn cr01_header_is_inline_in_hot_tail_even_with_small_tail_hint() {
     );
     assert!(
         !reader.meta().inline_lazy.contains_key(&cr01_idx),
-        "expected full CR01 to spill outside DEFAULT_TAIL_HINT ({DEFAULT_TAIL_HINT} B)"
+        "expected full CR01 to spill outside {small_tail_hint} B tail hint"
     );
 
     let gets_before = s3.counters().gets;
@@ -19924,7 +19946,7 @@ fn cr01_header_is_inline_in_hot_tail_even_with_small_tail_hint() {
 }
 
 #[test]
-fn hot_tail_fits_within_64kib_default_tail_hint_for_wide_and_spans() {
+fn hot_tail_fits_within_192kib_default_tail_hint_for_wide_and_spans() {
     use crate::format::DEFAULT_TAIL_HINT;
 
     let num_cols = 250usize;
@@ -19958,6 +19980,12 @@ fn hot_tail_fits_within_64kib_default_tail_hint_for_wide_and_spans() {
         w.finish().unwrap()
     };
     assert_eq!(stats.num_row_groups, 2);
+    assert_eq!(DEFAULT_TAIL_HINT, 192 * 1024);
+    assert!(
+        stats.hot_tail_bytes <= 64 * 1024,
+        "250-col multi-RG Hot Tail ({} B) exceeded 64 KiB",
+        stats.hot_tail_bytes
+    );
     assert!(
         stats.hot_tail_bytes <= DEFAULT_TAIL_HINT,
         "250-col multi-RG Hot Tail ({} B) exceeded DEFAULT_TAIL_HINT ({DEFAULT_TAIL_HINT} B)",
@@ -19997,10 +20025,10 @@ fn l0_dir_len_reads_exact_directory_in_one_get_even_above_64kib() {
     .unwrap();
 
     // RG 0: 6_000 non-inline chunks -> L0P2 directory > 64 KiB.
-    // RG 1: 20 non-inline incompressible ~4.5 KiB chunks -> tiny L0P2 directory (< 4 KiB)
-    // located well before the 64 KiB retained tail.
+    // RG 1: 55 non-inline incompressible ~4.5 KiB chunks (~247 KiB) -> tiny L0P2 directory
+    // (< 4 KiB) located well before the 192 KiB retained tail.
     let rg0_rows = 6_000usize;
-    let rg1_rows = 20usize;
+    let rg1_rows = 55usize;
     let total_rows = rg0_rows + rg1_rows;
     let pad = "Z".repeat(280);
     let payloads: Vec<String> = (0..total_rows)
@@ -20090,7 +20118,7 @@ fn l0_dir_len_reads_exact_directory_in_one_get_even_above_64kib() {
     let rg1_dir_range = rg1.l0_payload_offset..(rg1.l0_payload_offset + u64::from(rg1.l0_dir_len));
 
     // Sync CetraReader::take_rows across both RGs.
-    let target_rows = [0u64, 5999, 6000, 6019];
+    let target_rows = [0u64, 5999, 6000, 6054];
     counting.take_ranges();
     let sync_batches = reader.take_rows(&target_rows, Some(&[0, 1]), 1).unwrap();
     let sync_ranges = counting.take_ranges();
