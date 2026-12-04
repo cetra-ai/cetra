@@ -27,6 +27,7 @@ import { replaceExternal } from "@/lib/external-navigation";
 import { onlyProvider } from "@/lib/only-provider";
 import { authorizeHref } from "@/lib/redirect";
 import { roleLabel } from "@/lib/roles";
+import { clearWaitingProject } from "@/lib/waiting-project";
 
 export const Route = createFileRoute("/invite/$token")({
   component: InvitePage,
@@ -264,10 +265,14 @@ function SignedInAsOther({
         type="button"
         disabled={logout.isPending}
         onClick={() => {
+          const userId = queryClient.getQueryData<Schema<"Me">>(meQuery.queryKey)?.user.id;
           logout.mutate(
             {},
             {
               onSuccess: async () => {
+                if (userId !== undefined) {
+                  clearWaitingProject(userId);
+                }
                 onSignedOut();
                 // clearUserData (L3) without the three queries this page observes: removing an
                 // observed query would detach its observer instead of refetching it.

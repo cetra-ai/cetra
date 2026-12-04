@@ -3,6 +3,7 @@ import type { UserEvent } from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { expect, it } from "vitest";
 import { server } from "@/mocks/node";
+import { readWaitingProject } from "@/lib/waiting-project";
 import { problemResponse } from "@/test/problem";
 import { renderApp } from "@/test/render";
 import apiKeyCreated from "../../../../fixtures/api/static/api-key-created.json";
@@ -73,6 +74,20 @@ it("creates the org with its project and a secret key, then shows the key", asyn
     expect(cached()).not.toContain("sk-cetra-EXAMPLE0");
     expect(cached()).not.toContain('"name":"Default"');
   });
+});
+
+it("remembers the org's first project as the waiting project", async () => {
+  handlers();
+  server.use(
+    http.get("/api/v1/projects/:project/traces", () =>
+      HttpResponse.json({ data: [], next_cursor: null }),
+    ),
+  );
+  const { user } = await renderApp("/setup/workspace");
+  await fill(user);
+  await create(user);
+  expect(await screen.findByRole("heading", { name: "Send your first trace" })).toBeInTheDocument();
+  expect(readWaitingProject(meFixture.user.id)?.projectId).toBe(projectFixture.id);
 });
 
 it("links to the create URL instead of a form when users may not create orgs", async () => {

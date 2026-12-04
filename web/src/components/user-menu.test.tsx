@@ -3,6 +3,7 @@ import { HttpResponse, http } from "msw";
 import { expect, it } from "vitest";
 import { TIME_ZONE_STORAGE_KEY } from "@/lib/settings";
 import { server } from "@/mocks/node";
+import { readWaitingProject, setWaitingProject } from "@/lib/waiting-project";
 import { ADA_ID, ORG_ID } from "@/test/fixtures";
 import { problemResponse } from "@/test/problem";
 import { renderApp } from "@/test/render";
@@ -64,6 +65,30 @@ it("leaves even when signing out fails", async () => {
   await user.click(screen.getByRole("menuitem", { name: "Sign out" }));
 
   await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
+});
+
+it("signing out forgets the waiting project", async () => {
+  const OTHER_ID = "01900000-0000-7000-8000-0000000000aa";
+  let signedOut = false;
+  server.use(
+    http.get("/api/v1/projects/:project/traces", ({ params }) =>
+      params.project === OTHER_ID ? HttpResponse.json({ data: [], next_cursor: null }) : undefined,
+    ),
+    http.post("/api/auth/logout", () => {
+      signedOut = true;
+      return new HttpResponse(null, { status: 204 });
+    }),
+    http.get("/api/auth/me", () =>
+      signedOut ? problemResponse(401, "unauthorized") : HttpResponse.json(meFixture),
+    ),
+  );
+  setWaitingProject(ADA_ID, OTHER_ID);
+  const { router, user } = await renderApp("/acme");
+  await user.click(screen.getByRole("button", { name: "Ada Example" }));
+  expect(readWaitingProject(ADA_ID)?.projectId).toBe(OTHER_ID);
+  await user.click(screen.getByRole("menuitem", { name: "Sign out" }));
+  await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
+  expect(readWaitingProject(ADA_ID)).toBeUndefined();
 });
 
 it("opens the account page from the user menu", async () => {
