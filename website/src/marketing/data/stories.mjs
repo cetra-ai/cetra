@@ -81,7 +81,8 @@ export const PICTURES = [
       },
       coding: {
         alt: "A coding agent's transcript: the CSV fix request and plan, one line per tool call, a first patch whose run_tests line reads 1 failed, 47 passed, then a second patch and a run of 48 passed.",
-        caption: "Read the code, patch it and rerun the tests, all in one transcript.",
+        caption:
+          "One read_file pulled a 12,000-row fixture into the context, and the next call cost 10× the others.",
         start: 540,
       },
       voice: {

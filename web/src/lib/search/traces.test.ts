@@ -1,5 +1,10 @@
-import { expect, it } from "vitest";
-import { parseTracePageSearch, parseTracesSearch, traceLiveReason } from "./traces";
+import { afterEach, expect, it } from "vitest";
+import { resetEmbedModeForTests } from "@/lib/embed";
+import { metricOrderOf, parseTracePageSearch, parseTracesSearch, traceLiveReason } from "./traces";
+
+afterEach(() => {
+  resetEmbedModeForTests();
+});
 
 it("keeps valid trace search and drops the rest", () => {
   expect(
@@ -91,4 +96,21 @@ it("keeps the trace list mode", () => {
   });
   expect(parseTracesSearch({ mode: "tree" })).toEqual({ mode: "tree" });
   expect(parseTracesSearch({ mode: "chat" })).toEqual({});
+});
+
+it("keeps an embed's metric column order and drops a partial or repeated one", () => {
+  resetEmbedModeForTests(true);
+  expect(parseTracePageSearch({ metrics: "cost,tokens,duration" })).toEqual({
+    metrics: "cost,tokens,duration",
+  });
+  expect(metricOrderOf("cost,tokens,duration")).toEqual(["cost", "tokens", "duration"]);
+  expect(metricOrderOf(undefined)).toBeUndefined();
+  expect(parseTracePageSearch({ metrics: "cost,tokens" })).toEqual({});
+  expect(parseTracePageSearch({ metrics: "cost,cost,duration" })).toEqual({});
+  expect(parseTracePageSearch({ metrics: "cost,tokens,nope" })).toEqual({});
+});
+
+it("ignores the metric column order outside an embed", () => {
+  resetEmbedModeForTests(false);
+  expect(parseTracePageSearch({ metrics: "cost,tokens,duration" })).toEqual({});
 });

@@ -10,6 +10,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { isEmbedMode } from "@/lib/embed";
 import { useListReturn } from "@/lib/list-return";
 import {
+  metricOrderOf,
   parseTracePageSearch,
   parseTracesSearch,
   type TraceMode,
@@ -52,6 +53,7 @@ function TracePage() {
           traceId={traceId}
           spanId={search.span}
           mode={search.mode}
+          metricOrder={metricOrderOf(search.metrics)}
           hideHeader={embed && search.focus === "transcript"}
           backLink={
             embed ? undefined : (

@@ -215,6 +215,14 @@ const CODING_ANSWER = [
   "- 48 tests pass",
 ].join("\n");
 const PATCH_SYSTEM = "Write a unified diff that fixes the issue.";
+/** The 12,000-row fixture the coding agent reads whole: its first rows, then how much more there is. */
+const FIXTURE_PREVIEW = [
+  "order_id,customer,city,total",
+  '10001,"Acme, Inc.",Berlin,1240.00',
+  "10002,Globex,Paris,310.50",
+  '10003,"Initech, LLC",Austin,89.99',
+  "… 11,996 more rows (412 KB)",
+].join("\n");
 
 export const CODING_SHOWCASE: Showcase = {
   index: 4,
@@ -242,25 +250,27 @@ export const CODING_SHOWCASE: Showcase = {
     { name: "gather context", kind: "chain", parent: 0, from: 2_330, to: 2_640 },
     { name: "read_file", kind: "tool", parent: 2, from: 2_340, to: 2_410 },
     { name: "search_code", kind: "tool", parent: 2, from: 2_340, to: 2_630 },
+    { name: "read_file", kind: "tool", parent: 2, from: 2_420, to: 2_610 },
     { name: "attempt 1", kind: "chain", parent: 0, from: 2_660, to: 10_240 },
     {
       name: "write patch",
       kind: "llm",
-      parent: 5,
+      parent: 6,
       from: 2_670,
       to: 6_900,
       model: "claude-sonnet-4-5",
       provider: "anthropic",
-      inputTokens: 5_400,
+      // The fixture `read_file` pulled into the context (about 90k tokens): 10× the other calls.
+      inputTokens: 95_400,
       outputTokens: 620,
-      cost: 0.0255,
-      ttftMs: 610,
+      cost: 0.2955,
+      ttftMs: 2_380,
     },
-    { name: "apply_patch", kind: "tool", parent: 5, from: 6_920, to: 7_010 },
+    { name: "apply_patch", kind: "tool", parent: 6, from: 6_920, to: 7_010 },
     {
       name: "run_tests",
       kind: "tool",
-      parent: 5,
+      parent: 6,
       from: 7_030,
       to: 10_230,
       status: "error",
@@ -270,7 +280,7 @@ export const CODING_SHOWCASE: Showcase = {
     {
       name: "fix failing test",
       kind: "llm",
-      parent: 9,
+      parent: 10,
       from: 10_270,
       to: 13_700,
       model: "claude-sonnet-4-5",
@@ -280,8 +290,8 @@ export const CODING_SHOWCASE: Showcase = {
       cost: 0.027,
       ttftMs: 640,
     },
-    { name: "apply_patch", kind: "tool", parent: 9, from: 13_720, to: 13_790 },
-    { name: "run_tests", kind: "tool", parent: 9, from: 13_810, to: 17_050 },
+    { name: "apply_patch", kind: "tool", parent: 10, from: 13_720, to: 13_790 },
+    { name: "run_tests", kind: "tool", parent: 10, from: 13_810, to: 17_050 },
     {
       name: "summarize",
       kind: "llm",
@@ -333,10 +343,22 @@ export const CODING_SHOWCASE: Showcase = {
           ],
         }),
       ),
+      toolPayload(
+        "read_file",
+        { path: "tests/fixtures/orders_export.csv" },
+        textPayload(FIXTURE_PREVIEW),
+      ),
       { input: jsonPayload({ attempt: 1 }), output: jsonPayload({ tests: "failed" }) },
       chatPayload(
         PATCH_SYSTEM,
-        "Quote the fields that contain a comma, a quote or a line break in escape_field.",
+        [
+          "Quote the fields that contain a comma, a quote or a line break in escape_field.",
+          "",
+          "tests/fixtures/orders_export.csv:",
+          "```csv",
+          FIXTURE_PREVIEW,
+          "```",
+        ].join("\n"),
         [
           "```diff",
           "-    return value.replace('\"', '\"\"')",

@@ -4,6 +4,7 @@ import { afterEach, expect, it } from "vitest";
 import type { Schema } from "@/api/types";
 import { ProjectProvider } from "@/components/shell/project-context";
 import { TreeGrid } from "@/components/trace/tree-grid";
+import type { TreeMetric } from "@/lib/search/traces";
 
 const TRACE = {
   trace_id: "a1",
@@ -29,7 +30,7 @@ const SPANS = [
   },
 ] as unknown as Schema<"TreeSpan">[];
 
-function gridElement(timeline: boolean) {
+function gridElement(timeline: boolean, metricOrder?: readonly TreeMetric[]) {
   return (
     <QueryClientProvider client={new QueryClient()}>
       <ProjectProvider
@@ -43,6 +44,7 @@ function gridElement(timeline: boolean) {
           mode={timeline ? "timeline" : "tree"}
           onMode={() => {}}
           timeline={timeline}
+          metricOrder={metricOrder}
         />
       </ProjectProvider>
     </QueryClientProvider>
@@ -334,4 +336,26 @@ it("says Error in the dot's tooltip when the span has no message", async () => {
   const dot = renderErrorSpan(undefined);
   fireEvent.focus(dot);
   expect(await screen.findByRole("tooltip")).toHaveTextContent("Error");
+});
+
+it("shows the metric columns in their default order", () => {
+  render(gridElement(false));
+  expect(screen.getAllByRole("columnheader").map((h) => h.textContent)).toEqual([
+    "Name",
+    "Duration",
+    "Tokens",
+    "Cost",
+  ]);
+});
+
+it("shows the metric columns in the given order", () => {
+  render(gridElement(false, ["cost", "tokens", "duration"]));
+  expect(screen.getAllByRole("columnheader").map((h) => h.textContent)).toEqual([
+    "Name",
+    "Cost",
+    "Tokens",
+    "Duration",
+  ]);
+  const cells = screen.getAllByRole("gridcell");
+  expect(cells.at(-1)?.textContent).toBe("2.00s");
 });

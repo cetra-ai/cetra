@@ -18,12 +18,19 @@ const TRACE_MODES = ["tree", "timeline", "transcript"] as const;
 
 export type TraceMode = (typeof TRACE_MODES)[number];
 
+/** The Tree mode's metric columns, in their default order. */
+export const TREE_METRICS = ["duration", "tokens", "cost"] as const;
+
+export type TreeMetric = (typeof TREE_METRICS)[number];
+
 /** Search params of the full trace page. The list keeps its own URL. */
 export type TracePageSearch = {
   span?: string;
   mode?: TraceMode;
   /** Embed-only single-pane focus mode (`transcript` hides TraceHeader; `chat` renders only the span ChatTab). */
   focus?: EmbedFocus;
+  /** Embed-only order of the Tree mode's metric columns: all three, each once (`cost,tokens,duration`). */
+  metrics?: string;
 };
 
 export function parseTracePageSearch(search: Record<string, unknown>): TracePageSearch {
@@ -33,11 +40,35 @@ export function parseTracePageSearch(search: Record<string, unknown>): TracePage
     isEmbedMode() && (search.focus === "transcript" || search.focus === "chat")
       ? search.focus
       : undefined;
+  const metrics = isEmbedMode() ? parseMetricOrder(search.metrics) : undefined;
   return {
     ...(span ? { span } : {}),
     ...(mode ? { mode } : {}),
     ...(focus ? { focus } : {}),
+    ...(metrics ? { metrics } : {}),
   };
+}
+
+/** A comma-separated order of the three Tree metrics, each once; anything else is dropped. */
+function parseMetricOrder(value: unknown): string | undefined {
+  return typeof value === "string" && metricOrderOf(value) ? value : undefined;
+}
+
+/** The metric ids of a parsed `metrics` value, or undefined for the default order. */
+export function metricOrderOf(value: string | undefined): TreeMetric[] | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  const ids = value.split(",");
+  const known: ReadonlySet<string> = new Set(TREE_METRICS);
+  if (
+    ids.length !== TREE_METRICS.length ||
+    new Set(ids).size !== ids.length ||
+    !ids.every((id) => known.has(id))
+  ) {
+    return undefined;
+  }
+  return ids as TreeMetric[];
 }
 
 export const TRACE_COLUMN_IDS = [

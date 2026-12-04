@@ -23,7 +23,7 @@ import { cn } from "@/lib/cn";
 import { isEmbedMode } from "@/lib/embed";
 import { instantNs, nsBetween } from "@/lib/format";
 import type { ListReturn } from "@/lib/list-return";
-import type { TraceMode } from "@/lib/search/traces";
+import type { TraceMode, TreeMetric } from "@/lib/search/traces";
 import { useStream } from "@/lib/sse";
 import { insertSpan } from "@/lib/tree";
 import { useDelayedFlag } from "@/lib/use-delayed-flag";
@@ -62,6 +62,7 @@ export function TraceView({
   fullPageListReturn,
   stacked = false,
   hideHeader = false,
+  metricOrder,
 }: {
   traceId: string;
   spanId?: string;
@@ -83,6 +84,8 @@ export function TraceView({
   stacked?: boolean;
   /** Hides TraceHeader (used for focused single-pane transcript embeds). */
   hideHeader?: boolean;
+  /** The Tree mode's metric column order (an embed's `metrics`); the default order when missing. */
+  metricOrder?: readonly TreeMetric[];
 }) {
   const { org, project } = useProject();
   const detailOptions = traceDetailQuery(org, project, traceId);
@@ -363,6 +366,7 @@ export function TraceView({
                     onMode={chooseMode}
                     timeline={active === "timeline"}
                     highlightedSpanIds={highlighted}
+                    metricOrder={metricOrder}
                   />
                 )
               }
