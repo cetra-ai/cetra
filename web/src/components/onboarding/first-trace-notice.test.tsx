@@ -153,10 +153,10 @@ it("shows nothing while the probe finds no trace", async () => {
   setWaitingProject(ADA_ID, NEW_ID);
   try {
     await renderApp("/account");
-    await sleep(100);
+    // Several empty answers, however slow the machine.
+    await waitFor(() => expect(count()).toBeGreaterThan(2));
     expect(screen.queryByRole("region", NOTICE)).toBeNull();
     expect(readWaitingProject(ADA_ID)?.projectId).toBe(NEW_ID);
-    expect(count()).toBeGreaterThan(1);
   } finally {
     setWaitingPollMs(WAITING_POLL_MS);
   }
