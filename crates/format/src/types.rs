@@ -501,6 +501,32 @@ impl FormatSchema {
     }
 }
 
+/// Boxed payload for [`ScalarValue::Map`].
+///
+/// Privacy-safe `Debug` never prints map key or value payloads.
+#[derive(Clone, PartialEq)]
+pub struct ScalarMap {
+    /// Key type.
+    pub key_type: PhysicalType,
+    /// Value type.
+    pub value_type: PhysicalType,
+    /// Whether map entry values may be null.
+    pub value_nullable: bool,
+    /// Key-value entries (null values represented as `ScalarValue::Null(value_type)`).
+    pub entries: Vec<(ScalarValue, ScalarValue)>,
+}
+
+impl fmt::Debug for ScalarMap {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ScalarMap")
+            .field("key_type", &self.key_type)
+            .field("value_type", &self.value_type)
+            .field("value_nullable", &self.value_nullable)
+            .field("entries_len", &self.entries.len())
+            .finish()
+    }
+}
+
 /// Neutral scalar value for `DecodedColumn::Const`.
 ///
 /// Privacy-safe `Debug` never prints `Utf8`, `Binary`, `FixedSizeBinary`, `Decimal256`,
@@ -610,16 +636,7 @@ pub enum ScalarValue {
         values: Vec<ScalarValue>,
     },
     /// Map scalar of non-null `key_type` keys to `value_type` values.
-    Map {
-        /// Key type.
-        key_type: PhysicalType,
-        /// Value type.
-        value_type: PhysicalType,
-        /// Whether map entry values may be null.
-        value_nullable: bool,
-        /// Key-value entries (null values represented as `ScalarValue::Null(value_type)`).
-        entries: Vec<(ScalarValue, ScalarValue)>,
-    },
+    Map(Box<ScalarMap>),
     /// Struct scalar (`values.len() == fields.len()`).
     Struct {
         /// Field definitions.
@@ -628,6 +645,8 @@ pub enum ScalarValue {
         values: Vec<ScalarValue>,
     },
 }
+
+const _: () = assert!(size_of::<ScalarValue>() <= 72);
 
 impl fmt::Debug for ScalarValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -691,18 +710,7 @@ impl fmt::Debug for ScalarValue {
                 .field("len", len)
                 .field("values_len", &values.len())
                 .finish(),
-            Self::Map {
-                key_type,
-                value_type,
-                value_nullable,
-                entries,
-            } => f
-                .debug_struct("Map")
-                .field("key_type", key_type)
-                .field("value_type", value_type)
-                .field("value_nullable", value_nullable)
-                .field("entries", &entries.len())
-                .finish(),
+            Self::Map(m) => f.debug_tuple("Map").field(m).finish(),
             Self::Struct { fields, .. } => f
                 .debug_struct("Struct")
                 .field("fields_len", &fields.len())
@@ -760,17 +768,94 @@ impl ScalarValue {
                 item_type: Box::new(item_type.clone()),
                 len: *len,
             },
-            Self::Map {
-                key_type,
-                value_type,
-                value_nullable,
-                ..
-            } => PhysicalType::Map {
-                key_type: Box::new(key_type.clone()),
-                value_type: Box::new(value_type.clone()),
-                value_nullable: *value_nullable,
+            Self::Map(m) => PhysicalType::Map {
+                key_type: Box::new(m.key_type.clone()),
+                value_type: Box::new(m.value_type.clone()),
+                value_nullable: m.value_nullable,
             },
             Self::Struct { fields, .. } => PhysicalType::Struct(fields.clone()),
+        }
+    }
+
+    /// Returns `true` if this scalar has physical type `expected`, without heap allocations.
+    pub fn matches_type(&self, expected: &PhysicalType) -> bool {
+        match (self, expected) {
+            (Self::Null(dt), exp) => dt == exp,
+            (Self::Bool(_), PhysicalType::Bool)
+            | (Self::Int8(_), PhysicalType::Int8)
+            | (Self::Int16(_), PhysicalType::Int16)
+            | (Self::Int32(_), PhysicalType::Int32)
+            | (Self::Int64(_), PhysicalType::Int64)
+            | (Self::UInt8(_), PhysicalType::UInt8)
+            | (Self::UInt16(_), PhysicalType::UInt16)
+            | (Self::UInt32(_), PhysicalType::UInt32)
+            | (Self::UInt64(_), PhysicalType::UInt64)
+            | (Self::Float16(_), PhysicalType::Float16)
+            | (Self::Float32(_), PhysicalType::Float32)
+            | (Self::Float64(_), PhysicalType::Float64)
+            | (Self::Date32(_), PhysicalType::Date32)
+            | (Self::Date64(_), PhysicalType::Date64)
+            | (Self::Interval(_), PhysicalType::Interval)
+            | (Self::Utf8(_), PhysicalType::Utf8)
+            | (Self::Binary(_), PhysicalType::Binary) => true,
+            (
+                Self::Decimal128 {
+                    precision: p1,
+                    scale: s1,
+                    ..
+                },
+                PhysicalType::Decimal128 {
+                    precision: p2,
+                    scale: s2,
+                },
+            )
+            | (
+                Self::Decimal256 {
+                    precision: p1,
+                    scale: s1,
+                    ..
+                },
+                PhysicalType::Decimal256 {
+                    precision: p2,
+                    scale: s2,
+                },
+            ) => p1 == p2 && s1 == s2,
+            (Self::Time32 { unit: u1, .. }, PhysicalType::Time32(u2))
+            | (Self::Time64 { unit: u1, .. }, PhysicalType::Time64(u2))
+            | (Self::Duration { unit: u1, .. }, PhysicalType::Duration(u2)) => u1 == u2,
+            (
+                Self::Timestamp {
+                    unit: u1, tz: tz1, ..
+                },
+                PhysicalType::Timestamp { unit: u2, tz: tz2 },
+            ) => u1 == u2 && tz1 == tz2,
+            (Self::FixedSizeBinary(b), PhysicalType::FixedSizeBinary(w)) => {
+                u32::try_from(b.len()).unwrap_or(u32::MAX) == *w
+            }
+            (Self::List { item_type, .. }, PhysicalType::List(exp_item)) => {
+                item_type == exp_item.as_ref()
+            }
+            (
+                Self::FixedSizeList { item_type, len, .. },
+                PhysicalType::FixedSizeList {
+                    item_type: exp_item,
+                    len: exp_len,
+                },
+            ) => len == exp_len && item_type == exp_item.as_ref(),
+            (
+                Self::Map(m),
+                PhysicalType::Map {
+                    key_type: exp_k,
+                    value_type: exp_v,
+                    value_nullable: exp_n,
+                },
+            ) => {
+                m.value_nullable == *exp_n
+                    && m.key_type == *exp_k.as_ref()
+                    && m.value_type == *exp_v.as_ref()
+            }
+            (Self::Struct { fields, .. }, PhysicalType::Struct(exp_fields)) => fields == exp_fields,
+            _ => false,
         }
     }
 
@@ -814,16 +899,25 @@ impl ScalarValue {
             .validate(max_depth),
             Self::Time32 { unit, .. } => PhysicalType::Time32(*unit).validate(max_depth),
             Self::Time64 { unit, .. } => PhysicalType::Time64(*unit).validate(max_depth),
-            Self::Timestamp { unit, tz, .. } => PhysicalType::Timestamp {
-                unit: *unit,
-                tz: tz.clone(),
+            Self::Timestamp { tz: Some(tz), .. } => {
+                if tz.is_empty() || tz.len() > MAX_TZ_BYTES {
+                    return Err(FormatError::InvalidBatch {
+                        reason: "timestamp timezone must be 1..=256 UTF-8 bytes",
+                    });
+                }
+                Ok(())
             }
-            .validate(max_depth),
+            Self::Timestamp { tz: None, .. } => Ok(()),
             Self::FixedSizeBinary(b) => {
                 let width = u32::try_from(b.len()).map_err(|_| FormatError::InvalidBatch {
                     reason: "FixedSizeBinary width out of range (1..=65536)",
                 })?;
-                PhysicalType::FixedSizeBinary(width).validate(max_depth)
+                if width == 0 || width > MAX_FIXED_BINARY_WIDTH {
+                    return Err(FormatError::InvalidBatch {
+                        reason: "FixedSizeBinary width out of range (1..=65536)",
+                    });
+                }
+                Ok(())
             }
             Self::List { item_type, values } => {
                 if max_depth == 0 {
@@ -834,7 +928,7 @@ impl ScalarValue {
                 item_type.validate_with_budget(max_depth - 1, remaining_nodes)?;
                 for v in values {
                     v.validate(max_depth - 1)?;
-                    if v.data_type() != *item_type {
+                    if !v.matches_type(item_type) {
                         return Err(FormatError::InvalidBatch {
                             reason: "list scalar element type does not match item_type",
                         });
@@ -865,7 +959,7 @@ impl ScalarValue {
                 }
                 for v in values {
                     v.validate(max_depth - 1)?;
-                    if v.data_type() != *item_type {
+                    if !v.matches_type(item_type) {
                         return Err(FormatError::InvalidBatch {
                             reason: "FixedSizeList scalar element type does not match item_type",
                         });
@@ -873,37 +967,34 @@ impl ScalarValue {
                 }
                 Ok(())
             }
-            Self::Map {
-                key_type,
-                value_type,
-                value_nullable,
-                entries,
-            } => {
+            Self::Map(m) => {
                 if max_depth == 0 {
                     return Err(FormatError::InvalidBatch {
                         reason: "exceeded maximum nesting depth",
                     });
                 }
-                key_type.validate_with_budget(max_depth - 1, remaining_nodes)?;
-                value_type.validate_with_budget(max_depth - 1, remaining_nodes)?;
-                for (k, v) in entries {
+                m.key_type
+                    .validate_with_budget(max_depth - 1, remaining_nodes)?;
+                m.value_type
+                    .validate_with_budget(max_depth - 1, remaining_nodes)?;
+                for (k, v) in &m.entries {
                     if k.is_null() {
                         return Err(FormatError::InvalidBatch {
                             reason: "map scalar key cannot be null",
                         });
                     }
-                    if k.data_type() != *key_type {
+                    if k.data_type() != m.key_type {
                         return Err(FormatError::InvalidBatch {
                             reason: "map scalar key type does not match key_type",
                         });
                     }
                     k.validate(max_depth - 1)?;
-                    if !value_nullable && v.is_null() {
+                    if !m.value_nullable && v.is_null() {
                         return Err(FormatError::InvalidBatch {
                             reason: "non-nullable map scalar has null value",
                         });
                     }
-                    if v.data_type() != *value_type {
+                    if v.data_type() != m.value_type {
                         return Err(FormatError::InvalidBatch {
                             reason: "map scalar value type does not match value_type",
                         });
@@ -1089,27 +1180,15 @@ impl ScalarValue {
                     && v1.len() == v2.len()
                     && v1.iter().zip(v2).all(|(a, b)| a.semantic_eq(b))
             }
-            (
-                Self::Map {
-                    key_type: kt1,
-                    value_type: vt1,
-                    value_nullable: vn1,
-                    entries: e1,
-                },
-                Self::Map {
-                    key_type: kt2,
-                    value_type: vt2,
-                    value_nullable: vn2,
-                    entries: e2,
-                },
-            ) => {
-                kt1 == kt2
-                    && vt1 == vt2
-                    && vn1 == vn2
-                    && e1.len() == e2.len()
-                    && e1
+            (Self::Map(m1), Self::Map(m2)) => {
+                m1.key_type == m2.key_type
+                    && m1.value_type == m2.value_type
+                    && m1.value_nullable == m2.value_nullable
+                    && m1.entries.len() == m2.entries.len()
+                    && m1
+                        .entries
                         .iter()
-                        .zip(e2)
+                        .zip(&m2.entries)
                         .all(|((k1, v1), (k2, v2))| k1.semantic_eq(k2) && v1.semantic_eq(v2))
             }
             (
@@ -1138,9 +1217,9 @@ impl ScalarValue {
                 values.len() * size_of::<ScalarValue>()
                     + values.iter().map(Self::heap_bytes).sum::<usize>()
             }
-            Self::Map { entries, .. } => {
-                entries.len() * size_of::<(ScalarValue, ScalarValue)>()
-                    + entries
+            Self::Map(m) => {
+                m.entries.len() * size_of::<(ScalarValue, ScalarValue)>()
+                    + m.entries
                         .iter()
                         .map(|(k, v)| k.heap_bytes() + v.heap_bytes())
                         .sum::<usize>()
@@ -1219,7 +1298,7 @@ mod tests {
                 precision: 76,
                 scale: 10,
             },
-            ScalarValue::Map {
+            ScalarValue::Map(Box::new(ScalarMap {
                 key_type: PhysicalType::Utf8,
                 value_type: PhysicalType::Utf8,
                 value_nullable: true,
@@ -1227,7 +1306,7 @@ mod tests {
                     ScalarValue::Utf8("secret_key".into()),
                     ScalarValue::Utf8("secret_payload_marker".into()),
                 )],
-            },
+            })),
             ScalarValue::FixedSizeList {
                 item_type: PhysicalType::Utf8,
                 len: 1,

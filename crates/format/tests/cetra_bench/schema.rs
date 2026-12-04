@@ -1174,11 +1174,11 @@ fn col_utf8_list<'a>(iter: impl Iterator<Item = &'a [String]>) -> BenchResult<De
         None,
     )?);
     Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
-        DecodedFlat::List {
+        DecodedFlat::List(Box::new(cetra_format::DecodedList {
             item_type: ColType::Utf8,
             offsets,
             values: Box::new(child),
-        },
+        })),
         None,
     )?))
 }
@@ -1271,7 +1271,7 @@ fn col_events<'a>(iter: impl Iterator<Item = &'a [SpanEventRow]>) -> BenchResult
     let fields = col_events_fields();
     let item_type = ColType::Struct(fields.clone());
     let struct_col = DecodedColumn::Flat(DecodedFlatColumn::try_new(
-        DecodedFlat::Struct {
+        DecodedFlat::Struct(Box::new(cetra_format::DecodedStruct {
             fields,
             columns: vec![
                 DecodedColumn::Flat(DecodedFlatColumn::try_new(
@@ -1292,15 +1292,15 @@ fn col_events<'a>(iter: impl Iterator<Item = &'a [SpanEventRow]>) -> BenchResult
                 )?),
             ],
             row_count,
-        },
+        })),
         None,
     )?);
     Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
-        DecodedFlat::List {
+        DecodedFlat::List(Box::new(cetra_format::DecodedList {
             item_type,
             offsets,
             values: Box::new(struct_col),
-        },
+        })),
         None,
     )?))
 }
@@ -1335,7 +1335,7 @@ fn col_links<'a>(iter: impl Iterator<Item = &'a [SpanLinkRow]>) -> BenchResult<D
     let fields = col_links_fields();
     let item_type = ColType::Struct(fields.clone());
     let struct_col = DecodedColumn::Flat(DecodedFlatColumn::try_new(
-        DecodedFlat::Struct {
+        DecodedFlat::Struct(Box::new(cetra_format::DecodedStruct {
             fields,
             columns: vec![
                 DecodedColumn::Flat(DecodedFlatColumn::try_new(
@@ -1352,15 +1352,15 @@ fn col_links<'a>(iter: impl Iterator<Item = &'a [SpanLinkRow]>) -> BenchResult<D
                 )?),
             ],
             row_count: link_count,
-        },
+        })),
         None,
     )?);
     Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
-        DecodedFlat::List {
+        DecodedFlat::List(Box::new(cetra_format::DecodedList {
             item_type,
             offsets,
             values: Box::new(struct_col),
-        },
+        })),
         None,
     )?))
 }

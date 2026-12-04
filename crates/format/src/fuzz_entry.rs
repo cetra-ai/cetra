@@ -996,11 +996,11 @@ pub(crate) mod tests {
         .unwrap();
         let c_list = DecodedColumn::Flat(
             DecodedFlatColumn::try_new(
-                DecodedFlat::List {
+                DecodedFlat::List(Box::new(crate::column::DecodedList {
                     item_type: PhysicalType::Int64,
                     offsets: vec![0, 2, 2, 3, 4],
                     values: Box::new(DecodedColumn::Flat(list_items)),
-                },
+                })),
                 nulls.clone(),
             )
             .unwrap(),
@@ -1024,12 +1024,12 @@ pub(crate) mod tests {
         let ev_fields = event_fields();
         let c_events = DecodedColumn::Flat(
             DecodedFlatColumn::try_new(
-                DecodedFlat::List {
+                DecodedFlat::List(Box::new(crate::column::DecodedList {
                     item_type: PhysicalType::Struct(ev_fields.clone()),
                     offsets: vec![0, 1, 1, 2, 2],
                     values: Box::new(DecodedColumn::Flat(
                         DecodedFlatColumn::try_new(
-                            DecodedFlat::Struct {
+                            DecodedFlat::Struct(Box::new(crate::column::DecodedStruct {
                                 fields: ev_fields,
                                 columns: vec![
                                     DecodedColumn::Flat(
@@ -1064,12 +1064,12 @@ pub(crate) mod tests {
                                     ),
                                 ],
                                 row_count: 2,
-                            },
+                            })),
                             None,
                         )
                         .unwrap(),
                     )),
-                },
+                })),
                 nulls.clone(),
             )
             .unwrap(),
@@ -1077,12 +1077,12 @@ pub(crate) mod tests {
         let lk_fields = link_fields();
         let c_links = DecodedColumn::Flat(
             DecodedFlatColumn::try_new(
-                DecodedFlat::List {
+                DecodedFlat::List(Box::new(crate::column::DecodedList {
                     item_type: PhysicalType::Struct(lk_fields.clone()),
                     offsets: vec![0, 1, 1, 2, 2],
                     values: Box::new(DecodedColumn::Flat(
                         DecodedFlatColumn::try_new(
-                            DecodedFlat::Struct {
+                            DecodedFlat::Struct(Box::new(crate::column::DecodedStruct {
                                 fields: lk_fields,
                                 columns: vec![
                                     DecodedColumn::Flat(
@@ -1123,12 +1123,12 @@ pub(crate) mod tests {
                                     ),
                                 ],
                                 row_count: 2,
-                            },
+                            })),
                             None,
                         )
                         .unwrap(),
                     )),
-                },
+                })),
                 nulls,
             )
             .unwrap(),
@@ -1418,21 +1418,21 @@ pub(crate) mod tests {
         )
         .unwrap();
         let l1_list = DecodedFlatColumn::try_new(
-            DecodedFlat::List {
+            DecodedFlat::List(Box::new(crate::column::DecodedList {
                 item_type: PhysicalType::Utf8,
                 offsets: vec![0, 2, 3, 4],
                 values: Box::new(DecodedColumn::Flat(inner_utf8)),
-            },
+            })),
             None,
         )
         .unwrap();
         let l2_list = DecodedColumn::Flat(
             DecodedFlatColumn::try_new(
-                DecodedFlat::List {
+                DecodedFlat::List(Box::new(crate::column::DecodedList {
                     item_type: PhysicalType::List(Box::new(PhysicalType::Utf8)),
                     offsets: vec![0, 1, 2, 3],
                     values: Box::new(DecodedColumn::Flat(l1_list)),
-                },
+                })),
                 None,
             )
             .unwrap(),
@@ -1889,7 +1889,7 @@ pub(crate) mod tests {
                 ),
                 DecodedColumn::Flat(
                     DecodedFlatColumn::try_new(
-                        DecodedFlat::List {
+                        DecodedFlat::List(Box::new(crate::column::DecodedList {
                             item_type: PhysicalType::Utf8,
                             offsets: list_offsets,
                             values: Box::new(DecodedColumn::Flat(
@@ -1907,7 +1907,7 @@ pub(crate) mod tests {
                                 )
                                 .unwrap(),
                             )),
-                        },
+                        })),
                         None,
                     )
                     .unwrap(),
@@ -2273,7 +2273,7 @@ pub(crate) mod tests {
                 ),
                 DecodedColumn::Flat(
                     DecodedFlatColumn::try_new(
-                        DecodedFlat::Map {
+                        DecodedFlat::Map(Box::new(crate::column::DecodedMap {
                             key_type: PhysicalType::Int64,
                             value_type: PhysicalType::Float64,
                             value_nullable: true,
@@ -2289,7 +2289,7 @@ pub(crate) mod tests {
                                 )
                                 .unwrap(),
                             )),
-                        },
+                        })),
                         ae_nulls,
                     )
                     .unwrap(),
@@ -2333,12 +2333,12 @@ pub(crate) mod tests {
         .unwrap();
         let tc_col = DecodedColumn::Flat(
             DecodedFlatColumn::try_new(
-                DecodedFlat::List {
+                DecodedFlat::List(Box::new(crate::column::DecodedList {
                     item_type: PhysicalType::Struct(tc_fields.clone()),
                     offsets: vec![0, 1, 1, 2],
                     values: Box::new(DecodedColumn::Flat(
                         DecodedFlatColumn::try_new(
-                            DecodedFlat::Struct {
+                            DecodedFlat::Struct(Box::new(crate::column::DecodedStruct {
                                 fields: tc_fields,
                                 columns: vec![
                                     DecodedColumn::Flat(
@@ -2368,12 +2368,12 @@ pub(crate) mod tests {
                                     ),
                                 ],
                                 row_count: 2,
-                            },
+                            })),
                             None,
                         )
                         .unwrap(),
                     )),
-                },
+                })),
                 Some(Bitmap::from_bools(&[true, false, true])),
             )
             .unwrap(),
@@ -2381,12 +2381,12 @@ pub(crate) mod tests {
         let msg_long = "nested_struct_external_payload_content_".repeat(120);
         let msg_col = DecodedColumn::Flat(
             DecodedFlatColumn::try_new(
-                DecodedFlat::List {
+                DecodedFlat::List(Box::new(crate::column::DecodedList {
                     item_type: PhysicalType::Struct(msg_fields.clone()),
                     offsets: vec![0, 2, 3],
                     values: Box::new(DecodedColumn::Flat(
                         DecodedFlatColumn::try_new(
-                            DecodedFlat::Struct {
+                            DecodedFlat::Struct(Box::new(crate::column::DecodedStruct {
                                 fields: msg_fields,
                                 columns: vec![
                                     DecodedColumn::Flat(
@@ -2420,19 +2420,19 @@ pub(crate) mod tests {
                                     tc_col,
                                 ],
                                 row_count: 3,
-                            },
+                            })),
                             None,
                         )
                         .unwrap(),
                     )),
-                },
+                })),
                 None,
             )
             .unwrap(),
         );
         let meta_col = DecodedColumn::Flat(
             DecodedFlatColumn::try_new(
-                DecodedFlat::Struct {
+                DecodedFlat::Struct(Box::new(crate::column::DecodedStruct {
                     fields: meta_fields,
                     columns: vec![
                         DecodedColumn::Flat(
@@ -2450,7 +2450,7 @@ pub(crate) mod tests {
                         ),
                     ],
                     row_count: 2,
-                },
+                })),
                 Some(Bitmap::from_bools(&[true, false])),
             )
             .unwrap(),

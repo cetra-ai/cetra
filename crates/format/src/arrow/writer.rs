@@ -953,21 +953,16 @@ fn walk_shredded_struct_column(
     };
     match (step, flat.data()) {
         (_, DecodedFlat::Null(_)) => Ok(()),
-        (
-            StructStep::List,
-            DecodedFlat::List {
-                offsets, values, ..
-            },
-        ) => {
+        (StructStep::List, DecodedFlat::List(l)) => {
             if active.is_none() && flat.nulls().is_none() {
-                return walk_shredded_struct_column(values, rest, None, stats);
+                return walk_shredded_struct_column(&l.values, rest, None, stats);
             }
-            let mut child = Bitmap::new_zeroed(values.len());
+            let mut child = Bitmap::new_zeroed(l.values.len());
             for row in 0..flat.len() {
                 if !row_active(active, row) || flat.is_null(row) {
                     continue;
                 }
-                let (Some(&lo), Some(&hi)) = (offsets.get(row), offsets.get(row + 1)) else {
+                let (Some(&lo), Some(&hi)) = (l.offsets.get(row), l.offsets.get(row + 1)) else {
                     return Err(FormatError::Corrupt {
                         reason: "list offsets out of bounds",
                     });
@@ -976,11 +971,11 @@ fn walk_shredded_struct_column(
                     child.set(j, true)?;
                 }
             }
-            walk_shredded_struct_column(values, rest, Some(&child), stats)
+            walk_shredded_struct_column(&l.values, rest, Some(&child), stats)
         }
-        (StructStep::Field(fi), DecodedFlat::Struct { columns, .. }) => {
+        (StructStep::Field(fi), DecodedFlat::Struct(s)) => {
             let child_active = intersect_masks(active, flat.nulls())?;
-            let child = columns.get(fi).ok_or(FormatError::InvalidBatch {
+            let child = s.columns.get(fi).ok_or(FormatError::InvalidBatch {
                 reason: "struct child index out of bounds",
             })?;
             walk_shredded_struct_column(child, rest, child_active.as_ref(), stats)

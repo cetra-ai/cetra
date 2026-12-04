@@ -657,11 +657,11 @@ fn row_key(flat: &DecodedFlat, row: usize) -> Result<Option<RowKey<'_>>, FormatE
                 reason: "row index out of bounds",
             },
         )?))),
-        DecodedFlat::List { .. }
+        DecodedFlat::List(_)
         | DecodedFlat::FixedSizeList { .. }
-        | DecodedFlat::Map { .. }
+        | DecodedFlat::Map(_)
         | DecodedFlat::MapUtf8(_)
-        | DecodedFlat::Struct { .. } => Ok(None),
+        | DecodedFlat::Struct(_) => Ok(None),
     }
 }
 
@@ -1131,14 +1131,12 @@ fn decoded_flat_to_arrow(
             }
             _ => Err(arrow_mismatch()),
         },
-        DecodedFlat::List {
-            offsets, values, ..
-        } => match target {
+        DecodedFlat::List(l) => match target {
             DataType::List(item) => {
-                let values = decoded_column_to_arrow(*values, item.data_type())?;
+                let values = decoded_column_to_arrow(*l.values, item.data_type())?;
                 let array = ListArray::try_new(
                     Arc::clone(item),
-                    u32_offsets_to_i32(offsets)?,
+                    u32_offsets_to_i32(l.offsets)?,
                     values,
                     nulls,
                 )
@@ -1148,10 +1146,10 @@ fn decoded_flat_to_arrow(
                 Ok(Arc::new(array))
             }
             DataType::LargeList(item) => {
-                let values = decoded_column_to_arrow(*values, item.data_type())?;
+                let values = decoded_column_to_arrow(*l.values, item.data_type())?;
                 let array = LargeListArray::try_new(
                     Arc::clone(item),
-                    u32_offsets_to_i64(offsets)?,
+                    u32_offsets_to_i64(l.offsets)?,
                     values,
                     nulls,
                 )
@@ -1198,34 +1196,28 @@ fn decoded_flat_to_arrow(
             )?;
             build_map(target, offsets, keys, values, entry_count, nulls)
         }
-        DecodedFlat::Map {
-            offsets,
-            keys,
-            values,
-            ..
-        } => {
+        DecodedFlat::Map(m) => {
             let (key_field, value_field) = map_entry_fields(target)?;
-            let entry_count = keys.len();
-            let keys = decoded_column_to_arrow(*keys, key_field.data_type())?;
-            let values = decoded_column_to_arrow(*values, value_field.data_type())?;
-            build_map(target, offsets, keys, values, entry_count, nulls)
+            let entry_count = m.keys.len();
+            let keys = decoded_column_to_arrow(*m.keys, key_field.data_type())?;
+            let values = decoded_column_to_arrow(*m.values, value_field.data_type())?;
+            build_map(target, m.offsets, keys, values, entry_count, nulls)
         }
-        DecodedFlat::Struct {
-            columns, row_count, ..
-        } => match target {
+        DecodedFlat::Struct(s) => match target {
             DataType::Struct(fields) => {
-                if columns.len() != fields.len() {
+                if s.columns.len() != fields.len() {
                     return Err(FormatError::InvalidBatch {
                         reason: "struct column count does not match the target type",
                     });
                 }
-                let arrays = columns
+                let arrays = s
+                    .columns
                     .into_iter()
                     .zip(fields.iter())
                     .map(|(column, field)| decoded_column_to_arrow(column, field.data_type()))
                     .collect::<Result<Vec<_>, _>>()?;
                 let array =
-                    StructArray::try_new_with_length(fields.clone(), arrays, nulls, row_count)
+                    StructArray::try_new_with_length(fields.clone(), arrays, nulls, s.row_count)
                         .map_err(|_| FormatError::InvalidBatch {
                             reason: "failed to construct Arrow struct array",
                         })?;
@@ -1490,11 +1482,11 @@ mod tests {
 
         // Struct: the decoded column count must equal the target's field count.
         let st = DecodedFlatColumn::try_new(
-            DecodedFlat::Struct {
+            DecodedFlat::Struct(Box::new(crate::column::DecodedStruct {
                 fields: Vec::new(),
                 columns: Vec::new(),
                 row_count: 1,
-            },
+            })),
             None,
         )
         .expect("struct column");
@@ -2251,11 +2243,11 @@ mod tests {
         }
         let list = DecodedColumn::Flat(
             DecodedFlatColumn::try_new(
-                DecodedFlat::List {
+                DecodedFlat::List(Box::new(crate::column::DecodedList {
                     item_type: PhysicalType::Utf8,
                     offsets,
                     values: Box::new(utf8_flat(&item_refs)),
-                },
+                })),
                 Some(Bitmap::from_bools(&validity)),
             )
             .expect("list column"),
@@ -2309,11 +2301,11 @@ mod tests {
         let list_column = |values: DecodedColumn, rows: usize| {
             DecodedColumn::Flat(
                 DecodedFlatColumn::try_new(
-                    DecodedFlat::List {
+                    DecodedFlat::List(Box::new(crate::column::DecodedList {
                         item_type: PhysicalType::Utf8,
                         offsets: vec![0, rows as u32],
                         values: Box::new(values),
-                    },
+                    })),
                     None,
                 )
                 .expect("list column"),

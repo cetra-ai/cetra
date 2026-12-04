@@ -2457,9 +2457,9 @@ mod tests {
             other => panic!("unexpected scalar: {other:?}"),
         }
         match b_keys[0].column(1).unwrap().get_scalar(0).unwrap() {
-            ScalarValue::Map { entries, .. } => {
+            ScalarValue::Map(m) => {
                 assert_eq!(
-                    entries,
+                    m.entries,
                     vec![(
                         ScalarValue::Utf8("tenant".to_owned()),
                         ScalarValue::Utf8("t-1-3".to_owned()),
@@ -2482,8 +2482,9 @@ mod tests {
         assert_eq!(b_ko.len(), 1);
         assert_eq!(b_ko[0].num_rows(), 2);
         match b_ko[0].column(1).unwrap().get_scalar(0).unwrap() {
-            ScalarValue::Map { entries, .. } => {
-                let mut got_keys: Vec<String> = entries
+            ScalarValue::Map(m) => {
+                let mut got_keys: Vec<String> = m
+                    .entries
                     .into_iter()
                     .map(|(k, _)| match k {
                         ScalarValue::Utf8(s) => s,

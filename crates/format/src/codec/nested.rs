@@ -58,8 +58,8 @@ use crate::codec::zonemap::compute_zone_map;
 #[cfg(feature = "write")]
 use crate::codec::zonemap::count_col_nulls;
 use crate::column::{
-    BinaryBuffer, DecodedColumn, DecodedDictColumn, DecodedFlat, DecodedFlatColumn, MapUtf8Buffer,
-    RawUtf8Buffer,
+    BinaryBuffer, DecodedColumn, DecodedDictColumn, DecodedFlat, DecodedFlatColumn, DecodedList,
+    DecodedMap, DecodedStruct, MapUtf8Buffer, RawUtf8Buffer,
 };
 #[cfg(feature = "write")]
 use crate::format::BLOCK_FLAG_ALL_NULL;
@@ -2929,10 +2929,7 @@ fn encode_nested_column_inner(
                     reason: "PhysicalType::List nesting exceeds MAX_NESTING_DEPTH",
                 });
             }
-            let DecodedFlat::List {
-                offsets, values, ..
-            } = flat.data()
-            else {
+            let DecodedFlat::List(l) = flat.data() else {
                 return Err(FormatError::SchemaMismatch {
                     reason: "expected DecodedFlat::List",
                 });
@@ -2940,7 +2937,7 @@ fn encode_nested_column_inner(
             let row_count = flat.len();
             let mut counts = Vec::with_capacity(row_count);
             for r in 0..row_count {
-                counts.push(offsets[r + 1] - offsets[r]);
+                counts.push(l.offsets[r + 1] - l.offsets[r]);
             }
             let len_bw = min_bits_u32(&counts);
 
@@ -2950,7 +2947,7 @@ fn encode_nested_column_inner(
             pack_u32(&counts, len_bw, &mut raw)?;
 
             let has_subchunked =
-                append_child_envelope(&mut raw, values, inner, profile, remaining_depth - 1)?;
+                append_child_envelope(&mut raw, &l.values, inner, profile, remaining_depth - 1)?;
             let preferred_codec = if has_subchunked {
                 Codec::None
             } else {
@@ -3083,30 +3080,25 @@ fn encode_nested_column_inner(
                     reason: "PhysicalType::Map nesting exceeds MAX_NESTING_DEPTH",
                 });
             }
-            let DecodedFlat::Map {
-                key_type: fk,
-                value_type: fv,
-                value_nullable: fnul,
-                offsets,
-                keys,
-                values,
-            } = flat.data()
-            else {
+            let DecodedFlat::Map(m) = flat.data() else {
                 return Err(FormatError::SchemaMismatch {
                     reason: "expected DecodedFlat::Map",
                 });
             };
-            if fk != key_type.as_ref() || fv != value_type.as_ref() || fnul != value_nullable {
+            if m.key_type != *key_type.as_ref()
+                || m.value_type != *value_type.as_ref()
+                || m.value_nullable != *value_nullable
+            {
                 return Err(FormatError::SchemaMismatch {
                     reason: "DecodedFlat::Map type mismatch",
                 });
             }
-            if keys.has_nulls() {
+            if m.keys.has_nulls() {
                 return Err(FormatError::InvalidBatch {
                     reason: "map keys cannot contain nulls",
                 });
             }
-            if !*value_nullable && values.has_nulls() {
+            if !*value_nullable && m.values.has_nulls() {
                 return Err(FormatError::InvalidBatch {
                     reason: "non-nullable map values cannot contain nulls",
                 });
@@ -3115,7 +3107,7 @@ fn encode_nested_column_inner(
             let row_count = flat.len();
             let mut counts = Vec::with_capacity(row_count);
             for r in 0..row_count {
-                counts.push(offsets[r + 1] - offsets[r]);
+                counts.push(m.offsets[r + 1] - m.offsets[r]);
             }
             let len_bw = min_bits_u32(&counts);
 
@@ -3125,9 +3117,14 @@ fn encode_nested_column_inner(
             pack_u32(&counts, len_bw, &mut raw)?;
 
             let keys_sub =
-                append_child_envelope(&mut raw, keys, key_type, profile, remaining_depth - 1)?;
-            let vals_sub =
-                append_child_envelope(&mut raw, values, value_type, profile, remaining_depth - 1)?;
+                append_child_envelope(&mut raw, &m.keys, key_type, profile, remaining_depth - 1)?;
+            let vals_sub = append_child_envelope(
+                &mut raw,
+                &m.values,
+                value_type,
+                profile,
+                remaining_depth - 1,
+            )?;
             let has_subchunked = keys_sub || vals_sub;
             let preferred_codec = if has_subchunked {
                 Codec::None
@@ -3155,17 +3152,12 @@ fn encode_nested_column_inner(
                     reason: "PhysicalType::Struct nesting exceeds MAX_NESTING_DEPTH",
                 });
             }
-            let DecodedFlat::Struct {
-                fields: ff,
-                columns,
-                row_count,
-            } = flat.data()
-            else {
+            let DecodedFlat::Struct(s) = flat.data() else {
                 return Err(FormatError::SchemaMismatch {
                     reason: "expected DecodedFlat::Struct",
                 });
             };
-            if ff != fields || columns.len() != fields.len() || *row_count != flat.len() {
+            if &s.fields != fields || s.columns.len() != fields.len() || s.row_count != flat.len() {
                 return Err(FormatError::SchemaMismatch {
                     reason: "DecodedFlat::Struct fields or row_count mismatch",
                 });
@@ -3173,7 +3165,7 @@ fn encode_nested_column_inner(
             let mut raw = Vec::new();
             write_optional_nulls(flat.nulls(), &mut raw);
             let mut has_subchunked = false;
-            for (f, child_col) in fields.iter().zip(columns) {
+            for (f, child_col) in fields.iter().zip(&s.columns) {
                 has_subchunked |= append_child_envelope(
                     &mut raw,
                     child_col,
@@ -3866,11 +3858,11 @@ fn decode_list_body_selected(
     let (out_offsets, active_child_count) = build_active_nested_offsets(&offsets, row_count, mask);
     if active_child_count == 0 {
         let list_flat = DecodedFlatColumn::try_new(
-            DecodedFlat::List {
+            DecodedFlat::List(Box::new(DecodedList {
                 item_type: inner.clone(),
                 offsets: out_offsets,
                 values: Box::new(DecodedColumn::Flat(DecodedFlatColumn::empty(inner))),
-            },
+            })),
             row_nulls,
         )?;
         return Ok(DecodedColumn::Flat(list_flat));
@@ -4126,11 +4118,11 @@ fn decode_list_body_selected(
     };
 
     let list_flat = DecodedFlatColumn::try_new(
-        DecodedFlat::List {
+        DecodedFlat::List(Box::new(DecodedList {
             item_type: inner.clone(),
             offsets: final_offsets,
             values: Box::new(child_col),
-        },
+        })),
         row_nulls,
     )?;
     Ok(DecodedColumn::Flat(list_flat))
@@ -4301,11 +4293,11 @@ fn decode_list_body(
     )?;
 
     let list_flat = DecodedFlatColumn::try_new(
-        DecodedFlat::List {
+        DecodedFlat::List(Box::new(DecodedList {
             item_type: inner.clone(),
             offsets,
             values: Box::new(child_col),
-        },
+        })),
         row_nulls,
     )?;
     Ok(DecodedColumn::Flat(list_flat))
@@ -4441,14 +4433,14 @@ fn decode_map_body(
     }
 
     let map_flat = DecodedFlatColumn::try_new(
-        DecodedFlat::Map {
+        DecodedFlat::Map(Box::new(DecodedMap {
             key_type: key_type.clone(),
             value_type: value_type.clone(),
             value_nullable,
             offsets,
             keys: Box::new(keys_col),
             values: Box::new(vals_col),
-        },
+        })),
         row_nulls,
     )?;
     Ok(DecodedColumn::Flat(map_flat))
@@ -4511,11 +4503,11 @@ fn decode_inline_struct_body(
         });
     }
     let struct_flat = DecodedFlatColumn::try_new(
-        DecodedFlat::Struct {
+        DecodedFlat::Struct(Box::new(DecodedStruct {
             fields: fields.to_vec(),
             columns,
             row_count,
-        },
+        })),
         row_nulls,
     )?;
     Ok(DecodedColumn::Flat(struct_flat))
@@ -5855,11 +5847,11 @@ mod tests {
         );
         let list_i64 = DecodedColumn::Flat(
             DecodedFlatColumn::try_new(
-                DecodedFlat::List {
+                DecodedFlat::List(Box::new(DecodedList {
                     item_type: PhysicalType::Int64,
                     offsets: vec![0, 2, 5],
                     values: Box::new(i64_dict),
-                },
+                })),
                 None,
             )
             .unwrap(),
@@ -5898,11 +5890,11 @@ mod tests {
         );
         let list_u = DecodedColumn::Flat(
             DecodedFlatColumn::try_new(
-                DecodedFlat::List {
+                DecodedFlat::List(Box::new(DecodedList {
                     item_type: PhysicalType::Utf8,
                     offsets: vec![0, 2, 4],
                     values: Box::new(utf8_dict),
-                },
+                })),
                 None,
             )
             .unwrap(),
@@ -6085,11 +6077,11 @@ mod tests {
         offsets.resize(row_count + 1, item_count as u32);
         let list_col = DecodedColumn::Flat(
             DecodedFlatColumn::try_new(
-                DecodedFlat::List {
+                DecodedFlat::List(Box::new(DecodedList {
                     item_type: PhysicalType::Utf8,
                     offsets,
                     values: Box::new(child_col),
-                },
+                })),
                 None,
             )
             .unwrap(),
@@ -6119,17 +6111,12 @@ mod tests {
         let DecodedColumn::Flat(fc) = &dec else {
             panic!("expected Flat List");
         };
-        let DecodedFlat::List {
-            offsets: dec_offs,
-            values: dec_vals,
-            ..
-        } = fc.data()
-        else {
+        let DecodedFlat::List(dec_list) = fc.data() else {
             panic!("expected DecodedFlat::List");
         };
-        assert_eq!(dec_offs[0], 0);
-        assert_eq!(dec_offs[1] as usize, item_count);
-        let DecodedColumn::Flat(vf) = dec_vals.as_ref() else {
+        assert_eq!(dec_list.offsets[0], 0);
+        assert_eq!(dec_list.offsets[1] as usize, item_count);
+        let DecodedColumn::Flat(vf) = dec_list.values.as_ref() else {
             panic!("expected Flat child");
         };
         let DecodedFlat::Utf8Raw(u) = vf.data() else {
@@ -7618,14 +7605,14 @@ mod tests {
             .unwrap(),
         );
         let num_col = DecodedFlatColumn::try_new(
-            DecodedFlat::Map {
+            DecodedFlat::Map(Box::new(DecodedMap {
                 key_type: PhysicalType::Int64,
                 value_type: PhysicalType::Float64,
                 value_nullable: false,
                 offsets: vec![0, 2, 2, 2, 3, 5],
                 keys: Box::new(num_keys),
                 values: Box::new(num_vals),
-            },
+            })),
             Some(Bitmap::from_bools(&[true, true, false, true, true])),
         )
         .unwrap();
@@ -7690,27 +7677,27 @@ mod tests {
         );
         let nested_vals = DecodedColumn::Flat(
             DecodedFlatColumn::try_new(
-                DecodedFlat::List {
+                DecodedFlat::List(Box::new(DecodedList {
                     item_type: PhysicalType::Int32,
                     offsets: vec![0, 2, 2, 2],
                     values: Box::new(DecodedColumn::Flat(
                         DecodedFlatColumn::try_new(DecodedFlat::Int32(vec![10, 20]), None).unwrap(),
                     )),
-                },
+                })),
                 Some(Bitmap::from_bools(&[true, false, true])),
             )
             .unwrap(),
         );
         let nested_col = DecodedColumn::Flat(
             DecodedFlatColumn::try_new(
-                DecodedFlat::Map {
+                DecodedFlat::Map(Box::new(DecodedMap {
                     key_type: PhysicalType::Utf8,
                     value_type: list_i32,
                     value_nullable: true,
                     offsets: vec![0, 2, 2, 2, 3],
                     keys: Box::new(nested_keys),
                     values: Box::new(nested_vals),
-                },
+                })),
                 Some(Bitmap::from_bools(&[true, true, false, true])),
             )
             .unwrap(),
@@ -7744,14 +7731,14 @@ mod tests {
         //    MapEncoded 0-entry roundtrip with both empty key/value child envelopes!
         let empty_entries_col = DecodedColumn::Flat(
             DecodedFlatColumn::try_new(
-                DecodedFlat::Map {
+                DecodedFlat::Map(Box::new(DecodedMap {
                     key_type: PhysicalType::Int64,
                     value_type: PhysicalType::Float64,
                     value_nullable: false,
                     offsets: vec![0u32; 17],
                     keys: Box::new(DecodedColumn::empty(&PhysicalType::Int64)),
                     values: Box::new(DecodedColumn::empty(&PhysicalType::Float64)),
-                },
+                })),
                 None,
             )
             .unwrap(),
@@ -7801,14 +7788,14 @@ mod tests {
         // Also verify 0-entry mix of empty maps + null rows goes through MapEncoded with two empty child envelopes:
         let empty_with_null_col = DecodedColumn::Flat(
             DecodedFlatColumn::try_new(
-                DecodedFlat::Map {
+                DecodedFlat::Map(Box::new(DecodedMap {
                     key_type: PhysicalType::Int64,
                     value_type: PhysicalType::Float64,
                     value_nullable: false,
                     offsets: vec![0, 0, 0],
                     keys: Box::new(DecodedColumn::empty(&PhysicalType::Int64)),
                     values: Box::new(DecodedColumn::empty(&PhysicalType::Float64)),
-                },
+                })),
                 Some(Bitmap::from_bools(&[true, false])),
             )
             .unwrap(),
@@ -7832,7 +7819,7 @@ mod tests {
         );
         assert!(matches!(
             DecodedFlatColumn::try_new(
-                DecodedFlat::Map {
+                DecodedFlat::Map(Box::new(DecodedMap {
                     key_type: PhysicalType::Int64,
                     value_type: PhysicalType::Float64,
                     value_nullable: false,
@@ -7841,13 +7828,13 @@ mod tests {
                         DecodedFlatColumn::try_new(DecodedFlat::Int64(vec![1]), None).unwrap(),
                     )),
                     values: Box::new(nullable_vals),
-                },
+                })),
                 None,
             ),
             Err(FormatError::InvalidBatch { .. })
         ));
         assert!(matches!(
-            ScalarValue::Map {
+            ScalarValue::Map(Box::new(crate::types::ScalarMap {
                 key_type: PhysicalType::Int64,
                 value_type: PhysicalType::Float64,
                 value_nullable: false,
@@ -7855,7 +7842,7 @@ mod tests {
                     ScalarValue::Int64(1),
                     ScalarValue::Null(PhysicalType::Float64),
                 )],
-            }
+            }))
             .validate(MAX_NESTING_DEPTH),
             Err(FormatError::InvalidBatch { .. })
         ));
@@ -7868,7 +7855,7 @@ mod tests {
         };
         let col_with_null_val = DecodedColumn::Flat(
             DecodedFlatColumn::try_new(
-                DecodedFlat::Map {
+                DecodedFlat::Map(Box::new(DecodedMap {
                     key_type: PhysicalType::Int64,
                     value_type: PhysicalType::Float64,
                     value_nullable: true,
@@ -7883,7 +7870,7 @@ mod tests {
                         )
                         .unwrap(),
                     )),
-                },
+                })),
                 None,
             )
             .unwrap(),
@@ -7922,14 +7909,14 @@ mod tests {
         // Wire-encoding exclusivity & canonical DecodedFlat::MapUtf8 enforcement.
         assert!(matches!(
             DecodedFlatColumn::try_new(
-                DecodedFlat::Map {
+                DecodedFlat::Map(Box::new(DecodedMap {
                     key_type: PhysicalType::Utf8,
                     value_type: PhysicalType::Utf8,
                     value_nullable: true,
                     offsets: vec![0, 0],
                     keys: Box::new(DecodedColumn::empty(&PhysicalType::Utf8)),
                     values: Box::new(DecodedColumn::empty(&PhysicalType::Utf8)),
-                },
+                })),
                 None,
             ),
             Err(FormatError::InvalidBatch { .. } | FormatError::SchemaMismatch { .. })
@@ -7975,7 +7962,7 @@ mod tests {
         );
         let map_vals_struct = DecodedColumn::Flat(
             DecodedFlatColumn::try_new(
-                DecodedFlat::Struct {
+                DecodedFlat::Struct(Box::new(DecodedStruct {
                     fields: item_fields.clone(),
                     columns: vec![
                         DecodedColumn::Flat(
@@ -7996,21 +7983,21 @@ mod tests {
                         ),
                     ],
                     row_count: 4,
-                },
+                })),
                 Some(Bitmap::from_bools(&[true, true, false, true])),
             )
             .unwrap(),
         );
         let map_col = DecodedColumn::Flat(
             DecodedFlatColumn::try_new(
-                DecodedFlat::Map {
+                DecodedFlat::Map(Box::new(DecodedMap {
                     key_type: PhysicalType::Utf8,
                     value_type: struct_dt.clone(),
                     value_nullable: true,
                     offsets: vec![0, 2, 2, 2, 4],
                     keys: Box::new(map_keys),
                     values: Box::new(map_vals_struct),
-                },
+                })),
                 Some(Bitmap::from_bools(&[true, false, true, true])),
             )
             .unwrap(),
@@ -8093,7 +8080,7 @@ mod tests {
         // 3 rows * 2 items = 6 inner Struct items (row 1 is NULL FSL row).
         let fsl_inner = DecodedColumn::Flat(
             DecodedFlatColumn::try_new(
-                DecodedFlat::Struct {
+                DecodedFlat::Struct(Box::new(DecodedStruct {
                     fields: item_fields,
                     columns: vec![
                         DecodedColumn::Flat(
@@ -8115,7 +8102,7 @@ mod tests {
                         ),
                     ],
                     row_count: 6,
-                },
+                })),
                 Some(Bitmap::from_bools(&[true, true, false, false, true, false])),
             )
             .unwrap(),

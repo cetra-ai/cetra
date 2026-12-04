@@ -506,20 +506,20 @@ impl CetraSource {
             armed: true,
         };
 
-        let full_to_file = validate_file_schema(
-            &self.schema,
-            &meta.schema_meta.schema,
-            &self.suspects,
-            file.id,
-        )?;
+        let file_schema = &meta.schema_meta.schema;
+        let full_to_file =
+            validate_file_schema(&self.schema, file_schema, &self.suspects, file.id)?;
         let mut file_proj = Vec::with_capacity(projection.len());
         let mut slots = Vec::with_capacity(projection.len());
         let mut has_missing_col = false;
+        let mut all_nullable_match = true;
         for &full_idx in projection {
             match full_to_file[full_idx] {
                 Some(file_idx) => {
                     let file_pos = file_proj.len();
                     file_proj.push(file_idx);
+                    all_nullable_match &= self.schema.fields()[full_idx].nullable
+                        == file_schema.fields()[file_idx].nullable;
                     slots.push(ScanColSlot::FromFile(file_pos));
                 }
                 None => {
@@ -530,6 +530,15 @@ impl CetraSource {
                 }
             }
         }
+        let file_batch_schema = build_file_batch_schema(
+            &self.schema,
+            file_schema,
+            &full_to_file,
+            projection,
+            out_schema,
+            has_missing_col,
+            all_nullable_match,
+        )?;
 
         let packs: Option<Arc<dyn PackResolver>> = file.pack.as_ref().map(|pack| {
             Arc::new(SingleFilePackResolver {
@@ -564,6 +573,7 @@ impl CetraSource {
         .map_err(|e| map_statam_err(&self.suspects, file.id, e))?;
 
         let mut out_batches: Vec<Batch> = Vec::new();
+        let mut dict_cache = crate::format_io::convert::FormatDictCache::default();
         if has_missing_col {
             let fill_layout = ScanBatchFill {
                 schema: Arc::clone(out_schema),
@@ -573,16 +583,24 @@ impl CetraSource {
                 if fmt_batch.is_empty() {
                     continue;
                 }
-                let batch = crate::format_io::convert::from_format_batch(fmt_batch)
-                    .map_err(|e| map_statam_err(&self.suspects, file.id, e))?;
+                let batch = crate::format_io::convert::from_format_batch_with_schema(
+                    fmt_batch,
+                    Arc::clone(&file_batch_schema),
+                    Some(&mut dict_cache),
+                )
+                .map_err(|e| map_statam_err(&self.suspects, file.id, e))?;
                 let filled = fill_missing_columns(&batch, &fill_layout)?;
                 out_batches.push(filled);
             }
         } else {
             for fmt_batch in batches {
                 if !fmt_batch.is_empty() {
-                    let batch = crate::format_io::convert::from_format_batch(fmt_batch)
-                        .map_err(|e| map_statam_err(&self.suspects, file.id, e))?;
+                    let batch = crate::format_io::convert::from_format_batch_with_schema(
+                        fmt_batch,
+                        Arc::clone(&file_batch_schema),
+                        Some(&mut dict_cache),
+                    )
+                    .map_err(|e| map_statam_err(&self.suspects, file.id, e))?;
                     out_batches.push(batch);
                 }
             }
@@ -917,6 +935,34 @@ where
     })
 }
 
+fn build_file_batch_schema(
+    table_schema: &Schema,
+    file_schema: &cetra_format::FormatSchema,
+    full_to_file: &[Option<usize>],
+    indices: &[usize],
+    projected_schema: &Arc<Schema>,
+    has_missing_col: bool,
+    all_nullable_match: bool,
+) -> Result<Arc<Schema>, QueryError> {
+    if !has_missing_col && all_nullable_match {
+        return Ok(Arc::clone(projected_schema));
+    }
+    let fields = indices
+        .iter()
+        .filter_map(|&full_idx| {
+            full_to_file[full_idx].map(|file_idx| {
+                let table_field = &table_schema.fields()[full_idx];
+                Field::new(
+                    table_field.name.clone(),
+                    table_field.data_type.clone(),
+                    file_schema.fields()[file_idx].nullable,
+                )
+            })
+        })
+        .collect();
+    Ok(Schema::try_new_arc(fields)?)
+}
+
 /// Validates `file_schema` against the target table `schema` (spec 03 §3 schema evolution):
 /// missing nullable columns map to `None` (`Const(Null)`); missing non-nullable columns or
 /// `DataType` mismatches report `file_id` as corrupt and return [`QueryError::CorruptData`].
@@ -930,9 +976,10 @@ fn validate_file_schema(
     for field in schema.fields() {
         match file_schema.index_of(&field.name) {
             Some(file_idx) => {
-                if file_schema.fields()[file_idx].data_type
-                    != crate::format_io::convert::to_format_type(&field.data_type)
-                {
+                if !crate::format_io::convert::physical_type_matches_data_type(
+                    &file_schema.fields()[file_idx].data_type,
+                    &field.data_type,
+                ) {
                     suspects.report_corrupt(file_id);
                     return Err(QueryError::CorruptData(
                         "column type mismatch in cetra file".to_owned(),
@@ -2729,6 +2776,8 @@ impl FileScanCursor {
         &mut self,
         cancel: &CancelToken,
         mut res: Option<&mut Reservation>,
+        file_batch_schema: &Arc<Schema>,
+        dict_cache: &mut crate::format_io::convert::FormatDictCache,
     ) -> Result<Option<CursorNextBatch>, FormatError> {
         match self {
             Self::Iter(iter) => {
@@ -2741,7 +2790,11 @@ impl FileScanCursor {
                     .map(|a| a as &mut dyn cetra_format::MemoryBudget);
                 match guard_sync(|| iter.next_batch(Some(&cancel_flag), budget))? {
                     Some(fmt_batch) => {
-                        let batch = crate::format_io::convert::from_format_batch(fmt_batch)?;
+                        let batch = crate::format_io::convert::from_format_batch_with_schema(
+                            fmt_batch,
+                            Arc::clone(file_batch_schema),
+                            Some(dict_cache),
+                        )?;
                         Ok(Some((batch, None)))
                     }
                     None => Ok(None),
@@ -2758,7 +2811,11 @@ impl FileScanCursor {
                     .map(|a| a as &mut dyn cetra_format::MemoryBudget);
                 match guard_sync(|| iter.next_batch_with_row_ids(Some(&cancel_flag), budget))? {
                     Some((fmt_batch, rids)) => {
-                        let batch = crate::format_io::convert::from_format_batch(fmt_batch)?;
+                        let batch = crate::format_io::convert::from_format_batch_with_schema(
+                            fmt_batch,
+                            Arc::clone(file_batch_schema),
+                            Some(dict_cache),
+                        )?;
                         Ok(Some((batch, Some((ord, rids)))))
                     }
                     None => Ok(None),
@@ -2844,8 +2901,13 @@ impl FileScanCursor {
                     })?;
                     for fmt_b in batches {
                         if !fmt_b.is_empty() {
-                            buffered
-                                .push_back(crate::format_io::convert::from_format_batch(fmt_b)?);
+                            buffered.push_back(
+                                crate::format_io::convert::from_format_batch_with_schema(
+                                    fmt_b,
+                                    Arc::clone(file_batch_schema),
+                                    Some(dict_cache),
+                                )?,
+                            );
                         }
                     }
                 }
@@ -2890,6 +2952,8 @@ struct ActiveFileScan {
     file_id: FileId,
     pack_id: Option<[u8; 16]>,
     cursor: FileScanCursor,
+    file_batch_schema: Arc<Schema>,
+    dict_cache: crate::format_io::convert::FormatDictCache,
     fill_layout: Option<ScanBatchFill>,
     coord_scan_schema: Option<Arc<Schema>>,
     tombstone_pred: Option<Expr>,
@@ -2950,14 +3014,17 @@ impl StatamPartitionStream {
                     continue 'next_file;
                 }
                 let chunk_size = self.batch_size.clamp(1, ZERO_IO_COUNT_MAX_CHUNK);
+                let zero_schema = Arc::clone(&self.plan.projected_schema);
                 return Ok(Some(ActiveFileScan {
                     file_id: file.id,
                     pack_id: None,
                     cursor: FileScanCursor::ZeroIoCount {
-                        schema: Arc::clone(&self.plan.projected_schema),
+                        schema: Arc::clone(&zero_schema),
                         remaining_rows,
                         chunk_size,
                     },
+                    file_batch_schema: zero_schema,
+                    dict_cache: crate::format_io::convert::FormatDictCache::default(),
                     fill_layout: None,
                     coord_scan_schema: None,
                     tombstone_pred: None,
@@ -3054,11 +3121,14 @@ impl StatamPartitionStream {
             let mut file_proj = Vec::with_capacity(scan_indices.len());
             let mut slots = Vec::with_capacity(scan_indices.len());
             let mut has_missing_col = false;
+            let mut all_nullable_match = true;
             for &full_idx in &scan_indices {
                 match full_to_file[full_idx] {
                     Some(file_idx) => {
                         let file_pos = file_proj.len();
                         file_proj.push(file_idx);
+                        all_nullable_match &= self.schema.fields()[full_idx].nullable
+                            == file_schema.fields()[file_idx].nullable;
                         slots.push(ScanColSlot::FromFile(file_pos));
                     }
                     None => {
@@ -3078,6 +3148,15 @@ impl StatamPartitionStream {
                 Some(file_proj)
             };
             let scan_schema = Arc::new(self.schema.project(&scan_indices)?);
+            let file_batch_schema = build_file_batch_schema(
+                &self.schema,
+                file_schema,
+                &full_to_file,
+                &scan_indices,
+                &scan_schema,
+                has_missing_col,
+                all_nullable_match,
+            )?;
             let fill_layout = if has_missing_col {
                 Some(ScanBatchFill {
                     schema: Arc::clone(&scan_schema),
@@ -3258,6 +3337,8 @@ impl StatamPartitionStream {
                 file_id: file.id,
                 pack_id,
                 cursor,
+                file_batch_schema,
+                dict_cache: crate::format_io::convert::FormatDictCache::default(),
                 fill_layout,
                 coord_scan_schema,
                 tombstone_pred,
@@ -3444,7 +3525,12 @@ impl PartitionStream for StatamPartitionStream {
                 return Ok(None);
             };
             let file_id = active.file_id;
-            let pulled = active.cursor.next_batch(cancel, res.as_deref_mut());
+            let pulled = active.cursor.next_batch(
+                cancel,
+                res.as_deref_mut(),
+                &active.file_batch_schema,
+                &mut active.dict_cache,
+            );
             let (raw_batch, coords_opt) = match pulled {
                 Ok(Some(pair)) => pair,
                 Ok(None) => {

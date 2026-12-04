@@ -60,7 +60,8 @@ pub use codec::{
 };
 pub use column::{
     BinaryBuffer, DecodedBatch, DecodedColumn, DecodedDictColumn, DecodedFlat, DecodedFlatColumn,
-    DecodedRleColumn, FixedBinaryBuffer, MapUtf8Buffer, RawUtf8Buffer, Selection, Utf8Buffer,
+    DecodedList, DecodedMap, DecodedRleColumn, DecodedStruct, FixedBinaryBuffer, MapUtf8Buffer,
+    RawUtf8Buffer, Selection, Utf8Buffer,
 };
 pub use error::FormatError;
 pub use format::{
@@ -135,7 +136,8 @@ pub use sans_io::{
 pub use simd::{FilterOp, Sbbf, TrigramBloom, cetra_bloom_hash};
 pub use types::{
     FormatField, FormatSchema, Interval, MAX_DECIMAL128_PRECISION, MAX_DECIMAL256_PRECISION,
-    MAX_FIXED_BINARY_WIDTH, MAX_FIXED_LIST_LEN, MAX_TZ_BYTES, PhysicalType, ScalarValue, TimeUnit,
+    MAX_FIXED_BINARY_WIDTH, MAX_FIXED_LIST_LEN, MAX_TZ_BYTES, PhysicalType, ScalarMap, ScalarValue,
+    TimeUnit,
 };
 #[cfg(feature = "write")]
 pub use writer::{

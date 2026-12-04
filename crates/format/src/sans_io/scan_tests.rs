@@ -480,7 +480,7 @@ pub(crate) fn build_nested_fixture() -> Fixture {
     let content_refs: Vec<&str> = contents.iter().map(String::as_str).collect();
     let struct_col = DecodedColumn::Flat(
         DecodedFlatColumn::try_new(
-            DecodedFlat::Struct {
+            DecodedFlat::Struct(Box::new(crate::column::DecodedStruct {
                 fields: msg_fields,
                 columns: vec![
                     DecodedColumn::Flat(
@@ -499,7 +499,7 @@ pub(crate) fn build_nested_fixture() -> Fixture {
                     ),
                 ],
                 row_count: contents.len(),
-            },
+            })),
             None,
         )
         .unwrap(),
@@ -513,11 +513,11 @@ pub(crate) fn build_nested_fixture() -> Fixture {
             ),
             DecodedColumn::Flat(
                 DecodedFlatColumn::try_new(
-                    DecodedFlat::List {
+                    DecodedFlat::List(Box::new(crate::column::DecodedList {
                         item_type: msg_struct_dt,
                         offsets,
                         values: Box::new(struct_col),
-                    },
+                    })),
                     Some(list_nulls),
                 )
                 .unwrap(),

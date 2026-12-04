@@ -5039,11 +5039,11 @@ fn eval_flat_pred(
         DecodedFlat::FixedSizeBinary(v) => eval_fixed_binary_pred(v, pred),
         DecodedFlat::Decimal256 { .. }
         | DecodedFlat::Interval(_)
-        | DecodedFlat::List { .. }
+        | DecodedFlat::List(_)
         | DecodedFlat::FixedSizeList { .. }
-        | DecodedFlat::Map { .. }
+        | DecodedFlat::Map(_)
         | DecodedFlat::MapUtf8(_)
-        | DecodedFlat::Struct { .. } => Bitmap::new_zeroed(n),
+        | DecodedFlat::Struct(_) => Bitmap::new_zeroed(n),
     };
 
     if let Some(nbm) = nulls {
@@ -5601,7 +5601,7 @@ fn eval_scalar_pred(val: &ScalarValue, pred: &ZonePred) -> bool {
         | ScalarValue::Interval(_)
         | ScalarValue::List { .. }
         | ScalarValue::FixedSizeList { .. }
-        | ScalarValue::Map { .. }
+        | ScalarValue::Map(_)
         | ScalarValue::Struct { .. } => false,
     }
 }
@@ -9393,44 +9393,48 @@ mod tests {
                     ),
                     DecodedColumn::Flat(
                         DecodedFlatColumn::try_new(
-                            DecodedFlat::List {
+                            DecodedFlat::List(Box::new(crate::column::DecodedList {
                                 item_type: msg_struct_dt,
                                 offsets,
                                 values: Box::new(DecodedColumn::Flat(
                                     DecodedFlatColumn::try_new(
-                                        DecodedFlat::Struct {
-                                            fields: msg_fields,
-                                            columns: vec![
-                                                DecodedColumn::Flat(
-                                                    DecodedFlatColumn::try_new(
-                                                        DecodedFlat::Utf8(
-                                                            Utf8Buffer::try_from_slices(roles)
+                                        DecodedFlat::Struct(Box::new(
+                                            crate::column::DecodedStruct {
+                                                fields: msg_fields,
+                                                columns: vec![
+                                                    DecodedColumn::Flat(
+                                                        DecodedFlatColumn::try_new(
+                                                            DecodedFlat::Utf8(
+                                                                Utf8Buffer::try_from_slices(roles)
+                                                                    .unwrap(),
+                                                            ),
+                                                            None,
+                                                        )
+                                                        .unwrap(),
+                                                    ),
+                                                    DecodedColumn::Flat(
+                                                        DecodedFlatColumn::try_new(
+                                                            DecodedFlat::Utf8(
+                                                                Utf8Buffer::try_from_slices(
+                                                                    contents
+                                                                        .iter()
+                                                                        .map(String::as_str),
+                                                                )
                                                                 .unwrap(),
-                                                        ),
-                                                        None,
-                                                    )
-                                                    .unwrap(),
-                                                ),
-                                                DecodedColumn::Flat(
-                                                    DecodedFlatColumn::try_new(
-                                                        DecodedFlat::Utf8(
-                                                            Utf8Buffer::try_from_slices(
-                                                                contents.iter().map(String::as_str),
-                                                            )
-                                                            .unwrap(),
-                                                        ),
-                                                        None,
-                                                    )
-                                                    .unwrap(),
-                                                ),
-                                            ],
-                                            row_count: 126,
-                                        },
+                                                            ),
+                                                            None,
+                                                        )
+                                                        .unwrap(),
+                                                    ),
+                                                ],
+                                                row_count: 126,
+                                            },
+                                        )),
                                         None,
                                     )
                                     .unwrap(),
                                 )),
-                            },
+                            })),
                             None,
                         )
                         .unwrap(),

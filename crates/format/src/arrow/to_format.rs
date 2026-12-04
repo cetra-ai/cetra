@@ -32,7 +32,8 @@ use super::schema::arrow_schema_to_format;
 use crate::bitmap::Bitmap;
 use crate::column::{
     BinaryBuffer, DecodedBatch, DecodedColumn, DecodedDictColumn, DecodedFlat, DecodedFlatColumn,
-    DecodedRleColumn, FixedBinaryBuffer, MapUtf8Buffer, RawUtf8Buffer,
+    DecodedList, DecodedMap, DecodedRleColumn, DecodedStruct, FixedBinaryBuffer, MapUtf8Buffer,
+    RawUtf8Buffer,
 };
 use crate::error::FormatError;
 use crate::types::{FormatSchema, Interval, PhysicalType};
@@ -598,11 +599,11 @@ fn arrow_array_to_flat_column(
                 return Err(mismatch());
             };
             let (offsets, child) = list_child(a.value_offsets(), a.values().as_ref())?;
-            DecodedFlat::List {
+            DecodedFlat::List(Box::new(DecodedList {
                 item_type: item.as_ref().clone(),
                 offsets,
                 values: Box::new(arrow_array_to_decoded_column(child.as_ref(), item)?),
-            }
+            }))
         }
         DataType::LargeList(_) => {
             let a = downcast::<LargeListArray>(array)?;
@@ -610,11 +611,11 @@ fn arrow_array_to_flat_column(
                 return Err(mismatch());
             };
             let (offsets, child) = list_child(a.value_offsets(), a.values().as_ref())?;
-            DecodedFlat::List {
+            DecodedFlat::List(Box::new(DecodedList {
                 item_type: item.as_ref().clone(),
                 offsets,
                 values: Box::new(arrow_array_to_decoded_column(child.as_ref(), item)?),
-            }
+            }))
         }
         DataType::FixedSizeList(_, size) => {
             // `FixedSizeListArray::slice` pre-slices `values`, so the child data starts at 0.
@@ -684,14 +685,14 @@ fn arrow_array_to_flat_column(
                 else {
                     return Err(mismatch());
                 };
-                DecodedFlat::Map {
+                DecodedFlat::Map(Box::new(DecodedMap {
                     key_type: key_type.as_ref().clone(),
                     value_type: value_type.as_ref().clone(),
                     value_nullable: *value_nullable,
                     offsets,
                     keys: Box::new(arrow_array_to_decoded_column(keys.as_ref(), key_type)?),
                     values: Box::new(arrow_array_to_decoded_column(values.as_ref(), value_type)?),
-                }
+                }))
             }
         }
         DataType::Struct(_) => {
@@ -710,11 +711,11 @@ fn arrow_array_to_flat_column(
                     arrow_array_to_decoded_column(column.as_ref(), &field.data_type)
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            DecodedFlat::Struct {
+            DecodedFlat::Struct(Box::new(DecodedStruct {
                 fields: fields.clone(),
                 columns,
                 row_count: a.len(),
-            }
+            }))
         }
         _ => {
             return Err(FormatError::UnsupportedType {
@@ -813,7 +814,7 @@ mod tests {
             matches!(decoded.column(column_index(&schema, "map_utf8_dict_rle")).expect("c"), DecodedColumn::Flat(f) if matches!(f.data(), DecodedFlat::MapUtf8(_)))
         );
         assert!(
-            matches!(decoded.column(column_index(&schema, "map_non_null")).expect("c"), DecodedColumn::Flat(f) if matches!(f.data(), DecodedFlat::Map { .. }))
+            matches!(decoded.column(column_index(&schema, "map_non_null")).expect("c"), DecodedColumn::Flat(f) if matches!(f.data(), DecodedFlat::Map(_)))
         );
 
         // Slice [2, 7): every column must equal the same rows of the full conversion.

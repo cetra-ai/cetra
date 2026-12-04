@@ -3,10 +3,11 @@ use std::ops::Range;
 use crate::bitmap::Bitmap;
 use crate::column::{
     BinaryBuffer, DecodedBatch, DecodedColumn, DecodedDictColumn, DecodedFlat, DecodedFlatColumn,
-    DecodedRleColumn, FixedBinaryBuffer, MapUtf8Buffer, RawUtf8Buffer, Selection, Utf8Buffer,
+    DecodedList, DecodedRleColumn, DecodedStruct, FixedBinaryBuffer, MapUtf8Buffer, RawUtf8Buffer,
+    Selection, Utf8Buffer,
 };
-use crate::types::ScalarValue;
 use crate::types::{FormatField, FormatSchema, Interval, PhysicalType};
+use crate::types::{ScalarMap, ScalarValue};
 
 struct Utf8ColView<'a>(&'a [u32], &'a [u8]);
 
@@ -322,7 +323,7 @@ fn make_spans_batch(schema: &Arc<FormatSchema>, start_row: usize, count: usize) 
         ),
         DecodedColumn::Flat(
             DecodedFlatColumn::try_new(
-                DecodedFlat::List {
+                DecodedFlat::List(Box::new(DecodedList {
                     item_type: PhysicalType::Utf8,
                     offsets: tag_offsets,
                     values: Box::new(DecodedColumn::Flat(
@@ -332,7 +333,7 @@ fn make_spans_batch(schema: &Arc<FormatSchema>, start_row: usize, count: usize) 
                         )
                         .unwrap(),
                     )),
-                },
+                })),
                 None,
             )
             .unwrap(),
@@ -354,7 +355,7 @@ fn make_spans_batch(schema: &Arc<FormatSchema>, start_row: usize, count: usize) 
         ),
         DecodedColumn::Flat(
             DecodedFlatColumn::try_new(
-                DecodedFlat::List {
+                DecodedFlat::List(Box::new(DecodedList {
                     item_type: PhysicalType::Struct(vec![
                         FormatField::new("time", PhysicalType::timestamp_utc(), false),
                         FormatField::new("name", PhysicalType::Utf8, false),
@@ -363,7 +364,7 @@ fn make_spans_batch(schema: &Arc<FormatSchema>, start_row: usize, count: usize) 
                     offsets: ev_offsets,
                     values: Box::new(DecodedColumn::Flat(
                         DecodedFlatColumn::try_new(
-                            DecodedFlat::Struct {
+                            DecodedFlat::Struct(Box::new(DecodedStruct {
                                 fields: vec![
                                     FormatField::new("time", PhysicalType::timestamp_utc(), false),
                                     FormatField::new("name", PhysicalType::Utf8, false),
@@ -401,19 +402,19 @@ fn make_spans_batch(schema: &Arc<FormatSchema>, start_row: usize, count: usize) 
                                         .unwrap(),
                                     ),
                                 ],
-                            },
+                            })),
                             None,
                         )
                         .unwrap(),
                     )),
-                },
+                })),
                 None,
             )
             .unwrap(),
         ),
         DecodedColumn::Flat(
             DecodedFlatColumn::try_new(
-                DecodedFlat::List {
+                DecodedFlat::List(Box::new(DecodedList {
                     item_type: PhysicalType::Struct(vec![
                         FormatField::new("trace_id", PhysicalType::fixed_bytes16(), false),
                         FormatField::new("span_id", PhysicalType::fixed_bytes8(), false),
@@ -422,7 +423,7 @@ fn make_spans_batch(schema: &Arc<FormatSchema>, start_row: usize, count: usize) 
                     offsets: lk_offsets,
                     values: Box::new(DecodedColumn::Flat(
                         DecodedFlatColumn::try_new(
-                            DecodedFlat::Struct {
+                            DecodedFlat::Struct(Box::new(DecodedStruct {
                                 fields: vec![
                                     FormatField::new(
                                         "trace_id",
@@ -474,12 +475,12 @@ fn make_spans_batch(schema: &Arc<FormatSchema>, start_row: usize, count: usize) 
                                         .unwrap(),
                                     ),
                                 ],
-                            },
+                            })),
                             None,
                         )
                         .unwrap(),
                     )),
-                },
+                })),
                 None,
             )
             .unwrap(),
@@ -662,12 +663,12 @@ fn end_to_end_roundtrip_spans_traces_scores_l0_and_l1() {
                 .unwrap(),
             ),
             DecodedColumn::try_new_const(
-                ScalarValue::Map {
+                ScalarValue::Map(Box::new(ScalarMap {
                     key_type: PhysicalType::Utf8,
                     value_type: PhysicalType::Utf8,
                     value_nullable: true,
                     entries: Vec::new(),
-                },
+                })),
                 n,
             )
             .unwrap(),
@@ -1195,11 +1196,11 @@ fn shredded_map_key_query_reads_only_subcolumn_and_skips_residual() {
     assert_eq!(out.num_rows(), n / 8);
     let got_col = out.column(1).unwrap().materialize().unwrap();
     for r in 0..out.num_rows() {
-        let ScalarValue::Map { entries, .. } = got_col.get_scalar(r).unwrap() else {
+        let ScalarValue::Map(m) = got_col.get_scalar(r).unwrap() else {
             panic!("expected Map");
         };
         assert_eq!(
-            entries,
+            m.entries,
             vec![(
                 ScalarValue::Utf8("customer_id".to_owned()),
                 ScalarValue::Utf8("cust_3".to_owned()),
@@ -1672,13 +1673,10 @@ fn shredded_map_filter_with_full_map_projection_preserves_rare_residual_keys() {
 
     let got_col = out.column(1).unwrap().materialize().unwrap();
     // Row with id=10 is at output row 5 (even rows 0, 2, 4, 6, 8, 10).
-    let ScalarValue::Map {
-        entries: row10_entries,
-        ..
-    } = got_col.get_scalar(5).unwrap()
-    else {
+    let ScalarValue::Map(row10_map) = got_col.get_scalar(5).unwrap() else {
         panic!("expected Map");
     };
+    let row10_entries = row10_map.entries;
     assert!(
         row10_entries.contains(&(
             ScalarValue::Utf8("env".to_owned()),
@@ -2379,7 +2377,7 @@ fn point_lookup_sparse_decode_parity_l0fast_and_l1compact() {
             ),
             DecodedColumn::Flat(
                 DecodedFlatColumn::try_new(
-                    DecodedFlat::List {
+                    DecodedFlat::List(Box::new(DecodedList {
                         item_type: PhysicalType::Utf8,
                         offsets: list_offs,
                         values: Box::new(DecodedColumn::Flat(
@@ -2394,14 +2392,14 @@ fn point_lookup_sparse_decode_parity_l0fast_and_l1compact() {
                             )
                             .unwrap(),
                         )),
-                    },
+                    })),
                     None,
                 )
                 .unwrap(),
             ),
             DecodedColumn::Flat(
                 DecodedFlatColumn::try_new(
-                    DecodedFlat::List {
+                    DecodedFlat::List(Box::new(DecodedList {
                         item_type: PhysicalType::Struct(vec![
                             FormatField::new("time", PhysicalType::timestamp_utc(), false),
                             FormatField::new("name", PhysicalType::Utf8, false),
@@ -2410,7 +2408,7 @@ fn point_lookup_sparse_decode_parity_l0fast_and_l1compact() {
                         offsets: ev_offs,
                         values: Box::new(DecodedColumn::Flat(
                             DecodedFlatColumn::try_new(
-                                DecodedFlat::Struct {
+                                DecodedFlat::Struct(Box::new(DecodedStruct {
                                     fields: vec![
                                         FormatField::new(
                                             "time",
@@ -2456,19 +2454,19 @@ fn point_lookup_sparse_decode_parity_l0fast_and_l1compact() {
                                             .unwrap(),
                                         ),
                                     ],
-                                },
+                                })),
                                 None,
                             )
                             .unwrap(),
                         )),
-                    },
+                    })),
                     None,
                 )
                 .unwrap(),
             ),
             DecodedColumn::Flat(
                 DecodedFlatColumn::try_new(
-                    DecodedFlat::List {
+                    DecodedFlat::List(Box::new(DecodedList {
                         item_type: PhysicalType::Struct(vec![
                             FormatField::new("trace_id", PhysicalType::fixed_bytes16(), false),
                             FormatField::new("span_id", PhysicalType::fixed_bytes8(), false),
@@ -2477,7 +2475,7 @@ fn point_lookup_sparse_decode_parity_l0fast_and_l1compact() {
                         offsets: lk_offs,
                         values: Box::new(DecodedColumn::Flat(
                             DecodedFlatColumn::try_new(
-                                DecodedFlat::Struct {
+                                DecodedFlat::Struct(Box::new(DecodedStruct {
                                     fields: vec![
                                         FormatField::new(
                                             "trace_id",
@@ -2532,12 +2530,12 @@ fn point_lookup_sparse_decode_parity_l0fast_and_l1compact() {
                                             .unwrap(),
                                         ),
                                     ],
-                                },
+                                })),
                                 None,
                             )
                             .unwrap(),
                         )),
-                    },
+                    })),
                     None,
                 )
                 .unwrap(),
@@ -5576,7 +5574,7 @@ fn subchunked_fsst_e2e_scan_take_and_eval_utf8_substring_parity() {
             ),
             DecodedColumn::Flat(
                 DecodedFlatColumn::try_new(
-                    DecodedFlat::List {
+                    DecodedFlat::List(Box::new(DecodedList {
                         item_type: PhysicalType::Utf8,
                         offsets: list_offsets,
                         values: Box::new(DecodedColumn::Flat(
@@ -5591,7 +5589,7 @@ fn subchunked_fsst_e2e_scan_take_and_eval_utf8_substring_parity() {
                             )
                             .unwrap(),
                         )),
-                    },
+                    })),
                     None,
                 )
                 .unwrap(),
@@ -5778,7 +5776,7 @@ fn take_rows_coalescing_single_batch_empty_proj_and_64mib_cap() {
     let list_items: Vec<String> = (0..n).map(|i| format!("tag_{i}")).collect();
     let list_col = DecodedColumn::Flat(
         DecodedFlatColumn::try_new(
-            DecodedFlat::List {
+            DecodedFlat::List(Box::new(DecodedList {
                 item_type: PhysicalType::Utf8,
                 offsets: list_offsets,
                 values: Box::new(DecodedColumn::Flat(
@@ -5793,7 +5791,7 @@ fn take_rows_coalescing_single_batch_empty_proj_and_64mib_cap() {
                     )
                     .unwrap(),
                 )),
-            },
+            })),
             None,
         )
         .unwrap(),
@@ -10260,7 +10258,7 @@ fn pass22_fused_phase2_and_direct_take_payload_parity() {
             ),
             DecodedColumn::Flat(
                 DecodedFlatColumn::try_new(
-                    DecodedFlat::List {
+                    DecodedFlat::List(Box::new(DecodedList {
                         item_type: PhysicalType::Utf8,
                         offsets: tag_offs,
                         values: Box::new(DecodedColumn::Flat(
@@ -10275,7 +10273,7 @@ fn pass22_fused_phase2_and_direct_take_payload_parity() {
                             )
                             .unwrap(),
                         )),
-                    },
+                    })),
                     None,
                 )
                 .unwrap(),
@@ -13644,7 +13642,7 @@ fn pass26_plain_subchunked_end_to_end_scan_substring_nested_and_take() {
     }
     let tags_col = DecodedColumn::Flat(
         DecodedFlatColumn::try_new(
-            DecodedFlat::List {
+            DecodedFlat::List(Box::new(DecodedList {
                 item_type: PhysicalType::Utf8,
                 offsets: list_offs,
                 values: Box::new(DecodedColumn::Flat(
@@ -13657,7 +13655,7 @@ fn pass26_plain_subchunked_end_to_end_scan_substring_nested_and_take() {
                     )
                     .unwrap(),
                 )),
-            },
+            })),
             None,
         )
         .unwrap(),
@@ -16472,10 +16470,11 @@ fn map_utf8_shredded_fast_path_preserved_under_unified_map_type() {
             if col.is_null(row) {
                 return None;
             }
-            let ScalarValue::Map { entries, .. } = col.get_scalar(row).unwrap() else {
+            let ScalarValue::Map(m) = col.get_scalar(row).unwrap() else {
                 panic!("expected Map scalar");
             };
-            let mut pairs: Vec<(String, Option<String>)> = entries
+            let mut pairs: Vec<(String, Option<String>)> = m
+                .entries
                 .into_iter()
                 .map(|(k, v)| {
                     let ScalarValue::Utf8(ks) = k else {
@@ -16510,13 +16509,11 @@ fn map_utf8_shredded_fast_path_preserved_under_unified_map_type() {
     let ko = concat_scanned_batches(&schema, &ko_batches);
     let ko_attrs = ko.column(1).unwrap().materialize().unwrap();
     assert!(ko_attrs.is_null(17));
-    let ScalarValue::Map {
-        entries: row8_ko, ..
-    } = ko_attrs.get_scalar(8).unwrap()
-    else {
+    let ScalarValue::Map(row8_ko_map) = ko_attrs.get_scalar(8).unwrap() else {
         panic!("expected Map scalar");
     };
-    let mut row8_keys: Vec<String> = row8_ko
+    let mut row8_keys: Vec<String> = row8_ko_map
+        .entries
         .into_iter()
         .map(|(k, v)| {
             assert_eq!(v, ScalarValue::Utf8(String::new()));
@@ -16542,13 +16539,10 @@ fn map_utf8_shredded_fast_path_preserved_under_unified_map_type() {
     let proj = concat_scanned_batches(&schema, &proj_batches);
     let proj_attrs = proj.column(1).unwrap().materialize().unwrap();
     assert!(proj_attrs.is_null(17));
-    let ScalarValue::Map {
-        entries: mut row8_proj,
-        ..
-    } = proj_attrs.get_scalar(8).unwrap()
-    else {
+    let ScalarValue::Map(row8_proj_map) = proj_attrs.get_scalar(8).unwrap() else {
         panic!("expected Map scalar");
     };
+    let mut row8_proj = row8_proj_map.entries;
     row8_proj.sort_by(|a, b| match (&a.0, &b.0) {
         (ScalarValue::Utf8(ka), ScalarValue::Utf8(kb)) => ka.cmp(kb),
         _ => std::cmp::Ordering::Equal,
@@ -16566,12 +16560,10 @@ fn map_utf8_shredded_fast_path_preserved_under_unified_map_type() {
             ),
         ]
     );
-    let ScalarValue::Map {
-        entries: row5_proj, ..
-    } = proj_attrs.get_scalar(5).unwrap()
-    else {
+    let ScalarValue::Map(row5_proj_map) = proj_attrs.get_scalar(5).unwrap() else {
         panic!("expected Map scalar");
     };
+    let row5_proj = row5_proj_map.entries;
     assert_eq!(
         row5_proj,
         vec![(
@@ -16669,26 +16661,26 @@ fn shredded_struct_corrupt_tree_orphan_pidx_and_varlen_mismatches_rejected() {
             ),
             DecodedColumn::Flat(
                 DecodedFlatColumn::try_new(
-                    DecodedFlat::Struct {
+                    DecodedFlat::Struct(Box::new(DecodedStruct {
                         fields: direct_fields,
                         columns: vec![DecodedColumn::Flat(
                             DecodedFlatColumn::try_new(DecodedFlat::Int32(vec![10, 20]), None)
                                 .unwrap(),
                         )],
                         row_count: 2,
-                    },
+                    })),
                     None,
                 )
                 .unwrap(),
             ),
             DecodedColumn::Flat(
                 DecodedFlatColumn::try_new(
-                    DecodedFlat::List {
+                    DecodedFlat::List(Box::new(DecodedList {
                         item_type: PhysicalType::Struct(list_item_fields.clone()),
                         offsets: vec![0, 1, 2],
                         values: Box::new(DecodedColumn::Flat(
                             DecodedFlatColumn::try_new(
-                                DecodedFlat::Struct {
+                                DecodedFlat::Struct(Box::new(DecodedStruct {
                                     fields: list_item_fields,
                                     columns: vec![DecodedColumn::Flat(
                                         DecodedFlatColumn::try_new(
@@ -16700,12 +16692,12 @@ fn shredded_struct_corrupt_tree_orphan_pidx_and_varlen_mismatches_rejected() {
                                         .unwrap(),
                                     )],
                                     row_count: 2,
-                                },
+                                })),
                                 None,
                             )
                             .unwrap(),
                         )),
-                    },
+                    })),
                     None,
                 )
                 .unwrap(),
@@ -16965,7 +16957,7 @@ fn field_paths_prunes_unreferenced_struct_children_io() {
 
     let struct_col = DecodedColumn::Flat(
         DecodedFlatColumn::try_new(
-            DecodedFlat::Struct {
+            DecodedFlat::Struct(Box::new(DecodedStruct {
                 fields: msg_fields,
                 columns: vec![
                     DecodedColumn::Flat(
@@ -16984,7 +16976,7 @@ fn field_paths_prunes_unreferenced_struct_children_io() {
                     ),
                 ],
                 row_count: contents.len(),
-            },
+            })),
             None,
         )
         .unwrap(),
@@ -16996,11 +16988,11 @@ fn field_paths_prunes_unreferenced_struct_children_io() {
             DecodedColumn::Flat(DecodedFlatColumn::try_new(DecodedFlat::Int64(ids), None).unwrap()),
             DecodedColumn::Flat(
                 DecodedFlatColumn::try_new(
-                    DecodedFlat::List {
+                    DecodedFlat::List(Box::new(DecodedList {
                         item_type: msg_struct_dt,
                         offsets,
                         values: Box::new(struct_col),
-                    },
+                    })),
                     Some(list_nulls),
                 )
                 .unwrap(),
@@ -17302,12 +17294,12 @@ fn nested_external_payload_cr01_substring_search_and_embedded_pack() {
             ),
             DecodedColumn::Flat(
                 DecodedFlatColumn::try_new(
-                    DecodedFlat::List {
+                    DecodedFlat::List(Box::new(DecodedList {
                         item_type: msg_struct_dt,
                         offsets,
                         values: Box::new(DecodedColumn::Flat(
                             DecodedFlatColumn::try_new(
-                                DecodedFlat::Struct {
+                                DecodedFlat::Struct(Box::new(DecodedStruct {
                                     fields: msg_fields,
                                     columns: vec![
                                         DecodedColumn::Flat(
@@ -17333,12 +17325,12 @@ fn nested_external_payload_cr01_substring_search_and_embedded_pack() {
                                         ),
                                     ],
                                     row_count: 126,
-                                },
+                                })),
                                 None,
                             )
                             .unwrap(),
                         )),
-                    },
+                    })),
                     None,
                 )
                 .unwrap(),
@@ -17532,7 +17524,7 @@ fn nullable_struct_and_list_placeholder_bytes_excluded_from_cr01_and_substring()
     s_nulls.set(0, false).unwrap();
     let s_col = DecodedColumn::Flat(
         DecodedFlatColumn::try_new(
-            DecodedFlat::Struct {
+            DecodedFlat::Struct(Box::new(DecodedStruct {
                 fields: s_fields,
                 columns: vec![
                     DecodedColumn::Flat(
@@ -17567,7 +17559,7 @@ fn nullable_struct_and_list_placeholder_bytes_excluded_from_cr01_and_substring()
                     ),
                 ],
                 row_count: 4,
-            },
+            })),
             Some(s_nulls),
         )
         .unwrap(),
@@ -17584,12 +17576,12 @@ fn nullable_struct_and_list_placeholder_bytes_excluded_from_cr01_and_substring()
     elem_nulls.set(1, false).unwrap();
     let list_col = DecodedColumn::Flat(
         DecodedFlatColumn::try_new(
-            DecodedFlat::List {
+            DecodedFlat::List(Box::new(DecodedList {
                 item_type: list_item_dt.clone(),
                 offsets: vec![0, 0, 1, 3, 4],
                 values: Box::new(DecodedColumn::Flat(
                     DecodedFlatColumn::try_new(
-                        DecodedFlat::Struct {
+                        DecodedFlat::Struct(Box::new(DecodedStruct {
                             fields: list_item_fields.clone(),
                             columns: vec![
                                 DecodedColumn::Flat(
@@ -17624,12 +17616,12 @@ fn nullable_struct_and_list_placeholder_bytes_excluded_from_cr01_and_substring()
                                 ),
                             ],
                             row_count: 4,
-                        },
+                        })),
                         Some(elem_nulls),
                     )
                     .unwrap(),
                 )),
-            },
+            })),
             Some(list_nulls),
         )
         .unwrap(),
@@ -17787,11 +17779,11 @@ fn nullable_outer_struct_wrapping_non_null_inner_struct_external_payload_roundtr
     }
     let outer_col = DecodedColumn::Flat(
         DecodedFlatColumn::try_new(
-            DecodedFlat::Struct {
+            DecodedFlat::Struct(Box::new(DecodedStruct {
                 fields: outer_fields.clone(),
                 columns: vec![DecodedColumn::Flat(
                     DecodedFlatColumn::try_new(
-                        DecodedFlat::Struct {
+                        DecodedFlat::Struct(Box::new(DecodedStruct {
                             fields: inner_fields.clone(),
                             columns: vec![DecodedColumn::Flat(
                                 DecodedFlatColumn::try_new(
@@ -17813,13 +17805,13 @@ fn nullable_outer_struct_wrapping_non_null_inner_struct_external_payload_roundtr
                                 .unwrap(),
                             )],
                             row_count: n,
-                        },
+                        })),
                         None,
                     )
                     .unwrap(),
                 )],
                 row_count: n,
-            },
+            })),
             Some(outer_nulls),
         )
         .unwrap(),
@@ -17831,12 +17823,12 @@ fn nullable_outer_struct_wrapping_non_null_inner_struct_external_payload_roundtr
     elem_nulls.set(3, false).unwrap();
     let items_col = DecodedColumn::Flat(
         DecodedFlatColumn::try_new(
-            DecodedFlat::List {
+            DecodedFlat::List(Box::new(DecodedList {
                 item_type: list_item_dt.clone(),
                 offsets: vec![0, 1, 2, 2, 2, 4, 4, 4, 4],
                 values: Box::new(DecodedColumn::Flat(
                     DecodedFlatColumn::try_new(
-                        DecodedFlat::Struct {
+                        DecodedFlat::Struct(Box::new(DecodedStruct {
                             fields: list_item_fields.clone(),
                             columns: vec![DecodedColumn::Flat(
                                 DecodedFlatColumn::try_new(
@@ -17854,12 +17846,12 @@ fn nullable_outer_struct_wrapping_non_null_inner_struct_external_payload_roundtr
                                 .unwrap(),
                             )],
                             row_count: 4,
-                        },
+                        })),
                         Some(elem_nulls),
                     )
                     .unwrap(),
                 )),
-            },
+            })),
             None,
         )
         .unwrap(),
@@ -18010,34 +18002,34 @@ fn field_paths_backtracks_across_dotted_field_names() {
     let n = 3usize;
     let a_col = DecodedColumn::Flat(
         DecodedFlatColumn::try_new(
-            DecodedFlat::Struct {
+            DecodedFlat::Struct(Box::new(DecodedStruct {
                 fields: a_fields,
                 columns: vec![DecodedColumn::Flat(
                     DecodedFlatColumn::try_new(DecodedFlat::Int64(vec![10, 20, 30]), None).unwrap(),
                 )],
                 row_count: n,
-            },
+            })),
             None,
         )
         .unwrap(),
     );
     let ab_col = DecodedColumn::Flat(
         DecodedFlatColumn::try_new(
-            DecodedFlat::Struct {
+            DecodedFlat::Struct(Box::new(DecodedStruct {
                 fields: ab_fields.clone(),
                 columns: vec![DecodedColumn::Flat(
                     DecodedFlatColumn::try_new(DecodedFlat::Int64(vec![100, 200, 300]), None)
                         .unwrap(),
                 )],
                 row_count: n,
-            },
+            })),
             None,
         )
         .unwrap(),
     );
     let top_col = DecodedColumn::Flat(
         DecodedFlatColumn::try_new(
-            DecodedFlat::Struct {
+            DecodedFlat::Struct(Box::new(DecodedStruct {
                 fields: vec![
                     FormatField::new(
                         "a",
@@ -18052,7 +18044,7 @@ fn field_paths_backtracks_across_dotted_field_names() {
                 ],
                 columns: vec![a_col, ab_col],
                 row_count: n,
-            },
+            })),
             None,
         )
         .unwrap(),

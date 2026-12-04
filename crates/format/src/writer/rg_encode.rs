@@ -3147,14 +3147,13 @@ fn peel_list_layers_for_shredding(
             }
         }
         let flat = as_flat_cow(&cur_col)?;
-        let DecodedFlat::List {
-            offsets, values, ..
-        } = flat.data()
-        else {
+        let DecodedFlat::List(list) = flat.data() else {
             return Err(FormatError::SchemaMismatch {
                 reason: "expected List data while peeling shredded struct layers",
             });
         };
+        let offsets = &list.offsets;
+        let values = &list.values;
         let this_nulls = flat.nulls().cloned();
         if d == 0 {
             outer_nulls = this_nulls.clone();
@@ -3270,20 +3269,17 @@ fn decompose_struct_col(
         });
     }
     let flat = as_flat_cow(col)?;
-    let DecodedFlat::Struct {
-        fields, columns, ..
-    } = flat.data()
-    else {
+    let DecodedFlat::Struct(s) = flat.data() else {
         return Err(FormatError::SchemaMismatch {
             reason: "expected Struct column",
         });
     };
-    if fields.len() != struct_fields.len() || columns.len() != struct_fields.len() {
+    if s.fields.len() != struct_fields.len() || s.columns.len() != struct_fields.len() {
         return Err(FormatError::SchemaMismatch {
             reason: "Struct field count mismatch",
         });
     }
-    Ok((flat.nulls().cloned(), columns.clone()))
+    Ok((flat.nulls().cloned(), s.columns.clone()))
 }
 
 fn collect_shredded_leaf_cols(

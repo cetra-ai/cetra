@@ -4983,57 +4983,59 @@ mod tests {
                     ),
                     DecodedColumn::Flat(
                         DecodedFlatColumn::try_new(
-                            DecodedFlat::List {
+                            DecodedFlat::List(Box::new(crate::column::DecodedList {
                                 item_type: msg_struct_dt.clone(),
                                 offsets: vec![0, 1, 2, 2, 3],
                                 values: Box::new(DecodedColumn::Flat(
                                     DecodedFlatColumn::try_new(
-                                        DecodedFlat::Struct {
-                                            fields: msg_fields.clone(),
-                                            columns: vec![
-                                                DecodedColumn::Flat(
-                                                    DecodedFlatColumn::try_new(
-                                                        DecodedFlat::Utf8(
-                                                            Utf8Buffer::try_from_slices([
-                                                                "user",
-                                                                "assistant",
-                                                                "user",
-                                                            ])
-                                                            .unwrap(),
-                                                        ),
-                                                        None,
-                                                    )
-                                                    .unwrap(),
-                                                ),
-                                                DecodedColumn::Flat(
-                                                    DecodedFlatColumn::try_new(
-                                                        DecodedFlat::Utf8(
-                                                            Utf8Buffer::try_from_slices([
-                                                                secret_msg.as_str(),
-                                                                keep_msg.as_str(),
-                                                                secret_msg.as_str(),
-                                                            ])
-                                                            .unwrap(),
-                                                        ),
-                                                        None,
-                                                    )
-                                                    .unwrap(),
-                                                ),
-                                            ],
-                                            row_count: 3,
-                                        },
+                                        DecodedFlat::Struct(Box::new(
+                                            crate::column::DecodedStruct {
+                                                fields: msg_fields.clone(),
+                                                columns: vec![
+                                                    DecodedColumn::Flat(
+                                                        DecodedFlatColumn::try_new(
+                                                            DecodedFlat::Utf8(
+                                                                Utf8Buffer::try_from_slices([
+                                                                    "user",
+                                                                    "assistant",
+                                                                    "user",
+                                                                ])
+                                                                .unwrap(),
+                                                            ),
+                                                            None,
+                                                        )
+                                                        .unwrap(),
+                                                    ),
+                                                    DecodedColumn::Flat(
+                                                        DecodedFlatColumn::try_new(
+                                                            DecodedFlat::Utf8(
+                                                                Utf8Buffer::try_from_slices([
+                                                                    secret_msg.as_str(),
+                                                                    keep_msg.as_str(),
+                                                                    secret_msg.as_str(),
+                                                                ])
+                                                                .unwrap(),
+                                                            ),
+                                                            None,
+                                                        )
+                                                        .unwrap(),
+                                                    ),
+                                                ],
+                                                row_count: 3,
+                                            },
+                                        )),
                                         None,
                                     )
                                     .unwrap(),
                                 )),
-                            },
+                            })),
                             None,
                         )
                         .unwrap(),
                     ),
                     DecodedColumn::Flat(
                         DecodedFlatColumn::try_new(
-                            DecodedFlat::Struct {
+                            DecodedFlat::Struct(Box::new(crate::column::DecodedStruct {
                                 fields: meta_fields.clone(),
                                 columns: vec![DecodedColumn::Flat(
                                     DecodedFlatColumn::try_new(
@@ -5051,7 +5053,7 @@ mod tests {
                                     .unwrap(),
                                 )],
                                 row_count: 4,
-                            },
+                            })),
                             Some(meta_nulls),
                         )
                         .unwrap(),
@@ -5252,12 +5254,12 @@ mod tests {
 
             let items_col = DecodedColumn::Flat(
                 DecodedFlatColumn::try_new(
-                    DecodedFlat::List {
+                    DecodedFlat::List(Box::new(crate::column::DecodedList {
                         item_type: item_struct_dt.clone(),
                         offsets: vec![0, 2, 3, 5, 6],
                         values: Box::new(DecodedColumn::Flat(
                             DecodedFlatColumn::try_new(
-                                DecodedFlat::Struct {
+                                DecodedFlat::Struct(Box::new(crate::column::DecodedStruct {
                                     fields: item_fields.clone(),
                                     columns: vec![DecodedColumn::Flat(
                                         DecodedFlatColumn::try_new(
@@ -5277,12 +5279,12 @@ mod tests {
                                         .unwrap(),
                                     )],
                                     row_count: 6,
-                                },
+                                })),
                                 None,
                             )
                             .unwrap(),
                         )),
-                    },
+                    })),
                     None,
                 )
                 .unwrap(),
@@ -5312,11 +5314,11 @@ mod tests {
                     ),
                     DecodedColumn::Flat(
                         DecodedFlatColumn::try_new(
-                            DecodedFlat::Struct {
+                            DecodedFlat::Struct(Box::new(crate::column::DecodedStruct {
                                 fields: s_fields.clone(),
                                 columns: vec![items_col],
                                 row_count: 4,
-                            },
+                            })),
                             Some(s_nulls),
                         )
                         .unwrap(),

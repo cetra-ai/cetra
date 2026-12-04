@@ -26,7 +26,7 @@ use arrow_buffer::{Buffer, NullBuffer, OffsetBuffer, i256};
 use arrow_data::ArrayData;
 use arrow_schema::{DataType, Field, Fields, Schema};
 
-use crate::types::{FormatField, Interval, PhysicalType, ScalarValue, TimeUnit};
+use crate::types::{FormatField, Interval, PhysicalType, ScalarMap, ScalarValue, TimeUnit};
 
 pub(super) fn s(v: &str) -> Option<ScalarValue> {
     Some(ScalarValue::Utf8(v.to_owned()))
@@ -1798,12 +1798,12 @@ pub(super) fn map_value(
     value_type: PhysicalType,
     value_nullable: bool,
 ) -> ScalarValue {
-    ScalarValue::Map {
+    ScalarValue::Map(Box::new(ScalarMap {
         key_type,
         value_type,
         value_nullable,
         entries,
-    }
+    }))
 }
 
 pub(super) fn run_array<R: RunEndIndexType>(ends: &[i64]) -> RunArray<R>

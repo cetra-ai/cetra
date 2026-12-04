@@ -67,7 +67,7 @@ use crate::simd::bitpack::{
     delta_bases_len, delta_decode_i64, delta_decode_i64_indices, packed_bytes_len, unpack_u32,
     unpack_u32_at, unpack_u64, unpack_u64_at, zigzag_decode_i64,
 };
-use crate::types::{Interval, MAX_FIXED_BINARY_WIDTH, PhysicalType, ScalarValue};
+use crate::types::{Interval, MAX_FIXED_BINARY_WIDTH, PhysicalType, ScalarMap, ScalarValue};
 use crate::{FormatError, MAX_BLOCK_RAW_BYTES};
 
 #[inline]
@@ -283,7 +283,7 @@ pub(crate) fn try_encode_const_or_null(
             max_inline_len = 0;
             max_inline = [0u8; 16];
         }
-        ScalarValue::Map { entries, .. } if entries.is_empty() => {
+        ScalarValue::Map(m) if m.entries.is_empty() => {
             block_flags |= BLOCK_FLAG_CONST_EMPTY_COLLECTION;
             min_inline_len = 0;
             max_inline_len = 0;
@@ -504,35 +504,31 @@ fn flat_all_equal_scalar(flat: &DecodedFlatColumn) -> Option<ScalarValue> {
                 None
             }
         }
-        DecodedFlat::List { offsets, .. } => {
-            (offsets.last() == Some(&0)).then(|| ScalarValue::List {
-                item_type: match flat.data_type() {
-                    PhysicalType::List(inner) => *inner,
-                    _ => unreachable!(),
-                },
-                values: Vec::new(),
-            })
-        }
+        DecodedFlat::List(l) => (l.offsets.last() == Some(&0)).then(|| ScalarValue::List {
+            item_type: match flat.data_type() {
+                PhysicalType::List(inner) => *inner,
+                _ => unreachable!(),
+            },
+            values: Vec::new(),
+        }),
         DecodedFlat::FixedSizeList { .. } => None,
-        DecodedFlat::Map {
-            key_type,
-            value_type,
-            value_nullable,
-            offsets,
-            ..
-        } => (offsets.last() == Some(&0)).then(|| ScalarValue::Map {
-            key_type: key_type.clone(),
-            value_type: value_type.clone(),
-            value_nullable: *value_nullable,
-            entries: Vec::new(),
+        DecodedFlat::Map(m) => (m.offsets.last() == Some(&0)).then(|| {
+            ScalarValue::Map(Box::new(ScalarMap {
+                key_type: m.key_type.clone(),
+                value_type: m.value_type.clone(),
+                value_nullable: m.value_nullable,
+                entries: Vec::new(),
+            }))
         }),
-        DecodedFlat::MapUtf8(m) => (m.entry_count() == 0).then(|| ScalarValue::Map {
-            key_type: PhysicalType::Utf8,
-            value_type: PhysicalType::Utf8,
-            value_nullable: true,
-            entries: Vec::new(),
+        DecodedFlat::MapUtf8(m) => (m.entry_count() == 0).then(|| {
+            ScalarValue::Map(Box::new(ScalarMap {
+                key_type: PhysicalType::Utf8,
+                value_type: PhysicalType::Utf8,
+                value_nullable: true,
+                entries: Vec::new(),
+            }))
         }),
-        DecodedFlat::Struct { .. } | DecodedFlat::Null(_) => None,
+        DecodedFlat::Struct(_) | DecodedFlat::Null(_) => None,
     }
 }
 
@@ -623,12 +619,12 @@ pub(crate) fn decode_const_block_with_len(
                 key_type,
                 value_type,
                 value_nullable,
-            } => ScalarValue::Map {
+            } => ScalarValue::Map(Box::new(ScalarMap {
                 key_type: (**key_type).clone(),
                 value_type: (**value_type).clone(),
                 value_nullable: *value_nullable,
                 entries: Vec::new(),
-            },
+            })),
             _ => {
                 return Err(FormatError::Corrupt {
                     reason: "CONST_EMPTY_COLLECTION set on non-collection PhysicalType",
@@ -2489,16 +2485,25 @@ pub(crate) fn decode_inner_flat_selected(
                     reason: "plain FixedSizeBinary byte length mismatch",
                 });
             }
-            let mut vals = vec![0u8; expected];
-            for row in mask.iter_ones() {
-                if row >= row_count {
-                    break;
+            let vals = match *width {
+                8 => decode_fixed_binary_selected_const::<8>(body, row_count, mask, nulls.as_ref()),
+                16 => {
+                    decode_fixed_binary_selected_const::<16>(body, row_count, mask, nulls.as_ref())
                 }
-                if nulls.as_ref().is_none_or(|bm| bm.get(row)) {
-                    let off = row * w;
-                    vals[off..off + w].copy_from_slice(&body[off..off + w]);
+                _ => {
+                    let mut vals = vec![0u8; expected];
+                    for row in mask.iter_ones() {
+                        if row >= row_count {
+                            break;
+                        }
+                        if nulls.as_ref().is_none_or(|bm| bm.get(row)) {
+                            let off = row * w;
+                            vals[off..off + w].copy_from_slice(&body[off..off + w]);
+                        }
+                    }
+                    vals
                 }
-            }
+            };
             DecodedFlatColumn::try_new(
                 DecodedFlat::FixedSizeBinary(FixedBinaryBuffer::try_new(*width, vals)?),
                 nulls,
@@ -2527,34 +2532,29 @@ pub(crate) fn decode_inner_flat_selected(
         (Encoding::ForBitpack, _) if for_bitpack_u32_spec(dt).is_some() => {
             let (elem_bytes, max_bw) = for_bitpack_u32_spec(dt).unwrap_or((4, 32));
             let (base, bw, packed) = parse_for_u32_header(body, row_count, elem_bytes, max_bw)?;
-            let selected_rows: Vec<usize> =
-                mask.iter_ones().take_while(|&r| r < row_count).collect();
-            let mut vals = Vec::with_capacity(selected_rows.len());
-            for &row in &selected_rows {
-                if nulls.as_ref().is_none_or(|bm| bm.get(row)) {
-                    let d = unpack_u32_at(packed, row_count, bw, row)?;
-                    vals.push(for_u32_apply(base, d, elem_bytes));
-                } else {
-                    vals.push(0);
-                }
-            }
-            let data = u32_bits_to_decoded_flat(dt, row_count, Some(&selected_rows), &vals)?;
+            let data = decode_for_u32_selected_flat(
+                dt,
+                row_count,
+                mask,
+                nulls.as_ref(),
+                base,
+                bw,
+                elem_bytes,
+                packed,
+            )?;
             DecodedFlatColumn::try_new(data, nulls)
         }
         (Encoding::ForBitpack, _) if is_for_bitpack_u64(dt) => {
             let (base, bw, packed) = parse_for_u64_header(body, row_count)?;
-            let selected_rows: Vec<usize> =
-                mask.iter_ones().take_while(|&r| r < row_count).collect();
-            let mut vals = Vec::with_capacity(selected_rows.len());
-            for &row in &selected_rows {
-                if nulls.as_ref().is_none_or(|bm| bm.get(row)) {
-                    let d = unpack_u64_at(packed, row_count, bw, row)?;
-                    vals.push(base.wrapping_add(d));
-                } else {
-                    vals.push(0);
-                }
-            }
-            let data = u64_bits_to_decoded_flat(dt, row_count, Some(&selected_rows), &vals)?;
+            let data = decode_for_u64_selected_flat(
+                dt,
+                row_count,
+                mask,
+                nulls.as_ref(),
+                base,
+                bw,
+                packed,
+            )?;
             DecodedFlatColumn::try_new(data, nulls)
         }
         (Encoding::ForBitpack, PhysicalType::Decimal128 { precision, scale }) => {
@@ -3104,7 +3104,7 @@ fn decode_inner_body_take(
                     ]));
                 }
             }
-            u32_bits_to_decoded_flat(dt, indices.len(), None, &vals)?
+            u32_bits_to_decoded_flat_owned(dt, vals)?
         }
         (
             Encoding::Plain,
@@ -3140,7 +3140,7 @@ fn decode_inner_body_take(
                     ]));
                 }
             }
-            u64_bits_to_decoded_flat(dt, indices.len(), None, &vals)?
+            u64_bits_to_decoded_flat_owned(dt, vals)?
         }
         (Encoding::Plain, PhysicalType::Decimal128 { precision, scale }) => {
             let expected = check_mul(row_count, 16, "plain decimal128 size overflow")?;
@@ -3261,14 +3261,21 @@ fn decode_inner_body_take(
                 w,
                 "plain FixedSizeBinary take output exceeds MAX_BLOCK_RAW_BYTES",
             )?;
-            let mut vals = vec![0u8; out_bytes];
-            for (pos, &row) in indices.iter().enumerate() {
-                if !has_mixed_nulls || nulls.is_valid(row) {
-                    let src_off = row * w;
-                    let dst_off = pos * w;
-                    vals[dst_off..dst_off + w].copy_from_slice(&body[src_off..src_off + w]);
+            let vals = match *width {
+                8 => decode_fixed_binary_take_const::<8>(body, indices, has_mixed_nulls, nulls),
+                16 => decode_fixed_binary_take_const::<16>(body, indices, has_mixed_nulls, nulls),
+                _ => {
+                    let mut vals = vec![0u8; out_bytes];
+                    for (pos, &row) in indices.iter().enumerate() {
+                        if !has_mixed_nulls || nulls.is_valid(row) {
+                            let src_off = row * w;
+                            let dst_off = pos * w;
+                            vals[dst_off..dst_off + w].copy_from_slice(&body[src_off..src_off + w]);
+                        }
+                    }
+                    vals
                 }
-            }
+            };
             DecodedFlat::FixedSizeBinary(FixedBinaryBuffer::try_new(*width, vals)?)
         }
         (Encoding::Plain, PhysicalType::Utf8) => {
@@ -3343,7 +3350,7 @@ fn decode_inner_body_take(
                 let all = decode_for_u32_body(body, row_count, elem_bytes, max_bw, full_nulls)?;
                 indices.iter().map(|&r| all[r]).collect()
             };
-            u32_bits_to_decoded_flat(dt, indices.len(), None, &vals)?
+            u32_bits_to_decoded_flat_owned(dt, vals)?
         }
         (Encoding::ForBitpack, _) if is_for_bitpack_u64(dt) => {
             let vals = if indices.len().saturating_mul(16) < row_count {
@@ -3364,7 +3371,7 @@ fn decode_inner_body_take(
                 let all = decode_for_u64_body(body, row_count, full_nulls)?;
                 indices.iter().map(|&r| all[r]).collect()
             };
-            u64_bits_to_decoded_flat(dt, indices.len(), None, &vals)?
+            u64_bits_to_decoded_flat_owned(dt, vals)?
         }
         (Encoding::ForBitpack, PhysicalType::Decimal128 { precision, scale }) => {
             let vals = if indices.len().saturating_mul(16) < row_count {
@@ -3416,7 +3423,7 @@ fn decode_inner_body_take(
                 let all = decode_delta_i64_body(body, row_count, full_nulls)?;
                 indices.iter().map(|&r| all[r]).collect()
             };
-            delta_i64_to_decoded_flat(dt, indices.len(), None, &decoded_i64, None)?
+            delta_i64_to_decoded_flat_owned(dt, decoded_i64)?
         }
         _ => {
             return Err(FormatError::Corrupt {
@@ -3822,11 +3829,11 @@ pub(crate) fn decode_inner_data(
         (Encoding::ForBitpack, _) if for_bitpack_u32_spec(dt).is_some() => {
             let (elem_bytes, max_bw) = for_bitpack_u32_spec(dt).unwrap_or((4, 32));
             let vals = decode_for_u32_body(body, row_count, elem_bytes, max_bw, nulls)?;
-            u32_bits_to_decoded_flat(dt, row_count, None, &vals)?
+            u32_bits_to_decoded_flat_owned(dt, vals)?
         }
         (Encoding::ForBitpack, _) if is_for_bitpack_u64(dt) => {
             let vals = decode_for_u64_body(body, row_count, nulls)?;
-            u64_bits_to_decoded_flat(dt, row_count, None, &vals)?
+            u64_bits_to_decoded_flat_owned(dt, vals)?
         }
         (Encoding::ForBitpack, PhysicalType::Decimal128 { precision, scale }) => {
             let vals = decode_for_decimal128_body(body, row_count, nulls)?;
@@ -3838,7 +3845,7 @@ pub(crate) fn decode_inner_data(
         }
         (Encoding::DeltaBitpack, _) if is_delta_bitpack_type(dt) => {
             let vals = decode_delta_i64_body(body, row_count, nulls)?;
-            delta_i64_to_decoded_flat(dt, row_count, None, &vals, nulls)?
+            delta_i64_to_decoded_flat_owned(dt, vals)?
         }
         (Encoding::Alp, PhysicalType::Float64) => {
             let vals = decode_alp_body(body, row_count, nulls)?;
@@ -3916,7 +3923,7 @@ pub(crate) fn decode_inner_data(
             for &chunk in body.as_chunks::<4>().0 {
                 vals.push(u32::from_le_bytes(chunk));
             }
-            u32_bits_to_decoded_flat(dt, row_count, None, &vals)?
+            u32_bits_to_decoded_flat_owned(dt, vals)?
         }
         (
             Encoding::Plain,
@@ -3929,7 +3936,7 @@ pub(crate) fn decode_inner_data(
             | PhysicalType::Duration(_),
         ) => {
             let vals = decode_plain_u64(body, row_count)?;
-            u64_bits_to_decoded_flat(dt, row_count, None, &vals)?
+            u64_bits_to_decoded_flat_owned(dt, vals)?
         }
         (Encoding::Plain, PhysicalType::Decimal128 { precision, scale }) => {
             let expected = check_mul(row_count, 16, "plain decimal128 size overflow")?;
@@ -6466,6 +6473,63 @@ fn parse_delta_i64_header(
     })
 }
 
+#[inline]
+fn decode_fixed_binary_selected_const<const W: usize>(
+    body: &[u8],
+    row_count: usize,
+    mask: &Bitmap,
+    nulls: Option<&Bitmap>,
+) -> Vec<u8> {
+    let mut vals = vec![0u8; row_count * W];
+    let src_chunks = body.as_chunks::<W>().0;
+    let dst_chunks = vals.as_chunks_mut::<W>().0;
+    match nulls {
+        None => {
+            for row in mask.iter_ones() {
+                if row >= row_count {
+                    break;
+                }
+                dst_chunks[row] = src_chunks[row];
+            }
+        }
+        Some(bm) => {
+            for row in mask.iter_ones() {
+                if row >= row_count {
+                    break;
+                }
+                if bm.get(row) {
+                    dst_chunks[row] = src_chunks[row];
+                }
+            }
+        }
+    }
+    vals
+}
+
+#[inline]
+fn decode_fixed_binary_take_const<const W: usize>(
+    body: &[u8],
+    indices: &[usize],
+    has_mixed_nulls: bool,
+    nulls: NullRef<'_>,
+) -> Vec<u8> {
+    let mut vals = vec![0u8; indices.len() * W];
+    let src_chunks = body.as_chunks::<W>().0;
+    let dst_chunks = vals.as_chunks_mut::<W>().0;
+    if !has_mixed_nulls {
+        for (dst, &row) in dst_chunks.iter_mut().zip(indices.iter()) {
+            *dst = src_chunks[row];
+        }
+    } else {
+        for (dst, &row) in dst_chunks.iter_mut().zip(indices.iter()) {
+            if nulls.is_valid(row) {
+                *dst = src_chunks[row];
+            }
+        }
+    }
+    vals
+}
+
 fn decode_for_u32_body(
     body: &[u8],
     row_count: usize,
@@ -6474,17 +6538,19 @@ fn decode_for_u32_body(
     nulls: Option<&Bitmap>,
 ) -> Result<Vec<u32>, FormatError> {
     let (base, bw, packed) = parse_for_u32_header(body, row_count, elem_bytes, max_bw)?;
-    let mut deltas = Vec::with_capacity(row_count);
-    unpack_u32(packed, row_count, bw, &mut deltas)?;
-    let mut out = Vec::with_capacity(row_count);
-    for (i, d) in deltas.into_iter().enumerate() {
-        if nulls.is_some_and(|bm| !bm.get(i)) {
-            out.push(0);
-        } else {
-            out.push(for_u32_apply(base, d, elem_bytes));
+    let mut vals = Vec::with_capacity(row_count);
+    unpack_u32(packed, row_count, bw, &mut vals)?;
+    for d in &mut vals {
+        *d = for_u32_apply(base, *d, elem_bytes);
+    }
+    if let Some(bm) = nulls {
+        for (i, slot) in vals.iter_mut().enumerate() {
+            if !bm.get(i) {
+                *slot = 0;
+            }
         }
     }
-    Ok(out)
+    Ok(vals)
 }
 
 fn decode_for_u64_body(
@@ -6493,17 +6559,19 @@ fn decode_for_u64_body(
     nulls: Option<&Bitmap>,
 ) -> Result<Vec<u64>, FormatError> {
     let (base, bw, packed) = parse_for_u64_header(body, row_count)?;
-    let mut deltas = Vec::with_capacity(row_count);
-    unpack_u64(packed, row_count, bw, &mut deltas)?;
-    let mut out = Vec::with_capacity(row_count);
-    for (i, d) in deltas.into_iter().enumerate() {
-        if nulls.is_some_and(|bm| !bm.get(i)) {
-            out.push(0);
-        } else {
-            out.push(base.wrapping_add(d));
+    let mut vals = Vec::with_capacity(row_count);
+    unpack_u64(packed, row_count, bw, &mut vals)?;
+    for d in &mut vals {
+        *d = base.wrapping_add(*d);
+    }
+    if let Some(bm) = nulls {
+        for (i, slot) in vals.iter_mut().enumerate() {
+            if !bm.get(i) {
+                *slot = 0;
+            }
         }
     }
-    Ok(out)
+    Ok(vals)
 }
 
 fn decode_for_decimal128_body(
@@ -6525,75 +6593,133 @@ fn decode_for_decimal128_body(
     Ok(out)
 }
 
-fn scatter_or_map<T: Copy + Default>(
-    out_len: usize,
-    fill_indices: Option<&[usize]>,
-    src: &[u32],
+#[allow(clippy::too_many_arguments)]
+fn scatter_for_u32_selected<T: Copy + Default>(
+    row_count: usize,
+    mask: &Bitmap,
+    nulls: Option<&Bitmap>,
+    base: u32,
+    bw: u8,
+    elem_bytes: usize,
+    packed: &[u8],
     conv: impl Fn(u32) -> T,
-) -> Vec<T> {
-    if let Some(rows) = fill_indices {
-        let mut out = vec![T::default(); out_len];
-        for (&row, &v) in rows.iter().zip(src.iter()) {
-            out[row] = conv(v);
+) -> Result<Vec<T>, FormatError> {
+    let mut out = vec![T::default(); row_count];
+    for row in mask.iter_ones() {
+        if row >= row_count {
+            break;
         }
-        out
-    } else {
-        src.iter().map(|&v| conv(v)).collect()
+        if nulls.is_none_or(|bm| bm.get(row)) {
+            let d = unpack_u32_at(packed, row_count, bw, row)?;
+            out[row] = conv(for_u32_apply(base, d, elem_bytes));
+        }
     }
+    Ok(out)
 }
 
-fn scatter_or_map_u64<T: Copy + Default>(
-    out_len: usize,
-    fill_indices: Option<&[usize]>,
-    src: &[u64],
-    conv: impl Fn(u64) -> T,
-) -> Vec<T> {
-    if let Some(rows) = fill_indices {
-        let mut out = vec![T::default(); out_len];
-        for (&row, &v) in rows.iter().zip(src.iter()) {
-            out[row] = conv(v);
-        }
-        out
-    } else {
-        src.iter().map(|&v| conv(v)).collect()
-    }
-}
-
-fn u32_bits_to_decoded_flat(
+#[allow(clippy::too_many_arguments)]
+fn decode_for_u32_selected_flat(
     dt: &PhysicalType,
-    out_len: usize,
-    fill_indices: Option<&[usize]>,
-    vals: &[u32],
+    row_count: usize,
+    mask: &Bitmap,
+    nulls: Option<&Bitmap>,
+    base: u32,
+    bw: u8,
+    elem_bytes: usize,
+    packed: &[u8],
 ) -> Result<DecodedFlat, FormatError> {
     let flat = match dt {
-        PhysicalType::Int8 => DecodedFlat::Int8(scatter_or_map(out_len, fill_indices, vals, |v| {
-            v as u8 as i8
-        })),
-        PhysicalType::UInt8 => {
-            DecodedFlat::UInt8(scatter_or_map(out_len, fill_indices, vals, |v| v as u8))
-        }
-        PhysicalType::Int16 => {
-            DecodedFlat::Int16(scatter_or_map(out_len, fill_indices, vals, |v| {
-                v as u16 as i16
-            }))
-        }
-        PhysicalType::UInt16 => {
-            DecodedFlat::UInt16(scatter_or_map(out_len, fill_indices, vals, |v| v as u16))
-        }
-        PhysicalType::Int32 => {
-            DecodedFlat::Int32(scatter_or_map(out_len, fill_indices, vals, |v| v as i32))
-        }
-        PhysicalType::UInt32 => {
-            DecodedFlat::UInt32(scatter_or_map(out_len, fill_indices, vals, |v| v))
-        }
-        PhysicalType::Float32 => {
-            DecodedFlat::Float32(scatter_or_map(out_len, fill_indices, vals, f32::from_bits))
-        }
-        PhysicalType::Date32 => {
-            DecodedFlat::Date32(scatter_or_map(out_len, fill_indices, vals, |v| v as i32))
-        }
+        PhysicalType::Int8 => DecodedFlat::Int8(scatter_for_u32_selected(
+            row_count,
+            mask,
+            nulls,
+            base,
+            bw,
+            elem_bytes,
+            packed,
+            |v| v as u8 as i8,
+        )?),
+        PhysicalType::UInt8 => DecodedFlat::UInt8(scatter_for_u32_selected(
+            row_count,
+            mask,
+            nulls,
+            base,
+            bw,
+            elem_bytes,
+            packed,
+            |v| v as u8,
+        )?),
+        PhysicalType::Int16 => DecodedFlat::Int16(scatter_for_u32_selected(
+            row_count,
+            mask,
+            nulls,
+            base,
+            bw,
+            elem_bytes,
+            packed,
+            |v| v as u16 as i16,
+        )?),
+        PhysicalType::UInt16 => DecodedFlat::UInt16(scatter_for_u32_selected(
+            row_count,
+            mask,
+            nulls,
+            base,
+            bw,
+            elem_bytes,
+            packed,
+            |v| v as u16,
+        )?),
+        PhysicalType::Int32 => DecodedFlat::Int32(scatter_for_u32_selected(
+            row_count,
+            mask,
+            nulls,
+            base,
+            bw,
+            elem_bytes,
+            packed,
+            |v| v as i32,
+        )?),
+        PhysicalType::UInt32 => DecodedFlat::UInt32(scatter_for_u32_selected(
+            row_count,
+            mask,
+            nulls,
+            base,
+            bw,
+            elem_bytes,
+            packed,
+            |v| v,
+        )?),
+        PhysicalType::Float32 => DecodedFlat::Float32(scatter_for_u32_selected(
+            row_count,
+            mask,
+            nulls,
+            base,
+            bw,
+            elem_bytes,
+            packed,
+            f32::from_bits,
+        )?),
+        PhysicalType::Date32 => DecodedFlat::Date32(scatter_for_u32_selected(
+            row_count,
+            mask,
+            nulls,
+            base,
+            bw,
+            elem_bytes,
+            packed,
+            |v| v as i32,
+        )?),
         PhysicalType::Time32(unit) => DecodedFlat::Time32 {
-            values: scatter_or_map(out_len, fill_indices, vals, |v| v as i32),
+            values: scatter_for_u32_selected(
+                row_count,
+                mask,
+                nulls,
+                base,
+                bw,
+                elem_bytes,
+                packed,
+                |v| v as i32,
+            )?,
             unit: *unit,
         },
         _ => {
@@ -6605,43 +6731,241 @@ fn u32_bits_to_decoded_flat(
     Ok(flat)
 }
 
-fn u64_bits_to_decoded_flat(
+#[allow(clippy::too_many_arguments)]
+fn scatter_for_u64_selected<T: Copy + Default>(
+    row_count: usize,
+    mask: &Bitmap,
+    nulls: Option<&Bitmap>,
+    base: u64,
+    bw: u8,
+    packed: &[u8],
+    conv: impl Fn(u64) -> T,
+) -> Result<Vec<T>, FormatError> {
+    let mut out = vec![T::default(); row_count];
+    for row in mask.iter_ones() {
+        if row >= row_count {
+            break;
+        }
+        if nulls.is_none_or(|bm| bm.get(row)) {
+            let d = unpack_u64_at(packed, row_count, bw, row)?;
+            out[row] = conv(base.wrapping_add(d));
+        }
+    }
+    Ok(out)
+}
+
+fn decode_for_u64_selected_flat(
     dt: &PhysicalType,
-    out_len: usize,
-    fill_indices: Option<&[usize]>,
-    vals: &[u64],
+    row_count: usize,
+    mask: &Bitmap,
+    nulls: Option<&Bitmap>,
+    base: u64,
+    bw: u8,
+    packed: &[u8],
 ) -> Result<DecodedFlat, FormatError> {
     let flat = match dt {
-        PhysicalType::Int64 => {
-            DecodedFlat::Int64(scatter_or_map_u64(out_len, fill_indices, vals, |v| {
-                v as i64
-            }))
-        }
-        PhysicalType::UInt64 => {
-            DecodedFlat::UInt64(scatter_or_map_u64(out_len, fill_indices, vals, |v| v))
-        }
-        PhysicalType::Float64 => DecodedFlat::Float64(scatter_or_map_u64(
-            out_len,
-            fill_indices,
-            vals,
+        PhysicalType::Int64 => DecodedFlat::Int64(scatter_for_u64_selected(
+            row_count,
+            mask,
+            nulls,
+            base,
+            bw,
+            packed,
+            |v| v as i64,
+        )?),
+        PhysicalType::UInt64 => DecodedFlat::UInt64(scatter_for_u64_selected(
+            row_count,
+            mask,
+            nulls,
+            base,
+            bw,
+            packed,
+            |v| v,
+        )?),
+        PhysicalType::Float64 => DecodedFlat::Float64(scatter_for_u64_selected(
+            row_count,
+            mask,
+            nulls,
+            base,
+            bw,
+            packed,
             f64::from_bits,
-        )),
-        PhysicalType::Date64 => {
-            DecodedFlat::Date64(scatter_or_map_u64(out_len, fill_indices, vals, |v| {
-                v as i64
-            }))
-        }
+        )?),
+        PhysicalType::Date64 => DecodedFlat::Date64(scatter_for_u64_selected(
+            row_count,
+            mask,
+            nulls,
+            base,
+            bw,
+            packed,
+            |v| v as i64,
+        )?),
         PhysicalType::Time64(unit) => DecodedFlat::Time64 {
-            values: scatter_or_map_u64(out_len, fill_indices, vals, |v| v as i64),
+            values: scatter_for_u64_selected(row_count, mask, nulls, base, bw, packed, |v| {
+                v as i64
+            })?,
             unit: *unit,
         },
         PhysicalType::Timestamp { unit, tz } => DecodedFlat::Timestamp {
-            values: scatter_or_map_u64(out_len, fill_indices, vals, |v| v as i64),
+            values: scatter_for_u64_selected(row_count, mask, nulls, base, bw, packed, |v| {
+                v as i64
+            })?,
             unit: *unit,
             tz: tz.clone(),
         },
         PhysicalType::Duration(unit) => DecodedFlat::Duration {
-            values: scatter_or_map_u64(out_len, fill_indices, vals, |v| v as i64),
+            values: scatter_for_u64_selected(row_count, mask, nulls, base, bw, packed, |v| {
+                v as i64
+            })?,
+            unit: *unit,
+        },
+        _ => {
+            return Err(FormatError::Corrupt {
+                reason: "incompatible encoding for PhysicalType",
+            });
+        }
+    };
+    Ok(flat)
+}
+
+fn u32_bits_to_decoded_flat_owned(
+    dt: &PhysicalType,
+    vals: Vec<u32>,
+) -> Result<DecodedFlat, FormatError> {
+    // Same-size/same-align `into_iter().map(...).collect()` reuses the allocation in place.
+    let flat = match dt {
+        PhysicalType::Int8 => DecodedFlat::Int8(vals.into_iter().map(|v| v as u8 as i8).collect()),
+        PhysicalType::UInt8 => DecodedFlat::UInt8(vals.into_iter().map(|v| v as u8).collect()),
+        PhysicalType::Int16 => {
+            DecodedFlat::Int16(vals.into_iter().map(|v| v as u16 as i16).collect())
+        }
+        PhysicalType::UInt16 => DecodedFlat::UInt16(vals.into_iter().map(|v| v as u16).collect()),
+        PhysicalType::Int32 => DecodedFlat::Int32(vals.into_iter().map(|v| v as i32).collect()),
+        PhysicalType::UInt32 => DecodedFlat::UInt32(vals),
+        PhysicalType::Float32 => {
+            DecodedFlat::Float32(vals.into_iter().map(f32::from_bits).collect())
+        }
+        PhysicalType::Date32 => DecodedFlat::Date32(vals.into_iter().map(|v| v as i32).collect()),
+        PhysicalType::Time32(unit) => DecodedFlat::Time32 {
+            values: vals.into_iter().map(|v| v as i32).collect(),
+            unit: *unit,
+        },
+        _ => {
+            return Err(FormatError::Corrupt {
+                reason: "incompatible encoding for PhysicalType",
+            });
+        }
+    };
+    Ok(flat)
+}
+
+fn u64_bits_to_decoded_flat_owned(
+    dt: &PhysicalType,
+    vals: Vec<u64>,
+) -> Result<DecodedFlat, FormatError> {
+    // Same-size/same-align `into_iter().map(...).collect()` reuses the allocation in place.
+    let flat = match dt {
+        PhysicalType::Int64 => DecodedFlat::Int64(vals.into_iter().map(|v| v as i64).collect()),
+        PhysicalType::UInt64 => DecodedFlat::UInt64(vals),
+        PhysicalType::Float64 => {
+            DecodedFlat::Float64(vals.into_iter().map(f64::from_bits).collect())
+        }
+        PhysicalType::Date64 => DecodedFlat::Date64(vals.into_iter().map(|v| v as i64).collect()),
+        PhysicalType::Time64(unit) => DecodedFlat::Time64 {
+            values: vals.into_iter().map(|v| v as i64).collect(),
+            unit: *unit,
+        },
+        PhysicalType::Timestamp { unit, tz } => DecodedFlat::Timestamp {
+            values: vals.into_iter().map(|v| v as i64).collect(),
+            unit: *unit,
+            tz: tz.clone(),
+        },
+        PhysicalType::Duration(unit) => DecodedFlat::Duration {
+            values: vals.into_iter().map(|v| v as i64).collect(),
+            unit: *unit,
+        },
+        _ => {
+            return Err(FormatError::Corrupt {
+                reason: "incompatible encoding for PhysicalType",
+            });
+        }
+    };
+    Ok(flat)
+}
+
+fn delta_i64_to_decoded_flat_owned(
+    dt: &PhysicalType,
+    decoded: Vec<i64>,
+) -> Result<DecodedFlat, FormatError> {
+    let range_err = |_| FormatError::Corrupt {
+        reason: "delta decoded integer out of type range",
+    };
+    let flat = match dt {
+        PhysicalType::Int8 => DecodedFlat::Int8(
+            decoded
+                .into_iter()
+                .map(|v| i8::try_from(v).map_err(range_err))
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+        PhysicalType::UInt8 => DecodedFlat::UInt8(
+            decoded
+                .into_iter()
+                .map(|v| u8::try_from(v).map_err(range_err))
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+        PhysicalType::Int16 => DecodedFlat::Int16(
+            decoded
+                .into_iter()
+                .map(|v| i16::try_from(v).map_err(range_err))
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+        PhysicalType::UInt16 => DecodedFlat::UInt16(
+            decoded
+                .into_iter()
+                .map(|v| u16::try_from(v).map_err(range_err))
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+        PhysicalType::Int32 => DecodedFlat::Int32(
+            decoded
+                .into_iter()
+                .map(|v| i32::try_from(v).map_err(range_err))
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+        PhysicalType::UInt32 => DecodedFlat::UInt32(
+            decoded
+                .into_iter()
+                .map(|v| u32::try_from(v).map_err(range_err))
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+        PhysicalType::Date32 => DecodedFlat::Date32(
+            decoded
+                .into_iter()
+                .map(|v| i32::try_from(v).map_err(range_err))
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+        PhysicalType::Time32(unit) => DecodedFlat::Time32 {
+            values: decoded
+                .into_iter()
+                .map(|v| i32::try_from(v).map_err(range_err))
+                .collect::<Result<Vec<_>, _>>()?,
+            unit: *unit,
+        },
+        PhysicalType::Int64 => DecodedFlat::Int64(decoded),
+        PhysicalType::UInt64 => {
+            DecodedFlat::UInt64(decoded.into_iter().map(|v| v as u64).collect())
+        }
+        PhysicalType::Date64 => DecodedFlat::Date64(decoded),
+        PhysicalType::Time64(unit) => DecodedFlat::Time64 {
+            values: decoded,
+            unit: *unit,
+        },
+        PhysicalType::Timestamp { unit, tz } => DecodedFlat::Timestamp {
+            values: decoded,
+            unit: *unit,
+            tz: tz.clone(),
+        },
+        PhysicalType::Duration(unit) => DecodedFlat::Duration {
+            values: decoded,
             unit: *unit,
         },
         _ => {
@@ -6798,16 +7122,12 @@ fn decode_delta_i64_body(
     let hdr = parse_delta_i64_header(body, row_count)?;
     let mut packed_deltas = Vec::with_capacity(row_count);
     unpack_u64(hdr.packed, row_count, hdr.bw, &mut packed_deltas)?;
-    let mut deltas = Vec::with_capacity(row_count);
-    if hdr.is_zigzag {
-        for d in packed_deltas {
-            deltas.push(zigzag_decode_i64(d));
-        }
+    // Same-size/same-align `into_iter().map(...).collect()` reuses `packed_deltas`'s buffer in place.
+    let deltas: Vec<i64> = if hdr.is_zigzag {
+        packed_deltas.into_iter().map(zigzag_decode_i64).collect()
     } else {
-        for d in packed_deltas {
-            deltas.push(d as i64);
-        }
-    }
+        packed_deltas.into_iter().map(|d| d as i64).collect()
+    };
 
     let mut out = Vec::with_capacity(row_count);
     delta_decode_i64(&hdr.bases, &deltas, row_count, &mut out)?;

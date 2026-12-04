@@ -431,7 +431,7 @@ fn zone_map_from_scalar(value: &ScalarValue, null_count: u16, base_flags: u8) ->
         | ScalarValue::Interval(_)
         | ScalarValue::List { .. }
         | ScalarValue::FixedSizeList { .. }
-        | ScalarValue::Map { .. }
+        | ScalarValue::Map(_)
         | ScalarValue::Struct { .. } => {
             // MIN_MAX_VALID stays 0.
         }
@@ -849,11 +849,11 @@ fn zone_map_from_flat_masked(
         }
         DecodedFlat::Decimal256 { .. }
         | DecodedFlat::Interval(_)
-        | DecodedFlat::List { .. }
+        | DecodedFlat::List(_)
         | DecodedFlat::FixedSizeList { .. }
-        | DecodedFlat::Map { .. }
+        | DecodedFlat::Map(_)
         | DecodedFlat::MapUtf8(_)
-        | DecodedFlat::Struct { .. } => {
+        | DecodedFlat::Struct(_) => {
             // MIN_MAX_VALID stays 0.
         }
     }

@@ -33,7 +33,8 @@ use crate::codec::numeric::write_optional_nulls;
 use crate::codec::numeric::{
     PlainSubchunkedView, check_block_row_bytes, decode_const_block, decode_const_block_with_len,
     decode_inner_flat, decode_inner_flat_selected, decode_inner_take, decode_narrow_column,
-    decode_narrow_column_selected, decode_narrow_column_take, decode_narrow_column_with_len,
+    decode_narrow_column_selected, decode_narrow_column_selected_with_len,
+    decode_narrow_column_take, decode_narrow_column_take_with_len, decode_narrow_column_with_len,
     decode_plain_varlen_selected, parse_rle_header, read_optional_nulls, split_optional_null_bytes,
     validate_inner_take_body,
 };
@@ -802,7 +803,7 @@ pub(crate) fn decode_varlen_child_block(
                 reason: "Dict varlen child mini-block requires FileDict",
             });
         };
-        if dict.values().data_type() != *dt {
+        if !dict.values().matches_type(dt) {
             return Err(FormatError::SchemaMismatch {
                 reason: "FileDict PhysicalType mismatch",
             });
@@ -822,6 +823,179 @@ pub(crate) fn decode_varlen_child_block(
     }
 
     decode_narrow_column_with_len(inner_body, entry, dt, item_count)
+}
+
+/// Decodes only the `indices`-selected items of a `COL_FLAG_IS_VARLEN_CHILD` mini-block,
+/// validating its 8-byte `(item_count, null_count)` header against `expected_item_count`.
+pub(crate) fn decode_varlen_child_block_take(
+    raw_body: &[u8],
+    entry: &BlockEntry,
+    dt: &PhysicalType,
+    expected_item_count: usize,
+    file_dict: Option<&FileDict>,
+    indices: &[usize],
+) -> Result<DecodedColumn, FormatError> {
+    validate_block_entry_flags(entry, dt)?;
+    dt.validate(MAX_NESTING_DEPTH)?;
+    if entry.null_count != 0 {
+        return Err(FormatError::Corrupt {
+            reason: "varlen child BlockEntry must have null_count == 0",
+        });
+    }
+    if matches!(
+        entry.encoding,
+        Encoding::StructEncoded | Encoding::ShreddedListHeader
+    ) {
+        return Err(FormatError::Corrupt {
+            reason: "unexpected shredded header encoding on varlen leaf child",
+        });
+    }
+    if entry.encoding == Encoding::ConstNull {
+        if !raw_body.is_empty() {
+            return Err(FormatError::Corrupt {
+                reason: "trailing bytes in ConstNull varlen child block",
+            });
+        }
+        if indices.is_empty() {
+            return Ok(DecodedColumn::Flat(DecodedFlatColumn::empty(dt)));
+        }
+        return decode_const_block_with_len(entry, dt, indices.len());
+    }
+    if entry.encoding == Encoding::Const {
+        if !raw_body.is_empty() {
+            return Err(FormatError::Corrupt {
+                reason: "trailing bytes in Const varlen child block",
+            });
+        }
+        if expected_item_count == 0 {
+            return Err(FormatError::Corrupt {
+                reason: "Const varlen child block cannot have zero expected_item_count",
+            });
+        }
+        if indices.is_empty() {
+            return Ok(DecodedColumn::Flat(DecodedFlatColumn::empty(dt)));
+        }
+        return decode_const_block_with_len(entry, dt, indices.len());
+    }
+
+    if raw_body.len() < 8 {
+        return Err(FormatError::Corrupt {
+            reason: "truncated varlen child 8-byte header",
+        });
+    }
+    let item_count =
+        u32::from_le_bytes([raw_body[0], raw_body[1], raw_body[2], raw_body[3]]) as usize;
+    let null_count = u32::from_le_bytes([raw_body[4], raw_body[5], raw_body[6], raw_body[7]]);
+    if item_count != expected_item_count {
+        return Err(FormatError::Corrupt {
+            reason: "varlen child item_count mismatch with ShreddedListHeader",
+        });
+    }
+    if (null_count as usize) > item_count {
+        return Err(FormatError::Corrupt {
+            reason: "varlen child null_count exceeds item_count",
+        });
+    }
+    if (null_count > 0) != ((entry.block_flags & BLOCK_FLAG_HAS_NULLS) != 0) {
+        return Err(FormatError::Corrupt {
+            reason: "varlen child null_count disagrees with BLOCK_FLAG_HAS_NULLS",
+        });
+    }
+
+    let inner_body = &raw_body[8..];
+    if item_count == 0 {
+        if !inner_body.is_empty() {
+            return Err(FormatError::Corrupt {
+                reason: "trailing bytes in empty varlen child block",
+            });
+        }
+        if !indices.is_empty() {
+            return Err(FormatError::Corrupt {
+                reason: "varlen child take index out of bounds",
+            });
+        }
+        return Ok(DecodedColumn::Flat(DecodedFlatColumn::empty(dt)));
+    }
+
+    if indices.is_empty() {
+        return Ok(DecodedColumn::Flat(DecodedFlatColumn::empty(dt)));
+    }
+
+    check_block_row_bytes(
+        indices.len(),
+        dt,
+        "varlen child take indices exceed MAX_BLOCK_RAW_BYTES",
+    )?;
+    for &row in indices {
+        if row >= item_count {
+            return Err(FormatError::Corrupt {
+                reason: "varlen child take index out of bounds",
+            });
+        }
+    }
+
+    if entry.encoding == Encoding::Dict {
+        let Some(dict) = file_dict else {
+            return Err(FormatError::Corrupt {
+                reason: "Dict varlen child mini-block requires FileDict",
+            });
+        };
+        if !dict.values().matches_type(dt) {
+            return Err(FormatError::SchemaMismatch {
+                reason: "FileDict PhysicalType mismatch",
+            });
+        }
+        let (null_bytes, after_nulls) =
+            split_optional_null_bytes(inner_body, item_count, entry.block_flags)?;
+        return decode_dict_take(after_nulls, item_count, null_bytes, dict, indices);
+    }
+
+    let is_nested = matches!(
+        entry.encoding,
+        Encoding::ListEncoded
+            | Encoding::FixedSizeListEncoded
+            | Encoding::MapEncoded
+            | Encoding::ShreddedMap
+    );
+    if !is_nested
+        && let Some(col) =
+            decode_narrow_column_take_with_len(inner_body, entry, dt, item_count, indices)?
+    {
+        return Ok(col);
+    }
+
+    let mut mask = Bitmap::new_zeroed(item_count);
+    let mut u32_indices = Vec::with_capacity(indices.len());
+    for &row in indices {
+        let _ = mask.set(row, true);
+        let idx_u32 = u32::try_from(row).map_err(|_| FormatError::BoundsExceeded {
+            reason: "varlen child take index overflows u32",
+        })?;
+        u32_indices.push(idx_u32);
+    }
+    let col = if !is_nested && entry.encoding != Encoding::Rle {
+        decode_narrow_column_selected_with_len(inner_body, entry, dt, item_count, &mask)?
+    } else if let (Ok(rc_u16), Ok(nc_u16)) = (u16::try_from(item_count), u16::try_from(null_count))
+    {
+        let synth = BlockEntry {
+            row_count: rc_u16,
+            null_count: nc_u16,
+            ..*entry
+        };
+        decode_mini_block_selected(inner_body, &synth, dt, file_dict, &mask)?
+    } else if is_nested {
+        decode_nested_column_with_len(inner_body, entry, dt, MAX_NESTING_DEPTH, item_count)?
+    } else {
+        decode_narrow_column_with_len(inner_body, entry, dt, item_count)?
+    };
+    let mut budget = crate::FixedMemoryBudget::new(crate::MAX_BATCH_DECODED_BYTES);
+    col.take(&u32_indices, Some(&mut budget))
+        .map_err(|e| match e {
+            FormatError::MemoryExceeded => FormatError::BoundsExceeded {
+                reason: "varlen child take exceeds MAX_BATCH_DECODED_BYTES",
+            },
+            other => other,
+        })
 }
 
 #[inline]
@@ -894,7 +1068,7 @@ pub fn decode_mini_block(
                 reason: "Dict mini-block requires FileDict",
             });
         };
-        if dict.values().data_type() != *dt {
+        if !dict.values().matches_type(dt) {
             return Err(FormatError::SchemaMismatch {
                 reason: "FileDict PhysicalType mismatch",
             });
@@ -956,7 +1130,7 @@ pub fn decode_mini_block_selected(
                     reason: "Dict mini-block requires FileDict",
                 });
             };
-            if dict.values().data_type() != *dt {
+            if !dict.values().matches_type(dt) {
                 return Err(FormatError::SchemaMismatch {
                     reason: "FileDict PhysicalType mismatch",
                 });
@@ -1265,7 +1439,7 @@ pub(crate) fn decode_mini_block_take(
                 reason: "Dict mini-block requires FileDict",
             });
         };
-        if dict.values().data_type() != *dt {
+        if !dict.values().matches_type(dt) {
             return Err(FormatError::SchemaMismatch {
                 reason: "FileDict PhysicalType mismatch",
             });
@@ -1447,10 +1621,10 @@ mod tests {
     use crate::bitmap::Bitmap;
     use crate::column::{
         BinaryBuffer, DecodedBatch, DecodedColumn, DecodedDictColumn, DecodedFlat,
-        DecodedFlatColumn, DecodedRleColumn, FixedBinaryBuffer, MapUtf8Buffer, RawUtf8Buffer,
-        Utf8Buffer,
+        DecodedFlatColumn, DecodedList, DecodedRleColumn, DecodedStruct, FixedBinaryBuffer,
+        MapUtf8Buffer, RawUtf8Buffer, Utf8Buffer,
     };
-    use crate::types::{FormatField, FormatSchema, Interval, PhysicalType, ScalarValue};
+    use crate::types::{FormatField, FormatSchema, Interval, PhysicalType, ScalarMap, ScalarValue};
 
     use super::*;
     use crate::codec::dict::{DICT_PASSTHROUGH_MAX_BYTES, DictBuilder, FileDict};
@@ -1918,7 +2092,7 @@ mod tests {
                 PhysicalType::List(Box::new(PhysicalType::Utf8)),
                 DecodedColumn::Flat(
                     DecodedFlatColumn::try_new(
-                        DecodedFlat::List {
+                        DecodedFlat::List(Box::new(DecodedList {
                             item_type: PhysicalType::Utf8,
                             offsets: vec![0, 3, 3, 5, 7],
                             values: Box::new(DecodedColumn::Flat(
@@ -1934,7 +2108,7 @@ mod tests {
                                 )
                                 .unwrap(),
                             )),
-                        },
+                        })),
                         Some(nulls_4.clone()),
                     )
                     .unwrap(),
@@ -1972,7 +2146,7 @@ mod tests {
                     ];
                     let ev_struct_dt = PhysicalType::Struct(ev_fields.clone());
                     let ev_struct = DecodedFlatColumn::try_new(
-                        DecodedFlat::Struct {
+                        DecodedFlat::Struct(Box::new(DecodedStruct {
                             fields: ev_fields,
                             columns: vec![
                                 DecodedColumn::Flat(
@@ -2016,17 +2190,17 @@ mod tests {
                                 ),
                             ],
                             row_count: 3,
-                        },
+                        })),
                         None,
                     )
                     .unwrap();
                     DecodedColumn::Flat(
                         DecodedFlatColumn::try_new(
-                            DecodedFlat::List {
+                            DecodedFlat::List(Box::new(DecodedList {
                                 item_type: ev_struct_dt,
                                 offsets: vec![0, 2, 2, 3, 3],
                                 values: Box::new(DecodedColumn::Flat(ev_struct)),
-                            },
+                            })),
                             Some(nulls_4.clone()),
                         )
                         .unwrap(),
@@ -2047,7 +2221,7 @@ mod tests {
                     ];
                     let lk_struct_dt = PhysicalType::Struct(lk_fields.clone());
                     let lk_struct = DecodedFlatColumn::try_new(
-                        DecodedFlat::Struct {
+                        DecodedFlat::Struct(Box::new(DecodedStruct {
                             fields: lk_fields,
                             columns: vec![
                                 DecodedColumn::Flat(
@@ -2092,17 +2266,17 @@ mod tests {
                                 ),
                             ],
                             row_count: 3,
-                        },
+                        })),
                         None,
                     )
                     .unwrap();
                     DecodedColumn::Flat(
                         DecodedFlatColumn::try_new(
-                            DecodedFlat::List {
+                            DecodedFlat::List(Box::new(DecodedList {
                                 item_type: lk_struct_dt,
                                 offsets: vec![0, 2, 2, 3, 3],
                                 values: Box::new(DecodedColumn::Flat(lk_struct)),
-                            },
+                            })),
                             Some(nulls_4),
                         )
                         .unwrap(),
@@ -2157,12 +2331,12 @@ mod tests {
             ),
             (
                 PhysicalType::map_utf8(),
-                ScalarValue::Map {
+                ScalarValue::Map(Box::new(ScalarMap {
                     key_type: PhysicalType::Utf8,
                     value_type: PhysicalType::Utf8,
                     value_nullable: true,
                     entries: vec![],
-                },
+                })),
             ),
             (
                 PhysicalType::List(Box::new(ev_struct_dt.clone())),
@@ -2189,11 +2363,11 @@ mod tests {
         for _ in 0..8 {
             col_8 = DecodedColumn::Flat(
                 DecodedFlatColumn::try_new(
-                    DecodedFlat::List {
+                    DecodedFlat::List(Box::new(DecodedList {
                         item_type: dt_8.clone(),
                         offsets: vec![0, 1, 2],
                         values: Box::new(col_8),
-                    },
+                    })),
                     None,
                 )
                 .unwrap(),
@@ -2327,22 +2501,24 @@ mod tests {
         assert!(reconstructed.semantic_eq(&col));
 
         // Direct single-key projection: "model" has residual_count == 0 -> ignores residual completely!
-        let map_utf8_scalar = |entries: Vec<(&str, Option<&str>)>| ScalarValue::Map {
-            key_type: PhysicalType::Utf8,
-            value_type: PhysicalType::Utf8,
-            value_nullable: true,
-            entries: entries
-                .into_iter()
-                .map(|(k, v)| {
-                    (
-                        ScalarValue::Utf8(k.into()),
-                        v.map_or_else(
-                            || ScalarValue::Null(PhysicalType::Utf8),
-                            |s| ScalarValue::Utf8(s.into()),
-                        ),
-                    )
-                })
-                .collect(),
+        let map_utf8_scalar = |entries: Vec<(&str, Option<&str>)>| {
+            ScalarValue::Map(Box::new(ScalarMap {
+                key_type: PhysicalType::Utf8,
+                value_type: PhysicalType::Utf8,
+                value_nullable: true,
+                entries: entries
+                    .into_iter()
+                    .map(|(k, v)| {
+                        (
+                            ScalarValue::Utf8(k.into()),
+                            v.map_or_else(
+                                || ScalarValue::Null(PhysicalType::Utf8),
+                                |s| ScalarValue::Utf8(s.into()),
+                            ),
+                        )
+                    })
+                    .collect(),
+            }))
         };
         let model_only =
             decode_single_map_key(col.len(), col.nulls(), "model", &dec_subs[1], 0, None).unwrap();
@@ -2840,7 +3016,7 @@ mod tests {
         }
         let list_col = DecodedColumn::Flat(
             DecodedFlatColumn::try_new(
-                DecodedFlat::List {
+                DecodedFlat::List(Box::new(DecodedList {
                     item_type: PhysicalType::Utf8,
                     offsets,
                     values: Box::new(DecodedColumn::Flat(
@@ -2850,7 +3026,7 @@ mod tests {
                         )
                         .unwrap(),
                     )),
-                },
+                })),
                 None,
             )
             .unwrap(),
@@ -2866,10 +3042,10 @@ mod tests {
         let DecodedColumn::Flat(lf) = &l_dec else {
             panic!("expected Flat List");
         };
-        let DecodedFlat::List { values, .. } = lf.data() else {
+        let DecodedFlat::List(l) = lf.data() else {
             panic!("expected List");
         };
-        assert!(matches!(values.as_ref(), DecodedColumn::Dict(_)));
+        assert!(matches!(l.values.as_ref(), DecodedColumn::Dict(_)));
     }
 
     #[test]
@@ -3089,11 +3265,11 @@ mod tests {
         );
         let list_i64 = DecodedColumn::Flat(
             DecodedFlatColumn::try_new(
-                DecodedFlat::List {
+                DecodedFlat::List(Box::new(DecodedList {
                     item_type: PhysicalType::Int64,
                     offsets: offsets.clone(),
                     values: Box::new(rle_child),
-                },
+                })),
                 None,
             )
             .unwrap(),
@@ -3119,11 +3295,11 @@ mod tests {
         );
         let list_utf8 = DecodedColumn::Flat(
             DecodedFlatColumn::try_new(
-                DecodedFlat::List {
+                DecodedFlat::List(Box::new(DecodedList {
                     item_type: PhysicalType::Utf8,
                     offsets,
                     values: Box::new(utf8_child),
-                },
+                })),
                 None,
             )
             .unwrap(),
@@ -3345,13 +3521,12 @@ mod tests {
             if a.is_null(row) {
                 continue;
             }
-            let (
-                Ok(ScalarValue::Map { entries: ea, .. }),
-                Ok(ScalarValue::Map { entries: eb, .. }),
-            ) = (a.get_scalar(row), b.get_scalar(row))
+            let (Ok(ScalarValue::Map(ma)), Ok(ScalarValue::Map(mb))) =
+                (a.get_scalar(row), b.get_scalar(row))
             else {
                 return false;
             };
+            let (ea, eb) = (ma.entries, mb.entries);
             let to_pairs = |entries: Vec<(ScalarValue, ScalarValue)>| -> Option<Vec<(String, Option<String>)>> {
                 let mut out = Vec::with_capacity(entries.len());
                 for (k, v) in entries {
@@ -3717,7 +3892,7 @@ mod tests {
         }
         let list_col = DecodedColumn::Flat(
             DecodedFlatColumn::try_new(
-                DecodedFlat::List {
+                DecodedFlat::List(Box::new(DecodedList {
                     item_type: PhysicalType::Utf8,
                     offsets: list_offs,
                     values: Box::new(DecodedColumn::Flat(
@@ -3730,7 +3905,7 @@ mod tests {
                         )
                         .unwrap(),
                     )),
-                },
+                })),
                 None,
             )
             .unwrap(),
@@ -3816,7 +3991,7 @@ mod tests {
         let ev_list_dt = PhysicalType::List(Box::new(ev_struct_dt.clone()));
         let ev_row_count = ev_times.len();
         let ev_struct_col = DecodedFlatColumn::try_new(
-            DecodedFlat::Struct {
+            DecodedFlat::Struct(Box::new(DecodedStruct {
                 fields: ev_fields,
                 columns: vec![
                     DecodedColumn::Flat(
@@ -3849,17 +4024,17 @@ mod tests {
                     ),
                 ],
                 row_count: ev_row_count,
-            },
+            })),
             None,
         )
         .unwrap();
         let ev_col = DecodedColumn::Flat(
             DecodedFlatColumn::try_new(
-                DecodedFlat::List {
+                DecodedFlat::List(Box::new(DecodedList {
                     item_type: ev_struct_dt,
                     offsets: ev_offs,
                     values: Box::new(DecodedColumn::Flat(ev_struct_col)),
-                },
+                })),
                 None,
             )
             .unwrap(),
@@ -3903,7 +4078,7 @@ mod tests {
         let lk_list_dt = PhysicalType::List(Box::new(lk_struct_dt.clone()));
         let lk_row_count = lk_attrs.len();
         let lk_struct_col = DecodedFlatColumn::try_new(
-            DecodedFlat::Struct {
+            DecodedFlat::Struct(Box::new(DecodedStruct {
                 fields: lk_fields,
                 columns: vec![
                     DecodedColumn::Flat(
@@ -3936,17 +4111,17 @@ mod tests {
                     ),
                 ],
                 row_count: lk_row_count,
-            },
+            })),
             None,
         )
         .unwrap();
         let lk_col = DecodedColumn::Flat(
             DecodedFlatColumn::try_new(
-                DecodedFlat::List {
+                DecodedFlat::List(Box::new(DecodedList {
                     item_type: lk_struct_dt,
                     offsets: lk_offs,
                     values: Box::new(DecodedColumn::Flat(lk_struct_col)),
-                },
+                })),
                 None,
             )
             .unwrap(),
@@ -5239,11 +5414,11 @@ mod tests {
         let list_offsets: Vec<u32> = (0..=n as u32).collect();
         let list_col = DecodedColumn::Flat(
             DecodedFlatColumn::try_new(
-                DecodedFlat::List {
+                DecodedFlat::List(Box::new(DecodedList {
                     item_type: PhysicalType::Utf8,
                     offsets: list_offsets.clone(),
                     values: Box::new(utf8_col.clone()),
-                },
+                })),
                 None,
             )
             .unwrap(),
@@ -5277,11 +5452,11 @@ mod tests {
         // Nested List<List<Utf8>> also propagates outer Codec::None.
         let list2_col = DecodedColumn::Flat(
             DecodedFlatColumn::try_new(
-                DecodedFlat::List {
+                DecodedFlat::List(Box::new(DecodedList {
                     item_type: list_dt.clone(),
                     offsets: list_offsets,
                     values: Box::new(list_col),
-                },
+                })),
                 None,
             )
             .unwrap(),

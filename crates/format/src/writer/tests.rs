@@ -1,8 +1,8 @@
 use std::io::{Seek, SeekFrom};
 
 use crate::column::{
-    DecodedDictColumn, DecodedRleColumn, FixedBinaryBuffer, MapUtf8Buffer, RawUtf8Buffer,
-    Utf8Buffer,
+    DecodedDictColumn, DecodedList, DecodedRleColumn, DecodedStruct, FixedBinaryBuffer,
+    MapUtf8Buffer, RawUtf8Buffer, Utf8Buffer,
 };
 use crate::types::{FormatField, ScalarValue};
 
@@ -2065,7 +2065,7 @@ fn pass21_non_payload_compressed_rg_sizing() {
     }
     let l_attrs = RawUtf8Buffer::try_from_slices(std::iter::repeat_n("", total_links)).unwrap();
     let links_struct = DecodedFlatColumn::try_new(
-        DecodedFlat::Struct {
+        DecodedFlat::Struct(Box::new(DecodedStruct {
             fields: links_fields,
             columns: vec![
                 DecodedColumn::Flat(
@@ -2091,7 +2091,7 @@ fn pass21_non_payload_compressed_rg_sizing() {
                 ),
             ],
             row_count: total_links,
-        },
+        })),
         None,
     )
     .unwrap();
@@ -2099,11 +2099,11 @@ fn pass21_non_payload_compressed_rg_sizing() {
         Arc::clone(&links_schema),
         vec![DecodedColumn::Flat(
             DecodedFlatColumn::try_new(
-                DecodedFlat::List {
+                DecodedFlat::List(Box::new(DecodedList {
                     item_type: links_struct_dt,
                     offsets: l_offs,
                     values: Box::new(DecodedColumn::Flat(links_struct)),
-                },
+                })),
                 None,
             )
             .unwrap(),
@@ -2165,7 +2165,7 @@ fn pass21_non_payload_compressed_rg_sizing() {
     let e_names = RawUtf8Buffer::try_from_slices(std::iter::repeat_n("ev", total_events)).unwrap();
     let e_attrs = RawUtf8Buffer::try_from_slices(std::iter::repeat_n("", total_events)).unwrap();
     let events_struct = DecodedFlatColumn::try_new(
-        DecodedFlat::Struct {
+        DecodedFlat::Struct(Box::new(DecodedStruct {
             fields: events_fields,
             columns: vec![
                 DecodedColumn::Flat(
@@ -2187,7 +2187,7 @@ fn pass21_non_payload_compressed_rg_sizing() {
                 ),
             ],
             row_count: total_events,
-        },
+        })),
         None,
     )
     .unwrap();
@@ -2195,11 +2195,11 @@ fn pass21_non_payload_compressed_rg_sizing() {
         Arc::clone(&events_schema),
         vec![DecodedColumn::Flat(
             DecodedFlatColumn::try_new(
-                DecodedFlat::List {
+                DecodedFlat::List(Box::new(DecodedList {
                     item_type: events_struct_dt,
                     offsets: e_offs,
                     values: Box::new(DecodedColumn::Flat(events_struct)),
-                },
+                })),
                 None,
             )
             .unwrap(),
@@ -2261,14 +2261,14 @@ fn pass21_non_payload_compressed_rg_sizing() {
         vec![
             DecodedColumn::Flat(
                 DecodedFlatColumn::try_new(
-                    DecodedFlat::List {
+                    DecodedFlat::List(Box::new(DecodedList {
                         item_type: PhysicalType::Int64,
                         offsets: list_offs,
                         values: Box::new(DecodedColumn::Flat(
                             DecodedFlatColumn::try_new(DecodedFlat::Int64(list_vals), None)
                                 .unwrap(),
                         )),
-                    },
+                    })),
                     None,
                 )
                 .unwrap(),
@@ -2412,14 +2412,14 @@ fn pass21_non_payload_compressed_rg_sizing() {
     let list_offsets: Vec<u32> = (0..=4_096u32).collect();
     let list_of_dict = DecodedColumn::Flat(
         DecodedFlatColumn::try_new(
-            DecodedFlat::List {
+            DecodedFlat::List(Box::new(DecodedList {
                 item_type: PhysicalType::Utf8,
                 offsets: list_offsets,
                 values: Box::new(DecodedColumn::Dict(
                     DecodedDictColumn::try_new(Arc::new(dict_vals), vec![0u32; 4_096], None)
                         .unwrap(),
                 )),
-            },
+            })),
             None,
         )
         .unwrap(),
@@ -4011,11 +4011,11 @@ fn struct_and_nested_list_of_struct_shredding_roundtrip_with_nulls_and_empty_lis
     let empty_struct_valid: Vec<bool> = (0..n).map(|r| r % 5 != 0).collect();
     let empty_struct_col = DecodedColumn::Flat(
         DecodedFlatColumn::try_new(
-            DecodedFlat::Struct {
+            DecodedFlat::Struct(Box::new(DecodedStruct {
                 fields: vec![],
                 columns: vec![],
                 row_count: n,
-            },
+            })),
             Some(Bitmap::from_bools(&empty_struct_valid)),
         )
         .unwrap(),
@@ -4040,7 +4040,7 @@ fn struct_and_nested_list_of_struct_shredding_roundtrip_with_nulls_and_empty_lis
     }
     let core_meta_col = DecodedColumn::Flat(
         DecodedFlatColumn::try_new(
-            DecodedFlat::Struct {
+            DecodedFlat::Struct(Box::new(DecodedStruct {
                 fields: core_struct_fields,
                 columns: vec![
                     DecodedColumn::Flat(
@@ -4059,7 +4059,7 @@ fn struct_and_nested_list_of_struct_shredding_roundtrip_with_nulls_and_empty_lis
                     ),
                 ],
                 row_count: n,
-            },
+            })),
             Some(Bitmap::from_bools(&core_valid)),
         )
         .unwrap(),
@@ -4145,7 +4145,7 @@ fn struct_and_nested_list_of_struct_shredding_roundtrip_with_nulls_and_empty_lis
 
     let tc_struct = DecodedColumn::Flat(
         DecodedFlatColumn::try_new(
-            DecodedFlat::Struct {
+            DecodedFlat::Struct(Box::new(DecodedStruct {
                 fields: tool_call_fields,
                 columns: vec![
                     DecodedColumn::Flat(
@@ -4164,28 +4164,28 @@ fn struct_and_nested_list_of_struct_shredding_roundtrip_with_nulls_and_empty_lis
                     ),
                 ],
                 row_count: tc_item_valid.len(),
-            },
+            })),
             Some(Bitmap::from_bools(&tc_item_valid)),
         )
         .unwrap(),
     );
     let tc_list = DecodedColumn::Flat(
         DecodedFlatColumn::try_new(
-            DecodedFlat::List {
+            DecodedFlat::List(Box::new(DecodedList {
                 item_type: PhysicalType::Struct(vec![
                     FormatField::new("call_id", PhysicalType::Utf8, false),
                     FormatField::new("ok", PhysicalType::Bool, true),
                 ]),
                 offsets: tc_offsets,
                 values: Box::new(tc_struct),
-            },
+            })),
             None,
         )
         .unwrap(),
     );
     let ev_struct = DecodedColumn::Flat(
         DecodedFlatColumn::try_new(
-            DecodedFlat::Struct {
+            DecodedFlat::Struct(Box::new(DecodedStruct {
                 fields: event_fields,
                 columns: vec![
                     DecodedColumn::Flat(
@@ -4205,14 +4205,14 @@ fn struct_and_nested_list_of_struct_shredding_roundtrip_with_nulls_and_empty_lis
                     tc_list,
                 ],
                 row_count: ev_item_valid.len(),
-            },
+            })),
             Some(Bitmap::from_bools(&ev_item_valid)),
         )
         .unwrap(),
     );
     let events_col = DecodedColumn::Flat(
         DecodedFlatColumn::try_new(
-            DecodedFlat::List {
+            DecodedFlat::List(Box::new(DecodedList {
                 item_type: PhysicalType::Struct(vec![
                     FormatField::new("name", PhysicalType::Utf8, false),
                     FormatField::new("ts", PhysicalType::Int64, true),
@@ -4220,7 +4220,7 @@ fn struct_and_nested_list_of_struct_shredding_roundtrip_with_nulls_and_empty_lis
                 ]),
                 offsets: ev_offsets,
                 values: Box::new(ev_struct),
-            },
+            })),
             Some(Bitmap::from_bools(&ev_row_valid)),
         )
         .unwrap(),
@@ -4572,12 +4572,12 @@ fn list_of_struct_over_65535_items_in_single_mini_block_roundtrip() {
             ),
             DecodedColumn::Flat(
                 DecodedFlatColumn::try_new(
-                    DecodedFlat::List {
+                    DecodedFlat::List(Box::new(DecodedList {
                         item_type: PhysicalType::Struct(item_fields.clone()),
                         offsets,
                         values: Box::new(DecodedColumn::Flat(
                             DecodedFlatColumn::try_new(
-                                DecodedFlat::Struct {
+                                DecodedFlat::Struct(Box::new(DecodedStruct {
                                     fields: item_fields,
                                     columns: vec![
                                         DecodedColumn::Flat(
@@ -4598,12 +4598,12 @@ fn list_of_struct_over_65535_items_in_single_mini_block_roundtrip() {
                                         ),
                                     ],
                                     row_count: total_items,
-                                },
+                                })),
                                 None,
                             )
                             .unwrap(),
                         )),
-                    },
+                    })),
                     None,
                 )
                 .unwrap(),
@@ -4806,13 +4806,13 @@ fn spans_with_shredded_events_and_links_hot_tail_under_192_kib() {
     let empty_list = |item_type: PhysicalType| {
         DecodedColumn::Flat(
             DecodedFlatColumn::try_new(
-                DecodedFlat::List {
+                DecodedFlat::List(Box::new(DecodedList {
                     item_type: item_type.clone(),
                     offsets: vec![0u32; n + 1],
                     values: Box::new(
                         DecodedColumn::try_new_const(ScalarValue::Null(item_type), 0).unwrap(),
                     ),
-                },
+                })),
                 None,
             )
             .unwrap(),
@@ -4859,12 +4859,12 @@ fn spans_with_shredded_events_and_links_hot_tail_under_192_kib() {
     let ev_attrs: Vec<&str> = (0..n).map(|_| "{\"msg\":\"ok\"}").collect();
     let c_events = DecodedColumn::Flat(
         DecodedFlatColumn::try_new(
-            DecodedFlat::List {
+            DecodedFlat::List(Box::new(DecodedList {
                 item_type: PhysicalType::Struct(ev_fields.clone()),
                 offsets: ev_offsets,
                 values: Box::new(DecodedColumn::Flat(
                     DecodedFlatColumn::try_new(
-                        DecodedFlat::Struct {
+                        DecodedFlat::Struct(Box::new(DecodedStruct {
                             fields: ev_fields,
                             columns: vec![
                                 DecodedColumn::Flat(
@@ -4898,12 +4898,12 @@ fn spans_with_shredded_events_and_links_hot_tail_under_192_kib() {
                                 ),
                             ],
                             row_count: n,
-                        },
+                        })),
                         None,
                     )
                     .unwrap(),
                 )),
-            },
+            })),
             None,
         )
         .unwrap(),
@@ -4916,12 +4916,12 @@ fn spans_with_shredded_events_and_links_hot_tail_under_192_kib() {
     let lk_attrs: Vec<&str> = vec!["{}"; lk_count];
     let c_links = DecodedColumn::Flat(
         DecodedFlatColumn::try_new(
-            DecodedFlat::List {
+            DecodedFlat::List(Box::new(DecodedList {
                 item_type: PhysicalType::Struct(lk_fields.clone()),
                 offsets: lk_offsets,
                 values: Box::new(DecodedColumn::Flat(
                     DecodedFlatColumn::try_new(
-                        DecodedFlat::Struct {
+                        DecodedFlat::Struct(Box::new(DecodedStruct {
                             fields: lk_fields,
                             columns: vec![
                                 DecodedColumn::Flat(
@@ -4958,12 +4958,12 @@ fn spans_with_shredded_events_and_links_hot_tail_under_192_kib() {
                                 ),
                             ],
                             row_count: lk_count,
-                        },
+                        })),
                         None,
                     )
                     .unwrap(),
                 )),
-            },
+            })),
             None,
         )
         .unwrap(),

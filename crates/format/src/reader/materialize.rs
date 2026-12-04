@@ -15,9 +15,12 @@ use crate::codec::nested::{
 };
 use crate::codec::{
     decode_mini_block, decode_mini_block_selected, decode_mini_block_selected_parallel_bytes,
-    decode_mini_block_take, decode_varlen_child_block,
+    decode_mini_block_take, decode_varlen_child_block, decode_varlen_child_block_take,
 };
-use crate::column::{DecodedBatch, DecodedColumn, DecodedFlat, DecodedFlatColumn, Selection};
+use crate::column::{
+    DecodedBatch, DecodedColumn, DecodedFlat, DecodedFlatColumn, DecodedList, DecodedStruct,
+    Selection,
+};
 use crate::format::{
     BLOCK_FLAG_FSST_SUBCHUNKED, BLOCK_FLAG_PLAIN_SUBCHUNKED, COL_FLAG_HAS_FILE_DICT, Encoding,
     LocalityGroup, MAX_BATCH_DECODED_BYTES,
@@ -941,13 +944,26 @@ fn decode_non_payload_take_with_meta(
                 &owned_u32
             }
         };
+        let owned_mask;
+        let effective_mask = match mask_ref {
+            Some(m) => Some(m),
+            None if local_indices.len().saturating_mul(8) < mb_row_count => {
+                let mut m = Bitmap::new_zeroed(mb_row_count);
+                for &r in local_indices {
+                    let _ = m.set(r, true);
+                }
+                owned_mask = m;
+                Some(&owned_mask)
+            }
+            None => None,
+        };
         let full_col = decode_shredded_struct_col_with_meta(
             meta,
             rg_idx,
             mb_idx,
             mb_row_count,
             node,
-            mask_ref,
+            effective_mask,
             dict_source,
             read_block,
             Some(resolved_chunks),
@@ -1622,6 +1638,95 @@ fn decode_shredded_struct_node_with_meta(
         if blk.encoding == Encoding::ConstNull {
             return DecodedColumn::try_new_const(ScalarValue::Null(dt.clone()), expected_len);
         }
+        // Sparse compacted decode for 1-level non-payload `List<Struct>` (e.g. OTel `events`/`links`):
+        // when `mask` selects only a small fraction of items, compact the outer list offsets so
+        // unselected rows become empty slices and decode only the selected items from each leaf.
+        if node.list_depth == 1
+            && !has_payload
+            && hdr.total_struct_items > 0
+            && let Some(m) = mask
+            && !m.all_ones()
+            && node.children.iter().all(|c| {
+                c.list_depth == 0
+                    && c.children.is_empty()
+                    && c.is_varlen_child
+                    && meta.col_dir[c.phys_col_id].locality_group != LocalityGroup::ExternalPayload
+            })
+        {
+            let orig_offsets = &hdr.layers[0].0;
+            let orig_elem_nulls = hdr.layers[0].1.as_ref();
+            let mut new_offsets = Vec::with_capacity(expected_len + 1);
+            new_offsets.push(0u32);
+            let mut selected_item_indices: Vec<usize> = Vec::new();
+            for r in 0..expected_len {
+                if m.get(r) && hdr.outer_nulls.as_ref().is_none_or(|n| n.get(r)) {
+                    let s = orig_offsets[r] as usize;
+                    let e = orig_offsets[r + 1] as usize;
+                    selected_item_indices.extend(s..e);
+                }
+                new_offsets.push(selected_item_indices.len() as u32);
+            }
+            if selected_item_indices.is_empty()
+                || selected_item_indices.len().saturating_mul(8) < hdr.total_struct_items
+            {
+                let compacted_elem_nulls = if let Some(en) = orig_elem_nulls
+                    && !selected_item_indices.is_empty()
+                {
+                    let mut out = Bitmap::new_zeroed(selected_item_indices.len());
+                    let mut all_valid = true;
+                    for (pos, &idx) in selected_item_indices.iter().enumerate() {
+                        if en.get(idx) {
+                            let _ = out.set(pos, true);
+                        } else {
+                            all_valid = false;
+                        }
+                    }
+                    if all_valid { None } else { Some(out) }
+                } else {
+                    None
+                };
+                let mut child_cols = Vec::with_capacity(node.children.len());
+                for (f, child) in struct_fields.iter().zip(node.children.iter()) {
+                    let cblk = &meta.rg_blocks(child.phys_col_id, rg_idx)[mb_idx];
+                    let craw = if cblk.stored_len > 0 {
+                        read_block.read_block(cblk)?
+                    } else {
+                        Cow::Borrowed(&[][..])
+                    };
+                    let dict = if cblk.encoding == Encoding::Dict {
+                        dict_source.get(child.phys_col_id)
+                    } else {
+                        None
+                    };
+                    let child_col = decode_varlen_child_block_take(
+                        &craw,
+                        cblk,
+                        &f.data_type,
+                        hdr.total_struct_items,
+                        dict.as_deref(),
+                        &selected_item_indices,
+                    )?;
+                    child_cols.push(child_col);
+                }
+                let inner_struct = DecodedFlatColumn::try_new(
+                    DecodedFlat::Struct(Box::new(DecodedStruct {
+                        fields: struct_fields.clone(),
+                        columns: child_cols,
+                        row_count: selected_item_indices.len(),
+                    })),
+                    compacted_elem_nulls,
+                )?;
+                let outer = DecodedFlatColumn::try_new(
+                    DecodedFlat::List(Box::new(DecodedList {
+                        item_type: list_types[0].clone(),
+                        offsets: new_offsets,
+                        values: Box::new(DecodedColumn::Flat(inner_struct)),
+                    })),
+                    hdr.outer_nulls,
+                )?;
+                return Ok(DecodedColumn::Flat(outer));
+            }
+        }
         let elem_nulls = hdr.layers.last().and_then(|(_, n)| n.clone());
         let child_payload_mask: Option<Bitmap> = if has_payload {
             let mut cur: Option<Bitmap> = payload_mask.cloned();
@@ -1678,11 +1783,11 @@ fn decode_shredded_struct_node_with_meta(
             child_cols.push(child_col);
         }
         let inner_struct = DecodedFlatColumn::try_new(
-            DecodedFlat::Struct {
+            DecodedFlat::Struct(Box::new(DecodedStruct {
                 fields: struct_fields.clone(),
                 columns: child_cols,
                 row_count: hdr.total_struct_items,
-            },
+            })),
             elem_nulls,
         )?;
         let mut cur_col = DecodedColumn::Flat(inner_struct);
@@ -1694,11 +1799,11 @@ fn decode_shredded_struct_node_with_meta(
             };
             let offsets = std::mem::take(&mut hdr.layers[d].0);
             cur_col = DecodedColumn::Flat(DecodedFlatColumn::try_new(
-                DecodedFlat::List {
+                DecodedFlat::List(Box::new(DecodedList {
                     item_type: list_types[d].clone(),
                     offsets,
                     values: Box::new(cur_col),
-                },
+                })),
                 layer_nulls,
             )?);
         }
@@ -1773,11 +1878,11 @@ fn decode_shredded_struct_node_with_meta(
             child_cols.push(child_col);
         }
         return Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
-            DecodedFlat::Struct {
+            DecodedFlat::Struct(Box::new(DecodedStruct {
                 fields: struct_fields.clone(),
                 columns: child_cols,
                 row_count: expected_len,
-            },
+            })),
             struct_nulls,
         )?));
     }

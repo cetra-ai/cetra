@@ -522,27 +522,25 @@ fn estimate_column_slice_stored_bytes_inner(
                         .saturating_add(off_est)
                         .clamp(1.min(raw), raw)
                 }
-                DecodedFlat::List {
-                    offsets, values, ..
-                } => {
+                DecodedFlat::List(l) => {
                     if depth >= STORED_PROBE_MAX_DEPTH {
                         return raw;
                     }
-                    let s = offsets.get(offset).copied().unwrap_or(0) as usize;
-                    let e = offsets.get(end).copied().unwrap_or(0) as usize;
+                    let s = l.offsets.get(offset).copied().unwrap_or(0) as usize;
+                    let e = l.offsets.get(end).copied().unwrap_or(0) as usize;
                     let child_len = e.saturating_sub(s);
                     if child_len == 0 && is_fully_inspected_all_null(f.nulls(), offset, len) {
                         return 0;
                     }
                     // Complete child recursion before using `scratch` for list offsets.
                     let val_est = estimate_column_slice_stored_bytes_inner(
-                        values,
+                        &l.values,
                         s,
                         child_len,
                         scratch,
                         depth + 1,
                     );
-                    let off_est = sample_delta_offsets(offsets, offset, len, scratch)
+                    let off_est = sample_delta_offsets(&l.offsets, offset, len, scratch)
                         .saturating_add(null_bytes);
                     val_est.saturating_add(off_est).clamp(1.min(raw), raw)
                 }
@@ -569,43 +567,38 @@ fn estimate_column_slice_stored_bytes_inner(
                     );
                     val_est.saturating_add(null_bytes).clamp(1.min(raw), raw)
                 }
-                DecodedFlat::Map {
-                    offsets,
-                    keys,
-                    values,
-                    ..
-                } => {
+                DecodedFlat::Map(m) => {
                     if depth >= STORED_PROBE_MAX_DEPTH {
                         return raw;
                     }
-                    let s = offsets.get(offset).copied().unwrap_or(0) as usize;
-                    let e = offsets.get(end).copied().unwrap_or(0) as usize;
+                    let s = m.offsets.get(offset).copied().unwrap_or(0) as usize;
+                    let e = m.offsets.get(end).copied().unwrap_or(0) as usize;
                     let child_len = e.saturating_sub(s);
                     if child_len == 0 && is_fully_inspected_all_null(f.nulls(), offset, len) {
                         return 0;
                     }
                     let k_est = estimate_column_slice_stored_bytes_inner(
-                        keys,
+                        &m.keys,
                         s,
                         child_len,
                         scratch,
                         depth + 1,
                     );
                     let v_est = estimate_column_slice_stored_bytes_inner(
-                        values,
+                        &m.values,
                         s,
                         child_len,
                         scratch,
                         depth + 1,
                     );
-                    let off_est = sample_delta_offsets(offsets, offset, len, scratch)
+                    let off_est = sample_delta_offsets(&m.offsets, offset, len, scratch)
                         .saturating_add(null_bytes);
                     k_est
                         .saturating_add(v_est)
                         .saturating_add(off_est)
                         .clamp(1.min(raw), raw)
                 }
-                DecodedFlat::Struct { columns, .. } => {
+                DecodedFlat::Struct(s) => {
                     if depth >= STORED_PROBE_MAX_DEPTH {
                         return raw;
                     }
@@ -613,7 +606,7 @@ fn estimate_column_slice_stored_bytes_inner(
                         return 0;
                     }
                     let mut total = null_bytes;
-                    for col in columns {
+                    for col in &s.columns {
                         total = total.saturating_add(estimate_column_slice_stored_bytes_inner(
                             col,
                             offset,
@@ -810,17 +803,16 @@ pub(super) fn estimate_nested_payload_slice_raw_bytes(
                         estimate_scalar_nested_payload_bytes(value, tree).saturating_mul(len)
                     }
                     DecodedColumn::Flat(f) => match f.data() {
-                        DecodedFlat::List {
-                            offsets, values, ..
-                        } => {
-                            let s = offsets.get(offset).copied().unwrap_or(0) as usize;
-                            let e = offsets.get(offset + len).copied().unwrap_or(s as u32) as usize;
+                        DecodedFlat::List(l) => {
+                            let s = l.offsets.get(offset).copied().unwrap_or(0) as usize;
+                            let e =
+                                l.offsets.get(offset + len).copied().unwrap_or(s as u32) as usize;
                             let child_len = e.saturating_sub(s);
                             let sub = NestedPayloadTree::Node {
                                 list_depth: list_depth - 1,
                                 children: children.clone(),
                             };
-                            estimate_nested_payload_slice_raw_bytes(values, s, child_len, &sub)
+                            estimate_nested_payload_slice_raw_bytes(&l.values, s, child_len, &sub)
                         }
                         _ => 0,
                     },
@@ -845,10 +837,10 @@ pub(super) fn estimate_nested_payload_slice_raw_bytes(
                         estimate_scalar_nested_payload_bytes(value, tree).saturating_mul(len)
                     }
                     DecodedColumn::Flat(f) => match f.data() {
-                        DecodedFlat::Struct { columns, .. } => children
+                        DecodedFlat::Struct(s) => children
                             .iter()
                             .enumerate()
-                            .filter_map(|(i, opt)| opt.as_ref().zip(columns.get(i)))
+                            .filter_map(|(i, opt)| opt.as_ref().zip(s.columns.get(i)))
                             .map(|(sub, c)| {
                                 estimate_nested_payload_slice_raw_bytes(c, offset, len, sub)
                             })
@@ -898,19 +890,18 @@ pub(super) fn estimate_column_slice_non_payload_bytes(
                         }
                     }
                     DecodedColumn::Flat(f) => match f.data() {
-                        DecodedFlat::List {
-                            offsets, values, ..
-                        } => {
+                        DecodedFlat::List(l) => {
                             let null_bytes = if f.has_nulls() { len.div_ceil(8) } else { 0 };
-                            let s = offsets.get(offset).copied().unwrap_or(0) as usize;
-                            let e = offsets.get(offset + len).copied().unwrap_or(s as u32) as usize;
+                            let s = l.offsets.get(offset).copied().unwrap_or(0) as usize;
+                            let e =
+                                l.offsets.get(offset + len).copied().unwrap_or(s as u32) as usize;
                             let child_len = e.saturating_sub(s);
                             let sub = NestedPayloadTree::Node {
                                 list_depth: list_depth - 1,
                                 children: children.clone(),
                             };
                             let child_bytes = estimate_column_slice_non_payload_bytes(
-                                values,
+                                &l.values,
                                 s,
                                 child_len,
                                 Some(&sub),
@@ -934,9 +925,10 @@ pub(super) fn estimate_column_slice_non_payload_bytes(
                         }
                     }
                     DecodedColumn::Flat(f) => match f.data() {
-                        DecodedFlat::Struct { columns, .. } => {
+                        DecodedFlat::Struct(s) => {
                             let null_bytes = if f.has_nulls() { len.div_ceil(8) } else { 0 };
-                            let child_sum = columns
+                            let child_sum = s
+                                .columns
                                 .iter()
                                 .enumerate()
                                 .map(|(i, c)| {
@@ -991,12 +983,11 @@ pub(super) fn estimate_column_slice_non_payload_stored_bytes(
                 match col {
                     DecodedColumn::Const { .. } => raw,
                     DecodedColumn::Flat(f) => match f.data() {
-                        DecodedFlat::List {
-                            offsets, values, ..
-                        } => {
+                        DecodedFlat::List(l) => {
                             let null_bytes = if f.has_nulls() { len.div_ceil(8) } else { 0 };
-                            let s = offsets.get(offset).copied().unwrap_or(0) as usize;
-                            let e = offsets.get(offset + len).copied().unwrap_or(s as u32) as usize;
+                            let s = l.offsets.get(offset).copied().unwrap_or(0) as usize;
+                            let e =
+                                l.offsets.get(offset + len).copied().unwrap_or(s as u32) as usize;
                             let child_len = e.saturating_sub(s);
                             if child_len == 0 && is_fully_inspected_all_null(f.nulls(), offset, len)
                             {
@@ -1007,13 +998,13 @@ pub(super) fn estimate_column_slice_non_payload_stored_bytes(
                                 children: children.clone(),
                             };
                             let val_est = estimate_column_slice_non_payload_stored_bytes(
-                                values,
+                                &l.values,
                                 s,
                                 child_len,
                                 Some(&sub),
                                 scratch,
                             );
-                            let off_est = sample_delta_offsets(offsets, offset, len, scratch)
+                            let off_est = sample_delta_offsets(&l.offsets, offset, len, scratch)
                                 .saturating_add(null_bytes);
                             val_est.saturating_add(off_est).clamp(1.min(raw), raw)
                         }
@@ -1025,13 +1016,13 @@ pub(super) fn estimate_column_slice_non_payload_stored_bytes(
                 match col {
                     DecodedColumn::Const { .. } => raw,
                     DecodedColumn::Flat(f) => match f.data() {
-                        DecodedFlat::Struct { columns, .. } => {
+                        DecodedFlat::Struct(s) => {
                             if is_fully_inspected_all_null(f.nulls(), offset, len) {
                                 return 0;
                             }
                             let null_bytes = if f.has_nulls() { len.div_ceil(8) } else { 0 };
                             let mut total = null_bytes;
-                            for (i, c) in columns.iter().enumerate() {
+                            for (i, c) in s.columns.iter().enumerate() {
                                 let sub = children.get(i).and_then(Option::as_ref);
                                 total = total.saturating_add(
                                     estimate_column_slice_non_payload_stored_bytes(

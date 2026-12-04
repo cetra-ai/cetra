@@ -246,6 +246,18 @@ impl Utf8Data {
         Ok(Self { offsets, bytes: s })
     }
 
+    /// Validates offset monotonicity, exact end byte length, and UTF-8 char boundaries on every
+    /// offset for an already-validated [`String`] (skipping redundant full-buffer UTF-8 scanning).
+    pub fn try_from_string(offsets: Vec<u32>, bytes: String) -> Result<Self, ColumnError> {
+        validate_offsets(&offsets, bytes.len())?;
+        for &o in &offsets {
+            if !bytes.is_char_boundary(o as usize) {
+                return Err(ColumnError::InvalidUtf8);
+            }
+        }
+        Ok(Self { offsets, bytes })
+    }
+
     /// Empty string buffer (0 rows).
     pub fn empty() -> Self {
         Self {
@@ -6013,5 +6025,25 @@ mod tests {
         let (r_vals, r_ends) = rle.into_parts();
         assert_eq!(Arc::as_ptr(&r_vals), rle_vals_ptr);
         assert_eq!(r_ends.as_ptr(), rle_ends_ptr);
+    }
+
+    #[test]
+    fn utf8_data_try_from_string_validates_offsets_and_char_boundaries() {
+        let s = "héllo🦀".to_owned();
+        let bytes_ptr = s.as_ptr();
+        let u = Utf8Data::try_from_string(vec![0, 6, s.len() as u32], s).unwrap();
+        assert_eq!(u.bytes().as_ptr(), bytes_ptr);
+        assert_eq!(u.get(0), Some("héllo"));
+        assert_eq!(u.get(1), Some("🦀"));
+
+        // Offset landing inside a multi-byte UTF-8 sequence must be rejected.
+        assert!(matches!(
+            Utf8Data::try_from_string(vec![0, 2, 6], "héllo".to_owned()),
+            Err(ColumnError::InvalidUtf8)
+        ));
+        // Non-monotonic offsets must be rejected.
+        assert!(Utf8Data::try_from_string(vec![0, 3, 2, 5], "hello".to_owned()).is_err());
+        // Mismatched terminal offset must be rejected.
+        assert!(Utf8Data::try_from_string(vec![0, 4], "hello".to_owned()).is_err());
     }
 }
