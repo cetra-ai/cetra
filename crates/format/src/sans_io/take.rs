@@ -395,10 +395,8 @@ struct WaveCtx {
     refs_decoded: bool,
     /// The payload units of the wave, planned once its row groups are prepared.
     units: Option<VecDeque<PayloadUnit>>,
-    /// The unit being materialized (kept across `Need` requests).
+    /// The unit being materialized (kept across `Need` requests and yields).
     unit: Option<PayloadUnit>,
-    /// The materialized batches of the wave, each with the bytes reserved for it on the budget.
-    out: Vec<(DecodedBatch, usize)>,
 }
 
 /// One payload unit of a wave, in `take_rows_inner`'s order: row groups that share one
@@ -440,9 +438,11 @@ struct SubWave {
     resolved: Option<ResolvedChunks>,
 }
 
-/// Result of advancing one wave: either an I/O request or the wave's batches are complete.
+/// Result of advancing one wave: an I/O request, a pause after a payload sub-wave whose batches
+/// are already queued on `ready` (the wave resumes on the next advance), or the wave is complete.
 enum Progress {
     Need(Awaiting),
+    Yield,
     Done,
 }
 
@@ -525,16 +525,17 @@ impl TakeRowsMachine {
         )?);
         let retained_tail_start = staged_cetra.retained_tail_start();
         let reader: Arc<dyn RangeReader> = Arc::clone(&staged_cetra) as Arc<dyn RangeReader>;
+        let staged_packs = Arc::new(StagedPackResolver::new());
         let inner_reader = Arc::new(CetraReader::open_with_shared_meta_staged(
             reader,
             meta,
-            None,
+            Some(Arc::clone(&staged_packs) as Arc<dyn PackResolver>),
             retained_tail_start,
             true,
         )?);
         Self::new_with_shared_staged(
             staged_cetra,
-            Arc::new(StagedPackResolver::new()),
+            staged_packs,
             inner_reader,
             is_remote,
             row_ids,
@@ -796,11 +797,9 @@ impl TakeRowsMachine {
                     self.awaiting = Some(awaiting);
                     return Ok(step);
                 }
-                Progress::Done => {
-                    self.evict_staged();
-                    let out = std::mem::take(&mut wave.out);
-                    self.queue_ready(out);
-                }
+                // Batches already sit on `ready`: keep the wave and emit them at the top of the loop.
+                Progress::Yield => self.wave = Some(wave),
+                Progress::Done => self.evict_staged(),
             }
         }
     }
@@ -860,7 +859,7 @@ impl TakeRowsMachine {
                     &block_reader,
                     self.read_threads,
                 )?;
-                self.reserve_into(batches, &mut wave.out, budget.as_deref_mut())?;
+                self.reserve_into(batches, budget.as_deref_mut())?;
             }
             return Ok(Progress::Done);
         }
@@ -929,16 +928,14 @@ impl TakeRowsMachine {
                     reason: "missing take payload unit",
                 });
             };
-            match self.advance_unit(
-                &mut unit,
-                &mut wave.out,
-                &block_reader,
-                cancel,
-                budget.as_deref_mut(),
-            )? {
+            match self.advance_unit(&mut unit, &block_reader, cancel, budget.as_deref_mut())? {
                 Progress::Need(awaiting) => {
                     wave.unit = Some(unit);
                     return Ok(Progress::Need(awaiting));
+                }
+                Progress::Yield => {
+                    wave.unit = Some(unit);
+                    return Ok(Progress::Yield);
                 }
                 // Each unit stages its own bytes: evict the finished unit's transient ranges.
                 Progress::Done => self.evict_staged(),
@@ -1111,18 +1108,13 @@ impl TakeRowsMachine {
     fn advance_unit(
         &mut self,
         unit: &mut PayloadUnit,
-        out: &mut Vec<(DecodedBatch, usize)>,
         block_reader: &BlockCacheReader,
         cancel: Option<&Arc<dyn CancelFlag>>,
         budget: Option<&mut (dyn MemoryBudget + '_)>,
     ) -> Result<Progress, FormatError> {
         match unit {
-            PayloadUnit::Group(group) => {
-                self.advance_group(group, out, block_reader, cancel, budget)
-            }
-            PayloadUnit::Split(split) => {
-                self.advance_split(split, out, block_reader, cancel, budget)
-            }
+            PayloadUnit::Group(group) => self.advance_group(group, block_reader, cancel, budget),
+            PayloadUnit::Split(split) => self.advance_split(split, block_reader, cancel, budget),
         }
     }
 
@@ -1130,7 +1122,6 @@ impl TakeRowsMachine {
     fn advance_group(
         &mut self,
         group: &mut GroupUnit,
-        out: &mut Vec<(DecodedBatch, usize)>,
         block_reader: &BlockCacheReader,
         cancel: Option<&Arc<dyn CancelFlag>>,
         budget: Option<&mut (dyn MemoryBudget + '_)>,
@@ -1144,121 +1135,121 @@ impl TakeRowsMachine {
                     .resolve_external_pack_chunks(group.ext.clone(), self.read_threads)?,
             );
         }
-        match self.materialize_prepared(group, out, block_reader, cancel, budget)? {
+        match self.materialize_prepared(group, block_reader, cancel, budget)? {
             Some(awaiting) => Ok(Progress::Need(awaiting)),
             None => Ok(Progress::Done),
         }
     }
 
     /// Materializes a split row group one payload sub-wave at a time, as `take_rows_inner` does.
+    /// Each sub-wave's batches are queued on `ready` and the unit yields after it, so the caller
+    /// emits them before the next sub-wave is materialized.
     fn advance_split(
         &mut self,
         split: &mut SplitUnit,
-        out: &mut Vec<(DecodedBatch, usize)>,
         block_reader: &BlockCacheReader,
         cancel: Option<&Arc<dyn CancelFlag>>,
-        mut budget: Option<&mut (dyn MemoryBudget + '_)>,
+        budget: Option<&mut (dyn MemoryBudget + '_)>,
     ) -> Result<Progress, FormatError> {
-        loop {
-            if split.sub.is_none() {
-                let Some(pw) = split.pwaves.pop_front() else {
-                    return Ok(Progress::Done);
-                };
-                check_cancel(cancel)?;
-                let wi = split.next;
-                split.next += 1;
-                let mut wave_mbs: Vec<ActiveMiniBlock> = Vec::with_capacity(pw.len());
-                for (pos, sub_mask) in pw {
-                    if split.last_wave[pos] == wi {
-                        if let Some((mb_idx, _, p1)) = split.slots[pos].take() {
-                            wave_mbs.push((mb_idx, sub_mask, p1));
-                        }
-                    } else if let Some((mb_idx, _, p1)) = split.slots[pos].as_ref() {
-                        wave_mbs.push((*mb_idx, sub_mask, clone_decoded_p1_for_wave(p1)));
+        if split.sub.is_none() {
+            let Some(pw) = split.pwaves.pop_front() else {
+                return Ok(Progress::Done);
+            };
+            check_cancel(cancel)?;
+            let wi = split.next;
+            split.next += 1;
+            let mut wave_mbs: Vec<ActiveMiniBlock> = Vec::with_capacity(pw.len());
+            for (pos, sub_mask) in pw {
+                if split.last_wave[pos] == wi {
+                    if let Some((mb_idx, _, p1)) = split.slots[pos].take() {
+                        wave_mbs.push((mb_idx, sub_mask, p1));
                     }
-                }
-                self.inner_reader.ensure_rg_payload_refs_decoded(
-                    split.rg_idx,
-                    &mut wave_mbs,
-                    &self.proj_payload_cols,
-                    block_reader,
-                    self.read_threads,
-                )?;
-                let (ext, l0_cids) = self.inner_reader.collect_chunk_refs_for_mbs(
-                    split.rg_idx,
-                    &wave_mbs,
-                    &self.proj_payload_cols,
-                    block_reader,
-                )?;
-                let ext_bytes = self.inner_reader.measure_external_pack_bytes(&ext)?;
-                split.sub = Some(SubWave {
-                    wave_mbs,
-                    ext,
-                    ext_bytes,
-                    l0_cids,
-                    resolved: None,
-                });
-            }
-            let Some(sub) = split.sub.as_mut() else {
-                return Err(FormatError::Corrupt {
-                    reason: "missing take sub-wave",
-                });
-            };
-            if sub.resolved.is_none() {
-                if let Some(awaiting) = self.stage_ext_packs(&sub.ext)? {
-                    return Ok(Progress::Need(awaiting));
-                }
-                sub.resolved = Some(
-                    self.inner_reader
-                        .resolve_external_pack_chunks(sub.ext.clone(), self.read_threads)?,
-                );
-            }
-            if !sub.l0_cids.is_empty() {
-                let l0 = split.l0_dir.as_deref().ok_or(FormatError::Corrupt {
-                    reason: "missing L0 local payload region",
-                })?;
-                let ext = sub.resolved.as_mut().ok_or(FormatError::Corrupt {
-                    reason: "missing resolved external chunks",
-                })?;
-                if let Some(awaiting) =
-                    self.stage_l0_into(split.rg_idx, l0, &sub.l0_cids, sub.ext_bytes, ext)?
-                {
-                    return Ok(Progress::Need(awaiting));
+                } else if let Some((mb_idx, _, p1)) = split.slots[pos].as_ref() {
+                    wave_mbs.push((*mb_idx, sub_mask, clone_decoded_p1_for_wave(p1)));
                 }
             }
-            let Some(SubWave {
-                wave_mbs, resolved, ..
-            }) = split.sub.take()
-            else {
-                return Err(FormatError::Corrupt {
-                    reason: "missing take sub-wave",
-                });
-            };
-            let ext = resolved.ok_or(FormatError::Corrupt {
-                reason: "missing resolved external chunks",
-            })?;
-            let take_mbs = wave_mbs
-                .into_iter()
-                .map(|(mb_idx, sub_mask, p1)| {
-                    let idxs: Vec<usize> = sub_mask.iter_ones().collect();
-                    (mb_idx, idxs, Some(sub_mask), p1)
-                })
-                .collect();
-            let batches = self.inner_reader.materialize_take_mbs(
+            self.inner_reader.ensure_rg_payload_refs_decoded(
                 split.rg_idx,
-                take_mbs,
-                &split.plan,
-                &self.proj_indices,
-                &self.proj_schema,
-                &self.map_proj,
-                &self.projected_structs,
-                &ext,
+                &mut wave_mbs,
+                &self.proj_payload_cols,
                 block_reader,
                 self.read_threads,
             )?;
-            self.reserve_into(batches, out, budget.as_deref_mut())?;
-            self.evict_staged();
+            let (ext, l0_cids) = self.inner_reader.collect_chunk_refs_for_mbs(
+                split.rg_idx,
+                &wave_mbs,
+                &self.proj_payload_cols,
+                block_reader,
+            )?;
+            let ext_bytes = self.inner_reader.measure_external_pack_bytes(&ext)?;
+            split.sub = Some(SubWave {
+                wave_mbs,
+                ext,
+                ext_bytes,
+                l0_cids,
+                resolved: None,
+            });
         }
+        let Some(sub) = split.sub.as_mut() else {
+            return Err(FormatError::Corrupt {
+                reason: "missing take sub-wave",
+            });
+        };
+        if sub.resolved.is_none() {
+            if let Some(awaiting) = self.stage_ext_packs(&sub.ext)? {
+                return Ok(Progress::Need(awaiting));
+            }
+            sub.resolved = Some(
+                self.inner_reader
+                    .resolve_external_pack_chunks(sub.ext.clone(), self.read_threads)?,
+            );
+        }
+        if !sub.l0_cids.is_empty() {
+            let l0 = split.l0_dir.as_deref().ok_or(FormatError::Corrupt {
+                reason: "missing L0 local payload region",
+            })?;
+            let ext = sub.resolved.as_mut().ok_or(FormatError::Corrupt {
+                reason: "missing resolved external chunks",
+            })?;
+            if let Some(awaiting) =
+                self.stage_l0_into(split.rg_idx, l0, &sub.l0_cids, sub.ext_bytes, ext)?
+            {
+                return Ok(Progress::Need(awaiting));
+            }
+        }
+        let Some(SubWave {
+            wave_mbs, resolved, ..
+        }) = split.sub.take()
+        else {
+            return Err(FormatError::Corrupt {
+                reason: "missing take sub-wave",
+            });
+        };
+        let ext = resolved.ok_or(FormatError::Corrupt {
+            reason: "missing resolved external chunks",
+        })?;
+        let take_mbs = wave_mbs
+            .into_iter()
+            .map(|(mb_idx, sub_mask, p1)| {
+                let idxs: Vec<usize> = sub_mask.iter_ones().collect();
+                (mb_idx, idxs, Some(sub_mask), p1)
+            })
+            .collect();
+        let batches = self.inner_reader.materialize_take_mbs(
+            split.rg_idx,
+            take_mbs,
+            &split.plan,
+            &self.proj_indices,
+            &self.proj_schema,
+            &self.map_proj,
+            &self.projected_structs,
+            &ext,
+            block_reader,
+            self.read_threads,
+        )?;
+        self.reserve_into(batches, budget)?;
+        self.evict_staged();
+        Ok(Progress::Yield)
     }
 
     /// Stages the uncovered pack ranges of every pack in `ext`, or `None` when all are staged.
@@ -1266,6 +1257,10 @@ impl TakeRowsMachine {
         &self,
         ext: &BTreeMap<u16, BTreeSet<u32>>,
     ) -> Result<Option<Awaiting>, FormatError> {
+        // Pass 1: validate every pack and the cumulative decode budget across all of them
+        // before any pack GET is issued.
+        let (mut total_chunk_bytes, mut total_frame_bytes) = (0usize, 0usize);
+        let mut opened = Vec::with_capacity(ext.len());
         for (&pidx, cids) in ext {
             let pack_id = self.pack_id(pidx)?;
             let (staged, pack) = self
@@ -1273,8 +1268,11 @@ impl TakeRowsMachine {
                 .get_open(pack_id)
                 .ok_or(FormatError::MissingPack { pack_id })?;
             let cids: Vec<u32> = cids.iter().copied().collect();
-            let (mut chunk_bytes, mut frame_bytes) = (0usize, 0usize);
-            pack.check_chunks_budget(&cids, &mut chunk_bytes, &mut frame_bytes)?;
+            pack.check_chunks_budget(&cids, &mut total_chunk_bytes, &mut total_frame_bytes)?;
+            opened.push((pack_id, staged, pack, cids));
+        }
+        // Pass 2: stage the uncovered ranges pack by pack.
+        for (pack_id, staged, pack, cids) in opened {
             let (_, ranges, _, _) = pack.prepare_frame_chunk_groups(&cids)?;
             if let Some(awaiting) = self.pack_need(pack_id, &staged, &pack, ranges)? {
                 return Ok(Some(awaiting));
@@ -1586,7 +1584,6 @@ impl TakeRowsMachine {
     fn materialize_prepared(
         &mut self,
         group: &mut GroupUnit,
-        out: &mut Vec<(DecodedBatch, usize)>,
         block_reader: &BlockCacheReader,
         cancel: Option<&Arc<dyn CancelFlag>>,
         mut budget: Option<&mut (dyn MemoryBudget + '_)>,
@@ -1630,14 +1627,17 @@ impl TakeRowsMachine {
                 self.read_threads,
             )?;
             ext.clear_l0();
-            self.reserve_into(batches, out, budget.as_deref_mut())?;
+            self.reserve_into(batches, budget.as_deref_mut())?;
         }
         Ok(None)
     }
 
     /// Stages the uncovered `.cetra` spans of `spans` as one request, or `None` when all are staged.
-    /// A coalesced span with any missing byte is requested whole, as `fetch_coalesced_blocks` does
-    /// and as scan.rs `cetra_wave` does: cutting it around staged bytes would split one GET.
+    /// A span with several missing pieces is requested whole, as `fetch_coalesced_blocks` does:
+    /// cutting it around staged bytes would split one GET. A span with exactly one missing piece
+    /// requests only that piece, so a retained tail is not downloaded again. scan.rs `cetra_wave`
+    /// requests the whole span in that single-gap case, so the byte ranges differ from it there
+    /// (one GET either way).
     fn cetra_need(
         &self,
         spans: &[Range<u64>],
@@ -1645,12 +1645,13 @@ impl TakeRowsMachine {
     ) -> Result<Option<Awaiting>, FormatError> {
         let mut needed: Vec<Range<u64>> = Vec::new();
         for span in spans {
-            if !self
+            let missing = self
                 .staged_cetra
-                .missing_subranges(std::slice::from_ref(span))?
-                .is_empty()
-            {
-                needed.push(span.clone());
+                .missing_subranges(std::slice::from_ref(span))?;
+            match missing.as_slice() {
+                [] => {}
+                [single] => needed.push(single.clone()),
+                _ => needed.push(span.clone()),
             }
         }
         if needed.is_empty() {
@@ -1677,12 +1678,11 @@ impl TakeRowsMachine {
     }
 
     /// Reserves the bytes of the batches one row group (or payload sub-wave) just materialized,
-    /// as `reserve_batches` does in `take_rows_inner` right after each one, and appends them to
-    /// `out` with the bytes they hold. A failed reservation reserves nothing for these batches.
+    /// as `reserve_batches` does in `take_rows_inner` right after each one, and queues them on
+    /// `ready` with the bytes they hold. A failed reservation queues nothing for these batches.
     fn reserve_into(
         &mut self,
         batches: Vec<DecodedBatch>,
-        out: &mut Vec<(DecodedBatch, usize)>,
         budget: Option<&mut (dyn MemoryBudget + '_)>,
     ) -> Result<(), FormatError> {
         let budgeted = budget.is_some();
@@ -1697,19 +1697,13 @@ impl TakeRowsMachine {
         if budgeted {
             self.ready_reserved = self.ready_reserved.saturating_add(bytes);
         }
-        out.extend(
+        self.ready.extend(
             batches
                 .into_iter()
                 .zip(sizes)
                 .map(|(batch, size)| (batch, if budgeted { size } else { 0 })),
         );
         Ok(())
-    }
-
-    /// Moves the batches of a finished wave into the ready queue. Their bytes were reserved by
-    /// `reserve_into` as each row group was materialized.
-    fn queue_ready(&mut self, batches: Vec<(DecodedBatch, usize)>) {
-        self.ready.extend(batches);
     }
 
     /// Moves ready batches into the coalescing run; returns a merged batch when the run is full.
@@ -2044,7 +2038,6 @@ fn plan_take_waves(
             refs_decoded: false,
             units: None,
             unit: None,
-            out: Vec::new(),
         });
     }
     Ok(waves)
@@ -2066,11 +2059,16 @@ pub fn drive_take_sync(
 ) -> Result<Vec<DecodedBatch>, FormatError> {
     let res_before = budget.as_ref().map(|b| b.size());
     let outcome = drive_take_loop(machine, reader, packs, cancel, budget.as_deref_mut());
-    if outcome.is_err()
-        && let (Some(bud), Some(before)) = (budget, res_before)
-        && bud.size() > before
-    {
-        bud.shrink(bud.size() - before);
+    if outcome.is_err() {
+        // Fail the machine first: it releases the bytes it still reserves (and turns sticky
+        // `Failed`), so the shrink below only returns what the driver left on the budget and
+        // a later `poll` cannot release the same bytes twice.
+        machine.fail(budget.as_deref_mut());
+        if let (Some(bud), Some(before)) = (budget, res_before)
+            && bud.size() > before
+        {
+            bud.shrink(bud.size() - before);
+        }
     }
     outcome
 }
@@ -2489,6 +2487,186 @@ mod tests {
         meta.schema_meta.pack_ids = pack_ids;
         meta.schema_meta.embedded_pack = embedded;
         meta
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn take_machine_hands_the_reader_its_staged_pack_resolver() {
+        use crate::format::FLAG_HAS_PACK_PATHS;
+        // A file with external packs (pack paths flagged) must give the inner reader a pack
+        // resolver, so `has_pack_source` holds and external packs stay reachable.
+        let mut meta = meta_with_packs(vec![[1u8; 16]], None);
+        meta.postscript.flags |= FLAG_HAS_PACK_PATHS;
+        let machine = TakeRowsMachine::new(Arc::new(meta), true, None, &[], ScanRequest::default())
+            .expect("machine");
+        assert!(machine.inner_reader.has_pack_source());
+    }
+
+    /// Drives `machine` over `reader` (a file without packs), recording every `.cetra` range it asks
+    /// for and the batches it yields.
+    #[cfg(feature = "write")]
+    fn drive_recording(
+        machine: &mut TakeRowsMachine,
+        reader: &dyn RangeReader,
+    ) -> (Vec<Range<u64>>, Vec<DecodedBatch>) {
+        let mut emitted = Vec::new();
+        let mut batches = Vec::new();
+        loop {
+            match machine.poll(None, None).expect("poll") {
+                ScanStep::NeedRanges {
+                    target: IoTarget::Cetra,
+                    ranges,
+                    ..
+                } => {
+                    let bufs = reader.read_ranges(&ranges).expect("read ranges");
+                    emitted.extend(ranges);
+                    machine
+                        .feed_ranges(IoTarget::Cetra, bufs)
+                        .expect("feed ranges");
+                }
+                ScanStep::Batch { batch, .. } => batches.push(batch),
+                ScanStep::Done => return (emitted, batches),
+                _ => panic!("a file without packs reads only .cetra ranges"),
+            }
+        }
+    }
+
+    /// A remote take whose retained tail starts inside a range the take reads: the request for
+    /// that range covers only the bytes before the tail, and the batches match the sync reader.
+    #[cfg(feature = "write")]
+    #[test]
+    fn take_machine_requests_only_the_prefix_of_a_span_over_the_retained_tail() {
+        let file = write_l0(|_| {});
+        let file_len = file.len() as u64;
+        let read = |hint: Option<u32>| {
+            CetraFileMeta::read_from_with_tail(&SliceReader::new(file.clone()), hint).expect("meta")
+        };
+        let reader = SliceReader::new(file.clone());
+
+        // Pass one, no retained tail: pick a range the take reads that is not the file's end.
+        let (meta, _, _) = read(None);
+        let mut plain = TakeRowsMachine::new(
+            Arc::new(meta),
+            true,
+            None,
+            &MIXED_ROWS,
+            ScanRequest::default(),
+        )
+        .expect("machine");
+        let (emitted, _) = drive_recording(&mut plain, &reader);
+        let cut = emitted
+            .iter()
+            .find(|r| r.end < file_len && r.end - r.start >= 2)
+            .map(|r| r.start + (r.end - r.start) / 2)
+            .expect("the take reads a range of at least two bytes");
+
+        // Pass two: the retained tail is `file[cut..]`, so the range is cut in the middle.
+        let (meta, tail_start, tail) = read(Some((file_len - cut) as u32));
+        assert_eq!(tail_start, cut);
+        let mut machine = TakeRowsMachine::new(
+            Arc::new(meta),
+            true,
+            Some((tail_start, tail)),
+            &MIXED_ROWS,
+            ScanRequest::default(),
+        )
+        .expect("machine");
+        let (requested, batches) = drive_recording(&mut machine, &reader);
+
+        assert!(
+            requested.iter().all(|r| r.end <= cut),
+            "no request may run into the retained tail: {requested:?} (cut {cut})"
+        );
+        assert!(
+            requested.iter().any(|r| r.end == cut),
+            "a request must end at the tail start: {requested:?} (cut {cut})"
+        );
+        let reference = reference_side(
+            &file,
+            None,
+            &MIXED_ROWS,
+            &ScanRequest::default(),
+            1,
+            None,
+            None,
+        );
+        let expected = reference.result.expect("reference take");
+        assert_eq!(batches, expected, "batches must match the sync reader");
+    }
+
+    /// Two external packs whose chunk bytes each stay under `MAX_BATCH_DECODED_BYTES` but exceed it
+    /// together: the machine's pass-one budget check fails before any pack range GET.
+    #[cfg(feature = "write")]
+    #[test]
+    fn take_machine_budgets_the_chunks_of_all_packs_together() {
+        use crate::format::MAX_BATCH_DECODED_BYTES;
+        use crate::payload::pack::{ChunkPackBuilder, PackWriteOptions};
+        use std::collections::BTreeSet;
+
+        // The packs must hold more than 256 MiB (MAX_BATCH_DECODED_BYTES) of raw chunks in total to
+        // reach the cap, and chunks are capped at MAX_FRAME_RAW_BYTES (16 MiB), so ~17 chunks are needed.
+        // Each chunk starts with its own index,
+        // so no two chunks dedup, and the rest is zeros, which compress to almost nothing.
+        const CHUNK: usize = 16 * 1024 * 1024;
+        let build = |pack_id: [u8; 16], first: u64, count: usize| -> Vec<u8> {
+            let mut builder = ChunkPackBuilder::new(pack_id, PackWriteOptions::default());
+            let mut chunk = vec![0u8; CHUNK];
+            for i in 0..count {
+                chunk[..8].copy_from_slice(&(first + i as u64).to_le_bytes());
+                builder.intern_chunk(&chunk).expect("intern chunk");
+            }
+            let mut bytes = Vec::new();
+            builder.finish(&mut bytes).expect("finish pack");
+            bytes
+        };
+        let pack_a = [0xA1u8; 16];
+        let pack_b = [0xB2u8; 16];
+        // 15 chunks (240 MiB) and 2 chunks (32 MiB): each pack is under the cap, together 272 MiB.
+        let bytes_a = build(pack_a, 0, 15);
+        let bytes_b = build(pack_b, 15, 2);
+        const _: () = assert!(15 * CHUNK <= MAX_BATCH_DECODED_BYTES);
+        const _: () = assert!(15 * CHUNK + 2 * CHUNK > MAX_BATCH_DECODED_BYTES);
+
+        let (_, reader_a) = s3_pair(&bytes_a);
+        let (_, reader_b) = s3_pair(&bytes_b);
+        let open_a = Arc::new(ChunkPackReader::open(reader_a).expect("open a"));
+        let open_b = Arc::new(ChunkPackReader::open(reader_b).expect("open b"));
+        let meta = meta_with_packs(vec![pack_a, pack_b], None);
+        let machine = TakeRowsMachine::new(Arc::new(meta), true, None, &[], ScanRequest::default())
+            .expect("machine");
+        machine
+            .staged_packs
+            .insert_open(pack_a, open_a.opened_pack_toc(), &machine.inner_reader)
+            .expect("register a");
+        machine
+            .staged_packs
+            .insert_open(pack_b, open_b.opened_pack_toc(), &machine.inner_reader)
+            .expect("register b");
+
+        // Pack 0 alone is within the budget and yields a request without any GET.
+        let mut only_a = BTreeMap::new();
+        only_a.insert(0u16, (0..15u32).collect::<BTreeSet<u32>>());
+        assert!(
+            machine
+                .stage_ext_packs(&only_a)
+                .expect("pack a alone")
+                .is_some()
+        );
+
+        let mut both = only_a;
+        both.insert(1u16, (0..2u32).collect::<BTreeSet<u32>>());
+        let Err(err) = machine.stage_ext_packs(&both) else {
+            panic!("cumulative chunk bytes over the cap must fail");
+        };
+        assert!(
+            matches!(
+                err,
+                FormatError::BoundsExceeded {
+                    reason: "requested pack chunk bytes exceed MAX_BATCH_DECODED_BYTES"
+                }
+            ),
+            "{err:?}"
+        );
     }
 
     #[cfg(feature = "write")]
@@ -3452,6 +3630,112 @@ mod tests {
         assert!(matches!(err, FormatError::Corrupt { .. }), "{err:?}");
     }
 
+    /// A reader that fails the `fail_at`-th `read_ranges` call, either with an I/O error or by
+    /// returning one buffer too short (a bad feed, caught by `feed_ranges`).
+    struct FaultyReader {
+        inner: SliceReader,
+        fail_at: usize,
+        short_feed: bool,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl RangeReader for FaultyReader {
+        fn file_len(&self) -> u64 {
+            self.inner.file_len()
+        }
+
+        fn read_range(&self, range: Range<u64>) -> Result<Bytes, FormatError> {
+            self.inner.read_range(range)
+        }
+
+        fn read_ranges(&self, ranges: &[Range<u64>]) -> Result<Vec<Bytes>, FormatError> {
+            let call = self
+                .calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                + 1;
+            if call != self.fail_at {
+                return ranges
+                    .iter()
+                    .map(|r| self.inner.read_range(r.clone()))
+                    .collect();
+            }
+            if !self.short_feed {
+                return Err(FormatError::Io(std::io::Error::other(
+                    "injected read failure",
+                )));
+            }
+            let mut bufs = ranges
+                .iter()
+                .map(|r| self.inner.read_range(r.clone()))
+                .collect::<Result<Vec<_>, _>>()?;
+            if let Some(last) = bufs.last_mut() {
+                *last = last.slice(..last.len().saturating_sub(1));
+            }
+            Ok(bufs)
+        }
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn drive_take_sync_failure_leaves_the_budget_at_its_entry_size() {
+        const RES_BEFORE: usize = 4096;
+        let file = write_l1_embedded([0xD3u8; 16]);
+        // Fail each read in turn, with an I/O error and with a bad feed, until a run gets past
+        // every read. The budget must end at its entry size after the error and stay there after
+        // a later poll on the failed machine.
+        let mut failures = 0usize;
+        for short_feed in [false, true] {
+            for fail_at in 1..=64 {
+                let meta =
+                    CetraFileMeta::read_from(&SliceReader::new(file.clone()), None).expect("meta");
+                let mut machine = TakeRowsMachine::new(
+                    Arc::new(meta),
+                    false,
+                    None,
+                    &MIXED_ROWS,
+                    ScanRequest::default(),
+                )
+                .expect("machine");
+                let reader = FaultyReader {
+                    inner: SliceReader::new(file.clone()),
+                    fail_at,
+                    short_feed,
+                    calls: std::sync::atomic::AtomicUsize::new(0),
+                };
+                let mut budget = FixedMemoryBudget::new(usize::MAX);
+                budget.try_grow(RES_BEFORE).expect("seed");
+                let outcome = drive_take_sync(
+                    &mut machine,
+                    &reader,
+                    None,
+                    None,
+                    Some(&mut budget as &mut dyn MemoryBudget),
+                );
+                if outcome.is_ok() {
+                    break;
+                }
+                failures += 1;
+                assert_eq!(
+                    budget.size(),
+                    RES_BEFORE,
+                    "budget after a failed drive (fail_at {fail_at}, short_feed {short_feed})"
+                );
+                assert!(
+                    machine
+                        .poll(None, Some(&mut budget as &mut dyn MemoryBudget))
+                        .is_err(),
+                    "a failed machine stays failed"
+                );
+                assert_eq!(
+                    budget.size(),
+                    RES_BEFORE,
+                    "budget after a poll on the failed machine (fail_at {fail_at})"
+                );
+            }
+        }
+        assert!(failures > 0, "some read must fail");
+    }
+
     #[cfg(feature = "write")]
     #[test]
     fn take_rows_machine_missing_pack_fails_like_the_reader() {
@@ -3692,8 +3976,6 @@ mod tests {
         else {
             panic!("the first step must request ranges");
         };
-        // Keep the machine by moving it out with its reader.
-        std::mem::forget(machine.poll(None, None));
         (machine, dyn_reader, target, ranges)
     }
 
@@ -3900,11 +4182,10 @@ mod tests {
         assert_eq!(machine.gets, reference.gets, "GETs must match the reader");
     }
 
-    /// Port of `pass13_fix_m3_take_rows_large_l0_payload_splits_waves`: ~288 MiB of L0 payload in
-    /// one row group must split into sub-waves with the same batches and GETs as the reader.
+    /// The file of `take_rows_machine_large_l0_payload_splits_waves`: ~288 MiB of L0 payload in one
+    /// row group of 180 rows, with the row ids `0..180`.
     #[cfg(feature = "write")]
-    #[test]
-    fn take_rows_machine_large_l0_payload_splits_waves() {
+    fn large_l0_split_fixture() -> (Vec<u8>, Vec<u64>) {
         use crate::WriteProfile;
         use crate::format::MAX_BATCH_DECODED_BYTES;
         use crate::types::{FormatField, PhysicalType};
@@ -3947,6 +4228,15 @@ mod tests {
             w.finish().expect("finish");
         }
         let row_ids: Vec<u64> = (0..n_rows as u64).collect();
+        (file, row_ids)
+    }
+
+    /// Port of `pass13_fix_m3_take_rows_large_l0_payload_splits_waves`: ~288 MiB of L0 payload in
+    /// one row group must split into sub-waves with the same batches and GETs as the reader.
+    #[cfg(feature = "write")]
+    #[test]
+    fn take_rows_machine_large_l0_payload_splits_waves() {
+        let (file, row_ids) = large_l0_split_fixture();
         let (machine, reference) = run_parity(&file, None, &row_ids, ScanRequest::default(), 1);
         let waves = reference.result.as_ref().map_or(0, Vec::len);
         assert!(waves >= 2, "expected a split take, got {waves} batch(es)");
@@ -3954,6 +4244,164 @@ mod tests {
         assert!(
             machine.gets <= reference.gets,
             "the machine must not add GETs"
+        );
+    }
+
+    /// A failed feed keeps the machine's reservation on the budget until the next `poll`, and that
+    /// `poll` releases it exactly once. The failing read comes after a batch, so the machine holds
+    /// a reservation then (the drive-level failure test cannot reach that: its fixture reads
+    /// everything before its first reservation).
+    #[cfg(feature = "write")]
+    #[test]
+    fn take_rows_machine_failed_feed_releases_its_reservation_once() {
+        const RES_BEFORE: usize = 4096;
+        let (file, row_ids) = large_l0_split_fixture();
+        let reader = SliceReader::new(file);
+        let meta = CetraFileMeta::read_from(&reader, None).expect("meta");
+        let mut machine = TakeRowsMachine::new(
+            Arc::new(meta),
+            false,
+            None,
+            &row_ids,
+            ScanRequest::default(),
+        )
+        .expect("machine");
+        let mut budget = FixedMemoryBudget::new(usize::MAX);
+        budget.try_grow(RES_BEFORE).expect("seed");
+        let mut handed = 0usize;
+        let mut emitted = false;
+        loop {
+            let step = machine
+                .poll(None, Some(&mut budget as &mut dyn MemoryBudget))
+                .expect("poll");
+            match step {
+                ScanStep::Batch { batch, .. } => {
+                    handed += batch.memory_bytes();
+                    emitted = true;
+                }
+                ScanStep::NeedRanges { target, ranges, .. } if emitted => {
+                    let mut bufs = reader.read_ranges(&ranges).expect("read ranges");
+                    let held = budget.size().saturating_sub(RES_BEFORE + handed);
+                    assert!(held > 0, "the machine must hold a reservation at this read");
+                    // One byte short in the last buffer: `feed_ranges` rejects the mismatch.
+                    let last = bufs.last_mut().expect("a non-empty read");
+                    *last = last.slice(..last.len() - 1);
+                    assert!(machine.feed_ranges(target, bufs).is_err(), "short feed");
+                    assert_eq!(
+                        budget.size(),
+                        RES_BEFORE + handed + held,
+                        "a failed feed keeps the reservation until the next poll"
+                    );
+                    assert!(
+                        machine
+                            .poll(None, Some(&mut budget as &mut dyn MemoryBudget))
+                            .is_err(),
+                        "a failed machine stays failed"
+                    );
+                    assert_eq!(
+                        budget.size(),
+                        RES_BEFORE + handed,
+                        "the poll releases the machine's reservation"
+                    );
+                    assert!(
+                        machine
+                            .poll(None, Some(&mut budget as &mut dyn MemoryBudget))
+                            .is_err()
+                    );
+                    assert_eq!(
+                        budget.size(),
+                        RES_BEFORE + handed,
+                        "a later poll releases nothing more"
+                    );
+                    return;
+                }
+                ScanStep::NeedRanges { target, ranges, .. } => {
+                    let bufs = reader.read_ranges(&ranges).expect("read ranges");
+                    machine.feed_ranges(target, bufs).expect("feed ranges");
+                }
+                ScanStep::NeedPackOpen { .. } => panic!("the fixture has no external pack"),
+                ScanStep::Done => panic!("the take must read again after its first batch"),
+            }
+        }
+    }
+
+    /// Split units stream: a sub-wave's batches leave the machine before the last sub-wave is read,
+    /// so the take does not reserve the whole output at once. The bound checked is
+    /// `peak_held < total`, where `peak_held` is the machine's own reservation. That is the batches
+    /// of one sub-wave not yet moved into the coalescing run, plus the run, which is flushed once
+    /// the next batch would push it past `TAKE_COALESCE_MAX_BYTES` (64 MiB). Buffering every
+    /// sub-wave before the first batch would hold all `total` bytes.
+    #[cfg(feature = "write")]
+    #[test]
+    fn take_rows_machine_split_unit_streams_batches_between_sub_waves() {
+        let (file, row_ids) = large_l0_split_fixture();
+        let reader = SliceReader::new(file.clone());
+        let meta = CetraFileMeta::read_from(&reader, None).expect("meta");
+        let mut machine = TakeRowsMachine::new(
+            Arc::new(meta),
+            false,
+            None,
+            &row_ids,
+            ScanRequest::default(),
+        )
+        .expect("machine");
+        let mut budget = FixedMemoryBudget::new(usize::MAX);
+        let mut events: Vec<&'static str> = Vec::new();
+        let mut batches = Vec::new();
+        // Bytes of the batches handed out so far. The consumer holds them, so the budget keeps
+        // counting them; the machine's own reservation is the rest.
+        let mut handed = 0usize;
+        let mut peak_held = 0usize;
+        loop {
+            match machine
+                .poll(None, Some(&mut budget as &mut dyn MemoryBudget))
+                .expect("poll")
+            {
+                ScanStep::NeedRanges { target, ranges, .. } => {
+                    events.push("read");
+                    let bufs = reader.read_ranges(&ranges).expect("read ranges");
+                    machine.feed_ranges(target, bufs).expect("feed ranges");
+                }
+                ScanStep::Batch { batch, .. } => {
+                    events.push("batch");
+                    handed += batch.memory_bytes();
+                    batches.push(batch);
+                }
+                ScanStep::NeedPackOpen { .. } => panic!("the fixture has no external pack"),
+                ScanStep::Done => break,
+            }
+            peak_held = peak_held.max(budget.size().saturating_sub(handed));
+        }
+
+        let first_batch = events
+            .iter()
+            .position(|e| *e == "batch")
+            .expect("a batch is emitted");
+        let last_read = events
+            .iter()
+            .rposition(|e| *e == "read")
+            .expect("a read is issued");
+        assert!(
+            first_batch < last_read,
+            "a batch must leave before the last read: {events:?}"
+        );
+        assert!(
+            peak_held < handed,
+            "the machine's peak reservation {peak_held} must stay below the whole output {handed}"
+        );
+        let reference = reference_side(
+            &file,
+            None,
+            &row_ids,
+            &ScanRequest::default(),
+            1,
+            None,
+            None,
+        );
+        assert_eq!(
+            batches,
+            reference.result.expect("reference take"),
+            "batches must match the sync reader"
         );
     }
 

@@ -39,7 +39,7 @@ use crate::format::{
 use crate::hooks::{CancelFlag, MemoryBudget};
 use crate::io::{PackLocation, RangeReader, StagedRangeReader, resolve_pack_location};
 use crate::parallel::{MAX_PARALLEL_THREADS, TaskExecutor, enter_executor_scope};
-use crate::payload::pack::plan_pack_coalesced_ranges;
+use crate::payload::pack::{ChunkPackReader, plan_pack_coalesced_ranges};
 use crate::payload::search::{
     Cr01PackPlan, Cr01PackPlanStepper, NeedleMatcher, PackRowSearchStepper, PackSearchWave,
     RetainedPackChunks, pack_short_circuits_all, postscript_can_short_circuit_needle,
@@ -245,6 +245,9 @@ enum ScanState {
     TopKScanRg(Box<TopKRun>),
     /// `top_k` Phase 2 (State 8): the winning rows, taken by a [`TakeRowsMachine`].
     TopKTake(Box<TopKTakeRun>),
+    /// The row groups are empty before any I/O (`early_empty` or no candidate row group). The
+    /// first poll checks `cancel` like any other state, then the machine is `Done`.
+    Empty,
     Done,
     Failed,
 }
@@ -278,8 +281,11 @@ enum ProbeOut {
     Need,
     /// A clause prunes the row group with the staged packs (no further I/O).
     Pruned,
-    /// No clause prunes the row group. The caller runs the row group's remaining checks.
+    /// No clause prunes the row group. The caller runs the row group's final cached check.
     Unpruned,
+    /// A pack of the file is missing (`MissingPack`): the reference's `rg_pruned_by_external_packs`
+    /// returns `false` here, so the row group goes straight to its Wave-1 plan.
+    MissingPack,
 }
 
 /// `top_k` planning state: the row groups of `rg_order` are probed by State 2 in order, and the
@@ -336,6 +342,7 @@ impl ScanState {
             Self::TopKPlan(_) => "TopKPlan",
             Self::TopKScanRg(_) => "TopKScanRg",
             Self::TopKTake(_) => "TopKTake",
+            Self::Empty => "Empty",
             Self::Done => "Done",
             Self::Failed => "Failed",
         }
@@ -988,7 +995,7 @@ impl ScanMachine {
             || !resolved_subs.is_empty();
 
         let state = if done {
-            ScanState::Done
+            ScanState::Empty
         } else {
             ScanState::LoadLazy
         };
@@ -1046,8 +1053,9 @@ impl ScanMachine {
     }
 
     /// Advances the machine. Returns the next step; a batch is the only step that carries data.
-    /// After `Done`, every call returns `Done`, even if `cancel` was set later. Checks `cancel`
-    /// before any other work; a cancel seen in `TopKTake` fails the take like any other error.
+    /// After `Done`, every call returns `Done`, even if `cancel` was set later. A `Failed` machine
+    /// keeps returning its error. Otherwise `cancel` is checked before any other work; a cancel
+    /// seen in `TopKTake` fails the take like any other error.
     pub fn poll(
         &mut self,
         cancel: Option<&Arc<dyn CancelFlag>>,
@@ -1057,40 +1065,39 @@ impl ScanMachine {
         if matches!(self.state, ScanState::Done) {
             return Ok(ScanStep::Done);
         }
-        if let ScanState::TopKTake(take) = &self.state {
-            if let Err(err) = check_cancel(cancel) {
-                // Same failure path as `advance_top_k_take`: drop the taken batches and give the
-                // budget back to `res_before`.
-                let before = take.res_before;
-                self.state = ScanState::Failed;
-                self.pending = None;
-                if let (Some(b), Some(before)) = (budget, before)
-                    && b.size() > before
-                {
-                    b.shrink(b.size() - before);
-                }
-                return Err(err);
+        if matches!(self.state, ScanState::Failed) {
+            // A failed `top_k` Phase 2 gives back its take reservations (see `feed_ranges`).
+            if let (Some(before), Some(b)) = (self.rollback_budget_to.take(), budget)
+                && b.size() > before
+            {
+                b.shrink(b.size() - before);
             }
-        } else {
-            check_cancel(cancel)?;
+            return Err(FormatError::Corrupt {
+                reason: "scan machine polled after a failure",
+            });
+        }
+        if let Err(err) = check_cancel(cancel) {
+            // A cancel fails the machine like any other error: the pending request and the
+            // embedded pack open are dropped, and a `top_k` take gives its budget back to
+            // `res_before` (the same path as `advance_top_k_take`).
+            let before = match &self.state {
+                ScanState::TopKTake(take) => take.res_before,
+                _ => None,
+            };
+            self.state = ScanState::Failed;
+            self.pending = None;
+            self.embedded_open = None;
+            self.staged_cetra.clear_staged();
+            self.staged_packs.clear_staged();
+            if let (Some(b), Some(before)) = (budget, before)
+                && b.size() > before
+            {
+                b.shrink(b.size() - before);
+            }
+            return Err(err);
         }
         if let Some(pending) = &self.pending {
             return Ok(pending.step());
-        }
-        match self.state {
-            ScanState::Done => return Ok(ScanStep::Done),
-            ScanState::Failed => {
-                // A failed `top_k` Phase 2 gives back its take reservations (see `feed_ranges`).
-                if let (Some(before), Some(b)) = (self.rollback_budget_to.take(), budget)
-                    && b.size() > before
-                {
-                    b.shrink(b.size() - before);
-                }
-                return Err(FormatError::Corrupt {
-                    reason: "scan machine polled after a failure",
-                });
-            }
-            _ => {}
         }
         let mut budget = budget;
         let before = budget.as_ref().map(|b| b.size());
@@ -1262,6 +1269,13 @@ impl ScanMachine {
         let row_ids = self.include_row_ids.then(|| row_ids_of(&batch, first_row));
         if let Some(rem) = &mut self.remaining_limit {
             *rem = rem.saturating_sub(batch.num_rows());
+            if *rem == 0 {
+                // The limit is reached: the scan is over now, so a later cancelled poll still
+                // returns `Done`, and the staged bytes go at once.
+                self.state = ScanState::Done;
+                self.staged_cetra.clear_staged();
+                self.staged_packs.clear_staged();
+            }
         }
         Ok(ScanStep::Batch { batch, row_ids })
     }
@@ -1286,7 +1300,7 @@ impl ScanMachine {
             ScanState::TopKTake(_) => Err(FormatError::Corrupt {
                 reason: "top_k take state reached the step loop",
             }),
-            ScanState::Done => Ok((ScanState::Done, None)),
+            ScanState::Empty | ScanState::Done => Ok((ScanState::Done, None)),
             ScanState::Failed => Err(FormatError::Corrupt {
                 reason: "scan machine polled after a failure",
             }),
@@ -1566,7 +1580,11 @@ impl ScanMachine {
             && !self.resolved_subs.is_empty()
             && !self.meta.schema_meta.pack_ids.is_empty()
             && self.inner.has_pack_source()
-            && self.meta.rg_dir[rg_idx].l0_payload_len == 0
+            && self
+                .meta
+                .rg_dir
+                .get(rg_idx)
+                .is_some_and(|rg| rg.l0_payload_len == 0)
     }
 
     /// The disjuncts of `clause` that can prune the row group (mod.rs 751-783): `None` when the
@@ -1639,6 +1657,12 @@ impl ScanMachine {
                 } = *p;
                 self.pre_probe_unpruned(rg_idx, surviving)
             }
+            ProbeOut::MissingPack => {
+                let PreProbe {
+                    rg_idx, surviving, ..
+                } = *p;
+                self.finish_next_rg(rg_idx, surviving)
+            }
         }
     }
 
@@ -1685,7 +1709,7 @@ impl ScanMachine {
                     };
                     // Reference `Err(MissingPack) => return Ok(false)`: no further clause is probed.
                     if self.staged_packs.is_missing(pack_id) {
-                        return Ok(ProbeOut::Unpruned);
+                        return Ok(ProbeOut::MissingPack);
                     }
                     if self.ensure_pack_open(pack_id)? {
                         p.step = ProbeStep::OpenPacks { next };
@@ -4200,6 +4224,8 @@ fn drive_scan_inner(
     mut budget: Option<&mut (dyn MemoryBudget + '_)>,
 ) -> Result<Vec<DecodedBatch>, FormatError> {
     let mut out = Vec::new();
+    // The packs this drive opened, so each pack is resolved once (as `drive_take_loop` does).
+    let mut opened: HashMap<[u8; 16], Arc<ChunkPackReader>> = HashMap::new();
     loop {
         match machine.poll(cancel, budget.as_deref_mut())? {
             ScanStep::Done => return Ok(out),
@@ -4208,22 +4234,33 @@ fn drive_scan_inner(
                 let bufs = match target {
                     IoTarget::Cetra => reader.read_ranges(&ranges)?,
                     IoTarget::Pack(pack_id) => {
-                        let resolver = packs.ok_or(FormatError::MissingPack { pack_id })?;
-                        resolver.resolve(pack_id)?.read_pack_ranges_raw(&ranges)?
+                        let pack = match opened.get(&pack_id) {
+                            Some(pack) => Arc::clone(pack),
+                            None => packs
+                                .ok_or(FormatError::MissingPack { pack_id })?
+                                .resolve(pack_id)?,
+                        };
+                        pack.read_pack_ranges_raw(&ranges)?
                     }
                 };
                 machine.feed_ranges(target, bufs)?;
             }
             ScanStep::NeedPackOpen { pack_id, .. } => {
-                let opened = match packs {
+                let resolved = match packs {
                     Some(resolver) => match resolver.resolve(pack_id) {
-                        Ok(pack) => Some(pack.opened_pack_toc()),
+                        Ok(pack) => Some(pack),
                         Err(FormatError::MissingPack { .. }) => None,
                         Err(e) => return Err(e),
                     },
                     None => None,
                 };
-                machine.feed_pack_open(pack_id, opened)?;
+                match resolved {
+                    Some(pack) => {
+                        machine.feed_pack_open(pack_id, Some(pack.opened_pack_toc()))?;
+                        opened.insert(pack_id, pack);
+                    }
+                    None => machine.feed_pack_open(pack_id, None)?,
+                }
             }
         }
     }
@@ -4275,7 +4312,7 @@ impl ScanMachine {
                         return Ok((ScanState::TopKPlan(run), Some(Emit::Need)));
                     }
                     ProbeOut::Pruned => {}
-                    ProbeOut::Unpruned => run.kept.push(probe.rg_idx),
+                    ProbeOut::Unpruned | ProbeOut::MissingPack => run.kept.push(probe.rg_idx),
                 }
                 continue;
             }

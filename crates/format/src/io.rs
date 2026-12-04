@@ -336,7 +336,6 @@ impl RangeReader for TailCachedReader {
     }
 }
 
-/// Zero-copy in-memory [`RangeReader`] backed by [`Bytes`].
 /// In-memory [`RangeReader`] serving exact pre-staged byte ranges and an optional immutable
 /// `retained_tail`, failing with `FormatError::Corrupt { reason: "unstaged byte range" }` on any
 /// un-staged read. Always reports `supports_parallel_local_reads() == false`.
@@ -578,6 +577,24 @@ impl RangeReader for StagedRangeReader {
         }
         pieces.extend(staged.iter().map(|(r, buf)| (r.start, buf)));
         pieces.sort_by_key(|(start, _)| *start);
+        // Verify full coverage without allocating, so an un-staged huge range fails before a
+        // `len`-sized buffer is reserved.
+        let mut covered = range.start;
+        for (piece_start, piece) in &pieces {
+            if covered >= range.end || *piece_start > covered {
+                break;
+            }
+            let piece_end = *piece_start + piece.len() as u64;
+            if piece_end <= covered {
+                continue;
+            }
+            covered = piece_end.min(range.end);
+        }
+        if covered < range.end {
+            return Err(FormatError::Corrupt {
+                reason: "unstaged byte range",
+            });
+        }
         let mut buf = BytesMut::with_capacity(len);
         let mut cursor = range.start;
         for (piece_start, piece) in pieces {
@@ -613,6 +630,7 @@ impl RangeReader for StagedRangeReader {
     }
 }
 
+/// Zero-copy in-memory [`RangeReader`] backed by [`Bytes`].
 #[derive(Clone)]
 pub struct SliceReader {
     data: Bytes,
@@ -1818,6 +1836,34 @@ mod tests {
             })
         ));
         assert_eq!(r.missing_subranges(&[40..60]).unwrap(), vec![40..60]);
+    }
+
+    #[test]
+    fn staged_reader_rejects_uncovered_huge_straddle_before_allocating() {
+        // A huge range with nothing staged must fail on the coverage check, not on a
+        // `len`-sized buffer reservation.
+        let empty = StagedRangeReader::new(1 << 40, false, None).unwrap();
+        assert!(matches!(
+            empty.read_range(0..u64::from(u32::MAX)),
+            Err(FormatError::Corrupt {
+                reason: "unstaged byte range"
+            })
+        ));
+
+        // Two pieces with a gap in the middle of a huge range also fail before allocation.
+        let gapped = StagedRangeReader::new(1 << 40, false, None).unwrap();
+        gapped
+            .insert_ranges(
+                &[0..16, (1 << 30)..(1 << 30) + 16],
+                vec![Bytes::from(vec![1u8; 16]), Bytes::from(vec![2u8; 16])],
+            )
+            .unwrap();
+        assert!(matches!(
+            gapped.read_range(0..(1 << 30) + 16),
+            Err(FormatError::Corrupt {
+                reason: "unstaged byte range"
+            })
+        ));
     }
 
     #[test]

@@ -62,8 +62,8 @@ use crate::hooks::{AtomicCancelFlag, CancelFlag, FixedMemoryBudget, MemoryBudget
 use crate::io::{RangeReader, SimulatedS3Config, SimulatedS3Mode, SimulatedS3Reader, SliceReader};
 use crate::payload::pack::{ChunkPackBuilder, ChunkPackReader, PackWriteOptions};
 use crate::reader::{
-    CetraReader, CoalesceMode, IdLookup, InMemoryPackResolver, MapReadMode, PackResolver,
-    Predicate, ScanRequest, SubstringQuery, TopKSpec,
+    CetraReader, CoalesceMode, FilterExpr, IdLookup, InMemoryPackResolver, MapReadMode,
+    PackResolver, Predicate, ScanRequest, SubstringQuery, TopKSpec,
 };
 use crate::sans_io::{
     IoTarget, OpenMachine, OpenStep, OpenedCetraMeta, ScanMachine, ScanStep, TakeRowsMachine,
@@ -3022,5 +3022,391 @@ fn scan_machine_split_inline_l0p2_folded_p2_and_mixed_nested_clauses() {
         if remote {
             assert!(g.reference > 0, "nested CNF: remote reference reads");
         }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Hardening: cancel and failure ordering, the limit, and pack caching
+// ---------------------------------------------------------------------------------------------
+
+/// A [`PackResolver`] that counts its `resolve` calls over an [`InMemoryPackResolver`].
+struct CountingResolver {
+    inner: Arc<InMemoryPackResolver>,
+    resolves: AtomicU64,
+}
+
+impl PackResolver for CountingResolver {
+    fn resolve(&self, pack_id: [u8; 16]) -> Result<Arc<ChunkPackReader>, FormatError> {
+        self.resolves.fetch_add(1, Ordering::Relaxed);
+        self.inner.resolve(pack_id)
+    }
+}
+
+#[test]
+fn scan_machine_empty_scan_checks_cancel_before_done() {
+    // `limit == Some(0)` makes the scan empty before any I/O (`early_empty`).
+    let fx = build_fixture_with(WriteProfile::L1Compact, false, TsLayout::Sorted);
+    let empty = || ScanRequest {
+        limit: Some(0),
+        projection: Some(vec![0]),
+        ..ScanRequest::default()
+    };
+    let cancelled = c_cancelled();
+
+    // The first poll checks `cancel` even though the scan has nothing to read.
+    let (mut machine, _src) = c_machine(&fx, false, empty(), false);
+    assert!(matches!(
+        machine.poll(Some(&cancelled), None),
+        Err(FormatError::Cancelled)
+    ));
+
+    // Without a cancel the scan is `Done` at once with no GET, and stays `Done` after a later cancel.
+    let (mut machine, src) = c_machine(&fx, false, empty(), false);
+    src.reset();
+    assert!(matches!(machine.poll(None, None), Ok(ScanStep::Done)));
+    assert!(matches!(
+        machine.poll(Some(&cancelled), None),
+        Ok(ScanStep::Done)
+    ));
+    assert_eq!(src.gets(), (0, 0), "an empty scan reads nothing");
+}
+
+#[test]
+fn scan_machine_limit_reached_then_cancelled_poll_is_done() {
+    let fx = build_fixture_with(WriteProfile::L1Compact, false, TsLayout::Sorted);
+    let req = ScanRequest {
+        limit: Some(10),
+        projection: Some(vec![0]),
+        ..ScanRequest::default()
+    };
+    let (mut machine, src) = c_machine(&fx, false, req, false);
+    let reader = src.cetra.reader();
+    let packs = Arc::clone(&src.resolver);
+    let mut rows = 0;
+    while rows < 10 {
+        match machine.poll(None, None).unwrap() {
+            ScanStep::Batch { batch, .. } => rows += batch.num_rows(),
+            ScanStep::Done => panic!("the scan ended before its limit"),
+            step => c_answer(&mut machine, reader.as_ref(), Some(&*packs), step).unwrap(),
+        }
+    }
+    assert_eq!(rows, 10, "the last batch is cut to the limit");
+
+    // The limit is reached, so the machine is `Done` and a cancelled poll still returns `Done`.
+    let cancelled = c_cancelled();
+    assert!(matches!(
+        machine.poll(Some(&cancelled), None),
+        Ok(ScanStep::Done)
+    ));
+}
+
+#[test]
+fn scan_machine_cancel_while_awaiting_ranges_is_sticky() {
+    let filtered = build_fixture_with(WriteProfile::L1Compact, false, TsLayout::Sorted);
+    let (mut machine, src) = c_machine(&filtered, false, c_filtered_req(false), true);
+    let resolver = Arc::clone(&src.resolver);
+    assert!(c_await(
+        &mut machine,
+        src.cetra.reader().as_ref(),
+        Some(&*resolver),
+        "RgWave1"
+    ));
+    let cancelled = c_cancelled();
+    assert!(matches!(
+        machine.poll(Some(&cancelled), None),
+        Err(FormatError::Cancelled)
+    ));
+    // The machine is failed: the request is dropped, and later polls are errors, never batches.
+    assert!(matches!(
+        machine.poll(None, None),
+        Err(FormatError::Corrupt { .. })
+    ));
+    assert!(
+        machine.feed_ranges(IoTarget::Cetra, Vec::new()).is_err(),
+        "the cancelled request is gone, so feeding it fails"
+    );
+}
+
+#[test]
+fn scan_machine_top_k_take_cancel_and_failed_feed_roll_budget_back() {
+    // A `top_k` scan whose take reserves budget while it awaits bytes. Both ends (a cancelled
+    // poll, and a bad feed followed by a poll) give the budget back to its size before the take.
+    let fx = build_fixture_with(WriteProfile::L0Fast, false, TsLayout::Shuffled);
+    const PRE: usize = 500;
+    for bad_feed in [false, true] {
+        let (mut machine, src) = c_machine(&fx, false, c_top_k(0, true, 40), false);
+        let reader = src.cetra.reader();
+        let packs = Arc::clone(&src.resolver);
+        let mut budget = FixedMemoryBudget::new(usize::MAX);
+        budget.try_grow(PRE).unwrap();
+
+        // Drive until the take awaits its first range, leaving that request pending.
+        let mut awaiting = None;
+        for _ in 0..10_000 {
+            let step = machine.poll(None, Some(&mut budget)).unwrap();
+            let in_take = format!("{machine:?}").contains("state: \"TopKTake\"");
+            match step {
+                ScanStep::NeedRanges { target, .. } if in_take => {
+                    awaiting = Some(target);
+                    break;
+                }
+                step => c_answer(&mut machine, reader.as_ref(), Some(&*packs), step).unwrap(),
+            }
+        }
+        let target = awaiting.expect("the top_k take never awaited bytes");
+        // This fixture's take queues no batch before its first read, so the reservation of the
+        // batches it has already taken is simulated on the budget (as the scan.rs unit test does).
+        assert_eq!(budget.size(), PRE, "the take has not reserved yet");
+        budget.try_grow(4096).unwrap();
+
+        if bad_feed {
+            // A feed that does not fit the request fails the take; the next poll rolls back.
+            assert!(machine.feed_ranges(target, Vec::new()).is_err());
+            assert!(matches!(
+                machine.poll(None, Some(&mut budget)),
+                Err(FormatError::Corrupt { .. })
+            ));
+        } else {
+            let cancelled = c_cancelled();
+            assert!(matches!(
+                machine.poll(Some(&cancelled), Some(&mut budget)),
+                Err(FormatError::Cancelled)
+            ));
+        }
+        assert_eq!(
+            budget.size(),
+            PRE,
+            "the take gives its reservations back (bad_feed={bad_feed})"
+        );
+    }
+}
+
+#[test]
+fn scan_drive_resolves_each_pack_once() {
+    // A substring search over the external pack of the CR01 fixture: the drive asks the resolver
+    // once for the pack, then reads its ranges from the cached handle.
+    let fx = build_cr01_fixture(false);
+    let needle = || substring_req("input", "NEEDLE_HIT_501_", None, vec![0]);
+    let src = Sources::new(&fx, false, false);
+    let OpenedCetraMeta { meta, .. } = open_meta(src.cetra.reader().as_ref());
+    src.reset();
+    let mut machine = ScanMachine::new(Arc::new(meta), false, None, needle(), false).unwrap();
+    let counting = CountingResolver {
+        inner: Arc::clone(&src.resolver),
+        resolves: AtomicU64::new(0),
+    };
+    let batches = drive_scan_sync(
+        &mut machine,
+        src.cetra.reader().as_ref(),
+        Some(&counting),
+        None,
+        None,
+    )
+    .unwrap();
+    let rows: usize = batches.iter().map(DecodedBatch::num_rows).sum();
+    assert!(rows > 0, "the needle hits rows");
+    let (_, pack_gets) = src.gets();
+    assert!(pack_gets > 0, "the search reads the pack");
+    assert_eq!(
+        counting.resolves.load(Ordering::Relaxed),
+        1,
+        "one resolve for the one pack"
+    );
+    assert_parity(&fx, false, "cr01 pack resolved once", &needle, false);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Filter expressions, projections, empty files, prefetch and missing packs
+// ---------------------------------------------------------------------------------------------
+
+/// `start_time <pred> 10_000 + 100 * row` on `build_fixture_with(_, _, Sorted)`, where row `i`
+/// has `start_time == 10_000 + 100 * i`.
+fn c_start_time_at(make: fn(ZoneValue) -> ZonePred, row: i64) -> FilterExpr {
+    FilterExpr::Pred(Predicate::new(
+        "start_time",
+        make(ZoneValue::TimestampNs(10_000 + 100 * row)),
+    ))
+}
+
+/// A named filter expression built by a non-capturing closure.
+type FilterCase = (&'static str, fn() -> FilterExpr);
+
+/// A `status == "ERROR"` predicate (every third row of the fixture).
+fn c_error_status() -> FilterExpr {
+    FilterExpr::Pred(Predicate::new(
+        "status",
+        ZonePred::Eq(ZoneValue::Bytes(b"ERROR".to_vec())),
+    ))
+}
+
+#[test]
+fn scan_machine_filter_expr_and_or_not_parity() {
+    // Each filter keeps some rows and drops others, so some row groups are pruned by their zone
+    // maps and the rest are read.
+    let fx = build_fixture_with(WriteProfile::L1Compact, false, TsLayout::Sorted);
+    let total = scan_rows(&fx, false, &ScanRequest::default()).len();
+    let cases: [FilterCase; 3] = [
+        ("AND", || {
+            FilterExpr::And(vec![c_start_time_at(ZonePred::Ge, 400), c_error_status()])
+        }),
+        ("OR", || {
+            FilterExpr::Or(vec![
+                c_start_time_at(ZonePred::Lt, 100),
+                c_start_time_at(ZonePred::Gt, 1_300),
+            ])
+        }),
+        ("NOT", || {
+            FilterExpr::Not(Box::new(c_start_time_at(ZonePred::Ge, 700)))
+        }),
+    ];
+    for (name, expr) in &cases {
+        for remote in [false, true] {
+            let req = || ScanRequest {
+                filter_exprs: vec![expr()],
+                projection: Some(vec![0, 2]),
+                ..ScanRequest::default()
+            };
+            assert_parity(&fx, remote, &format!("filter {name}"), &req, true);
+            let kept = scan_rows(&fx, remote, &req()).len();
+            assert!(
+                kept > 0 && kept < total,
+                "filter {name} (remote={remote}) keeps {kept} of {total} rows: it must keep some and drop some"
+            );
+        }
+    }
+}
+
+#[test]
+fn scan_machine_duplicate_and_reordered_projection_parity() {
+    // The reader accepts duplicate and reordered projections (`payload.rs` assembles them with
+    // `remaining_uses`), so the machine must return the same columns in the same order.
+    let fx = build_fixture_with(WriteProfile::L1Compact, false, TsLayout::Sorted);
+    for projection in [vec![2, 0, 2], vec![5, 0, 5, 1], vec![3, 3]] {
+        for remote in [false, true] {
+            let req = || ScanRequest {
+                projection: Some(projection.clone()),
+                ..ScanRequest::default()
+            };
+            assert_parity(
+                &fx,
+                remote,
+                &format!("projection {projection:?}"),
+                &req,
+                true,
+            );
+        }
+    }
+}
+
+#[test]
+fn scan_machine_zero_row_file_is_done_without_gets() {
+    // A file written with no batches: the machine is `Done` at once and reads nothing past the open.
+    let schema = test_schema(false);
+    let mut file = Vec::new();
+    let writer = CetraWriter::new(
+        Cursor::new(&mut file),
+        schema,
+        WriteOptions::new(WriteProfile::L1Compact),
+        None,
+    )
+    .unwrap();
+    writer.finish_with_meta().unwrap();
+    let fx = Fixture {
+        bytes: file,
+        pack: None,
+    };
+
+    for remote in [false, true] {
+        let (mut machine, src) = c_machine(&fx, remote, ScanRequest::default(), true);
+        src.reset();
+        let reader = src.cetra.reader();
+        let batches = drive_collect(&mut machine, reader.as_ref(), None).unwrap();
+        assert!(
+            batches.is_empty(),
+            "a 0-row file yields no batches (remote={remote})"
+        );
+        assert_eq!(
+            src.gets(),
+            (0, 0),
+            "a 0-row file reads nothing (remote={remote})"
+        );
+        assert_parity(&fx, remote, "0-row file", &ScanRequest::default, true);
+    }
+}
+
+#[test]
+fn scan_machine_prefetch_packs_fetch_and_match_reference() {
+    // An id lookup on a remote external-pack file is an eligible query: the machine may prefetch the
+    // pack. A substring-only remote scan is not eligible. Both must match the reference, and the
+    // pack GETs of the eligible scan must actually happen.
+    let fx = build_fixture_with(WriteProfile::L1Compact, false, TsLayout::Sorted);
+    let present = trace_id_of(41);
+    let lookup = || ScanRequest {
+        id_lookups: vec![IdLookup::eq("trace_id", present)],
+        ..ScanRequest::default()
+    };
+    let g = assert_parity(&fx, true, "prefetch lookup", &lookup, true);
+    assert!(g.reference > 0, "the reference reads the lookup");
+    let run = run_machine(&fx, true, lookup(), true);
+    assert!(
+        run.pack_gets > 0,
+        "the eligible remote lookup reads its external pack (pack GETs {})",
+        run.pack_gets
+    );
+    assert_eq!(
+        flatten_rows(&run.batches),
+        flatten_rows(&run_reference(&fx, true, lookup(), true, false).batches),
+        "prefetch rows match the reference"
+    );
+
+    let substring = || substring_req("input", "NEEDLE_HIT_501_", None, vec![0, 5]);
+    assert_parity(&fx, true, "no prefetch substring", &substring, true);
+}
+
+#[test]
+fn scan_machine_missing_pack_keeps_row_groups_like_the_reference() {
+    // The resolver has none of the file's packs, so a payload filter cannot prune through them:
+    // the machine must keep the row groups and return what the reference returns (rows or error).
+    let fx = build_cr01_fixture(false);
+    let req = || substring_req("input", "NEEDLE_HIT_501_", None, vec![0]);
+    let src = Sources::new(&fx, false, true);
+
+    let reader = CetraReader::open(
+        src.cetra.reader(),
+        Some(Arc::new(InMemoryPackResolver::new()) as Arc<dyn PackResolver>),
+    )
+    .expect("open reference");
+    let reference = reader
+        .scan(&req())
+        .map(|batches| batches.into_iter().map(|b| (b, None)).collect::<Batches>());
+
+    let OpenedCetraMeta { meta, .. } = open_meta(src.cetra.reader().as_ref());
+    let mut machine = ScanMachine::new(Arc::new(meta), false, None, req(), false).unwrap();
+    let missing = InMemoryPackResolver::new();
+    let actual = drive_scan_sync(
+        &mut machine,
+        src.cetra.reader().as_ref(),
+        Some(&missing),
+        None,
+        None,
+    )
+    .map(|batches| batches.into_iter().map(|b| (b, None)).collect::<Batches>());
+
+    match (actual, reference) {
+        (Ok(a), Ok(r)) => assert_eq!(
+            flatten_rows(&a),
+            flatten_rows(&r),
+            "rows with a missing pack differ from the reference"
+        ),
+        (Err(a), Err(r)) => assert_eq!(
+            std::mem::discriminant(&a),
+            std::mem::discriminant(&r),
+            "errors with a missing pack differ: {a:?} vs {r:?}"
+        ),
+        (a, r) => panic!(
+            "machine and reference disagree with a missing pack: machine {:?}, reference {:?}",
+            a.map(|b| b.len()),
+            r.map(|b| b.len())
+        ),
     }
 }
