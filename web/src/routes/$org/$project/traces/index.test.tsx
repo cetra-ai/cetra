@@ -770,6 +770,46 @@ it("tracks the first screen once per visit", async () => {
   expect(sent.flat().filter((event) => event.name === "first_run.shown")).toHaveLength(1);
 });
 
+it("tracks the first screen again on a later visit", async () => {
+  savedViewHandlers([]);
+  server.use(
+    http.get("/api/v1/projects/:project", ({ params }) =>
+      HttpResponse.json({ ...projectFixture, id: String(params.project) }),
+    ),
+    http.get("/api/v1/projects/:project/traces", ({ params }) =>
+      String(params.project).endsWith("support-bot")
+        ? HttpResponse.json({ data: [], next_cursor: null })
+        : undefined,
+    ),
+  );
+  const sent: WireEvent[][] = [];
+  const stop = startAnalytics({
+    send: async (events) => {
+      sent.push(events);
+    },
+    flushMs: 60_000,
+  });
+  try {
+    const { router } = await renderApp("/acme/support-bot/traces");
+    expect(await screen.findByRole("heading", { name: "Connect your app" })).toBeInTheDocument();
+
+    await router.navigate({
+      to: "/$org/$project/traces",
+      params: { org: "acme", project: "code-agent" },
+    });
+    expect(await screen.findByText("Summarize the open ticket.")).toBeInTheDocument();
+
+    await router.navigate({
+      to: "/$org/$project/traces",
+      params: { org: "acme", project: "support-bot" },
+    });
+    expect(await screen.findByRole("heading", { name: "Connect your app" })).toBeInTheDocument();
+  } finally {
+    stop();
+  }
+  expect(sent.flat().filter((event) => event.name === "first_run.shown")).toHaveLength(2);
+});
+
 it("does not track the first screen when the probe failed", async () => {
   savedViewHandlers([]);
   server.use(

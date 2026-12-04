@@ -431,6 +431,11 @@ function TracesPage() {
   // outside the Demo org, whose note is not the first screen.
   const firstScreen = onboarding && !projectProbe.isError && probeRows === 0 && !isDemoOrg(org);
   const shownFor = useRef<string | undefined>(undefined);
+  // Another project is another visit: its first screen is reported again on the way back.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new project id is the trigger
+  useEffect(() => {
+    shownFor.current = undefined;
+  }, [data.id]);
   useEffect(() => {
     if (firstScreen && shownFor.current !== data.id) {
       shownFor.current = data.id;
@@ -808,7 +813,11 @@ function TracesPage() {
                           onKeyCreated={(secret) => {
                             setFirstRunKey({ ref, secret });
                             // A key fixes the slug (D-FR-6): the form gives way now, and the read says so.
-                            setNaming({ id: data.id, form: false, fixedNotice: false });
+                            setNaming((previous) => ({
+                              id: data.id,
+                              form: false,
+                              fixedNotice: previous.id === data.id && previous.fixedNotice,
+                            }));
                             void queryClient.invalidateQueries({
                               queryKey: projectQuery(org, project).queryKey,
                             });
