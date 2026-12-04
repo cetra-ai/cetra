@@ -316,7 +316,14 @@ pub fn project_arrow_schema(
     }
 
     let indices: Vec<usize> = match projection {
-        None => (0..fields.len()).collect(),
+        None => {
+            if fields.len() > MAX_LOGICAL_COLUMNS {
+                return Err(FormatError::BoundsExceeded {
+                    reason: "projected column count exceeds MAX_LOGICAL_COLUMNS",
+                });
+            }
+            (0..fields.len()).collect()
+        }
         Some(indices) => {
             if indices.len() > MAX_LOGICAL_COLUMNS {
                 return Err(FormatError::BoundsExceeded {
@@ -928,6 +935,13 @@ fn fb_children(
     let Some(children) = fb_field.children() else {
         return Ok(Vec::new());
     };
+    // Every child consumes one walk node, so a vector longer than the remaining budget is
+    // rejected before any capacity is reserved from the untrusted length.
+    if children.len() > *nodes {
+        return Err(FormatError::BoundsExceeded {
+            reason: "arrow_schema_ipc field count exceeds limit",
+        });
+    }
     let mut out = Vec::with_capacity(children.len());
     for child in children.iter() {
         out.push(fb_field_to_arrow(&child, depth, nodes, metadata)?);
@@ -942,6 +956,10 @@ fn fb_single_child(
     metadata: &mut usize,
     reason: &'static str,
 ) -> Result<Field, FormatError> {
+    // Check the arity before decoding any child, so a malformed node cannot spend walk budget.
+    if fb_field.children().map_or(0, |c| c.len()) != 1 {
+        return Err(corrupt(reason));
+    }
     let children = fb_children(fb_field, depth, nodes, metadata)?;
     <[Field; 1]>::try_from(children)
         .map(|[child]| child)
@@ -1101,6 +1119,11 @@ fn fb_field_data_type(
             DataType::Struct(Fields::from(children))
         }
         Type::RunEndEncoded => {
+            if fb_field.children().map_or(0, |c| c.len()) != 2 {
+                return Err(corrupt(
+                    "arrow_schema_ipc run-end encoded must have exactly two children",
+                ));
+            }
             let children = fb_children(fb_field, depth, nodes, metadata)?;
             let [run_ends, values] = <[Field; 2]>::try_from(children).map_err(|_| {
                 corrupt("arrow_schema_ipc run-end encoded must have exactly two children")
@@ -2198,6 +2221,72 @@ mod tests {
 
     fn child_names(fields: &Fields) -> Vec<&str> {
         fields.iter().map(|f| f.name().as_str()).collect()
+    }
+
+    #[test]
+    fn ipc_child_arity_is_checked_before_children_are_decoded() {
+        // Each parent has children that would decode fine on their own, so only the arity
+        // check can reject the parent, and it must do so with its own reason.
+        let list = "arrow_schema_ipc list must have exactly one child";
+        let ree = "arrow_schema_ipc run-end encoded must have exactly two children";
+        let cases = [
+            (arrow_ipc::Type::List, 2, list),
+            (arrow_ipc::Type::List, 0, list),
+            (arrow_ipc::Type::RunEndEncoded, 1, ree),
+            (arrow_ipc::Type::RunEndEncoded, 3, ree),
+        ];
+        for (type_type, count, reason) in cases {
+            let message = craft_message(
+                arrow_ipc::Endianness::Little,
+                0,
+                arrow_ipc::MessageHeader::Schema,
+                |fbb| {
+                    let union = match type_type {
+                        arrow_ipc::Type::List => Some(list_union(fbb)),
+                        _ => Some(
+                            arrow_ipc::RunEndEncodedBuilder::new(fbb)
+                                .finish()
+                                .as_union_value(),
+                        ),
+                    };
+                    let children: Vec<_> = (0..count)
+                        .map(|i| {
+                            let null = null_union(fbb);
+                            craft_field(
+                                fbb,
+                                &format!("c{i}"),
+                                arrow_ipc::Type::Null,
+                                Some(null),
+                                None,
+                                None,
+                            )
+                        })
+                        .collect();
+                    let parent = craft_field(fbb, "x", type_type, union, Some(children), None);
+                    Some(vec![parent])
+                },
+            );
+            assert!(
+                matches!(
+                    decode_arrow_schema_ipc(&frame(&message)),
+                    Err(FormatError::Corrupt { reason: r }) if r == reason
+                ),
+                "{type_type:?} with {count} children"
+            );
+        }
+    }
+
+    #[test]
+    fn project_none_rejects_more_than_max_logical_columns() {
+        let schema = Schema::new(
+            (0..=MAX_LOGICAL_COLUMNS)
+                .map(|i| Field::new(format!("c{i}"), DataType::Int32, true))
+                .collect::<Vec<_>>(),
+        );
+        assert!(matches!(
+            project_arrow_schema(&schema, None, &HashMap::new()),
+            Err(FormatError::BoundsExceeded { .. })
+        ));
     }
 
     #[test]

@@ -178,6 +178,14 @@ fn view_parts<'a>(
     offsets.push(0);
     for row in 0..len {
         if let Some(v) = value(row) {
+            // Check the new total before extending, so `bytes` never grows past `u32::MAX`.
+            bytes
+                .len()
+                .checked_add(v.len())
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or(FormatError::Overflow {
+                    reason: "view array bytes exceed u32::MAX",
+                })?;
             bytes.extend_from_slice(v);
         }
         offsets.push(
@@ -325,6 +333,14 @@ where
         .ok_or(FormatError::InvalidBatch {
             reason: "run-end physical range is invalid",
         })?;
+    if start
+        .checked_add(count)
+        .is_none_or(|end| end > run.values().len())
+    {
+        return Err(FormatError::InvalidBatch {
+            reason: "run-end physical range exceeds the values array",
+        });
+    }
     let physical_values = run.values().slice(start, count);
     let values = arrow_array_to_flat_column(physical_values.as_ref(), expected)?;
 
@@ -718,6 +734,7 @@ fn utf8_column(column: DecodedColumn) -> Result<(RawUtf8Buffer, Option<Bitmap>),
     let (data, nulls) = flat.into_parts();
     match data {
         DecodedFlat::Utf8Raw(raw) => Ok((raw, nulls)),
+        DecodedFlat::Utf8(utf8) => Ok((utf8.into_raw(), nulls)),
         _ => Err(FormatError::InvalidBatch {
             reason: "map key and value columns must be UTF-8",
         }),
@@ -953,6 +970,32 @@ mod tests {
         let decoded = record_batch_to_decoded_batch(&batch, &no_format).expect("convert");
         assert_eq!(decoded.num_rows(), 7);
         assert!(decoded.columns().is_empty());
+    }
+
+    #[test]
+    fn empty_map_with_ree_utf8_values_converts() {
+        // Regression: a `Map<Utf8, RunEndEncoded<_, Utf8>>` column with zero entries
+        // materializes to `DecodedFlat::Utf8`, which `utf8_column` used to reject.
+        let (schema, _batch, _expected) = all_types_batch();
+        let format = Arc::new(arrow_schema_to_format(schema.as_ref()).expect("format"));
+        let idx = schema.index_of("map_utf8_dict_rle").expect("column");
+
+        let empty = RecordBatch::new_empty(schema);
+        let decoded = record_batch_to_decoded_batch(&empty, &format).expect("empty convert");
+        assert_eq!(decoded.num_rows(), 0);
+        assert!(matches!(
+            decoded.column(idx).expect("column"),
+            DecodedColumn::Flat(f) if matches!(f.data(), DecodedFlat::MapUtf8(_))
+        ));
+
+        // Rows 3..7 of the fixture hold no map entries.
+        let sliced = all_types_batch().1.slice(3, 4);
+        let decoded = record_batch_to_decoded_batch(&sliced, &format).expect("slice convert");
+        assert_eq!(decoded.num_rows(), 4);
+        assert!(matches!(
+            decoded.column(idx).expect("column"),
+            DecodedColumn::Flat(f) if matches!(f.data(), DecodedFlat::MapUtf8(_))
+        ));
     }
 
     #[test]

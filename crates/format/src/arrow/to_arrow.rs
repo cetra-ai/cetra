@@ -185,7 +185,10 @@ fn offset_range(offsets: &[u32], row: usize) -> Result<(usize, usize), FormatErr
     let start = *offsets.get(row).ok_or(FormatError::InvalidBatch {
         reason: "offset index out of bounds",
     })?;
-    let end = *offsets.get(row + 1).ok_or(FormatError::InvalidBatch {
+    let next = row.checked_add(1).ok_or(FormatError::InvalidBatch {
+        reason: "offset index out of bounds",
+    })?;
+    let end = *offsets.get(next).ok_or(FormatError::InvalidBatch {
         reason: "offset index out of bounds",
     })?;
     Ok((start as usize, end as usize))
@@ -258,8 +261,8 @@ fn narrow<S: Copy, T: Default>(
         .collect()
 }
 
-/// Builds a string view array, rebuilding the views and copying no bytes beyond the builder's
-/// own copy of short values.
+/// Builds a string view array by appending each row to a [`StringViewBuilder`], which rebuilds
+/// the views and copies the value bytes into its own buffers.
 fn string_view(
     offsets: &[u32],
     text: &str,
@@ -752,8 +755,8 @@ where
     })
 }
 
-/// Converts a column to a `RunEndEncoded` array. `Rle` run ends move, `Const` is one run, and
-/// any other column gets one run per row.
+/// Converts a column to a `RunEndEncoded` array. `Rle` values move zero-copy and its run ends
+/// are converted to `R`, `Const` is one run, and any other column gets one run per row.
 fn run_end_array<R>(
     col: DecodedColumn,
     run_field: &FieldRef,
@@ -1159,8 +1162,13 @@ fn decoded_flat_to_arrow(
             }
             _ => Err(arrow_mismatch()),
         },
-        DecodedFlat::FixedSizeList { values, .. } => match target {
+        DecodedFlat::FixedSizeList { len, values, .. } => match target {
             DataType::FixedSizeList(item, size) => {
+                if i32::try_from(len).ok() != Some(*size) {
+                    return Err(FormatError::InvalidBatch {
+                        reason: "fixed-size list length does not match the target type",
+                    });
+                }
                 let values = decoded_column_to_arrow(*values, item.data_type())?;
                 let array = FixedSizeListArray::try_new(Arc::clone(item), *size, values, nulls)
                     .map_err(|_| FormatError::InvalidBatch {
@@ -1206,6 +1214,11 @@ fn decoded_flat_to_arrow(
             columns, row_count, ..
         } => match target {
             DataType::Struct(fields) => {
+                if columns.len() != fields.len() {
+                    return Err(FormatError::InvalidBatch {
+                        reason: "struct column count does not match the target type",
+                    });
+                }
                 let arrays = columns
                     .into_iter()
                     .zip(fields.iter())
@@ -1287,7 +1300,9 @@ fn interval_to_arrow(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::arrow::test_fixtures::all_types_batch;
+    use crate::arrow::test_fixtures::{
+        all_types_batch, all_types_extended_batch, dictionary_column, rle_rows, run_array,
+    };
     use crate::arrow::{
         arrow_schema_to_format, project_arrow_schema, record_batch_to_decoded_batch,
     };
@@ -1295,6 +1310,10 @@ mod tests {
         DecodedDictColumn, DecodedRleColumn, MapUtf8Buffer, RawUtf8Buffer, Selection,
     };
     use crate::types::{FormatField, FormatSchema, PhysicalType, ScalarValue};
+    use arrow_array::cast::AsArray;
+    use arrow_array::types::{
+        Int8Type, Int16Type, Int32Type, Int64Type, UInt8Type, UInt16Type, UInt32Type, UInt64Type,
+    };
     use arrow_array::{
         DictionaryArray, FixedSizeBinaryArray as FsbArray, Float16Array, Int8Array, Int16Array,
         Int32Array, Int64Array, ListArray, RunArray, StringArray,
@@ -1408,6 +1427,495 @@ mod tests {
         let back = decoded_batch_to_record_batch(decoded, &ordered).expect("encode ordered");
         assert_eq!(back.schema().field(dict_idx).dict_is_ordered(), Some(true));
         assert_eq!(back.columns(), batch.columns());
+    }
+
+    #[test]
+    fn interval_day_time_rejects_overflow_but_tolerates_null_slots() {
+        let target = one_field("i", DataType::Interval(IntervalUnit::DayTime), true);
+        let interval = |months, days, nanos| Interval {
+            months,
+            days,
+            nanos,
+        };
+        // An active row with calendar months cannot be a DayTime value.
+        let months =
+            DecodedFlatColumn::try_new(DecodedFlat::Interval(vec![interval(1, 0, 0)]), None)
+                .expect("interval column");
+        assert!(convert_one(target.clone(), DecodedColumn::Flat(months), 1).is_err());
+        // Milliseconds beyond i32::MAX overflow, even when the rest of the value fits.
+        let too_long = DecodedFlatColumn::try_new(
+            DecodedFlat::Interval(vec![interval(0, 0, 3_000_000_000_000_000)]),
+            None,
+        )
+        .expect("interval column");
+        assert!(convert_one(target.clone(), DecodedColumn::Flat(too_long), 1).is_err());
+        // The same values in a null slot are not read, so they convert to the zero interval.
+        let nulls = Bitmap::from_bools(&[false]);
+        let masked = DecodedFlatColumn::try_new(
+            DecodedFlat::Interval(vec![interval(1, 0, 3_000_000_000_000_000)]),
+            Some(nulls),
+        )
+        .expect("interval column");
+        let batch = convert_one(target, DecodedColumn::Flat(masked), 1).expect("null slot");
+        assert!(batch.column(0).is_null(0));
+    }
+
+    #[test]
+    fn fixed_size_list_and_struct_child_counts_must_match_the_target() {
+        // FixedSizeList: the decoded `len` must equal the target's list size.
+        let values = int64_flat(&[1, 2], None);
+        let fsl = DecodedFlatColumn::try_new(
+            DecodedFlat::FixedSizeList {
+                item_type: PhysicalType::Int64,
+                len: 2,
+                values: Box::new(values),
+            },
+            None,
+        )
+        .expect("fixed-size list column");
+        // Called on the column directly: `convert_one` would reject the mismatch earlier, in
+        // `DecodedBatch::try_new`, and never reach this check.
+        let target =
+            DataType::FixedSizeList(Arc::new(Field::new("item", DataType::Int64, true)), 3);
+        let got = decoded_column_to_arrow(DecodedColumn::Flat(fsl), &target).map(|_| ());
+        assert!(
+            matches!(
+                got,
+                Err(FormatError::InvalidBatch {
+                    reason: "fixed-size list length does not match the target type"
+                })
+            ),
+            "{got:?}"
+        );
+
+        // Struct: the decoded column count must equal the target's field count.
+        let st = DecodedFlatColumn::try_new(
+            DecodedFlat::Struct {
+                fields: Vec::new(),
+                columns: Vec::new(),
+                row_count: 1,
+            },
+            None,
+        )
+        .expect("struct column");
+        let target = DataType::Struct(Fields::from(vec![Field::new("a", DataType::Int64, true)]));
+        let got = decoded_column_to_arrow(DecodedColumn::Flat(st), &target).map(|_| ());
+        assert!(
+            matches!(
+                got,
+                Err(FormatError::InvalidBatch {
+                    reason: "struct column count does not match the target type"
+                })
+            ),
+            "{got:?}"
+        );
+    }
+
+    /// Arrow -> `DecodedBatch` -> Arrow must give back the same batch and schema.
+    fn assert_round_trips(schema: &Arc<Schema>, batch: &RecordBatch) {
+        let format = Arc::new(arrow_schema_to_format(schema.as_ref()).expect("format"));
+        let decoded = record_batch_to_decoded_batch(batch, &format).expect("decode");
+        let back = decoded_batch_to_record_batch(decoded, schema).expect("encode");
+        assert_eq!(back.schema(), batch.schema());
+        assert_eq!(back, *batch);
+    }
+
+    #[test]
+    fn all_types_extended_batch_round_trips() {
+        let (schema, batch) = all_types_extended_batch();
+        assert_round_trips(&schema, &batch);
+        // A slice that starts inside the view and REE columns keeps the same rows.
+        let sliced = batch.slice(1, 2);
+        assert_round_trips(&schema, &sliced);
+    }
+
+    #[test]
+    fn dictionary_key_widths_round_trip() {
+        let keys = [Some(0), None, Some(1), Some(0)];
+        let columns: Vec<(&str, ArrayRef)> = vec![
+            ("i8", dictionary_column::<Int8Type>(&keys)),
+            ("i16", dictionary_column::<Int16Type>(&keys)),
+            ("i32", dictionary_column::<Int32Type>(&keys)),
+            ("i64", dictionary_column::<Int64Type>(&keys)),
+            ("u8", dictionary_column::<UInt8Type>(&keys)),
+            ("u16", dictionary_column::<UInt16Type>(&keys)),
+            ("u32", dictionary_column::<UInt32Type>(&keys)),
+            ("u64", dictionary_column::<UInt64Type>(&keys)),
+        ];
+        let schema = Arc::new(Schema::new(
+            columns
+                .iter()
+                .map(|(name, array)| Field::new(*name, array.data_type().clone(), true))
+                .collect::<Vec<_>>(),
+        ));
+        let arrays: Vec<ArrayRef> = columns.into_iter().map(|(_, a)| a).collect();
+        let batch = RecordBatch::try_new(schema.clone(), arrays).expect("batch");
+        assert_round_trips(&schema, &batch);
+    }
+
+    /// Converts `array` (one column `c`) through the decoded form to a column of type `target`.
+    fn through_decoded(array: ArrayRef, target: DataType) -> Result<RecordBatch, FormatError> {
+        let source = Arc::new(Schema::new(vec![Field::new(
+            "c",
+            array.data_type().clone(),
+            true,
+        )]));
+        let batch = RecordBatch::try_new(source.clone(), vec![array]).expect("source batch");
+        let format = Arc::new(arrow_schema_to_format(source.as_ref())?);
+        let decoded = record_batch_to_decoded_batch(&batch, &format)?;
+        let target = Arc::new(one_field("c", target, true));
+        decoded_batch_to_record_batch(decoded, &target)
+    }
+
+    /// Dictionary target with an `Int8` key over `value`.
+    fn int8_dict(value: DataType) -> DataType {
+        dict_type(DataType::Int8, value)
+    }
+
+    /// Strings of a `Dictionary<Int8, Utf8>` column; `None` for null rows.
+    fn dict_strings(array: &ArrayRef) -> Vec<Option<String>> {
+        let dict = array.as_dictionary::<Int8Type>();
+        let values = dict.values().as_string::<i32>();
+        (0..dict.len())
+            .map(|row| {
+                if dict.is_null(row) {
+                    None
+                } else {
+                    let key = dict.keys().value(row) as usize;
+                    Some(values.value(key).to_owned())
+                }
+            })
+            .collect()
+    }
+
+    /// Rows of a `RunEndEncoded<Int32, Utf8>` column, expanded; `None` for null values.
+    fn ree_strings(array: &ArrayRef) -> Vec<Option<String>> {
+        let run = array
+            .as_any()
+            .downcast_ref::<RunArray<Int32Type>>()
+            .expect("run-end array");
+        let values = run.values().as_string::<i32>();
+        let mut out = Vec::new();
+        let mut start = 0_usize;
+        for (physical, &end) in run.run_ends().values().iter().enumerate() {
+            let end = end as usize;
+            for _ in start..end {
+                out.push(if values.is_null(physical) {
+                    None
+                } else {
+                    Some(values.value(physical).to_owned())
+                });
+            }
+            start = end;
+        }
+        out
+    }
+
+    #[test]
+    fn composite_dictionary_dedupes_past_128_rows_and_overflows_on_distinct_values() {
+        // Lists: 200 rows, every tenth row null, three distinct non-null values. The active
+        // rows do not fit in Int8 keys, so the values are deduplicated.
+        let rows: Vec<Option<Vec<Option<i32>>>> = (0..200_usize)
+            .map(|i| {
+                if i % 10 == 9 {
+                    None
+                } else {
+                    Some(vec![Some((i % 3) as i32)])
+                }
+            })
+            .collect();
+        let lists = ListArray::from_iter_primitive::<Int32Type, _, _>(rows.clone());
+        let batch = through_decoded(
+            Arc::new(lists.clone()),
+            int8_dict(lists.data_type().clone()),
+        )
+        .expect("list dictionary");
+        let dict = batch.column(0).as_dictionary::<Int8Type>();
+        assert_eq!(dict.values().len(), 3);
+        for (row, value) in rows.iter().enumerate() {
+            assert_eq!(dict.is_null(row), value.is_none(), "row {row} null");
+            if let Some(key) = (!dict.is_null(row)).then(|| dict.keys().value(row) as usize) {
+                assert_eq!(
+                    dict.values().as_list::<i32>().value(key).to_data(),
+                    lists.value(row).to_data(),
+                    "row {row} value"
+                );
+            }
+        }
+
+        // Structs: the same shape with a non-null Int32 child.
+        let fields = Fields::from(vec![Field::new("a", DataType::Int32, true)]);
+        let items: Vec<Option<i32>> = (0..200_usize)
+            .map(|i| {
+                if i % 10 == 9 {
+                    None
+                } else {
+                    Some((i % 3) as i32)
+                }
+            })
+            .collect();
+        let structs = StructArray::try_new(
+            fields.clone(),
+            vec![Arc::new(Int32Array::from(items.clone())) as ArrayRef],
+            Some(NullBuffer::from(
+                items.iter().map(Option::is_some).collect::<Vec<_>>(),
+            )),
+        )
+        .expect("struct array");
+        let batch = through_decoded(Arc::new(structs), int8_dict(DataType::Struct(fields)))
+            .expect("struct dictionary");
+        assert_eq!(
+            batch.column(0).as_dictionary::<Int8Type>().values().len(),
+            3
+        );
+
+        // 130 distinct lists (no nulls): keys 0..=127 hold 128 values, so the 129th overflows.
+        let distinct: Vec<Option<Vec<Option<i32>>>> =
+            (0..130).map(|i| Some(vec![Some(i)])).collect();
+        let distinct = ListArray::from_iter_primitive::<Int32Type, _, _>(distinct);
+        let target = int8_dict(distinct.data_type().clone());
+        assert!(matches!(
+            through_decoded(Arc::new(distinct), target),
+            Err(FormatError::Overflow { .. })
+        ));
+    }
+
+    #[test]
+    fn primitive_dictionary_dedupe_compares_bit_patterns() {
+        // 300 rows with no nulls, so the keys are deduplicated, not positional.
+        let rows = 300;
+        let ty = |value: DataType| int8_dict(value);
+        let convert = |flat: DecodedFlat, target: DataType| {
+            let column = DecodedColumn::Flat(DecodedFlatColumn::try_new(flat, None).expect("flat"));
+            convert_one(one_field("c", target, true), column, rows)
+        };
+        let dict_len =
+            |batch: &RecordBatch| batch.column(0).as_dictionary::<Int8Type>().values().len();
+
+        // Float64: 0.0 and -0.0 have different bits, the NaN bits are equal.
+        let floats = [0.0_f64, -0.0, f64::NAN, 1.5];
+        let batch = convert(
+            DecodedFlat::Float64((0..rows).map(|i| floats[i % 4]).collect()),
+            ty(DataType::Float64),
+        )
+        .expect("float dictionary");
+        assert_eq!(dict_len(&batch), 4);
+
+        // Interval: three distinct intervals.
+        let intervals = [
+            Interval {
+                months: 1,
+                days: 0,
+                nanos: 0,
+            },
+            Interval {
+                months: 0,
+                days: 2,
+                nanos: 0,
+            },
+            Interval {
+                months: 0,
+                days: 0,
+                nanos: 5,
+            },
+        ];
+        let batch = convert(
+            DecodedFlat::Interval((0..rows).map(|i| intervals[i % 3]).collect()),
+            ty(DataType::Interval(IntervalUnit::MonthDayNano)),
+        )
+        .expect("interval dictionary");
+        assert_eq!(dict_len(&batch), 3);
+
+        // Decimal128: two distinct values.
+        let batch = convert(
+            DecodedFlat::Decimal128 {
+                values: (0..rows).map(|i| if i % 3 == 2 { 2 } else { 1 }).collect(),
+                precision: 38,
+                scale: 0,
+            },
+            ty(DataType::Decimal128(38, 0)),
+        )
+        .expect("decimal dictionary");
+        assert_eq!(dict_len(&batch), 2);
+    }
+
+    #[test]
+    fn decimal_null_slot_with_overflowing_value_is_tolerated() {
+        // Null slots are not validated: `i128::MAX` does not fit precision 5 but is masked.
+        let flat = DecodedFlatColumn::try_new(
+            DecodedFlat::Decimal128 {
+                values: vec![i128::MAX, 7],
+                precision: 5,
+                scale: 0,
+            },
+            Some(Bitmap::from_bools(&[false, true])),
+        )
+        .expect("decimal column");
+        let batch = convert_one(
+            one_field("d", DataType::Decimal128(5, 0), true),
+            DecodedColumn::Flat(flat),
+            2,
+        )
+        .expect("masked overflow");
+        let values = batch
+            .column(0)
+            .as_any()
+            .downcast_ref::<arrow_array::Decimal128Array>()
+            .expect("decimal array");
+        assert!(values.is_null(0));
+        assert_eq!(values.value(1), 7);
+    }
+
+    #[test]
+    fn run_end_and_dictionary_columns_convert_to_each_other() {
+        // Rle -> Dictionary: the expanded rows are the run values.
+        let runs = run_array::<Int32Type>(&[2, 3, 7]);
+        let batch =
+            through_decoded(Arc::new(runs), int8_dict(DataType::Utf8)).expect("rle to dict");
+        let expected: Vec<Option<String>> = rle_rows()
+            .into_iter()
+            .map(|v| match v {
+                Some(ScalarValue::Utf8(s)) => Some(s),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(dict_strings(batch.column(0)), expected);
+
+        // Dictionary -> Rle: one run per row, expanded back to the dictionary rows.
+        let dict = dictionary_column::<Int8Type>(&[Some(0), None, Some(1), Some(0), Some(1)]);
+        let batch = through_decoded(dict, ree_type(DataType::Int32, DataType::Utf8, true))
+            .expect("dict to rle");
+        assert_eq!(
+            ree_strings(batch.column(0)),
+            vec![
+                Some("low".to_owned()),
+                None,
+                Some("high".to_owned()),
+                Some("low".to_owned()),
+                Some("high".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn const_null_and_empty_convert_to_run_end_encoded() {
+        let target = one_field("c", ree_type(DataType::Int32, DataType::Utf8, true), true);
+        let nulls = DecodedColumn::try_new_const(ScalarValue::Null(PhysicalType::Utf8), 3)
+            .expect("null const");
+        let batch = convert_one(target.clone(), nulls, 3).expect("null const to rle");
+        assert_eq!(ree_strings(batch.column(0)), vec![None, None, None]);
+
+        let empty = DecodedColumn::try_new_const(ScalarValue::Utf8("x".to_owned()), 0)
+            .expect("empty const");
+        let batch = convert_one(target, empty, 0).expect("empty const to rle");
+        assert_eq!(batch.num_rows(), 0);
+    }
+
+    #[test]
+    fn const_and_rle_run_ends_past_int16_are_rejected() {
+        let target = one_field("c", ree_type(DataType::Int16, DataType::Int32, true), true);
+        let constant = DecodedColumn::try_new_const(ScalarValue::Int32(1), 40_000).expect("const");
+        assert!(matches!(
+            convert_one(target.clone(), constant, 40_000),
+            Err(FormatError::Overflow { .. })
+        ));
+
+        let values = Arc::new(
+            DecodedFlatColumn::try_new(DecodedFlat::Int32(vec![1]), None).expect("values"),
+        );
+        let rle = DecodedColumn::Rle(DecodedRleColumn::try_new(values, vec![40_000]).expect("rle"));
+        assert!(matches!(
+            convert_one(target, rle, 40_000),
+            Err(FormatError::Overflow { .. })
+        ));
+    }
+
+    #[test]
+    fn shared_columns_and_zero_column_selections_convert() {
+        let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int64, true)]));
+        let format = Arc::new(arrow_schema_to_format(schema.as_ref()).expect("format"));
+        let shared = Arc::new(int64_flat(&[1, 2, 3], None));
+        let decoded = DecodedBatch::try_new_shared(format, vec![shared], 3, Selection::All)
+            .expect("shared batch");
+        let batch = decoded_batch_to_record_batch(decoded, &schema).expect("convert shared");
+        let ints = batch
+            .column(0)
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .expect("int64");
+        assert_eq!(ints.values().to_vec(), vec![1, 2, 3]);
+
+        // A zero-column batch keeps only the selected rows.
+        let empty = Arc::new(Schema::empty());
+        let no_format = Arc::new(arrow_schema_to_format(empty.as_ref()).expect("format"));
+        let by_indices =
+            DecodedBatch::try_new(no_format.clone(), vec![], 7, Selection::Indices(vec![1, 4]))
+                .expect("indices");
+        let batch = decoded_batch_to_record_batch(by_indices, &empty).expect("convert indices");
+        assert_eq!(batch.num_rows(), 2);
+        let by_mask = DecodedBatch::try_new(
+            no_format,
+            vec![],
+            7,
+            Selection::Mask(Bitmap::from_bools(&[
+                false, true, false, true, false, false, false,
+            ])),
+        )
+        .expect("mask");
+        let batch = decoded_batch_to_record_batch(by_mask, &empty).expect("convert mask");
+        assert_eq!(batch.num_rows(), 2);
+    }
+
+    #[test]
+    fn non_nullable_children_with_nulls_are_rejected_cleanly() {
+        // A list child, a fixed-size list child and a struct field, each with a null, converted
+        // to a target that declares the child non-nullable.
+        let list =
+            ListArray::from_iter_primitive::<Int32Type, _, _>(vec![Some(vec![Some(1), None])]);
+        let list_target = DataType::List(Arc::new(Field::new("item", DataType::Int32, false)));
+        assert!(matches!(
+            through_decoded(Arc::new(list), list_target),
+            Err(FormatError::InvalidBatch {
+                reason: "failed to construct Arrow list array"
+            })
+        ));
+
+        let fsl = FixedSizeListArray::try_new(
+            Arc::new(Field::new("item", DataType::Int32, true)),
+            2,
+            Arc::new(Int32Array::from(vec![Some(1), None])),
+            None,
+        )
+        .expect("fixed-size list");
+        let fsl_target =
+            DataType::FixedSizeList(Arc::new(Field::new("item", DataType::Int32, false)), 2);
+        assert!(matches!(
+            through_decoded(Arc::new(fsl), fsl_target),
+            Err(FormatError::InvalidBatch {
+                reason: "failed to construct Arrow fixed-size list array"
+            })
+        ));
+
+        let st = StructArray::try_new(
+            Fields::from(vec![Field::new("a", DataType::Int32, true)]),
+            vec![Arc::new(Int32Array::from(vec![Some(1), None])) as ArrayRef],
+            None,
+        )
+        .expect("struct");
+        let st_target =
+            DataType::Struct(Fields::from(vec![Field::new("a", DataType::Int32, false)]));
+        // `decoded_batch_to_record_batch` compares the target schema with the decoded one first,
+        // and the non-nullable struct field differs from the source, so that check fires.
+        let got = through_decoded(Arc::new(st), st_target);
+        assert!(
+            matches!(
+                got,
+                Err(FormatError::SchemaMismatch {
+                    reason: "target Arrow schema does not match DecodedBatch schema"
+                })
+            ),
+            "{got:?}"
+        );
     }
 
     #[test]

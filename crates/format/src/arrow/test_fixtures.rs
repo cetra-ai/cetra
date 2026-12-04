@@ -1,22 +1,25 @@
 //! Shared test fixture for the Arrow conversions: one batch with every v1 type, with nulls,
 //! wrappers and metadata, and the expected scalar value of every row.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow_array::builder::{Int32Builder, ListBuilder, MapBuilder, StringBuilder};
 use arrow_array::types::{
-    Int8Type, Int16Type, Int32Type, Int64Type, IntervalDayTime, IntervalMonthDayNano,
-    RunEndIndexType,
+    ArrowDictionaryKeyType, Int8Type, Int16Type, Int32Type, Int64Type, IntervalDayTime,
+    IntervalMonthDayNano, RunEndIndexType, UInt8Type, UInt16Type, UInt32Type, UInt64Type,
 };
 use arrow_array::{
     Array, ArrayRef, BinaryArray, BinaryViewArray, BooleanArray, Date32Array, Date64Array,
     Decimal32Array, Decimal64Array, Decimal128Array, Decimal256Array, DictionaryArray,
-    DurationMillisecondArray, FixedSizeBinaryArray as FsbArray, FixedSizeListArray, Float32Array,
+    DurationMicrosecondArray, DurationMillisecondArray, DurationNanosecondArray,
+    DurationSecondArray, FixedSizeBinaryArray as FsbArray, FixedSizeListArray, Float32Array,
     Float64Array, Int8Array, Int16Array, Int32Array, Int64Array, IntervalDayTimeArray,
     IntervalMonthDayNanoArray, IntervalYearMonthArray, LargeBinaryArray, LargeListArray,
     LargeStringArray, ListArray, MapArray, NullArray, PrimitiveArray, RecordBatch, RunArray,
     StringArray, StringViewArray, StructArray, Time32MillisecondArray, Time32SecondArray,
-    Time64MicrosecondArray, Time64NanosecondArray, TimestampMicrosecondArray, UInt8Array,
+    Time64MicrosecondArray, Time64NanosecondArray, TimestampMicrosecondArray,
+    TimestampMillisecondArray, TimestampNanosecondArray, TimestampSecondArray, UInt8Array,
     UInt16Array, UInt32Array, UInt64Array,
 };
 use arrow_buffer::{Buffer, NullBuffer, OffsetBuffer, i256};
@@ -1462,6 +1465,330 @@ pub(super) fn all_types_batch() -> (Arc<Schema>, RecordBatch, Expected) {
     let schema = Arc::new(Schema::new(fields));
     let batch = RecordBatch::try_new(schema.clone(), columns).expect("record batch");
     (schema, batch, expected)
+}
+
+/// A dictionary column keyed by `K` over the values `["low", "high"]`, with a repeated key
+/// and a null key. `keys` are dictionary positions.
+pub(super) fn dictionary_column<K>(keys: &[Option<i64>]) -> ArrayRef
+where
+    K: ArrowDictionaryKeyType,
+    K::Native: TryFrom<i64>,
+{
+    let keys: PrimitiveArray<K> = keys
+        .iter()
+        .map(|k| k.and_then(|k| K::Native::try_from(k).ok()))
+        .collect();
+    let values = StringArray::from(vec!["low", "high"]);
+    Arc::new(DictionaryArray::<K>::try_new(keys, Arc::new(values)).expect("dictionary column"))
+}
+
+/// Columns the v1 fixture does not cover: view blocks beyond the inline size, schema and field
+/// metadata, a sorted map with custom entry names, a list of structs holding a nested list, a
+/// run-end column with custom child names and metadata, every timestamp and duration unit with
+/// and without a timezone, and every dictionary key width.
+pub(super) fn all_types_extended_batch() -> (Arc<Schema>, RecordBatch) {
+    let meta = |k: &str, v: &str| HashMap::from([(k.to_owned(), v.to_owned())]);
+    let mut parts: Vec<(Field, ArrayRef)> = Vec::new();
+    let mut add = |field: Field, array: ArrayRef| parts.push((field, array));
+
+    // Values longer than the 12-byte inline view limit, ASCII and multibyte.
+    add(
+        Field::new("view_str", DataType::Utf8View, true).with_metadata(meta("unit", "text")),
+        Arc::new(StringViewArray::from(vec![
+            Some("a fairly long ascii value beyond twelve bytes"),
+            Some("héllo wörld, ünïcode text long enough to spill"),
+            None,
+        ])),
+    );
+    add(
+        Field::new("view_bin", DataType::BinaryView, true),
+        Arc::new(BinaryViewArray::from(vec![
+            Some(b"a binary payload longer than twelve bytes".as_slice()),
+            None,
+            Some(b"tiny".as_slice()),
+        ])),
+    );
+
+    // Map<Utf8, Utf8> with sorted keys and custom entry, key and value names.
+    let kv_fields = Fields::from(vec![
+        Field::new("key", DataType::Utf8, false),
+        Field::new("value", DataType::Utf8, true),
+    ]);
+    let kv = StructArray::try_new(
+        kv_fields.clone(),
+        vec![
+            Arc::new(StringArray::from(vec!["a", "b", "c"])) as ArrayRef,
+            Arc::new(StringArray::from(vec![Some("x"), None, Some("z")])) as ArrayRef,
+        ],
+        None,
+    )
+    .expect("map entries");
+    let entries = Field::new("kv", DataType::Struct(kv_fields), false);
+    let sorted_map = MapArray::try_new(
+        Arc::new(entries),
+        OffsetBuffer::new(vec![0_i32, 2, 2, 3].into()),
+        kv,
+        None,
+        true,
+    )
+    .expect("sorted map");
+    add(
+        Field::new("map_sorted", sorted_map.data_type().clone(), true),
+        Arc::new(sorted_map),
+    );
+
+    // List<Struct<a: Int32, inner: List<Utf8>>>.
+    let inner_item = Field::new("item", DataType::Utf8, true);
+    let inner = ListArray::try_new(
+        Arc::new(inner_item),
+        OffsetBuffer::new(vec![0_i32, 2, 2, 3].into()),
+        Arc::new(StringArray::from(vec!["x", "y", "z"])),
+        None,
+    )
+    .expect("inner list");
+    let struct_fields = Fields::from(vec![
+        Field::new("a", DataType::Int32, true),
+        Field::new("inner", inner.data_type().clone(), true),
+    ]);
+    let struct_values = StructArray::try_new(
+        struct_fields.clone(),
+        vec![
+            Arc::new(Int32Array::from(vec![1, 2, 3])) as ArrayRef,
+            Arc::new(inner) as ArrayRef,
+        ],
+        None,
+    )
+    .expect("struct values");
+    let nested = ListArray::try_new(
+        Arc::new(Field::new("item", DataType::Struct(struct_fields), true)),
+        OffsetBuffer::new(vec![0_i32, 2, 2, 3].into()),
+        Arc::new(struct_values),
+        None,
+    )
+    .expect("nested list");
+    add(
+        Field::new("nested_list", nested.data_type().clone(), true),
+        Arc::new(nested),
+    );
+
+    // RunEndEncoded with custom child names and metadata on the values field.
+    let ree_type = DataType::RunEndEncoded(
+        Arc::new(Field::new("ends", DataType::Int32, false)),
+        Arc::new(Field::new("vals", DataType::Utf8, true).with_metadata(meta("ree", "values"))),
+    );
+    let ree_data = ArrayData::builder(ree_type.clone())
+        .len(3)
+        .child_data(vec![
+            Int32Array::from(vec![1, 2, 3]).into_data(),
+            StringArray::from(vec![Some("p"), None, Some("q")]).into_data(),
+        ])
+        .build()
+        .expect("custom REE");
+    add(
+        Field::new("ree_custom", ree_type, true),
+        Arc::new(RunArray::<Int32Type>::from(ree_data)),
+    );
+
+    // Every timestamp unit, without and with a timezone.
+    add(
+        Field::new(
+            "ts_s",
+            DataType::Timestamp(arrow_schema::TimeUnit::Second, None),
+            true,
+        ),
+        Arc::new(TimestampSecondArray::from(vec![Some(1), None, Some(-3)])),
+    );
+    add(
+        Field::new(
+            "ts_s_utc",
+            DataType::Timestamp(arrow_schema::TimeUnit::Second, Some("UTC".into())),
+            true,
+        ),
+        Arc::new(TimestampSecondArray::from(vec![Some(1), None, Some(-3)]).with_timezone("UTC")),
+    );
+    add(
+        Field::new(
+            "ts_ms",
+            DataType::Timestamp(arrow_schema::TimeUnit::Millisecond, None),
+            true,
+        ),
+        Arc::new(TimestampMillisecondArray::from(vec![
+            Some(1),
+            None,
+            Some(-3),
+        ])),
+    );
+    add(
+        Field::new(
+            "ts_ms_utc",
+            DataType::Timestamp(arrow_schema::TimeUnit::Millisecond, Some("UTC".into())),
+            true,
+        ),
+        Arc::new(
+            TimestampMillisecondArray::from(vec![Some(1), None, Some(-3)]).with_timezone("UTC"),
+        ),
+    );
+    add(
+        Field::new(
+            "ts_us",
+            DataType::Timestamp(arrow_schema::TimeUnit::Microsecond, None),
+            true,
+        ),
+        Arc::new(TimestampMicrosecondArray::from(vec![
+            Some(1),
+            None,
+            Some(-3),
+        ])),
+    );
+    add(
+        Field::new(
+            "ts_us_utc",
+            DataType::Timestamp(arrow_schema::TimeUnit::Microsecond, Some("UTC".into())),
+            true,
+        ),
+        Arc::new(
+            TimestampMicrosecondArray::from(vec![Some(1), None, Some(-3)]).with_timezone("UTC"),
+        ),
+    );
+    add(
+        Field::new(
+            "ts_ns",
+            DataType::Timestamp(arrow_schema::TimeUnit::Nanosecond, None),
+            true,
+        ),
+        Arc::new(TimestampNanosecondArray::from(vec![
+            Some(1),
+            None,
+            Some(-3),
+        ])),
+    );
+    add(
+        Field::new(
+            "ts_ns_utc",
+            DataType::Timestamp(arrow_schema::TimeUnit::Nanosecond, Some("UTC".into())),
+            true,
+        ),
+        Arc::new(
+            TimestampNanosecondArray::from(vec![Some(1), None, Some(-3)]).with_timezone("UTC"),
+        ),
+    );
+
+    // Every duration unit.
+    add(
+        Field::new(
+            "dur_s",
+            DataType::Duration(arrow_schema::TimeUnit::Second),
+            true,
+        ),
+        Arc::new(DurationSecondArray::from(vec![Some(1), None, Some(-3)])),
+    );
+    add(
+        Field::new(
+            "dur_ms",
+            DataType::Duration(arrow_schema::TimeUnit::Millisecond),
+            true,
+        ),
+        Arc::new(DurationMillisecondArray::from(vec![
+            Some(1),
+            None,
+            Some(-3),
+        ])),
+    );
+    add(
+        Field::new(
+            "dur_us",
+            DataType::Duration(arrow_schema::TimeUnit::Microsecond),
+            true,
+        ),
+        Arc::new(DurationMicrosecondArray::from(vec![
+            Some(1),
+            None,
+            Some(-3),
+        ])),
+    );
+    add(
+        Field::new(
+            "dur_ns",
+            DataType::Duration(arrow_schema::TimeUnit::Nanosecond),
+            true,
+        ),
+        Arc::new(DurationNanosecondArray::from(vec![Some(1), None, Some(-3)])),
+    );
+
+    // Every dictionary key width.
+    let keys = [Some(0), None, Some(1)];
+    add(
+        Field::new(
+            "dict_i8",
+            dictionary_column::<Int8Type>(&keys).data_type().clone(),
+            true,
+        ),
+        dictionary_column::<Int8Type>(&keys),
+    );
+    add(
+        Field::new(
+            "dict_i16",
+            dictionary_column::<Int16Type>(&keys).data_type().clone(),
+            true,
+        ),
+        dictionary_column::<Int16Type>(&keys),
+    );
+    add(
+        Field::new(
+            "dict_i32",
+            dictionary_column::<Int32Type>(&keys).data_type().clone(),
+            true,
+        ),
+        dictionary_column::<Int32Type>(&keys),
+    );
+    add(
+        Field::new(
+            "dict_i64",
+            dictionary_column::<Int64Type>(&keys).data_type().clone(),
+            true,
+        ),
+        dictionary_column::<Int64Type>(&keys),
+    );
+    add(
+        Field::new(
+            "dict_u8",
+            dictionary_column::<UInt8Type>(&keys).data_type().clone(),
+            true,
+        ),
+        dictionary_column::<UInt8Type>(&keys),
+    );
+    add(
+        Field::new(
+            "dict_u16",
+            dictionary_column::<UInt16Type>(&keys).data_type().clone(),
+            true,
+        ),
+        dictionary_column::<UInt16Type>(&keys),
+    );
+    add(
+        Field::new(
+            "dict_u32",
+            dictionary_column::<UInt32Type>(&keys).data_type().clone(),
+            true,
+        ),
+        dictionary_column::<UInt32Type>(&keys),
+    );
+    add(
+        Field::new(
+            "dict_u64",
+            dictionary_column::<UInt64Type>(&keys).data_type().clone(),
+            true,
+        ),
+        dictionary_column::<UInt64Type>(&keys),
+    );
+
+    let (fields, columns): (Vec<Field>, Vec<ArrayRef>) = parts.into_iter().unzip();
+    let schema = Arc::new(Schema::new_with_metadata(
+        fields,
+        meta("source", "extended"),
+    ));
+    let batch = RecordBatch::try_new(schema.clone(), columns).expect("extended batch");
+    (schema, batch)
 }
 
 /// A `Map` scalar value for the expected-row table.

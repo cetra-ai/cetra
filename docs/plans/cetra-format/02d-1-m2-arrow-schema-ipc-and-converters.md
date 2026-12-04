@@ -623,7 +623,7 @@ Recorded after implementation (commits `41a27ed`, `7eba7ca`, `c2fc40d`, `e7bd2a6
 
 ### API differences found in `arrow-*` 59.3.3 (Phase 2d-1.1)
 - `IpcDataGenerator` has no `Default`; the encoder uses the unit struct literal `IpcDataGenerator {}`.
-- `arrow_schema::Field::with_data_type` does not exist; `project_arrow_schema` rebuilds pruned fields with a private helper that keeps name, nullability, metadata and `dict_is_ordered`.
+- `arrow_schema::Field::with_data_type` does exist in `arrow-schema` 59.3.3 (`field.rs`); `project_arrow_schema` does not use it and rebuilds pruned fields with a private helper that keeps name, nullability, metadata and `dict_is_ordered`.
 - `UnionFields::new` does not exist; the tests use `UnionFields::try_new`.
 - `DECIMAL32_MAX_PRECISION` (`9`) and `DECIMAL64_MAX_PRECISION` (`18`) are private constants in `schema.rs`.
 - A crafted IPC `Field` whose `type_type` says `Int` but has no `Int` table is rejected by the FlatBuffers verifier itself (inconsistent union), so the error is "invalid arrow_schema_ipc flatbuffer message" (`Corrupt`); the decoder's own missing-table check is defensive.
