@@ -36,11 +36,43 @@ const PLAYGROUND_VARS = encodeURIComponent(
 );
 
 /**
- * Showcase routes keyed by chapter id (matching `PICTURES` in `stories.mjs`).
+ * The query the SQL example runs: the web mock (`PREVIEW_SQL` in web/src/mocks/sql.ts) answers this
+ * text, whitespace collapsed, with the numbers the assistant's answer quotes. Keep the two in step.
+ */
+const EXPLORE_SQL = [
+  "SELECT",
+  "  CASE WHEN release = 'v2.14' THEN 'v2.14' ELSE 'before v2.14' END AS release,",
+  "  count(*) AS answers,",
+  "  round(avg(score('correctness')), 2) AS correctness,",
+  "  round(avg(cost_total), 4) AS cost_per_answer",
+  "FROM traces",
+  "GROUP BY 1",
+  "ORDER BY 1 DESC",
+].join("\n");
+
+/**
+ * The Explore chapter's examples, keyed like `EXPLORE_EXAMPLES` in `stories.mjs`: the assistant, the
+ * SQL console running the same question, and a full-text search.
+ * @type {Record<"ask" | "sql" | "search", EmbedRoute>}
+ */
+export const EXPLORE_EXAMPLE_ROUTES = {
+  ask: {
+    path: "/acme/support-bot/embed/assistant?conversation=01900000-0000-7000-8000-000000570801",
+  },
+  sql: {
+    path: `/acme/support-bot/sql?range=7d&autorun=1&query=${encodeURIComponent(EXPLORE_SQL)}`,
+  },
+  search: {
+    path: "/acme/support-bot/traces?range=7d&search=could+not+finish&cols=name,input,output",
+  },
+};
+
+/**
+ * Showcase routes keyed by chapter id (matching `PICTURES` in `stories.mjs`); the Explore chapter's are
+ * `EXPLORE_EXAMPLE_ROUTES`.
  * `trace` varies by active story; the other five chapters are shared across stories.
  * @type {{
  *   trace: Record<"support" | "coding" | "voice" | "extraction", EmbedRoute>,
- *   explore: EmbedRoute,
  *   issues: EmbedRoute,
  *   evaluate: EmbedRoute,
  *   prompts: EmbedRoute,
@@ -61,9 +93,6 @@ export const SHOWCASE_EMBED_ROUTES = {
     extraction: {
       path: "/acme/invoice-pipeline/traces?filter=tags+%40%3E+%5B%27batch-1119%27%5D&cols=status,input,output&focus=table",
     },
-  },
-  explore: {
-    path: "/acme/support-bot/embed/assistant?conversation=01900000-0000-7000-8000-000000570801",
   },
   issues: {
     path: "/acme/support-bot/issues/01900000-0000-7000-8000-000000570105",

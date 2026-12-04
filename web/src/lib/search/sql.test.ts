@@ -1,4 +1,5 @@
-import { expect, it } from "vitest";
+import { afterEach, expect, it } from "vitest";
+import { resetEmbedModeForTests } from "@/lib/embed";
 import { parseSqlSearch, withoutView, withSqlRange } from "@/lib/search/sql";
 
 const A = "2026-11-13T10:00:00.000Z";
@@ -35,4 +36,19 @@ it("replaces the range and keeps other keys", () => {
 
 it("removes the saved query id and keeps the range", () => {
   expect(withoutView({ range: "1h", view: V })).toEqual({ range: "1h" });
+});
+
+afterEach(() => {
+  resetEmbedModeForTests();
+});
+
+it("keeps an embed's opening query and autorun, and ignores them outside an embed", () => {
+  resetEmbedModeForTests(true);
+  expect(parseSqlSearch({ query: "SELECT 1", autorun: "1" })).toEqual({
+    query: "SELECT 1",
+    autorun: 1,
+  });
+  expect(parseSqlSearch({ autorun: "1" })).toEqual({});
+  resetEmbedModeForTests(false);
+  expect(parseSqlSearch({ query: "SELECT 1", autorun: "1" })).toEqual({});
 });

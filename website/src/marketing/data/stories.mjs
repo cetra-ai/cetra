@@ -147,6 +147,31 @@ export const PICTURES = [
   },
 ];
 
+/**
+ * The Explore chapter's examples, in the order they are shown; the first is the default. `label` is the
+ * tab, `frame` the preview's title-bar text.
+ */
+export const EXPLORE_EXAMPLES = /** @type {const} */ ([
+  {
+    id: "ask",
+    label: "Ask",
+    frame: "Assistant",
+    caption: "Ask which prompt got worse, and get the numbers and the cause.",
+  },
+  {
+    id: "sql",
+    label: "SQL",
+    frame: "SQL · Support bot",
+    caption: "Ask the same question in SQL: correctness fell from 0.85 to 0.78 with release v2.14.",
+  },
+  {
+    id: "search",
+    label: "Search",
+    frame: "Traces · Support bot",
+    caption: "Search every prompt and answer: “could not finish” finds the week's failed replies.",
+  },
+]);
+
 /** The shot's name in screenshots.json, e.g. `shotName("hero", "voice")` is "marketing-trace-view-voice". */
 export function shotName(pictureId, storyId) {
   const picture = pictureById(pictureId);

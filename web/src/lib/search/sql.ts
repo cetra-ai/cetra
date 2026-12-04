@@ -1,4 +1,12 @@
-import { parseEnum, parseRfc3339, parseViewId } from "@/lib/search/common";
+import { isEmbedMode } from "@/lib/embed";
+import {
+  parseEnum,
+  parseFlag,
+  parseRfc3339,
+  parseString,
+  parseViewId,
+  SEARCH_MAX,
+} from "@/lib/search/common";
 import { PRESETS, type Preset, type RangeState } from "@/lib/time-range";
 
 export type SqlSearch = {
@@ -7,6 +15,10 @@ export type SqlSearch = {
   to?: string;
   /** Saved query id. */
   view?: string;
+  /** Embed-only: the query the console opens with, in a single tab. */
+  query?: string;
+  /** Embed-only: run `query` once when the console opens. */
+  autorun?: 1;
 };
 
 export function parseSqlSearch(search: Record<string, unknown>): SqlSearch {
@@ -15,10 +27,15 @@ export function parseSqlSearch(search: Record<string, unknown>): SqlSearch {
   const to = parseRfc3339(search.to);
   const absolute = from !== undefined && to !== undefined && Date.parse(from) < Date.parse(to);
   const view = parseViewId(search.view);
+  const embed = isEmbedMode();
+  const query = embed ? parseString(search.query, SEARCH_MAX) : undefined;
+  const autorun = embed && query !== undefined && parseFlag(search.autorun);
   return {
     ...(range ? { range } : {}),
     ...(absolute ? { from, to } : {}),
     ...(view ? { view } : {}),
+    ...(query ? { query } : {}),
+    ...(autorun ? { autorun: 1 } : {}),
   };
 }
 
