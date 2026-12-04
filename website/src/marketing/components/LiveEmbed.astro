@@ -7,8 +7,6 @@ interface Props {
   iframeTitle: string;
   label: string;
   caption?: string;
-  /** True for below-the-fold embeds (Showcase, Coding agents); false for Hero. */
-  lazy?: boolean;
   /** Desktop viewport height in CSS px (default 560). */
   height?: number;
   /** Mobile (< 768px) viewport height in CSS px (defaults to `height`). */
@@ -24,7 +22,6 @@ const {
   iframeTitle,
   label,
   caption = "",
-  lazy = false,
   height = 560,
   mobileHeight,
   mobileMinWidth,
@@ -49,7 +46,6 @@ const styleVars = [
   id={id}
   data-live-embed
   data-demo-origin={demoOrigin}
-  data-embed-lazy={lazy ? "true" : "false"}
   style={styleVars}
 >
   <figure class="embed-frame">
@@ -61,7 +57,7 @@ const styleVars = [
       <span class="spacer" aria-hidden="true"></span>
       <span class="live-pill" aria-hidden="true">
         <span class="live-dot"></span>
-        Interactive
+        <span class="live-text">Interactive</span>
       </span>
     </div>
     <div class="embed-stage-wrap">
@@ -164,10 +160,56 @@ const styleVars = [
     flex-shrink: 0;
   }
   .live-dot {
+    position: relative;
     width: 6px;
     height: 6px;
     border-radius: 50%;
     background: var(--accent);
+  }
+  /* Once the preview is ready: a ring pings out of the dot, and a light sweeps
+     across the label twice. */
+  .live-dot::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    background: var(--accent);
+    opacity: 0;
+  }
+  .live-embed[data-embed-ready="true"] .live-dot::after {
+    animation: live-ping 1.8s cubic-bezier(0, 0, 0.2, 1) infinite;
+  }
+  @keyframes live-ping {
+    0% {
+      transform: scale(1);
+      opacity: 0.7;
+    }
+    80%,
+    100% {
+      transform: scale(3.2);
+      opacity: 0;
+    }
+  }
+  .live-embed[data-embed-ready="true"] .live-text {
+    background: linear-gradient(
+        90deg,
+        var(--fg-muted) 40%,
+        var(--fg) 50%,
+        var(--fg-muted) 60%
+      )
+      100% 0 / 250% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: live-shimmer 1.6s ease-in-out 0.3s 2 both;
+  }
+  @keyframes live-shimmer {
+    from {
+      background-position: 100% 0;
+    }
+    to {
+      background-position: 0 0;
+    }
   }
   .embed-stage-wrap {
     position: relative;
@@ -309,7 +351,9 @@ const styleVars = [
   }
   @media (prefers-reduced-motion: reduce) {
     .embed-pulse,
-    .embed-toast {
+    .embed-toast,
+    .live-embed[data-embed-ready="true"] .live-dot::after,
+    .live-embed[data-embed-ready="true"] .live-text {
       animation: none;
     }
     .embed-iframe,
@@ -333,8 +377,12 @@ const styleVars = [
     }
   }
   @media (width < 768px) {
-    .live-pill {
+    /* Room for the label and the Interactive pill on phones. */
+    .dot {
       display: none;
+    }
+    .label {
+      margin-left: 0;
     }
     .embed-stage-wrap {
       height: var(--embed-mobile-height, var(--embed-height, 560px));

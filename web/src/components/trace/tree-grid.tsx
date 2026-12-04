@@ -28,11 +28,12 @@ import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import { formatCost, formatDuration, formatTokens } from "@/lib/format";
-import type { TraceMode } from "@/lib/search/traces";
+import { TREE_METRICS, type TraceMode, type TreeMetric } from "@/lib/search/traces";
 import { matchesBinding } from "@/lib/shortcuts";
 import {
   barGeometry,
   clampView,
+  costlySpans,
   panBy,
   selfTimes,
   slowSpans,
@@ -139,6 +140,8 @@ export function TreeGrid({
   onMode,
   timeline,
   highlightedSpanIds,
+  metricOrder = TREE_METRICS,
+  initialCollapsed,
 }: {
   spans: readonly Schema<"TreeSpan">[];
   trace: Schema<"TraceSummary">;
@@ -149,13 +152,19 @@ export function TreeGrid({
   /** The time-axis column, its zoom and drag-zoom. Off in Tree mode. */
   timeline: boolean;
   highlightedSpanIds?: ReadonlySet<string>;
+  /** The order of the Tree mode's metric columns. */
+  metricOrder?: readonly TreeMetric[];
+  /** Span ids collapsed when the tree loads, on top of the default ones. */
+  initialCollapsed?: readonly string[];
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
   const timelineRef = useRef<HTMLDivElement>(null);
   const rowsRef = useRef<HTMLDivElement>(null);
   const [timelineWidth, setTimelineWidth] = useState(480);
-  const [collapsed, setCollapsed] = useState(() => collapsedWithPath(spans, selectedSpanId));
+  const [collapsed, setCollapsed] = useState(
+    () => new Set([...collapsedWithPath(spans, selectedSpanId), ...(initialCollapsed ?? [])]),
+  );
   const [query, setQuery] = useState("");
   const [errorsOnly, setErrorsOnly] = useState(false);
   const [view, setView] = useState<TimeWindow | null>(null);
@@ -222,6 +231,7 @@ export function TreeGrid({
     () => slowSpans(spans, self, timeWindow.endNs - timeWindow.startNs),
     [spans, self, timeWindow],
   );
+  const costlyIds = useMemo(() => costlySpans(spans, trace.cost_total), [spans, trace.cost_total]);
   const selectedIndex = spans.findIndex((row) => row.span.span_id === selectedSpanId);
   const needleQuery = query.trim().toLowerCase();
 
@@ -289,12 +299,13 @@ export function TreeGrid({
         costs.push(formatCost(span.cost_total));
       }
     }
-    return [
-      metricColumnWidth("Duration", durations),
-      metricColumnWidth("Tokens", tokens),
-      metricColumnWidth("Cost", costs),
-    ];
-  }, [spans, rows]);
+    const widths: Record<TreeMetric, number> = {
+      duration: metricColumnWidth(METRIC_LABELS.duration, durations),
+      tokens: metricColumnWidth(METRIC_LABELS.tokens, tokens),
+      cost: metricColumnWidth(METRIC_LABELS.cost, costs),
+    };
+    return metricOrder.map((metric) => widths[metric]);
+  }, [spans, rows, metricOrder]);
   const template = timeline
     ? `${nameWidth}px minmax(${TIMELINE_MIN_PX}px, 1fr)`
     : `${NAME_FLEX_COLUMN} ${metricWidths.map((px) => `${px}px`).join(" ")}`;
@@ -642,19 +653,13 @@ export function TreeGrid({
                   />
                 ) : null}
               </div>
-              {timeline ? null : (
-                <>
-                  <div role="columnheader" className="px-2 text-right">
-                    Duration
-                  </div>
-                  <div role="columnheader" className="px-2 text-right">
-                    Tokens
-                  </div>
-                  <div role="columnheader" className="px-2 text-right">
-                    Cost
-                  </div>
-                </>
-              )}
+              {timeline
+                ? null
+                : metricOrder.map((metric) => (
+                    <div key={metric} role="columnheader" className="px-2 text-right">
+                      {METRIC_LABELS[metric]}
+                    </div>
+                  ))}
               {timeline ? (
                 <div
                   role="columnheader"
@@ -706,6 +711,7 @@ export function TreeGrid({
                 const span = row.span;
                 const guide = guides[item.index];
                 const slow = slowIds.has(span.span_id);
+                const costly = costlyIds.has(span.span_id);
                 const selected = span.span_id === selectedSpanId;
                 const expandable = hasChildren(ends, spanIndex);
                 const isCollapsed = displayCollapsed.has(span.span_id);
@@ -798,32 +804,43 @@ export function TreeGrid({
                         ) : null}
                       </div>
                     </div>
-                    {timeline ? null : (
-                      <>
-                        <div
-                          role="gridcell"
-                          data-slow={slow ? "true" : undefined}
-                          className={`text-caption ${cn(
-                            "num truncate px-2 font-mono",
-                            slow ? "font-medium text-status-warn" : "text-foreground/85",
-                          )}`}
-                        >
-                          {formatDuration(span.duration_ns)}
-                        </div>
-                        <div
-                          role="gridcell"
-                          className="num truncate px-2 font-mono text-caption text-muted-foreground"
-                        >
-                          {showTokens ? formatTokens(span.total_tokens) : ""}
-                        </div>
-                        <div
-                          role="gridcell"
-                          className="num truncate px-2 font-mono text-caption text-muted-foreground"
-                        >
-                          {span.cost_total === undefined ? "" : formatCost(span.cost_total)}
-                        </div>
-                      </>
-                    )}
+                    {timeline
+                      ? null
+                      : metricOrder.map((metric) =>
+                          metric === "duration" ? (
+                            <div
+                              key={metric}
+                              role="gridcell"
+                              data-slow={slow ? "true" : undefined}
+                              className={`text-caption ${cn(
+                                "num truncate px-2 font-mono",
+                                slow ? "font-medium text-status-warn" : "text-foreground/85",
+                              )}`}
+                            >
+                              {formatDuration(span.duration_ns)}
+                            </div>
+                          ) : metric === "cost" ? (
+                            <div
+                              key={metric}
+                              role="gridcell"
+                              data-costly={costly ? "true" : undefined}
+                              className={`text-caption ${cn(
+                                "num truncate px-2 font-mono",
+                                costly ? "font-medium text-status-warn" : "text-muted-foreground",
+                              )}`}
+                            >
+                              {span.cost_total === undefined ? "" : formatCost(span.cost_total)}
+                            </div>
+                          ) : (
+                            <div
+                              key={metric}
+                              role="gridcell"
+                              className="num truncate px-2 font-mono text-caption text-muted-foreground"
+                            >
+                              {showTokens ? formatTokens(span.total_tokens) : ""}
+                            </div>
+                          ),
+                        )}
                     {timeline ? (
                       <div role="gridcell" className="relative h-full">
                         {marks.map((mark) => (
@@ -863,6 +880,12 @@ export function TreeGrid({
 }
 
 /** Only model spans have tokens worth a cell. */
+const METRIC_LABELS: Record<TreeMetric, string> = {
+  duration: "Duration",
+  tokens: "Tokens",
+  cost: "Cost",
+};
+
 function showsTokens(kind: Schema<"SpanKind">): boolean {
   return kind === "llm" || kind === "embedding";
 }

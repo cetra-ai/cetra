@@ -162,6 +162,10 @@ const payloadJson = JSON.stringify({
       <span class="legend-x" aria-hidden="true">×</span>
       <span>Endpoint rejected spans</span>
     </span>
+    <span class="legend-item legend-item--muted legend-better">
+      <span aria-hidden="true">↓</span>
+      <span>Lower is better</span>
+    </span>
   </div>
 
   <div class="svg-wrap" data-curve-svg>
@@ -429,6 +433,9 @@ const payloadJson = JSON.stringify({
   }
   .legend-item--muted {
     color: var(--fg-muted);
+  }
+  .legend-better {
+    margin-left: auto;
   }
   .legend-swatch {
     width: 0.8rem;

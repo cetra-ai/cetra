@@ -9,6 +9,8 @@ import {
 
 const TOAST_DURATION_MS = 5000;
 const SWITCH_FALLBACK_MS = 900;
+/** Share of the preview that must be on screen before a phone loads it. */
+const BOOT_RATIO_PHONE = 0.4;
 
 export interface EmbedTarget {
   key: string;
@@ -24,7 +26,8 @@ export interface EmbedHostHandle {
 
 /**
  * Hydrates a `[data-live-embed]` element: syncs initial metadata (`applyMeta(initial)`), mounts
- * its iframe (immediately or via IntersectionObserver with a 1200px preload margin), listens for
+ * its iframe once it scrolls into view (so the app's entrance animations play where the visitor
+ * sees them, on phones too, where even the hero's preview starts below the fold), listens for
  * `cetra:embed-ready` and `cetra:embed-blocked`, and exposes `select()` for zero-reload switches.
  */
 export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHostHandle {
@@ -88,6 +91,12 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
 
   const showToast = () => {
     if (!toastEl) return;
+    if (!toastEl.hidden) {
+      // Already showing: hide it and force a reflow, so the notice visibly
+      // replays its entrance on every blocked click.
+      toastEl.hidden = true;
+      void toastEl.offsetWidth;
+    }
     toastEl.hidden = false;
     scheduleToastHide();
   };
@@ -178,15 +187,18 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
     viewObserver.observe(root);
   }
 
-  if (root.dataset.embedLazy === "true" && "IntersectionObserver" in window) {
+  if ("IntersectionObserver" in window) {
+    // On a phone the hero's preview peeks in under the fold at load, so wait until a good part of
+    // it shows; wide screens start as soon as it appears.
+    const bootRatio = window.matchMedia("(width < 768px)").matches ? BOOT_RATIO_PHONE : 0;
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
+        if (entries.some((entry) => entry.isIntersecting && entry.intersectionRatio >= bootRatio)) {
           observer.disconnect();
           bootIframe();
         }
       },
-      { rootMargin: "1200px 0px" },
+      { threshold: [0, BOOT_RATIO_PHONE] },
     );
     observer.observe(root);
   } else {

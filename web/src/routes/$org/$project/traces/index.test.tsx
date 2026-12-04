@@ -2629,8 +2629,9 @@ it("shows the list totals under the table", async () => {
   try {
     await renderApp("/acme/support-bot/traces?filter=status%20%3D%20'error'&search=order");
     await waitFor(() => {
-      expect(screen.getByRole("region", { name: "Totals" }).textContent).toBe(
-        "203 traces · 3 errors · $4.12",
+      // The list searches, so the search time follows the totals.
+      expect(screen.getByRole("region", { name: "Totals" }).textContent).toMatch(
+        /^203 traces · 3 errors · \$4\.12 · \d+ ms$/,
       );
     });
     const totalsUrl = recording.urls.find((url) => url.pathname.endsWith("/traces/totals"));

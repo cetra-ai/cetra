@@ -59,6 +59,7 @@ import scimTokenCreatedDocument from "../../../fixtures/api/static/scim-token-cr
 import scoreDefinitionDocument from "../../../fixtures/api/static/score-definition.json";
 import setupResponseDocument from "../../../fixtures/api/static/setup-response.json";
 import signupResponseDocument from "../../../fixtures/api/static/signup-response.json";
+import { switchAlertRule } from "./alert-rule-switches";
 
 /**
  * Stateless write answers for the dev server's browser worker (D-L-10). They
@@ -976,6 +977,9 @@ const RESPONSES: Record<string, Respond> = {
     );
   },
   update_alert_rule: ({ body, params }) => {
+    if (params.id !== undefined) {
+      switchAlertRule(params.id, body.enabled);
+    }
     const rule =
       alertRulesDocument.data.find((row) => row.id === params.id) ??
       alertRulesDocument.data.find(() => true);

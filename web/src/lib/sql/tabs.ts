@@ -30,7 +30,12 @@ function newTab(number: number, draft: SqlDraft): SqlTab {
 
 /** One tab with the default query: the state of a project with nothing stored. */
 function freshState(): SqlTabsState {
-  const tab = newTab(1, { query: DEFAULT_QUERY, params: {} });
+  return singleTab(DEFAULT_QUERY);
+}
+
+/** One tab holding `query`, active. */
+function singleTab(query: string): SqlTabsState {
+  const tab = newTab(1, { query, params: {} });
   return { tabs: [tab], active: tab.id };
 }
 
@@ -248,8 +253,11 @@ export type SqlTabs = {
  * The query tabs of `projectRef`. Each transition is written through to localStorage. Every
  * change is applied to the latest state, so two updates in one event both apply.
  */
-export function useSqlTabs(projectRef: string): SqlTabs {
-  const [state, setState] = useState(() => readTabs(projectRef));
+/** `initialQuery` (an embed's `query`) opens one tab holding it instead of the stored tabs. */
+export function useSqlTabs(projectRef: string, initialQuery?: string): SqlTabs {
+  const [state, setState] = useState(() =>
+    initialQuery === undefined ? readTabs(projectRef) : singleTab(initialQuery),
+  );
   const commit = useCallback(
     (change: (previous: SqlTabsState) => SqlTabsState) => {
       setState((previous) => {

@@ -4,6 +4,7 @@ import { HttpNetworkFrame } from "msw/experimental";
 import { afterAll, afterEach, beforeAll, beforeEach } from "vitest";
 import { resetAnalytics } from "@/lib/analytics";
 import { resetListAnchors } from "@/lib/list-anchor";
+import { resetAlertRuleSwitches } from "@/mocks/alert-rule-switches";
 import { dashboardHandlers, seedDashboards } from "../mocks/dashboards";
 import { server } from "../mocks/node";
 import { savedViewHandlers, seedSavedViews } from "../mocks/saved-views";
@@ -121,6 +122,7 @@ afterEach(async () => {
   localStorage.clear();
   sessionStorage.clear();
   resetListAnchors();
+  resetAlertRuleSwitches();
   document.documentElement.className = "";
   document.documentElement.style.colorScheme = "";
   resetMatchMedia();

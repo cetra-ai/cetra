@@ -43,8 +43,72 @@ it("shows the scores with deltas", async () => {
     const text = deltaText(entry.delta, score.data_type as Schema<"ScoreSummary">["data_type"]);
     expect(within(table).getAllByText(text).length).toBeGreaterThan(0);
     expect(within(table).getAllByText("versus baseline").length).toBeGreaterThan(0);
-    expect(within(table).getAllByText(`n = ${entry.n_compared}`).length).toBeGreaterThan(0);
+    expect(within(table).getAllByTitle(`${entry.regressed} regressed`).length).toBeGreaterThan(0);
   }
+  expect(within(table).queryByText(/^n = /)).toBeNull();
+  expect(screen.getByText("items · 3 compared")).toBeInTheDocument();
+});
+
+it("shows a column header on one line, with the metadata the name does not hold", async () => {
+  await renderApp(COMPARE_URL);
+
+  const table = await screen.findByRole("table", { name: "Scores" });
+  const header = within(table)
+    .getByRole("link", { name: "candidate" })
+    .closest("th") as HTMLElement;
+  expect(within(header).getByTitle("model")).toHaveTextContent("· gpt-5-mini");
+  expect(within(header).getByTitle("prompt")).toHaveTextContent("· v2");
+});
+
+it("bolds a score row that changed, and mutes one that did not", async () => {
+  server.use(
+    http.get(COMPARE_PATH, () =>
+      HttpResponse.json({
+        ...comparisonFixture,
+        deltas: comparisonFixture.deltas.map((entry) => ({
+          ...entry,
+          scores: {
+            ...entry.scores,
+            quality: { delta: 0, n_compared: 3, improved: 0, regressed: 0 },
+          },
+        })),
+      }),
+    ),
+  );
+  await renderApp(COMPARE_URL);
+
+  const table = await screen.findByRole("table", { name: "Scores" });
+  const exact = within(table).getByRole("cell", { name: "exact" });
+  const quality = within(table).getByRole("cell", { name: "quality" });
+  expect(exact).toHaveClass("font-semibold");
+  expect(exact.closest("tr")).toHaveAttribute("data-changed");
+  expect(quality.closest("tr")).not.toHaveAttribute("data-changed");
+  expect(quality.closest("tr")).toHaveClass("text-muted-foreground");
+  expect(within(quality.closest("tr") as HTMLElement).getByText("no change")).toBeInTheDocument();
+  expect(within(exact.closest("tr") as HTMLElement).queryByText("no change")).toBeNull();
+});
+
+it("leaves out a regressed count of zero", async () => {
+  server.use(
+    http.get(COMPARE_PATH, () =>
+      HttpResponse.json({
+        ...comparisonFixture,
+        deltas: comparisonFixture.deltas.map((entry) => ({
+          ...entry,
+          scores: {
+            ...entry.scores,
+            exact: { delta: 0.2, n_compared: 3, improved: 2, regressed: 0 },
+          },
+        })),
+      }),
+    ),
+  );
+  await renderApp(COMPARE_URL);
+
+  const table = await screen.findByRole("table", { name: "Scores" });
+  const row = within(table).getByRole("cell", { name: "exact" }).closest("tr") as HTMLElement;
+  expect(within(row).getByTitle("2 improved")).toHaveTextContent("▲ 2");
+  expect(within(row).queryByTitle("0 regressed")).toBeNull();
 });
 
 it("marks regressed cells with a down arrow and a red tint", async () => {
@@ -326,6 +390,27 @@ it("asks for a selection without ids", async () => {
     "href",
     "/acme/support-bot/experiments",
   );
+});
+
+it("shows an item's changed scores only, and counts the baseline's passing scores", async () => {
+  await renderApp(COMPARE_URL);
+
+  const table = await screen.findByRole("table", { name: "Items" });
+  const changed = within(table)
+    .getByText(/Can I export my traces/)
+    .closest("tr") as HTMLElement;
+  const [, baseline, candidate] = within(changed).getAllByRole("cell").slice(2) as HTMLElement[];
+  expect(within(baseline as HTMLElement).getByText("quality 0.500")).toBeInTheDocument();
+  expect(within(baseline as HTMLElement).getByText("1 pass")).toBeInTheDocument();
+  expect(within(baseline as HTMLElement).queryByText(/^exact/)).toBeNull();
+  expect(within(candidate as HTMLElement).getByText("exact pass → fail")).toBeInTheDocument();
+  expect(within(candidate as HTMLElement).getByText("quality 0.500 → 0.000")).toBeInTheDocument();
+
+  const same = within(table)
+    .getByText(/Which plans include SSO/)
+    .closest("tr") as HTMLElement;
+  expect(within(same).getByText("no change")).toBeInTheDocument();
+  expect(within(same).queryByText(/→/)).toBeNull();
 });
 
 it("is not the experiment page", async () => {

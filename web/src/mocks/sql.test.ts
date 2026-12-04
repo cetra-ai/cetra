@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { csvOf, negotiate } from "@/mocks/sql";
+import { csvOf, negotiate, PREVIEW_SQL } from "@/mocks/sql";
 import requestDocument from "../../../fixtures/api/requests/sql-query.json";
 import resultDocument from "../../../fixtures/api/static/sql-result.json";
 
@@ -75,4 +75,15 @@ it("exports Parquet with the negotiated Accept", async () => {
   const response = await post(requestDocument, "application/vnd.apache.parquet");
   expect(response.headers.get("Content-Type")).toBe("application/vnd.apache.parquet");
   expect(new TextDecoder().decode(await response.arrayBuffer())).toBe("PAR1PAR1");
+});
+
+it("answers the site's preview query, whatever its whitespace, with the support story's numbers", async () => {
+  const response = await post({ query: PREVIEW_SQL.replace(/\n\s*/g, " ") });
+  expect(response.status).toBe(200);
+  const body = (await response.json()) as { rows: Record<string, unknown>[]; truncated: boolean };
+  expect(body.truncated).toBe(false);
+  expect(body.rows).toEqual([
+    { release: "v2.14", answers: 1317, correctness: 0.78, cost_per_answer: 0.0065 },
+    { release: "before v2.14", answers: 231, correctness: 0.85, cost_per_answer: 0.0064 },
+  ]);
 });

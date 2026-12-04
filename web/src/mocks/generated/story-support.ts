@@ -61,6 +61,7 @@ export const SSO_QUESTIONS: readonly string[] = [
 /** The turn every SSO question shares: the answer, and its follow-ups. */
 const SSO_BASE: Omit<Turn, "question"> = {
   heading: "SSO on the Starter plan",
+  agent: "plans-agent",
   summary: "SSO comes with the Team plan. Starter has email and password, and Google sign-in.",
   steps: ["Upgrade to Team to turn on SAML or OIDC SSO", "Google sign-in works on every plan"],
   docs: [

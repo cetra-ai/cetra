@@ -39,7 +39,6 @@ import {
   headlineValue,
   metadataTags,
   parseCompareSearch,
-  scoreSummaryText,
 } from "@/lib/experiments";
 import { formatCost, formatDuration, formatRelative } from "@/lib/format";
 
@@ -422,7 +421,11 @@ function LowerIsBetter({
   );
 }
 
-/** One experiment's metadata chips and creation time, under its column header. */
+/**
+ * One experiment's column header on one line: its name, "Baseline" on the first, then its
+ * metadata values the name does not already hold and its creation time, muted
+ * ("extract-invoice v4 · gemini-2.5-flash · 16d ago"). Each value's key is in its tooltip.
+ */
 function ExperimentHeader({
   summary,
   baseline,
@@ -430,31 +433,59 @@ function ExperimentHeader({
   summary: Schema<"ExperimentSummary">;
   baseline: boolean;
 }) {
-  const tags = metadataTags(summary.experiment.metadata);
+  const tags = metadataTags(summary.experiment.metadata).filter(
+    ([, text]) => !summary.experiment.name.includes(text),
+  );
   return (
-    <div className="flex flex-col items-start gap-1">
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
       <ExperimentColumnHeader experiment={summary.experiment} baseline={baseline} />
       <span className="text-caption font-normal text-muted-foreground">
-        {formatRelative(summary.experiment.created_at, Date.now())}
+        {tags.map(([key, text]) => (
+          <span key={key} title={key}>
+            {`· ${text} `}
+          </span>
+        ))}
+        {`· ${formatRelative(summary.experiment.created_at, Date.now())}`}
       </span>
-      {tags.length === 0 ? null : (
-        <div className="flex flex-wrap gap-1">
-          {tags.map(([key, text]) => (
-            <Badge key={key} variant="outline" className="text-caption font-normal">
-              {`${key} ${text}`}
-            </Badge>
-          ))}
-        </div>
-      )}
     </div>
   );
 }
 
 /**
- * The summary: one row per score, one column per experiment. A candidate's cell shows its delta
- * to the baseline and its improved and regressed counts. Errors, latency and cost follow, each
- * with the candidate's difference (lower is better). Above the table, each candidate's improved
- * and regressed item counts; a click on one sets `only`.
+ * Whether a score row changed: a candidate's delta prints as non-zero, or a candidate improved
+ * or regressed an item on it.
+ */
+function scoreChanged(
+  name: string,
+  dataType: Schema<"ScoreSummary">["data_type"] | undefined,
+  deltas: readonly Schema<"ScoreDeltas">[],
+): boolean {
+  return deltas.some((entry) => {
+    const delta = entry.scores[name];
+    if (delta === undefined) {
+      return false;
+    }
+    return (
+      delta.improved > 0 ||
+      delta.regressed > 0 ||
+      (dataType !== undefined && deltaDirection(delta.delta, dataType) !== "same")
+    );
+  });
+}
+
+/** The most items a candidate's score deltas compared: the n shown once per candidate. */
+function comparedItems(entry: Schema<"ScoreDeltas">): number {
+  return Math.max(0, ...Object.values(entry.scores).map((delta) => delta.n_compared));
+}
+
+/**
+ * The summary: one row per score, one column per experiment. A candidate's cell shows, on one
+ * line, its value, its delta to the baseline, its improved count and its regressed count when
+ * there is one; a baseline cell shows its value. A row that changed is tinted with its name in
+ * bold; a row that did not is muted and its candidates say "no change". Errors, latency and cost
+ * follow, each with the candidate's difference (lower is better). Above the table, each
+ * candidate's improved and regressed item counts (a click on one sets `only`) and how many items
+ * it compared.
  */
 function CompareSummary({
   experiments,
@@ -506,7 +537,7 @@ function CompareSummary({
               >
                 {`${entry.regressed_items} regressed`}
               </Button>
-              <span className="text-muted-foreground">items</span>
+              <span className="text-muted-foreground">{`items · ${comparedItems(entry)} compared`}</span>
             </span>
           );
         })}
@@ -528,9 +559,16 @@ function CompareSummary({
               const dataType = experiments
                 .flatMap((experiment) => experiment.scores)
                 .find((score) => score.name === name)?.data_type;
+              const changed = scoreChanged(name, dataType, deltas);
               return (
-                <TableRow key={name}>
-                  <TableCell className="font-medium">{name}</TableCell>
+                <TableRow
+                  key={name}
+                  data-changed={changed ? "" : undefined}
+                  className={changed ? "bg-muted/50" : "text-muted-foreground"}
+                >
+                  <TableCell className={changed ? "font-semibold" : "font-normal"}>
+                    {name}
+                  </TableCell>
                   {experiments.map((summary, index) => {
                     const score = summary.scores.find((candidate) => candidate.name === name);
                     if (score === undefined) {
@@ -548,44 +586,50 @@ function CompareSummary({
                           );
                     const delta = entry?.scores[name];
                     const avg = headlineValue(score);
+                    const value =
+                      avg === undefined ? (
+                        <span className="font-mono tabular-nums">{headlineText(score)}</span>
+                      ) : (
+                        <ScoreAverageBadge
+                          name={name}
+                          avg={avg}
+                          dataType={score.data_type}
+                          text={headlineText(score)}
+                        />
+                      );
                     return (
                       <TableCell key={summary.experiment.id}>
-                        <span className="flex flex-col items-start gap-1">
-                          <span className="flex flex-wrap items-center gap-2">
-                            {avg === undefined ? (
-                              <span className="font-mono tabular-nums">{headlineText(score)}</span>
-                            ) : (
-                              <ScoreAverageBadge
-                                name={name}
-                                avg={avg}
-                                dataType={score.data_type}
-                                text={headlineText(score)}
-                              />
-                            )}
-                            {delta === undefined || dataType === undefined ? null : (
-                              <>
-                                <Badge
-                                  variant="outline"
-                                  className={`font-mono ${DELTA_PILL_CLASS[deltaDirection(delta.delta, dataType)]}`}
+                        <span className="flex flex-wrap items-center gap-2">
+                          {value}
+                          {delta === undefined || dataType === undefined ? null : !changed ? (
+                            <span className="text-caption">no change</span>
+                          ) : (
+                            <>
+                              <Badge
+                                variant="outline"
+                                className={`font-mono ${DELTA_PILL_CLASS[deltaDirection(delta.delta, dataType)]}`}
+                              >
+                                {deltaText(delta.delta, dataType)}
+                                <span className="sr-only"> versus baseline</span>
+                              </Badge>
+                              <span
+                                className="font-mono text-caption text-status-ok tabular-nums"
+                                title={`${delta.improved} improved`}
+                              >
+                                {`▲ ${delta.improved}`}
+                                <span className="sr-only"> improved</span>
+                              </span>
+                              {delta.regressed === 0 ? null : (
+                                <span
+                                  className="font-mono text-caption text-status-error tabular-nums"
+                                  title={`${delta.regressed} regressed`}
                                 >
-                                  {deltaText(delta.delta, dataType)}
-                                  <span className="sr-only"> versus baseline</span>
-                                </Badge>
-                                <span className="font-mono text-caption text-status-ok tabular-nums">
-                                  {`▲ ${delta.improved} improved`}
+                                  {`▼ ${delta.regressed}`}
+                                  <span className="sr-only"> regressed</span>
                                 </span>
-                                <span className="font-mono text-caption text-status-error tabular-nums">
-                                  {`▼ ${delta.regressed} regressed`}
-                                </span>
-                                <span className="font-mono text-caption text-muted-foreground tabular-nums">
-                                  {`n = ${delta.n_compared}`}
-                                </span>
-                              </>
-                            )}
-                          </span>
-                          <span className="font-mono text-caption text-muted-foreground tabular-nums">
-                            {scoreSummaryText(score)}
-                          </span>
+                              )}
+                            </>
+                          )}
                         </span>
                       </TableCell>
                     );

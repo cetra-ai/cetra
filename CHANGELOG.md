@@ -16,6 +16,13 @@ with an `### Upgrade notes` section (https://cetra.sh/docs/self-hosting/upgrade/
 
 - Background loops restart after a panic, counted in `cetra_task_restarts_total`.
 - Hovering the red error dot of a span in the trace tree shows its error message.
+- An alert rule keeps its row in the list when it is toggled or changes state, until the page is opened again.
+- In the playground, a pinned version's template starts folded, and a later column pinned to another version shows what its template adds and removes compared with the first column's.
+- The experiment compare summary shows each score on one line per candidate (value, delta, improved and regressed counts), mutes the scores that did not change, and puts each column header on one line. Its item rows show only the scores that changed, as "before → after".
+- The issue page shows Resolve and Ignore with the other actions in a menu, the description as one line, the examples before the chart, and marks on the chart where the issue was resolved and where it regressed.
+- Assistant answers lead with a bold headline, compare values as before/after tiles, show the likely cause as a callout and end with next-step buttons, one of which can ask a follow-up question; tool steps are small pills until opened.
+- A search on the trace list marks the matching text in the Input and Output cells, starting the cell near the match, and the totals line shows how long the search took.
+- The trace tree shows a span's cost in amber when it is more than 20% of the trace's cost (at most three spans), the way slow durations are.
 - A Demo org in every account's org switcher: four sample projects you can explore and edit in the browser; changes reset on reload (D-C-35).
 - A project's slug can be changed in its settings until an API key is created for it; the project read answers `slug_changeable` to project admins (D-FR-6).
 - Every new organization comes with its first project, named Default unless you name it, so it opens on that project's traces.

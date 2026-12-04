@@ -277,6 +277,27 @@ it("pages the results of an invoice run over all 300 items", async () => {
   expect(new Set(seen).size).toBe(INVOICE_ITEMS);
 });
 
+it("labels each invoice, and a failed field reads the net total or drops the VAT prefix", async () => {
+  serveEveryStory();
+
+  const page = (await (
+    await fetch(`${baseOf("extraction")}/experiments/${INVOICE_V3}/results?limit=120`)
+  ).json()) as { rows: Schema<"ResultRow">[] };
+  expect(page.rows.length).toBeGreaterThan(0);
+  for (const row of page.rows) {
+    expect(row.input).toMatch(/^invoice-2026-\d{4}\.pdf$/);
+    const expected = row.expected_output as { total: number; vat_number: string };
+    const output = row.output as { total: number; vat_number: string };
+    expect(expected.vat_number).toMatch(/^[A-Z]{2}\d{9}$/);
+    const totalPass = row.scores?.total?.value_num === 1;
+    const vatPass = row.scores?.vat_number?.value_num === 1;
+    expect(output.total).toBe(
+      totalPass ? expected.total : Math.round((expected.total / 1.2) * 100) / 100,
+    );
+    expect(output.vat_number).toBe(vatPass ? expected.vat_number : expected.vat_number.slice(2));
+  }
+});
+
 it("serves the invoice experiments under the extraction project only", async () => {
   serveEveryStoryAndFallThrough();
 

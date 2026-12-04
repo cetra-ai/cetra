@@ -305,6 +305,36 @@ function refusedKinds(message: Message): string[] {
   return kinds;
 }
 
+/**
+ * The text of the draft's last user message, its `{{ name }}` tags rendered from the draft's
+ * variables when the render switch is on (an invalid tag stays as written); `undefined` when the
+ * draft has no user message with text.
+ */
+export function lastUserText(draft: Pick<Draft, "entries" | "variables" | "renderVariables">) {
+  for (const entry of [...draft.entries].reverse()) {
+    if (isPlaceholder(entry) || entry.role !== "user") {
+      continue;
+    }
+    const text = entry.parts
+      .flatMap((part) => {
+        const content = textOf(part);
+        return content === undefined ? [] : [content];
+      })
+      .join("\n");
+    if (text.trim() === "") {
+      continue;
+    }
+    if (!draft.renderVariables) {
+      return text;
+    }
+    return text.replace(VARIABLE_TAG, (tag, inner: string) => {
+      const name = inner.trim();
+      return VARIABLE_NAME.test(name) ? storedText(draft.variables, name) : tag;
+    });
+  }
+  return undefined;
+}
+
 /** `{{ name }}` names in order of first use across the text parts (same rule as the SDKs; invalid tags are skipped). */
 export function draftVariables(draft: Draft): string[] {
   if (!draft.renderVariables) {

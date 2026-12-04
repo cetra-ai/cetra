@@ -1,4 +1,5 @@
 import { DEMO_ORG_NAME, DEMO_ORG_SLUG } from "@/lib/demo-org";
+import { LINK_ORG_HEADER } from "./assistant";
 import { createEmbedDispatcher, type EmbedDispatch } from "./embed-fetch";
 import { MOCK_ORG } from "./projects";
 
@@ -46,9 +47,12 @@ export async function demoFetch(request: Request): Promise<Response> {
   url.pathname = mockPathOf(url.pathname);
   const body =
     request.method === "GET" || request.method === "HEAD" ? undefined : await request.arrayBuffer();
+  // The assistant's answers link to the page's org, not the mocks' one.
+  const headers = new Headers(request.headers);
+  headers.set(LINK_ORG_HEADER, DEMO_ORG_SLUG);
   const mocked = new Request(url.href, {
     method: request.method,
-    headers: request.headers,
+    headers,
     body,
     signal: request.signal,
   });

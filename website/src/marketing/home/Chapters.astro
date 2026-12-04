@@ -3,7 +3,7 @@ import LiveEmbed from "../components/LiveEmbed.astro";
 import Section from "../components/Section.astro";
 import SectionHeading from "../components/SectionHeading.astro";
 import { SHOWCASE_EMBED_ROUTES } from "../data/embeds.mjs";
-import { panelsOf, STORIES } from "../data/stories.mjs";
+import { EXPLORE_EXAMPLES, panelsOf, STORIES } from "../data/stories.mjs";
 
 const PANELS = [
   {
@@ -55,16 +55,22 @@ const PANELS = [
     id: "ch-alert",
     tab: "Alerts",
     picture: "alert",
-    wide: false,
+    wide: true,
     title: "Know the second quality, cost or latency slips.",
     lede: "Trigger Slack, email or webhook alerts when error rate, p95 latency, spend, judge scores or issue counts cross your line.",
     chips: ["Error rate & p95", "Spend windows", "Score & issue triggers"],
   },
 ] as const;
 
-const TRACE_STORIES = STORIES.filter((story) => story.id !== "extraction").sort((a, b) =>
-  a.id === "coding" ? -1 : b.id === "coding" ? 1 : 0,
-);
+/** The Trace chapter's examples, in the order they are shown: coding (the default), voice, support. */
+const TRACE_ORDER = ["coding", "voice", "support"];
+const TRACE_STORIES = TRACE_ORDER.flatMap((id) => STORIES.filter((story) => story.id === id));
+
+/** The chapters with example tabs, and their examples in order (the first is the default). */
+const EXAMPLES: Record<string, readonly { id: string; label: string }[]> = {
+  trace: TRACE_STORIES,
+  explore: EXPLORE_EXAMPLES,
+};
 
 const initialShowcase = panelsOf("trace").find((panel) => panel.story === "coding");
 if (!initialShowcase) throw new Error('Chapters: missing "coding" trace panel');
@@ -124,26 +130,26 @@ if (!initialShowcase) throw new Error('Chapters: missing "coding" trace panel');
                   <li class="chip">{chip}</li>
                 ))}
               </ul>
-              {panel.picture === "trace" && (
+              {EXAMPLES[panel.picture] && (
                 <div class="trace-examples">
                   <p class="trace-examples-label">Examples</p>
                   <div
-                    id="story-trace"
+                    id={`examples-${panel.picture}`}
                     class="tablist story-tablist"
                     role="tablist"
-                    aria-label="Story: Trace"
-                    data-trace-stories
+                    aria-label={`Examples: ${panel.tab}`}
+                    data-examples={panel.picture}
                   >
-                    {TRACE_STORIES.map((story, j) => (
+                    {EXAMPLES[panel.picture]?.map((example, j) => (
                       <button
                         type="button"
                         role="tab"
-                        data-trace-story={story.id}
+                        data-example={example.id}
                         aria-controls="showcase-embed"
                         aria-selected={j === 0 ? "true" : "false"}
                         tabindex={j === 0 ? 0 : -1}
                       >
-                        {story.label}
+                        {example.label}
                       </button>
                     ))}
                   </div>
@@ -159,7 +165,6 @@ if (!initialShowcase) throw new Error('Chapters: missing "coding" trace panel');
           iframeTitle="Interactive cetra product showcase"
           label={initialShowcase.label}
           caption={initialShowcase.caption}
-          lazy={true}
           height={540}
           mobileHeight={480}
           mobileMinWidth={760}
@@ -365,16 +370,20 @@ if (!initialShowcase) throw new Error('Chapters: missing "coding" trace panel');
 </style>
 
 <script>
-  import { SHOWCASE_EMBED_ROUTES } from "../data/embeds.mjs";
-  import { panelsOf } from "../data/stories.mjs";
+  import { EXPLORE_EXAMPLE_ROUTES, SHOWCASE_EMBED_ROUTES } from "../data/embeds.mjs";
+  import { EXPLORE_EXAMPLES, panelsOf } from "../data/stories.mjs";
   import { type EmbedTarget, mountEmbedHost } from "../lib/embed-host";
   import { wireTabs } from "../lib/tabs";
 
   type TraceStoryId = "coding" | "support" | "voice";
+  type ExploreExampleId = "ask" | "sql" | "search";
   type ChapterId = "trace" | "explore" | "issues" | "evaluate" | "prompts" | "alert";
+  /** The chosen example of each chapter that has example tabs; the first tab is the default. */
+  type Chosen = { trace: TraceStoryId; explore: ExploreExampleId };
 
-  function resolveTarget(tab: ChapterId, story: TraceStoryId): EmbedTarget {
+  function resolveTarget(tab: ChapterId, chosen: Chosen): EmbedTarget {
     if (tab === "trace") {
+      const story = chosen.trace;
       const panel = panelsOf("trace").find((p) => p.story === story);
       const route = SHOWCASE_EMBED_ROUTES.trace[story];
       if (!panel) throw new Error(`Chapters: missing trace panel for "${story}"`);
@@ -383,6 +392,17 @@ if (!initialShowcase) throw new Error('Chapters: missing "coding" trace panel');
         path: route.path,
         label: panel.label,
         caption: panel.caption,
+      };
+    }
+    if (tab === "explore") {
+      const id = chosen.explore;
+      const example = EXPLORE_EXAMPLES.find((e) => e.id === id);
+      if (!example) throw new Error(`Chapters: missing explore example "${id}"`);
+      return {
+        key: `explore:${id}`,
+        path: EXPLORE_EXAMPLE_ROUTES[id].path,
+        label: example.frame,
+        caption: example.caption,
       };
     }
     const [panel] = panelsOf(tab);
@@ -403,9 +423,7 @@ if (!initialShowcase) throw new Error('Chapters: missing "coding" trace panel');
     const tablist = showcase.querySelector<HTMLElement>(".showcase-tablist");
     const indicator = showcase.querySelector<HTMLElement>("[data-tab-indicator]");
     const card = showcase.querySelector<HTMLElement>("[data-showcase-card]");
-    const storyTabs = Array.from(
-      showcase.querySelectorAll<HTMLElement>("[data-trace-stories] > [role=tab]"),
-    );
+    const exampleLists = Array.from(showcase.querySelectorAll<HTMLElement>("[data-examples]"));
     const tabs = Array.from(
       showcase.querySelectorAll<HTMLElement>(".showcase-tablist > [role=tab]"),
     );
@@ -492,7 +510,7 @@ if (!initialShowcase) throw new Error('Chapters: missing "coding" trace panel');
         }
       }
 
-      let currentStory: TraceStoryId = "coding";
+      const chosen: Chosen = { trace: "coding", explore: "ask" };
       let activeIndex = initialIndex;
       let activeTab = (tabs[initialIndex]?.dataset.chapter ?? "trace") as ChapterId;
       applyLayout(tabs[initialIndex], false);
@@ -505,7 +523,7 @@ if (!initialShowcase) throw new Error('Chapters: missing "coding" trace panel');
         ro.observe(tablist);
       }
 
-      const host = mountEmbedHost(embedRoot, resolveTarget(activeTab, currentStory));
+      const host = mountEmbedHost(embedRoot, resolveTarget(activeTab, chosen));
 
       wireTabs(tabs, metaPanels, (index) => {
         const tab = tabs[index];
@@ -519,17 +537,23 @@ if (!initialShowcase) throw new Error('Chapters: missing "coding" trace panel');
         const url = new URL(window.location.href);
         url.hash = tab.id;
         history.replaceState(null, "", url);
-        host.select(resolveTarget(activeTab, currentStory));
+        host.select(resolveTarget(activeTab, chosen));
       });
 
-      wireTabs(storyTabs, [], (index) => {
-        const story = storyTabs[index]?.dataset.traceStory as TraceStoryId | undefined;
-        if (!story) return;
-        currentStory = story;
-        if (activeTab === "trace") {
-          host.select(resolveTarget("trace", currentStory));
-        }
-      });
+      for (const list of exampleLists) {
+        const chapter = list.dataset.examples;
+        if (chapter !== "trace" && chapter !== "explore") continue;
+        const exampleTabs = Array.from(list.querySelectorAll<HTMLElement>("[role=tab]"));
+        wireTabs(exampleTabs, [], (index) => {
+          const id = exampleTabs[index]?.dataset.example;
+          if (!id) return;
+          if (chapter === "trace") chosen.trace = id as TraceStoryId;
+          else chosen.explore = id as ExploreExampleId;
+          if (activeTab === chapter) {
+            host.select(resolveTarget(chapter, chosen));
+          }
+        });
+      }
     }
   }
 </script>

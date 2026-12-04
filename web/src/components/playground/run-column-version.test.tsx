@@ -7,7 +7,7 @@ import { ProjectProvider } from "@/components/shell/project-context";
 import type { Entry } from "@/lib/playground";
 import llmConnections from "../../../../fixtures/api/static/llm-connections.json";
 import projectFixture from "../../../../fixtures/api/static/project.json";
-import { IDLE_RUN, RunColumn, versionLabel } from "./run-column";
+import { IDLE_RUN, RunColumn, templateChanges, versionLabel } from "./run-column";
 
 const CONNECTION = "01900000-0000-7000-8000-000000000400";
 const CONNECTIONS = llmConnections.data as Schema<"LlmConnection">[];
@@ -31,6 +31,8 @@ function props(overrides: Partial<Props> = {}): Props {
     canRemove: false,
     versions: TWO_VERSIONS,
     template: undefined,
+    templateBase: undefined,
+    verdict: undefined,
     onChange: vi.fn(),
     onRun: vi.fn(),
     onStop: vi.fn(),
@@ -181,4 +183,78 @@ it("ends a long version label in an ellipsis and shows it whole in the title", (
   const trigger = screen.getByRole("combobox", { name: "Prompt version" });
   expect(trigger).toHaveAttribute("title", "v2 · latest, staging");
   expect(within(trigger).getByText("v2 · latest, staging")).toHaveClass("truncate");
+});
+
+const PINNED = {
+  id: "c2",
+  connectionId: CONNECTION,
+  model: "",
+  temperature: "",
+  maxTokens: "",
+  version: 2,
+};
+
+const NEWER: Entry[] = [
+  {
+    role: "system",
+    parts: [{ type: "text", content: "You are {{ product }}. Say what you can't do." }],
+  },
+  { type: "placeholder", name: "history" },
+  { role: "user", parts: [{ type: "text", content: "{{ question }}" }] },
+];
+
+it("reads what a template changes word by word, and not a line end turned into a space", () => {
+  expect(templateChanges(TEMPLATE, NEWER)).toEqual([
+    { kind: "added", text: "Say what you can't do." },
+  ]);
+  expect(templateChanges(NEWER, TEMPLATE)).toEqual([
+    { kind: "removed", text: "Say what you can't do." },
+  ]);
+  expect(templateChanges(TEMPLATE, TEMPLATE)).toEqual([]);
+  const wrapped: Entry[] = [
+    { role: "system", parts: [{ type: "text", content: "You are\n{{ product }}." }] },
+    ...TEMPLATE.slice(1),
+  ];
+  expect(templateChanges(TEMPLATE, wrapped)).toEqual([]);
+});
+
+it("collapses the template, and shows what it changes from the first column's version", () => {
+  renderColumn({
+    column: PINNED,
+    template: NEWER,
+    templateBase: { version: 1, template: TEMPLATE },
+  });
+  const details = screen.getByText(/^Template of v2/).closest("details");
+  expect(details).not.toHaveAttribute("open");
+  expect(screen.getByText("Template of v2 · changed from v1")).toBeInTheDocument();
+  const changes = screen.getByRole("list", { name: "Changes from version 1" });
+  const [added] = within(changes).getAllByRole("listitem");
+  expect(added).toHaveAttribute("data-op", "added");
+  expect(added).toHaveTextContent("+ Say what you can't do.");
+});
+
+it("says a template is the same as the first column's, and lists no changes", () => {
+  renderColumn({
+    column: PINNED,
+    template: TEMPLATE,
+    templateBase: { version: 1, template: TEMPLATE },
+  });
+  expect(screen.getByText("Template of v2 · same as v1")).toBeInTheDocument();
+  expect(screen.queryByRole("list", { name: /Changes from version/ })).toBeNull();
+});
+
+it("shows a verdict under the answer once the run is done, and not before", () => {
+  const verdict = { good: false, text: "Misses the question" };
+  renderColumn({ verdict, run: { ...IDLE_RUN, status: "running", text: "Hi" } });
+  expect(screen.queryByText("Misses the question")).toBeNull();
+});
+
+it("shows a good verdict in green and a poor one in red", () => {
+  renderColumn({
+    verdict: { good: true, text: "Answers the question" },
+    run: { ...IDLE_RUN, status: "done", text: "Hi" },
+  });
+  const line = screen.getByText("Answers the question").closest("p");
+  expect(line).toHaveClass("text-status-ok");
+  expect(line).toHaveTextContent("Good answer:");
 });

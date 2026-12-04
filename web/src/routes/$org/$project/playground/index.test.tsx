@@ -952,3 +952,64 @@ it("auto-runs all columns once when ?autorun=1 is passed in embed mode and ignor
   expect(await screen.findAllByText("Hi there")).toHaveLength(2);
   expect((router.state.location.search as Record<string, unknown>).autorun).toBeUndefined();
 });
+
+it("shows only the runs and the user message with ?layout=runs in embed mode, and a verdict per answer", async () => {
+  server.use(http.post(RUNS, () => answer(["text", { delta: "Hi there" }], ["done", DONE])));
+  resetEmbedModeForTests(true);
+  const vars = encodeURIComponent(JSON.stringify({ product: "Cetra", question: "Hello?" }));
+  const verdicts = encodeURIComponent(JSON.stringify(["-Misses it", "+Gets it", "nope"]));
+  const { router } = await renderApp(
+    `${PAGE}?prompt=support-reply&version=2&compare=1&vars=${vars}&autorun=1&layout=runs&verdicts=${verdicts}`,
+  );
+
+  expect(await screen.findByText("Hello?")).toBeInTheDocument();
+  expect(screen.getByText("User")).toBeInTheDocument();
+  expect(screen.queryByRole("textbox", { name: "product" })).toBeNull();
+  expect(screen.queryByRole("textbox", { name: "Text of message 1" })).toBeNull();
+  expect(await screen.findByText("Misses it")).toBeInTheDocument();
+  expect(screen.getByText("Gets it")).toBeInTheDocument();
+  expect(screen.getByText("Template of v1 · changed from v2")).toBeInTheDocument();
+  expect((router.state.location.search as Record<string, unknown>).verdicts).toEqual([
+    "-Misses it",
+    "+Gets it",
+    "",
+  ]);
+});
+
+it("ignores ?layout=runs and ?verdicts outside embed mode", async () => {
+  resetEmbedModeForTests(false);
+  const verdicts = encodeURIComponent(JSON.stringify(["-Misses it"]));
+  await renderApp(`${PAGE}?prompt=support-reply&version=2&layout=runs&verdicts=${verdicts}`);
+
+  expect(await screen.findByText("From prompt support-reply v2")).toBeInTheDocument();
+  expect(screen.getByRole("textbox", { name: "Text of message 1" })).toBeInTheDocument();
+});
+
+it("adds the answer to the conversation, but only says it is a preview in embed mode", async () => {
+  server.use(http.post(RUNS, () => answer(["text", { delta: "Hi there" }], ["done", DONE])));
+  const parent = { postMessage: vi.fn() };
+  const vars = encodeURIComponent(JSON.stringify({ product: "Cetra", question: "Hello?" }));
+  resetEmbedModeForTests(true);
+  Object.defineProperty(window, "parent", { value: parent, configurable: true });
+  try {
+    const { user } = await renderApp(
+      `${PAGE}?prompt=support-reply&version=2&vars=${vars}&autorun=1`,
+    );
+    await user.click(await screen.findByRole("button", { name: "Add answer to conversation" }));
+    expect(parent.postMessage).toHaveBeenCalledWith({ type: "cetra:embed-blocked" }, "*");
+    expect(screen.queryByText("Hi there", { selector: "textarea" })).toBeNull();
+    expect(screen.getAllByRole("textbox", { name: /^Text of message/ })).toHaveLength(2);
+  } finally {
+    Reflect.deleteProperty(window, "parent");
+  }
+});
+
+it("adds the answer to the conversation outside embed mode", async () => {
+  server.use(http.post(RUNS, () => answer(["text", { delta: "Hi there" }], ["done", DONE])));
+  resetEmbedModeForTests(false);
+  const { user } = await renderApp(`${PAGE}?prompt=support-reply&version=2`);
+  await screen.findByText("From prompt support-reply v2");
+  await user.click(screen.getByRole("button", { name: /^Run all/ }));
+  await user.click(await screen.findByRole("button", { name: "Add answer to conversation" }));
+  expect(screen.getAllByRole("textbox", { name: /^Text of message/ })).toHaveLength(3);
+});

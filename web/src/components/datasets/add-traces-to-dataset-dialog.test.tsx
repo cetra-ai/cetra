@@ -193,7 +193,10 @@ async function openIssueDialog() {
     http.get("/api/v1/projects/:project/issues/:id/events", () => HttpResponse.json(eventsFixture)),
   );
   const rendered = await renderApp(ISSUE_URL);
-  await rendered.user.click(await screen.findByRole("button", { name: "Add examples to dataset" }));
+  await rendered.user.click(await screen.findByRole("button", { name: "More actions" }));
+  await rendered.user.click(
+    await screen.findByRole("menuitem", { name: "Add examples to dataset" }),
+  );
   return { ...rendered, dialog: await screen.findByRole("dialog") };
 }
 

@@ -34,6 +34,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { cn } from "@/lib/cn";
 import { categoryClasses, environmentClasses } from "@/lib/colors";
 import { invalidateProjectReads } from "@/lib/deletions";
+import { isEmbedMode } from "@/lib/embed";
 import { formatCost, formatDuration, formatTokens } from "@/lib/format";
 import { type ListReturn, useBackState, useOnSessionPage } from "@/lib/list-return";
 import { atLeast } from "@/lib/roles";
@@ -88,6 +89,8 @@ export function TraceHeader({
   const fullPageReturn = useRef<ListReturn | undefined>(undefined);
   const deletion = $api.useMutation("post", "/api/v1/projects/{project}/deletions");
   const canDelete = atLeast(data.role, "admin");
+  // The site's previews keep the name, status, actions, duration, cost, spans, tags and scores.
+  const full = !isEmbedMode();
   const backState = useBackState("Trace");
   const onSessionPage = useOnSessionPage(trace.session_id ?? "");
 
@@ -138,7 +141,7 @@ export function TraceHeader({
             {trace.status === "error" ? (
               <StatusPill className="bg-status-error/12 text-status-error">Error</StatusPill>
             ) : null}
-            <IdText value={trace.trace_id} kind="trace" />
+            {full ? <IdText value={trace.trace_id} kind="trace" /> : null}
           </div>
           <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
             {live ? (
@@ -158,26 +161,28 @@ export function TraceHeader({
                 </Button>
               </span>
             ) : null}
-            <DisabledReason
-              reason={canDelete ? undefined : "Only project admins can delete traces"}
-            >
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                aria-label="Delete trace"
-                disabled={!canDelete}
-                onClick={() => {
-                  deletion.reset();
-                  setConfirmOpen(true);
-                }}
+            {full ? (
+              <DisabledReason
+                reason={canDelete ? undefined : "Only project admins can delete traces"}
               >
-                <Trash2 />
-              </Button>
-            </DisabledReason>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label="Delete trace"
+                  disabled={!canDelete}
+                  onClick={() => {
+                    deletion.reset();
+                    setConfirmOpen(true);
+                  }}
+                >
+                  <Trash2 />
+                </Button>
+              </DisabledReason>
+            ) : null}
             {actions}
             {layout}
-            <CopyButton value={href} label="link" />
+            {full ? <CopyButton value={href} label="link" /> : null}
             {onClose ? (
               <Link
                 to="/$org/$project/traces/$traceId"
@@ -229,13 +234,15 @@ export function TraceHeader({
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-caption text-muted-foreground">
-          <MetricChip icon={Clock} label="Start time">
-            <TimeText value={trace.start_time} style="datetime" />
-          </MetricChip>
+          {full ? (
+            <MetricChip icon={Clock} label="Start time">
+              <TimeText value={trace.start_time} style="datetime" />
+            </MetricChip>
+          ) : null}
           <MetricChip icon={Timer} label="Duration">
             {formatDuration(trace.duration_ns)}
           </MetricChip>
-          <Tokens trace={trace} />
+          {full ? <Tokens trace={trace} /> : null}
           {trace.cost_total !== undefined ? (
             <MetricChip icon={DollarSign} label="Cost">
               {formatCost(trace.cost_total)}
@@ -244,8 +251,8 @@ export function TraceHeader({
           <MetricChip icon={ListTree} label="Spans">
             {trace.span_count} spans
           </MetricChip>
-          <span>{trace.llm_count} LLM calls</span>
-          {trace.session_id ? (
+          {full ? <span>{trace.llm_count} LLM calls</span> : null}
+          {full && trace.session_id ? (
             <span>
               session{" "}
               <Link
@@ -258,7 +265,7 @@ export function TraceHeader({
               </Link>
             </span>
           ) : null}
-          {trace.user_id ? (
+          {full && trace.user_id ? (
             <span>
               user{" "}
               <Link
@@ -270,7 +277,7 @@ export function TraceHeader({
               </Link>
             </span>
           ) : null}
-          {trace.environment ? (
+          {full && trace.environment ? (
             <span
               className={`text-caption ${cn(
                 "inline-flex rounded-full border px-2 py-0.5 leading-none",
@@ -280,7 +287,7 @@ export function TraceHeader({
               {trace.environment}
             </span>
           ) : null}
-          {trace.release ? <span>{trace.release}</span> : null}
+          {full && trace.release ? <span>{trace.release}</span> : null}
           {trace.tags.map((tag) => (
             <span
               key={tag}
@@ -302,7 +309,7 @@ export function TraceHeader({
             </span>
           ))}
           <IssueChips traceId={trace.trace_id} />
-          <QueuesChip traceId={trace.trace_id} />
+          {full ? <QueuesChip traceId={trace.trace_id} /> : null}
         </div>
       </section>
       <ConfirmDialog

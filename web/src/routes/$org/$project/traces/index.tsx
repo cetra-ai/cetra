@@ -61,6 +61,7 @@ import {
 } from "@/components/onboarding/state";
 import { useDefaultSavedView } from "@/components/saved-views/default-view";
 import { SavedViewsMenu } from "@/components/saved-views/saved-views-menu";
+import { SearchHighlightContext } from "@/components/search-highlight";
 import { useProject } from "@/components/shell/project-context";
 import { Filmstrip } from "@/components/trace/filmstrip";
 import { SplitPane } from "@/components/trace/split-pane";
@@ -109,6 +110,7 @@ import {
 } from "@/lib/search/traces";
 import { traceStreamUrl } from "@/lib/sse";
 import { type RangeState, rangeFromSearch, resolveRange } from "@/lib/time-range";
+import { useFetchMs } from "@/lib/use-fetch-ms";
 import {
   claimWaitingProject,
   setWaitingProject,
@@ -286,6 +288,7 @@ function TracesPage() {
     includeExperiments: search.exp === 1,
   });
   const queryClient = useQueryClient();
+  const searchMs = useFetchMs(listOptions.queryKey, search.search !== undefined);
   const needsOnboarding = tracesNeedOnboarding(search, range);
   const probe = traceProbeOptions(org, project);
   const list = useInfiniteQuery({
@@ -1007,104 +1010,106 @@ function TracesPage() {
                             }}
                           />
                         )}
-                        <DataTable
-                          tableId="traces"
-                          ariaLabel="Traces"
-                          rowTone={traceRowTone}
-                          onReorder={onColumns}
-                          lockedColumnIds={lockedIds}
-                          columns={tableColumns}
-                          rows={rows}
-                          getRowId={(row) => row.trace_id}
-                          selectedRowId={search.trace}
-                          onActivate={(row) => {
-                            void navigate({
-                              to: "/$org/$project/traces",
-                              params: { org, project },
-                              search: (prev) => ({ ...withoutSpan(prev), trace: row.trace_id }),
-                            });
-                          }}
-                          onRowHover={prefetchTrace}
-                          checkedIds={checkedIds}
-                          onCheckedChange={(ids) => {
-                            setSelection({ key: selectionKey, ids });
-                          }}
-                          onScrollAnchor={list.isPlaceholderData ? undefined : onScrollAnchor}
-                          restoreAnchor={restoreAnchor ?? restoreAtMount}
-                          onSelectionMove={(row) => {
-                            void navigate({
-                              to: "/$org/$project/traces",
-                              params: { org, project },
-                              search: (prev) => ({ ...withoutSpan(prev), trace: row.trace_id }),
-                              replace: true,
-                            });
-                          }}
-                          stale={list.isPlaceholderData}
-                          hasNextPage={list.hasNextPage && !list.isPlaceholderData}
-                          isFetchingNextPage={list.isFetchingNextPage}
-                          fetchNextPage={fetchNextPage}
-                          sorting={{
-                            id: SORT_COLUMN[search.sort ?? "start_time"],
-                            desc: (search.order ?? "desc") === "desc",
-                          }}
-                          onSortingChange={(next) => {
-                            void navigate({
-                              to: "/$org/$project/traces",
-                              params: { org, project },
-                              search: (prev) => {
-                                const sorted = withSort(prev, next);
-                                return traceLiveReason(sorted) ? withoutLive(sorted) : sorted;
-                              },
-                            });
-                          }}
-                          highlightedRowIds={highlighted}
-                          notice={
-                            live.pending > 0 ? (
-                              <NewRowsPill
-                                label={countLabel(
-                                  live.pending,
-                                  live.overflowed,
-                                  "new trace",
-                                  "new traces",
-                                )}
-                                onClick={live.reveal}
-                              />
-                            ) : newRows && newRows.count > 0 ? (
-                              <NewRowsPill
-                                label={countLabel(
-                                  newRows.count,
-                                  newRows.more,
-                                  "new trace",
-                                  "new traces",
-                                )}
-                                onClick={listAnchor.renew}
-                              />
-                            ) : null
-                          }
-                          emptyState={
-                            needsOnboarding ? (
-                              <div className="flex flex-col items-center gap-3 px-4 py-16 text-center">
-                                <Waypoints className="size-8 text-muted-foreground" />
-                                <h2 className="text-title font-medium">
-                                  No traces in this time range.
-                                </h2>
-                              </div>
-                            ) : (
-                              <div className="flex flex-col items-center gap-3 px-4 py-16 text-center">
-                                <Waypoints className="size-8 text-muted-foreground" />
-                                <h2 className="text-title font-medium">No traces match</h2>
-                                <Button
-                                  type="button"
-                                  variant="outline"
-                                  size="sm"
-                                  onClick={clearConstraints}
-                                >
-                                  Clear filters
-                                </Button>
-                              </div>
-                            )
-                          }
-                        />
+                        <SearchHighlightContext.Provider value={search.search}>
+                          <DataTable
+                            tableId="traces"
+                            ariaLabel="Traces"
+                            rowTone={traceRowTone}
+                            onReorder={onColumns}
+                            lockedColumnIds={lockedIds}
+                            columns={tableColumns}
+                            rows={rows}
+                            getRowId={(row) => row.trace_id}
+                            selectedRowId={search.trace}
+                            onActivate={(row) => {
+                              void navigate({
+                                to: "/$org/$project/traces",
+                                params: { org, project },
+                                search: (prev) => ({ ...withoutSpan(prev), trace: row.trace_id }),
+                              });
+                            }}
+                            onRowHover={prefetchTrace}
+                            checkedIds={checkedIds}
+                            onCheckedChange={(ids) => {
+                              setSelection({ key: selectionKey, ids });
+                            }}
+                            onScrollAnchor={list.isPlaceholderData ? undefined : onScrollAnchor}
+                            restoreAnchor={restoreAnchor ?? restoreAtMount}
+                            onSelectionMove={(row) => {
+                              void navigate({
+                                to: "/$org/$project/traces",
+                                params: { org, project },
+                                search: (prev) => ({ ...withoutSpan(prev), trace: row.trace_id }),
+                                replace: true,
+                              });
+                            }}
+                            stale={list.isPlaceholderData}
+                            hasNextPage={list.hasNextPage && !list.isPlaceholderData}
+                            isFetchingNextPage={list.isFetchingNextPage}
+                            fetchNextPage={fetchNextPage}
+                            sorting={{
+                              id: SORT_COLUMN[search.sort ?? "start_time"],
+                              desc: (search.order ?? "desc") === "desc",
+                            }}
+                            onSortingChange={(next) => {
+                              void navigate({
+                                to: "/$org/$project/traces",
+                                params: { org, project },
+                                search: (prev) => {
+                                  const sorted = withSort(prev, next);
+                                  return traceLiveReason(sorted) ? withoutLive(sorted) : sorted;
+                                },
+                              });
+                            }}
+                            highlightedRowIds={highlighted}
+                            notice={
+                              live.pending > 0 ? (
+                                <NewRowsPill
+                                  label={countLabel(
+                                    live.pending,
+                                    live.overflowed,
+                                    "new trace",
+                                    "new traces",
+                                  )}
+                                  onClick={live.reveal}
+                                />
+                              ) : newRows && newRows.count > 0 ? (
+                                <NewRowsPill
+                                  label={countLabel(
+                                    newRows.count,
+                                    newRows.more,
+                                    "new trace",
+                                    "new traces",
+                                  )}
+                                  onClick={listAnchor.renew}
+                                />
+                              ) : null
+                            }
+                            emptyState={
+                              needsOnboarding ? (
+                                <div className="flex flex-col items-center gap-3 px-4 py-16 text-center">
+                                  <Waypoints className="size-8 text-muted-foreground" />
+                                  <h2 className="text-title font-medium">
+                                    No traces in this time range.
+                                  </h2>
+                                </div>
+                              ) : (
+                                <div className="flex flex-col items-center gap-3 px-4 py-16 text-center">
+                                  <Waypoints className="size-8 text-muted-foreground" />
+                                  <h2 className="text-title font-medium">No traces match</h2>
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={clearConstraints}
+                                  >
+                                    Clear filters
+                                  </Button>
+                                </div>
+                              )
+                            }
+                          />
+                        </SearchHighlightContext.Provider>
                         {rows.length > 0 ? (
                           <TraceTotalsLine
                             selected={selectedTotals}
@@ -1115,6 +1120,7 @@ function TracesPage() {
                             }
                             listStatus={totals.status}
                             loaded={list.data ? rows.length : undefined}
+                            searchMs={searchMs}
                           />
                         ) : list.data ? (
                           <div className="flex h-7 shrink-0 items-center justify-end border-t border-border bg-surface px-3 text-caption text-muted-foreground tabular-nums">

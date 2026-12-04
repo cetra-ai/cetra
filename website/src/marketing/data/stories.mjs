@@ -81,12 +81,13 @@ export const PICTURES = [
       },
       coding: {
         alt: "A coding agent's transcript: the CSV fix request and plan, one line per tool call, a first patch whose run_tests line reads 1 failed, 47 passed, then a second patch and a run of 48 passed.",
-        caption: "Read the code, patch it and rerun the tests, all in one transcript.",
+        caption:
+          "A token-budget check flagged the call: one read_file pulled a 12,000-row fixture into the context.",
         start: 540,
       },
       voice: {
         alt: "A voice agent's turn in the Chat view: the caller's 3.4 s recording with its transcript, one line for the calendar check with its slots 9:30 and 11:00 and its 2.91 s, and the agent's spoken reply with its transcript.",
-        caption: "Hear the caller and the agent, and read what was said, in one voice turn.",
+        caption: "Hear the call, and see the availability check that took 2.9 s of a 3.5 s turn.",
       },
       extraction: {
         alt: "The trace list of the batch tagged batch-1119: process-invoice traces, each with its own invoice file, three failed ones at the top with the output Schema check failed twice, and a totals line of 200 traces, 3 errors and $0.48.",
@@ -145,6 +146,32 @@ export const PICTURES = [
     },
   },
 ];
+
+/**
+ * The Explore chapter's examples, in the order they are shown; the first is the default. `label` is the
+ * tab, `frame` the preview's title-bar text.
+ */
+export const EXPLORE_EXAMPLES = /** @type {const} */ ([
+  {
+    id: "ask",
+    label: "Ask",
+    frame: "Assistant",
+    caption: "Ask which prompt got worse, and get the numbers and the cause.",
+  },
+  {
+    id: "sql",
+    label: "SQL",
+    frame: "SQL · Support bot",
+    caption: "Ask the same question in SQL: correctness fell from 0.85 to 0.78 with release v2.14.",
+  },
+  {
+    id: "search",
+    label: "Search",
+    frame: "Traces · Support bot",
+    caption:
+      "Search every prompt and answer: “password” finds the reset questions and the SSO answers that mention it.",
+  },
+]);
 
 /** The shot's name in screenshots.json, e.g. `shotName("hero", "voice")` is "marketing-trace-view-voice". */
 export function shotName(pictureId, storyId) {
