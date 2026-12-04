@@ -16,6 +16,7 @@ use crate::codec::nested::{
 use crate::codec::{
     decode_mini_block, decode_mini_block_selected, decode_mini_block_selected_parallel_bytes,
     decode_mini_block_take, decode_varlen_child_block, decode_varlen_child_block_take,
+    validate_varlen_child_block_entry,
 };
 use crate::column::{
     DecodedBatch, DecodedColumn, DecodedFlat, DecodedFlatColumn, DecodedList, DecodedStruct,
@@ -1658,13 +1659,24 @@ fn decode_shredded_struct_node_with_meta(
             let mut new_offsets = Vec::with_capacity(expected_len + 1);
             new_offsets.push(0u32);
             let mut selected_item_indices: Vec<usize> = Vec::new();
-            for r in 0..expected_len {
-                if m.get(r) && hdr.outer_nulls.as_ref().is_none_or(|n| n.get(r)) {
+            for r in m.iter_ones() {
+                if r >= expected_len {
+                    break;
+                }
+                if hdr.outer_nulls.as_ref().is_none_or(|n| n.get(r)) {
                     let s = orig_offsets[r] as usize;
                     let e = orig_offsets[r + 1] as usize;
-                    selected_item_indices.extend(s..e);
+                    if s < e {
+                        if new_offsets.len() <= r {
+                            new_offsets.resize(r + 1, selected_item_indices.len() as u32);
+                        }
+                        selected_item_indices.extend(s..e);
+                        new_offsets.push(selected_item_indices.len() as u32);
+                    }
                 }
-                new_offsets.push(selected_item_indices.len() as u32);
+            }
+            if new_offsets.len() < expected_len + 1 {
+                new_offsets.resize(expected_len + 1, selected_item_indices.len() as u32);
             }
             if selected_item_indices.is_empty()
                 || selected_item_indices.len().saturating_mul(8) < hdr.total_struct_items
@@ -1686,27 +1698,36 @@ fn decode_shredded_struct_node_with_meta(
                     None
                 };
                 let mut child_cols = Vec::with_capacity(node.children.len());
-                for (f, child) in struct_fields.iter().zip(node.children.iter()) {
-                    let cblk = &meta.rg_blocks(child.phys_col_id, rg_idx)[mb_idx];
-                    let craw = if cblk.stored_len > 0 {
-                        read_block.read_block(cblk)?
-                    } else {
-                        Cow::Borrowed(&[][..])
-                    };
-                    let dict = if cblk.encoding == Encoding::Dict {
-                        dict_source.get(child.phys_col_id)
-                    } else {
-                        None
-                    };
-                    let child_col = decode_varlen_child_block_take(
-                        &craw,
-                        cblk,
-                        &f.data_type,
-                        hdr.total_struct_items,
-                        dict.as_deref(),
-                        &selected_item_indices,
-                    )?;
-                    child_cols.push(child_col);
+                if selected_item_indices.is_empty() {
+                    for (f, child) in struct_fields.iter().zip(node.children.iter()) {
+                        let cblk = &meta.rg_blocks(child.phys_col_id, rg_idx)[mb_idx];
+                        validate_varlen_child_block_entry(cblk, &f.data_type)?;
+                        child_cols
+                            .push(DecodedColumn::Flat(DecodedFlatColumn::empty(&f.data_type)));
+                    }
+                } else {
+                    for (f, child) in struct_fields.iter().zip(node.children.iter()) {
+                        let cblk = &meta.rg_blocks(child.phys_col_id, rg_idx)[mb_idx];
+                        let craw = if cblk.stored_len > 0 {
+                            read_block.read_block(cblk)?
+                        } else {
+                            Cow::Borrowed(&[][..])
+                        };
+                        let dict = if cblk.encoding == Encoding::Dict {
+                            dict_source.get(child.phys_col_id)
+                        } else {
+                            None
+                        };
+                        let child_col = decode_varlen_child_block_take(
+                            &craw,
+                            cblk,
+                            &f.data_type,
+                            hdr.total_struct_items,
+                            dict.as_deref(),
+                            &selected_item_indices,
+                        )?;
+                        child_cols.push(child_col);
+                    }
                 }
                 let inner_struct = DecodedFlatColumn::try_new(
                     DecodedFlat::Struct(Box::new(DecodedStruct {

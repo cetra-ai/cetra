@@ -4093,8 +4093,12 @@ fn finish_payload_column(
     nulls: Bitmap,
 ) -> Result<DecodedColumn, FormatError> {
     let flat_data = match dt {
-        PhysicalType::Binary => DecodedFlat::Binary(BinaryBuffer::try_new(offsets, data_bytes)?),
-        PhysicalType::Utf8 => DecodedFlat::Utf8Raw(RawUtf8Buffer::try_new(offsets, data_bytes)?),
+        PhysicalType::Binary => {
+            DecodedFlat::Binary(BinaryBuffer::from_monotonic_parts(offsets, data_bytes))
+        }
+        PhysicalType::Utf8 => {
+            DecodedFlat::Utf8Raw(RawUtf8Buffer::from_monotonic_parts(offsets, data_bytes))
+        }
         _ => {
             return Err(FormatError::SchemaMismatch {
                 reason: "ExternalPayload column must be PhysicalType::Utf8 or PhysicalType::Binary",
@@ -4304,25 +4308,49 @@ pub(super) fn reconstruct_payload_column_from_flat_with_opts(
     let mut total_decoded = 0usize;
     let mut active_non_null_rows = 0usize;
 
-    for r in 0..row_count {
-        if !active_mask.get(r) {
-            if fill_masked_empty {
-                let _ = nulls.set(r, true);
-                active_non_null_rows += 1;
+    if !fill_masked_empty && !active_mask.all_ones() {
+        for r in active_mask.iter_ones() {
+            if r >= row_count {
+                break;
             }
-            offsets.push(total_decoded as u32);
-            continue;
+            if offsets.len() <= r {
+                offsets.resize(r + 1, total_decoded as u32);
+            }
+            measure_flat_row(
+                refs,
+                r,
+                r,
+                &mut nulls,
+                &mut offsets,
+                &mut total_decoded,
+                &mut active_non_null_rows,
+                resolved_chunks,
+            )?;
         }
-        measure_flat_row(
-            refs,
-            r,
-            r,
-            &mut nulls,
-            &mut offsets,
-            &mut total_decoded,
-            &mut active_non_null_rows,
-            resolved_chunks,
-        )?;
+        if offsets.len() < row_count + 1 {
+            offsets.resize(row_count + 1, total_decoded as u32);
+        }
+    } else {
+        for r in 0..row_count {
+            if !active_mask.get(r) {
+                if fill_masked_empty {
+                    let _ = nulls.set(r, true);
+                    active_non_null_rows += 1;
+                }
+                offsets.push(total_decoded as u32);
+                continue;
+            }
+            measure_flat_row(
+                refs,
+                r,
+                r,
+                &mut nulls,
+                &mut offsets,
+                &mut total_decoded,
+                &mut active_non_null_rows,
+                resolved_chunks,
+            )?;
+        }
     }
 
     if active_non_null_rows == 0 {
@@ -4330,22 +4358,43 @@ pub(super) fn reconstruct_payload_column_from_flat_with_opts(
     }
 
     let mut data_bytes = Vec::with_capacity(total_decoded);
-    for r in 0..row_count {
-        if !active_mask.get(r) {
-            continue;
-        }
-        match refs.row_kind(r) {
-            FLAT_REF_INLINE => data_bytes.extend_from_slice(refs.inline_bytes(r)),
-            FLAT_REF_CHUNKS => {
-                let (ps, cs) = refs.chunk_refs(r);
-                for (&pidx, &cid) in ps.iter().zip(cs.iter()) {
-                    let chunk = resolved_chunks.get(pidx, cid).ok_or(FormatError::Corrupt {
-                        reason: "missing resolved payload chunk during column reconstruction",
-                    })?;
-                    data_bytes.extend_from_slice(chunk);
-                }
+    if !fill_masked_empty && !active_mask.all_ones() {
+        for r in active_mask.iter_ones() {
+            if r >= row_count {
+                break;
             }
-            _ => {}
+            match refs.row_kind(r) {
+                FLAT_REF_INLINE => data_bytes.extend_from_slice(refs.inline_bytes(r)),
+                FLAT_REF_CHUNKS => {
+                    let (ps, cs) = refs.chunk_refs(r);
+                    for (&pidx, &cid) in ps.iter().zip(cs.iter()) {
+                        let chunk = resolved_chunks.get(pidx, cid).ok_or(FormatError::Corrupt {
+                            reason: "missing resolved payload chunk during column reconstruction",
+                        })?;
+                        data_bytes.extend_from_slice(chunk);
+                    }
+                }
+                _ => {}
+            }
+        }
+    } else {
+        for r in 0..row_count {
+            if !active_mask.get(r) {
+                continue;
+            }
+            match refs.row_kind(r) {
+                FLAT_REF_INLINE => data_bytes.extend_from_slice(refs.inline_bytes(r)),
+                FLAT_REF_CHUNKS => {
+                    let (ps, cs) = refs.chunk_refs(r);
+                    for (&pidx, &cid) in ps.iter().zip(cs.iter()) {
+                        let chunk = resolved_chunks.get(pidx, cid).ok_or(FormatError::Corrupt {
+                            reason: "missing resolved payload chunk during column reconstruction",
+                        })?;
+                        data_bytes.extend_from_slice(chunk);
+                    }
+                }
+                _ => {}
+            }
         }
     }
 
@@ -4382,26 +4431,20 @@ pub(super) fn reconstruct_payload_column_selected_with_opts(
     let mut nulls = Bitmap::new_zeroed(row_count);
     let mut total_decoded = 0usize;
     let mut active_non_null_rows = 0usize;
-    let mut sel_idx = 0usize;
 
-    for r in 0..row_count {
-        while sel_idx < selected.len() && selected[sel_idx].0 < r {
-            sel_idx += 1;
-        }
-        if !active_mask.get(r) {
-            if sel_idx < selected.len() && selected[sel_idx].0 == r {
-                sel_idx += 1;
+    if !fill_masked_empty {
+        let mut prev_r: Option<usize> = None;
+        for &(r, ref row) in selected {
+            if r >= row_count {
+                break;
             }
-            if fill_masked_empty {
-                let _ = nulls.set(r, true);
-                active_non_null_rows += 1;
+            if prev_r == Some(r) || !active_mask.get(r) {
+                continue;
             }
-            offsets.push(total_decoded as u32);
-            continue;
-        }
-        if sel_idx < selected.len() && selected[sel_idx].0 == r {
-            let row = &selected[sel_idx].1;
-            sel_idx += 1;
+            prev_r = Some(r);
+            if offsets.len() <= r {
+                offsets.resize(r + 1, total_decoded as u32);
+            }
             measure_payload_row(
                 row,
                 r,
@@ -4411,8 +4454,40 @@ pub(super) fn reconstruct_payload_column_selected_with_opts(
                 &mut active_non_null_rows,
                 resolved_chunks,
             )?;
-        } else {
-            offsets.push(total_decoded as u32);
+        }
+        if offsets.len() < row_count + 1 {
+            offsets.resize(row_count + 1, total_decoded as u32);
+        }
+    } else {
+        let mut sel_idx = 0usize;
+        for r in 0..row_count {
+            while sel_idx < selected.len() && selected[sel_idx].0 < r {
+                sel_idx += 1;
+            }
+            if !active_mask.get(r) {
+                if sel_idx < selected.len() && selected[sel_idx].0 == r {
+                    sel_idx += 1;
+                }
+                let _ = nulls.set(r, true);
+                active_non_null_rows += 1;
+                offsets.push(total_decoded as u32);
+                continue;
+            }
+            if sel_idx < selected.len() && selected[sel_idx].0 == r {
+                let row = &selected[sel_idx].1;
+                sel_idx += 1;
+                measure_payload_row(
+                    row,
+                    r,
+                    &mut nulls,
+                    &mut offsets,
+                    &mut total_decoded,
+                    &mut active_non_null_rows,
+                    resolved_chunks,
+                )?;
+            } else {
+                offsets.push(total_decoded as u32);
+            }
         }
     }
 

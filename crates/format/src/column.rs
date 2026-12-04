@@ -596,6 +596,15 @@ impl RawUtf8Buffer {
         Ok(Self { offsets, bytes })
     }
 
+    pub(crate) fn from_monotonic_parts(offsets: Vec<u32>, bytes: Vec<u8>) -> Self {
+        debug_assert_eq!(offsets.first().copied(), Some(0));
+        debug_assert_eq!(
+            offsets.last().copied().map(|o| o as usize),
+            Some(bytes.len())
+        );
+        Self { offsets, bytes }
+    }
+
     /// Builds from an iterator of string slices (fails with `Overflow` if total bytes `> u32::MAX`).
     pub fn try_from_slices<'a>(
         values: impl IntoIterator<Item = &'a str>,
@@ -625,21 +634,25 @@ impl RawUtf8Buffer {
     }
 
     /// Number of rows (`offsets.len() - 1`).
+    #[inline(always)]
     pub fn len(&self) -> usize {
         self.offsets.len().saturating_sub(1)
     }
 
     /// True when `len() == 0`.
+    #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
     /// Row offsets (`len + 1` elements).
+    #[inline(always)]
     pub fn offsets(&self) -> &[u32] {
         &self.offsets
     }
 
     /// Contiguous raw bytes.
+    #[inline(always)]
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
@@ -863,6 +876,15 @@ impl Utf8Buffer {
         Ok(Self { offsets, bytes })
     }
 
+    pub(crate) fn from_monotonic_parts(offsets: Vec<u32>, bytes: String) -> Self {
+        debug_assert_eq!(offsets.first().copied(), Some(0));
+        debug_assert_eq!(
+            offsets.last().copied().map(|o| o as usize),
+            Some(bytes.len())
+        );
+        Self { offsets, bytes }
+    }
+
     /// Empty string buffer (0 rows).
     pub fn empty() -> Self {
         Self {
@@ -872,21 +894,25 @@ impl Utf8Buffer {
     }
 
     /// Number of rows (`offsets.len() - 1`).
+    #[inline(always)]
     pub fn len(&self) -> usize {
         self.offsets.len().saturating_sub(1)
     }
 
     /// True when `len() == 0`.
+    #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
     /// Row offsets (`len + 1` elements).
+    #[inline(always)]
     pub fn offsets(&self) -> &[u32] {
         &self.offsets
     }
 
     /// Contiguous UTF-8 bytes as `&str`.
+    #[inline(always)]
     pub fn bytes(&self) -> &str {
         &self.bytes
     }
@@ -1070,6 +1096,15 @@ impl BinaryBuffer {
         Ok(Self { offsets, bytes })
     }
 
+    pub(crate) fn from_monotonic_parts(offsets: Vec<u32>, bytes: Vec<u8>) -> Self {
+        debug_assert_eq!(offsets.first().copied(), Some(0));
+        debug_assert_eq!(
+            offsets.last().copied().map(|o| o as usize),
+            Some(bytes.len())
+        );
+        Self { offsets, bytes }
+    }
+
     /// Builds from an iterator of byte slices.
     pub fn try_from_slices<'a>(
         values: impl IntoIterator<Item = &'a [u8]>,
@@ -1099,21 +1134,25 @@ impl BinaryBuffer {
     }
 
     /// Number of rows.
+    #[inline(always)]
     pub fn len(&self) -> usize {
         self.offsets.len().saturating_sub(1)
     }
 
     /// True when `len() == 0`.
+    #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
     /// Row offsets (`len + 1` elements).
+    #[inline(always)]
     pub fn offsets(&self) -> &[u32] {
         &self.offsets
     }
 
     /// Contiguous raw bytes.
+    #[inline(always)]
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
@@ -1298,13 +1337,13 @@ impl FixedBinaryBuffer {
     }
 
     /// Element width in bytes.
-    #[inline]
+    #[inline(always)]
     pub fn width(&self) -> u32 {
         self.width
     }
 
     /// Number of rows.
-    #[inline]
+    #[inline(always)]
     pub fn len(&self) -> usize {
         if self.width == 0 {
             return 0;
@@ -1313,13 +1352,13 @@ impl FixedBinaryBuffer {
     }
 
     /// True when `len() == 0`.
-    #[inline]
+    #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.bytes.is_empty()
     }
 
     /// Underlying flat byte slice.
-    #[inline]
+    #[inline(always)]
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
@@ -2004,7 +2043,7 @@ impl fmt::Debug for DecodedFlat {
 
 impl DecodedFlat {
     /// Logical row count.
-    #[inline]
+    #[inline(always)]
     pub fn len(&self) -> usize {
         match self {
             Self::Null(n) => *n,
@@ -2048,6 +2087,7 @@ impl DecodedFlat {
     }
 
     /// True when `len() == 0`.
+    #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -2830,28 +2870,31 @@ impl DecodedFlatColumn {
     }
 
     /// Underlying flat values buffer.
+    #[inline(always)]
     pub fn data(&self) -> &DecodedFlat {
         &self.data
     }
 
     /// Optional validity bitmap (`1` = valid, `0` = null).
-    #[inline]
+    #[inline(always)]
     pub fn nulls(&self) -> Option<&Bitmap> {
         self.nulls.as_ref()
     }
 
     /// Row count.
-    #[inline]
+    #[inline(always)]
     pub fn len(&self) -> usize {
         self.data.len()
     }
 
     /// True when `len() == 0`.
+    #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.data.is_empty()
     }
 
     /// True if at least one row in `0..len` is null.
+    #[inline(always)]
     pub fn has_nulls(&self) -> bool {
         if matches!(self.data, DecodedFlat::Null(n) if n > 0) {
             return true;
@@ -2860,7 +2903,7 @@ impl DecodedFlatColumn {
     }
 
     /// True iff `row < self.len()` and that row is null.
-    #[inline]
+    #[inline(always)]
     pub fn is_null(&self, row: usize) -> bool {
         if row >= self.len() {
             return false;
@@ -4820,21 +4863,25 @@ impl DecodedDictColumn {
     }
 
     /// Dictionary values table.
+    #[inline(always)]
     pub fn values(&self) -> &Arc<DecodedFlatColumn> {
         &self.values
     }
 
     /// Dictionary codes (one per row).
+    #[inline(always)]
     pub fn codes(&self) -> &[u32] {
         &self.codes
     }
 
     /// Optional code-level validity bitmap (`1` = valid, `0` = null).
+    #[inline(always)]
     pub fn nulls(&self) -> Option<&Bitmap> {
         self.nulls.as_ref()
     }
 
     /// True iff `self.nulls.is_some()` or any referenced dictionary entry is null.
+    #[inline(always)]
     pub fn has_nulls(&self) -> bool {
         self.nulls.is_some()
             || (self.values.has_nulls()
@@ -4842,6 +4889,7 @@ impl DecodedDictColumn {
     }
 
     /// True iff `row < self.len()` and either code is null or `values.is_null(codes[row])`.
+    #[inline(always)]
     pub fn is_null(&self, row: usize) -> bool {
         if row >= self.codes.len() {
             return false;
@@ -4853,11 +4901,13 @@ impl DecodedDictColumn {
     }
 
     /// Row count (`codes.len()`).
+    #[inline(always)]
     pub fn len(&self) -> usize {
         self.codes.len()
     }
 
     /// True when `len() == 0`.
+    #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.codes.is_empty()
     }
@@ -4953,6 +5003,7 @@ impl DecodedRleColumn {
     }
 
     /// One value per run (null runs encoded via `values.nulls()`).
+    #[inline(always)]
     pub fn values(&self) -> &Arc<DecodedFlatColumn> {
         &self.values
     }
@@ -4963,6 +5014,7 @@ impl DecodedRleColumn {
     }
 
     /// True if any run is null.
+    #[inline(always)]
     pub fn has_nulls(&self) -> bool {
         self.values.has_nulls()
     }
@@ -4994,11 +5046,13 @@ impl DecodedRleColumn {
     }
 
     /// Logical row count.
+    #[inline(always)]
     pub fn len(&self) -> usize {
         self.run_ends.last().copied().unwrap_or(0) as usize
     }
 
     /// True when `len() == 0`.
+    #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -5132,6 +5186,7 @@ impl DecodedColumn {
     }
 
     /// Logical row count.
+    #[inline(always)]
     pub fn len(&self) -> usize {
         match self {
             Self::Flat(f) => f.len(),
@@ -5142,11 +5197,13 @@ impl DecodedColumn {
     }
 
     /// True when `len() == 0`.
+    #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
     /// True if at least one row in `0..len` is null.
+    #[inline(always)]
     pub fn has_nulls(&self) -> bool {
         match self {
             Self::Flat(f) => f.has_nulls(),
@@ -5157,6 +5214,7 @@ impl DecodedColumn {
     }
 
     /// True iff `row < self.len()` and that row is null.
+    #[inline(always)]
     pub fn is_null(&self, row: usize) -> bool {
         match self {
             Self::Flat(f) => f.is_null(row),

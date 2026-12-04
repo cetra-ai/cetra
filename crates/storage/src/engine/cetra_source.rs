@@ -571,6 +571,7 @@ impl CetraSource {
             )
         })
         .map_err(|e| map_statam_err(&self.suspects, file.id, e))?;
+        drop(reader);
 
         let mut out_batches: Vec<Batch> = Vec::new();
         let mut dict_cache = crate::format_io::convert::FormatDictCache::default();

@@ -714,15 +714,10 @@ pub(crate) fn encode_varlen_child_block(
     Ok((enc, null_count_u32))
 }
 
-/// Decodes a `COL_FLAG_IS_VARLEN_CHILD` mini-block using `expected_item_count` from its
-/// parent `ShreddedListHeader`.
-pub(crate) fn decode_varlen_child_block(
-    raw_body: &[u8],
+pub(crate) fn validate_varlen_child_block_entry(
     entry: &BlockEntry,
     dt: &PhysicalType,
-    expected_item_count: usize,
-    file_dict: Option<&FileDict>,
-) -> Result<DecodedColumn, FormatError> {
+) -> Result<(), FormatError> {
     validate_block_entry_flags(entry, dt)?;
     dt.validate(MAX_NESTING_DEPTH)?;
     if entry.null_count != 0 {
@@ -738,6 +733,19 @@ pub(crate) fn decode_varlen_child_block(
             reason: "unexpected shredded header encoding on varlen leaf child",
         });
     }
+    Ok(())
+}
+
+/// Decodes a `COL_FLAG_IS_VARLEN_CHILD` mini-block using `expected_item_count` from its
+/// parent `ShreddedListHeader`.
+pub(crate) fn decode_varlen_child_block(
+    raw_body: &[u8],
+    entry: &BlockEntry,
+    dt: &PhysicalType,
+    expected_item_count: usize,
+    file_dict: Option<&FileDict>,
+) -> Result<DecodedColumn, FormatError> {
+    validate_varlen_child_block_entry(entry, dt)?;
     if entry.encoding == Encoding::ConstNull {
         if !raw_body.is_empty() {
             return Err(FormatError::Corrupt {
@@ -835,21 +843,7 @@ pub(crate) fn decode_varlen_child_block_take(
     file_dict: Option<&FileDict>,
     indices: &[usize],
 ) -> Result<DecodedColumn, FormatError> {
-    validate_block_entry_flags(entry, dt)?;
-    dt.validate(MAX_NESTING_DEPTH)?;
-    if entry.null_count != 0 {
-        return Err(FormatError::Corrupt {
-            reason: "varlen child BlockEntry must have null_count == 0",
-        });
-    }
-    if matches!(
-        entry.encoding,
-        Encoding::StructEncoded | Encoding::ShreddedListHeader
-    ) {
-        return Err(FormatError::Corrupt {
-            reason: "unexpected shredded header encoding on varlen leaf child",
-        });
-    }
+    validate_varlen_child_block_entry(entry, dt)?;
     if entry.encoding == Encoding::ConstNull {
         if !raw_body.is_empty() {
             return Err(FormatError::Corrupt {

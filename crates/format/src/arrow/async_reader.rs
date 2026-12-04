@@ -320,6 +320,8 @@ mod tests {
     };
     use crate::async_io::{AsyncInMemoryPackResolver, AsyncSliceReader};
     use crate::format::MAX_LOGICAL_COLUMNS;
+    #[cfg(feature = "object_store")]
+    use crate::format_pack_uuid;
     use crate::hooks::MemoryBudget;
     use crate::payload::pack::{ChunkPackBuilder, PackWriteOptions};
     use crate::reader::{
@@ -327,7 +329,7 @@ mod tests {
     };
     use crate::{
         AtomicCancelFlag, CetraWriter, EmbeddedPackOptions, FixedMemoryBudget, PackMode,
-        SliceReader, WriteOptions, WriteProfile, format_pack_uuid, record_batch_to_decoded_batch,
+        SliceReader, WriteOptions, WriteProfile, record_batch_to_decoded_batch,
     };
 
     #[derive(Clone, Copy)]

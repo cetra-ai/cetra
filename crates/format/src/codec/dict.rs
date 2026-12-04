@@ -48,7 +48,7 @@ impl std::hash::Hasher for FastSliceHasher {
 use crate::bitmap::Bitmap;
 use crate::column::{
     BinaryBuffer, DecodedColumn, DecodedDictColumn, DecodedFlat, DecodedFlatColumn,
-    FixedBinaryBuffer, RawUtf8Buffer,
+    FixedBinaryBuffer, Utf8Buffer,
 };
 #[cfg(feature = "write")]
 use crate::format::compress_guarded;
@@ -418,7 +418,7 @@ impl FileDict {
                 }
                 let data_bytes = raw_body[offsets_bytes..].to_vec();
                 if kind_tag == 0 {
-                    DecodedFlat::Utf8(RawUtf8Buffer::try_new(offsets, data_bytes)?.validate_utf8()?)
+                    DecodedFlat::Utf8(Utf8Buffer::try_new(offsets, data_bytes)?)
                 } else {
                     DecodedFlat::Binary(BinaryBuffer::try_new(offsets, data_bytes)?)
                 }
@@ -735,7 +735,7 @@ fn build_flat_from_slices(
                 bytes.extend_from_slice(s);
                 offsets.push(bytes.len() as u32);
             }
-            DecodedFlat::Utf8(RawUtf8Buffer::try_new(offsets, bytes)?.validate_utf8()?)
+            DecodedFlat::Utf8(Utf8Buffer::try_new(offsets, bytes)?)
         }
         DictValueKind::Binary => {
             let mut offsets = Vec::with_capacity(slices.len() + 1);
@@ -1786,22 +1786,25 @@ fn materialize_selected_from_dict(
 ) -> Result<DecodedFlatColumn, FormatError> {
     let mut out_nulls = Bitmap::new_zeroed(row_count);
     let data = match dict_values.data() {
-        DecodedFlat::Utf8(_) | DecodedFlat::Utf8Raw(_) => {
-            let (dict_offs, dict_bytes) =
-                dict_values
-                    .data()
-                    .as_utf8_raw_parts()
-                    .ok_or(FormatError::SchemaMismatch {
-                        reason: "unsupported dictionary value data type",
-                    })?;
-            let (offsets, bytes) = materialize_varlen_selected(
-                dict_offs,
-                dict_bytes,
+        DecodedFlat::Utf8(u) => {
+            let (offsets, bytes) = materialize_utf8_selected(
+                u.offsets(),
+                u.bytes(),
                 row_count,
                 selected_pairs,
                 &mut out_nulls,
             )?;
-            DecodedFlat::Utf8(RawUtf8Buffer::try_new(offsets, bytes)?.validate_utf8()?)
+            DecodedFlat::Utf8(Utf8Buffer::from_monotonic_parts(offsets, bytes))
+        }
+        DecodedFlat::Utf8Raw(u) => {
+            let (offsets, bytes) = materialize_varlen_selected(
+                u.offsets(),
+                u.bytes(),
+                row_count,
+                selected_pairs,
+                &mut out_nulls,
+            )?;
+            DecodedFlat::Utf8(Utf8Buffer::try_new(offsets, bytes)?)
         }
         DecodedFlat::Binary(b) => {
             let (offsets, bytes) = materialize_varlen_selected(
@@ -1811,7 +1814,7 @@ fn materialize_selected_from_dict(
                 selected_pairs,
                 &mut out_nulls,
             )?;
-            DecodedFlat::Binary(BinaryBuffer::try_new(offsets, bytes)?)
+            DecodedFlat::Binary(BinaryBuffer::from_monotonic_parts(offsets, bytes))
         }
         DecodedFlat::FixedSizeBinary(v) => {
             let w = v.width() as usize;
@@ -1826,12 +1829,38 @@ fn materialize_selected_from_dict(
                 });
             }
             let mut out = vec![0u8; bytes];
-            for &(row, code) in selected_pairs {
-                let entry = v.get(code as usize).ok_or(FormatError::Corrupt {
-                    reason: "dict code out of bounds",
-                })?;
-                out[row * w..(row + 1) * w].copy_from_slice(entry);
-                let _ = out_nulls.set(row, true);
+            if w == 8 {
+                let src_chunks = v.bytes().as_chunks::<8>().0;
+                let dst_chunks = out.as_chunks_mut::<8>().0;
+                for &(row, code) in selected_pairs {
+                    let Some(&src) = src_chunks.get(code as usize) else {
+                        return Err(FormatError::Corrupt {
+                            reason: "dict code out of bounds",
+                        });
+                    };
+                    dst_chunks[row] = src;
+                    let _ = out_nulls.set(row, true);
+                }
+            } else if w == 16 {
+                let src_chunks = v.bytes().as_chunks::<16>().0;
+                let dst_chunks = out.as_chunks_mut::<16>().0;
+                for &(row, code) in selected_pairs {
+                    let Some(&src) = src_chunks.get(code as usize) else {
+                        return Err(FormatError::Corrupt {
+                            reason: "dict code out of bounds",
+                        });
+                    };
+                    dst_chunks[row] = src;
+                    let _ = out_nulls.set(row, true);
+                }
+            } else {
+                for &(row, code) in selected_pairs {
+                    let entry = v.get(code as usize).ok_or(FormatError::Corrupt {
+                        reason: "dict code out of bounds",
+                    })?;
+                    out[row * w..(row + 1) * w].copy_from_slice(entry);
+                    let _ = out_nulls.set(row, true);
+                }
             }
             DecodedFlat::FixedSizeBinary(FixedBinaryBuffer::try_new(v.width(), out)?)
         }
@@ -1847,6 +1876,56 @@ fn materialize_selected_from_dict(
         Some(out_nulls)
     };
     DecodedFlatColumn::try_new(data, nulls_opt)
+}
+
+fn materialize_utf8_selected(
+    dict_offsets: &[u32],
+    dict_str: &str,
+    row_count: usize,
+    selected_pairs: &[(usize, u32)],
+    out_nulls: &mut Bitmap,
+) -> Result<(Vec<u32>, String), FormatError> {
+    let mut total_bytes = 0usize;
+    for &(_, code) in selected_pairs {
+        let idx = code as usize;
+        if idx + 1 >= dict_offsets.len() {
+            return Err(FormatError::Corrupt {
+                reason: "dict code out of bounds",
+            });
+        }
+        let item_len = (dict_offsets[idx + 1] - dict_offsets[idx]) as usize;
+        total_bytes = total_bytes
+            .checked_add(item_len)
+            .ok_or(FormatError::BoundsExceeded {
+                reason: "materialized dict byte length overflow",
+            })?;
+        if total_bytes > MAX_BLOCK_RAW_BYTES {
+            return Err(FormatError::BoundsExceeded {
+                reason: "materialized dict bytes exceed MAX_BLOCK_RAW_BYTES",
+            });
+        }
+    }
+
+    let mut out_offsets = Vec::with_capacity(row_count + 1);
+    out_offsets.push(0u32);
+    let mut out_bytes = String::with_capacity(total_bytes);
+    for &(row, code) in selected_pairs {
+        let cur_off = out_bytes.len() as u32;
+        if out_offsets.len() <= row {
+            out_offsets.resize(row + 1, cur_off);
+        }
+        let idx = code as usize;
+        let start = dict_offsets[idx] as usize;
+        let end = dict_offsets[idx + 1] as usize;
+        out_bytes.push_str(&dict_str[start..end]);
+        let _ = out_nulls.set(row, true);
+        out_offsets.push(out_bytes.len() as u32);
+    }
+    let tail_off = out_bytes.len() as u32;
+    if out_offsets.len() < row_count + 1 {
+        out_offsets.resize(row_count + 1, tail_off);
+    }
+    Ok((out_offsets, out_bytes))
 }
 
 fn materialize_varlen_selected(
@@ -1994,7 +2073,6 @@ pub(crate) fn materialize_from_dict(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::column::Utf8Buffer;
 
     fn assert_dict_selected_parity(
         body: &[u8],

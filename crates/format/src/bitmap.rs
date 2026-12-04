@@ -128,7 +128,7 @@ impl Bitmap {
     }
 
     /// Raw backing words.
-    #[inline]
+    #[inline(always)]
     pub fn words(&self) -> &[u64] {
         &self.words
     }
@@ -148,18 +148,19 @@ impl Bitmap {
     }
 
     /// Total number of bits.
-    #[inline]
+    #[inline(always)]
     pub fn len(&self) -> usize {
         self.len
     }
 
     /// True when `len == 0`.
+    #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
 
     /// Returns bit at `idx` (`false` if out of bounds).
-    #[inline]
+    #[inline(always)]
     pub fn get(&self, idx: usize) -> bool {
         if idx >= self.len {
             return false;
@@ -169,7 +170,7 @@ impl Bitmap {
 
     /// Sets bit `idx`; returns `Err(FormatError::BoundsExceeded { reason: "bitmap index out of bounds" })`
     /// when `idx >= len`.
-    #[inline]
+    #[inline(always)]
     pub fn set(&mut self, idx: usize, value: bool) -> Result<(), FormatError> {
         if idx >= self.len {
             return Err(FormatError::BoundsExceeded {
@@ -210,6 +211,7 @@ impl Bitmap {
     }
 
     /// True if all `len` bits are `0`.
+    #[inline]
     pub fn all_zeros(&self) -> bool {
         if self.len == 0 {
             return true;
@@ -294,6 +296,7 @@ impl Bitmap {
     }
 
     /// Iterates indices of all set bits in ascending order.
+    #[inline]
     pub fn iter_ones(&self) -> impl Iterator<Item = usize> + '_ {
         BitmapIter {
             bitmap: self,
@@ -319,6 +322,7 @@ struct BitmapIter<'a> {
 impl Iterator for BitmapIter<'_> {
     type Item = usize;
 
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         while self.current_word == 0 {
             self.word_idx += 1;
