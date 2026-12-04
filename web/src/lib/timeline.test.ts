@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   barGeometry,
   clampView,
+  costlySpans,
   formatTick,
   labelPlacement,
   panBy,
@@ -253,3 +254,31 @@ function isNice(step: number): boolean {
   const base = step / 10 ** exponent;
   return [1, 2, 2.5, 5].some((nice) => Math.abs(base - nice) < 1e-6);
 }
+
+describe("costlySpans", () => {
+  const span = (id: string, depth: number, cost?: number) => ({
+    depth,
+    span: { span_id: id, ...(cost === undefined ? {} : { cost_total: cost }) },
+  });
+
+  it("flags a cost above 20 % of the trace, never the root, boundary excluded", () => {
+    const spans = [
+      span("root", 0, 0.5),
+      span("big", 1, 0.3),
+      span("edge", 1, 0.2),
+      span("small", 2, 0.01),
+      span("tool", 2),
+    ];
+    expect(costlySpans(spans, 1)).toEqual(new Set(["big"]));
+  });
+
+  it("keeps only the three largest", () => {
+    const spans = [0.21, 0.25, 0.3, 0.22].map((cost, i) => span(`s${i}`, 1, cost));
+    expect(costlySpans(spans, 1)).toEqual(new Set(["s2", "s1", "s3"]));
+  });
+
+  it("flags nothing without a trace cost", () => {
+    expect(costlySpans([span("a", 1, 1)], undefined)).toEqual(new Set());
+    expect(costlySpans([span("a", 1, 1)], 0)).toEqual(new Set());
+  });
+});

@@ -33,6 +33,7 @@ import { matchesBinding } from "@/lib/shortcuts";
 import {
   barGeometry,
   clampView,
+  costlySpans,
   panBy,
   selfTimes,
   slowSpans,
@@ -230,6 +231,7 @@ export function TreeGrid({
     () => slowSpans(spans, self, timeWindow.endNs - timeWindow.startNs),
     [spans, self, timeWindow],
   );
+  const costlyIds = useMemo(() => costlySpans(spans, trace.cost_total), [spans, trace.cost_total]);
   const selectedIndex = spans.findIndex((row) => row.span.span_id === selectedSpanId);
   const needleQuery = query.trim().toLowerCase();
 
@@ -709,6 +711,7 @@ export function TreeGrid({
                 const span = row.span;
                 const guide = guides[item.index];
                 const slow = slowIds.has(span.span_id);
+                const costly = costlyIds.has(span.span_id);
                 const selected = span.span_id === selectedSpanId;
                 const expandable = hasChildren(ends, spanIndex);
                 const isCollapsed = displayCollapsed.has(span.span_id);
@@ -816,19 +819,25 @@ export function TreeGrid({
                             >
                               {formatDuration(span.duration_ns)}
                             </div>
+                          ) : metric === "cost" ? (
+                            <div
+                              key={metric}
+                              role="gridcell"
+                              data-costly={costly ? "true" : undefined}
+                              className={`text-caption ${cn(
+                                "num truncate px-2 font-mono",
+                                costly ? "font-medium text-status-warn" : "text-muted-foreground",
+                              )}`}
+                            >
+                              {span.cost_total === undefined ? "" : formatCost(span.cost_total)}
+                            </div>
                           ) : (
                             <div
                               key={metric}
                               role="gridcell"
                               className="num truncate px-2 font-mono text-caption text-muted-foreground"
                             >
-                              {metric === "tokens"
-                                ? showTokens
-                                  ? formatTokens(span.total_tokens)
-                                  : ""
-                                : span.cost_total === undefined
-                                  ? ""
-                                  : formatCost(span.cost_total)}
+                              {showTokens ? formatTokens(span.total_tokens) : ""}
                             </div>
                           ),
                         )}

@@ -16,6 +16,7 @@ with an `### Upgrade notes` section (https://cetra.sh/docs/self-hosting/upgrade/
 
 - Background loops restart after a panic, counted in `cetra_task_restarts_total`.
 - Hovering the red error dot of a span in the trace tree shows its error message.
+- The trace tree shows a span's cost in amber when it is more than 20% of the trace's cost (at most three spans), the way slow durations are.
 - A Demo org in every account's org switcher: four sample projects you can explore and edit in the browser; changes reset on reload (D-C-35).
 - A project's slug can be changed in its settings until an API key is created for it; the project read answers `slug_changeable` to project admins (D-FR-6).
 - Every new organization comes with its first project, named Default unless you name it, so it opens on that project's traces.

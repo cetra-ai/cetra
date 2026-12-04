@@ -364,3 +364,51 @@ it("shows only the given metric columns", () => {
   render(gridElement(false, ["cost"]));
   expect(screen.getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["Name", "Cost"]);
 });
+
+it("shows a span's cost in amber when it is most of the trace's cost", () => {
+  const spans = [
+    SPANS[0],
+    {
+      depth: 1,
+      detached: false,
+      span: {
+        ...SPANS[0]?.span,
+        span_id: "s2",
+        parent_span_id: "s1",
+        name: "big",
+        cost_total: 0.3,
+      },
+    },
+    {
+      depth: 1,
+      detached: false,
+      span: {
+        ...SPANS[0]?.span,
+        span_id: "s3",
+        parent_span_id: "s1",
+        name: "small",
+        cost_total: 0.01,
+      },
+    },
+  ] as Schema<"TreeSpan">[];
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ProjectProvider
+        value={{ org: "acme", project: "support-bot", ref: "p1", data: {} as Schema<"Project"> }}
+      >
+        <TreeGrid
+          spans={spans}
+          trace={{ ...TRACE, cost_total: 0.31 }}
+          selectedSpanId="s1"
+          onSelectSpan={() => {}}
+          mode="tree"
+          onMode={() => {}}
+          timeline={false}
+          metricOrder={["cost"]}
+        />
+      </ProjectProvider>
+    </QueryClientProvider>,
+  );
+  const costly = screen.getAllByRole("gridcell").filter((cell) => cell.dataset.costly === "true");
+  expect(costly.map((cell) => cell.textContent)).toEqual(["$0.30"]);
+});
