@@ -1,5 +1,6 @@
 //! File metadata (`CetraFileMeta`), tail parsing, bounds validation, and lazy index caches.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::ops::Range;
@@ -438,7 +439,8 @@ pub(crate) struct CetraOpenPrefix {
     pub(crate) hot_tail_start: u64,
     /// The `tail_start` passed to `cetra_open_prefix` (the finish step slices `tail` relative to it).
     pub(crate) tail_start: u64,
-    /// `Some(hot_tail_start..file_len - POSTSCRIPT_LEN as u64)` iff `tail.len() < ps.hot_tail_len as usize`.
+    /// `Some(hot_tail_start..tail_start)` iff `tail.len() < ps.hot_tail_len as usize`
+    /// (the missing prefix of the stored Hot Tail body not already captured in `tail`).
     pub(crate) body_range: Option<Range<u64>>,
 }
 
@@ -509,7 +511,7 @@ pub(crate) fn cetra_open_prefix(
         }
     }
     let body_range = if tail.len() < ps.hot_tail_len as usize {
-        Some(hot_tail_start..file_len - POSTSCRIPT_LEN as u64)
+        Some(hot_tail_start..tail_start)
     } else {
         None
     };
@@ -521,9 +523,10 @@ pub(crate) fn cetra_open_prefix(
     })
 }
 
-/// Selects the stored hot tail body (from `tail` when `prefix.body_range` is `None`, else from
-/// `body`), then runs the CRC, decompression, schema, directory, bounds and `inline_lazy` steps in
-/// order and returns the [`CetraFileMeta`].
+/// Selects the stored hot tail body (from `tail` when `prefix.body_range` is `None`, else
+/// stitching `body` — the missing prefix `[hot_tail_start..tail_start)` — with the non-postscript
+/// prefix of `tail`), then runs the CRC, decompression, schema, directory, bounds and
+/// `inline_lazy` steps in order and returns the [`CetraFileMeta`].
 ///
 /// A `body` that does not match `prefix.body_range` (missing, or present when not needed) is an
 /// open-machine misuse and returns `Corrupt { reason: "open machine misuse" }`.
@@ -537,7 +540,7 @@ pub(crate) fn cetra_open_finish(
     let hot_tail_start = prefix.hot_tail_start;
     let tail_start = prefix.tail_start;
     let stored_body_len = (ps.hot_tail_len as usize) - POSTSCRIPT_LEN;
-    let stored_body: &[u8] = match (&prefix.body_range, body) {
+    let stored_body: Cow<'_, [u8]> = match (&prefix.body_range, body) {
         (None, None) => {
             let start =
                 tail.len()
@@ -545,15 +548,40 @@ pub(crate) fn cetra_open_finish(
                     .ok_or(FormatError::Corrupt {
                         reason: "open machine misuse",
                     })?;
-            &tail[start..start + stored_body_len]
+            Cow::Borrowed(&tail[start..start + stored_body_len])
         }
-        (Some(_), Some(owned)) => {
-            if owned.len() != stored_body_len {
+        (Some(body_range), Some(missing_prefix)) => {
+            if body_range.start != hot_tail_start
+                || body_range.end != tail_start
+                || tail.len() < POSTSCRIPT_LEN
+            {
+                return Err(FormatError::Corrupt {
+                    reason: "open machine misuse",
+                });
+            }
+            let expected_missing = usize::try_from(tail_start.saturating_sub(hot_tail_start))
+                .map_err(|_| FormatError::BoundsExceeded {
+                    reason: "hot tail prefix exceeds usize",
+                })?;
+            if missing_prefix.len() != expected_missing {
                 return Err(FormatError::Corrupt {
                     reason: "short follow-up read on hot tail body",
                 });
             }
-            owned
+            let tail_body = &tail[..tail.len() - POSTSCRIPT_LEN];
+            if missing_prefix.len().checked_add(tail_body.len()) != Some(stored_body_len) {
+                return Err(FormatError::Corrupt {
+                    reason: "open machine misuse",
+                });
+            }
+            if tail_body.is_empty() {
+                Cow::Borrowed(missing_prefix)
+            } else {
+                let mut stitched = Vec::with_capacity(stored_body_len);
+                stitched.extend_from_slice(missing_prefix);
+                stitched.extend_from_slice(tail_body);
+                Cow::Owned(stitched)
+            }
         }
         _ => {
             return Err(FormatError::Corrupt {
@@ -566,7 +594,7 @@ pub(crate) fn cetra_open_finish(
         file_len,
         hot_tail_start,
         ps,
-        stored_body,
+        stored_body.as_ref(),
         Some((tail_start, tail_start, tail)),
     )
 }

@@ -1459,6 +1459,76 @@ pub(crate) mod tests {
 
     #[cfg(feature = "write")]
     #[test]
+    fn open_machine_two_get_fetches_only_missing_prefix_without_overlap() {
+        let bytes = small_cetra_bytes();
+        let file_len = bytes.len() as u64;
+        let reader = SliceReader::new(bytes.clone());
+
+        let (ranges_1get, open_1get) = drive(&reader, None);
+        assert_eq!(ranges_1get.len(), 1);
+        let hot_tail_len = open_1get.meta.postscript.hot_tail_len;
+        let hot_tail_start = open_1get.meta.hot_tail_start;
+        assert!(
+            hot_tail_len as usize > POSTSCRIPT_LEN + 64,
+            "expected hot_tail_len > POSTSCRIPT_LEN + 64, got {hot_tail_len}"
+        );
+
+        let hint = POSTSCRIPT_LEN as u32 + 32;
+        let tail_start = file_len - u64::from(hint);
+        let (ranges_2get, open_2get) = drive(&reader, Some(hint));
+        assert_eq!(ranges_2get.len(), 2);
+        assert_eq!(ranges_2get[0], tail_start..file_len);
+        assert_eq!(ranges_2get[1], hot_tail_start..tail_start);
+        assert_eq!(ranges_2get[1].end, ranges_2get[0].start);
+        let total_read: u64 = ranges_2get.iter().map(|r| r.end - r.start).sum();
+        assert_eq!(total_read, u64::from(hot_tail_len));
+        assert_same_meta(&open_1get.meta, &open_2get.meta);
+
+        // Error path: 1 byte short on Wave 2.
+        let mut m = OpenMachine::new(file_len, Some(hint)).unwrap();
+        let w1 = match m.poll().unwrap() {
+            OpenStep::NeedRange(r) => r,
+            OpenStep::Done(_) => panic!("expected wave 1"),
+        };
+        m.feed(reader.read_range(w1).unwrap()).unwrap();
+        let w2 = match m.poll().unwrap() {
+            OpenStep::NeedRange(r) => r,
+            OpenStep::Done(_) => panic!("expected wave 2"),
+        };
+        let w2_bytes = reader.read_range(w2).unwrap();
+        let err = m.feed(w2_bytes.slice(..w2_bytes.len() - 1)).unwrap_err();
+        assert!(matches!(
+            err,
+            FormatError::Corrupt {
+                reason: "short follow-up read on hot tail body"
+            }
+        ));
+
+        // Error path: flipping a byte in the cached Hot Tail suffix triggers ChecksumMismatch.
+        let mut corrupt = bytes;
+        corrupt[tail_start as usize + 1] ^= 0xFF;
+        let corrupt_reader = SliceReader::new(corrupt);
+        let mut m = OpenMachine::new(file_len, Some(hint)).unwrap();
+        let w1 = match m.poll().unwrap() {
+            OpenStep::NeedRange(r) => r,
+            OpenStep::Done(_) => panic!("expected wave 1"),
+        };
+        m.feed(corrupt_reader.read_range(w1).unwrap()).unwrap();
+        let w2 = match m.poll().unwrap() {
+            OpenStep::NeedRange(r) => r,
+            OpenStep::Done(_) => panic!("expected wave 2"),
+        };
+        let err = m.feed(corrupt_reader.read_range(w2).unwrap()).unwrap_err();
+        assert!(matches!(
+            err,
+            FormatError::ChecksumMismatch {
+                context: "hot tail"
+            }
+        ));
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
     fn open_machine_errors_and_state_transitions() {
         let bytes = small_cetra_bytes();
         let file_len = bytes.len() as u64;

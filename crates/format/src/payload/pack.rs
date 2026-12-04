@@ -1,5 +1,6 @@
 //! Immutable content-addressed `.ctpk` chunk pack builder and reader.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 #[cfg(feature = "write")]
@@ -199,7 +200,7 @@ const DICT_MAX_SAMPLE_SLICE: usize = 2_048;
 #[cfg(feature = "write")]
 const MAX_PENDING_RAW_BYTES: usize = 32 * 1024 * 1024;
 /// Default tail prefetch size for `.ctpk` chunk packs (256 KiB), capturing TOC + dict + edge table + trigram section in 1 GET.
-const PACK_DEFAULT_TAIL_HINT: u32 = 256 * 1024;
+pub(crate) const PACK_DEFAULT_TAIL_HINT: u32 = 256 * 1024;
 /// Maximum `.ctpk` file length (`4 MiB`) eligible for the adaptive remote `384 KiB` tail prefetch.
 const PACK_REMOTE_ADAPTIVE_TAIL_MAX_FILE_LEN: u64 = 4 * 1024 * 1024;
 /// Adaptive tail prefetch size (`384 KiB`) used on remote readers for small `.ctpk` packs (`<= 4 MiB`).
@@ -2579,7 +2580,8 @@ pub(crate) struct PackOpenPrefix {
     pub(crate) data_end: u64,
     /// The `Vec<(u64, u64)>` returned by `validate_trailer_sections(&ps, data_end)`.
     pub(crate) trailer_sections: Vec<(u64, u64)>,
-    /// `Some(data_end..data_end + toc_stored_len - PACK_POSTSCRIPT_LEN)` iff `tail.len() < ps.toc_stored_len`.
+    /// `Some(data_end..tail_start)` iff `tail.len() < ps.toc_stored_len as usize`
+    /// (the missing prefix of the stored TOC body not already captured in `tail`).
     pub(crate) body_range: Option<Range<u64>>,
 }
 
@@ -2634,9 +2636,8 @@ pub(crate) fn pack_open_prefix(
     }
 
     let trailer_sections = validate_trailer_sections(&ps, data_end)?;
-    let toc_body_stored_len = (ps.toc_stored_len as usize) - PACK_POSTSCRIPT_LEN;
     let body_range = if tail.len() < ps.toc_stored_len as usize {
-        Some(data_end..data_end + toc_body_stored_len as u64)
+        Some(data_end..tail_start)
     } else {
         None
     };
@@ -2648,10 +2649,11 @@ pub(crate) fn pack_open_prefix(
     })
 }
 
-/// Selects the TOC body (from `tail`, or from `body` when `prefix.body_range` is set), runs the CRC,
-/// decompression and directory parse in order, then builds the [`OpenedPackToc`]: the inline
-/// sections are zero-copy slices of `tail`, and `tail` is retained iff
-/// `is_remote && tail_start < data_end && tail.len() <= MAX_RETAINED_TAIL_BYTES`.
+/// Selects the TOC body (from `tail`, or by stitching `body` — the missing prefix
+/// `[data_end..tail_start)` — with the non-postscript prefix of `tail` when `prefix.body_range` is
+/// set), runs the CRC, decompression and directory parse in order, then builds the
+/// [`OpenedPackToc`]: the inline sections are zero-copy slices of `tail`, and `tail` is retained
+/// iff `is_remote && tail_start < data_end && tail.len() <= MAX_RETAINED_TAIL_BYTES`.
 ///
 /// A `body` that does not match `prefix.body_range` is an open-machine misuse and returns
 /// `Corrupt { reason: "open machine misuse" }`.
@@ -2666,32 +2668,57 @@ pub(crate) fn pack_open_finish(
     let ps = prefix.ps;
     let data_end = prefix.data_end;
     let toc_body_stored_len = (ps.toc_stored_len as usize) - PACK_POSTSCRIPT_LEN;
-    let toc_body: &[u8] = match (&prefix.body_range, body) {
-        (None, None) => {
-            let start =
-                tail.len()
-                    .checked_sub(ps.toc_stored_len as usize)
-                    .ok_or(FormatError::Corrupt {
+    let toc_body: Cow<'_, [u8]> =
+        match (&prefix.body_range, body) {
+            (None, None) => {
+                let start = tail.len().checked_sub(ps.toc_stored_len as usize).ok_or(
+                    FormatError::Corrupt {
                         reason: "open machine misuse",
+                    },
+                )?;
+                Cow::Borrowed(&tail[start..start + toc_body_stored_len])
+            }
+            (Some(body_range), Some(missing_prefix)) => {
+                if body_range.start != data_end
+                    || body_range.end != tail_start
+                    || tail.len() < PACK_POSTSCRIPT_LEN
+                {
+                    return Err(FormatError::Corrupt {
+                        reason: "open machine misuse",
+                    });
+                }
+                let expected_missing = usize::try_from(tail_start.saturating_sub(data_end))
+                    .map_err(|_| FormatError::BoundsExceeded {
+                        reason: "pack TOC prefix exceeds usize",
                     })?;
-            &tail[start..start + toc_body_stored_len]
-        }
-        (Some(_), Some(owned)) => {
-            if owned.len() != toc_body_stored_len {
+                if missing_prefix.len() != expected_missing {
+                    return Err(FormatError::Corrupt {
+                        reason: "short read on pack TOC body",
+                    });
+                }
+                let tail_body = &tail[..tail.len() - PACK_POSTSCRIPT_LEN];
+                if missing_prefix.len().checked_add(tail_body.len()) != Some(toc_body_stored_len) {
+                    return Err(FormatError::Corrupt {
+                        reason: "open machine misuse",
+                    });
+                }
+                if tail_body.is_empty() {
+                    Cow::Borrowed(missing_prefix)
+                } else {
+                    let mut stitched = Vec::with_capacity(toc_body_stored_len);
+                    stitched.extend_from_slice(missing_prefix);
+                    stitched.extend_from_slice(tail_body);
+                    Cow::Owned(stitched)
+                }
+            }
+            _ => {
                 return Err(FormatError::Corrupt {
-                    reason: "short read on pack TOC body",
+                    reason: "open machine misuse",
                 });
             }
-            owned
-        }
-        _ => {
-            return Err(FormatError::Corrupt {
-                reason: "open machine misuse",
-            });
-        }
-    };
+        };
 
-    if crc32c::crc32c(toc_body) != ps.toc_crc32c {
+    if crc32c::crc32c(toc_body.as_ref()) != ps.toc_crc32c {
         return Err(FormatError::ChecksumMismatch {
             context: "pack TOC",
         });
@@ -2706,11 +2733,12 @@ pub(crate) fn pack_open_finish(
         Codec::None
     };
     let toc_raw = decompress_checked(
-        toc_body,
+        toc_body.as_ref(),
         toc_codec,
         ps.toc_raw_len as usize,
         MAX_HOT_TAIL_BYTES,
     )?;
+    drop(toc_body);
 
     let frame_count = ps.frame_count as usize;
     let chunk_count = ps.chunk_count as usize;
@@ -12386,5 +12414,107 @@ pub(crate) mod tests {
                 assert_eq!(bytes.as_ref(), &file[start..end]);
             }
         }
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn pack_open_machine_two_get_fetches_only_missing_prefix_without_overlap() {
+        let mut pb = ChunkPackBuilder::new(
+            [0x31u8; 16],
+            PackWriteOptions {
+                codec: test_codec(),
+                enable_trigram_skip: false,
+                compress_toc_lz4: false,
+                ..PackWriteOptions::default()
+            },
+        );
+        for i in 0..32u32 {
+            pb.intern_chunk(format!("pack-open-two-get-chunk-{i:04}-payload").as_bytes())
+                .unwrap();
+        }
+        let mut bytes = Vec::new();
+        pb.finish(&mut bytes).unwrap();
+        let file_len = bytes.len() as u64;
+        let ps = PackPostscript::decode(&bytes[bytes.len() - PACK_POSTSCRIPT_LEN..]).unwrap();
+        assert!(
+            ps.toc_stored_len as usize > PACK_POSTSCRIPT_LEN + 64,
+            "expected toc_stored_len > PACK_POSTSCRIPT_LEN + 64, got {}",
+            ps.toc_stored_len
+        );
+        let data_end = file_len - u64::from(ps.toc_stored_len);
+        let hint = PACK_POSTSCRIPT_LEN as u32 + 32;
+        let tail_start = file_len - u64::from(hint);
+
+        let drive = |reader: &dyn RangeReader,
+                     tail_hint: Option<u32>|
+         -> (Vec<Range<u64>>, OpenedPackToc) {
+            let mut m =
+                PackOpenMachine::new(reader.file_len(), reader.is_remote(), tail_hint).unwrap();
+            let mut ranges = Vec::new();
+            loop {
+                match m.poll().unwrap() {
+                    PackOpenStep::NeedRange(r) => {
+                        ranges.push(r.clone());
+                        m.feed(reader.read_range(r).unwrap()).unwrap();
+                    }
+                    PackOpenStep::Done(opened) => return (ranges, opened),
+                }
+            }
+        };
+
+        let reader = SliceReader::new(bytes.clone());
+        let (ranges_1get, opened_1get) = drive(&reader, None);
+        assert_eq!(ranges_1get.len(), 1);
+
+        let (ranges_2get, opened_2get) = drive(&reader, Some(hint));
+        assert_eq!(ranges_2get.len(), 2);
+        assert_eq!(ranges_2get[0], tail_start..file_len);
+        assert_eq!(ranges_2get[1], data_end..tail_start);
+        assert_eq!(ranges_2get[1].end, ranges_2get[0].start);
+        let total_read: u64 = ranges_2get.iter().map(|r| r.end - r.start).sum();
+        assert_eq!(total_read, u64::from(ps.toc_stored_len));
+        assert_eq!(*opened_2get.toc, *opened_1get.toc);
+
+        // Error path: 1 byte short on Wave 2.
+        let mut m = PackOpenMachine::new(file_len, false, Some(hint)).unwrap();
+        let w1 = match m.poll().unwrap() {
+            PackOpenStep::NeedRange(r) => r,
+            PackOpenStep::Done(_) => panic!("expected wave 1"),
+        };
+        m.feed(reader.read_range(w1).unwrap()).unwrap();
+        let w2 = match m.poll().unwrap() {
+            PackOpenStep::NeedRange(r) => r,
+            PackOpenStep::Done(_) => panic!("expected wave 2"),
+        };
+        let w2_bytes = reader.read_range(w2).unwrap();
+        let err = m.feed(w2_bytes.slice(..w2_bytes.len() - 1)).unwrap_err();
+        assert!(matches!(
+            err,
+            FormatError::Corrupt {
+                reason: "short read on pack TOC body"
+            }
+        ));
+
+        // Error path: flipping a byte in the cached TOC suffix triggers ChecksumMismatch on stitched CRC.
+        let mut corrupt = bytes;
+        corrupt[tail_start as usize + 1] ^= 0xFF;
+        let corrupt_reader = SliceReader::new(corrupt);
+        let mut m = PackOpenMachine::new(file_len, false, Some(hint)).unwrap();
+        let w1 = match m.poll().unwrap() {
+            PackOpenStep::NeedRange(r) => r,
+            PackOpenStep::Done(_) => panic!("expected wave 1"),
+        };
+        m.feed(corrupt_reader.read_range(w1).unwrap()).unwrap();
+        let w2 = match m.poll().unwrap() {
+            PackOpenStep::NeedRange(r) => r,
+            PackOpenStep::Done(_) => panic!("expected wave 2"),
+        };
+        let err = m.feed(corrupt_reader.read_range(w2).unwrap()).unwrap_err();
+        assert!(matches!(
+            err,
+            FormatError::ChecksumMismatch {
+                context: "pack TOC"
+            }
+        ));
     }
 }

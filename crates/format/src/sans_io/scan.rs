@@ -598,20 +598,23 @@ impl SubstringBatch {
     }
 }
 
-/// The spans of `spans` that have at least one byte missing from `staged`, each returned whole.
-/// A span with a missing byte is requested in one GET, as `fetch_coalesced_blocks` does: cutting
-/// it around bytes staged earlier (lazy indexes, an earlier wave) would split one GET into several.
+/// The spans of `spans` that have at least one byte missing from `staged`.
+///
+/// A span with several missing pieces is requested whole (cutting around bytes staged earlier
+/// would split one GET into several). A span with exactly one missing piece requests only that
+/// uncovered piece, so bytes already in the retained tail or an earlier wave are not downloaded
+/// a second time (matching `TailCachedReader` and `TakeRowsMachine::cetra_need`).
 fn spans_with_missing_bytes(
     staged: &StagedRangeReader,
     spans: &[Range<u64>],
 ) -> Result<Vec<Range<u64>>, FormatError> {
     let mut wanted = Vec::with_capacity(spans.len());
     for span in spans {
-        if !staged
-            .missing_subranges(std::slice::from_ref(span))?
-            .is_empty()
-        {
-            wanted.push(span.clone());
+        let missing = staged.missing_subranges(std::slice::from_ref(span))?;
+        match missing.as_slice() {
+            [] => {}
+            [single] => wanted.push(single.clone()),
+            _ => wanted.push(span.clone()),
         }
     }
     Ok(wanted)
@@ -1368,8 +1371,8 @@ impl ScanMachine {
         }
         let (coalesced, _) =
             plan_coalesced_blocks(raw, self.is_remote, self.staged_cetra.retained_tail_start())?;
-        // A coalesced span with any missing byte is requested whole, as `fetch_coalesced_blocks`
-        // does. Cutting it around bytes staged earlier (lazy indexes) would split one GET into two.
+        // A coalesced span with several missing pieces is requested whole, while a span with one
+        // missing piece is trimmed to that piece so retained-tail bytes are not re-downloaded.
         let spans = spans_with_missing_bytes(&self.staged_cetra, &coalesced)?;
         if spans.is_empty() {
             return Ok(None);
@@ -1386,7 +1389,7 @@ impl ScanMachine {
 
     /// The pending wave that stages `ranges` (`.cetra` coordinates) in the staged `.cetra` reader,
     /// or `None` when every byte is staged (the `.cetra` half of `pack_spans_wave`). A range with
-    /// any missing byte is requested whole, as `cetra_wave` does.
+    /// one missing piece is trimmed to that piece; multiple missing pieces are requested whole.
     fn cetra_spans_wave(&self, ranges: &[Range<u64>]) -> Result<Option<Pending>, FormatError> {
         let spans = spans_with_missing_bytes(&self.staged_cetra, ranges)?;
         if spans.is_empty() {
@@ -3847,7 +3850,7 @@ impl ScanMachine {
         let Some((staged, _)) = self.staged_packs.get_open(pack_id) else {
             return Err(FormatError::MissingPack { pack_id });
         };
-        // Each span with a missing byte is requested whole (one GET per span, as `cetra_wave`).
+        // Spans with one missing piece trim to that piece; multi-gap spans are requested whole.
         let whole = spans_with_missing_bytes(&staged, spans)?;
         if whole.is_empty() {
             return Ok(None);
@@ -6370,6 +6373,35 @@ mod tests {
                 .cetra_spans_wave(std::slice::from_ref(&span))
                 .unwrap()
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn spans_with_missing_bytes_trims_single_gap_and_keeps_multi_gap_whole() {
+        let staged =
+            StagedRangeReader::new(100, false, Some((80, Bytes::from(vec![0u8; 20])))).unwrap();
+        // Single gap overlapping the retained tail trims to the uncovered prefix.
+        assert_eq!(
+            spans_with_missing_bytes(&staged, std::slice::from_ref(&(40..100))).unwrap(),
+            vec![40..80]
+        );
+        // Fully covered by the retained tail yields empty.
+        assert!(
+            spans_with_missing_bytes(&staged, std::slice::from_ref(&(85..100)))
+                .unwrap()
+                .is_empty()
+        );
+        // Staging an interior range creates two missing pieces (20..40 and 60..80), so 20..100
+        // is requested whole instead of splitting into 2 GETs.
+        staged
+            .insert_ranges(
+                std::slice::from_ref(&(40..60)),
+                vec![Bytes::from(vec![1u8; 20])],
+            )
+            .unwrap();
+        assert_eq!(
+            spans_with_missing_bytes(&staged, std::slice::from_ref(&(20..100))).unwrap(),
+            vec![20..100]
         );
     }
 
