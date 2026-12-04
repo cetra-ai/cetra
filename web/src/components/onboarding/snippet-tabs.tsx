@@ -1,5 +1,6 @@
 import { CopyButton } from "@/components/copy-button";
 import {
+  envSnippet,
   otelSnippet,
   PLACEHOLDER_KEY,
   pythonSnippet,
@@ -9,11 +10,22 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 const TABS = [
-  { id: "otel", label: "OTel env vars", snippet: otelSnippet },
-  { id: "python", label: "Python", snippet: pythonSnippet },
-  { id: "typescript", label: "TypeScript", snippet: typescriptSnippet },
-  { id: "vercel", label: "Vercel AI SDK", snippet: vercelSnippet },
+  { id: "otel", label: "OTel env vars", env: otelSnippet, code: undefined },
+  { id: "python", label: "Python", env: envSnippet, code: pythonSnippet },
+  { id: "typescript", label: "TypeScript", env: envSnippet, code: typescriptSnippet },
+  { id: "vercel", label: "Vercel AI SDK", env: envSnippet, code: vercelSnippet },
 ] as const;
+
+function SnippetBlock({ value, label }: { value: string; label: string }) {
+  return (
+    <div className="relative rounded-md border bg-muted/40">
+      <div className="absolute top-2 right-2">
+        <CopyButton value={value} label={label} />
+      </div>
+      <pre className="overflow-auto p-3 pr-10 font-mono text-caption whitespace-pre">{value}</pre>
+    </div>
+  );
+}
 
 export function SnippetTabs({
   origin,
@@ -31,21 +43,15 @@ export function SnippetTabs({
           </TabsTrigger>
         ))}
       </TabsList>
-      {TABS.map((tab) => {
-        const snippet = tab.snippet(origin, apiKey);
-        return (
-          <TabsContent key={tab.id} value={tab.id}>
-            <div className="relative rounded-md border bg-muted/40">
-              <div className="absolute top-2 right-2">
-                <CopyButton value={snippet} label={tab.label} />
-              </div>
-              <pre className="overflow-auto p-3 pr-10 font-mono text-caption whitespace-pre">
-                {snippet}
-              </pre>
-            </div>
-          </TabsContent>
-        );
-      })}
+      {TABS.map((tab) => (
+        <TabsContent key={tab.id} value={tab.id} className="flex flex-col gap-2">
+          <SnippetBlock
+            value={tab.env(origin, apiKey)}
+            label={tab.id === "otel" ? tab.label : `${tab.label} environment`}
+          />
+          {tab.code ? <SnippetBlock value={tab.code()} label={`${tab.label} code`} /> : null}
+        </TabsContent>
+      ))}
     </Tabs>
   );
 }

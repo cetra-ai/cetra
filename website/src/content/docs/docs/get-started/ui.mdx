@@ -8,6 +8,8 @@ import uiWorkspace from "../../../../assets/screenshots/ui-workspace.png";
 
 The cetra UI is organized around the workflow of shipping an LLM app: observe traffic, monitor failures, evaluate quality, and query raw data. A new organization comes with its first project and opens directly on its traces; after that, cetra returns you to the last project you opened in each organization.
 
+A project with no traces opens on its first screen until the first trace arrives. **Connect your app** gives the `npx @cetra-ai/cli@latest init` command for that project, **Copy prompt for your coding agent** (see the [quickstart](/docs/get-started/quickstart/)), the [Langfuse](/docs/integrations/from-langfuse/) and [Laminar](/docs/integrations/from-laminar/) migration guides, and **Manual setup**: **Create a secret key**, while the project has no key, and snippets that read the key from environment variables. Running `init` and creating a key need the project admin role. Beside it, or below it on a narrow screen, **Explore the Demo org** opens a sample project. After the setup page, the same screen shows the project's new secret key once.
+
 <Screenshot src={uiWorkspace} label="Workspace · Support bot" alt="The cetra workspace showing the left navigation sidebar, top breadcrumb bar with ingestion dot and command palette, and the traces list." />
 
 ## Workspace layout

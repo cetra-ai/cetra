@@ -59,6 +59,23 @@ Add cetra tracing to this app.
 5. Tell me what you changed, and give me this link: <TRACES_URL>
 ```
 
+### Or start from the app
+
+A project with no traces shows **Copy prompt for your coding agent** on its traces page. That prompt asks the agent to run `init` for you, with the server and the project filled in, and then to follow the prompt that `init` prints:
+
+```text
+Add cetra tracing to this app.
+
+1. Run this in the app's directory:
+   npx @cetra-ai/cli@latest init --url <SERVER_URL> --project <ORG>/<PROJECT>
+   It waits until I approve it in my browser, for up to 15 minutes: run it in the background or with a long timeout, and read its output. If no browser page opened, give me the URL and the code it prints.
+2. When it ends, it prints a prompt for you. Follow it.
+
+Never paste the API key into code or chat.
+```
+
+You approve the sign-in in your browser; the agent does the rest. The prompt holds no key.
+
 <details>
 <summary>What <code>init</code> writes</summary>
 

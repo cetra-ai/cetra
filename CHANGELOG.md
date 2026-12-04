@@ -19,6 +19,7 @@ with an `### Upgrade notes` section (https://cetra.sh/docs/self-hosting/upgrade/
 - A Demo org in every account's org switcher: four sample projects you can explore and edit in the browser; changes reset on reload (D-C-35).
 - A project's slug can be changed in its settings until an API key is created for it; the project read answers `slug_changeable` to project admins (D-FR-6).
 - Every new organization comes with its first project, named Default unless you name it, so it opens on that project's traces.
+- A project with no traces opens on a first screen with two paths: connect your app with `npx @cetra-ai/cli@latest init` or a prompt for your coding agent, or explore the Demo org. Project admins can create an ingest-only key there, and the links for switching from Langfuse or Laminar are on it.
 
 ### Changed
 
@@ -29,6 +30,7 @@ with an `### Upgrade notes` section (https://cetra.sh/docs/self-hosting/upgrade/
 - The UI's Content-Security-Policy allows `blob:` media (`media-src 'self' blob:`), for the Demo org's images and audio (D-C-35).
 - `POST /api/v1/orgs` accepts `project_name` and answers the new org with its first `project`.
 - The control plane's org creation adds a random suffix to a taken slug and answers 503 `slug_unavailable` when it finds none; the membership lookup returns each org's name.
+- The snippets on the empty traces page, the setup screen and the API key dialog set the key through environment variables and no longer put it in code.
 
 ### Removed
 

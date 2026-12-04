@@ -21,6 +21,7 @@ import { renderApp } from "@/test/render";
 import { recordUrls } from "@/test/requests";
 import tracesFixture from "../../../../../../fixtures/api/responses/traces.json";
 import queuesFixture from "../../../../../../fixtures/api/static/annotation-queues.json";
+import apiKeyCreated from "../../../../../../fixtures/api/static/api-key-created.json";
 import projectFixture from "../../../../../../fixtures/api/static/project.json";
 
 const FIRST = "a1000000000000000000000000000006";
@@ -679,7 +680,7 @@ it("the saved views menu sits in the breadcrumb", async () => {
   expect(await within(crumb).findByRole("button", { name: "Default view" })).toBeInTheDocument();
 });
 
-it("shows onboarding snippets when the project has no traces", async () => {
+it("shows the first screen when the project has no traces", async () => {
   savedViewHandlers([]);
   server.use(
     http.get("/api/v1/projects/:project/traces", () =>
@@ -687,44 +688,111 @@ it("shows onboarding snippets when the project has no traces", async () => {
     ),
   );
   await renderApp("/acme/support-bot/traces");
-  expect(await screen.findByRole("tab", { name: "OTel env vars" })).toBeInTheDocument();
-  const endpoint = `${window.location.origin}/v1/traces`;
-  expect(screen.getByText(endpoint, { exact: false })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "Connect your app" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Send your first trace" })).toBeInTheDocument();
   expect(screen.getByText("Waiting for the first trace…")).toBeInTheDocument();
-  expect(screen.getByText("Create a secret key in Settings → API keys")).toBeInTheDocument();
+  expect(
+    screen.getByText(
+      `npx @cetra-ai/cli@latest init --url ${window.location.origin} --project acme/support-bot`,
+    ),
+  ).toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "Explore the Demo org" })).not.toBeInTheDocument();
+});
+
+it("copies the OTel snippet from Manual setup", async () => {
+  savedViewHandlers([]);
+  server.use(
+    http.get("/api/v1/projects/:project/traces", () =>
+      HttpResponse.json({ data: [], next_cursor: null }),
+    ),
+  );
+  const { user } = await renderApp("/acme/support-bot/traces");
+  await user.click(await screen.findByText("Manual setup"));
   const writeText = stubClipboard();
-  fireEvent.click(screen.getByRole("button", { name: "Copy OTel env vars" }));
+  await user.click(screen.getByRole("button", { name: "Copy OTel env vars" }));
   await waitFor(() => {
     expect(writeText).toHaveBeenCalledWith(otelSnippet(window.location.origin));
   });
 });
 
-it("links admins to the API keys page from onboarding", async () => {
+it("asks members to get an admin to connect the app", async () => {
   savedViewHandlers([]);
   server.use(
     http.get("/api/v1/projects/:project/traces", () =>
       HttpResponse.json({ data: [], next_cursor: null }),
     ),
+    projectAs("member"),
   );
   await renderApp("/acme/support-bot/traces");
-  expect(
-    await screen.findByRole("link", { name: "Create a secret key in Settings → API keys" }),
-  ).toHaveAttribute("href", "/acme/support-bot/settings/api-keys");
+  expect(await screen.findByText("Ask a project admin to connect the app.")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Copy init command" })).toBeNull();
 });
 
-it("asks members to get a key from an admin", async () => {
+it("keeps a created key while the probe refetches", async () => {
+  savedViewHandlers([]);
+  let holding = false;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  server.use(
+    http.get("/api/v1/projects/:project/traces", async () => {
+      if (holding) {
+        await gate;
+      }
+      return HttpResponse.json({ data: [], next_cursor: null });
+    }),
+    http.get("/api/v1/projects/:project/api-keys", () =>
+      HttpResponse.json({ data: [], next_cursor: null }),
+    ),
+    http.post("/api/v1/projects/:project/api-keys", () =>
+      HttpResponse.json(apiKeyCreated, { status: 201 }),
+    ),
+  );
+  const { queryClient, user } = await renderApp("/acme/support-bot/traces");
+  await screen.findByRole("heading", { name: "Connect your app" });
+  await user.click(screen.getByText("Manual setup"));
+  await user.click(await screen.findByRole("button", { name: "Create a secret key" }));
+  expect(await screen.findByLabelText("Secret key")).toHaveValue(apiKeyCreated.secret);
+
+  holding = true;
+  void queryClient.invalidateQueries({
+    queryKey: traceProbeOptions("acme", "support-bot").queryKey,
+  });
+  expect(await screen.findByRole("status", { name: "Loading traces" })).toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "Connect your app" })).not.toBeInTheDocument();
+
+  release();
+  expect(await screen.findByRole("heading", { name: "Connect your app" })).toBeInTheDocument();
+  expect(screen.getByLabelText("Secret key")).toHaveValue(apiKeyCreated.secret);
+  expect(screen.getByText("Manual setup").closest("details")).toHaveAttribute("open");
+});
+
+it("does not show a key created for another project", async () => {
   savedViewHandlers([]);
   server.use(
     http.get("/api/v1/projects/:project/traces", () =>
       HttpResponse.json({ data: [], next_cursor: null }),
     ),
-    http.get("/api/v1/projects/:project", () =>
-      HttpResponse.json({ ...projectFixture, role: "member" }),
+    http.get("/api/v1/projects/:project/api-keys", () =>
+      HttpResponse.json({ data: [], next_cursor: null }),
+    ),
+    http.post("/api/v1/projects/:project/api-keys", () =>
+      HttpResponse.json(apiKeyCreated, { status: 201 }),
     ),
   );
-  await renderApp("/acme/support-bot/traces");
-  expect(await screen.findByText("Ask a project admin for a secret key")).toBeInTheDocument();
-  expect(screen.queryByRole("link", { name: /API keys/ })).toBeNull();
+  const { router, user } = await renderApp("/acme/support-bot/traces");
+  await screen.findByRole("heading", { name: "Connect your app" });
+  await user.click(screen.getByText("Manual setup"));
+  await user.click(await screen.findByRole("button", { name: "Create a secret key" }));
+  expect(await screen.findByLabelText("Secret key")).toHaveValue(apiKeyCreated.secret);
+
+  await router.navigate({
+    to: "/$org/$project/traces",
+    params: { org: "acme", project: "code-agent" },
+  });
+  expect(await screen.findByRole("heading", { name: "Connect your app" })).toBeInTheDocument();
+  expect(screen.queryByLabelText("Secret key")).toBeNull();
 });
 
 it("clears a filter and shows onboarding when nothing is left", async () => {
