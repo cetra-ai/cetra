@@ -774,7 +774,8 @@ export function FirstTraceNotice(): ReactNode;
     gcTime: 0,
     retry: false,
     refetchOnWindowFocus: true,
-    refetchInterval: waitingPollMs(),
+    // A 401 stops the interval at once, before the effect below marks it stopped.
+    refetchInterval: (query) => (query.state.data?.kind === "unauthorized" ? false : waitingPollMs()),
   });
 ```
 
