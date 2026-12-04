@@ -244,6 +244,7 @@ fn run_suite() -> BenchResult<()> {
     let md = render_markdown_report(
         scale.label(),
         &machine_summary(),
+        queries::simulated_s3_summary(),
         &write_rows,
         &query_rows,
         &gates,

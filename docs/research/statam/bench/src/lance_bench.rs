@@ -15,7 +15,7 @@ use arrow_array_58::{
     TimestampNanosecondArray as TimestampNanosecondArray58, UInt32Array as UInt32Array58,
 };
 use bytes::Bytes;
-use cetra_statam::{RangeReader, SimulatedS3Config};
+use cetra_format::SimulatedS3Config;
 use futures::stream::{BoxStream, StreamExt, TryStreamExt};
 use lance_core::cache::LanceCache;
 use lance_core::datatypes::Schema as LanceSchema;

@@ -34,14 +34,13 @@ use arrow_array_60::Array as Array60;
 use arrow_array_60::cast::AsArray as AsArray60;
 use arrow_array_60::{ListArray as ListArray60, MapArray as MapArray60};
 use bytes::Bytes;
-use cetra_column::{
-    Batch, Bitmap, Column, DataType as ColType, Field as ColField, FlatColumn, FlatData, MapData,
-    Schema as ColSchema, Utf8Data,
-};
-use cetra_statam::{
-    ChunkPackBuilder, ChunkPackReader, CoalesceMode, IdLookup, InMemoryPackResolver, MapReadMode,
-    PackResolver, PackWriteOptions, Predicate as StatamPred, RangeReader, ScanRequest,
-    SimulatedS3Config, SliceReader, StatamReader, StatamWriter, SubstringQuery, TableKind,
+use cetra_format::{
+    AsyncCetraReader, AsyncPackResolver, AsyncRangeReader, Bitmap, CetraReader, CetraWriter,
+    ChunkPackBuilder, ChunkPackReader, CoalesceMode, DecodedBatch, DecodedColumn, DecodedFlat,
+    DecodedFlatColumn, FormatField as ColField, FormatSchema as ColSchema, IdLookup,
+    InMemoryPackResolver, MapReadMode, MapUtf8Buffer, PackResolver, PackWriteOptions,
+    PhysicalType as ColType, Predicate as StatamPred, RangeReader, RawUtf8Buffer, ScanRequest,
+    SimulatedS3Config, SliceReader, SubstringQuery, TimeUnit as ColTimeUnit, Utf8Buffer,
     WriteOptions, WriteProfile, ZonePred, ZoneValue,
 };
 use flate2::read::GzDecoder;
@@ -82,8 +81,8 @@ use statam_bench7::queries::{
     PACK_ID, SimS3PackResolver, check_parity, measure_local_async_ms, measure_local_ms,
 };
 use statam_bench7::real_s3::{
-    BenchS3ParquetAsyncReader, BenchS3Reader, RealS3Mode, run_s3_adaptive, s3_only_mode,
-    sim_s3_header_summary,
+    BenchS3ParquetAsyncReader, BenchS3Reader, RealS3Mode, async_reader_mode, run_s3_adaptive,
+    s3_only_mode, sim_s3_header_summary,
 };
 use statam_bench7::report::{QueryBenchRow, WriteBenchRow, format_kib};
 use statam_bench7::s3_parquet::{find_leaf_idx, open_parquet_async_builder};
@@ -399,7 +398,7 @@ fn write_generic_strata(
 
 #[allow(clippy::too_many_arguments)]
 fn write_generic_statam(
-    batch: &Batch,
+    batch: &DecodedBatch,
     profile: WriteProfile,
     sort_cols: &[u16],
     bloom_cols: &[&str],
@@ -416,7 +415,7 @@ fn write_generic_statam(
     }
     let mut pb = use_pack.then(|| ChunkPackBuilder::new(PACK_ID, pack_opts));
 
-    let mut opts = WriteOptions::for_table(TableKind::Generic, profile);
+    let mut opts = WriteOptions::new(profile);
     opts.sort_cols = sort_cols.to_vec();
     opts.bloom_cols = bloom_cols.iter().map(|&s| s.to_owned()).collect();
     opts.hot_bloom_col = hot_bloom_col.map(str::to_owned);
@@ -434,7 +433,7 @@ fn write_generic_statam(
     }
 
     let mut buf = Vec::new();
-    let mut w = StatamWriter::new(
+    let mut w = CetraWriter::new(
         std::io::Cursor::new(&mut buf),
         Arc::clone(batch.schema()),
         opts,
@@ -461,7 +460,7 @@ fn write_generic_statam(
 }
 
 fn dump_statam_breakdown(statam_bytes: &Bytes, pack_bytes: Option<&Bytes>) -> BenchResult<()> {
-    let reader = StatamReader::open(Arc::new(SliceReader::new(statam_bytes.clone())), None)?;
+    let reader = CetraReader::open(Arc::new(SliceReader::new(statam_bytes.clone())), None)?;
     let meta = reader.meta();
     let mut by_enc: BTreeMap<String, (usize, u64, u64)> = BTreeMap::new();
     let mut by_col: Vec<(String, u64, u64, usize)> = Vec::new();
@@ -538,7 +537,11 @@ fn dump_statam_breakdown(statam_bytes: &Bytes, pack_bytes: Option<&Bytes>) -> Be
             .map(|f| u64::from(f.stored_len))
             .sum();
         let frame_raw: u64 = pack.toc().frames.iter().map(|f| u64::from(f.raw_len)).sum();
-        let hash_bytes = u64::from(ps.chunk_count) * 16;
+        let hash_bytes = if ps.hash_table_off != 0 {
+            u64::from(ps.chunk_count) * 16
+        } else {
+            0
+        };
         eprintln!(
             "[STATAM_STATS] .stpk={} KiB | frames={} chunks={} | frame_data={} KiB (raw {} KiB) | hash_tbl={} KiB | edge_tbl={} KiB | trigram={} KiB | posting={} KiB | dict={} KiB | toc={} KiB",
             pb.len() / 1024,
@@ -1405,9 +1408,17 @@ async fn execute_vortex_scan(
     execute_vortex_scan_with_post(session, file, proj_expr, filter_opt, post).await
 }
 
-fn execute_statam_scan(reader: &StatamReader, req: &ScanRequest) -> BenchResult<usize> {
+fn execute_statam_scan(reader: &CetraReader, req: &ScanRequest) -> BenchResult<usize> {
     let batches = reader.scan(req)?;
-    Ok(batches.iter().map(Batch::num_rows).sum())
+    Ok(batches.iter().map(DecodedBatch::num_rows).sum())
+}
+
+async fn execute_statam_scan_async(
+    reader: &AsyncCetraReader,
+    req: &ScanRequest,
+) -> BenchResult<usize> {
+    let batches = reader.scan(req.clone()).await?;
+    Ok(batches.iter().map(DecodedBatch::num_rows).sum())
 }
 
 fn extract_str_at<'a>(arr: &'a dyn Array, idx: usize) -> Option<&'a str> {
@@ -1734,7 +1745,7 @@ async fn run_statam_bench_query(
                 None
             };
             let local_reader =
-                StatamReader::open(Arc::new(SliceReader::new(bytes.clone())), warm_pack)?;
+                CetraReader::open(Arc::new(SliceReader::new(bytes.clone())), warm_pack)?;
             let (m, med, p95) =
                 measure_local_ms(|| execute_statam_scan(&local_reader, req), warm_runs)?;
             (Some(m), med, p95)
@@ -1745,6 +1756,7 @@ async fn run_statam_bench_query(
         let s3_resolver = s3_pack
             .as_ref()
             .map(|ps3| Arc::new(SimS3PackResolver::new(PACK_ID, Arc::clone(ps3))));
+        let use_async = async_reader_mode();
 
         let (s3_matched, s3_gets, s3_bytes, s3_ms) = run_s3_adaptive(|| {
             let s3_file = Arc::clone(&s3_file);
@@ -1760,12 +1772,24 @@ async fn run_statam_bench_query(
                 if let Some(res) = &s3_resolver {
                     res.reset_opened();
                 }
-                let pack_dyn = s3_resolver
-                    .as_ref()
-                    .map(|r| Arc::clone(r) as Arc<dyn PackResolver>);
-                let s3_reader =
-                    StatamReader::open(Arc::clone(&s3_file) as Arc<dyn RangeReader>, pack_dyn)?;
-                let m = execute_statam_scan(&s3_reader, req)?;
+                let m = if use_async {
+                    let pack_dyn = s3_resolver
+                        .as_ref()
+                        .map(|r| Arc::clone(r) as Arc<dyn AsyncPackResolver>);
+                    let s3_reader = AsyncCetraReader::open(
+                        Arc::clone(&s3_file) as Arc<dyn AsyncRangeReader>,
+                        pack_dyn,
+                    )
+                    .await?;
+                    execute_statam_scan_async(&s3_reader, req).await?
+                } else {
+                    let pack_dyn = s3_resolver
+                        .as_ref()
+                        .map(|r| Arc::clone(r) as Arc<dyn PackResolver>);
+                    let s3_reader =
+                        CetraReader::open(Arc::clone(&s3_file) as Arc<dyn RangeReader>, pack_dyn)?;
+                    execute_statam_scan(&s3_reader, req)?
+                };
                 let mut gets = s3_file.counters().gets;
                 let mut s3_bytes = s3_file.counters().bytes_from_s3;
                 let mut s3_ms = s3_file.simulated_latency_ms();
@@ -2148,11 +2172,11 @@ async fn run_clickbench_suite(
     };
     let statam_l0_local = statam_l0
         .as_ref()
-        .map(|b| StatamReader::open(Arc::new(SliceReader::new(b.clone())), None))
+        .map(|b| CetraReader::open(Arc::new(SliceReader::new(b.clone())), None))
         .transpose()?;
     let statam_l1_local = statam_l1
         .as_ref()
-        .map(|b| StatamReader::open(Arc::new(SliceReader::new(b.clone())), None))
+        .map(|b| CetraReader::open(Arc::new(SliceReader::new(b.clone())), None))
         .transpose()?;
 
     for &qname in &queries {
@@ -2399,15 +2423,25 @@ async fn run_clickbench_suite(
             };
 
             let s3_file = BenchS3Reader::from_bytes(bytes.clone(), s3_cfg);
+            let use_async = async_reader_mode();
             let (s3_matched, s3_gets, s3_bytes, s3_ms) = run_s3_adaptive(|| {
                 let s3_file = Arc::clone(&s3_file);
                 let req = &req;
                 async move {
                     s3_file.evict_all();
                     s3_file.reset_counters();
-                    let s3_reader =
-                        StatamReader::open(Arc::clone(&s3_file) as Arc<dyn RangeReader>, None)?;
-                    let m = execute_statam_scan(&s3_reader, req)?;
+                    let m = if use_async {
+                        let s3_reader = AsyncCetraReader::open(
+                            Arc::clone(&s3_file) as Arc<dyn AsyncRangeReader>,
+                            None,
+                        )
+                        .await?;
+                        execute_statam_scan_async(&s3_reader, req).await?
+                    } else {
+                        let s3_reader =
+                            CetraReader::open(Arc::clone(&s3_file) as Arc<dyn RangeReader>, None)?;
+                        execute_statam_scan(&s3_reader, req)?
+                    };
                     Ok((
                         m,
                         s3_file.counters().gets,
@@ -3166,11 +3200,11 @@ async fn run_row_filter_suite(
     };
     let statam_l0_local = statam_l0
         .as_ref()
-        .map(|b| StatamReader::open(Arc::new(SliceReader::new(b.clone())), None))
+        .map(|b| CetraReader::open(Arc::new(SliceReader::new(b.clone())), None))
         .transpose()?;
     let statam_l1_local = statam_l1
         .as_ref()
-        .map(|b| StatamReader::open(Arc::new(SliceReader::new(b.clone())), None))
+        .map(|b| CetraReader::open(Arc::new(SliceReader::new(b.clone())), None))
         .transpose()?;
 
     for &(qname, filter_col, filter_idx, filter_val) in &patterns {
@@ -3437,15 +3471,25 @@ async fn run_row_filter_suite(
             };
 
             let s3_file = BenchS3Reader::from_bytes(bytes.clone(), s3_cfg);
+            let use_async = async_reader_mode();
             let (s3_matched, s3_gets, s3_bytes, s3_ms) = run_s3_adaptive(|| {
                 let s3_file = Arc::clone(&s3_file);
                 let req = &req;
                 async move {
                     s3_file.evict_all();
                     s3_file.reset_counters();
-                    let s3_reader =
-                        StatamReader::open(Arc::clone(&s3_file) as Arc<dyn RangeReader>, None)?;
-                    let m = execute_statam_scan(&s3_reader, req)?;
+                    let m = if use_async {
+                        let s3_reader = AsyncCetraReader::open(
+                            Arc::clone(&s3_file) as Arc<dyn AsyncRangeReader>,
+                            None,
+                        )
+                        .await?;
+                        execute_statam_scan_async(&s3_reader, req).await?
+                    } else {
+                        let s3_reader =
+                            CetraReader::open(Arc::clone(&s3_file) as Arc<dyn RangeReader>, None)?;
+                        execute_statam_scan(&s3_reader, req)?
+                    };
                     Ok((
                         m,
                         s3_file.counters().gets,
@@ -3840,11 +3884,11 @@ async fn run_random_access_suite(
     };
     let statam_l0_local = statam_l0
         .as_ref()
-        .map(|b| StatamReader::open(Arc::new(SliceReader::new(b.clone())), None))
+        .map(|b| CetraReader::open(Arc::new(SliceReader::new(b.clone())), None))
         .transpose()?;
     let statam_l1_local = statam_l1
         .as_ref()
-        .map(|b| StatamReader::open(Arc::new(SliceReader::new(b.clone())), None))
+        .map(|b| CetraReader::open(Arc::new(SliceReader::new(b.clone())), None))
         .transpose()?;
 
     for &(qname, indices) in &cases {
@@ -4002,9 +4046,9 @@ async fn run_random_access_suite(
             let (Some(bytes), Some(local_reader)) = (bytes_opt, local_opt) else {
                 continue;
             };
-            let execute_take = |reader: &StatamReader| -> BenchResult<usize> {
+            let execute_take = |reader: &CetraReader| -> BenchResult<usize> {
                 let batches = reader.take_rows(indices, None, read_threads)?;
-                Ok(batches.iter().map(Batch::num_rows).sum())
+                Ok(batches.iter().map(DecodedBatch::num_rows).sum())
             };
             let (local_matched_opt, local_ms, local_p95_ms) = if s3_only {
                 (None, 0.0, 0.0)
@@ -4015,14 +4059,29 @@ async fn run_random_access_suite(
 
             let s3_file = BenchS3Reader::from_bytes(bytes.clone(), s3_cfg);
             let execute_take_ref = &execute_take;
+            let use_async = async_reader_mode();
             let (s3_matched, s3_gets, s3_bytes, s3_ms) = run_s3_adaptive(|| {
                 let s3_file = Arc::clone(&s3_file);
                 async move {
                     s3_file.evict_all();
                     s3_file.reset_counters();
-                    let s3_reader =
-                        StatamReader::open(Arc::clone(&s3_file) as Arc<dyn RangeReader>, None)?;
-                    let m = execute_take_ref(&s3_reader)?;
+                    let m = if use_async {
+                        let s3_reader = AsyncCetraReader::open(
+                            Arc::clone(&s3_file) as Arc<dyn AsyncRangeReader>,
+                            None,
+                        )
+                        .await?;
+                        let take_req = ScanRequest {
+                            read_threads,
+                            ..ScanRequest::default()
+                        };
+                        let batches = s3_reader.take_rows(indices, take_req).await?;
+                        batches.iter().map(DecodedBatch::num_rows).sum()
+                    } else {
+                        let s3_reader =
+                            CetraReader::open(Arc::clone(&s3_file) as Arc<dyn RangeReader>, None)?;
+                        execute_take_ref(&s3_reader)?
+                    };
                     Ok((
                         m,
                         s3_file.counters().gets,
@@ -4062,32 +4121,35 @@ async fn run_random_access_suite(
 // Shared Helpers for Real-World Suites (D, E, F)
 // ============================================================================
 
-fn col_utf8_from_strings(vals: &[String]) -> BenchResult<Column> {
-    let data = Utf8Data::try_from_slices(vals.iter().map(String::as_str))?;
-    Ok(Column::Flat(FlatColumn::try_new(
-        FlatData::Utf8(data),
+fn col_utf8_from_strings(vals: &[String]) -> BenchResult<DecodedColumn> {
+    let data = Utf8Buffer::try_from_slices(vals.iter().map(String::as_str))?;
+    Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+        DecodedFlat::Utf8(data),
         None,
     )?))
 }
 
-fn col_i64_from_slice(vals: &[i64]) -> BenchResult<Column> {
-    Ok(Column::Flat(FlatColumn::try_new(
-        FlatData::I64(vals.to_vec()),
+fn col_i64_from_slice(vals: &[i64]) -> BenchResult<DecodedColumn> {
+    Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+        DecodedFlat::Int64(vals.to_vec()),
         None,
     )?))
 }
 
-fn col_ts_ns_from_slice(vals: &[i64]) -> BenchResult<Column> {
-    Ok(Column::Flat(FlatColumn::try_new(
-        FlatData::TimestampNs {
+fn col_ts_ns_from_slice(vals: &[i64]) -> BenchResult<DecodedColumn> {
+    Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+        DecodedFlat::Timestamp {
             values: vals.to_vec(),
-            utc: true,
+            unit: ColTimeUnit::Nanosecond,
+            tz: Some("UTC".to_owned()),
         },
         None,
     )?))
 }
 
-fn col_map_utf8_from_btreemaps(maps: &[BTreeMap<String, Option<String>>]) -> BenchResult<Column> {
+fn col_map_utf8_from_btreemaps(
+    maps: &[BTreeMap<String, Option<String>>],
+) -> BenchResult<DecodedColumn> {
     let mut offsets = vec![0u32];
     let mut keys: Vec<&str> = Vec::new();
     let mut vals: Vec<&str> = Vec::new();
@@ -4110,12 +4172,12 @@ fn col_map_utf8_from_btreemaps(maps: &[BTreeMap<String, Option<String>>]) -> Ben
         }
         offsets.push(u32::try_from(keys.len())?);
     }
-    let kd = Utf8Data::try_from_slices(keys)?;
-    let vd = Utf8Data::try_from_slices(vals)?;
+    let kd = RawUtf8Buffer::try_from_slices(keys)?;
+    let vd = RawUtf8Buffer::try_from_slices(vals)?;
     let vnulls = any_null.then(|| Bitmap::from_bools(&valid));
-    let md = MapData::try_new(offsets, kd, vd, vnulls)?;
-    Ok(Column::Flat(FlatColumn::try_new(
-        FlatData::MapUtf8(Box::new(md)),
+    let md = MapUtf8Buffer::try_new(offsets, kd, vd, vnulls)?;
+    Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+        DecodedFlat::MapUtf8(Box::new(md)),
         None,
     )?))
 }
@@ -4424,7 +4486,7 @@ fn flatten_json_record(
 
 struct JsonBenchData {
     arrow_batch: RecordBatch,
-    cetra_batch: Batch,
+    cetra_batch: DecodedBatch,
     top_did: String,
     like_needle: String,
 }
@@ -4594,7 +4656,7 @@ fn load_jsonbench_100k(path: &Path) -> BenchResult<JsonBenchData> {
 
     let col_schema = ColSchema::try_new_arc(vec![
         ColField::new("did", ColType::Utf8, false),
-        ColField::new("time_us", ColType::I64, false),
+        ColField::new("time_us", ColType::Int64, false),
         ColField::new("kind", ColType::Utf8, false),
         ColField::new("operation", ColType::Utf8, false),
         ColField::new("collection", ColType::Utf8, false),
@@ -4602,9 +4664,9 @@ fn load_jsonbench_100k(path: &Path) -> BenchResult<JsonBenchData> {
         ColField::new("lang", ColType::Utf8, false),
         ColField::new("text", ColType::Utf8, false),
         ColField::new("raw_json", ColType::Utf8, false),
-        ColField::new("attrs", ColType::MapUtf8, false),
+        ColField::new("attrs", ColType::map_utf8(), false),
     ])?;
-    let cetra_batch = Batch::try_new_all(
+    let cetra_batch = DecodedBatch::try_new_all(
         col_schema,
         vec![
             col_utf8_from_strings(&dids)?,
@@ -5216,7 +5278,7 @@ async fn run_jsonbench_suite(
 
 struct WildChatData {
     arrow_batch: RecordBatch,
-    cetra_batch: Batch,
+    cetra_batch: DecodedBatch,
     top_model: String,
     top_non_en_lang: String,
     multi_turn_tid: String,
@@ -5397,15 +5459,15 @@ fn load_wildchat_15k(path: &Path) -> BenchResult<WildChatData> {
 
     let col_schema = ColSchema::try_new_arc(vec![
         ColField::new("trace_id", ColType::Utf8, false),
-        ColField::new("start_time", ColType::TimestampNs { utc: true }, false),
+        ColField::new("start_time", ColType::timestamp_utc(), false),
         ColField::new("model", ColType::Utf8, false),
         ColField::new("language", ColType::Utf8, false),
         ColField::new("country", ColType::Utf8, false),
-        ColField::new("turn_idx", ColType::I64, false),
+        ColField::new("turn_idx", ColType::Int64, false),
         ColField::new("input", ColType::Utf8, false),
         ColField::new("output", ColType::Utf8, false),
     ])?;
-    let cetra_batch = Batch::try_new_all(
+    let cetra_batch = DecodedBatch::try_new_all(
         col_schema,
         vec![
             col_utf8_from_strings(&trace_ids)?,
@@ -6026,7 +6088,7 @@ async fn run_wildchat_suite(
 
 struct HermesData {
     arrow_batch: RecordBatch,
-    cetra_batch: Batch,
+    cetra_batch: DecodedBatch,
     top_category: String,
     sample_id: String,
     tool_needle: String,
@@ -6176,7 +6238,7 @@ fn load_hermes_all(path: &Path) -> BenchResult<HermesData> {
         ColField::new("input", ColType::Utf8, false),
         ColField::new("output", ColType::Utf8, false),
     ])?;
-    let cetra_batch = Batch::try_new_all(
+    let cetra_batch = DecodedBatch::try_new_all(
         col_schema,
         vec![
             col_utf8_from_strings(&ids)?,
@@ -6768,8 +6830,14 @@ fn render_external_report(
     let _ = writeln!(
         out,
         "- **Statam Pack Posting Mode:** `{}`",
-        cetra_statam::PackPostingGranularity::env_mode_label()
+        cetra_format::PackPostingGranularity::env_mode_label()
     );
+    if async_reader_mode() {
+        let _ = writeln!(
+            out,
+            "- **Cetra Async Reader:** `true` (`CETRA_ASYNC_READER=1`)"
+        );
+    }
     let _ = writeln!(out, "- **Formats:** `{}`", cli.formats.join("`, `"));
     let s3_mode = RealS3Mode::from_env();
     if s3_mode.is_real() {
