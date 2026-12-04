@@ -294,6 +294,7 @@ it("defines the generated scores so lists can colour them", async () => {
     ["vat_number", "higher"],
     ["vendor", "higher"],
     ["date", "higher"],
+    ["token_budget", "higher"],
   ]);
 });
 
@@ -318,6 +319,7 @@ it("serves the story queues' score definitions after the generated ones", async 
     "01900000-0000-7000-8000-000000570609",
     "01900000-0000-7000-8000-000000570610",
     "01900000-0000-7000-8000-000000570611",
+    "01900000-0000-7000-8000-000000570612",
   ];
   const at = (id: string) => ids.indexOf(id);
   for (const id of generated) {

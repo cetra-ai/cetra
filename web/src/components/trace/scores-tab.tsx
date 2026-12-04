@@ -10,6 +10,7 @@ import { useProject } from "@/components/shell/project-context";
 import { TimeText } from "@/components/time-text";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { isEmbedMode } from "@/lib/embed";
 
 export function ScoresTab({ traceId, spanId }: { traceId: string; spanId: string }) {
   const { org, project } = useProject();
@@ -79,6 +80,8 @@ function ScoreGroup({ title, scores }: { title: string; scores: Schema<"Score">[
 }
 
 function ScoreTable({ scores }: { scores: Schema<"Score">[] }) {
+  // The site's previews keep the name, value and reason: there is no room for the rest.
+  const full = !isEmbedMode();
   return (
     <div className="overflow-x-auto border-t border-row-line">
       <table className="w-full text-caption">
@@ -86,10 +89,14 @@ function ScoreTable({ scores }: { scores: Schema<"Score">[] }) {
           <tr>
             <th className="py-1.5 pr-2 pl-3 font-medium">Name</th>
             <th className="py-1.5 pr-2 font-medium">Value</th>
-            <th className="py-1.5 pr-2 font-medium">Source</th>
+            {full ? <th className="py-1.5 pr-2 font-medium">Source</th> : null}
             <th className="py-1.5 pr-2 font-medium">Reason</th>
-            <th className="py-1.5 pr-2 font-medium">Author</th>
-            <th className="py-1.5 pr-3 font-medium">Updated</th>
+            {full ? (
+              <>
+                <th className="py-1.5 pr-2 font-medium">Author</th>
+                <th className="py-1.5 pr-3 font-medium">Updated</th>
+              </>
+            ) : null}
           </tr>
         </thead>
         <tbody>
@@ -102,18 +109,24 @@ function ScoreTable({ scores }: { scores: Schema<"Score">[] }) {
               <td className="py-2 pr-2">
                 <ScoreBadge name={score.name} value={score.value} text={scoreValue(score.value)} />
               </td>
-              <td className="py-2 pr-2">
-                <Source score={score} />
-              </td>
+              {full ? (
+                <td className="py-2 pr-2">
+                  <Source score={score} />
+                </td>
+              ) : null}
               <td className="py-2 pr-2 text-muted-foreground">
                 <Reason reason={score.reason} />
               </td>
-              <td className="py-2 pr-2">
-                <Author score={score} />
-              </td>
-              <td className="py-2 pr-3 font-mono tabular-nums text-muted-foreground">
-                <TimeText value={score.updated_at} style="datetime" />
-              </td>
+              {full ? (
+                <>
+                  <td className="py-2 pr-2">
+                    <Author score={score} />
+                  </td>
+                  <td className="py-2 pr-3 font-mono tabular-nums text-muted-foreground">
+                    <TimeText value={score.updated_at} style="datetime" />
+                  </td>
+                </>
+              ) : null}
             </tr>
           ))}
         </tbody>

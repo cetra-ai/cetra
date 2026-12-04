@@ -1,6 +1,7 @@
 import { fireEvent, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { resetEmbedModeForTests } from "@/lib/embed";
 import { server } from "@/mocks/node";
 import { renderApp } from "@/test/render";
 
@@ -8,6 +9,24 @@ const TRACE = "a1000000000000000000000000000001";
 const SPAN = "b100000000000014";
 
 describe("scores tab", () => {
+  afterEach(() => {
+    resetEmbedModeForTests();
+  });
+
+  it("keeps only the name, value and reason columns in a preview", async () => {
+    resetEmbedModeForTests(true);
+    await renderApp(`/acme/support-bot/traces?mock=fixtures&trace=${TRACE}&span=${SPAN}`);
+    const panel = await screen.findByRole("region", { name: "Span" });
+    fireEvent.mouseDown(within(panel).getByRole("tab", { name: "Scores" }));
+    expect(await within(panel).findByText("tone")).toBeInTheDocument();
+    const headers = within(within(panel).getByRole("tabpanel")).getAllByRole("columnheader");
+    expect([...new Set(headers.map((header) => header.textContent))]).toEqual([
+      "Name",
+      "Value",
+      "Reason",
+    ]);
+  });
+
   it("lists the trace and span scores for the selected span", async () => {
     await renderApp(`/acme/support-bot/traces?mock=fixtures&trace=${TRACE}&span=${SPAN}`);
     const panel = await screen.findByRole("region", { name: "Span" });
