@@ -758,3 +758,34 @@ impl<'a, W: Write, PW: Write> ArrowCetraWriter<'a, W, PW> {
 
 ### Commit
 `feat(format): add ArrowCetraWriter with embedded pack default and automatic payload heuristics`
+
+---
+
+## Implementation amendments
+
+Recorded after implementation (commits `4485a70`, `d604554`, `61eb11c`, `ffae083` on `cf/m2b-pack-machines-and-steppers`).
+
+### Phase 2d-2.1
+- An Arrow schema stored with `Timestamp(u, Some(""))` reads back as `Timestamp(u, None)`: the IPC encoding canonicalizes the empty time zone (2d-1, `User M2d Types & Errors`), so the reader's schema differs from the writer's input for that field.
+- `map_projections` validation in `take_rows_with_hooks` uses the `FormatSchema` (`index_of`, `is_map_utf8`), the same check `CetraReader` uses.
+- The post-decode conversion-failure tests store an `Interval` column with non-zero days under an IPC schema declaring `Interval(YearMonth)`: compatible schemas, and the conversion fails with `Overflow` after the inner reader grew the budget.
+
+### Phase 2d-2.2
+- A missing object fails `open_object_store` with `FormatError::Corrupt { reason: "object not found" }` (the 2c-2 `ObjectStoreRangeReader` mapping); there is no `NotFound` variant.
+- On the Cetra-native layout (no `arrow_schema_ipc`) the async results are compared with the sync reader's output, since the canonical schema widens `Decimal32` to `Decimal128`.
+
+### Phase 2d-2.3
+- `WriterState::Writing` holds `Box<CetraWriter>` (`clippy::large_enum_variant`).
+- The `ArrowCetraWriter` impl blocks bound `PW: Write + 'static`: `CetraWriter::new_with_owned_pack` exists only on `CetraWriter<'static, W, PW>`, which already implies it. The public borrowed constructor is the `Cursor<Vec<u8>>` one, so no caller is restricted.
+- A private `peel_struct` mirrors `writer/mod.rs`'s private `peel_shredded_struct_type`.
+
+### Code review (`ffae083`)
+- `ArrowCetraScanIter`'s `Iterator::next` returns `None` once the iterator has failed, so `.flatten()` and `filter_map(Result::ok)` terminate; `next_batch` / `next_batch_with_row_ids` still return the sticky `Corrupt` error.
+- The option checks shared by `CetraWriter::new_inner` and the Arrow writer's eager validation live in one `pub(crate) fn validate_write_options(schema_len, &WriteOptions, has_pack_builder)` in `writer/mod.rs` (same checks, order and errors). The Arrow writer keeps its own owned-pack `pack_id` check.
+- Sampling accumulates a batch's statistics into scratch counters and merges them only when every candidate's walk succeeded.
+- The reader tests write payload columns, so the embedded, external (`<uuid>.ctpk`), `FLAG_HAS_PACK_PATHS` and `object_store` cases read chunks from the pack; a missing external pack fails with `MissingPack`. New tests cover a later-batch failure rolling the whole scan back, `set_pack_id` while sampling, a promoted `List<Struct>` leaf with and without `exclude`, and a sink failing while the buffered batches drain.
+
+### Kept as the plan specifies
+- `ArrowCetraScanIter` and `AsyncArrowCetraScanStream` mark themselves failed on every error, `Cancelled` included, although the inner `CetraScanIter` could resume after a cancel.
+- The Arrow writer enters `Failed` only when the flush at the end of sampling fails; an error from the inner `CetraWriter` afterwards leaves it `Writing`, as `CetraWriter` itself does not poison.
+- Using the writer after a failed flush returns `FormatError::Corrupt { reason: "arrow writer used after flush failure" }`.
