@@ -62,9 +62,9 @@ const PANELS = [
   },
 ] as const;
 
-const TRACE_STORIES = STORIES.filter((story) => story.id !== "extraction").sort((a, b) =>
-  a.id === "coding" ? -1 : b.id === "coding" ? 1 : 0,
-);
+/** The Trace chapter's examples, in the order they are shown: coding (the default), voice, support. */
+const TRACE_ORDER = ["coding", "voice", "support"];
+const TRACE_STORIES = TRACE_ORDER.flatMap((id) => STORIES.filter((story) => story.id === id));
 
 const initialShowcase = panelsOf("trace").find((panel) => panel.story === "coding");
 if (!initialShowcase) throw new Error('Chapters: missing "coding" trace panel');
