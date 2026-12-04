@@ -40,8 +40,10 @@ if (!initialHero) throw new Error('Hero: missing "support" panel');
         iframeTitle="Interactive cetra trace view"
         label={initialHero.label}
         caption={initialHero.caption}
-        height={600}
+        height={460}
         mobileHeight={460}
+        stat="⚡ 19 ms · 2.4 M spans"
+        alert={{ rule: "Error rate above 15%", channel: "Pager webhook" }}
         mobileMinWidth={760}
       />
     </div>
