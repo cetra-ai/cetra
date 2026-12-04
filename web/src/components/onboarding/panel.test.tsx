@@ -15,6 +15,7 @@ import type { Schema } from "@/api/types";
 import { OnboardingPanel } from "@/components/onboarding/panel";
 import { ProjectProvider } from "@/components/shell/project-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { startAnalytics, type WireEvent } from "@/lib/analytics";
 import { server } from "@/mocks/node";
 import meFixture from "../../../../fixtures/api/static/me.json";
 import projectFixture from "../../../../fixtures/api/static/project.json";
@@ -104,4 +105,53 @@ it("gives members the name only", async () => {
   expect(screen.getByText("Playground")).toBeInTheDocument();
   expect(screen.queryByRole("form", { name: "Project name" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Rename" })).toBeNull();
+});
+
+function stubClipboard() {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
+  return writeText;
+}
+
+it("tracks the chosen path", async () => {
+  const sent: WireEvent[][] = [];
+  const stop = startAnalytics({
+    send: async (events) => {
+      sent.push(events);
+    },
+    flushMs: 60_000,
+  });
+  try {
+    const { user } = await renderPanel("acme");
+    const writeText = stubClipboard();
+    await user.click(await screen.findByRole("button", { name: "Copy init command" }));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalled();
+    });
+  } finally {
+    stop();
+  }
+  expect(sent.flat()).toEqual([{ name: "first_run.path_chosen", properties: { path: "cli" } }]);
+});
+
+it("the Demo org note tracks nothing", async () => {
+  const sent: WireEvent[][] = [];
+  const stop = startAnalytics({
+    send: async (events) => {
+      sent.push(events);
+    },
+    flushMs: 60_000,
+  });
+  try {
+    await renderPanel("demo");
+    expect(
+      screen.getByText(/Projects in the Demo org hold sample data/, { exact: false }),
+    ).toBeInTheDocument();
+  } finally {
+    stop();
+  }
+  expect(sent.flat()).toEqual([]);
 });

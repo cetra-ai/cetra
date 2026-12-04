@@ -10,6 +10,7 @@ import { traceProbeOptions } from "@/components/data-table/use-infinite-list";
 import { setLiveLimits } from "@/components/data-table/use-live-traces";
 import { ONBOARDING_POLL_MS, setOnboardingPollMs } from "@/components/onboarding/poll";
 import { otelSnippet } from "@/components/onboarding/snippets";
+import { startAnalytics, type WireEvent } from "@/lib/analytics";
 import { SLUG_FIXED_MESSAGE } from "@/lib/project-rename";
 import { defaultCollapsed } from "@/lib/tree";
 import { createDataset, type Dataset } from "@/mocks/generated/dataset";
@@ -728,6 +729,87 @@ it("asks members to get an admin to connect the app", async () => {
   await renderApp("/acme/support-bot/traces");
   expect(await screen.findByText("Ask a project admin to connect the app.")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Copy init command" })).toBeNull();
+});
+
+it("tracks the first screen once per visit", async () => {
+  savedViewHandlers([]);
+  let holding = false;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  server.use(
+    http.get("/api/v1/projects/:project/traces", async () => {
+      if (holding) {
+        await gate;
+      }
+      return HttpResponse.json({ data: [], next_cursor: null });
+    }),
+  );
+  const sent: WireEvent[][] = [];
+  const stop = startAnalytics({
+    send: async (events) => {
+      sent.push(events);
+    },
+    flushMs: 60_000,
+  });
+  try {
+    const { queryClient } = await renderApp("/acme/support-bot/traces");
+    await screen.findByRole("heading", { name: "Connect your app" });
+
+    holding = true;
+    void queryClient.invalidateQueries({
+      queryKey: traceProbeOptions("acme", "support-bot").queryKey,
+    });
+    expect(await screen.findByRole("status", { name: "Loading traces" })).toBeInTheDocument();
+    release();
+    expect(await screen.findByRole("heading", { name: "Connect your app" })).toBeInTheDocument();
+  } finally {
+    stop();
+  }
+  expect(sent.flat().filter((event) => event.name === "first_run.shown")).toHaveLength(1);
+});
+
+it("does not track the first screen when the probe failed", async () => {
+  savedViewHandlers([]);
+  server.use(
+    http.get("/api/v1/projects/:project/traces", ({ request }) =>
+      new URL(request.url).searchParams.has("from")
+        ? HttpResponse.json({ data: [], next_cursor: null })
+        : problemResponse(500, "internal"),
+    ),
+  );
+  const sent: WireEvent[][] = [];
+  const stop = startAnalytics({
+    send: async (events) => {
+      sent.push(events);
+    },
+    flushMs: 60_000,
+  });
+  try {
+    await renderApp("/acme/support-bot/traces");
+    expect(await screen.findByRole("heading", { name: "Connect your app" })).toBeInTheDocument();
+  } finally {
+    stop();
+  }
+  expect(sent.flat().map((event) => event.name)).not.toContain("first_run.shown");
+});
+
+it("tracks nothing when the project has traces", async () => {
+  const sent: WireEvent[][] = [];
+  const stop = startAnalytics({
+    send: async (events) => {
+      sent.push(events);
+    },
+    flushMs: 60_000,
+  });
+  try {
+    await renderApp("/acme/support-bot/traces");
+    expect(await screen.findByText("Summarize the open ticket.")).toBeInTheDocument();
+  } finally {
+    stop();
+  }
+  expect(sent.flat().map((event) => event.name)).not.toContain("first_run.shown");
 });
 
 it("keeps a created key while the probe refetches", async () => {

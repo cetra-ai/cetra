@@ -350,3 +350,68 @@ it("shows no hint without the form", async () => {
   expect(screen.queryByText(SLUG_HINT_KEY)).toBeNull();
   expect(screen.queryByRole("button", { name: "Rename" })).toBeNull();
 });
+
+it("reports the paths", async () => {
+  const onPathChosen = vi.fn();
+  const { user } = await renderScreen(<FirstScreen {...PROPS} demo onPathChosen={onPathChosen} />);
+  stubClipboard();
+
+  await user.click(screen.getByRole("button", { name: "Copy init command" }));
+  await waitFor(() => {
+    expect(onPathChosen).toHaveBeenLastCalledWith("cli");
+  });
+  await user.click(screen.getByRole("button", { name: "Copy prompt for your coding agent" }));
+  await waitFor(() => {
+    expect(onPathChosen).toHaveBeenLastCalledWith("agent_prompt");
+  });
+  await user.click(screen.getByText("Manual setup"));
+  await user.click(screen.getByRole("button", { name: "Copy OTel env vars" }));
+  await waitFor(() => {
+    expect(onPathChosen).toHaveBeenLastCalledWith("manual");
+  });
+  await user.click(screen.getByRole("link", { name: "Switching from Langfuse" }));
+  await waitFor(() => {
+    expect(onPathChosen).toHaveBeenLastCalledWith("migration");
+  });
+  await user.click(screen.getByRole("link", { name: "Open the Demo org" }));
+  await waitFor(() => {
+    expect(onPathChosen).toHaveBeenLastCalledWith("demo");
+  });
+});
+
+it("reports a created key as manual", async () => {
+  const onPathChosen = vi.fn();
+  server.use(
+    http.get("/api/v1/projects/:project/api-keys", () =>
+      HttpResponse.json({ data: [], next_cursor: null }),
+    ),
+    http.post("/api/v1/projects/:project/api-keys", () =>
+      HttpResponse.json(apiKeyCreated, { status: 201 }),
+    ),
+  );
+  const { user } = await renderScreen(<Harness {...PROPS} onPathChosen={onPathChosen} />);
+
+  await user.click(screen.getByText("Manual setup"));
+  await user.click(await screen.findByRole("button", { name: "Create a secret key" }));
+
+  await waitFor(() => {
+    expect(onPathChosen).toHaveBeenCalledTimes(1);
+  });
+  expect(onPathChosen).toHaveBeenCalledWith("manual");
+});
+
+it("reports nothing when the clipboard refuses", async () => {
+  const onPathChosen = vi.fn();
+  const { user } = await renderScreen(<FirstScreen {...PROPS} onPathChosen={onPathChosen} />);
+  const writeText = vi.fn().mockRejectedValue(new Error("denied"));
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
+
+  await user.click(screen.getByRole("button", { name: "Copy init command" }));
+  await waitFor(() => {
+    expect(writeText).toHaveBeenCalled();
+  });
+  expect(onPathChosen).not.toHaveBeenCalled();
+});

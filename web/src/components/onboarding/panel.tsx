@@ -4,6 +4,7 @@ import { meQuery } from "@/api/queries";
 import { FirstScreen } from "@/components/onboarding/first-screen";
 import { WAITING_LINE } from "@/components/onboarding/snippets";
 import { useProject } from "@/components/shell/project-context";
+import { track } from "@/lib/analytics";
 import { demoOrgEnabled, isDemoOrg } from "@/lib/demo-org";
 import { atLeast } from "@/lib/roles";
 
@@ -49,6 +50,9 @@ export function OnboardingPanel({
             ? { form: nameForm, fixedNotice: slugFixedNotice, onSlugFixed }
             : undefined
         }
+        onPathChosen={(path) => {
+          track({ name: "first_run.path_chosen", properties: { path } });
+        }}
       />
     </div>
   );

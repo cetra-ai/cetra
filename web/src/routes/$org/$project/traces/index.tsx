@@ -65,6 +65,8 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { track } from "@/lib/analytics";
+import { isDemoOrg } from "@/lib/demo-org";
 import { appendFilter } from "@/lib/dsl/dsl";
 import { isEmbedMode } from "@/lib/embed";
 import { formatDuration } from "@/lib/format";
@@ -425,6 +427,16 @@ function TracesPage() {
     (projectProbe.isPending || (projectProbe.isFetching && probeRows === 0));
   const onboarding =
     listEmpty && !probing && onboardingShown(needsOnboarding, probeRows, projectProbe.isError);
+  // D-FR-5: once per visit of this project, when the probe found no trace (not when it failed),
+  // outside the Demo org, whose note is not the first screen.
+  const firstScreen = onboarding && !projectProbe.isError && probeRows === 0 && !isDemoOrg(org);
+  const shownFor = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (firstScreen && shownFor.current !== data.id) {
+      shownFor.current = data.id;
+      track({ name: "first_run.shown" });
+    }
+  }, [firstScreen, data.id]);
   const totals = useQuery({
     ...traceTotalsQuery(org, project, {
       from: resolved.from,
