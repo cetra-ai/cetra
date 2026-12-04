@@ -240,10 +240,11 @@ function answerComponents(onAsk: ((question: string) => void) | undefined): Comp
           return <MetricTiles metrics={metrics} />;
         }
       }
-      return markdownComponents.pre ? (
-        markdownComponents.pre({ node, children })
-      ) : (
+      const Pre = markdownComponents.pre;
+      return Pre === undefined || typeof Pre === "string" ? (
         <pre>{children}</pre>
+      ) : (
+        <Pre node={node}>{children}</Pre>
       );
     },
     blockquote: ({ children }) => (

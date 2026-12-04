@@ -109,7 +109,7 @@ export const SHOWCASE_EMBED_ROUTES = {
     path: "/acme/invoice-pipeline/experiments/compare?ids=01900000-0000-7000-8000-000000570931,01900000-0000-7000-8000-000000570932&only=changed",
   },
   prompts: {
-    path: `/acme/support-bot/playground?prompt=support-reply&version=2&compare=3&vars=${PLAYGROUND_VARS}&autorun=1&focus=runs&verdicts=${PLAYGROUND_VERDICTS}`,
+    path: `/acme/support-bot/playground?prompt=support-reply&version=2&compare=3&vars=${PLAYGROUND_VARS}&autorun=1&layout=runs&verdicts=${PLAYGROUND_VERDICTS}`,
   },
   alert: {
     path: "/acme/support-bot/alerts",

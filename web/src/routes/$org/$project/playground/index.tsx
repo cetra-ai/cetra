@@ -70,9 +70,10 @@ type PlaygroundSearch = {
   autorun?: 1;
   /**
    * Embed-mode only: `runs` hides the message editor and the settings, and shows the last user
-   * message above the columns.
+   * message above the columns. (Not `focus`: the trace pages' `focus` takes other values, and the
+   * router merges every route's search type.)
    */
-  focus?: "runs";
+  layout?: "runs";
   /**
    * Embed-mode only: a verdict per column, in column order, as a JSON array of strings: "+text"
    * is a good answer, "-text" a poor one (at most 4, each at most 120 characters); any other
@@ -125,7 +126,7 @@ function parsePlaygroundSearch(search: Record<string, unknown>): PlaygroundSearc
     run: typeof search.run === "string" ? hexId(search.run, 32) : undefined,
     vars: parseSearchVars(search.vars),
     autorun: isEmbedMode() && (search.autorun === 1 || search.autorun === "1") ? 1 : undefined,
-    focus: isEmbedMode() && search.focus === "runs" ? "runs" : undefined,
+    layout: isEmbedMode() && search.layout === "runs" ? "runs" : undefined,
     verdicts: isEmbedMode() ? parseVerdicts(search.verdicts) : undefined,
   };
 }
@@ -659,7 +660,7 @@ function PlaygroundWorkspace({
     span: spanId,
     vars: searchVars,
     autorun: searchAutorun,
-    focus,
+    layout,
     verdicts,
   } = search;
   const sourceKey = urlSourceKey(searchPrompt, promptVersion, traceId, spanId, compareVersion);
@@ -875,7 +876,7 @@ function PlaygroundWorkspace({
       ? undefined
       : { version: baseVersion, template };
   }, [baseVersion, templates]);
-  const question = focus === "runs" ? lastUserText(draft) : undefined;
+  const question = layout === "runs" ? lastUserText(draft) : undefined;
   const verdictList = useMemo(() => (verdicts ?? []).map((entry) => verdictOf(entry)), [verdicts]);
   // The variables and placeholders the settings list: the draft's and the pinned versions' (D-C-30).
   const pinnedDrafts = draft.columns.flatMap((column, index) => {
@@ -1283,7 +1284,7 @@ function PlaygroundWorkspace({
   const columnsView = (
     <div
       className={
-        focus === "runs"
+        layout === "runs"
           ? "flex min-h-0 flex-1 gap-3 overflow-x-auto pb-2"
           : "flex h-full min-h-0 gap-3 overflow-x-auto pb-2 pl-3"
       }
@@ -1406,7 +1407,7 @@ function PlaygroundWorkspace({
           </p>
         )}
         <FormError message={openError} />
-        {focus === "runs" ? (
+        {layout === "runs" ? (
           <div className="flex min-h-0 flex-1 flex-col gap-3">
             {question === undefined ? null : (
               <p className="flex gap-2 text-body">

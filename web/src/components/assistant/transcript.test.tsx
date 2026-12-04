@@ -20,7 +20,12 @@ it("reads a question's context as one line", () => {
 
 it("mutes the narration before a step, and offers to copy the answer after it", async () => {
   const bubbles: Bubble[] = [
-    { role: "user", text: "Which prompt got worse?", context: { page: "traces", range: "7d" } },
+    {
+      role: "user",
+      seq: 1,
+      text: "Which prompt got worse?",
+      context: { page: "traces", range: "7d" },
+    },
     {
       role: "assistant",
       status: "complete",
