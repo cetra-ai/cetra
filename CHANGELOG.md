@@ -16,6 +16,7 @@ with an `### Upgrade notes` section (https://cetra.sh/docs/self-hosting/upgrade/
 
 - Background loops restart after a panic, counted in `cetra_task_restarts_total`.
 - Hovering the red error dot of a span in the trace tree shows its error message.
+- An alert rule keeps its row in the list when it is toggled or changes state, until the page is opened again.
 - In the playground, a pinned version's template starts folded, and a later column pinned to another version shows what its template adds and removes compared with the first column's.
 - The experiment compare summary shows each score on one line per candidate (value, delta, improved and regressed counts), mutes the scores that did not change, and puts each column header on one line. Its item rows show only the scores that changed, as "before → after".
 - The issue page shows Resolve and Ignore with the other actions in a menu, the description as one line, the examples before the chart, and marks on the chart where the issue was resolved and where it regressed.
