@@ -280,21 +280,72 @@ function passed(pass: boolean): Schema<"ResultScore"> {
   return { data_type: "boolean", value_num: pass ? 1 : 0 };
 }
 
+/** The vendors of the invoices, with their VAT number's country prefix. */
+const INVOICE_VENDORS: readonly { name: string; country: string }[] = [
+  { name: "Northwind GmbH", country: "DE" },
+  { name: "Atelier Lumen SARL", country: "FR" },
+  { name: "Blue Harbor BV", country: "NL" },
+  { name: "Fjordline AB", country: "SE" },
+  { name: "Costa Verde SL", country: "ES" },
+];
+
+/** The fields of one labeled invoice: what the extraction should return. */
+type InvoiceFields = { total: number; vat_number: string; vendor: string; date: string };
+
+/** The labeled fields of invoice `row`, drawn from the row. */
+function invoiceFields(row: number): InvoiceFields {
+  const random = mulberry32(0x1a7 * 1_000_003 + row);
+  const vendor = INVOICE_VENDORS[row % INVOICE_VENDORS.length] ?? { name: "", country: "" };
+  const digits = String(Math.floor(random() * 900_000_000) + 100_000_000);
+  const total = Math.round((120 + random() * 4_800) * 100) / 100;
+  const day = String(1 + (row % 28)).padStart(2, "0");
+  return {
+    total,
+    vat_number: `${vendor.country}${digits}`,
+    vendor: vendor.name,
+    date: `2026-10-${day}`,
+  };
+}
+
+/**
+ * The extraction of one invoice by a run: a failed `total` reads the net amount (before 20 %
+ * VAT), a failed `vat_number` drops the country prefix.
+ */
+function extractedFields(
+  fields: InvoiceFields,
+  totalPass: boolean,
+  vatPass: boolean,
+): InvoiceFields {
+  return {
+    total: totalPass ? fields.total : Math.round((fields.total / 1.2) * 100) / 100,
+    vat_number: vatPass ? fields.vat_number : fields.vat_number.slice(2),
+    vendor: fields.vendor,
+    date: fields.date,
+  };
+}
+
 /** The rows of one invoice run: the same 300 items in both runs, with the run's passes. */
 function invoiceRowsOf(run: InvoiceRun): Schema<"ResultRow">[] {
-  return Array.from({ length: INVOICE_ITEMS }, (_unused, row) => ({
-    dataset_item_id: itemId(INVOICE_ITEM_OFFSET, row),
-    repetition: 0,
-    input: { invoice: `invoice-${String(row + 1).padStart(4, "0")}.pdf` },
-    latency_ns: run.latencyMs * 1_000_000,
-    cost_total: run.cost,
-    scores: {
-      total: passed((TOTAL_RANK[row] ?? 0) < run.total),
-      vat_number: passed((VAT_RANK[row] ?? 0) < run.vatNumber),
-      vendor: passed(true),
-      date: passed(true),
-    },
-  }));
+  return Array.from({ length: INVOICE_ITEMS }, (_unused, row) => {
+    const fields = invoiceFields(row);
+    const totalPass = (TOTAL_RANK[row] ?? 0) < run.total;
+    const vatPass = (VAT_RANK[row] ?? 0) < run.vatNumber;
+    return {
+      dataset_item_id: itemId(INVOICE_ITEM_OFFSET, row),
+      repetition: 0,
+      input: `invoice-2026-${String(row + 1).padStart(4, "0")}.pdf`,
+      expected_output: fields,
+      output: extractedFields(fields, totalPass, vatPass),
+      latency_ns: run.latencyMs * 1_000_000,
+      cost_total: run.cost,
+      scores: {
+        total: passed(totalPass),
+        vat_number: passed(vatPass),
+        vendor: passed(true),
+        date: passed(true),
+      },
+    };
+  });
 }
 
 const INVOICE_BY_ID = new Map<string, Run>(

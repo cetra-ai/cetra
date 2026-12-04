@@ -16,7 +16,7 @@ with an `### Upgrade notes` section (https://cetra.sh/docs/self-hosting/upgrade/
 
 - Background loops restart after a panic, counted in `cetra_task_restarts_total`.
 - Hovering the red error dot of a span in the trace tree shows its error message.
-- The experiment compare summary shows each score on one line per candidate (value, delta, improved and regressed counts), mutes the scores that did not change, and puts each column header on one line.
+- The experiment compare summary shows each score on one line per candidate (value, delta, improved and regressed counts), mutes the scores that did not change, and puts each column header on one line. Its item rows show only the scores that changed, as "before → after".
 - The issue page shows Resolve and Ignore with the other actions in a menu, the description as one line, the examples before the chart, and marks on the chart where the issue was resolved and where it regressed.
 - Assistant answers lead with a bold headline, compare values as before/after tiles, show the likely cause as a callout and end with next-step buttons, one of which can ask a follow-up question; tool steps are small pills until opened.
 - A search on the trace list marks the matching text in the Input and Output cells, starting the cell near the match, and the totals line shows how long the search took.

@@ -392,6 +392,27 @@ it("asks for a selection without ids", async () => {
   );
 });
 
+it("shows an item's changed scores only, and counts the baseline's passing scores", async () => {
+  await renderApp(COMPARE_URL);
+
+  const table = await screen.findByRole("table", { name: "Items" });
+  const changed = within(table)
+    .getByText(/Can I export my traces/)
+    .closest("tr") as HTMLElement;
+  const [, baseline, candidate] = within(changed).getAllByRole("cell").slice(2) as HTMLElement[];
+  expect(within(baseline as HTMLElement).getByText("quality 0.500")).toBeInTheDocument();
+  expect(within(baseline as HTMLElement).getByText("1 pass")).toBeInTheDocument();
+  expect(within(baseline as HTMLElement).queryByText(/^exact/)).toBeNull();
+  expect(within(candidate as HTMLElement).getByText("exact pass → fail")).toBeInTheDocument();
+  expect(within(candidate as HTMLElement).getByText("quality 0.500 → 0.000")).toBeInTheDocument();
+
+  const same = within(table)
+    .getByText(/Which plans include SSO/)
+    .closest("tr") as HTMLElement;
+  expect(within(same).getByText("no change")).toBeInTheDocument();
+  expect(within(same).queryByText(/→/)).toBeNull();
+});
+
 it("is not the experiment page", async () => {
   await renderApp(COMPARE_URL);
 

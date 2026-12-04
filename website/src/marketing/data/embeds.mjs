@@ -98,7 +98,7 @@ export const SHOWCASE_EMBED_ROUTES = {
     path: "/acme/support-bot/issues/01900000-0000-7000-8000-000000570105",
   },
   evaluate: {
-    path: "/acme/invoice-pipeline/experiments/compare?ids=01900000-0000-7000-8000-000000570931,01900000-0000-7000-8000-000000570932",
+    path: "/acme/invoice-pipeline/experiments/compare?ids=01900000-0000-7000-8000-000000570931,01900000-0000-7000-8000-000000570932&only=changed",
   },
   prompts: {
     path: `/acme/support-bot/playground?prompt=support-reply&version=2&compare=3&vars=${PLAYGROUND_VARS}&autorun=1`,
