@@ -15,8 +15,6 @@ interface Props {
   mobileMinWidth?: number;
   /** Caption alignment on wide screens ("center" | "start"). */
   captionAlign?: "center" | "start";
-  /** A short claim in the title bar, before the Interactive pill (the hero's speed figures). */
-  stat?: string;
   /** An alert notice that slides into the frame's corner once the preview is ready: its rule and channel. */
   alert?: { rule: string; channel: string };
 }
@@ -30,7 +28,6 @@ const {
   mobileHeight,
   mobileMinWidth,
   captionAlign = "center",
-  stat,
   alert,
 } = Astro.props;
 
@@ -61,7 +58,6 @@ const styleVars = [
       <span class="dot" aria-hidden="true"></span>
       <span class="label" data-embed-label>{label}</span>
       <span class="spacer" aria-hidden="true"></span>
-      {stat ? <span class="stat">{stat}</span> : null}
       <span class="live-pill" aria-hidden="true">
         <span class="live-dot"></span>
         <span class="live-text">Interactive</span>
@@ -176,14 +172,6 @@ const styleVars = [
     color: var(--fg-muted);
     opacity: 0;
     transition: opacity 0.2s ease;
-    white-space: nowrap;
-    flex-shrink: 0;
-  }
-  .stat {
-    margin-right: var(--space-3);
-    font-family: var(--font-mono);
-    font-size: var(--text-xs);
-    color: var(--accent);
     white-space: nowrap;
     flex-shrink: 0;
   }
@@ -475,9 +463,6 @@ const styleVars = [
     }
     .label {
       margin-left: 0;
-    }
-    .stat {
-      display: none;
     }
     .embed-stage-wrap {
       height: var(--embed-mobile-height, var(--embed-height, 560px));
