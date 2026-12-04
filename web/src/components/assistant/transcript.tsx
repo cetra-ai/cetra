@@ -57,11 +57,7 @@ function UserBubble({ text, context }: { text: string; context?: Record<string, 
       <div className="max-w-[85%] rounded-md bg-muted p-2.5 text-ui break-words whitespace-pre-wrap">
         {text}
       </div>
-      {line !== "" ? (
-        <p aria-label="Context of this question" className="text-caption text-muted-foreground/80">
-          {line}
-        </p>
-      ) : null}
+      {line !== "" ? <p className="text-caption text-muted-foreground/80">{line}</p> : null}
     </div>
   );
 }
