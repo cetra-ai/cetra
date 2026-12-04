@@ -356,7 +356,7 @@ Answers of 2026-11-25, evening (the user, after the M19 retake; D-W-27): the Exp
 
 Answers of 2026-11-26 (the user, after the shared pictures; D-W-27, D-W-28):
 - **Evaluate** is shared too: the extraction picture (extract-invoice v3 against v4 on 300 invoices), so only Hero and Trace keep a picture per story.
-- **Pictures at their own size.** A picture is never scaled down: each shot is taken at most as wide as the column it sits in (736 CSS px beside the text at the 1,200 px container), so its text is the hero's size. The Prompts playground can't fit that column, so its chapter puts the text above a full-width picture.
+- **Pictures at their own size.** A picture is never scaled down: each shot is taken at most as wide as the column it sits in (736 CSS px beside the text at the 1,200 px container), so its text is the hero's size. The Prompts playground can't fit that column, so its chapter puts the text above a full-width picture; so does the Alerts chapter, whose rules table needs the width for its conditions and trends (the user, 2026-12-04).
 - **No jump on a story switch, no fixed frame.** A story chapter's pictures share one grid cell and the hidden ones keep their box, so the cell is as tall as the tallest and each frame fits its own picture. The coding transcript, much taller than the others, scrolls in a frame as tall as the tallest other picture and opens at its first patch.
 
 ### Milestones
