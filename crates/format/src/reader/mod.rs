@@ -49,8 +49,9 @@ use crate::column::{concat_column_refs, estimate_column_bytes};
 use crate::format::{
     BLOCK_FLAG_ALL_NULL, BLOCK_FLAG_NO_INLINE_PAYLOADS, BLOCK_FRAME_HEADER_LEN, BlockEntry,
     CHECKSUM_ALG_CRC32C, COL_FLAG_HAS_FILE_DICT, COL_FLAG_HAS_TRIGRAM_INDEX,
-    COL_FLAG_IS_SHREDDED_SUBCOL, Encoding, FILE_HEADER_LEN, FileHeader, LocalityGroup,
-    MAX_BLOCK_RAW_BYTES, RowGroupEntry, STATIC_FILE_FLAGS, read_framed_block_checked_cow,
+    COL_FLAG_IS_SHREDDED_SUBCOL, Encoding, FILE_HEADER_LEN, FileHeader, LazyIndexKind,
+    LocalityGroup, MAX_BLOCK_RAW_BYTES, RowGroupEntry, STATIC_FILE_FLAGS,
+    read_framed_block_checked_cow,
 };
 use crate::hooks::{CancelFlag, MemoryBudget};
 use crate::io::{RangeReader, SubRangeReader};
@@ -1201,7 +1202,22 @@ impl CetraReader {
             }
         }
 
-        for lazy in &self.meta.lazy_dir {
+        for (idx, lazy) in self.meta.lazy_dir.iter().enumerate() {
+            if lazy.kind == LazyIndexKind::ChunkRowHeader {
+                if let Some(inline) = self.meta.inline_lazy.get(&idx) {
+                    if inline.len() != lazy.len as usize {
+                        return Err(FormatError::Corrupt {
+                            reason: "cr01 inline header length mismatch",
+                        });
+                    }
+                    if crc32c::crc32c(inline) != lazy.crc32c {
+                        return Err(FormatError::ChecksumMismatch {
+                            context: "inline cr01 header",
+                        });
+                    }
+                }
+                continue;
+            }
             let end = lazy.offset.checked_add(u64::from(lazy.len)).ok_or(
                 FormatError::BoundsExceeded {
                     reason: "lazy index end overflow",

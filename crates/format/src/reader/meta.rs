@@ -20,9 +20,9 @@ use crate::format::{
     Encoding, FILE_HEADER_LEN, FLAG_EMBEDDED_PACK, FLAG_HAS_PACK_PATHS, FLAG_HAS_PACK_REFS,
     FLAG_HAS_SHREDDED_STRUCTS, FLAG_HOT_TAIL_LZ4, FLAG_HOT_TAIL_ZSTD, FLAG_L1_COMPACT, FileHeader,
     FileSchemaMeta, LAZY_INDEX_ENTRY_LEN, LazyIndexEntry, LazyIndexKind, LocalityGroup,
-    MAX_BATCH_DECODED_BYTES, MAX_CHUNK_ROW_INDEX_BYTES, MAX_HOT_TAIL_BYTES, MAX_NESTING_DEPTH,
-    PACK_HEADER_LEN, PACK_POSTSCRIPT_LEN, POSTSCRIPT_LEN, Postscript, RowGroupEntry,
-    STATIC_FILE_FLAGS, ShreddedStructDir, ShreddedStructField, decode_block_dir_soa,
+    MAX_BATCH_DECODED_BYTES, MAX_CHUNK_ROW_INDEX_BYTES, MAX_CR01_HEADER_BYTES, MAX_HOT_TAIL_BYTES,
+    MAX_NESTING_DEPTH, PACK_HEADER_LEN, PACK_POSTSCRIPT_LEN, POSTSCRIPT_LEN, Postscript,
+    RowGroupEntry, STATIC_FILE_FLAGS, ShreddedStructDir, ShreddedStructField, decode_block_dir_soa,
     decode_rg_dir_soa, decode_schema_with_flags, decompress_checked,
 };
 use crate::io::{RangeReader, SubRangeReader};
@@ -991,6 +991,7 @@ fn parse_hot_tail(
         &raw_body[ps.hot_dict_off as usize..ps.hot_dict_off as usize + ps.hot_dict_len as usize],
     );
 
+    let hot_cr01_base = (ps.lazy_dir_off as usize) + (ps.lazy_dir_len as usize);
     let lazy_count = (ps.lazy_dir_len as usize) / LAZY_INDEX_ENTRY_LEN;
     let mut lazy_dir = Vec::with_capacity(lazy_count);
     let mut inline_lazy: HashMap<usize, Bytes> = HashMap::new();
@@ -1004,31 +1005,63 @@ fn parse_hot_tail(
                 reason: "lazy index phys_col_id out of bounds",
             });
         }
-        let end =
-            entry
-                .offset
-                .checked_add(u64::from(entry.len))
-                .ok_or(FormatError::BoundsExceeded {
-                    reason: "lazy index end offset overflow",
-                })?;
-        if entry.offset < FILE_HEADER_LEN as u64 || end > hot_tail_start {
-            return Err(FormatError::Corrupt {
-                reason: "lazy index section lies outside file data region",
-            });
-        }
         let is_first_for_key = seen_lazy_keys.insert((entry.kind as u8, entry.phys_col_id));
-        if is_first_for_key && let Some((prefetch_floor_off, buf_start_off, buf)) = tail_prefetch {
-            let effective_floor = prefetch_floor_off.max(buf_start_off);
-            if entry.offset >= effective_floor
-                && end <= hot_tail_start
-                && let Ok(rel_s) = usize::try_from(entry.offset - buf_start_off)
-                && let Some(rel_e) = rel_s.checked_add(entry.len as usize)
-                && let Some(slice) = buf.get(rel_s..rel_e)
-                && let Some(next_total) = inline_lazy_bytes.checked_add(slice.len())
-                && next_total <= buf.len()
-            {
-                inline_lazy_bytes = next_total;
+        if entry.kind == LazyIndexKind::ChunkRowHeader {
+            if (entry.len as usize) > MAX_CR01_HEADER_BYTES {
+                return Err(FormatError::BoundsExceeded {
+                    reason: "inline cr01 header exceeds MAX_CR01_HEADER_BYTES",
+                });
+            }
+            let rel_s = usize::try_from(entry.offset).map_err(|_| FormatError::Corrupt {
+                reason: "inline cr01 header lies outside hot tail",
+            })?;
+            let abs_s = hot_cr01_base
+                .checked_add(rel_s)
+                .ok_or(FormatError::Corrupt {
+                    reason: "inline cr01 header lies outside hot tail",
+                })?;
+            let abs_e = abs_s
+                .checked_add(entry.len as usize)
+                .ok_or(FormatError::Corrupt {
+                    reason: "inline cr01 header lies outside hot tail",
+                })?;
+            let slice = raw_body.get(abs_s..abs_e).ok_or(FormatError::Corrupt {
+                reason: "inline cr01 header lies outside hot tail",
+            })?;
+            if crc32c::crc32c(slice) != entry.crc32c {
+                return Err(FormatError::ChecksumMismatch {
+                    context: "inline cr01 header",
+                });
+            }
+            if is_first_for_key {
                 inline_lazy.insert(idx, Bytes::copy_from_slice(slice));
+            }
+        } else {
+            let end = entry.offset.checked_add(u64::from(entry.len)).ok_or(
+                FormatError::BoundsExceeded {
+                    reason: "lazy index end offset overflow",
+                },
+            )?;
+            if entry.offset < FILE_HEADER_LEN as u64 || end > hot_tail_start {
+                return Err(FormatError::Corrupt {
+                    reason: "lazy index section lies outside file data region",
+                });
+            }
+            if is_first_for_key
+                && let Some((prefetch_floor_off, buf_start_off, buf)) = tail_prefetch
+            {
+                let effective_floor = prefetch_floor_off.max(buf_start_off);
+                if entry.offset >= effective_floor
+                    && end <= hot_tail_start
+                    && let Ok(rel_s) = usize::try_from(entry.offset - buf_start_off)
+                    && let Some(rel_e) = rel_s.checked_add(entry.len as usize)
+                    && let Some(slice) = buf.get(rel_s..rel_e)
+                    && let Some(next_total) = inline_lazy_bytes.checked_add(slice.len())
+                    && next_total <= buf.len()
+                {
+                    inline_lazy_bytes = next_total;
+                    inline_lazy.insert(idx, Bytes::copy_from_slice(slice));
+                }
             }
         }
         lazy_dir.push(entry);
@@ -1105,6 +1138,7 @@ fn parse_hot_tail(
         }
         let min_lazy_off = lazy_dir
             .iter()
+            .filter(|e| e.kind != LazyIndexKind::ChunkRowHeader)
             .map(|e| e.offset)
             .min()
             .unwrap_or(hot_tail_start);

@@ -4,14 +4,15 @@ use crate::FormatError;
 use crate::format::{
     COL_FLAG_BLOOM_IN_HOT_TAIL, COL_FLAG_DICT_IN_HOT_TAIL, COL_FLAG_HAS_TRIGRAM_INDEX,
     COLUMN_DIR_ENTRY_LEN, Codec, ColumnDirEntry, LAZY_INDEX_ENTRY_LEN, LazyIndexEntry,
-    LazyIndexKind, MAX_BLOCK_RAW_BYTES, MAX_HOT_TAIL_BYTES, POSTSCRIPT_LEN, compress_guarded,
+    LazyIndexKind, MAX_BLOCK_RAW_BYTES, MAX_CR01_HEADER_BYTES, MAX_HOT_TAIL_BYTES, POSTSCRIPT_LEN,
+    compress_guarded,
 };
 use crate::payload::chunk_row_index::ChunkRowIndexHeader;
 
-/// Compressed Hot Tail soft budget (120 KiB) for keeping small FileDicts and secondary blooms hot
-/// within `DEFAULT_TAIL_HINT` (128 KiB).
-pub(super) const HOT_TAIL_SOFT_BUDGET_BYTES: usize = 120 * 1024;
-/// Hard Hot Tail budget (1 MiB) so large files with >128 KiB directories still keep primary bloom hot.
+/// Compressed Hot Tail soft budget (56 KiB) for keeping small FileDicts and secondary blooms hot
+/// within `DEFAULT_TAIL_HINT` (64 KiB).
+pub(super) const HOT_TAIL_SOFT_BUDGET_BYTES: usize = 56 * 1024;
+/// Hard Hot Tail budget (1 MiB) so large files with >64 KiB directories still keep primary bloom hot.
 pub(super) const HOT_TAIL_HARD_BUDGET_BYTES: usize = 1 << 20;
 /// Maximum size of a single FileDict kept inside the Hot Tail (8 KiB).
 pub(super) const HOT_DICT_MAX_BYTES: usize = 8 * 1024;
@@ -148,8 +149,10 @@ pub(super) fn assemble_hot_tail_and_lazy(
         col_dirs[*cidx].col_flags |= COL_FLAG_HAS_TRIGRAM_INDEX;
     }
 
-    // Emit tiny `<= 280 B` CR01 headers at the END of `lazy_data_buf` (right before `hot_tail_start`,
-    // inside `DEFAULT_TAIL_HINT` 192 KiB) so cold S3 CR01 lookup drops from 2 RTTs to 1 RTT.
+    // Emit tiny `<= 280 B` CR01 headers inside `hot_tail_raw` immediately after `lazy_dir`
+    // (`hot_cr01_base = lazy_dir_off + lazy_dir_len`) so cold S3 CR01 lookup is guaranteed
+    // 0-RTT even under `DEFAULT_TAIL_HINT = 64 KiB`.
+    let mut hot_cr01_buf = Vec::new();
     for (cidx, cr01_bytes) in cr01_items {
         let header = ChunkRowIndexHeader::parse(cr01_bytes, cr01_bytes.len())?;
         let header_slice =
@@ -158,15 +161,24 @@ pub(super) fn assemble_hot_tail_and_lazy(
                 .ok_or(FormatError::Corrupt {
                     reason: "cr01 header slice out of bounds",
                 })?;
-        append_lazy_entry(
-            LazyIndexKind::ChunkRowHeader,
-            *cidx as u32,
-            header_slice,
-            &mut cur_file_off,
-            &mut lazy_data_buf,
-            &mut lazy_entries,
-            &mut col_dirs[*cidx],
-        )?;
+        if header_slice.len() > MAX_CR01_HEADER_BYTES {
+            return Err(FormatError::BoundsExceeded {
+                reason: "cr01 header exceeds MAX_CR01_HEADER_BYTES",
+            });
+        }
+        let rel_off = hot_cr01_buf.len() as u64;
+        let len = u32::try_from(header_slice.len()).map_err(|_| FormatError::BoundsExceeded {
+            reason: "cr01 header len overflows u32",
+        })?;
+        hot_cr01_buf.extend_from_slice(header_slice);
+        lazy_entries.push(LazyIndexEntry {
+            kind: LazyIndexKind::ChunkRowHeader,
+            phys_col_id: *cidx as u32,
+            offset: rel_off,
+            len,
+            crc32c: crc32c::crc32c(header_slice),
+            reserved: [0; 3],
+        });
     }
 
     let exact_raw_len = schema_bytes.len()
@@ -175,7 +187,8 @@ pub(super) fn assemble_hot_tail_and_lazy(
         + block_dir_bytes.len()
         + hot_bloom_buf.len()
         + hot_dict_buf.len()
-        + lazy_entries.len() * LAZY_INDEX_ENTRY_LEN;
+        + lazy_entries.len() * LAZY_INDEX_ENTRY_LEN
+        + hot_cr01_buf.len();
     if exact_raw_len > MAX_HOT_TAIL_BYTES {
         return Err(FormatError::BoundsExceeded {
             reason: "uncompressed hot tail exceeds MAX_HOT_TAIL_BYTES",
@@ -228,6 +241,7 @@ pub(super) fn assemble_hot_tail_and_lazy(
         let len = (lazy_entries.len() * LAZY_INDEX_ENTRY_LEN) as u32;
         (off, len)
     };
+    hot_tail_raw.extend_from_slice(&hot_cr01_buf);
 
     let hot_tail_raw_len = hot_tail_raw.len() as u32;
     let (hot_codec, hot_tail_stored) = compress_guarded(&hot_tail_raw, hot_tail_codec, zstd_level)?;
@@ -269,15 +283,18 @@ pub(super) fn decide_hot_tail_placement(
     base_compressed_len: usize,
     base_dirs_len: usize,
     trigram_count: usize,
+    hot_cr01_bytes: usize,
     primary_bloom: &mut Option<(usize, Vec<u8>, bool)>,
     dict_items: &mut [(usize, Vec<u8>, bool)],
     sec_blooms: &mut [(usize, Vec<u8>, bool)],
 ) {
     let mut est_stored = POSTSCRIPT_LEN
         .saturating_add(base_compressed_len)
-        .saturating_add(trigram_count.saturating_mul(LAZY_INDEX_ENTRY_LEN));
-    let mut est_raw_len =
-        base_dirs_len.saturating_add(trigram_count.saturating_mul(LAZY_INDEX_ENTRY_LEN));
+        .saturating_add(trigram_count.saturating_mul(LAZY_INDEX_ENTRY_LEN))
+        .saturating_add(hot_cr01_bytes);
+    let mut est_raw_len = base_dirs_len
+        .saturating_add(trigram_count.saturating_mul(LAZY_INDEX_ENTRY_LEN))
+        .saturating_add(hot_cr01_bytes);
     let remaining_after_primary = (dict_items.len() + sec_blooms.len()) * LAZY_INDEX_ENTRY_LEN;
     if let Some((_, bytes, in_hot)) = primary_bloom {
         if *in_hot

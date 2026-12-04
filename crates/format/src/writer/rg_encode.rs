@@ -48,7 +48,7 @@ const MIN_NARROW_TRIGRAM_STORED_BYTES: usize = 2560;
 /// Target SBBF false-positive probability.
 const BLOOM_FPP: f64 = 0.01;
 /// Tighter target SBBF false-positive probability for L1-sized `hot_bloom_col` lookups
-/// (`16_000 < ndv <= 80_000`), keeping a 30k-key L1 Hot Tail well under `DEFAULT_TAIL_HINT` (`192 KiB`).
+/// (`16_000 < ndv <= 80_000`), keeping a compact L1 Hot Tail well under `DEFAULT_TAIL_HINT` (`64 KiB`).
 const HOT_BLOOM_FPP: f64 = 0.0001;
 /// Ultra-tight SBBF false-positive probability for L0-sized `hot_bloom_col` files (`ndv <= 16_000`)
 /// so multi-ID `IN` probes across hundreds of active L0 files produce ~0-1 false positives.

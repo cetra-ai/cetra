@@ -294,7 +294,7 @@ fn hot_tail_stays_within_1mib_and_keeps_small_dicts_when_compressed_fits() {
     let stats = w.finish().unwrap();
     assert!(
         stats.hot_tail_bytes <= DEFAULT_TAIL_HINT,
-        "hot_tail_bytes {} exceeded 128 KiB DEFAULT_TAIL_HINT",
+        "hot_tail_bytes {} exceeded 64 KiB DEFAULT_TAIL_HINT",
         stats.hot_tail_bytes
     );
 
@@ -307,7 +307,7 @@ fn hot_tail_stays_within_1mib_and_keeps_small_dicts_when_compressed_fits() {
     assert_ne!(
         reader.meta().col_dir[2].col_flags & COL_FLAG_DICT_IN_HOT_TAIL,
         0,
-        "small FileDict must remain in Hot Tail when compressed Hot Tail <= 120 KiB"
+        "small FileDict must remain in Hot Tail when compressed Hot Tail <= 56 KiB"
     );
 }
 
@@ -1703,6 +1703,7 @@ fn m18_m23_rejects_empty_schema_duplicate_sort_cols_and_unifies_l1_payload_codec
         32 * 1024,                      // tiny LZ4-compressed baseline
         MAX_HOT_TAIL_BYTES - 10 * 1024, // nearly full uncompressed baseline
         0,
+        0,
         &mut primary,
         &mut dicts,
         &mut sec_blooms,
@@ -1726,6 +1727,7 @@ fn m18_m23_rejects_empty_schema_duplicate_sort_cols_and_unifies_l1_payload_codec
     decide_hot_tail_placement(
         32 * 1024,
         MAX_HOT_TAIL_BYTES - POSTSCRIPT_LEN - 5 * 1024,
+        0,
         0,
         &mut no_primary,
         &mut dicts_tight,
@@ -5129,7 +5131,7 @@ fn spans_with_shredded_events_and_links_hot_tail_under_192_kib() {
     assert_eq!(reader.meta().schema_meta.shredded_structs.len(), 2);
     assert!(
         stats.hot_tail_bytes <= DEFAULT_TAIL_HINT,
-        "spans with shredded events/links hot_tail_bytes {} exceeded 192 KiB DEFAULT_TAIL_HINT",
+        "spans with shredded events/links hot_tail_bytes {} exceeded 64 KiB DEFAULT_TAIL_HINT",
         stats.hot_tail_bytes
     );
     eprintln!(
@@ -5472,8 +5474,8 @@ fn trace_id_l0_and_l1_bloom_tiers_stay_within_tail_hint() {
         "L0 3e-5 bloom ({l0_blocks} blocks) must exceed 0.01 bloom ({default_blocks} blocks)"
     );
 
-    // L1 tier (16_000 < ndv = 30_000 <= 80_000 -> 1e-4 FPP)
-    let l1_ndv = 30_000usize;
+    // L1 tier (16_000 < ndv = 18_000 <= 80_000 -> 1e-4 FPP, fits in 64 KiB DEFAULT_TAIL_HINT)
+    let l1_ndv = 18_000usize;
     let l1_batch = make_trace_batch(l1_ndv);
     let l1_opts = test_traces_write_options(WriteProfile::L1Compact);
     let mut l1_bytes = Vec::new();
@@ -5488,7 +5490,7 @@ fn trace_id_l0_and_l1_bloom_tiers_stay_within_tail_hint() {
     let l1_stats = l1_writer.finish().unwrap();
     assert!(
         l1_stats.hot_tail_bytes < DEFAULT_TAIL_HINT,
-        "L1 30k-trace Hot Tail ({} B) must stay < DEFAULT_TAIL_HINT ({DEFAULT_TAIL_HINT} B)",
+        "L1 18k-trace Hot Tail ({} B) must stay < DEFAULT_TAIL_HINT ({DEFAULT_TAIL_HINT} B)",
         l1_stats.hot_tail_bytes
     );
     let l1_reader = CetraReader::open(Arc::new(SliceReader::new(l1_bytes)), None).unwrap();

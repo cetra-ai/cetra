@@ -33,7 +33,9 @@ use crate::format::{
     ShreddedStructField, compress_guarded, encode_block_dir_soa, encode_rg_dir_soa, encode_schema,
     validate_relative_pack_path,
 };
-use crate::payload::chunk_row_index::{ChunkRowIndexBuilder, choose_cr01_num_buckets};
+use crate::payload::chunk_row_index::{
+    ChunkRowIndexBuilder, ChunkRowIndexHeader, choose_cr01_num_buckets,
+};
 use crate::payload::chunker::{DedupBypassDetector, INLINE_PAYLOAD_THRESHOLD};
 use crate::payload::pack::{ChunkPackBuilder, PackWriteOptions};
 use crate::payload::{
@@ -2472,8 +2474,8 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
         };
 
         // Measure compressed directory baseline (`schema + col_dir + rg_dir + block_dir`)
-        // so normal files fit cleanly in <= 128 KiB (`DEFAULT_TAIL_HINT`) while small dicts/blooms
-        // stay hot whenever compressed Hot Tail remains <= 120 KiB (`HOT_TAIL_SOFT_BUDGET_BYTES`),
+        // so normal files fit cleanly in <= 64 KiB (`DEFAULT_TAIL_HINT`) while small dicts/blooms
+        // stay hot whenever compressed Hot Tail remains <= 56 KiB (`HOT_TAIL_SOFT_BUDGET_BYTES`),
         // and large files still keep primary bloom hot up to 1 MiB (`HOT_TAIL_HARD_BUDGET_BYTES`).
         let base_dirs_len =
             schema_bytes.len() + col_dir_bytes_len + rg_dir_bytes.len() + block_dir_bytes.len();
@@ -2561,12 +2563,19 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
         // Keep smaller secondary blooms hot first; largest blooms spill first under tail budget.
         sec_blooms.sort_unstable_by_key(|(cidx, bytes, _)| (bytes.len(), *cidx));
 
+        let mut hot_cr01_bytes = 0usize;
+        for (_, cr01_bytes) in &cr01_items {
+            let hdr = ChunkRowIndexHeader::parse(cr01_bytes, cr01_bytes.len())?;
+            hot_cr01_bytes = hot_cr01_bytes.saturating_add(hdr.payloads_rel_off);
+        }
+
         let max_lazy_overhead =
             (trigram_items.len() + cr01_items.len() * 2 + dict_items.len() + sec_blooms.len() + 1)
                 .saturating_mul(LAZY_INDEX_ENTRY_LEN);
         let fixed_overhead = POSTSCRIPT_LEN
             .saturating_add(base_compressed_len)
             .saturating_add(max_lazy_overhead)
+            .saturating_add(hot_cr01_bytes)
             .saturating_add(256);
         let avail_for_primary = HOT_TAIL_HARD_BUDGET_BYTES.saturating_sub(fixed_overhead);
 
@@ -2578,12 +2587,13 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                 None
             };
 
-        // Decide initial Hot Tail placement against both the 120 KiB compressed soft budget
+        // Decide initial Hot Tail placement against both the 56 KiB compressed soft budget
         // and the hard `MAX_HOT_TAIL_BYTES` uncompressed budget (`est_raw_len + POSTSCRIPT_LEN`).
         decide_hot_tail_placement(
             base_compressed_len,
             base_dirs_len,
             trigram_items.len() + cr01_items.len() * 2,
+            hot_cr01_bytes,
             &mut primary_bloom,
             &mut dict_items,
             &mut sec_blooms,
@@ -2604,7 +2614,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
             &cr01_items,
         )?;
 
-        // Spill secondary blooms, then small hot dicts if compressed Hot Tail exceeds 128 KiB
+        // Spill secondary blooms, then small hot dicts if compressed Hot Tail exceeds 64 KiB
         // (`DEFAULT_TAIL_HINT`), and spill primary bloom only if it exceeds 1 MiB (`HOT_TAIL_HARD_BUDGET_BYTES`).
         while assembled.hot_tail_len as usize > DEFAULT_TAIL_HINT as usize {
             if let Some(item) = sec_blooms.iter_mut().rev().find(|x| x.2) {

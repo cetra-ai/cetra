@@ -6361,8 +6361,8 @@ fn pass13a_multi_rg_take_rows_and_scans_collapse_waves() {
 
 #[test]
 fn pass13a_inline_lazy_index_slicing_from_statam_tail() {
-    // Construct a file with a dictionary large enough to spill out of the 120 KiB Hot Tail soft
-    // budget into `lazy_dir`, yet small enough (< 400 KiB) to be captured inside the 512 KiB
+    // Construct a file with a dictionary large enough to spill out of `HOT_DICT_MAX_BYTES` (8 KiB)
+    // into `lazy_dir`, yet small enough (< ~35 KiB) to be captured inside the 64 KiB
     // `DEFAULT_TAIL_HINT` prefetch!
     let schema = FormatSchema::try_new_arc(vec![
         FormatField::new("id", PhysicalType::Int64, false),
@@ -6370,9 +6370,10 @@ fn pass13a_inline_lazy_index_slicing_from_statam_tail() {
     ])
     .unwrap();
 
-    // ~2,500 distinct ~72-byte strings repeated 4x (~10,000 rows, ~180 KiB raw dict -> spills to
-    // lazy_dir, sits right before hot_tail_start well within 512 KiB of EOF!).
-    let distinct = 2_500usize;
+    // ~600 distinct ~72-byte strings repeated 4x (~2,400 rows, ~25 KiB Zstd dict -> spills past
+    // `HOT_DICT_MAX_BYTES = 8 KiB` into `lazy_dir`, sits right before `hot_tail_start` within
+    // `DEFAULT_TAIL_HINT = 64 KiB`!).
+    let distinct = 600usize;
     let n = distinct * 4;
     let mut rng = 0x1234_5678_9abc_def0u64;
     let mut vocab = Vec::with_capacity(distinct);
@@ -7048,7 +7049,7 @@ fn pass13_fix_m1_duplicate_lazy_index_entry_uses_matching_inline_slice() {
     ])
     .unwrap();
 
-    let distinct = 2_500usize;
+    let distinct = 600usize;
     let n = distinct * 4;
     let mut rng = 0x55aa_1234_9abc_def0u64;
     let mut vocab = Vec::with_capacity(distinct);
@@ -7911,7 +7912,7 @@ fn pass13_single_flight_pack_open_trigram_and_edge_table_under_parallel_scan() {
 
 #[test]
 fn pass18_tail_cache_zero_post_open_gets_on_small_statam_and_stpk_and_followup_skips_wrap() {
-    // 1. Small `.cetra` (< 192 KiB) and small `.ctpk` (< 256 KiB):
+    // 1. Small `.cetra` (< 64 KiB) and small `.ctpk` (< 256 KiB):
     //    `with_remote_hint(true)` retains the tail in `TailCachedReader` -> 0 post-open GETs!
     //    `with_remote_hint(false)` does NOT wrap -> post-open reads hit the inner reader as before.
     let schema = FormatSchema::try_new_arc(vec![
@@ -7977,7 +7978,7 @@ fn pass18_tail_cache_zero_post_open_gets_on_small_statam_and_stpk_and_followup_s
     pb.finish(&mut pack_bytes).unwrap();
     assert!(
         file_bytes.len() < crate::format::DEFAULT_TAIL_HINT as usize,
-        "expected small .cetra < 192 KiB, got {} B",
+        "expected small .cetra < 64 KiB, got {} B",
         file_bytes.len()
     );
     assert!(
@@ -18430,7 +18431,9 @@ fn staged_exact_reads_never_reads_across_block_boundaries() {
         );
     }
     for entry in &meta.lazy_dir {
-        allowed.push(entry.offset..entry.offset + u64::from(entry.len));
+        if entry.kind != LazyIndexKind::ChunkRowHeader {
+            allowed.push(entry.offset..entry.offset + u64::from(entry.len));
+        }
     }
     let data = Bytes::from(file_bytes.clone());
     let take = [0u64, 4_500, 11_999];
@@ -19738,4 +19741,252 @@ fn point_coalesce_l0_payload_multi_span() {
             );
         }
     }
+}
+
+#[test]
+fn cr01_header_is_inline_in_hot_tail_even_with_small_tail_hint() {
+    use crate::format::{DEFAULT_TAIL_HINT, FILE_HEADER_LEN, FileHeader};
+    use crate::reader::meta::Cr01HeaderPlan;
+
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("id", PhysicalType::Int64, false),
+        FormatField::new("input", PhysicalType::Utf8, true),
+    ])
+    .unwrap();
+    let n = 65_536usize;
+    let pad_300 = "payload_pad_".repeat(24);
+    let ids: Vec<i64> = (0..n as i64).collect();
+    let inputs: Vec<String> = (0..n).map(|i| format!("row_{i:06}_{pad_300}")).collect();
+    let batch = DecodedBatch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            DecodedColumn::Flat(DecodedFlatColumn::try_new(DecodedFlat::Int64(ids), None).unwrap()),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(
+                        Utf8Buffer::try_from_slices(inputs.iter().map(String::as_str)).unwrap(),
+                    ),
+                    None,
+                )
+                .unwrap(),
+            ),
+        ],
+        n,
+    )
+    .unwrap();
+
+    let pack_id = [0x92u8; 16];
+    let mut pb = ChunkPackBuilder::new(pack_id, test_pack_opts());
+    let mut opts = test_spans_write_options(WriteProfile::L1Compact);
+    opts.pack_id = Some(pack_id);
+    opts.mini_block_size = 8_192;
+    opts.row_group_size = 65_536;
+    let mut statam_bytes = Vec::new();
+    {
+        let mut w = CetraWriter::new(
+            std::io::Cursor::new(&mut statam_bytes),
+            Arc::clone(&schema),
+            opts,
+            Some(&mut pb),
+        )
+        .unwrap();
+        w.write_batch(&batch).unwrap();
+        w.finish().unwrap();
+    }
+    let mut pack_bytes = Vec::new();
+    pb.finish(&mut pack_bytes).unwrap();
+    let mut resolver = InMemoryPackResolver::new();
+    resolver.insert_bytes(pack_id, pack_bytes).unwrap();
+
+    let s3 = Arc::new(
+        SimulatedS3Reader::from_bytes(
+            statam_bytes.clone(),
+            SimulatedS3Config {
+                cache_capacity_blocks: 0,
+                ..SimulatedS3Config::default()
+            },
+        )
+        .with_remote_hint(true),
+    );
+    let reader = CetraReader::open(s3.clone(), Some(Arc::new(resolver))).unwrap();
+    assert_eq!(s3.counters().gets, 1, "open must complete in 1 GET");
+
+    let cr01_idx = reader
+        .meta()
+        .lazy_dir
+        .iter()
+        .position(|e| e.kind == LazyIndexKind::ChunkRowIndex && e.phys_col_id == 1)
+        .expect("expected ChunkRowIndex entry");
+    assert!(
+        reader.meta().lazy_dir[cr01_idx].len > 100 * 1024,
+        "expected CR01 > 100 KiB, got {} B",
+        reader.meta().lazy_dir[cr01_idx].len
+    );
+    assert!(
+        !reader.meta().inline_lazy.contains_key(&cr01_idx),
+        "expected full CR01 to spill outside DEFAULT_TAIL_HINT ({DEFAULT_TAIL_HINT} B)"
+    );
+
+    let gets_before = s3.counters().gets;
+    let plan = reader
+        .meta()
+        .plan_chunk_row_index_header(1)
+        .expect("plan_chunk_row_index_header should succeed");
+    assert!(
+        matches!(plan, Cr01HeaderPlan::Ready(_)),
+        "expected inline ChunkRowHeader to yield Cr01HeaderPlan::Ready with 0 GETs"
+    );
+    assert_eq!(
+        s3.counters().gets,
+        gets_before,
+        "plan_chunk_row_index_header must issue 0 GETs"
+    );
+    reader.verify_full().unwrap();
+
+    // Corruption test 1: flip a byte inside `hot_cr01_buf` with recomputed Hot Tail CRC.
+    let ps_start = statam_bytes.len() - POSTSCRIPT_LEN;
+    let orig_ps = Postscript::decode(&statam_bytes[ps_start..]).unwrap();
+    let hot_tail_start = statam_bytes.len() - orig_ps.hot_tail_len as usize;
+    let hot_codec = if (orig_ps.flags & FLAG_HOT_TAIL_ZSTD) != 0 {
+        Codec::Zstd
+    } else if (orig_ps.flags & FLAG_HOT_TAIL_LZ4) != 0 {
+        Codec::Lz4
+    } else {
+        Codec::None
+    };
+    let orig_raw = crate::format::decompress_checked(
+        &statam_bytes[hot_tail_start..ps_start],
+        hot_codec,
+        orig_ps.hot_tail_raw_len as usize,
+        crate::format::MAX_HOT_TAIL_BYTES,
+    )
+    .unwrap();
+    let hdr_dir_off = (orig_ps.lazy_dir_off as usize) + (orig_ps.lazy_dir_len as usize);
+    assert!(
+        hdr_dir_off < orig_raw.len(),
+        "expected non-empty hot_cr01_buf"
+    );
+
+    let build_crafted = |raw_body: Vec<u8>, ps_in: Postscript| -> Vec<u8> {
+        let mut ps = ps_in;
+        ps.flags &= !(FLAG_HOT_TAIL_LZ4 | FLAG_HOT_TAIL_ZSTD);
+        ps.hot_tail_raw_len = raw_body.len() as u32;
+        ps.hot_tail_len = (raw_body.len() + POSTSCRIPT_LEN) as u32;
+        ps.hot_tail_crc32c = crc32c::crc32c(&raw_body);
+        let mut out = statam_bytes[..hot_tail_start].to_vec();
+        let mut fhdr = FileHeader::decode(&out[..FILE_HEADER_LEN]).unwrap();
+        fhdr.flags &= !(FLAG_HOT_TAIL_LZ4 | FLAG_HOT_TAIL_ZSTD);
+        out[..FILE_HEADER_LEN].copy_from_slice(&fhdr.encode());
+        out.extend_from_slice(&raw_body);
+        out.extend_from_slice(&ps.encode());
+        out
+    };
+
+    {
+        let mut bad_raw = orig_raw.clone();
+        bad_raw[hdr_dir_off] ^= 0xFF;
+        let crafted = build_crafted(bad_raw, orig_ps);
+        let err = CetraFileMeta::read_from(&SliceReader::new(crafted), None).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                FormatError::ChecksumMismatch {
+                    context: "inline cr01 header"
+                }
+            ),
+            "expected inline cr01 header checksum mismatch, got {err:?}"
+        );
+    }
+
+    // Corruption test 2: out-of-bounds `ChunkRowHeader.offset` inside `lazy_dir`.
+    {
+        let mut bad_raw = orig_raw;
+        let hdr_idx = reader
+            .meta()
+            .lazy_dir
+            .iter()
+            .position(|e| e.kind == LazyIndexKind::ChunkRowHeader && e.phys_col_id == 1)
+            .unwrap();
+        let entry_off = orig_ps.lazy_dir_off as usize + hdr_idx * LAZY_INDEX_ENTRY_LEN;
+        let mut bad_entry =
+            LazyIndexEntry::decode(&bad_raw[entry_off..entry_off + LAZY_INDEX_ENTRY_LEN]).unwrap();
+        bad_entry.offset = (bad_raw.len() - hdr_dir_off + 1) as u64;
+        bad_raw[entry_off..entry_off + LAZY_INDEX_ENTRY_LEN].copy_from_slice(&bad_entry.encode());
+        let crafted = build_crafted(bad_raw, orig_ps);
+        let err = CetraFileMeta::read_from(&SliceReader::new(crafted), None).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                FormatError::Corrupt {
+                    reason: "inline cr01 header lies outside hot tail"
+                }
+            ),
+            "expected inline cr01 header out-of-bounds error, got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn hot_tail_fits_within_64kib_default_tail_hint_for_wide_and_spans() {
+    use crate::format::DEFAULT_TAIL_HINT;
+
+    let num_cols = 250usize;
+    let fields: Vec<FormatField> = (0..num_cols)
+        .map(|c| FormatField::new(format!("c_{c:03}"), PhysicalType::Int64, false))
+        .collect();
+    let schema = FormatSchema::try_new_arc(fields).unwrap();
+
+    let n = 8_192usize;
+    let cols: Vec<DecodedColumn> = (0..num_cols)
+        .map(|c| {
+            let vals: Vec<i64> = (0..n).map(|r| (r * 13 + c) as i64).collect();
+            DecodedColumn::Flat(DecodedFlatColumn::try_new(DecodedFlat::Int64(vals), None).unwrap())
+        })
+        .collect();
+    let batch = DecodedBatch::try_new_all(Arc::clone(&schema), cols, n).unwrap();
+
+    let mut opts = WriteOptions::new(WriteProfile::L1Compact);
+    opts.row_group_size = 4_096;
+    opts.mini_block_size = 2_048;
+    let mut file_bytes = Vec::new();
+    let stats = {
+        let mut w = CetraWriter::new(
+            std::io::Cursor::new(&mut file_bytes),
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        w.write_batch(&batch).unwrap();
+        w.finish().unwrap()
+    };
+    assert_eq!(stats.num_row_groups, 2);
+    assert!(
+        stats.hot_tail_bytes <= DEFAULT_TAIL_HINT,
+        "250-col multi-RG Hot Tail ({} B) exceeded DEFAULT_TAIL_HINT ({DEFAULT_TAIL_HINT} B)",
+        stats.hot_tail_bytes
+    );
+
+    let s3 = Arc::new(
+        SimulatedS3Reader::from_bytes(
+            file_bytes,
+            SimulatedS3Config {
+                cache_capacity_blocks: 0,
+                ..SimulatedS3Config::default()
+            },
+        )
+        .with_remote_hint(true),
+    );
+    let reader = CetraReader::open(s3.clone(), None).unwrap();
+    assert_eq!(
+        s3.counters().gets,
+        1,
+        "250-col multi-RG open must complete in 1 GET"
+    );
+    assert!(
+        s3.counters().bytes_requested <= u64::from(DEFAULT_TAIL_HINT),
+        "250-col open requested {} B > DEFAULT_TAIL_HINT ({DEFAULT_TAIL_HINT} B)",
+        s3.counters().bytes_requested
+    );
+    reader.verify_full().unwrap();
 }
