@@ -72,6 +72,8 @@ use crate::payload::posting::HIGH_DENSITY_FRAME_TRIGRAMS;
 #[cfg(feature = "write")]
 use crate::payload::posting::PostingBuilder;
 #[cfg(feature = "write")]
+use crate::payload::posting::PostingFinishOptions;
+#[cfg(feature = "write")]
 use crate::payload::posting::extract_frame_trigram_keys;
 use crate::payload::posting::{PackPostingGranularity, PostingBucket, PostingIndexMeta};
 use crate::sans_io::{OpenedPackToc, PackOpenMachine, PackOpenStep};
@@ -1512,15 +1514,19 @@ impl<W: Write> ChunkPackBuilder<W> {
                     let mut tail_pb = PostingBuilder::new(PackPostingGranularity::Chunk);
                     let mut head_pb = PostingBuilder::new(PackPostingGranularity::Chunk);
                     let mut min_middle_chunk_raw_len = u32::MAX;
+                    let mut boundary_tail_count = 0usize;
+                    let mut boundary_head_count = 0usize;
                     for (cid, (head, tail)) in self.edges.iter().enumerate() {
                         let flags = self.boundary_edges.get(cid).copied().unwrap_or(0);
                         let is_tail = !self.track_boundary_chunks || (flags & EDGE_TAIL) != 0;
                         let is_head = !self.track_boundary_chunks || (flags & EDGE_HEAD) != 0;
                         if is_tail {
+                            boundary_tail_count += 1;
                             edge_tail_bloom.insert_bytes_ilike_folded(tail.as_slice());
                             tail_pb.push_bytes_ilike_folded(cid as u32, tail.as_slice());
                         }
                         if is_head {
+                            boundary_head_count += 1;
                             edge_head_bloom.insert_bytes_ilike_folded(head.as_slice());
                             head_pb.push_bytes_ilike_folded(cid as u32, head.as_slice());
                         }
@@ -1532,21 +1538,30 @@ impl<W: Write> ChunkPackBuilder<W> {
                     raw_body.extend_from_slice(edge_tail_bloom.as_bytes());
                     raw_body.extend_from_slice(edge_head_bloom.as_bytes());
 
-                    let (tail_p_bytes, tail_meta, _) = tail_pb.finish_with_buckets(
+                    let eb01_opts = |boundary_count: usize| -> PostingFinishOptions {
+                        let dense = (boundary_count * 35 / 100).max(16).min(boundary_count);
+                        let allow_bitset = boundary_count.saturating_mul(4) >= chunk_count as usize;
+                        PostingFinishOptions {
+                            forced_buckets: Some(EB01_NUM_BUCKETS),
+                            dense_threshold_override: Some(dense),
+                            allow_unit_bitset: allow_bitset,
+                        }
+                    };
+                    let (tail_p_bytes, tail_meta, _) = tail_pb.finish_with_options(
                         chunk_count,
                         frame_count,
                         &chunk_to_frame,
                         0,
                         self.options.write_threads,
-                        Some(EB01_NUM_BUCKETS),
+                        eb01_opts(boundary_tail_count),
                     )?;
-                    let (head_p_bytes, head_meta, _) = head_pb.finish_with_buckets(
+                    let (head_p_bytes, head_meta, _) = head_pb.finish_with_options(
                         chunk_count,
                         frame_count,
                         &chunk_to_frame,
                         0,
                         self.options.write_threads,
-                        Some(EB01_NUM_BUCKETS),
+                        eb01_opts(boundary_head_count),
                     )?;
                     eb01_built = Some(BuiltEdgePosting {
                         min_middle_chunk_raw_len,
@@ -12814,5 +12829,153 @@ pub(crate) mod tests {
         assert!(pb_dict.enable_dict);
         #[cfg(miri)]
         assert!(!pb_dict.enable_dict);
+    }
+
+    #[test]
+    fn eb01_boundary_scaled_threshold_shrinks_posting_and_preserves_search_recall() {
+        use crate::payload::posting::{PostingEntryRef, posting_bucket_for_key};
+        use crate::payload::search::{PackRowSearchStepper, PackSearchWave, search_pack_rows};
+        use crate::simd::trigram::trigram_key_u24;
+
+        let pack_id = [0xEBu8; 16];
+        let opts = PackWriteOptions {
+            codec: Codec::Zstd,
+            zstd_level: 1,
+            enable_trigram_skip: true,
+            compress_toc_lz4: false,
+            write_threads: 1,
+            ..PackWriteOptions::default()
+        };
+        let mut pb = ChunkPackBuilder::new(pack_id, opts);
+        pb.enable_boundary_tracking();
+
+        let mut rows = Vec::with_capacity(3_900);
+        for i in 0..3_800u32 {
+            let chunk = format!("single_row_{i:04}_payload_{}", "z".repeat(48));
+            let cid = pb.intern_chunk(chunk.as_bytes()).unwrap();
+            rows.push(crate::payload::PayloadRefRow::Chunks(vec![(0, cid)]));
+        }
+
+        // 100 multi-chunk boundary pairs (200 chunks = 5% of 4,000 total chunks):
+        // every boundary tail/head contains `": \""` (100 > scaled dense_threshold 35).
+        let rare_l = pb
+            .intern_chunk(format!("{}left_000\": \"RARE_XBOUND_", "a".repeat(70)).as_bytes())
+            .unwrap();
+        let rare_r = pb
+            .intern_chunk(format!("NEEDLE_TOKEN\": \"{}", "b".repeat(70)).as_bytes())
+            .unwrap();
+        pb.mark_boundary_chunks(&[rare_l, rare_r]);
+        rows.push(crate::payload::PayloadRefRow::Chunks(vec![
+            (0, rare_l),
+            (0, rare_r),
+        ]));
+
+        for p in 1..100u32 {
+            let l = pb
+                .intern_chunk(format!("{}left_{p:03}\": \"", "c".repeat(70)).as_bytes())
+                .unwrap();
+            let r = pb
+                .intern_chunk(format!("val_{p:03}\": \"{}", "d".repeat(70)).as_bytes())
+                .unwrap();
+            pb.mark_boundary_chunks(&[l, r]);
+            rows.push(crate::payload::PayloadRefRow::Chunks(vec![(0, l), (0, r)]));
+        }
+
+        let mut pack_bytes = Vec::new();
+        let stats = pb.finish(&mut pack_bytes).unwrap();
+        assert_eq!(stats.chunk_count, 4_000);
+
+        let local_reader =
+            ChunkPackReader::open(Arc::new(SliceReader::new(pack_bytes.clone()))).unwrap();
+        local_reader.verify_full(pack_id).unwrap();
+        let ts = local_reader.trigram_section_cached().unwrap();
+        let ep = ts.edge_posting.as_ref().expect("EB01 must be present");
+
+        let tail_eb01_bytes = ep.tail_meta.bucket_offsets.last().copied().unwrap_or(0) as usize;
+        let head_eb01_bytes = ep.head_meta.bucket_offsets.last().copied().unwrap_or(0) as usize;
+        assert!(
+            tail_eb01_bytes + head_eb01_bytes < 16 * 1024,
+            "EB01 posting bytes should stay compact without 500-byte bitsets, got tail={tail_eb01_bytes}, head={head_eb01_bytes}"
+        );
+
+        let all_bids: Vec<u16> = (0..EB01_NUM_BUCKETS).collect();
+        let (tail_buckets, head_buckets) = local_reader
+            .load_edge_posting_buckets_both(&all_bids, &all_bids)
+            .unwrap();
+        let common_tri = trigram_key_u24(b':', b' ', b'"');
+        let common_b = posting_bucket_for_key(common_tri, EB01_NUM_BUCKETS) as usize;
+        assert!(matches!(
+            tail_buckets[common_b]
+                .lookup(common_tri, PackPostingGranularity::Chunk)
+                .unwrap()
+                .unwrap(),
+            PostingEntryRef::All
+        ));
+        assert!(matches!(
+            head_buckets[common_b]
+                .lookup(common_tri, PackPostingGranularity::Chunk)
+                .unwrap()
+                .unwrap(),
+            PostingEntryRef::All
+        ));
+
+        let mut encoded_refs = Vec::new();
+        crate::payload::encode_payload_refs(&rows, &mut encoded_refs).unwrap();
+        let flat_refs = Arc::new(
+            crate::payload::decode_payload_refs_flat(&encoded_refs, rows.len(), 4 * 1024 * 1024)
+                .unwrap(),
+        );
+        let chunk_rows = Arc::new((0..rows.len()).collect::<Vec<usize>>());
+
+        struct RemoteSliceReader(Bytes);
+        impl RangeReader for RemoteSliceReader {
+            fn file_len(&self) -> u64 {
+                self.0.len() as u64
+            }
+            fn is_remote(&self) -> bool {
+                true
+            }
+            fn read_range(&self, range: Range<u64>) -> Result<Bytes, FormatError> {
+                Ok(self.0.slice(range.start as usize..range.end as usize))
+            }
+        }
+        let remote_reader =
+            ChunkPackReader::open(Arc::new(RemoteSliceReader(Bytes::from(pack_bytes)))).unwrap();
+
+        let expected_common: Vec<usize> = (3_801..3_900).collect();
+        let cases: &[(&[u8], &[usize])] = &[
+            (b"\": \"val_", &expected_common),
+            (b"\": \"val_042", &[3_842]),
+            (b"RARE_XBOUND_NEEDLE_TOKEN", &[3_800]),
+            (b"NO_SUCH_BOUNDARY_NEEDLE", &[]),
+        ];
+
+        for &(needle, expected) in cases {
+            let local_bm = search_pack_rows(&local_reader, &rows, 0, needle, false).unwrap();
+            let local_hits: Vec<usize> = local_bm.iter_ones().collect();
+            assert_eq!(local_hits, expected, "local search mismatch for {needle:?}");
+
+            let mut stepper = PackRowSearchStepper::new(
+                vec![flat_refs.clone()],
+                vec![chunk_rows.clone()],
+                0,
+                needle.to_vec(),
+                false,
+                2,
+                remote_reader.is_remote(),
+                remote_reader.retained_tail_start(),
+            );
+            let mut wave = stepper.step(&remote_reader, None, None).unwrap();
+            while let PackSearchWave::NeedRanges(ranges) = wave {
+                let bufs = remote_reader.read_pack_ranges_raw(&ranges).unwrap();
+                stepper.feed(bufs).unwrap();
+                wave = stepper.step(&remote_reader, None, None).unwrap();
+            }
+            let stepper_hits: Vec<usize> = stepper.into_bitmaps()[0].iter_ones().collect();
+            assert_eq!(
+                stepper_hits, expected,
+                "PackRowSearchStepper mismatch for {needle:?}"
+            );
+        }
     }
 }
