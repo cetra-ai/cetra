@@ -22,7 +22,7 @@ pub struct AnalyticsEventInput {
     /// The page's org, as in the URL (slug or id). Resolved by the server, never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub org: Option<String>,
-    /// The page's project, as in the URL (slug or id). Resolved by the server, never stored.
+    /// The page's project, as in the URL (slug or id), or a project's id alone (D-FR-9). Resolved by the server, never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
     /// The event's properties; unknown keys are dropped.
