@@ -46,7 +46,7 @@ it("shows the headline, the metric tiles, the callout and the next steps", async
   const onAsk = vi.fn();
   await renderWithRouter(<AnswerMarkdown text={ANSWER} onAsk={onAsk} />);
 
-  expect(screen.getByText("kb-answer v13 got worse.").closest("p")).toHaveClass("text-ui");
+  expect(screen.getByText("kb-answer v13 got worse.").closest("p")).toHaveClass("font-semibold");
   const tiles = screen.getByRole("list", { name: "Metrics" });
   expect(within(tiles).getAllByRole("listitem")).toHaveLength(2);
   expect(within(tiles).getByText("0.78")).toHaveClass("text-status-error");
@@ -71,7 +71,7 @@ it("shows a metrics block that does not parse as code, and an ask button disable
 
 it("keeps a bold paragraph that is not the first as a plain paragraph", async () => {
   await renderWithRouter(<AnswerMarkdown text={"Intro.\n\n**Bold later.**"} />);
-  expect(screen.getByText("Bold later.").closest("p")).not.toHaveClass("text-ui");
+  expect(screen.getByText("Bold later.").closest("p")).not.toHaveClass("font-semibold");
 });
 
 it("follows an app link whose query holds encoded spaces, and refuses one whose path does", async () => {

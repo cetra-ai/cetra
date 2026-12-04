@@ -223,7 +223,9 @@ function answerComponents(onAsk: ((question: string) => void) | undefined): Comp
         return <Actions actions={actions} onAsk={onAsk} />;
       }
       if (isHeadline(node)) {
-        return <p className="my-1.5 text-ui font-semibold leading-snug first:mt-0">{children}</p>;
+        return (
+          <p className="my-1.5 text-[0.95rem] font-semibold leading-snug first:mt-0">{children}</p>
+        );
       }
       return (
         <p className="my-1.5 text-body leading-relaxed text-foreground/90 first:mt-0 last:mb-0">
