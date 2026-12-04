@@ -5,9 +5,12 @@ import {
   clearWaitingProject,
   readWaitingProject,
   setWaitingProject,
+  tracesPageWatches,
+  useTracesPageProject,
   useWaitingProject,
   WAITING_MAX_AGE_MS,
   waitingProjectKey,
+  watchFromTracesPage,
 } from "@/lib/waiting-project";
 
 const USER = "01900000-0000-7000-8000-000000000100";
@@ -130,5 +133,30 @@ it("useWaitingProject follows other tabs", () => {
 it("useWaitingProject reads nothing without a user", () => {
   setWaitingProject(USER, PROJECT);
   const { result } = renderHook(() => useWaitingProject(undefined));
+  expect(result.current).toBeUndefined();
+});
+
+it("registers the open traces page and unregisters it", () => {
+  const stopOlder = watchFromTracesPage(PROJECT);
+  expect(tracesPageWatches(PROJECT)).toBe(true);
+  const stopNewer = watchFromTracesPage(OTHER_PROJECT);
+  expect(tracesPageWatches(PROJECT)).toBe(false);
+  expect(tracesPageWatches(OTHER_PROJECT)).toBe(true);
+  // An older registration's cleanup leaves the newer one in place.
+  stopOlder();
+  expect(tracesPageWatches(OTHER_PROJECT)).toBe(true);
+  stopNewer();
+  expect(tracesPageWatches(OTHER_PROJECT)).toBe(false);
+});
+
+it("useTracesPageProject follows the registration", () => {
+  const { result } = renderHook(() => useTracesPageProject());
+  expect(result.current).toBeUndefined();
+  let stop: () => void = () => undefined;
+  act(() => {
+    stop = watchFromTracesPage(PROJECT);
+  });
+  expect(result.current).toBe(PROJECT);
+  act(() => stop());
   expect(result.current).toBeUndefined();
 });

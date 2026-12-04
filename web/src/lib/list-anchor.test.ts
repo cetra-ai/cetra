@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ANCHOR_REUSE_MS,
   anchorKey,
+  forgetListAnchors,
   keepSameProject,
   resetListAnchors,
   useListAnchor,
@@ -242,4 +243,28 @@ it("resetListAnchors forgets every remembered anchor", () => {
   const second = renderHook(() => useListAnchor(KEY, false));
   expect(second.result.current.reused).toBe(false);
   expect(second.result.current.anchor).toBe(T0 + MINUTE);
+});
+
+it("forgetListAnchors forgets one list of one project", () => {
+  const supportTraces = anchorKey("acme", "support-bot", "traces", SEARCH);
+  const supportTracesFiltered = anchorKey("acme", "support-bot", "traces", {
+    ...SEARCH,
+    filter: "model = 'x'",
+  });
+  const supportSpans = anchorKey("acme", "support-bot", "spans", SEARCH);
+  const codeTraces = anchorKey("acme", "code-agent", "traces", SEARCH);
+  for (const key of [supportTraces, supportTracesFiltered, supportSpans, codeTraces]) {
+    const remembered = renderHook(() => useListAnchor(key, false));
+    remembered.unmount();
+  }
+  forgetListAnchors("acme", "support-bot", "traces");
+  at(MINUTE);
+  const traces = renderHook(() => useListAnchor(supportTraces, false));
+  expect(traces.result.current.reused).toBe(false);
+  const filtered = renderHook(() => useListAnchor(supportTracesFiltered, false));
+  expect(filtered.result.current.reused).toBe(false);
+  const spans = renderHook(() => useListAnchor(supportSpans, false));
+  expect(spans.result.current.reused).toBe(true);
+  const code = renderHook(() => useListAnchor(codeTraces, false));
+  expect(code.result.current.reused).toBe(true);
 });

@@ -154,3 +154,43 @@ export function useWaitingProject(userId: string | undefined): WaitingProject | 
   const raw = useSyncExternalStore(subscribe, getSnapshot);
   return useMemo(() => parseWaitingProject(raw, Date.now()), [raw]);
 }
+
+/** The project whose traces list page is open in this tab (D-FR-8). */
+let watched: string | undefined;
+
+const watchListeners = new Set<() => void>();
+
+function notifyWatch(): void {
+  for (const listener of watchListeners) {
+    listener();
+  }
+}
+
+/** Registers the project whose traces list page is open in this tab; returns the cleanup that unregisters it (only if it is still the one registered). */
+export function watchFromTracesPage(projectId: string): () => void {
+  watched = projectId;
+  notifyWatch();
+  return () => {
+    if (watched === projectId) {
+      watched = undefined;
+      notifyWatch();
+    }
+  };
+}
+
+/** Whether the open traces list page is `projectId`'s (read right before acting). */
+export function tracesPageWatches(projectId: string): boolean {
+  return watched === projectId;
+}
+
+/** The project whose traces list page is open in this tab, kept current. */
+export function useTracesPageProject(): string | undefined {
+  const subscribe = useCallback((callback: () => void) => {
+    watchListeners.add(callback);
+    return () => {
+      watchListeners.delete(callback);
+    };
+  }, []);
+  const getSnapshot = useCallback((): string | undefined => watched, []);
+  return useSyncExternalStore(subscribe, getSnapshot);
+}

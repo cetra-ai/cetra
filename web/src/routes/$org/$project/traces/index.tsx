@@ -109,7 +109,12 @@ import {
 } from "@/lib/search/traces";
 import { traceStreamUrl } from "@/lib/sse";
 import { type RangeState, rangeFromSearch, resolveRange } from "@/lib/time-range";
-import { claimWaitingProject, setWaitingProject, useWaitingProject } from "@/lib/waiting-project";
+import {
+  claimWaitingProject,
+  setWaitingProject,
+  useWaitingProject,
+  watchFromTracesPage,
+} from "@/lib/waiting-project";
 
 const TABLE_ID = "traces";
 const NO_TRACES: ReadonlySet<string> = new Set();
@@ -152,10 +157,13 @@ export const Route = createFileRoute("/$org/$project/traces/")({
 
 function TracesPage() {
   const { org, project, ref, data } = useProject();
-  // The signed-in user, from the cache the `/$org` loader filled; never fetched here.
-  const userId = useQuery({ ...meQuery, enabled: false }).data?.user.id;
+  // The signed-in user, from the cache the `/$org` loader filled; not refetched on mount. Not
+  // `enabled: false`: a query whose only observers are disabled is skipped by `refetchQueries`.
+  const userId = useQuery({ ...meQuery, refetchOnMount: false }).data?.user.id;
   const waiting = useWaitingProject(userId);
   const isWaiting = waiting?.projectId === data.id;
+  // This page is the waiting project's list page (D-FR-8): the notice leaves that project alone.
+  useEffect(() => watchFromTracesPage(data.id), [data.id]);
   // The key the first screen's key area created: held here, so it survives the probe's refetch.
   const [firstRunKey, setFirstRunKey] = useState<{ ref: string; secret: string }>();
   // The first screen's name area (D-FR-3): decided by `slug_changeable` when the page opened for
