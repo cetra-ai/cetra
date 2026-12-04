@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
+  Check,
   Coins,
   Flag,
   Play,
@@ -9,9 +10,10 @@ import {
   Square,
   Timer,
   Trash2,
+  X,
   Zap,
 } from "lucide-react";
-import { memo } from "react";
+import { memo, useMemo } from "react";
 import type { Schema } from "@/api/types";
 import { DisabledReason } from "@/components/disabled-reason";
 import { isPlaceholder } from "@/components/playground/message-editor";
@@ -32,6 +34,7 @@ import {
 import { prettyJson } from "@/lib/datasets";
 import { formatCost, formatDuration, formatTokens } from "@/lib/format";
 import type { Column, Entry, Message, RunEvent } from "@/lib/playground";
+import { wordDiff } from "@/lib/word-diff";
 
 type DoneData = Extract<RunEvent, { event: "done" }>["data"];
 type StreamError = Extract<RunEvent, { event: "error" }>["data"];
@@ -86,6 +89,13 @@ type RunColumnProps = {
   versions: readonly VersionOption[] | undefined;
   /** The pinned version's messages, once loaded; `undefined` for a draft column or while loading. */
   template: readonly Entry[] | undefined;
+  /**
+   * The first column's pinned version and messages, when this is a later column pinned to another
+   * version: the template then shows what it changes from that one.
+   */
+  templateBase: { version: number; template: readonly Entry[] } | undefined;
+  /** Embed-mode only: a verdict shown under the finished answer. */
+  verdict: Verdict | undefined;
   /** Pins the column to a version, or back to the draft (`undefined`). */
   onPickVersion: (id: string, version: number | undefined) => void;
   /** The run-all shortcut's label (`⌘↵` or `Ctrl+Enter`), shown before the first run. */
@@ -121,6 +131,40 @@ export function versionLabel(option: VersionOption): string {
   return option.labels.length === 0
     ? `v${option.version}`
     : `v${option.version} · ${option.labels.join(", ")}`;
+}
+
+/** A verdict on a column's answer (embed mode): good or not, and a short reason. */
+export type Verdict = { good: boolean; text: string };
+
+/** A template as one text: each entry on its own line, "role: text" or "Placeholder name". */
+function templateDocument(template: readonly Entry[]): string {
+  return template
+    .map((entry) =>
+      isPlaceholder(entry) ? `Placeholder ${entry.name}` : `${entry.role}: ${templateText(entry)}`,
+    )
+    .join("\n");
+}
+
+/**
+ * What `template` changes from `base`, word by word: the added and removed runs, in order, each
+ * trimmed; `[]` when they read the same, `undefined` when the diff is too large to show.
+ */
+export function templateChanges(
+  base: readonly Entry[],
+  template: readonly Entry[],
+): { kind: "added" | "removed"; text: string }[] | undefined {
+  // Whitespace is collapsed and a space ends each side, so a word's trailing whitespace (a line
+  // end on one side, a space on the other) never reads as a change.
+  const flat = (entries: readonly Entry[]) => `${templateDocument(entries).replace(/\s+/g, " ")} `;
+  const parts = wordDiff(flat(base), flat(template));
+  if (parts === undefined) {
+    return undefined;
+  }
+  return parts.flatMap((part) =>
+    part.kind === "same" || part.text.trim() === ""
+      ? []
+      : [{ kind: part.kind, text: part.text.trim() }],
+  );
 }
 
 /** The text of a template message: its text parts, one per line (prompt versions hold text only). */
@@ -160,6 +204,8 @@ export const RunColumn = memo(function RunColumn({
   runReason,
   versions,
   template,
+  templateBase,
+  verdict,
   onPickVersion,
   shortcut,
   canRemove,
@@ -176,6 +222,13 @@ export const RunColumn = memo(function RunColumn({
   const id = column.id;
   const parameterError = Object.keys(errors).some((field) => PARAMETER_FIELDS.has(field));
   const ended = endText(run);
+  const changes = useMemo(
+    () =>
+      templateBase === undefined || template === undefined
+        ? undefined
+        : templateChanges(templateBase.template, template),
+    [templateBase, template],
+  );
   const empty = run.status === "idle" && run.text === "" && run.toolCalls.length === 0;
   const picked = versions?.find((option) => option.version === column.version);
   const versionTitle =
@@ -343,9 +396,14 @@ export const RunColumn = memo(function RunColumn({
       </div>
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
         {template !== undefined && column.version !== undefined ? (
-          <details open className="rounded-md border border-border/75 bg-foreground/[0.025]">
+          <details className="rounded-md border border-border/75 bg-foreground/[0.025]">
             <summary className="cursor-pointer px-2.5 py-1.5 text-caption text-muted-foreground">
               Template of v{column.version}
+              {changes === undefined || templateBase === undefined
+                ? null
+                : changes.length === 0
+                  ? ` · same as v${templateBase.version}`
+                  : ` · changed from v${templateBase.version}`}
             </summary>
             <ol
               aria-label={`Template of version ${column.version}`}
@@ -372,6 +430,27 @@ export const RunColumn = memo(function RunColumn({
             </ol>
           </details>
         ) : null}
+        {changes === undefined || changes.length === 0 || templateBase === undefined ? null : (
+          <ul
+            aria-label={`Changes from version ${templateBase.version}`}
+            className="flex flex-col gap-1 font-mono text-caption"
+          >
+            {changes.map((change, index) => (
+              <li
+                // biome-ignore lint/suspicious/noArrayIndexKey: the changes of one pair of versions never reorder
+                key={index}
+                data-op={change.kind}
+                className={
+                  change.kind === "added"
+                    ? "rounded-sm bg-status-ok/12 px-2 py-1 break-words text-status-ok"
+                    : "rounded-sm bg-status-error/12 px-2 py-1 break-words text-status-error line-through"
+                }
+              >
+                {`${change.kind === "added" ? "+" : "−"} ${change.text}`}
+              </li>
+            ))}
+          </ul>
+        )}
         {connections.length === 0 ? (
           <p className="text-caption text-muted-foreground">
             Add an LLM connection in{" "}
@@ -400,6 +479,19 @@ export const RunColumn = memo(function RunColumn({
         ) : null}
         {run.text === "" ? null : (
           <pre className="font-mono text-body break-words whitespace-pre-wrap">{run.text}</pre>
+        )}
+        {verdict === undefined || run.status !== "done" ? null : (
+          <p
+            className={`flex items-center gap-1.5 text-caption font-medium ${verdict.good ? "text-status-ok" : "text-status-error"}`}
+          >
+            {verdict.good ? (
+              <Check aria-hidden="true" className="size-3.5" />
+            ) : (
+              <X aria-hidden="true" className="size-3.5" />
+            )}
+            <span className="sr-only">{verdict.good ? "Good answer: " : "Poor answer: "}</span>
+            {verdict.text}
+          </p>
         )}
         {run.toolCalls.map((call, index) => (
           <div

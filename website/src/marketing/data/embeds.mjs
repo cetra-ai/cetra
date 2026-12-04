@@ -27,6 +27,14 @@ export const HERO_EMBED_ROUTES = {
   },
 };
 
+/** The verdicts under the two answers: v2 dodges the question, v3 says what's missing. */
+const PLAYGROUND_VERDICTS = encodeURIComponent(
+  JSON.stringify([
+    "-Misses the scheduling question",
+    "+Says what's missing, offers the workaround",
+  ]),
+);
+
 const PLAYGROUND_VARS = encodeURIComponent(
   JSON.stringify({
     product: "cetra",
@@ -101,7 +109,7 @@ export const SHOWCASE_EMBED_ROUTES = {
     path: "/acme/invoice-pipeline/experiments/compare?ids=01900000-0000-7000-8000-000000570931,01900000-0000-7000-8000-000000570932&only=changed",
   },
   prompts: {
-    path: `/acme/support-bot/playground?prompt=support-reply&version=2&compare=3&vars=${PLAYGROUND_VARS}&autorun=1`,
+    path: `/acme/support-bot/playground?prompt=support-reply&version=2&compare=3&vars=${PLAYGROUND_VARS}&autorun=1&focus=runs&verdicts=${PLAYGROUND_VERDICTS}`,
   },
   alert: {
     path: "/acme/support-bot/alerts",
