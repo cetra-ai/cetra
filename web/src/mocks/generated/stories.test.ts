@@ -219,7 +219,12 @@ it("makes the first matching trace an example of every story issue, the newest o
         .traceDetail(hero?.trace_id ?? "")
         ?.spans.find((row) => row.span.span_id === spanId)?.span;
       expect(span?.status).toBe("error");
-      expect(span?.name).toBe(issue.story === "coding" ? "write patch" : "ocr");
+      const erroring = {
+        coding: "write patch",
+        extraction: "ocr",
+        support: "draft answer (sonnet-4-5)",
+      };
+      expect(span?.name).toBe(erroring[issue.story as keyof typeof erroring]);
     }
   }
 });
@@ -1002,4 +1007,31 @@ it("resolves the contradiction issue, keeps it quiet, then regresses it", () => 
   expect(Date.parse(events[0]?.at ?? "")).toBe(
     Math.min(...starts.filter((start) => start >= regressedFrom)),
   );
+});
+
+it("serves the hero trace's rate-limit occurrence from its failed call, and lists only the named issues", async () => {
+  server.use(...allStoryHandlers());
+  const hero = "a000000000000000000000000000000b";
+  const issue = STORY_ISSUES.find((entry) => entry.title === "RateLimitError: rate_limit_exceeded");
+  expect(issue?.story).toBe("support");
+
+  const scores = (await (
+    await fetch(`${baseOf("support")}/scores?trace_id=${hero}&source=issue`)
+  ).json()) as Schema<"ScorePage">;
+  expect(scores.data.map((score) => [score.name, score.source, score.metadata])).toEqual([
+    [
+      `issue:${issue?.id}`,
+      "issue",
+      {
+        "cetra.issue.source_id": issue?.sourceId,
+        "cetra.issue.span_id": "0000000b00000009",
+      },
+    ],
+  ]);
+
+  const named = (await (
+    await fetch(`${baseOf("support")}/issues?ids=${issue?.id}`)
+  ).json()) as Schema<"IssuePage">;
+  expect(named.data.map((entry) => entry.id)).toEqual([issue?.id]);
+  expect(named.data[0]?.count).toBeGreaterThan(20);
 });

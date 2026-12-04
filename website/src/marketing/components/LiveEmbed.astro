@@ -15,6 +15,10 @@ interface Props {
   mobileMinWidth?: number;
   /** Caption alignment on wide screens ("center" | "start"). */
   captionAlign?: "center" | "start";
+  /** A short claim in the title bar, before the Interactive pill (the hero's speed figures). */
+  stat?: string;
+  /** An alert notice that slides into the frame's corner once the preview is ready: its rule and channel. */
+  alert?: { rule: string; channel: string };
 }
 
 const {
@@ -26,6 +30,8 @@ const {
   mobileHeight,
   mobileMinWidth,
   captionAlign = "center",
+  stat,
+  alert,
 } = Astro.props;
 
 const envDemoUrl = import.meta.env.PUBLIC_DEMO_URL;
@@ -55,6 +61,7 @@ const styleVars = [
       <span class="dot" aria-hidden="true"></span>
       <span class="label" data-embed-label>{label}</span>
       <span class="spacer" aria-hidden="true"></span>
+      {stat ? <span class="stat">{stat}</span> : null}
       <span class="live-pill" aria-hidden="true">
         <span class="live-dot"></span>
         <span class="live-text">Interactive</span>
@@ -72,6 +79,19 @@ const styleVars = [
           allow="clipboard-write"
         ></iframe>
       </div>
+      {
+        alert ? (
+          <p class="embed-alert">
+            <svg class="embed-alert-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
+            </svg>
+            <span class="embed-alert-title">Alert fired</span>
+            <span class="embed-alert-text">
+              {alert.rule} · sent to {alert.channel}
+            </span>
+          </p>
+        ) : null
+      }
       <div class="embed-toast" data-embed-toast role="status" aria-live="polite" hidden>
         <span class="embed-toast-text">Preview only</span>
         <span class="embed-toast-sep" aria-hidden="true">—</span>
@@ -156,6 +176,14 @@ const styleVars = [
     color: var(--fg-muted);
     opacity: 0;
     transition: opacity 0.2s ease;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .stat {
+    margin-right: var(--space-3);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--accent);
     white-space: nowrap;
     flex-shrink: 0;
   }
@@ -282,6 +310,62 @@ const styleVars = [
   .live-embed[data-embed-ready="true"] .live-pill {
     opacity: 1;
   }
+  /* The alert lands in the bottom-right corner 1.5 s after the preview is ready. */
+  .embed-alert {
+    position: absolute;
+    right: 14px;
+    bottom: 14px;
+    z-index: 15;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    max-width: calc(100% - 28px);
+    margin: 0;
+    padding: 8px 12px;
+    border: 1px solid rgb(248 113 113 / 0.45);
+    border-radius: var(--radius);
+    background: color-mix(in oklab, var(--c-ink-3) 94%, black);
+    box-shadow: 0 10px 28px rgb(0 0 0 / 0.5);
+    font-size: var(--text-xs);
+    line-height: 1.2;
+    white-space: nowrap;
+    pointer-events: none;
+    opacity: 0;
+    visibility: hidden;
+  }
+  .live-embed[data-embed-ready="true"] .embed-alert {
+    visibility: visible;
+    animation: embed-alert-in 0.3s ease-out 1.5s both;
+  }
+  .embed-alert-icon {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+    fill: none;
+    stroke: rgb(248 113 113);
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .embed-alert-title {
+    color: rgb(248 113 113);
+    font-weight: 500;
+  }
+  .embed-alert-text {
+    color: var(--fg-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  @keyframes embed-alert-in {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
   .embed-toast {
     position: absolute;
     bottom: 14px;
@@ -350,6 +434,10 @@ const styleVars = [
     }
   }
   @media (prefers-reduced-motion: reduce) {
+    .live-embed[data-embed-ready="true"] .embed-alert {
+      animation: none;
+      opacity: 1;
+    }
     .embed-pulse,
     .embed-toast,
     .live-embed[data-embed-ready="true"] .live-dot::after,
@@ -383,6 +471,9 @@ const styleVars = [
     }
     .label {
       margin-left: 0;
+    }
+    .stat {
+      display: none;
     }
     .embed-stage-wrap {
       height: var(--embed-mobile-height, var(--embed-height, 560px));

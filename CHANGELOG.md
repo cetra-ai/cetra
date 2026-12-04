@@ -14,6 +14,7 @@ with an `### Upgrade notes` section (https://cetra.sh/docs/self-hosting/upgrade/
 
 ### Added
 
+- The span panel shows a card for each issue that came from the span, with its last 24 hours and a 14-day trend.
 - Background loops restart after a panic, counted in `cetra_task_restarts_total`.
 - Hovering the red error dot of a span in the trace tree shows its error message.
 - An alert rule keeps its row in the list when it is toggled or changes state, until the page is opened again.
