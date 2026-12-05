@@ -4,7 +4,7 @@ description: Monitor volume, latency, errors, scores, and spend with the built-i
 ---
 
 import Screenshot from "../../../../components/Screenshot.astro";
-import { Aside } from "@astrojs/starlight/components";
+import { Aside, TabItem, Tabs } from "@astrojs/starlight/components";
 import dashboardCustom from "../../../../assets/screenshots/dashboard-custom.png";
 import dashboardOverview from "../../../../assets/screenshots/dashboard-overview.png";
 import dashboardTemplateCost from "../../../../assets/screenshots/dashboard-template-cost.png";
@@ -32,11 +32,17 @@ The top toolbar scopes every widget simultaneously:
 
 Open the dashboard switcher and click **New dashboard** to start from **Blank** or a template (**Cost**, **Latency**, **Quality**, or **Coding agents**). All dashboards are shared project-wide (Members and Admins can edit; Viewers can view).
 
-<Screenshot src={dashboardTemplateCost} label="Template · Cost" alt="Cost dashboard template showing four top KPI tiles above Cost over time by model, a Spend share by model donut chart, a Spend by trace name treemap, a Cost vs latency by model bubble chart, and a three-stage Cost flow Sankey diagram." />
-
-<Screenshot src={dashboardTemplateLatency} label="Template · Latency" alt="Latency dashboard template showing p50 and p95 trace duration KPI tiles above a Trace latency percentiles band chart, a Latency distribution heatmap, an LLM latency by model matrix heatmap, and Slowest trace names horizontal bars." />
-
-<Screenshot src={dashboardCustom} label="Dashboard · Production & cost" alt="Custom dashboard titled Production & cost showing Cost by feature and Cost by model share tables above LLM latency percentiles and a correctness score area chart." />
+<Tabs>
+  <TabItem label="Cost template">
+    <Screenshot src={dashboardTemplateCost} label="Template · Cost" alt="Cost dashboard template showing four top KPI tiles above Cost over time by model, a Spend share by model donut chart, a Spend by trace name treemap, a Cost vs latency by model bubble chart, and a three-stage Cost flow Sankey diagram." />
+  </TabItem>
+  <TabItem label="Latency template">
+    <Screenshot src={dashboardTemplateLatency} label="Template · Latency" alt="Latency dashboard template showing p50 and p95 trace duration KPI tiles above a Trace latency percentiles band chart, a Latency distribution heatmap, an LLM latency by model matrix heatmap, and Slowest trace names horizontal bars." />
+  </TabItem>
+  <TabItem label="Production & cost">
+    <Screenshot src={dashboardCustom} label="Dashboard · Production & cost" alt="Custom dashboard titled Production & cost showing Cost by feature and Cost by model share tables above LLM latency percentiles and a correctness score area chart." />
+  </TabItem>
+</Tabs>
 
 Each chart widget combines a **Source** (`traces`, `spans`, or `scores`), an optional **Filter** scoped to that widget, 1–6 **Measures** (`count`, `count_distinct`, `sum`, `avg`, `min`, `max`, `p50`–`p99`, or `rate` with a `where` condition), and a chart type:
 
