@@ -173,12 +173,3 @@ export function loadIntegrations(path = "src/content/docs/docs/integrations/inde
 export function groups(items) {
   return [...new Set(items.map((item) => item.group))];
 }
-
-/**
- * The tile's lettered square: the first ASCII letter or digit of the title, upper-cased.
- * @param {string} title
- */
-export function monogram(title) {
-  const match = /[A-Za-z0-9]/.exec(title);
-  return match ? match[0].toUpperCase() : "?";
-}
