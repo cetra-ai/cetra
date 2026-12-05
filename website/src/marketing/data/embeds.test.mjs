@@ -59,7 +59,7 @@ test("every shared showcase chapter has a valid embed path", () => {
   const featureCostEmbed = new URL(FEATURE_COST_EMBED_ROUTE.path, DEFAULT_DEMO_ORIGIN);
   assert.equal(
     featureCostEmbed.pathname,
-    "/acme/support-bot/dashboard/01900000-0000-7000-8000-000000570401",
+    "/acme/support-bot/dashboard/01900000-0000-7000-8000-000000570406",
   );
   assert.equal(featureCostEmbed.searchParams.get("widget"), "cost-by-feature");
   assert.equal(featureCostEmbed.searchParams.get("embed"), null);

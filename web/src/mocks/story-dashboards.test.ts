@@ -110,6 +110,7 @@ it("the story dashboards have the planned ids, names and widget titles", () => {
     voiceLatency: "01900000-0000-7000-8000-000000570403",
     invoiceExtraction: "01900000-0000-7000-8000-000000570404",
     codingAgents: "01900000-0000-7000-8000-000000570405",
+    productionCost: "01900000-0000-7000-8000-000000570406",
   });
   const dashboards = storyDashboards();
   expect(dashboards.map((dashboard) => dashboard.id)).toEqual([
@@ -118,14 +119,16 @@ it("the story dashboards have the planned ids, names and widget titles", () => {
     "01900000-0000-7000-8000-000000570403",
     "01900000-0000-7000-8000-000000570404",
     "01900000-0000-7000-8000-000000570405",
+    "01900000-0000-7000-8000-000000570406",
   ]);
-  expect(new Set(dashboards.map((dashboard) => dashboard.id)).size).toBe(5);
+  expect(new Set(dashboards.map((dashboard) => dashboard.id)).size).toBe(6);
   expect(dashboards.map((dashboard) => dashboard.name)).toEqual([
     "Prompt quality by version",
     "Code agent health",
     "Voice latency",
     "Invoice extraction",
     "Coding agents",
+    "Production & cost",
   ]);
   expect(dashboards.map((dashboard) => dashboard.definition.widgets.map((w) => w.title))).toEqual([
     [
@@ -133,12 +136,12 @@ it("the story dashboards have the planned ids, names and widget titles", () => {
       "Answers by release",
       "Cost per answer by release",
       "p95 latency by release",
-      "Cost by feature",
     ],
     ["Failed runs per day", "Error rate", "Cost per run", "p95 duration"],
     ["p95 reply time", "Reply time by day", "Calls over 3 s", "Calls per day"],
     ["Invoices per day", "Schema check failures", "Cost per invoice", "Invoices by model"],
     ["Cost by repository", "Cost by coding agent", "Cost per repository"],
+    ["Cost by feature", "Cost by model", "LLM latency (p50 vs p95)", "Correctness score"],
   ]);
   for (const dashboard of dashboards) {
     for (const widget of dashboard.definition.widgets) {
@@ -171,7 +174,7 @@ it("storyDashboards returns fresh objects", () => {
   first[0] = { ...first[0], name: "changed" } as Dashboard;
   const second = storyDashboards();
   expect(second[0]?.name).toBe("Prompt quality by version");
-  expect(second[0]?.definition.widgets).toHaveLength(5);
+  expect(second[0]?.definition.widgets).toHaveLength(4);
 });
 
 it("seedDashboards still returns only the fixture dashboard", () => {
@@ -342,7 +345,7 @@ it("the coding agents dashboard's cost by repository sums each repository's cost
 it("the support dashboard's cost by feature sums each feature's cost from trace metadata", async () => {
   const support = datasetOf("support", 5000);
   server.use(...largeHandlers(support));
-  const byFeature = storyDashboard(STORY_DASHBOARD_IDS.answerQuality).definition.widgets.find(
+  const byFeature = storyDashboard(STORY_DASHBOARD_IDS.productionCost).definition.widgets.find(
     (widget) => widget.id === "cost-by-feature",
   );
   if (byFeature === undefined) {

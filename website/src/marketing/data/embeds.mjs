@@ -121,7 +121,7 @@ export const SHOWCASE_EMBED_ROUTES = {
  * @type {EmbedRoute}
  */
 export const FEATURE_COST_EMBED_ROUTE = {
-  path: "/acme/support-bot/dashboard/01900000-0000-7000-8000-000000570401?range=7d&widget=cost-by-feature",
+  path: "/acme/support-bot/dashboard/01900000-0000-7000-8000-000000570406?range=7d&widget=cost-by-feature",
 };
 
 /**
