@@ -39,7 +39,7 @@ pub(super) const DRAFT_ONLINE_RULE: &str = "draft_online_rule";
 
 pub(super) const DRAFT_FILTER_DESCRIPTION: &str = "Propose a filter, search and time range for the traces, spans, sessions or users list. It is validated and shown to the user as an Apply button; nothing is saved.";
 pub(super) const DRAFT_SQL_DESCRIPTION: &str = "Propose a SQL query for the SQL console, with its parameters and time range. The statement is planned, not run, and its columns are returned. It is shown to the user as an Apply button; nothing is saved.";
-pub(super) const DRAFT_DASHBOARD_DESCRIPTION: &str = "Propose a new dashboard, or an edit of one (give dashboard_id and version), with its full definition: widgets, their queries and layout. It is validated and shown to the user as an Apply button; nothing is saved.";
+pub(super) const DRAFT_DASHBOARD_DESCRIPTION: &str = "Propose a new dashboard, or an edit of one (give dashboard_id and version), with its full definition on a 60-column grid: widgets (chart types: line, bar, area, band, bar_h, number, table, radar, treemap, donut, bubble, heatmap, sankey; or heading), their queries and layout. It is validated and shown to the user as an Apply button; nothing is saved.";
 pub(super) const DRAFT_EVALUATOR_DESCRIPTION: &str = "Propose an LLM judge or a check evaluator with its output score. Webhook evaluators cannot be drafted. It is validated and shown to the user as an Apply button; nothing is saved.";
 pub(super) const DRAFT_ONLINE_RULE_DESCRIPTION: &str = "Propose an online rule over an existing evaluator: its target, filter, variable mapping and sampling. It is validated and shown to the user as an Apply button; nothing is saved.";
 
@@ -548,6 +548,108 @@ pub(super) fn draft_sql_schema() -> Value {
 
 /// The arguments of `draft_dashboard`, for the model.
 pub(super) fn draft_dashboard_schema() -> Value {
+    let layout = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+            "x": {"type": "integer", "minimum": 0, "maximum": 59},
+            "y": {"type": "integer", "minimum": 0, "maximum": 1000},
+            "w": {"type": "integer", "minimum": 1, "maximum": 60},
+            "h": {"type": "integer", "minimum": 1, "maximum": 40}
+        },
+        "required": ["x", "y", "w", "h"]
+    });
+    let chart = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Required when kind is chart; omitted for heading.",
+        "properties": {
+            "type": {
+                "type": "string",
+                "enum": [
+                    "line", "bar", "area", "band", "bar_h", "number",
+                    "table", "radar", "treemap", "donut", "bubble",
+                    "heatmap", "sankey"
+                ]
+            },
+            "stacked": {"type": "boolean", "description": "Bar and area only."},
+            "split": {"type": "boolean", "description": "Line only (needs breakdown limit <= 6)."},
+            "fade_below": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "Bar only."},
+            "share": {"type": "boolean", "description": "Table only."},
+            "compare": {"type": "boolean", "description": "Radar only; overlays previous period."}
+        },
+        "required": ["type"]
+    });
+    let query = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Required when kind is chart; omitted for heading. breakdown, bins, and stages are mutually exclusive.",
+        "properties": {
+            "source": {"type": "string", "enum": ["traces", "spans", "scores"]},
+            "filter": {"type": "string", "description": "Filter DSL expression scoped to source."},
+            "measures": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 6,
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "agg": {
+                            "type": "string",
+                            "enum": [
+                                "count", "count_distinct", "sum", "avg",
+                                "min", "max", "p50", "p75", "p90", "p95",
+                                "p99", "rate"
+                            ]
+                        },
+                        "field": {"type": "string"},
+                        "where": {"type": "string"},
+                        "label": {"type": "string"}
+                    },
+                    "required": ["agg"]
+                }
+            },
+            "breakdown": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "field": {"type": "string"},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 20},
+                    "other": {"type": "boolean"}
+                },
+                "required": ["field"]
+            },
+            "bins": {
+                "type": "object",
+                "additionalProperties": false,
+                "description": "Distribution heatmap only (single count measure, no where).",
+                "properties": {
+                    "field": {"type": "string"},
+                    "count": {"type": "integer", "minimum": 4, "maximum": 24},
+                    "scale": {"type": "string", "enum": ["log", "linear"]}
+                },
+                "required": ["field"]
+            },
+            "stages": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 3,
+                "description": "Sankey only (2 or 3 distinct scalar fields; single count or non-scores sum measure).",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "field": {"type": "string"},
+                        "limit": {"type": "integer", "minimum": 1, "maximum": 12},
+                        "other": {"type": "boolean"}
+                    },
+                    "required": ["field"]
+                }
+            }
+        },
+        "required": ["source", "measures"]
+    });
     json!({
         "type": "object",
         "additionalProperties": false,
@@ -558,8 +660,27 @@ pub(super) fn draft_dashboard_schema() -> Value {
             "description": {"type": "string", "description": "Free text, up to 500 characters."},
             "definition": {
                 "type": "object",
-                "description": "The full definition, as get_dashboard returns it: {\"widgets\": [...]}, up to 50 widgets.",
-                "properties": {"widgets": {"type": "array", "maxItems": 50, "items": {"type": "object"}}},
+                "additionalProperties": false,
+                "description": "The full definition, as get_dashboard returns it: {\"widgets\": [...]}, up to 50 widgets on a 60-column grid.",
+                "properties": {
+                    "widgets": {
+                        "type": "array",
+                        "maxItems": 50,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                                "id": {"type": "string", "description": "Unique widget id within the dashboard (1 to 64 characters)."},
+                                "title": {"type": "string", "description": "Widget title (0 to 100 characters; 1 to 100 for headings)."},
+                                "kind": {"type": "string", "enum": ["chart", "heading"]},
+                                "layout": layout,
+                                "chart": chart,
+                                "query": query
+                            },
+                            "required": ["id", "title", "layout", "kind"]
+                        }
+                    }
+                },
                 "required": ["widgets"]
             }
         },
@@ -943,6 +1064,168 @@ mod tests {
         .await;
         assert!(!refused.ok);
         assert_eq!(refused.value["error"]["code"], "bad_request");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn draft_dashboard_accepts_all_seven_new_chart_types() {
+        let (app, seeded) = seeded_app().await;
+        let definition = json!({
+            "widgets": [
+                {
+                    "id": "w-band",
+                    "title": "Trace latency percentiles",
+                    "layout": {"x": 0, "y": 0, "w": 30, "h": 7},
+                    "kind": "chart",
+                    "chart": {"type": "band"},
+                    "query": {
+                        "source": "traces",
+                        "measures": [
+                            {"agg": "p50", "field": "duration_ns", "label": "p50"},
+                            {"agg": "p95", "field": "duration_ns", "label": "p95"},
+                            {"agg": "p99", "field": "duration_ns", "label": "p99"}
+                        ]
+                    }
+                },
+                {
+                    "id": "w-radar",
+                    "title": "Score profile",
+                    "layout": {"x": 30, "y": 0, "w": 30, "h": 7},
+                    "kind": "chart",
+                    "chart": {"type": "radar", "compare": true},
+                    "query": {
+                        "source": "scores",
+                        "filter": "value_num IS NOT NULL",
+                        "measures": [{"agg": "avg", "field": "value_num", "label": "Score"}],
+                        "breakdown": {"field": "name", "limit": 6, "other": false}
+                    }
+                },
+                {
+                    "id": "w-treemap",
+                    "title": "Spend by trace name",
+                    "layout": {"x": 0, "y": 7, "w": 30, "h": 7},
+                    "kind": "chart",
+                    "chart": {"type": "treemap"},
+                    "query": {
+                        "source": "traces",
+                        "measures": [
+                            {"agg": "sum", "field": "cost_total", "label": "Cost"},
+                            {"agg": "count", "label": "Traces"}
+                        ],
+                        "breakdown": {"field": "name", "limit": 12, "other": true}
+                    }
+                },
+                {
+                    "id": "w-donut",
+                    "title": "Spend share by model",
+                    "layout": {"x": 30, "y": 7, "w": 30, "h": 7},
+                    "kind": "chart",
+                    "chart": {"type": "donut"},
+                    "query": {
+                        "source": "spans",
+                        "measures": [{"agg": "sum", "field": "cost_total", "label": "Cost"}],
+                        "breakdown": {"field": "model", "limit": 8, "other": true}
+                    }
+                },
+                {
+                    "id": "w-bubble",
+                    "title": "Cost vs latency by model",
+                    "layout": {"x": 0, "y": 14, "w": 30, "h": 7},
+                    "kind": "chart",
+                    "chart": {"type": "bubble"},
+                    "query": {
+                        "source": "spans",
+                        "measures": [
+                            {"agg": "avg", "field": "duration_ns", "label": "Avg latency"},
+                            {"agg": "avg", "field": "cost_total", "label": "Avg cost"},
+                            {"agg": "count", "label": "Calls"}
+                        ],
+                        "breakdown": {"field": "model", "limit": 12, "other": false}
+                    }
+                },
+                {
+                    "id": "w-heatmap-dist",
+                    "title": "Latency distribution",
+                    "layout": {"x": 30, "y": 14, "w": 30, "h": 7},
+                    "kind": "chart",
+                    "chart": {"type": "heatmap"},
+                    "query": {
+                        "source": "traces",
+                        "measures": [{"agg": "count", "label": "Traces"}],
+                        "bins": {"field": "duration_ns", "count": 12, "scale": "log"}
+                    }
+                },
+                {
+                    "id": "w-heatmap-matrix",
+                    "title": "LLM latency by model",
+                    "layout": {"x": 0, "y": 21, "w": 30, "h": 7},
+                    "kind": "chart",
+                    "chart": {"type": "heatmap"},
+                    "query": {
+                        "source": "spans",
+                        "measures": [{"agg": "p95", "field": "duration_ns", "label": "p95"}],
+                        "breakdown": {"field": "model", "limit": 8, "other": false}
+                    }
+                },
+                {
+                    "id": "w-sankey",
+                    "title": "Cost flow",
+                    "layout": {"x": 30, "y": 21, "w": 30, "h": 8},
+                    "kind": "chart",
+                    "chart": {"type": "sankey"},
+                    "query": {
+                        "source": "spans",
+                        "measures": [{"agg": "sum", "field": "cost_total", "label": "Cost"}],
+                        "stages": [
+                            {"field": "name", "limit": 6},
+                            {"field": "model", "limit": 6},
+                            {"field": "status", "limit": 4}
+                        ]
+                    }
+                }
+            ]
+        });
+
+        let result = call(
+            &app,
+            &seeded,
+            "draft_dashboard",
+            json!({"name": "All new charts", "definition": definition}),
+        )
+        .await;
+        assert!(result.ok, "{:?}", result.value);
+        assert_eq!(result.value["kind"], "dashboard");
+        let (kind, _) = result.draft.expect("a draft");
+        assert_eq!(kind, AssistantDraftKind::Dashboard);
+    }
+
+    #[test]
+    fn draft_dashboard_schema_lists_all_thirteen_chart_types() {
+        let schema = super::draft_dashboard_schema();
+        let chart_types = schema["properties"]["definition"]["properties"]["widgets"]["items"]
+            ["properties"]["chart"]["properties"]["type"]["enum"]
+            .as_array()
+            .expect("chart.type enum array");
+        let expected = [
+            "line", "bar", "area", "band", "bar_h", "number", "table", "radar", "treemap", "donut",
+            "bubble", "heatmap", "sankey",
+        ];
+        assert_eq!(chart_types.len(), expected.len());
+        for kind in expected {
+            assert!(
+                chart_types.iter().any(|value| value.as_str() == Some(kind)),
+                "missing chart type {kind} in schema"
+            );
+        }
+
+        assert_eq!(crate::assistant::PROMPT_VERSION, "2");
+        for kind in [
+            "band", "radar", "treemap", "donut", "bubble", "heatmap", "sankey",
+        ] {
+            assert!(
+                crate::assistant::SYSTEM_PROMPT.contains(kind),
+                "SYSTEM_PROMPT missing {kind}"
+            );
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
