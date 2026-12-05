@@ -400,6 +400,7 @@ impl Wake for InflightWaker {
 struct InflightPackEntry {
     fut: Option<OwnedPackOpenRawFuture>,
     waker: Arc<InflightWaker>,
+    active_callers: usize,
 }
 
 #[derive(Default)]
@@ -452,6 +453,45 @@ impl AsyncPackCache {
         self.inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// Tracks one live `open_pack_async` caller attached to an `InflightPackEntry`.
+/// On `Drop` (return, cancel, or dropped prefetch future), decrements `active_callers` under
+/// Lock A; if zero callers remain and `entry.fut` is parked in the map, removes `inflight[pack_id]`
+/// and drops the abandoned future AFTER releasing Lock A and Lock B.
+struct InflightCallerGuard<'a> {
+    cache: &'a AsyncPackCache,
+    pack_id: [u8; 16],
+    waker: Option<Arc<InflightWaker>>,
+}
+
+impl Drop for InflightCallerGuard<'_> {
+    fn drop(&mut self) {
+        let Some(waker) = self.waker.take() else {
+            return;
+        };
+        let (dropped_fut, waiters) = {
+            let mut guard = self.cache.lock();
+            let Some(entry) = guard.inflight.get_mut(&self.pack_id) else {
+                return;
+            };
+            if !Arc::ptr_eq(&entry.waker, &waker) {
+                return;
+            }
+            entry.active_callers = entry.active_callers.saturating_sub(1);
+            if entry.active_callers == 0 && entry.fut.is_some() {
+                let removed = guard.inflight.remove(&self.pack_id);
+                let fut = removed.and_then(|mut e| e.fut.take());
+                (fut, waker.take_waiters())
+            } else {
+                (None, Vec::new())
+            }
+        };
+        drop(dropped_fut);
+        for w in waiters {
+            w.wake();
+        }
     }
 }
 
@@ -762,20 +802,39 @@ async fn open_pack_async(
     meta: Option<&Arc<CetraFileMeta>>,
     cancel: Option<&Arc<dyn CancelFlag>>,
 ) -> Result<Option<OpenedPackToc>, FormatError> {
+    let mut caller_guard = InflightCallerGuard {
+        cache: pack_cache,
+        pack_id,
+        waker: None,
+    };
     std::future::poll_fn(move |cx| {
         if cancel.is_some_and(|c| c.is_cancelled()) {
             return Poll::Ready(Err(FormatError::Cancelled));
         }
         let mut guard = pack_cache.lock();
         if let Some(entry) = guard.packs.get(&pack_id) {
+            caller_guard.waker = None;
             return Poll::Ready(Ok(Some(entry.opened.clone())));
         }
         let entry = match guard.inflight.entry(pack_id) {
-            Entry::Occupied(e) => e.into_mut(),
+            Entry::Occupied(e) => {
+                let entry = e.into_mut();
+                if !caller_guard
+                    .waker
+                    .as_ref()
+                    .is_some_and(|w| Arc::ptr_eq(w, &entry.waker))
+                {
+                    entry.active_callers += 1;
+                    caller_guard.waker = Some(Arc::clone(&entry.waker));
+                }
+                entry
+            }
             Entry::Vacant(e) => {
                 let Some(packs) = packs else {
                     return Poll::Ready(Ok(None));
                 };
+                let waker = Arc::new(InflightWaker::new());
+                caller_guard.waker = Some(Arc::clone(&waker));
                 e.insert(InflightPackEntry {
                     fut: Some(open_pack_raw_uncancellable(
                         pack_id,
@@ -783,7 +842,8 @@ async fn open_pack_async(
                         Arc::clone(packs),
                         meta.cloned(),
                     )),
-                    waker: Arc::new(InflightWaker::new()),
+                    waker,
+                    active_callers: 1,
                 })
             }
         };
@@ -807,11 +867,9 @@ async fn open_pack_async(
                 }));
             };
             let poll_res = fut_ref.as_mut().poll(&mut waker_cx);
-            steal_guard.armed = false;
-            let mut fut = steal_guard.fut.take();
             match poll_res {
                 Poll::Ready(res) => {
-                    drop(fut);
+                    drop(steal_guard.fut.take());
                     let (waiters, out) = {
                         let mut guard = pack_cache.lock();
                         let out = match res {
@@ -829,6 +887,8 @@ async fn open_pack_async(
                         {
                             guard.inflight.remove(&pack_id);
                         }
+                        steal_guard.armed = false;
+                        caller_guard.waker = None;
                         (waker.take_waiters(), out)
                     };
                     for w in waiters {
@@ -847,11 +907,12 @@ async fn open_pack_async(
                         if let Some(entry) = guard.inflight.get_mut(&pack_id)
                             && Arc::ptr_eq(&entry.waker, &waker)
                         {
-                            entry.fut = fut.take();
+                            entry.fut = steal_guard.fut.take();
                         }
+                        steal_guard.armed = false;
                         waker.on_pending(cx.waker(), !cancelled_mid_poll)
                     };
-                    drop(fut);
+                    drop(steal_guard.fut.take());
                     if let Some(waiters) = woken_waiters {
                         for w in waiters {
                             w.wake();
@@ -5207,10 +5268,218 @@ mod tests {
             Poll::Ready(Ok(Some(toc))) if toc.toc.postscript.pack_id == PACK_ID
         ));
 
-        // 2. Cancelling Poller 1 mid-poll restores `fut` cleanly without registering a dead
-        //    waker, and Follower 2 steals and completes with 1 underlying open.
+        // 2a. Follower 2 is live concurrently when Poller 1 cancels mid-poll: `inflight` stays
+        //     intact with `active_callers == 1` and `fut` restored, and Follower 2 steals and
+        //     completes with 1 underlying open.
+        let mut inner = AsyncInMemoryPackResolver::new();
+        inner.insert_bytes(PACK_ID, pack_bytes.clone());
+        let gate = PendingGate::new();
+        let resolver = Arc::new(GatedPackResolver {
+            inner,
+            gate: Arc::clone(&gate),
+            open_pack_calls: AtomicUsize::new(0),
+            fail_first_attempt: false,
+        });
+        let packs: Arc<dyn AsyncPackResolver> = Arc::clone(&resolver) as Arc<dyn AsyncPackResolver>;
+        let cache = Arc::new(AsyncPackCache::new());
+
+        // Poll 1 of fut1 (polls=0,1 -> false) and fut2 join the entry (`active_callers == 2`).
+        let cancel1: Arc<dyn CancelFlag> = Arc::new(CancelAfter {
+            polls: AtomicUsize::new(0),
+            after: 3,
+        });
+        let mut fut1 = Box::pin(open_pack_async(
+            PACK_ID,
+            "p.ctpk",
+            Some(&packs),
+            &cache,
+            None,
+            Some(&cancel1),
+        ));
+        let mut fut2 = std::pin::pin!(open_pack_async(
+            PACK_ID,
+            "p.ctpk",
+            Some(&packs),
+            &cache,
+            None,
+            None,
+        ));
+        let flag1 = Arc::new(FlagWaker(AtomicBool::new(false)));
+        let waker1 = Waker::from(Arc::clone(&flag1));
+        let mut cx1 = Context::from_waker(&waker1);
+        let flag2 = Arc::new(FlagWaker(AtomicBool::new(false)));
+        let waker2 = Waker::from(Arc::clone(&flag2));
+        let mut cx2 = Context::from_waker(&waker2);
+
+        assert!(fut1.as_mut().poll(&mut cx1).is_pending());
+        assert!(fut2.as_mut().poll(&mut cx2).is_pending());
+        {
+            let guard = cache.lock();
+            let entry = guard.inflight.get(&PACK_ID).expect("inflight must exist");
+            assert_eq!(entry.active_callers, 2);
+            assert!(entry.fut.is_some());
+        }
+        // Poll 2 of fut1: top check (polls=2 -> false), steals `fut`, gets Pending, mid-poll
+        // check (polls=3 -> true) -> restores `entry.fut` and returns `Cancelled` while `fut2`
+        // remains live.
+        assert!(matches!(
+            fut1.as_mut().poll(&mut cx1),
+            Poll::Ready(Err(FormatError::Cancelled))
+        ));
+        drop(fut1);
+        assert!(cache.is_empty());
+        assert_eq!(resolver.open_pack_calls.load(Ordering::SeqCst), 1);
+        {
+            let guard = cache.lock();
+            let entry = guard
+                .inflight
+                .get(&PACK_ID)
+                .expect("inflight must stay intact while follower 2 is live");
+            assert_eq!(entry.active_callers, 1);
+            assert!(entry.fut.is_some());
+        }
+
+        let mut released = false;
+        let opened2 = std::future::poll_fn(|cx| match fut2.as_mut().poll(cx) {
+            Poll::Ready(res) => Poll::Ready(res),
+            Poll::Pending => {
+                if !released {
+                    released = true;
+                    gate.release();
+                }
+                Poll::Pending
+            }
+        })
+        .await
+        .unwrap()
+        .expect("follower 2 must complete after poller 1 mid-poll cancel");
+        assert_eq!(opened2.toc.postscript.pack_id, PACK_ID);
+        assert_eq!(resolver.open_pack_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(cache.len(), 1);
+        assert!(cache.lock().inflight.is_empty());
+
+        // 2b. `woken && cancelled_mid_poll`: underlying future wakes `shared_waker` during
+        //     Poller 1's poll before returning `Pending` + `cancel1` firing -> Follower 2 is
+        //     woken and completes with `open_pack_calls == 1`.
+        struct WakeAndPendingOncePacks {
+            inner: AsyncInMemoryPackResolver,
+            attempts: AtomicUsize,
+            in_poll: Arc<AtomicBool>,
+            waiter_registered: Arc<AtomicBool>,
+            cancel1: Arc<AtomicCancelFlag>,
+        }
+
+        impl AsyncPackResolver for WakeAndPendingOncePacks {
+            fn open_pack<'a>(
+                &'a self,
+                pack_id: [u8; 16],
+                relative_path: &'a str,
+            ) -> BoxFuture<'a, Result<Arc<dyn AsyncRangeReader>, FormatError>> {
+                let attempt = self.attempts.fetch_add(1, Ordering::SeqCst) + 1;
+                if attempt == 1 {
+                    let in_poll = Arc::clone(&self.in_poll);
+                    let waiter_registered = Arc::clone(&self.waiter_registered);
+                    let cancel1 = Arc::clone(&self.cancel1);
+                    let inner_fut = self.inner.open_pack(pack_id, relative_path);
+                    let mut yielded = false;
+                    let mut inner_fut = Some(inner_fut);
+                    return Box::pin(std::future::poll_fn(move |cx| {
+                        if !yielded {
+                            yielded = true;
+                            cx.waker().wake_by_ref();
+                            in_poll.store(true, Ordering::SeqCst);
+                            while !waiter_registered.load(Ordering::SeqCst) {
+                                std::thread::yield_now();
+                            }
+                            cancel1.cancel();
+                            return Poll::Pending;
+                        }
+                        inner_fut
+                            .as_mut()
+                            .expect("inner future present")
+                            .as_mut()
+                            .poll(cx)
+                    }));
+                }
+                self.inner.open_pack(pack_id, relative_path)
+            }
+        }
+
         let mut inner = AsyncInMemoryPackResolver::new();
         inner.insert_bytes(PACK_ID, pack_bytes);
+        let in_poll = Arc::new(AtomicBool::new(false));
+        let waiter_registered = Arc::new(AtomicBool::new(false));
+        let cancel1_flag = Arc::new(AtomicCancelFlag::default());
+        let resolver = Arc::new(WakeAndPendingOncePacks {
+            inner,
+            attempts: AtomicUsize::new(0),
+            in_poll: Arc::clone(&in_poll),
+            waiter_registered: Arc::clone(&waiter_registered),
+            cancel1: Arc::clone(&cancel1_flag),
+        });
+        let packs: Arc<dyn AsyncPackResolver> = Arc::clone(&resolver) as Arc<dyn AsyncPackResolver>;
+        let cache = Arc::new(AsyncPackCache::new());
+
+        let packs2 = Arc::clone(&packs);
+        let cache2 = Arc::clone(&cache);
+        let in_poll2 = Arc::clone(&in_poll);
+        let waiter_registered2 = Arc::clone(&waiter_registered);
+        let waiter_woken = Arc::new(FlagWaker(AtomicBool::new(false)));
+        let waiter_woken2 = Arc::clone(&waiter_woken);
+        let handle = std::thread::spawn(move || {
+            while !in_poll2.load(Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+            let mut fut2 = Box::pin(async move {
+                open_pack_async(PACK_ID, "p.ctpk", Some(&packs2), &cache2, None, None).await
+            });
+            let waker2 = Waker::from(waiter_woken2);
+            let mut cx2 = Context::from_waker(&waker2);
+            assert!(fut2.as_mut().poll(&mut cx2).is_pending());
+            waiter_registered2.store(true, Ordering::SeqCst);
+            fut2
+        });
+
+        let cancel1_dyn: Arc<dyn CancelFlag> = Arc::clone(&cancel1_flag) as Arc<dyn CancelFlag>;
+        let err = open_pack_async(
+            PACK_ID,
+            "p.ctpk",
+            Some(&packs),
+            &cache,
+            None,
+            Some(&cancel1_dyn),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, FormatError::Cancelled));
+
+        let fut2 = handle.join().unwrap();
+        assert!(
+            waiter_woken.0.load(Ordering::SeqCst),
+            "follower 2 must be woken on `woken && cancelled_mid_poll`"
+        );
+        assert!(cache.is_empty());
+        assert_eq!(resolver.attempts.load(Ordering::SeqCst), 1);
+
+        let opened2 = fut2
+            .await
+            .unwrap()
+            .expect("follower 2 must steal and complete after woken+cancelled poller 1");
+        assert_eq!(opened2.toc.postscript.pack_id, PACK_ID);
+        assert_eq!(resolver.attempts.load(Ordering::SeqCst), 1);
+        assert_eq!(cache.len(), 1);
+        assert!(cache.lock().inflight.is_empty());
+    }
+
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn async_pack_cache_abandoned_inflight_cleans_up_on_drop_and_sole_cancel() {
+        let fx = fixture(Some(PACK_ID));
+        let pack_bytes = fx.pack.unwrap().1;
+
+        // (a) Sole `open_pack_async` caller cancels mid-poll and exits -> `inflight` is empty.
+        let mut inner = AsyncInMemoryPackResolver::new();
+        inner.insert_bytes(PACK_ID, pack_bytes.clone());
         let gate = PendingGate::new();
         let resolver = Arc::new(GatedPackResolver {
             inner,
@@ -5237,9 +5506,25 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, FormatError::Cancelled));
         assert!(cache.is_empty());
-        assert_eq!(resolver.open_pack_calls.load(Ordering::SeqCst), 1);
+        assert!(
+            cache.lock().inflight.is_empty(),
+            "sole caller mid-poll cancel must remove abandoned inflight entry"
+        );
 
-        let mut fut2 = std::pin::pin!(open_pack_async(
+        // (b) Sole parked prefetch future is dropped after returning `Pending` once -> `inflight` is empty.
+        let mut inner = AsyncInMemoryPackResolver::new();
+        inner.insert_bytes(PACK_ID, pack_bytes);
+        let gate = PendingGate::new();
+        let resolver = Arc::new(GatedPackResolver {
+            inner,
+            gate: Arc::clone(&gate),
+            open_pack_calls: AtomicUsize::new(0),
+            fail_first_attempt: false,
+        });
+        let packs: Arc<dyn AsyncPackResolver> = Arc::clone(&resolver) as Arc<dyn AsyncPackResolver>;
+        let cache = Arc::new(AsyncPackCache::new());
+
+        let mut fut1 = Box::pin(open_pack_async(
             PACK_ID,
             "p.ctpk",
             Some(&packs),
@@ -5247,23 +5532,16 @@ mod tests {
             None,
             None,
         ));
-        let mut released = false;
-        let opened2 = std::future::poll_fn(|cx| match fut2.as_mut().poll(cx) {
-            Poll::Ready(res) => Poll::Ready(res),
-            Poll::Pending => {
-                if !released {
-                    released = true;
-                    gate.release();
-                }
-                Poll::Pending
-            }
-        })
-        .await
-        .unwrap()
-        .expect("follower 2 must complete after poller 1 mid-poll cancel");
-        assert_eq!(opened2.toc.postscript.pack_id, PACK_ID);
-        assert_eq!(resolver.open_pack_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(cache.len(), 1);
+        let waker1 = Waker::from(Arc::new(FlagWaker(AtomicBool::new(false))));
+        let mut cx1 = Context::from_waker(&waker1);
+        assert!(fut1.as_mut().poll(&mut cx1).is_pending());
+        assert_eq!(cache.lock().inflight.len(), 1);
+        drop(fut1);
+        assert!(cache.is_empty());
+        assert!(
+            cache.lock().inflight.is_empty(),
+            "dropping sole parked prefetch future must remove abandoned inflight entry"
+        );
     }
 
     #[cfg(feature = "write")]

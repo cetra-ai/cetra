@@ -4017,6 +4017,16 @@ impl ChunkPackReader {
         &self,
         chunk_ids: &[u32],
     ) -> Result<HashMap<u32, Bytes>, FormatError> {
+        self.read_chunks_as_bytes_with_mode(chunk_ids, PackCoalesceMode::Point)
+    }
+
+    /// Like [`Self::read_chunks_as_bytes`], using the given [`PackCoalesceMode`] for remote
+    /// range coalescing.
+    pub(crate) fn read_chunks_as_bytes_with_mode(
+        &self,
+        chunk_ids: &[u32],
+        mode: PackCoalesceMode,
+    ) -> Result<HashMap<u32, Bytes>, FormatError> {
         if chunk_ids.is_empty() {
             return Ok(HashMap::new());
         }
@@ -4026,13 +4036,8 @@ impl ChunkPackReader {
         self.check_chunks_budget(chunk_ids, &mut total_chunk_bytes, &mut total_frame_bytes)?;
         let (frame_groups, ranges, dict, has_trailing_dict) =
             self.prepare_frame_chunk_groups(chunk_ids)?;
-        let (frame_bytes_list, dict) = self.fetch_frames_and_dict(
-            &ranges,
-            frame_groups.len(),
-            dict,
-            has_trailing_dict,
-            PackCoalesceMode::Point,
-        )?;
+        let (frame_bytes_list, dict) =
+            self.fetch_frames_and_dict(&ranges, frame_groups.len(), dict, has_trailing_dict, mode)?;
         decompress_fetched_frame_groups_as_bytes_with_toc(
             &self.toc,
             &frame_groups,

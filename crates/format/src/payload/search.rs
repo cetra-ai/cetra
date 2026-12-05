@@ -1825,7 +1825,7 @@ pub fn search_pack_chunks(
         return Ok(Vec::new());
     }
 
-    let chunk_map = pack.read_chunks(&candidate_ids)?;
+    let chunk_map = pack.read_chunks_as_bytes_with_mode(&candidate_ids, PackCoalesceMode::Scan)?;
     let mut matcher = NeedleMatcher::new(needle, case_insensitive);
     let mut matched = Vec::new();
     for cid in candidate_ids {
@@ -7895,7 +7895,7 @@ enum Cr01Stage {
     MainPb02(Box<MainPb02Wait>),
     /// Prepare the frame groups of the surviving chunks, then their frame wave.
     Frames,
-    /// Resume: install any trailing dictionary, scan the frames, and finish the plan.
+    /// Resume: install any trailing dictionary and/or piggybacked `FlatEdgeTable`, scan the frames, and finish the plan.
     FramesResume(Box<FramesWait>),
 }
 

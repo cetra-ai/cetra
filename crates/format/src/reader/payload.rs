@@ -2721,7 +2721,7 @@ impl CetraReader {
 
         // Step 1 (Exact two-loop S3-invariant budget check + fetch):
         //   Loop 1: validate `check_chunks_budget` across ALL non-empty packs in ascending
-        //           `pack_idx` order BEFORE calling `prepare_and_fetch_frames` on any pack.
+        //           `pack_idx` order BEFORE calling `prepare_and_fetch_frames_with_mode` on any pack.
         let mut pending_ext_fetches: Vec<(u16, Arc<ChunkPackReader>, Vec<u32>)> =
             Vec::with_capacity(merged_ext_by_pack.len());
         let mut total_chunk_bytes = 0usize;
