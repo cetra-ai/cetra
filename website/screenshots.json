@@ -374,8 +374,9 @@
   },
   {
     "name": "dashboard-custom",
-    "path": "/acme/support-bot/dashboard/01900000-0000-7000-8000-000000570401",
-    "waitFor": "Prompt quality by version",
+    "path": "/acme/support-bot/dashboard/01900000-0000-7000-8000-000000570406",
+    "waitFor": "Production & cost",
+    "waitAfter": "5 features",
     "theme": "dark",
     "viewport": {
       "width": 1440,

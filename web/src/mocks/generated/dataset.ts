@@ -1850,6 +1850,29 @@ const TURN_GAP_SALT = 0x6a09e667;
 /** The youngest trace is a minute old (see `ageOf`); a session's last turn never starts later than that. */
 const MIN_TRACE_AGE_MS = 60_000;
 
+/** The product features of support-bot traces (`metadata.feature`), with realistic spend shares. */
+export const SUPPORT_FEATURES: readonly (readonly [string, number])[] = [
+  ["support-reply", 0.36],
+  ["refund-agent", 0.25],
+  ["billing-lookup", 0.18],
+  ["docs-search", 0.13],
+  ["handoff", 0.08],
+];
+
+const SUPPORT_FEATURE_SALT = 0x51a7f3c9;
+
+function supportTraceMetadata(index: number): Record<string, string> {
+  const roll = mulberry32(mix(SUPPORT_FEATURE_SALT, index))();
+  let cumulative = 0;
+  for (const [feature, weight] of SUPPORT_FEATURES) {
+    cumulative += weight;
+    if (roll < cumulative) {
+      return { feature };
+    }
+  }
+  return { feature: SUPPORT_FEATURES[SUPPORT_FEATURES.length - 1]?.[0] ?? "handoff" };
+}
+
 /** The support bot's generation (M11 to M15): the draws and tables every support dataset has always had. */
 export const SUPPORT_PROFILE: Profile = {
   service: "support-bot",
@@ -1881,6 +1904,7 @@ export const SUPPORT_PROFILE: Profile = {
   systemPrompt: "You are a concise support agent. Answer in Markdown.",
   failedAnswer: FAILED_ANSWER,
   scores: (index) => (index % 2 === 0 ? scoresFor(index) : []),
+  traceMetadata: (index) => supportTraceMetadata(index),
   showcases: [SUPPORT_SHOWCASE],
 };
 

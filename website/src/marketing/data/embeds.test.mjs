@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   buildEmbedSrc,
-  CODING_COST_EMBED_ROUTE,
   DEFAULT_DEMO_ORIGIN,
   EMBED_BLOCKED_EVENT,
   EMBED_NAVIGATE_EVENT,
   EMBED_READY_EVENT,
   EMBED_VISIBLE_EVENT,
   EXPLORE_EXAMPLE_ROUTES,
+  FEATURE_COST_EMBED_ROUTE,
   HERO_EMBED_ROUTES,
   resolveDemoOrigin,
   SHOWCASE_EMBED_ROUTES,
@@ -56,13 +56,13 @@ test("every shared showcase chapter has a valid embed path", () => {
   assert.equal(alertsEmbed.pathname, "/acme/support-bot/alerts");
   assert.equal(alertsEmbed.searchParams.get("rule"), null);
 
-  const codingCostEmbed = new URL(CODING_COST_EMBED_ROUTE.path, DEFAULT_DEMO_ORIGIN);
+  const featureCostEmbed = new URL(FEATURE_COST_EMBED_ROUTE.path, DEFAULT_DEMO_ORIGIN);
   assert.equal(
-    codingCostEmbed.pathname,
-    "/acme/code-agent/dashboard/01900000-0000-7000-8000-000000570405",
+    featureCostEmbed.pathname,
+    "/acme/support-bot/dashboard/01900000-0000-7000-8000-000000570406",
   );
-  assert.equal(codingCostEmbed.searchParams.get("widget"), "cost-per-repository");
-  assert.equal(codingCostEmbed.searchParams.get("embed"), null);
+  assert.equal(featureCostEmbed.searchParams.get("widget"), "cost-by-feature");
+  assert.equal(featureCostEmbed.searchParams.get("embed"), null);
 });
 
 test("buildEmbedSrc appends embed=1 while preserving existing query parameters", () => {

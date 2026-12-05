@@ -221,7 +221,10 @@ it("a story dashboard is listed in its project only", async () => {
   };
   const invoice = "01900000-0000-7000-8000-000000570404";
   const support = "01900000-0000-7000-8000-000000570401";
+  const productionCost = "01900000-0000-7000-8000-000000570406";
   expect(await idsIn("invoice-pipeline")).toEqual([dashboardDocument.id, invoice].sort());
-  expect(await idsIn("support-bot")).toEqual([dashboardDocument.id, support].sort());
+  expect(await idsIn("support-bot")).toEqual(
+    [dashboardDocument.id, support, productionCost].sort(),
+  );
   expect(await idsIn("playground")).toEqual([dashboardDocument.id]);
 });
