@@ -11,26 +11,28 @@ import {
 import { CLOUD, CONTACT_EMAIL } from "../site";
 import Price from "./Price.astro";
 
-const PLAN_EXTRAS: Record<string, { badge?: string; leadBullet: string; extraBullets: string[] }> =
-  {
-    free: {
-      leadBullet: "Full product: traces, SQL, LLM judges, prompts & MCP",
-      extraBullets: ["EU or US region"],
-    },
-    starter: {
-      leadBullet: "Everything in Free, plus:",
-      extraBullets: ["Hard spend cap — no surprise bills", "Unlimited projects", "EU or US region"],
-    },
-    pro: {
-      badge: "For production",
-      leadBullet: "Everything in Starter, plus:",
-      extraBullets: [
-        "Per-project retention controls",
-        "Hard spend cap — no surprise bills",
-        "Eligible for Teams add-on (OIDC SSO & project roles)",
-      ],
-    },
-  };
+const PLAN_EXTRAS: Record<
+  string,
+  { badge?: string; leadBullet: string; seatsLabel?: string; extraBullets: string[] }
+> = {
+  free: {
+    leadBullet: "Full product: traces, SQL, LLM judges, prompts & MCP",
+    extraBullets: ["EU or US region"],
+  },
+  starter: {
+    leadBullet: "Everything in Free, plus:",
+    seatsLabel: "Unlimited seats and projects",
+    extraBullets: ["Hard spend cap — no surprise bills"],
+  },
+  pro: {
+    badge: "For production",
+    leadBullet: "Everything in Starter, plus:",
+    extraBullets: [
+      "Per-project retention controls",
+      "Eligible for Teams add-on (OIDC SSO & project roles)",
+    ],
+  },
+};
 
 const TRUST_POINTS = [
   {
@@ -83,7 +85,7 @@ const TRUST_POINTS = [
               </li>
             )}
             <li>{plan.dataAccess} of history</li>
-            <li>{plan.seats}</li>
+            {plan.id !== "pro" && <li>{extra?.seatsLabel ?? plan.seats}</li>}
             {plan.projects && <li>{plan.projects}</li>}
             <li>{plan.rules}</li>
             {plan.support && <li>{plan.support}</li>}
