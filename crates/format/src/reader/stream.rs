@@ -52,13 +52,34 @@ struct PendingMbWaves {
     local_retained: Option<RetainedChunkMap>,
 }
 
+struct RgMultiWavePlan {
+    slots: Vec<Option<ActiveMiniBlock>>,
+    last_wave_for_pos: Vec<usize>,
+    next_wave_idx: usize,
+    waves: VecDeque<Vec<(usize, Bitmap)>>,
+}
+
+struct RgResolvedWave {
+    resolved: ResolvedChunks,
+    mbs: VecDeque<ActiveMiniBlock>,
+}
+
+enum ReadyPayloadState {
+    /// Refs not yet decoded / planned (lazy so pre-batch cancel does 0 pack I/O).
+    Unplanned(VecDeque<ActiveMiniBlock>),
+    /// SingleWave or current MultiWave sub-wave already resolved; yields 1 MB per pull.
+    Yielding {
+        wave: RgResolvedWave,
+        more: Option<RgMultiWavePlan>,
+    },
+    /// Next MultiWave sub-wave needs `resolve_rg_payload_chunks`.
+    NextMultiWave(RgMultiWavePlan),
+    Done,
+}
+
 enum ActiveRgPhase {
-    PointEval {
-        surviving_mbs: VecDeque<usize>,
-    },
-    ReadyMbs {
-        active_mbs: VecDeque<ActiveMiniBlock>,
-    },
+    PointEval { surviving_mbs: VecDeque<usize> },
+    ReadyMbs(ReadyPayloadState),
 }
 
 struct ActiveRgCursor {
@@ -885,7 +906,7 @@ impl CetraScanIter {
             block_reader,
             l0_parsed,
             retained_chunks: HashMap::new(),
-            phase: ActiveRgPhase::ReadyMbs { active_mbs },
+            phase: ActiveRgPhase::ReadyMbs(ReadyPayloadState::Unplanned(active_mbs)),
             pending_mb_waves: None,
         })
     }
@@ -1185,15 +1206,196 @@ impl CetraScanIter {
             block_reader,
             l0_parsed,
             retained_chunks,
-            phase: ActiveRgPhase::ReadyMbs { active_mbs },
+            phase: ActiveRgPhase::ReadyMbs(ReadyPayloadState::Unplanned(active_mbs)),
             pending_mb_waves: None,
         }))
+    }
+
+    fn next_mb_from_ready_state(
+        &mut self,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+    ) -> Result<Option<(DecodedBatch, u64)>, FormatError> {
+        loop {
+            check_cancel(cancel)?;
+            let Some(cur) = self.cur_rg.as_mut() else {
+                return Ok(None);
+            };
+            let ActiveRgPhase::ReadyMbs(state) = &mut cur.phase else {
+                return Ok(None);
+            };
+            match std::mem::replace(state, ReadyPayloadState::Done) {
+                ReadyPayloadState::Done => return Ok(None),
+                ReadyPayloadState::Unplanned(mut mbs_deque) => {
+                    if mbs_deque.is_empty() {
+                        return Ok(None);
+                    }
+                    if !self.has_payload_proj {
+                        let Some(mb) = mbs_deque.pop_front() else {
+                            return Ok(None);
+                        };
+                        let mb_idx = mb.0;
+                        let first_row =
+                            u64::from(self.reader.meta.rg_blocks(0, cur.rg_idx)[mb_idx].first_row);
+                        if !mbs_deque.is_empty() {
+                            *state = ReadyPayloadState::Unplanned(mbs_deque);
+                        }
+                        check_cancel(cancel)?;
+                        let mut batches = self.reader.materialize_phase2_mbs(
+                            cur.rg_idx,
+                            vec![mb],
+                            &cur.plan,
+                            &self.proj_indices,
+                            &self.proj_schema,
+                            &self.map_proj_by_col,
+                            &self.projected_structs,
+                            &ResolvedChunks::empty(),
+                            &cur.block_reader,
+                            self.read_threads,
+                        )?;
+                        if let Some(batch) = batches.pop() {
+                            return Ok(Some((batch, first_row)));
+                        }
+                        continue;
+                    }
+
+                    let mut mbs: Vec<ActiveMiniBlock> = mbs_deque.into();
+                    self.reader.ensure_rg_payload_refs_decoded(
+                        cur.rg_idx,
+                        &mut mbs,
+                        &self.proj_payload_cols,
+                        &cur.block_reader,
+                        self.read_threads,
+                    )?;
+                    check_cancel(cancel)?;
+                    match self.reader.plan_payload_waves(
+                        cur.rg_idx,
+                        &mbs,
+                        &self.proj_payload_cols,
+                        cur.l0_parsed.as_deref(),
+                        &cur.block_reader,
+                    )? {
+                        PayloadWavePlan::SingleWave { by_pack, .. } => {
+                            let resolved = self.reader.resolve_rg_payload_chunks_from_by_pack(
+                                by_pack,
+                                cur.l0_parsed.as_deref().map(L0PayloadSource::Full),
+                                &cur.retained_chunks,
+                                self.read_threads,
+                            )?;
+                            *state = ReadyPayloadState::Yielding {
+                                wave: RgResolvedWave {
+                                    resolved,
+                                    mbs: mbs.into(),
+                                },
+                                more: None,
+                            };
+                        }
+                        PayloadWavePlan::MultiWave(waves) => {
+                            if waves.is_empty() {
+                                return Ok(None);
+                            }
+                            let mut last_wave_for_pos = vec![0usize; mbs.len()];
+                            for (wave_idx, wave) in waves.iter().enumerate() {
+                                for &(pos, _) in wave {
+                                    last_wave_for_pos[pos] = wave_idx;
+                                }
+                            }
+                            let slots: Vec<Option<ActiveMiniBlock>> =
+                                mbs.into_iter().map(Some).collect();
+                            *state = ReadyPayloadState::NextMultiWave(RgMultiWavePlan {
+                                slots,
+                                last_wave_for_pos,
+                                next_wave_idx: 0,
+                                waves: waves.into(),
+                            });
+                        }
+                    }
+                }
+                ReadyPayloadState::NextMultiWave(mut plan) => {
+                    let Some(wave) = plan.waves.pop_front() else {
+                        return Ok(None);
+                    };
+                    let wave_idx = plan.next_wave_idx;
+                    plan.next_wave_idx += 1;
+                    let mut wave_mbs = Vec::with_capacity(wave.len());
+                    for (pos, sub_mask) in wave {
+                        if plan.last_wave_for_pos[pos] == wave_idx {
+                            if let Some((mb_idx, _, decoded_p1)) = plan.slots[pos].take() {
+                                wave_mbs.push((mb_idx, sub_mask, decoded_p1));
+                            }
+                        } else if let Some((mb_idx, _, decoded_p1)) = plan.slots[pos].as_ref() {
+                            wave_mbs.push((
+                                *mb_idx,
+                                sub_mask,
+                                clone_decoded_p1_for_wave(decoded_p1),
+                            ));
+                        }
+                    }
+                    let resolved = self.reader.resolve_rg_payload_chunks(
+                        cur.rg_idx,
+                        &mut wave_mbs,
+                        &self.proj_payload_cols,
+                        cur.l0_parsed.as_deref().map(L0PayloadSource::Full),
+                        &cur.retained_chunks,
+                        &cur.block_reader,
+                        self.read_threads,
+                    )?;
+                    *state = ReadyPayloadState::Yielding {
+                        wave: RgResolvedWave {
+                            resolved,
+                            mbs: wave_mbs.into(),
+                        },
+                        more: (!plan.waves.is_empty()).then_some(plan),
+                    };
+                }
+                ReadyPayloadState::Yielding { mut wave, more } => {
+                    let Some(mb) = wave.mbs.pop_front() else {
+                        *state =
+                            more.map_or(ReadyPayloadState::Done, ReadyPayloadState::NextMultiWave);
+                        continue;
+                    };
+                    let mb_idx = mb.0;
+                    let first_row =
+                        u64::from(self.reader.meta.rg_blocks(0, cur.rg_idx)[mb_idx].first_row);
+                    check_cancel(cancel)?;
+                    let mut batches = self.reader.materialize_phase2_mbs(
+                        cur.rg_idx,
+                        vec![mb],
+                        &cur.plan,
+                        &self.proj_indices,
+                        &self.proj_schema,
+                        &self.map_proj_by_col,
+                        &self.projected_structs,
+                        &wave.resolved,
+                        &cur.block_reader,
+                        self.read_threads,
+                    )?;
+                    if wave.mbs.is_empty() {
+                        *state =
+                            more.map_or(ReadyPayloadState::Done, ReadyPayloadState::NextMultiWave);
+                        drop(wave);
+                    } else {
+                        *state = ReadyPayloadState::Yielding { wave, more };
+                    }
+                    if let Some(batch) = batches.pop() {
+                        return Ok(Some((batch, first_row)));
+                    }
+                }
+            }
+        }
     }
 
     fn next_mb_from_active_rg(
         &mut self,
         cancel: Option<&Arc<dyn CancelFlag>>,
     ) -> Result<Option<(DecodedBatch, u64)>, FormatError> {
+        if self
+            .cur_rg
+            .as_ref()
+            .is_some_and(|c| matches!(c.phase, ActiveRgPhase::ReadyMbs(_)))
+        {
+            return self.next_mb_from_ready_state(cancel);
+        }
+
         let lookup_refs: Vec<(usize, &IdLookup)> = self
             .resolved_lookups
             .iter()
@@ -1294,9 +1496,7 @@ impl CetraScanIter {
                     }
                     found
                 }
-                ActiveRgPhase::ReadyMbs { active_mbs } => {
-                    active_mbs.pop_front().map(|mb| (mb, None))
-                }
+                ActiveRgPhase::ReadyMbs(_) => return Ok(None),
             };
 
             let Some((mb, local_retained)) = next_mb else {
@@ -2064,5 +2264,251 @@ mod tests {
         let err = iter_cancel.next_batch(Some(&tok), None).unwrap_err();
         assert!(matches!(err, FormatError::Cancelled));
         assert_eq!(pack_s3.counters().gets, 0);
+    }
+
+    fn deterministic_lowercase_noise(seed: u64, len: usize) -> String {
+        let mut x = seed ^ 0x9E37_79B9_7F4A_7C15;
+        let mut out = String::with_capacity(len);
+        for _ in 0..len {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            out.push((b'a' + (x % 26) as u8) as char);
+        }
+        out
+    }
+
+    #[test]
+    fn scan_iter_rg_wide_payload_batching_dedups_shared_frames_across_mbs() {
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("id", PhysicalType::Int64, false),
+            FormatField::new("input", PhysicalType::Utf8, true),
+        ])
+        .unwrap();
+        let n = 256usize;
+        let ids: Vec<i64> = (0..n as i64).collect();
+        let inputs: Vec<String> = (0..n)
+            .map(|i| deterministic_lowercase_noise(i as u64 + 1, 3_500))
+            .collect();
+        let batch = DecodedBatch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Int64(ids), None).unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(inputs.iter().map(String::as_str)).unwrap(),
+                        ),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+            ],
+            n,
+        )
+        .unwrap();
+
+        let pack_id = [0x77u8; 16];
+        let mut opts = test_spans_write_options(WriteProfile::L1Compact);
+        opts.sort_cols = vec![0];
+        opts.row_group_size = n;
+        opts.mini_block_size = 64; // 4 mini-blocks in 1 RG
+        opts.pack_id = Some(pack_id);
+        let pb = ChunkPackBuilder::new_streaming(
+            pack_id,
+            PackWriteOptions {
+                target_frame_raw_bytes: 128 * 1024,
+                ..PackWriteOptions::default()
+            },
+            Cursor::new(Vec::new()),
+        )
+        .unwrap();
+        let mut writer =
+            CetraWriter::new_with_owned_pack(Cursor::new(Vec::new()), schema, opts, Some(pb))
+                .unwrap();
+        writer.write_batch(&batch).unwrap();
+        let (statam_cursor, _, owned_pack) = writer.finish_into_inner().unwrap();
+        let (pack_cursor, _) = owned_pack.unwrap();
+        let statam_bytes = statam_cursor.into_inner();
+        let pack_bytes = pack_cursor.into_inner();
+        assert!(
+            pack_bytes.len() > 256 * 1024,
+            "pack must exceed PACK_DEFAULT_TAIL_HINT (got {} B)",
+            pack_bytes.len()
+        );
+
+        let pack_s3 = Arc::new(SimulatedS3Reader::new(
+            Arc::new(SliceReader::new(pack_bytes.clone())),
+            SimulatedS3Config::default().with_direct_mode(64 * 1024),
+        ));
+        let pack_reader = Arc::new(
+            ChunkPackReader::open(Arc::clone(&pack_s3) as Arc<dyn crate::RangeReader>).unwrap(),
+        );
+        let mut resolver = InMemoryPackResolver::new();
+        resolver.insert(pack_id, pack_reader);
+        let reader = Arc::new(
+            CetraReader::open(
+                Arc::new(SliceReader::new(statam_bytes)),
+                Some(Arc::new(resolver)),
+            )
+            .unwrap(),
+        );
+
+        let req = ScanRequest {
+            projection: Some(vec![0, 1]),
+            ..ScanRequest::default()
+        };
+        let expected = reader.scan(&req).unwrap();
+
+        // 1. RG-wide payload batching resolves all 4 MBs in 1 coalesced wave with 0 duplicate frame GETs,
+        //    while enforcing exact MemoryBudget accounting per yielded MB batch.
+        pack_s3.reset_counters();
+        let mut res = FixedMemoryBudget::new(64 * 1024 * 1024);
+        let mut iter = reader.scan_iter(req.clone()).unwrap();
+        let mut actual = Vec::new();
+        while let Some(b) = iter.next_batch(None, Some(&mut res)).unwrap() {
+            assert_eq!(res.size(), b.memory_bytes());
+            res.shrink(b.memory_bytes());
+            assert_eq!(res.size(), 0);
+            actual.push(b);
+        }
+        assert!(iter.next_batch(None, Some(&mut res)).unwrap().is_none());
+        assert_eq!(res.size(), 0);
+        assert_eq!(actual.len(), 4);
+        assert_eq!(flatten_rows(&actual), flatten_rows(&expected));
+
+        let counters = pack_s3.counters();
+        assert_eq!(
+            counters.waves, 1,
+            "all 4 MBs in the RG must resolve in a single pack I/O wave"
+        );
+        assert!(
+            counters.gets >= 1 && counters.gets < 4,
+            "expected 1 coalesced pack GET for the RG (got {} GETs)",
+            counters.gets
+        );
+        assert!(
+            counters.bytes_from_s3 <= pack_bytes.len() as u64,
+            "shared frames must be fetched at most once ({} B > {} B)",
+            counters.bytes_from_s3,
+            pack_bytes.len()
+        );
+
+        // 2. Mid-RG cancel after yielding 2 batches stops immediately with Cancelled.
+        let cancel_flag = Arc::new(AtomicCancelFlag::new());
+        let cancel: Arc<dyn CancelFlag> = Arc::clone(&cancel_flag) as Arc<dyn CancelFlag>;
+        let mut iter_cancel = reader.scan_iter(req).unwrap();
+        let b0 = iter_cancel
+            .next_batch(Some(&cancel), Some(&mut res))
+            .unwrap()
+            .unwrap();
+        res.shrink(b0.memory_bytes());
+        let b1 = iter_cancel
+            .next_batch(Some(&cancel), Some(&mut res))
+            .unwrap()
+            .unwrap();
+        res.shrink(b1.memory_bytes());
+        assert_eq!(res.size(), 0);
+
+        cancel_flag.cancel();
+        let gets_before_cancel = pack_s3.counters().gets;
+        let err = iter_cancel
+            .next_batch(Some(&cancel), Some(&mut res))
+            .unwrap_err();
+        assert!(matches!(err, FormatError::Cancelled));
+        assert_eq!(res.size(), 0);
+        assert_eq!(pack_s3.counters().gets, gets_before_cancel);
+    }
+
+    #[test]
+    fn scan_iter_multi_wave_rg_payload_splits_mb_and_matches_scan() {
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("id", PhysicalType::Int64, false),
+            FormatField::new("input", PhysicalType::Utf8, true),
+        ])
+        .unwrap();
+        let n = 144usize; // 3 mini-blocks * 48 rows
+        let ids: Vec<i64> = (0..n as i64).collect();
+        let one_mib = "m".repeat(1_048_576);
+        let inputs: Vec<&str> = vec![one_mib.as_str(); n];
+        let batch = DecodedBatch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Int64(ids), None).unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(Utf8Buffer::try_from_slices(inputs).unwrap()),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+            ],
+            n,
+        )
+        .unwrap();
+
+        let pack_id = [0x88u8; 16];
+        let mut opts = test_spans_write_options(WriteProfile::L1Compact);
+        opts.sort_cols = vec![0];
+        opts.row_group_size = n;
+        opts.mini_block_size = 48; // 3 mini-blocks in 1 RG
+        opts.pack_id = Some(pack_id);
+        let pb = ChunkPackBuilder::new_streaming(
+            pack_id,
+            PackWriteOptions::default(),
+            Cursor::new(Vec::new()),
+        )
+        .unwrap();
+        let mut writer =
+            CetraWriter::new_with_owned_pack(Cursor::new(Vec::new()), schema, opts, Some(pb))
+                .unwrap();
+        writer.write_batch(&batch).unwrap();
+        let (statam_cursor, _, owned_pack) = writer.finish_into_inner().unwrap();
+        let (pack_cursor, _) = owned_pack.unwrap();
+        let statam_bytes = statam_cursor.into_inner();
+        let pack_bytes = pack_cursor.into_inner();
+
+        let mut resolver = InMemoryPackResolver::new();
+        resolver.insert_bytes(pack_id, pack_bytes).unwrap();
+        let reader = Arc::new(
+            CetraReader::open(
+                Arc::new(SliceReader::new(statam_bytes)),
+                Some(Arc::new(resolver)),
+            )
+            .unwrap(),
+        );
+
+        let req = ScanRequest {
+            projection: Some(vec![0, 1]),
+            ..ScanRequest::default()
+        };
+        let expected = reader.scan(&req).unwrap();
+        assert_eq!(expected.len(), 4);
+
+        let mut res = FixedMemoryBudget::new(256 * 1024 * 1024);
+        let mut iter = reader.scan_iter(req).unwrap();
+        let mut batches = Vec::new();
+        let mut row_ids = Vec::new();
+        while let Some((b, ids)) = iter.next_batch_with_row_ids(None, Some(&mut res)).unwrap() {
+            assert_eq!(res.size(), b.memory_bytes());
+            res.shrink(b.memory_bytes());
+            assert_eq!(res.size(), 0);
+            assert_eq!(ids.len(), b.num_rows());
+            row_ids.extend_from_slice(&ids);
+            batches.push(b);
+        }
+        assert!(
+            iter.next_batch_with_row_ids(None, Some(&mut res))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(res.size(), 0);
+        assert_eq!(batches.len(), 4);
+        assert_eq!(row_ids, (0..n as u64).collect::<Vec<_>>());
+        assert_eq!(flatten_rows(&batches), flatten_rows(&expected));
     }
 }
