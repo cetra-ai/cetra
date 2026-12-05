@@ -103,6 +103,11 @@ export function elements(html, name) {
   );
 }
 
+/** Removes `<code>...</code>` blocks before prose scanning so code identifiers are not flagged. */
+export function stripCodeTags(html) {
+  return html.replace(/<code\b[^>]*>[\s\S]*?<\/code>/gi, " ");
+}
+
 /** The visible text: tags become spaces, entities are decoded, whitespace is collapsed. */
 export function textOf(inner) {
   return decode(inner.replace(/<[^>]*>/g, " "))
@@ -175,7 +180,11 @@ export function checkDarkModeOptOut(html) {
  * The findings for one built page, as messages (without the route).
  * `distFiles` holds the built paths, e.g. "/docs/index.html".
  */
-export function checkPage(route, html, { noindex, distFiles = new Set(), launched = LAUNCHED }) {
+export function checkPage(
+  route,
+  html,
+  { noindex, distFiles = new Set(), launched = LAUNCHED, checkCanonical = true },
+) {
   const findings = [];
   const stripped = stripBlocks(html);
 
@@ -194,12 +203,16 @@ export function checkPage(route, html, { noindex, distFiles = new Set(), launche
     );
   }
 
-  const expectedCanonical = `${SITE_URL}${route}`;
   const canonical = tags(stripped, "link").find((l) =>
     (l.get("rel") ?? "").split(/\s+/).includes("canonical"),
   );
-  if (canonical?.get("href") !== expectedCanonical) {
-    findings.push(`canonical must be ${expectedCanonical}`);
+  if (checkCanonical) {
+    const expectedCanonical = `${SITE_URL}${route}`;
+    if (canonical?.get("href") !== expectedCanonical) {
+      findings.push(`canonical must be ${expectedCanonical}`);
+    }
+  } else if (canonical) {
+    findings.push("canonical not allowed");
   }
 
   const robots = metas.some(
@@ -268,7 +281,7 @@ export function checkPage(route, html, { noindex, distFiles = new Set(), launche
   // every alt and every aria-label.
   const bodyHtml = elements(stripped, "body")[0]?.inner ?? stripped;
   const scanned = [
-    textOf(bodyHtml),
+    textOf(stripCodeTags(bodyHtml)),
     title ? textOf(title.inner) : "",
     description,
     ...tags(stripped, "img").map((img) => img.get("alt") ?? ""),
@@ -290,7 +303,7 @@ export function checkPage(route, html, { noindex, distFiles = new Set(), launche
 export function checkSitemap(xml, launched) {
   const findings = [];
   const listed = (route) => xml.includes(`<loc>https://cetra.sh${route}</loc>`);
-  for (const route of ALWAYS_NOINDEX) {
+  for (const route of new Set([...ALWAYS_NOINDEX, "/404/", "/404.html"])) {
     if (listed(route)) findings.push(`sitemap lists noindex page ${route}`);
   }
   if (launched) {
@@ -378,6 +391,23 @@ function run() {
     const weight = pageWeight(html, readAsset);
     if (weight > MAX_PAGE_BYTES) {
       findings.push(`${route}: page weighs ${weight} bytes, the cap is ${MAX_PAGE_BYTES}`);
+    }
+  }
+
+  if (!distFiles.has("/404.html")) {
+    findings.push("/404.html: page not built");
+  } else {
+    const html404 = readFileSync(join(DIST, "404.html"), "utf8");
+    for (const message of checkPage("/404/", html404, {
+      noindex: true,
+      distFiles,
+      checkCanonical: false,
+    })) {
+      findings.push(`/404.html: ${message}`);
+    }
+    const weight404 = pageWeight(html404, readAsset);
+    if (weight404 > MAX_PAGE_BYTES) {
+      findings.push(`/404.html: page weighs ${weight404} bytes, the cap is ${MAX_PAGE_BYTES}`);
     }
   }
 

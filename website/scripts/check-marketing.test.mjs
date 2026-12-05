@@ -9,6 +9,7 @@ import {
   listedRoutes,
   pageWeight,
   stripBlocks,
+  stripCodeTags,
 } from "./check-marketing.mjs";
 
 describe("stripBlocks", () => {
@@ -27,6 +28,16 @@ describe("stripBlocks", () => {
   it("drops an unclosed block or comment to the end", () => {
     assert.equal(stripBlocks("a<style>x"), "a");
     assert.equal(stripBlocks("a<!-- x"), "a");
+  });
+});
+
+describe("stripCodeTags", () => {
+  it("replaces code blocks with spaces so adjacent words stay separate", () => {
+    assert.equal(
+      stripCodeTags("<p>Run <code>powerful Cetra</code>simply</p>"),
+      "<p>Run  simply</p>",
+    );
+    assert.equal(stripCodeTags("foo<code>bar</code>baz"), "foo baz");
   });
 });
 
@@ -357,6 +368,33 @@ describe("checkPage", () => {
     assert.deepEqual(checkPage("/x/", page({ body }), noindex), []);
   });
 
+  it("ignores banned words and Cetra inside code blocks while catching prose outside", () => {
+    const body = "<h1>A</h1><p>Use <code><span>Cetra</span> powerful simply</code> in config.</p>";
+    assert.deepEqual(checkPage("/x/", page({ body }), noindex), []);
+    const mixed = "<h1>A</h1><p>Use <code>Cetra simply</code> to do powerful work with Cetra.</p>";
+    assert.deepEqual(checkPage("/x/", page({ body: mixed }), noindex), [
+      "banned word: powerful",
+      "write cetra in lower case",
+    ]);
+  });
+
+  it("checks 404 without canonical when checkCanonical is false", () => {
+    assert.deepEqual(
+      checkPage("/404/", page({ canonical: "" }), { ...noindex, checkCanonical: false }),
+      [],
+    );
+    assert.deepEqual(checkPage("/404/", page(), { ...noindex, checkCanonical: false }), [
+      "canonical not allowed",
+    ]);
+    assert.deepEqual(
+      checkPage("/404/", page({ canonical: "", robots: "" }), {
+        ...noindex,
+        checkCanonical: false,
+      }),
+      ["noindex expected"],
+    );
+  });
+
   it("og:image missing", () => {
     assert.deepEqual(checkPage("/x/", page({ ogImage: "" }), noindex), ["og:image missing"]);
   });
@@ -439,6 +477,15 @@ describe("checkSitemap", () => {
   it("a noindex page listed is reported", () => {
     const xml = sitemapOf([...indexable, ...ALWAYS_NOINDEX]);
     assert.deepEqual(checkSitemap(xml, true), [`sitemap lists noindex page ${ALWAYS_NOINDEX[0]}`]);
+  });
+
+  it("/404/ and /404.html in sitemap are reported", () => {
+    assert.deepEqual(checkSitemap(sitemapOf([...indexable, "/404/"]), true), [
+      "sitemap lists noindex page /404/",
+    ]);
+    assert.deepEqual(checkSitemap(sitemapOf([...indexable, "/404.html"]), true), [
+      "sitemap lists noindex page /404.html",
+    ]);
   });
 
   it("a missing marketing route is reported when launched", () => {

@@ -22,7 +22,11 @@ interface Props {
   /** Alt text for the OG image. Defaults to "cetra: LLM observability you run yourself." */
   ogAlt?: string;
   /** Optional JSON-LD object or array of objects emitted in <head>. */
-  jsonLd?: Record<string, unknown> | Record<string, unknown>[];
+  jsonLd?: Record<string, unknown> | readonly Record<string, unknown>[];
+  /** Force noindex regardless of routes.mjs (used by 404.astro). */
+  noindex?: boolean;
+  /** Omit <link rel="canonical"> (used by 404.astro). */
+  omitCanonical?: boolean;
 }
 const {
   title,
@@ -31,6 +35,8 @@ const {
   ogImage = "/og.png",
   ogAlt = "cetra: LLM observability you run yourself.",
   jsonLd,
+  noindex = false,
+  omitCanonical = false,
 } = Astro.props;
 const fullTitle =
   title === "cetra" ? "cetra — open-source LLM and AI agent observability" : `${title} · cetra`;
@@ -38,6 +44,7 @@ const canonical = new URL(route, SITE_URL).href;
 const ogImageUrl = new URL(ogImage, SITE_URL).href;
 const serializedJsonLd =
   jsonLd !== undefined ? JSON.stringify(jsonLd).replaceAll("<", "\\u003c") : null;
+const robotsNoindex = noindex || isNoindex(route);
 ---
 <!doctype html>
 <html lang="en">
@@ -46,9 +53,11 @@ const serializedJsonLd =
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>{fullTitle}</title>
     <meta name="description" content={description} />
-    <link rel="canonical" href={canonical} />
-    {isNoindex(route) && <meta name="robots" content="noindex" />}
+    {!omitCanonical && <link rel="canonical" href={canonical} />}
+    {robotsNoindex && <meta name="robots" content="noindex" />}
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/favicon-48x48.png" type="image/png" sizes="48x48" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180" />
     <meta name="theme-color" content="#141414" />
     <!-- The site is dark by design: Dark Reader turns itself off, and browsers' automatic dark mode skips the page. -->
     <meta name="darkreader-lock" />
