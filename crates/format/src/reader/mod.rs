@@ -833,6 +833,9 @@ impl CetraReader {
             if active_disjuncts.iter().any(|sq| sq.needle.len() < 3) {
                 continue;
             }
+            if allow_open_packs && rg_any_hint_lacks_trigram(&self.meta, rg_idx) {
+                continue;
+            }
 
             let clause_pruned = if allow_open_packs {
                 let packs: &[Arc<ChunkPackReader>] = match resolved_packs {
@@ -963,6 +966,23 @@ pub(crate) fn rg_pack_hints_short_circuit_query(
         })
 }
 
+/// Returns `true` when `meta` carries 1:1 `ExternalPackHint`s for every pack and at least one
+/// pack referenced by `rg_idx` declares `ts03_len == 0` (so pack-level trigram short-circuiting
+/// can never prune the row group).
+pub(crate) fn rg_any_hint_lacks_trigram(meta: &CetraFileMeta, rg_idx: usize) -> bool {
+    if meta.schema_meta.pack_hints.is_empty()
+        || meta.schema_meta.pack_hints.len() != meta.schema_meta.pack_ids.len()
+    {
+        return false;
+    }
+    let rg = &meta.rg_dir[rg_idx];
+    meta.schema_meta
+        .pack_hints
+        .iter()
+        .enumerate()
+        .any(|(idx, hint)| rg.may_ref_pack(idx) && hint.ts03_len == 0)
+}
+
 pub(crate) fn rg_has_hint_pruned_external_sub_clause(
     meta: &CetraFileMeta,
     rg_idx: usize,
@@ -1034,6 +1054,12 @@ impl CetraReader {
             && limit_remaining.is_none()
             && self.meta.rg_dir[rg_idx].l0_payload_len == 0
             && self.meta.schema_meta.pack_ids.len() == 1
+            && !self
+                .meta
+                .schema_meta
+                .pack_hints
+                .first()
+                .is_some_and(|h| h.ts03_len == 0)
             && !proj_payload_cols.contains(&pidx)
             && self.meta.has_chunk_row_index(pidx)
             && !lookups.iter().any(|&(c, _)| c == pidx)

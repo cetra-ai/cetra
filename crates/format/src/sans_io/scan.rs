@@ -68,8 +68,8 @@ use crate::reader::top_k::{
 use crate::reader::{
     CetraFileMeta, CetraReader, CoalesceMode, IO_WAVE_MAX_BYTES, IdLookup, MapReadMode,
     P1_WAVE_MAX_RAW_BYTES, PackResolver, Predicate, REMOTE_SINGLE_WAVE_P2_MAX_BYTES, ScanRequest,
-    TimeRange, TopKSpec, rg_has_hint_pruned_external_sub_clause, truncate_batch_selection,
-    truncate_batch_selection_tail,
+    TimeRange, TopKSpec, rg_any_hint_lacks_trigram, rg_has_hint_pruned_external_sub_clause,
+    truncate_batch_selection, truncate_batch_selection_tail,
 };
 use crate::simd::bloom::cetra_bloom_hash;
 use crate::types::{FormatSchema, PhysicalType};
@@ -3330,6 +3330,10 @@ impl ScanMachine {
                     }
                     // Q5: a clause with a needle under 3 bytes cannot short-circuit, so no pack opens.
                     if disjs.iter().any(|(needle, _)| needle.len() < 3) {
+                        p.clause += 1;
+                        continue;
+                    }
+                    if rg_any_hint_lacks_trigram(&self.meta, p.rg_idx) {
                         p.clause += 1;
                         continue;
                     }
@@ -9593,15 +9597,16 @@ mod tests {
     /// probe runs (it opens a pack or reads its trigram section). `prunes`: a needle absent from the
     /// pack prunes the row group before its Wave 1 (no block read). The CR01 layout without inline
     /// rows and without its 10 KiB row has no chunk-boundary edges, and its trigram section
-    /// short-circuits the needle, on external and embedded packs alike. The multi-row-group
-    /// `build_fixture` packs are probed, but their trigram section does not short-circuit, so
-    /// their row groups are read (as the reference reads them).
+    /// short-circuits the needle, on external and embedded packs alike. The external multi-row-group
+    /// `build_fixture` pack uses high-entropy payloads so its `ExternalPackHint` has
+    /// `ts03_len == 0` and State 2 skips opening it upfront (`probes: false`), whereas the embedded
+    /// multi-row-group pack has no external hint, so it is probed without short-circuiting.
     fn state2_fixtures() -> Vec<(&'static str, Fixture, bool, bool)> {
         vec![
             (
                 "external multi-rg",
                 build_fixture(WriteProfile::L1Compact, false),
-                true,
+                false,
                 false,
             ),
             (
@@ -9671,7 +9676,7 @@ mod tests {
     /// resolver present the result matches the reference.
     #[test]
     fn scan_machine_state2_missing_pack_falls_through_to_wave1() {
-        let fx = build_fixture(WriteProfile::L1Compact, false);
+        let fx = build_cr01_fixture_with(false, false, false);
         let mk = || {
             substring_req(
                 vec![vec![SubstringQuery::like("input", "QXZ")]],
