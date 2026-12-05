@@ -526,6 +526,185 @@ it("validates bubble charts", () => {
   ).toEqual(["definition.widgets[0].query.breakdown: a bubble chart needs a breakdown"]);
 });
 
+it("validates sankey charts", () => {
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "sankey" },
+        query: query([{ agg: "count" }], {
+          stages: [{ field: "name" }, { field: "status", limit: 6, other: true }],
+        }),
+      }),
+    ),
+  ).toEqual([]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "sankey" },
+        query: query([{ agg: "sum", field: "cost_total" }], {
+          source: "spans",
+          stages: [
+            { field: "metadata['feature']", limit: 4 },
+            { field: "model", limit: 8 },
+            { field: "status", limit: 12, other: false },
+          ],
+        }),
+      }),
+    ),
+  ).toEqual([]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "sankey" },
+        query: query([{ agg: "count" }], { stages: [{ field: "name" }] }),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.stages: a sankey chart has 2 or 3 stages"]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "sankey" },
+        query: query([{ agg: "count" }], {
+          stages: [
+            { field: "name" },
+            { field: "status" },
+            { field: "environment" },
+            { field: "release" },
+          ],
+        }),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.stages: a sankey chart has 2 or 3 stages"]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "sankey" },
+        query: query([{ agg: "count" }], {
+          stages: [{ field: "tags" }, { field: "models" }],
+        }),
+      }),
+    ),
+  ).toEqual([
+    "definition.widgets[0].query.stages[0].field: a sankey stage cannot be a list field",
+    "definition.widgets[0].query.stages[1].field: a sankey stage cannot be a list field",
+  ]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "sankey" },
+        query: query([{ agg: "count" }], {
+          stages: [{ field: "name" }, { field: "name" }],
+        }),
+      }),
+    ),
+  ).toEqual([
+    "definition.widgets[0].query.stages[1].field: sankey stages must use distinct fields",
+  ]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "sankey" },
+        query: query([{ agg: "count" }], {
+          stages: [
+            { field: "name", limit: 0 },
+            { field: "status", limit: 13 },
+          ],
+        }),
+      }),
+    ),
+  ).toEqual([
+    "definition.widgets[0].query.stages[0].limit: must be 1 to 12",
+    "definition.widgets[0].query.stages[1].limit: must be 1 to 12",
+  ]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "sankey" },
+        query: query([{ agg: "count" }], {
+          stages: [
+            { field: "name", limit: 2.5 },
+            { field: "status", limit: Number.NaN },
+          ],
+        }),
+      }),
+    ),
+  ).toEqual([
+    "definition.widgets[0].query.stages[0].limit: must be 1 to 12",
+    "definition.widgets[0].query.stages[1].limit: must be 1 to 12",
+  ]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "sankey" },
+        query: query([{ agg: "sum", field: "value_num" }], {
+          source: "scores",
+          stages: [{ field: "name" }, { field: "source" }],
+        }),
+      }),
+    ),
+  ).toEqual([
+    "definition.widgets[0].query.measures[0].field: a sankey chart cannot sum signed score values",
+  ]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "sankey" },
+        query: query([{ agg: "count", where: "status = 'ok'" }], {
+          stages: [{ field: "name" }, { field: "status" }],
+        }),
+      }),
+    ),
+  ).toEqual([
+    "definition.widgets[0].query.measures[0].where: a sankey measure cannot have a condition",
+  ]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "sankey" },
+        query: query([{ agg: "count" }], {
+          breakdown: { field: "name" },
+          stages: [{ field: "name" }, { field: "status" }],
+        }),
+      }),
+    ),
+  ).toEqual([
+    "definition.widgets[0].query.stages: stages and breakdown cannot both be set",
+    "definition.widgets[0].query.breakdown: a sankey chart has no breakdown",
+  ]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "bar_h" },
+        query: query([{ agg: "count" }], {
+          breakdown: { field: "name" },
+          stages: [{ field: "name" }, { field: "status" }],
+        }),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.stages: stages and breakdown cannot both be set"]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "line" },
+        query: query([{ agg: "count" }], {
+          stages: [{ field: "name" }, { field: "status" }],
+        }),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.stages: stages is only valid on sankey charts"]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "bar_h" },
+        query: query([{ agg: "count" }], {
+          breakdown: { field: "name" },
+          stages: [],
+        }),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.stages: stages is only valid on sankey charts"]);
+});
+
 it("needs a breakdown for a split line chart, at most 6 groups", () => {
   const split = (breakdown?: Record<string, unknown>) =>
     issuesOf(

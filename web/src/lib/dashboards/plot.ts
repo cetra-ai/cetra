@@ -174,6 +174,17 @@ export function groupClause(source: WidgetSource, field: string, value: string):
   });
 }
 
+/** Filter DSL clause for a Sankey link between two non-`other` nodes. */
+export function sankeyLinkClause(
+  source: WidgetSource,
+  srcField: string,
+  srcLabel: string,
+  dstField: string,
+  dstLabel: string,
+): string {
+  return `${groupClause(source, srcField, srcLabel)} AND ${groupClause(source, dstField, dstLabel)}`;
+}
+
 /** Whether a measure is an error count: its `where` is exactly `status = 'error'`. */
 export function isErrorMeasure(measure: Measure): boolean {
   return (

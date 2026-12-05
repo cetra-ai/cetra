@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Schema } from "@/api/types";
-import { groupClause, seriesPlot, totalTable } from "./plot";
+import { groupClause, sankeyLinkClause, seriesPlot, totalTable } from "./plot";
 import type { WidgetQuery } from "./types";
 
 type Series = Schema<"WidgetSeriesResponse">;
@@ -227,6 +227,17 @@ describe("groupClause", () => {
     );
     expect(groupClause("spans", "resource_attributes['Service.Tier']", "gold")).toBe(
       "resource_attributes['Service.Tier'] = 'gold'",
+    );
+  });
+});
+
+describe("sankeyLinkClause", () => {
+  it("joins two groupClause filters with AND, preserving map keys and escaping quotes", () => {
+    expect(
+      sankeyLinkClause("spans", "metadata['MyFeature']", "O'Brien", "model", "claude-sonnet-4-5"),
+    ).toBe("metadata['MyFeature'] = 'O''Brien' AND model = 'claude-sonnet-4-5'");
+    expect(sankeyLinkClause("traces", "name", "support-agent", "status", "ok")).toBe(
+      "name = 'support-agent' AND status = 'ok'",
     );
   });
 });

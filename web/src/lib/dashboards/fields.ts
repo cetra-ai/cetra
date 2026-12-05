@@ -111,6 +111,11 @@ export function breakdownFields(source: WidgetSource): readonly string[] {
   return SOURCES[source].breakdown;
 }
 
+/** Scalar breakdown fields (excluding list fields such as `tags` and `models`). */
+export function scalarBreakdownFields(source: WidgetSource): readonly string[] {
+  return breakdownFields(source).filter((field) => !isListField(field));
+}
+
 /** Fields `count_distinct` takes, besides any map key: the breakdown fields without the lists, and the identifiers. */
 export function countDistinctFields(source: WidgetSource): readonly string[] {
   const { breakdown } = SOURCES[source];

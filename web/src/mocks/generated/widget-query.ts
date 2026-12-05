@@ -78,7 +78,7 @@ const COLUMNS: Record<Source, ReadonlySet<string>> = {
     "provider",
     "operation",
   ]),
-  scores: new Set(["name", "value_num", "data_type", "target"]),
+  scores: new Set(["name", "source", "value_num", "data_type", "target", "value_str"]),
 };
 
 /** A `metadata['key']` field: every source but scores reads its trace's metadata. */
@@ -170,7 +170,7 @@ function answer(dataset: Dataset, body: Body) {
   const from = Date.parse(body.from);
   const to = Date.parse(body.to);
   const previousFrom = from - (to - from);
-  const start = body.compare ? previousFrom : from;
+  const start = body.shape === "total" && body.compare ? previousFrom : from;
   // A filter that names `environment` lifts the evaluation exclusion (spec 05 § Default exclusions).
   const texts = [body.filter, query.filter, ...query.measures.map((measure) => measure.where)];
   const names = texts.some((text) => text !== undefined && /\benvironment\b/i.test(text));
@@ -206,6 +206,9 @@ function answer(dataset: Dataset, body: Body) {
   }
   const current = scoped.filter((row) => (row.__time as number) >= from);
   const previous = scoped.filter((row) => (row.__time as number) < from);
+  if (body.shape === "sankey") {
+    return sankeyAnswer(query, measures, current);
+  }
   const groups = groupsOf(body, query, current);
 
   if (body.shape === "total") {
@@ -286,6 +289,24 @@ function traceRow(trace: Trace): Row {
   };
 }
 
+function providerOfModel(model: string): string {
+  if (model.startsWith("claude-")) {
+    return "anthropic";
+  }
+  if (
+    model.startsWith("gpt-") ||
+    model.startsWith("o1") ||
+    model.startsWith("o3") ||
+    model.startsWith("o4")
+  ) {
+    return "openai";
+  }
+  if (model.startsWith("gemini-")) {
+    return "google";
+  }
+  return "other";
+}
+
 /** One spans row per model of the trace, with the trace's tokens and cost split equally. */
 function spanRows(trace: Trace): Row[] {
   const count = trace.models.length;
@@ -295,8 +316,8 @@ function spanRows(trace: Trace): Row[] {
     trace_id: trace.trace_id,
     span_kind: "llm",
     model,
-    name: null,
-    status: null,
+    name: trace.name ?? null,
+    status: trace.status ?? null,
     environment: trace.environment ?? null,
     release: trace.release ?? null,
     user_id: trace.user_id ?? null,
@@ -314,7 +335,7 @@ function spanRows(trace: Trace): Row[] {
     cost_input: null,
     cost_output: null,
     service_name: null,
-    provider: null,
+    provider: providerOfModel(model),
     operation: null,
     ...metadataCells(trace),
     __time: Date.parse(trace.start_time),
@@ -325,9 +346,16 @@ function spanRows(trace: Trace): Row[] {
 function scoreRows(trace: Trace): Row[] {
   return trace.scores.map((score) => ({
     name: score.name,
+    source: score.source,
     value_num: scoreNumber(score) ?? null,
     data_type: score.value.data_type,
     target: "trace",
+    value_str:
+      score.value.data_type === "categorical"
+        ? score.value.value.label
+        : score.value.data_type === "text"
+          ? score.value.value
+          : null,
     __time: Date.parse(trace.start_time),
   }));
 }
@@ -613,4 +641,214 @@ function groupColumn(groupBy: string, source: Source): string {
 
 function bucketStart(time: number, width: number): number {
   return Math.floor(time / width) * width;
+}
+
+const DEFAULT_SANKEY_LIMIT = 6;
+const MAX_SANKEY_LIMIT = 12;
+
+function cmpStr(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function sankeyAnswer(
+  query: Query,
+  measures: readonly { measure: Measure; where: Predicate | undefined }[],
+  current: readonly Row[],
+) {
+  const stages = query.stages;
+  if (!stages || stages.length < 2 || stages.length > 3) {
+    throw new Unsupported("query.stages");
+  }
+  const seenFields = new Set<string>();
+  for (const stage of stages) {
+    if (
+      LIST_COLUMNS.has(stage.field) ||
+      !hasColumn(query.source, stage.field) ||
+      seenFields.has(stage.field)
+    ) {
+      throw new Unsupported("query.stages");
+    }
+    const limit = stage.limit ?? DEFAULT_SANKEY_LIMIT;
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_SANKEY_LIMIT) {
+      throw new Unsupported("query.stages");
+    }
+    seenFields.add(stage.field);
+  }
+  const first = measures[0];
+  if (
+    !first ||
+    measures.length !== 1 ||
+    (first.measure.agg !== "count" && first.measure.agg !== "sum")
+  ) {
+    throw new Unsupported("query.measures");
+  }
+  if (first.measure.agg === "sum" && query.source === "scores") {
+    throw new Unsupported("query.measures.field");
+  }
+  const isSum = first.measure.agg === "sum";
+  const sumField = first.measure.field;
+  const emptyResult = () => ({
+    shape: "sankey" as const,
+    stages: stages.map((stage) => ({ field: stage.field, nodes: [] })),
+    links: [],
+  });
+
+  const population = current.filter((row) => {
+    for (const stage of stages) {
+      const value = row[stage.field];
+      if (typeof value !== "string" || value === "") {
+        return false;
+      }
+    }
+    if (isSum) {
+      const num = sumField === undefined ? undefined : row[sumField];
+      if (typeof num !== "number" || !Number.isFinite(num) || num <= 0) {
+        return false;
+      }
+    }
+    return true;
+  });
+  if (population.length === 0) {
+    return emptyResult();
+  }
+
+  const rowWeight = (row: Row): number =>
+    isSum && sumField !== undefined ? (row[sumField] as number) : 1;
+
+  // Pass 1: rank top-limit labels per stage over the uniform population.
+  const topNames: string[][] = [];
+  for (const stage of stages) {
+    const totals = new Map<string, number>();
+    for (const row of population) {
+      const label = row[stage.field] as string;
+      totals.set(label, (totals.get(label) ?? 0) + rowWeight(row));
+    }
+    const ranked = [...totals.entries()]
+      .sort(([leftLabel, leftVal], [rightLabel, rightVal]) => {
+        if (rightVal !== leftVal) {
+          return rightVal - leftVal;
+        }
+        return cmpStr(leftLabel, rightLabel);
+      })
+      .slice(0, stage.limit ?? DEFAULT_SANKEY_LIMIT)
+      .map(([label]) => label);
+    if (ranked.length === 0) {
+      return emptyResult();
+    }
+    topNames.push(ranked);
+  }
+
+  // Pass 2: filter rows by the conjunction of all `other === false` top sets, then aggregate hops.
+  const topSets = topNames.map((names) => new Set(names));
+  const slotMaps = topNames.map((names) => new Map(names.map((name, idx) => [name, idx])));
+  const hopRows = population.filter((row) =>
+    stages.every((stage, idx) => {
+      if (stage.other ?? true) {
+        return true;
+      }
+      return topSets[idx]?.has(row[stage.field] as string) ?? false;
+    }),
+  );
+
+  const rawEdges: { stage: number; srcSlot: number; dstSlot: number; value: number }[] = [];
+  for (let s = 0; s < stages.length - 1; s += 1) {
+    const srcStage = stages[s];
+    const dstStage = stages[s + 1];
+    if (!srcStage || !dstStage) {
+      continue;
+    }
+    const edgeMap = new Map<string, { srcSlot: number; dstSlot: number; value: number }>();
+    for (const row of hopRows) {
+      const srcSlot = slotMaps[s]?.get(row[srcStage.field] as string) ?? -1;
+      const dstSlot = slotMaps[s + 1]?.get(row[dstStage.field] as string) ?? -1;
+      const key = `${srcSlot}:${dstSlot}`;
+      const prev = edgeMap.get(key);
+      if (prev) {
+        prev.value += rowWeight(row);
+      } else {
+        edgeMap.set(key, { srcSlot, dstSlot, value: rowWeight(row) });
+      }
+    }
+    for (const edge of edgeMap.values()) {
+      if (Number.isFinite(edge.value) && edge.value > 0) {
+        rawEdges.push({ stage: s, ...edge });
+      }
+    }
+  }
+
+  // Assemble: derive surviving node totals from edges, prune zero totals, sort deterministically.
+  const nodeTotals: Map<number, number>[] = stages.map(() => new Map());
+  for (const edge of rawEdges) {
+    const srcTotals = nodeTotals[edge.stage];
+    if (srcTotals) {
+      srcTotals.set(edge.srcSlot, (srcTotals.get(edge.srcSlot) ?? 0) + edge.value);
+    }
+    if (edge.stage + 1 === stages.length - 1) {
+      const dstTotals = nodeTotals[edge.stage + 1];
+      if (dstTotals) {
+        dstTotals.set(edge.dstSlot, (dstTotals.get(edge.dstSlot) ?? 0) + edge.value);
+      }
+    }
+  }
+
+  const slotToIndex: Map<number, number>[] = [];
+  const assembledStages: Schema<"SankeyStage">[] = stages.map((stage, s) => {
+    const totals = nodeTotals[s] ?? new Map<number, number>();
+    const candidates: { slot: number; label?: string; other: boolean; total: number }[] = [];
+    for (const [slot, total] of totals.entries()) {
+      if (!Number.isFinite(total) || total <= 0) {
+        continue;
+      }
+      if (slot === -1) {
+        candidates.push({ slot, other: true, total });
+      } else {
+        const label = topNames[s]?.[slot];
+        if (label !== undefined) {
+          candidates.push({ slot, label, other: false, total });
+        }
+      }
+    }
+    candidates.sort((left, right) => {
+      if (left.other !== right.other) {
+        return left.other ? 1 : -1;
+      }
+      if (right.total !== left.total) {
+        return right.total - left.total;
+      }
+      return cmpStr(left.label ?? "", right.label ?? "");
+    });
+    const map = new Map<number, number>();
+    const nodes: Schema<"SankeyNode">[] = candidates.map((candidate, idx) => {
+      map.set(candidate.slot, idx);
+      return candidate.other
+        ? { other: true, total: candidate.total }
+        : { label: candidate.label, other: false, total: candidate.total };
+    });
+    slotToIndex.push(map);
+    return { field: stage.field, nodes };
+  });
+
+  const links: Schema<"SankeyLink">[] = [];
+  for (const edge of rawEdges) {
+    const source = slotToIndex[edge.stage]?.get(edge.srcSlot);
+    const target = slotToIndex[edge.stage + 1]?.get(edge.dstSlot);
+    if (source === undefined || target === undefined) {
+      continue;
+    }
+    links.push({ stage: edge.stage, source, target, value: edge.value });
+  }
+  links.sort((left, right) => {
+    if (left.stage !== right.stage) {
+      return left.stage - right.stage;
+    }
+    if (right.value !== left.value) {
+      return right.value - left.value;
+    }
+    if (left.source !== right.source) {
+      return left.source - right.source;
+    }
+    return left.target - right.target;
+  });
+
+  return { shape: "sankey" as const, stages: assembledStages, links };
 }

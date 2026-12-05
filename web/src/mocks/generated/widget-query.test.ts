@@ -231,3 +231,107 @@ it("refuses a metadata breakdown on scores", async () => {
   });
   expect(answer.status).toBe(400);
 });
+
+it("answers a 2-stage sankey count query on traces and rejects invalid stages", async () => {
+  const answer = await ask({
+    shape: "sankey",
+    query: {
+      source: "traces",
+      measures: [{ agg: "count", label: "Traces" }],
+      stages: [
+        { field: "name", limit: 3 },
+        { field: "status", limit: 3 },
+      ],
+    },
+  });
+  expect(answer.status).toBe(200);
+  const body = answer.json as Schema<"WidgetSankeyResponse"> & { shape: string };
+  expect(body.shape).toBe("sankey");
+  expect(body.stages).toHaveLength(2);
+  expect(body.stages[0]?.field).toBe("name");
+  expect(body.stages[1]?.field).toBe("status");
+  expect(body.links.length).toBeGreaterThan(0);
+  for (const stage of body.stages) {
+    for (const node of stage.nodes) {
+      if (node.other) {
+        expect("label" in node).toBe(false);
+      } else {
+        expect(typeof node.label).toBe("string");
+      }
+    }
+  }
+
+  const badList = await ask({
+    shape: "sankey",
+    query: {
+      source: "traces",
+      measures: [{ agg: "count" }],
+      stages: [{ field: "tags" }, { field: "status" }],
+    },
+  });
+  expect(badList.status).toBe(400);
+});
+
+it("answers a 3-stage spans cost sankey with flow conservation, non-null span fields, and other: false conjunction filtering", async () => {
+  const answer = await ask({
+    shape: "sankey",
+    query: {
+      source: "spans",
+      measures: [{ agg: "sum", field: "cost_total", label: "Cost" }],
+      stages: [
+        { field: "metadata['user.plan']", limit: 2, other: false },
+        { field: "model", limit: 2 },
+        { field: "status", limit: 3 },
+      ],
+    },
+  });
+  expect(answer.status).toBe(200);
+  const body = answer.json as Schema<"WidgetSankeyResponse"> & { shape: string };
+  expect(body.shape).toBe("sankey");
+  expect(body.stages).toHaveLength(3);
+  expect(body.stages[0]?.nodes.some((n) => n.other)).toBe(false);
+  expect(body.stages[0]?.nodes.length).toBeLessThanOrEqual(2);
+
+  // Flow conservation on every middle node: sum(incoming) == sum(outgoing) == node.total.
+  const midStage = body.stages[1];
+  expect(midStage?.nodes.length).toBeGreaterThan(0);
+  midStage?.nodes.forEach((node, idx) => {
+    const incoming = body.links
+      .filter((link) => link.stage === 0 && link.target === idx)
+      .reduce((sum, link) => sum + link.value, 0);
+    const outgoing = body.links
+      .filter((link) => link.stage === 1 && link.source === idx)
+      .reduce((sum, link) => sum + link.value, 0);
+    expect(incoming).toBeCloseTo(outgoing, 10);
+    expect(outgoing).toBeCloseTo(node.total, 10);
+  });
+
+  // Verify spanRows populates name, status, and provider (never all null).
+  const byProvider = await ask({
+    shape: "sankey",
+    query: {
+      source: "spans",
+      measures: [{ agg: "count" }],
+      stages: [{ field: "name" }, { field: "provider" }],
+    },
+  });
+  expect(byProvider.status).toBe(200);
+  const providerBody = byProvider.json as Schema<"WidgetSankeyResponse">;
+  expect(providerBody.stages[0]?.nodes.length).toBeGreaterThan(0);
+  expect(providerBody.stages[1]?.nodes.some((n) => n.label === "anthropic")).toBe(true);
+
+  // Verify scoreRows populates source and value_str.
+  const byScoreSource = await ask({
+    shape: "sankey",
+    query: {
+      source: "scores",
+      measures: [{ agg: "count" }],
+      stages: [{ field: "name" }, { field: "source" }],
+    },
+  });
+  expect(byScoreSource.status).toBe(200);
+  const scoreBody = byScoreSource.json as Schema<"WidgetSankeyResponse">;
+  expect(scoreBody.stages[0]?.nodes.length).toBeGreaterThan(0);
+  expect(scoreBody.stages[1]?.nodes.length).toBeGreaterThan(0);
+  expect(scoreBody.links.length).toBeGreaterThan(0);
+});
