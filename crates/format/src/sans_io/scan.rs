@@ -276,10 +276,16 @@ struct PreProbe {
 enum ProbeStep {
     /// Classify the clause's targets (mod.rs 751-783).
     Analyse,
-    /// Open the packs of the file from `next` on (`pack_ids` order).
-    OpenPacks { next: usize },
+    /// Open all external packs referenced by this RG (`may_ref_pack`).
+    OpenPacks,
     /// Check disjunct `disj` against pack `pack` (disjunct-major, mod.rs 801-812).
     Check { disj: usize, pack: usize },
+}
+
+enum PackOpenBatchOut {
+    Ready,
+    Need,
+    Missing([u8; 16]),
 }
 
 /// Where [`ScanMachine::run_pre_probe`] stopped.
@@ -409,6 +415,8 @@ enum GroupState {
 
 struct Cr01PlanState {
     pack_id: [u8; 16],
+    needle: Vec<u8>,
+    case_insensitive: bool,
     stepper: Cr01PackPlanStepper,
     /// The group's `col_inline_ok` (see `InlineState`), carried to the target loop.
     inline_ok: HashMap<usize, bool>,
@@ -501,16 +509,27 @@ struct SubstringBatch {
     /// Pass-1 inline hits; pack and L0 hits are OR-ed in. Sized `refs[m].len()`.
     results: Vec<Bitmap>,
     active_chunk_rows: Vec<Arc<Vec<usize>>>,
-    /// External pack indexes, ascending (the reference iterates a `BTreeSet<u16>`).
+    /// External pack indexes, ascending (pruned in-place during `PacksInit` / `PacksTrigram`).
     pack_idxs: Vec<u16>,
     has_l0: bool,
     pack_pos: usize,
+    /// Sequential-mode stepper (`BatchStage::Packs`, used only when a row spans multiple packs).
     stepper: Option<PackRowSearchStepper>,
+    /// Lockstep multi-pack steppers (`BatchStage::PacksLockstep`, disjoint rows per pack).
+    steppers: Vec<([u8; 16], Option<PackRowSearchStepper>)>,
     stage: BatchStage,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BatchStage {
+    /// Hint-prune `pack_idxs`, decide lockstep vs sequential, and batch-open packs if lockstep.
+    PacksInit,
+    /// Lockstep: batch-stage TS03 for surviving packs, filter out short-circuited packs,
+    /// and construct `steppers`.
+    PacksTrigram,
+    /// Lockstep: advance all surviving `PackRowSearchStepper`s in concurrent multi-target waves.
+    PacksLockstep,
+    /// Sequential fallback when at least one active row spans multiple packs.
     Packs,
     L0,
     Done,
@@ -567,6 +586,7 @@ impl SubstringBatch {
             has_l0: false,
             pack_pos: 0,
             stepper: None,
+            steppers: Vec::new(),
             stage: BatchStage::Done,
         };
         let zero_results = |refs: &[Arc<FlatPayloadRefs>]| -> Vec<Bitmap> {
@@ -598,11 +618,46 @@ impl SubstringBatch {
             out.has_l0 |= mb_has_l0;
         }
         out.pack_idxs = packs.into_iter().collect();
-        if !out.pack_idxs.is_empty() || out.has_l0 {
-            out.stage = BatchStage::Packs;
-        }
+        out.stage = if !out.pack_idxs.is_empty() {
+            BatchStage::PacksInit
+        } else if out.has_l0 {
+            BatchStage::L0
+        } else {
+            BatchStage::Done
+        };
         out
     }
+}
+
+fn any_row_spans_multiple_packs(
+    refs: &[Arc<FlatPayloadRefs>],
+    active_chunk_rows: &[Arc<Vec<usize>>],
+    surviving_packs: &[u16],
+) -> bool {
+    if surviving_packs.len() <= 1 {
+        return false;
+    }
+    for (m, rows) in active_chunk_rows.iter().enumerate() {
+        let Some(flat) = refs.get(m) else { continue };
+        for &r in rows.iter() {
+            if r >= flat.len() {
+                continue;
+            }
+            let (pidxs, _) = flat.chunk_refs(r);
+            let mut first: Option<u16> = None;
+            for &pidx in pidxs {
+                if pidx == L0_LOCAL_PACK_IDX || !surviving_packs.contains(&pidx) {
+                    continue;
+                }
+                match first {
+                    None => first = Some(pidx),
+                    Some(prev) if prev != pidx => return true,
+                    Some(_) => {}
+                }
+            }
+        }
+    }
+    false
 }
 
 /// The spans of `spans` that have at least one byte missing from `staged`.
@@ -626,6 +681,8 @@ fn spans_with_missing_bytes(
     }
     Ok(wanted)
 }
+
+type Cr01PlanCacheKey = ([u8; 16], Vec<u8>, bool);
 
 /// Pure-sync state machine executing a [`ScanRequest`] against an opened [`CetraFileMeta`].
 ///
@@ -678,6 +735,10 @@ pub struct ScanMachine {
     map_projections: HashMap<String, MapReadMode>,
     /// Budget size to shrink back to when a failed feed moves the machine to `Failed`.
     rollback_budget_to: Option<usize>,
+    /// Pack-wide CR01 plans cached across RGs, keyed by `(pack_id, needle, case_insensitive)`.
+    /// Caches `None` too so non-probeable needles fall back immediately on subsequent RGs.
+    /// NEVER printed in `Debug` (keys contain search needle bytes).
+    cr01_plan_cache: HashMap<Cr01PlanCacheKey, Option<Arc<Cr01PackPlan>>>,
 }
 
 impl fmt::Debug for ScanMachine {
@@ -688,6 +749,7 @@ impl fmt::Debug for ScanMachine {
             .field("remaining_limit", &self.remaining_limit)
             .field("mode", &self.mode)
             .field("awaiting", &self.pending.is_some())
+            .field("cr01_cache_len", &self.cr01_plan_cache.len())
             .finish()
     }
 }
@@ -1054,6 +1116,7 @@ impl ScanMachine {
             field_paths,
             map_projections: map_projections_req,
             rollback_budget_to: None,
+            cr01_plan_cache: HashMap::new(),
         })
     }
 
@@ -1757,26 +1820,27 @@ impl ScanMachine {
                         p.clause += 1;
                         continue;
                     }
-                    p.step = ProbeStep::OpenPacks { next: 0 };
+                    p.step = ProbeStep::OpenPacks;
                 }
-                ProbeStep::OpenPacks { next } => {
-                    let Some(&pack_id) = self.meta.schema_meta.pack_ids.get(next) else {
-                        p.step = ProbeStep::Check { disj: 0, pack: 0 };
-                        continue;
-                    };
-                    if !self.meta.rg_dir[p.rg_idx].may_ref_pack(next) {
-                        p.step = ProbeStep::OpenPacks { next: next + 1 };
-                        continue;
+                ProbeStep::OpenPacks => {
+                    let rg = &self.meta.rg_dir[p.rg_idx];
+                    let pack_ids: Vec<[u8; 16]> = self
+                        .meta
+                        .schema_meta
+                        .pack_ids
+                        .iter()
+                        .enumerate()
+                        .filter(|&(idx, _)| rg.may_ref_pack(idx))
+                        .map(|(_, &pack_id)| pack_id)
+                        .collect();
+                    match self.open_packs_batch(&pack_ids)? {
+                        // Reference `Err(MissingPack) => return Ok(false)`: no further clause is probed.
+                        PackOpenBatchOut::Missing(_) => return Ok(ProbeOut::MissingPack),
+                        PackOpenBatchOut::Need => return Ok(ProbeOut::Need),
+                        PackOpenBatchOut::Ready => {
+                            p.step = ProbeStep::Check { disj: 0, pack: 0 };
+                        }
                     }
-                    // Reference `Err(MissingPack) => return Ok(false)`: no further clause is probed.
-                    if self.staged_packs.is_missing(pack_id) {
-                        return Ok(ProbeOut::MissingPack);
-                    }
-                    if self.ensure_pack_open(pack_id)? {
-                        p.step = ProbeStep::OpenPacks { next };
-                        return Ok(ProbeOut::Need);
-                    }
-                    p.step = ProbeStep::OpenPacks { next: next + 1 };
                 }
                 ProbeStep::Check { disj, pack } => {
                     let Some(disjs) = self.pre_probe_disjuncts(p.rg_idx, &p.surviving, clause)?
@@ -1789,6 +1853,55 @@ impl ScanMachine {
                         // Every disjunct short-circuits every pack: the row group is pruned.
                         return Ok(ProbeOut::Pruned);
                     };
+                    if pack == 0 {
+                        let mut clause_failed = false;
+                        for (pidx, &pack_id) in self.meta.schema_meta.pack_ids.iter().enumerate() {
+                            if !self.meta.rg_dir[p.rg_idx].may_ref_pack(pidx) {
+                                continue;
+                            }
+                            let Some((staged, reader)) = self.staged_packs.get_open(pack_id) else {
+                                return Err(FormatError::MissingPack { pack_id });
+                            };
+                            if !postscript_can_short_circuit_needle(
+                                reader.postscript(),
+                                needle,
+                                *ci,
+                            ) {
+                                clause_failed = true;
+                                break;
+                            }
+                            if reader.toc().cached_trigram_section().is_none() {
+                                match reader.plan_trigram_range()? {
+                                    None => {
+                                        reader.install_trigram_section(None)?;
+                                    }
+                                    Some(range) => {
+                                        if self
+                                            .pack_spans_target(
+                                                pack_id,
+                                                std::slice::from_ref(&range),
+                                            )?
+                                            .is_none()
+                                        {
+                                            let bytes = staged.read_range(range)?;
+                                            reader.install_trigram_section(Some(&bytes[..]))?;
+                                        }
+                                    }
+                                }
+                            }
+                            if reader.toc().cached_trigram_section().is_some()
+                                && !pack_short_circuits_all(&reader, needle, *ci)?
+                            {
+                                clause_failed = true;
+                                break;
+                            }
+                        }
+                        if clause_failed {
+                            p.clause += 1;
+                            p.step = ProbeStep::Analyse;
+                            continue;
+                        }
+                    }
                     let Some(&pack_id) = self.meta.schema_meta.pack_ids.get(pack) else {
                         p.step = ProbeStep::Check {
                             disj: disj + 1,
@@ -3093,51 +3206,152 @@ impl ScanMachine {
             }
         };
         let subs = Arc::clone(&self.resolved_subs);
+        let candidates: Vec<(usize, [u8; 16])> = self
+            .meta
+            .schema_meta
+            .pack_ids
+            .iter()
+            .enumerate()
+            .skip(pack_pos)
+            .filter(|&(pos, _)| {
+                self.meta.rg_dir[ctx.rg_idx].may_ref_pack(pos)
+                    && !self.meta.schema_meta.pack_hints.get(pos).is_some_and(|h| {
+                        pack_hint_short_circuits_all(h, group.needle, group.case_insensitive)
+                    })
+            })
+            .map(|(pos, &pack_id)| (pos, pack_id))
+            .collect();
+        // Pass 1: pure 0-I/O fast-fail across all candidate packs.
         let mut all_short = true;
-        let mut pos = pack_pos;
-        while let Some(&pack_id) = self.meta.schema_meta.pack_ids.get(pos) {
+        for &(_, pack_id) in &candidates {
             check_cancel(cancel)?;
-            if !self.meta.rg_dir[ctx.rg_idx].may_ref_pack(pos) {
-                pos += 1;
-                continue;
-            }
-            if self.meta.schema_meta.pack_hints.get(pos).is_some_and(|h| {
-                pack_hint_short_circuits_all(h, group.needle, group.case_insensitive)
-            }) {
-                pos += 1;
-                continue;
-            }
-            // A missing pack ends the probe with no inline path (reference `Err(MissingPack)`).
             if self.staged_packs.is_missing(pack_id) {
                 all_short = false;
                 break;
             }
-            if self.ensure_pack_open(pack_id)? {
-                return Ok(InlineFlow::Need(Box::new(InlineState::Probe {
-                    pack_pos: pos,
-                })));
+            if let Some((staged, pack)) = self.staged_packs.get_open(pack_id) {
+                if !postscript_can_short_circuit_needle(
+                    pack.postscript(),
+                    group.needle,
+                    group.case_insensitive,
+                ) {
+                    all_short = false;
+                    break;
+                }
+                if pack.toc().cached_trigram_section().is_none() {
+                    match pack.plan_trigram_range()? {
+                        None => {
+                            pack.install_trigram_section(None)?;
+                        }
+                        Some(range) => {
+                            if self
+                                .pack_spans_target(pack_id, std::slice::from_ref(&range))?
+                                .is_none()
+                            {
+                                let bytes = staged.read_range(range)?;
+                                pack.install_trigram_section(Some(&bytes[..]))?;
+                            }
+                        }
+                    }
+                }
+                if pack.toc().cached_trigram_section().is_some()
+                    && !pack_short_circuits_all(&pack, group.needle, group.case_insensitive)?
+                {
+                    all_short = false;
+                    break;
+                }
             }
-            let Some((_, pack)) = self.staged_packs.get_open(pack_id) else {
-                return Err(FormatError::MissingPack { pack_id });
-            };
-            if !postscript_can_short_circuit_needle(
-                pack.postscript(),
-                group.needle,
-                group.case_insensitive,
-            ) {
-                all_short = false;
-                break;
+        }
+        // Pass 2: batch-open only when provably `machine_gets <= reference_gets`.
+        if all_short {
+            let all_ext_payload_cols_in_group = self
+                .meta
+                .col_dir
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.locality_group == LocalityGroup::ExternalPayload)
+                .all(|(cidx, _)| group.targets.iter().any(|t| t.phys_col == cidx));
+            let all_rg_rows_active = active.len() == self.meta.rg_blocks(0, ctx.rg_idx).len()
+                && cs.remaining.iter().all(Bitmap::all_ones);
+            let can_batch_open = ctx.l0_local.is_none()
+                && self.resolved_preds.is_empty()
+                && self.resolved_filter_exprs.is_empty()
+                && self.time_col_idx.is_none()
+                && self.resolved_lookups.is_empty()
+                && self.remaining_limit.is_none()
+                && (self.meta.rg_dir[ctx.rg_idx].pack_mask & (1u64 << 63)) == 0
+                && all_ext_payload_cols_in_group
+                && group.targets.len() == 1
+                && !group.needle.is_empty()
+                && all_rg_rows_active;
+            if can_batch_open {
+                let unopened: Vec<[u8; 16]> = candidates
+                    .iter()
+                    .filter_map(|&(_, pack_id)| {
+                        (!self.staged_packs.is_known(pack_id)).then_some(pack_id)
+                    })
+                    .collect();
+                if !unopened.is_empty() {
+                    match self.open_packs_batch(&unopened)? {
+                        PackOpenBatchOut::Missing(_) => {
+                            all_short = false;
+                        }
+                        PackOpenBatchOut::Need => {
+                            return Ok(InlineFlow::Need(Box::new(InlineState::Probe { pack_pos })));
+                        }
+                        PackOpenBatchOut::Ready => {}
+                    }
+                }
             }
-            if pack.toc().cached_trigram_section().is_none() && self.stage_trigram(pack_id)? {
-                return Ok(InlineFlow::Need(Box::new(InlineState::Probe {
-                    pack_pos: pos,
-                })));
+            if all_short {
+                let mut pos = pack_pos;
+                while let Some(&pack_id) = self.meta.schema_meta.pack_ids.get(pos) {
+                    check_cancel(cancel)?;
+                    if !self.meta.rg_dir[ctx.rg_idx].may_ref_pack(pos) {
+                        pos += 1;
+                        continue;
+                    }
+                    if self.meta.schema_meta.pack_hints.get(pos).is_some_and(|h| {
+                        pack_hint_short_circuits_all(h, group.needle, group.case_insensitive)
+                    }) {
+                        pos += 1;
+                        continue;
+                    }
+                    // A missing pack ends the probe with no inline path (reference `Err(MissingPack)`).
+                    if self.staged_packs.is_missing(pack_id) {
+                        all_short = false;
+                        break;
+                    }
+                    if self.ensure_pack_open(pack_id)? {
+                        return Ok(InlineFlow::Need(Box::new(InlineState::Probe {
+                            pack_pos: pos,
+                        })));
+                    }
+                    let Some((_, pack)) = self.staged_packs.get_open(pack_id) else {
+                        return Err(FormatError::MissingPack { pack_id });
+                    };
+                    if !postscript_can_short_circuit_needle(
+                        pack.postscript(),
+                        group.needle,
+                        group.case_insensitive,
+                    ) {
+                        all_short = false;
+                        break;
+                    }
+                    if pack.toc().cached_trigram_section().is_none()
+                        && self.stage_trigram(pack_id)?
+                    {
+                        return Ok(InlineFlow::Need(Box::new(InlineState::Probe {
+                            pack_pos: pos,
+                        })));
+                    }
+                    if !pack_short_circuits_all(&pack, group.needle, group.case_insensitive)? {
+                        all_short = false;
+                        break;
+                    }
+                    pos += 1;
+                }
             }
-            if !pack_short_circuits_all(&pack, group.needle, group.case_insensitive)? {
-                all_short = false;
-                break;
-            }
-            pos += 1;
         }
         let InlineFastPathMeta {
             col_inline_ok,
@@ -3308,18 +3522,29 @@ impl ScanMachine {
         if self.ensure_pack_open(pack_id)? {
             return Ok(Flow::Need(GroupState::Hoist(inline_ok)));
         }
+        let key = (pack_id, group.needle.to_vec(), group.case_insensitive);
+        if let Some(cached) = self.cr01_plan_cache.get(&key) {
+            return Ok(Flow::Next(GroupState::Cr01Targets(Box::new(
+                Cr01TargetsState::new(
+                    cached.as_ref().map(|plan| (pack_id, Arc::clone(plan))),
+                    inline_ok,
+                ),
+            ))));
+        }
         let Some((_, pack)) = self.staged_packs.get_open(pack_id) else {
             return Err(FormatError::MissingPack { pack_id });
         };
         let stepper = Cr01PackPlanStepper::new(
-            group.needle.to_vec(),
-            group.case_insensitive,
+            key.1.clone(),
+            key.2,
             self.read_threads,
             self.is_remote,
             pack.retained_tail_start(),
         );
         Ok(Flow::Next(GroupState::Cr01Plan(Box::new(Cr01PlanState {
             pack_id,
+            needle: key.1,
+            case_insensitive: key.2,
             stepper,
             inline_ok,
         }))))
@@ -3334,6 +3559,8 @@ impl ScanMachine {
     ) -> Result<Flow, FormatError> {
         let Cr01PlanState {
             pack_id,
+            needle,
+            case_insensitive,
             mut stepper,
             inline_ok,
         } = *st;
@@ -3345,6 +3572,8 @@ impl ScanMachine {
                 self.pending = Some(p);
                 return Ok(Flow::Need(GroupState::Cr01Plan(Box::new(Cr01PlanState {
                     pack_id,
+                    needle,
+                    case_insensitive,
                     stepper,
                     inline_ok,
                 }))));
@@ -3352,7 +3581,10 @@ impl ScanMachine {
             let bufs = staged.read_ranges(&spans)?;
             stepper.feed(bufs)?;
         }
-        let cr01 = stepper.into_result().map(|plan| (pack_id, Arc::new(plan)));
+        let plan_opt = stepper.into_result().map(Arc::new);
+        self.cr01_plan_cache
+            .insert((pack_id, needle, case_insensitive), plan_opt.clone());
+        let cr01 = plan_opt.map(|plan| (pack_id, plan));
         Ok(Flow::Next(GroupState::Cr01Targets(Box::new(
             Cr01TargetsState::new(cr01, inline_ok),
         ))))
@@ -3665,6 +3897,206 @@ impl ScanMachine {
                     )?;
                     b.stage = BatchStage::Done;
                 }
+                BatchStage::PacksInit => {
+                    check_cancel(cancel)?;
+                    let mut surviving = Vec::with_capacity(b.pack_idxs.len());
+                    for &pack_idx in &b.pack_idxs {
+                        if let Some(hint) = self.meta.schema_meta.pack_hints.get(pack_idx as usize)
+                            && pack_hint_short_circuits_all(hint, &b.needle, b.case_insensitive)
+                        {
+                            let pack_chunk_count = hint.chunk_count as usize;
+                            let no_edges = !hint.has_edges;
+                            for (m, refs) in b.refs.iter().enumerate() {
+                                let Some(rows) = b.active_chunk_rows.get(m) else {
+                                    continue;
+                                };
+                                validate_pack_refs_against_bounds(
+                                    refs,
+                                    rows,
+                                    pack_idx,
+                                    pack_chunk_count,
+                                    no_edges,
+                                )?;
+                            }
+                            continue;
+                        }
+                        surviving.push(pack_idx);
+                    }
+                    b.pack_idxs = surviving;
+                    if b.pack_idxs.is_empty() {
+                        b.stage = if b.has_l0 {
+                            BatchStage::L0
+                        } else {
+                            BatchStage::Done
+                        };
+                        continue;
+                    }
+                    if any_row_spans_multiple_packs(&b.refs, &b.active_chunk_rows, &b.pack_idxs) {
+                        b.pack_pos = 0;
+                        b.stage = BatchStage::Packs;
+                        continue;
+                    }
+                    let surviving_ids: Vec<[u8; 16]> = b
+                        .pack_idxs
+                        .iter()
+                        .map(|&p| self.pack_id_of(p))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    match self.open_packs_batch(&surviving_ids)? {
+                        PackOpenBatchOut::Missing(pack_id) => {
+                            return Err(FormatError::MissingPack { pack_id });
+                        }
+                        PackOpenBatchOut::Need => return Ok(None),
+                        PackOpenBatchOut::Ready => {
+                            b.stage = BatchStage::PacksTrigram;
+                        }
+                    }
+                }
+                BatchStage::PacksTrigram => {
+                    check_cancel(cancel)?;
+                    let mut targets: Vec<PendingTarget> = Vec::new();
+                    for &pack_idx in &b.pack_idxs {
+                        let pack_id = self.pack_id_of(pack_idx)?;
+                        let Some((staged, pack)) = self.staged_packs.get_open(pack_id) else {
+                            return Err(FormatError::MissingPack { pack_id });
+                        };
+                        if postscript_can_short_circuit_needle(
+                            pack.postscript(),
+                            &b.needle,
+                            b.case_insensitive,
+                        ) && pack.toc().cached_trigram_section().is_none()
+                        {
+                            match pack.plan_trigram_range()? {
+                                None => {
+                                    pack.install_trigram_section(None)?;
+                                }
+                                Some(range) => {
+                                    if let Some(entry) = self
+                                        .pack_spans_target(pack_id, std::slice::from_ref(&range))?
+                                    {
+                                        if !targets.iter().any(|t| t.target == entry.target) {
+                                            targets.push(entry);
+                                        }
+                                    } else {
+                                        let bytes = staged.read_range(range)?;
+                                        pack.install_trigram_section(Some(&bytes[..]))?;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !targets.is_empty() {
+                        self.pending = Some(Pending::Wire(PendingWire {
+                            targets,
+                            prefetch_packs: Vec::new(),
+                        }));
+                        return Ok(None);
+                    }
+                    b.steppers.clear();
+                    for &pack_idx in &b.pack_idxs {
+                        let pack_id = self.pack_id_of(pack_idx)?;
+                        let Some((_, pack)) = self.staged_packs.get_open(pack_id) else {
+                            return Err(FormatError::MissingPack { pack_id });
+                        };
+                        if pack_short_circuits_all(&pack, &b.needle, b.case_insensitive)? {
+                            let pack_chunk_count = pack.toc().chunks.len();
+                            let no_edges = pack.postscript().edge_table_len == 0;
+                            for (m, refs) in b.refs.iter().enumerate() {
+                                let Some(rows) = b.active_chunk_rows.get(m) else {
+                                    continue;
+                                };
+                                validate_pack_refs_against_bounds(
+                                    refs,
+                                    rows,
+                                    pack_idx,
+                                    pack_chunk_count,
+                                    no_edges,
+                                )?;
+                            }
+                            continue;
+                        }
+                        b.steppers.push((
+                            pack_id,
+                            Some(PackRowSearchStepper::new(
+                                b.refs.clone(),
+                                b.active_chunk_rows.clone(),
+                                pack_idx,
+                                b.needle.clone(),
+                                b.case_insensitive,
+                                self.read_threads,
+                                self.is_remote,
+                                pack.retained_tail_start(),
+                            )),
+                        ));
+                    }
+                    b.stage = if b.steppers.is_empty() {
+                        if b.has_l0 {
+                            BatchStage::L0
+                        } else {
+                            BatchStage::Done
+                        }
+                    } else {
+                        BatchStage::PacksLockstep
+                    };
+                }
+                BatchStage::PacksLockstep => {
+                    check_cancel(cancel)?;
+                    let mut targets: Vec<PendingTarget> = Vec::new();
+                    let mut any_active = false;
+                    for (pack_id, slot) in &mut b.steppers {
+                        let Some(stepper) = slot.as_mut() else {
+                            continue;
+                        };
+                        let Some((staged, pack)) = self.staged_packs.get_open(*pack_id) else {
+                            return Err(FormatError::MissingPack { pack_id: *pack_id });
+                        };
+                        loop {
+                            check_cancel(cancel)?;
+                            let retain = b.retain.then_some((*pack_id, ctx.retained));
+                            match stepper.step(&pack, retain, cancel)? {
+                                PackSearchWave::NeedRanges(spans) => {
+                                    if let Some(entry) = self.pack_spans_target(*pack_id, &spans)? {
+                                        if !targets.iter().any(|t| t.target == entry.target) {
+                                            targets.push(entry);
+                                        }
+                                        any_active = true;
+                                        break;
+                                    } else {
+                                        let bufs = staged.read_ranges(&spans)?;
+                                        stepper.feed(bufs)?;
+                                    }
+                                }
+                                PackSearchWave::Done => {
+                                    if let Some(done) = slot.take() {
+                                        for (m, bm) in done.into_bitmaps().into_iter().enumerate() {
+                                            let Some(target) = b.results.get_mut(m) else {
+                                                continue;
+                                            };
+                                            for bit in bm.iter_ones() {
+                                                let _ = target.set(bit, true);
+                                            }
+                                        }
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if !targets.is_empty() {
+                        self.pending = Some(Pending::Wire(PendingWire {
+                            targets,
+                            prefetch_packs: Vec::new(),
+                        }));
+                        return Ok(None);
+                    }
+                    if !any_active {
+                        b.steppers.clear();
+                        b.stage = if b.has_l0 {
+                            BatchStage::L0
+                        } else {
+                            BatchStage::Done
+                        };
+                    }
+                }
                 BatchStage::Packs => {
                     check_cancel(cancel)?;
                     if b.pack_pos >= b.pack_idxs.len() {
@@ -3823,13 +4255,13 @@ impl ScanMachine {
         }
     }
 
-    /// The pending wave that stages `spans` (pack-relative, already planned or coalesced by the
-    /// caller) in the staged reader of `pack_id` (Rule B), or `None` when every byte is staged.
-    fn pack_spans_wave(
+    /// Builds one [`PendingTarget`] for `spans` (pack-relative) in the staged reader of
+    /// `pack_id` (Rule B), or `None` when every byte is already staged.
+    fn pack_spans_target(
         &self,
         pack_id: [u8; 16],
         spans: &[Range<u64>],
-    ) -> Result<Option<Pending>, FormatError> {
+    ) -> Result<Option<PendingTarget>, FormatError> {
         let Some((staged, _)) = self.staged_packs.get_open(pack_id) else {
             return Err(FormatError::MissingPack { pack_id });
         };
@@ -3840,29 +4272,81 @@ impl ScanMachine {
         }
         let (target, wire) =
             translate_pack_ranges(self.pack_span(pack_id)?, pack_id, whole.clone())?;
-        Ok(Some(Pending::Wire(PendingWire {
-            targets: vec![PendingTarget {
-                target,
-                ranges: wire,
-                sink: Sink::Pack {
-                    pack_id,
-                    rel: whole,
-                },
-            }],
-            prefetch_packs: Vec::new(),
-        })))
+        Ok(Some(PendingTarget {
+            target,
+            ranges: wire,
+            sink: Sink::Pack {
+                pack_id,
+                rel: whole,
+            },
+        }))
+    }
+
+    /// The pending wave that stages `spans` (pack-relative, already planned or coalesced by the
+    /// caller) in the staged reader of `pack_id` (Rule B), or `None` when every byte is staged.
+    fn pack_spans_wave(
+        &self,
+        pack_id: [u8; 16],
+        spans: &[Range<u64>],
+    ) -> Result<Option<Pending>, FormatError> {
+        Ok(self.pack_spans_target(pack_id, spans)?.map(|t| {
+            Pending::Wire(PendingWire {
+                targets: vec![t],
+                prefetch_packs: Vec::new(),
+            })
+        }))
+    }
+
+    /// Opens every unopened pack in `pack_ids` (deduplicated, preserving order).
+    /// - Returns `Ok(PackOpenBatchOut::Missing(pack_id))` on the first pack already marked
+    ///   `Missing` (caller decides whether to return `Err(MissingPack)` or fall through,
+    ///   e.g. `PreProbe` / `InlineState::Probe`).
+    /// - If an embedded pack is encountered before any external pack needs opening, drives
+    ///   `embedded_open_step` immediately.
+    /// - Otherwise collects ALL unopened external packs into ONE `Pending::PackOpens(to_open)`.
+    fn open_packs_batch(&mut self, pack_ids: &[[u8; 16]]) -> Result<PackOpenBatchOut, FormatError> {
+        let mut to_open: Vec<PackOpenRequest> = Vec::new();
+        for &pack_id in pack_ids {
+            if self.staged_packs.is_missing(pack_id) {
+                return Ok(PackOpenBatchOut::Missing(pack_id));
+            }
+            if self.staged_packs.is_known(pack_id) {
+                continue;
+            }
+            match resolve_pack_location(&self.meta, pack_id)? {
+                PackLocation::Embedded { offset, len } => {
+                    if self.embedded_open_step(pack_id, offset, len)? {
+                        return Ok(PackOpenBatchOut::Need);
+                    }
+                }
+                PackLocation::RelativePath(relative_path) => {
+                    if !to_open.iter().any(|r| r.pack_id == pack_id) {
+                        to_open.push(PackOpenRequest {
+                            pack_id,
+                            relative_path,
+                        });
+                    }
+                }
+            }
+        }
+        if !to_open.is_empty() {
+            self.pending = Some(Pending::PackOpens(to_open));
+            return Ok(PackOpenBatchOut::Need);
+        }
+        Ok(PackOpenBatchOut::Ready)
     }
 
     /// Opens every pack in `pidxs` that is not open yet. Returns `true` when a step is pending
     /// (an external pack to open, or a wave of an embedded pack's header).
     fn open_packs(&mut self, pidxs: impl Iterator<Item = u16>) -> Result<bool, FormatError> {
-        for pidx in pidxs {
-            let pack_id = self.pack_id_of(pidx)?;
-            if self.ensure_pack_open(pack_id)? {
-                return Ok(true);
-            }
+        let pack_ids: Vec<[u8; 16]> = pidxs
+            .map(|p| self.pack_id_of(p))
+            .collect::<Result<Vec<_>, _>>()?;
+        match self.open_packs_batch(&pack_ids)? {
+            PackOpenBatchOut::Missing(pack_id) => Err(FormatError::MissingPack { pack_id }),
+            PackOpenBatchOut::Need => Ok(true),
+            PackOpenBatchOut::Ready => Ok(false),
         }
-        Ok(false)
     }
 
     /// Opens `pack_id` if needed. Returns `true` when a step is pending.
@@ -3960,6 +4444,7 @@ impl ScanMachine {
         by_pack: &[(u16, Vec<u32>)],
         pre_resolved: &RetainedChunkMap,
     ) -> Result<Option<Pending>, FormatError> {
+        let mut targets: Vec<PendingTarget> = Vec::new();
         for (pidx, cids) in by_pack {
             if *pidx == L0_LOCAL_PACK_IDX || cids.is_empty() {
                 continue;
@@ -3982,11 +4467,18 @@ impl ScanMachine {
             } else {
                 ranges
             };
-            if let Some(pending) = self.pack_spans_wave(pack_id, &spans)? {
-                return Ok(Some(pending));
+            if let Some(entry) = self.pack_spans_target(pack_id, &spans)?
+                && !targets.iter().any(|t| t.target == entry.target)
+            {
+                targets.push(entry);
             }
         }
-        Ok(None)
+        Ok((!targets.is_empty()).then(|| {
+            Pending::Wire(PendingWire {
+                targets,
+                prefetch_packs: Vec::new(),
+            })
+        }))
     }
 
     /// State 7 step 1: the cumulative chunk budget across L0 and every external pack of `by_pack`,

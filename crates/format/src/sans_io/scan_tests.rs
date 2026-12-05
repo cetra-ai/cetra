@@ -3464,3 +3464,812 @@ fn scan_machine_missing_pack_keeps_row_groups_like_the_reference() {
         ),
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Multi-pack batching and CR01 cross-RG cache tests (M4a.3)
+// ---------------------------------------------------------------------------------------------
+
+struct MultiPackSources {
+    cetra: Counted,
+    packs: Vec<([u8; 16], Counted)>,
+    resolver: Arc<InMemoryPackResolver>,
+}
+
+impl MultiPackSources {
+    fn new(file: &[u8], pack_blobs: &[([u8; 16], Vec<u8>)], remote: bool, plain: bool) -> Self {
+        let cetra = Counted::open(file, remote, plain);
+        let mut resolver = InMemoryPackResolver::new();
+        let mut packs = Vec::with_capacity(pack_blobs.len());
+        for (pid, bytes) in pack_blobs {
+            let counted = Counted::open(bytes, remote, plain);
+            let pack = ChunkPackReader::open(counted.reader()).expect("open pack");
+            resolver.insert(*pid, Arc::new(pack));
+            packs.push((*pid, counted));
+        }
+        Self {
+            cetra,
+            packs,
+            resolver: Arc::new(resolver),
+        }
+    }
+
+    fn reset(&self) {
+        self.cetra.reset();
+        for (_, p) in &self.packs {
+            p.reset();
+        }
+    }
+
+    fn gets(&self) -> (u64, u64) {
+        let pack_gets: u64 = self.packs.iter().map(|(_, p)| p.gets()).sum();
+        (self.cetra.gets(), pack_gets)
+    }
+}
+
+type MultiPackFixture = (Vec<u8>, Vec<([u8; 16], Vec<u8>)>);
+
+struct MultiPackStepTrace {
+    open_waves: Vec<Vec<[u8; 16]>>,
+    range_waves: Vec<Vec<IoTarget>>,
+    batches: Batches,
+}
+
+fn assert_multi_pack_parity(
+    file: &[u8],
+    pack_blobs: &[([u8; 16], Vec<u8>)],
+    remote: bool,
+    label: &str,
+    mk: &dyn Fn() -> ScanRequest,
+    with_ids: bool,
+) -> (Gets, Batches) {
+    let run_ref = |plain: bool| -> Run {
+        let src = MultiPackSources::new(file, pack_blobs, remote, plain);
+        let reader = Arc::new(
+            CetraReader::open(
+                src.cetra.reader(),
+                Some(Arc::clone(&src.resolver) as Arc<dyn PackResolver>),
+            )
+            .expect("open multi-pack reference"),
+        );
+        src.reset();
+        let mut iter = reader.scan_iter(mk()).expect("scan_iter");
+        let mut batches = Vec::new();
+        if with_ids {
+            while let Some((batch, ids)) = iter.next_batch_with_row_ids(None, None).expect("batch")
+            {
+                batches.push((batch, Some(ids)));
+            }
+        } else {
+            while let Some(batch) = iter.next_batch(None, None).expect("batch") {
+                batches.push((batch, None));
+            }
+        }
+        let (cetra_gets, pack_gets) = src.gets();
+        Run {
+            batches,
+            cetra_gets,
+            pack_gets,
+        }
+    };
+
+    let expected = run_ref(false);
+    let plain = (!remote).then(|| run_ref(true));
+    let base = plain.as_ref().unwrap_or(&expected);
+
+    let src = MultiPackSources::new(file, pack_blobs, remote, false);
+    let cetra = src.cetra.reader();
+    let OpenedCetraMeta {
+        meta,
+        tail_start,
+        tail,
+    } = open_meta(cetra.as_ref());
+    src.reset();
+    let retained = remote.then_some((tail_start, tail));
+    let mut machine =
+        ScanMachine::new(Arc::new(meta), remote, retained, mk(), with_ids).expect("machine new");
+    let packs_dyn: &dyn PackResolver = &*src.resolver;
+    let batches = drive_collect(&mut machine, cetra.as_ref(), Some(packs_dyn)).expect("collect");
+    let (cetra_gets, pack_gets) = src.gets();
+    let actual = Run {
+        batches,
+        cetra_gets,
+        pack_gets,
+    };
+
+    assert_eq!(
+        actual.batches.len(),
+        base.batches.len(),
+        "{label} (remote={remote}): batch count differs"
+    );
+    let rows = flatten_rows(&actual.batches);
+    assert_eq!(
+        rows,
+        flatten_rows(&base.batches),
+        "{label} (remote={remote}): rows differ from reference"
+    );
+
+    let scan_src = MultiPackSources::new(file, pack_blobs, remote, !remote);
+    let scan_reader = CetraReader::open(
+        scan_src.cetra.reader(),
+        Some(Arc::clone(&scan_src.resolver) as Arc<dyn PackResolver>),
+    )
+    .expect("open scan ref");
+    let scan_batches: Batches = scan_reader
+        .scan(&mk())
+        .expect("scan")
+        .into_iter()
+        .map(|b| (b, None))
+        .collect();
+    assert_eq!(
+        rows,
+        flatten_rows(&scan_batches),
+        "{label} (remote={remote}): rows differ from CetraReader::scan"
+    );
+
+    if with_ids {
+        let act: Vec<_> = actual.batches.iter().map(|(_, ids)| ids.clone()).collect();
+        let exp: Vec<_> = base.batches.iter().map(|(_, ids)| ids.clone()).collect();
+        assert_eq!(act, exp, "{label} (remote={remote}): row IDs differ");
+    }
+
+    assert!(
+        actual.gets() <= expected.gets(),
+        "{label} (remote={remote}): machine GETs {} (cetra {} + pack {}) > reference GETs {} (cetra {} + pack {})",
+        actual.gets(),
+        actual.cetra_gets,
+        actual.pack_gets,
+        expected.gets(),
+        expected.cetra_gets,
+        expected.pack_gets,
+    );
+
+    (
+        Gets {
+            machine: actual.gets(),
+            reference: expected.gets(),
+        },
+        actual.batches,
+    )
+}
+
+fn build_three_pack_fixture(include_inline_row: bool) -> MultiPackFixture {
+    use crate::payload::PayloadRefRow;
+
+    let pack_ids = [[0xE1u8; 16], [0xE2u8; 16], [0xE3u8; 16]];
+    let mut packs = Vec::with_capacity(pack_ids.len());
+    for (p_idx, &pack_id) in pack_ids.iter().enumerate() {
+        let mut builder = ChunkPackBuilder::new(pack_id, PackWriteOptions::default());
+        // 12 x 200 KiB chunks of 26-letter noise (~1.4 MiB Zstd-compressed > 1 MiB
+        // S3_CACHE_BLOCK_BYTES) so chunk 0 sits outside the retained tail and triggers real
+        // `NeedRanges` reads even on remote readers.
+        let hit = format!(
+            "RARE_MULTI_PACK_NEEDLE_1#_p{p_idx}_{}",
+            noise(p_idx * 100 + 1, 200 * 1024)
+        );
+        assert_eq!(builder.intern_chunk(hit.as_bytes()).unwrap(), 0);
+        for c_idx in 1..12usize {
+            let chunk = format!(
+                "plain_pack_{p_idx}_chunk_{c_idx}_{}",
+                noise(p_idx * 100 + c_idx + 1, 200 * 1024)
+            );
+            assert_eq!(
+                builder.intern_chunk(chunk.as_bytes()).unwrap(),
+                c_idx as u32
+            );
+        }
+        let mut pack_bytes = Vec::new();
+        builder.finish(&mut pack_bytes).unwrap();
+        assert!(
+            pack_bytes.len() > 1_048_576,
+            "pack must exceed S3_CACHE_BLOCK_BYTES (got {})",
+            pack_bytes.len()
+        );
+        packs.push((pack_id, pack_bytes));
+    }
+
+    let schema = Arc::new(
+        FormatSchema::try_new(vec![
+            FormatField::new("id", PhysicalType::Int64, false),
+            FormatField::new("input", PhysicalType::Utf8, true),
+        ])
+        .unwrap(),
+    );
+    let n = 30usize;
+    let batch = DecodedBatch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(DecodedFlat::Int64((0..n as i64).collect()), None)
+                    .unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(Utf8Buffer::try_from_slices(vec![""; n]).unwrap()),
+                    Some(Bitmap::new_ones(n)),
+                )
+                .unwrap(),
+            ),
+        ],
+        n,
+    )
+    .unwrap();
+
+    let mut opts = WriteOptions::new(WriteProfile::L1Compact);
+    opts.payload_cols = vec!["input".to_owned()];
+    opts.row_group_size = n;
+    opts.mini_block_size = n;
+
+    let mut file = Vec::new();
+    {
+        let mut w = CetraWriter::new_with_owned_pack(
+            Cursor::new(&mut file),
+            schema,
+            opts,
+            None::<ChunkPackBuilder>,
+        )
+        .unwrap();
+        w.set_pack_ids(pack_ids.to_vec());
+        let mut refs = Vec::with_capacity(n);
+        for r in 0..n {
+            if include_inline_row && r == n - 1 {
+                refs.push(PayloadRefRow::Inline(b"inline_row_marker".to_vec()));
+            } else if r < 3 {
+                refs.push(PayloadRefRow::Chunks(vec![(r as u16, 0)]));
+            } else {
+                let p_idx = (r % 3) as u16;
+                let c_idx = ((r / 3) % 11 + 1) as u32;
+                refs.push(PayloadRefRow::Chunks(vec![(p_idx, c_idx)]));
+            }
+        }
+        let mut prechunked = HashMap::new();
+        prechunked.insert(1usize, refs);
+        w.write_batch_with_prechunked_refs(&batch, &prechunked, None)
+            .unwrap();
+        w.finish().unwrap();
+    }
+    (file, packs)
+}
+
+fn collect_multi_pack_steps(
+    file: &[u8],
+    pack_blobs: &[([u8; 16], Vec<u8>)],
+    remote: bool,
+    req: ScanRequest,
+) -> MultiPackStepTrace {
+    let src = MultiPackSources::new(file, pack_blobs, remote, false);
+    let cetra = src.cetra.reader();
+    let OpenedCetraMeta {
+        meta,
+        tail_start,
+        tail,
+    } = open_meta(cetra.as_ref());
+    let retained = remote.then_some((tail_start, tail));
+    let mut machine =
+        ScanMachine::new(Arc::new(meta), remote, retained, req, false).expect("machine new");
+    let mut pack_open_waves = Vec::new();
+    let mut range_waves = Vec::new();
+    let mut batches = Vec::new();
+    loop {
+        match machine.poll(None, None).expect("poll") {
+            ScanStep::Done => break,
+            ScanStep::Batch { batch, row_ids } => batches.push((batch, row_ids)),
+            ScanStep::NeedPackOpen { packs: to_open } => {
+                pack_open_waves.push(to_open.iter().map(|r| r.pack_id).collect());
+                let opened = to_open
+                    .into_iter()
+                    .map(|r| {
+                        let toc = src
+                            .resolver
+                            .resolve(r.pack_id)
+                            .ok()
+                            .map(|p| p.opened_pack_toc());
+                        (r.pack_id, toc)
+                    })
+                    .collect();
+                machine.feed_pack_opens(opened).expect("feed_pack_opens");
+            }
+            ScanStep::NeedRanges { requests, .. } => {
+                range_waves.push(requests.iter().map(|r| r.target).collect());
+                let mut responses = Vec::with_capacity(requests.len());
+                for r in requests {
+                    let bufs = match r.target {
+                        IoTarget::Cetra => cetra.read_ranges(&r.ranges).expect("read cetra"),
+                        IoTarget::Pack(pid) => src
+                            .resolver
+                            .resolve(pid)
+                            .expect("resolve pack")
+                            .read_pack_ranges_raw(&r.ranges)
+                            .expect("read pack"),
+                    };
+                    responses.push((r.target, bufs));
+                }
+                machine.feed_ranges(responses).expect("feed_ranges");
+            }
+        }
+    }
+    MultiPackStepTrace {
+        open_waves: pack_open_waves,
+        range_waves,
+        batches,
+    }
+}
+
+#[test]
+fn scan_machine_batches_multi_pack_opens_and_substring_waves() {
+    let (file, packs) = build_three_pack_fixture(false);
+    let pack_ids: Vec<[u8; 16]> = packs.iter().map(|(id, _)| *id).collect();
+
+    // 1. Absent substring scan (PreProbe): 1 NeedPackOpen with all 3 packs and exact parity.
+    let absent_req = || substring_req("input", "ABSENT_MULTI_PACK_NEEDLE_XYZ", None, vec![0]);
+    for remote in [false, true] {
+        let MultiPackStepTrace {
+            open_waves,
+            batches,
+            ..
+        } = collect_multi_pack_steps(&file, &packs, remote, absent_req());
+        assert_eq!(
+            open_waves,
+            vec![pack_ids.clone()],
+            "PreProbe should open all 3 packs in 1 NeedPackOpen (remote={remote})"
+        );
+        assert!(batches.is_empty());
+        assert_multi_pack_parity(
+            &file,
+            &packs,
+            remote,
+            "multi-pack absent",
+            &absent_req,
+            true,
+        );
+    }
+
+    // 2. Rare substring scan hitting rows across all 3 packs (SubstringBatch lockstep):
+    // 1 NeedPackOpen for all 3 packs, 1 multi-target NeedRanges per search wave, exact parity.
+    let rare_req = || substring_req("input", "RARE_MULTI_PACK_NEEDLE_", None, vec![0]);
+    for remote in [false, true] {
+        let MultiPackStepTrace {
+            open_waves,
+            range_waves,
+            batches,
+        } = collect_multi_pack_steps(&file, &packs, remote, rare_req());
+        assert_eq!(
+            open_waves,
+            vec![pack_ids.clone()],
+            "rare substring should open all 3 packs in 1 NeedPackOpen (remote={remote})"
+        );
+        let pack_range_waves: Vec<&Vec<IoTarget>> = range_waves
+            .iter()
+            .filter(|w| w.iter().any(|t| matches!(t, IoTarget::Pack(_))))
+            .collect();
+        assert!(
+            !pack_range_waves.is_empty(),
+            "rare substring must read the 3 packs (remote={remote})"
+        );
+        let expected_targets: Vec<IoTarget> =
+            pack_ids.iter().copied().map(IoTarget::Pack).collect();
+        for wave in pack_range_waves {
+            assert_eq!(
+                wave, &expected_targets,
+                "each lockstep search wave must target all 3 packs in 1 NeedRanges (remote={remote})"
+            );
+        }
+        assert_eq!(flatten_rows(&batches).len(), 3);
+        assert_multi_pack_parity(&file, &packs, remote, "multi-pack rare", &rare_req, true);
+    }
+
+    // 3. Projection scan reading payloads across all 3 packs (open_packs + pack_wire_need):
+    // 1 NeedPackOpen and 1 multi-target NeedRanges across all 3 packs.
+    let proj_req = || ScanRequest {
+        projection: Some(vec![0, 1]),
+        ..ScanRequest::default()
+    };
+    for remote in [false, true] {
+        let MultiPackStepTrace {
+            open_waves,
+            range_waves,
+            batches,
+        } = collect_multi_pack_steps(&file, &packs, remote, proj_req());
+        assert_eq!(
+            open_waves,
+            vec![pack_ids.clone()],
+            "projection should open all 3 packs in 1 NeedPackOpen (remote={remote})"
+        );
+        let expected_targets: Vec<IoTarget> =
+            pack_ids.iter().copied().map(IoTarget::Pack).collect();
+        let pack_range_waves: Vec<&Vec<IoTarget>> = range_waves
+            .iter()
+            .filter(|w| w.iter().any(|t| matches!(t, IoTarget::Pack(_))))
+            .collect();
+        assert_eq!(
+            pack_range_waves,
+            vec![&expected_targets],
+            "projection should read all 3 packs in 1 multi-target NeedRanges (remote={remote})"
+        );
+        assert_eq!(flatten_rows(&batches).len(), 30);
+        assert_multi_pack_parity(&file, &packs, remote, "multi-pack proj", &proj_req, true);
+    }
+
+    // 4. Inline row present (no narrow predicate): PreProbe skips, InlineState::Probe
+    // batch-opens all 3 packs in 1 NeedPackOpen, and SubstringBatch locks step all 3 packs.
+    let (file_inline, packs_inline) = build_three_pack_fixture(true);
+    let MultiPackStepTrace {
+        open_waves,
+        range_waves,
+        batches,
+    } = collect_multi_pack_steps(&file_inline, &packs_inline, true, rare_req());
+    assert_eq!(
+        open_waves,
+        vec![pack_ids.clone()],
+        "InlineState::Probe should open all 3 packs in 1 NeedPackOpen"
+    );
+    let expected_targets: Vec<IoTarget> = pack_ids.iter().copied().map(IoTarget::Pack).collect();
+    let pack_range_waves: Vec<&Vec<IoTarget>> = range_waves
+        .iter()
+        .filter(|w| w.iter().any(|t| matches!(t, IoTarget::Pack(_))))
+        .collect();
+    assert!(!pack_range_waves.is_empty());
+    for wave in pack_range_waves {
+        assert_eq!(wave, &expected_targets);
+    }
+    assert_eq!(flatten_rows(&batches).len(), 3);
+    assert_multi_pack_parity(
+        &file_inline,
+        &packs_inline,
+        true,
+        "multi-pack InlineState::Probe",
+        &rare_req,
+        true,
+    );
+
+    // 5. Two-byte needle: PreProbe and InlineState::Probe both skip (`needle.len() < 3`),
+    // so SubstringBatch::PacksInit itself emits 1 NeedPackOpen for all 3 packs.
+    let two_byte_req = || substring_req("input", "1#", None, vec![0]);
+    let MultiPackStepTrace {
+        open_waves,
+        range_waves,
+        batches,
+    } = collect_multi_pack_steps(&file, &packs, true, two_byte_req());
+    assert_eq!(
+        open_waves,
+        vec![pack_ids],
+        "SubstringBatch::PacksInit should open all 3 packs in 1 NeedPackOpen"
+    );
+    let pack_range_waves: Vec<&Vec<IoTarget>> = range_waves
+        .iter()
+        .filter(|w| w.iter().any(|t| matches!(t, IoTarget::Pack(_))))
+        .collect();
+    assert!(!pack_range_waves.is_empty());
+    for wave in pack_range_waves {
+        assert_eq!(wave, &expected_targets);
+    }
+    assert_eq!(flatten_rows(&batches).len(), 3);
+    assert_multi_pack_parity(
+        &file,
+        &packs,
+        true,
+        "multi-pack SubstringBatch::PacksInit",
+        &two_byte_req,
+        true,
+    );
+}
+
+#[test]
+fn scan_machine_caches_cr01_pack_plan_across_row_groups() {
+    let fx = c_build_big_cr01_fixture(false, 32_768);
+    let (_, pack_bytes) = fx.pack.as_ref().expect("external cr01 pack");
+    assert!(
+        pack_bytes.len() > 256 * 1024,
+        "pack must exceed PACK_DEFAULT_TAIL_HINT (got {} bytes)",
+        pack_bytes.len()
+    );
+
+    let needle = "NEEDLE_HIT_1_";
+    let req = || substring_req("input", needle, None, vec![0]);
+
+    for remote in [false, true] {
+        let src = Sources::new(&fx, remote, false);
+        let cetra = src.cetra.reader();
+        let OpenedCetraMeta {
+            meta,
+            tail_start,
+            tail,
+        } = open_meta(cetra.as_ref());
+        let total_rgs = meta.rg_dir.len();
+        assert!(
+            total_rgs >= 3,
+            "fixture must have >= 3 RGs (got {total_rgs})"
+        );
+        src.reset();
+
+        let retained = remote.then_some((tail_start, tail));
+        let mut machine =
+            ScanMachine::new(Arc::new(meta), remote, retained, req(), false).expect("machine");
+
+        let mut rg_pack_gets = vec![0u64; total_rgs];
+        let mut batches = Vec::new();
+        loop {
+            let dbg = format!("{machine:?}");
+            assert!(
+                !dbg.contains(needle),
+                "ScanMachine Debug must never leak search needle: {dbg}"
+            );
+            let step = machine.poll(None, None).expect("poll");
+            let dbg_after = format!("{machine:?}");
+            assert!(
+                !dbg_after.contains(needle),
+                "ScanMachine Debug must never leak search needle: {dbg_after}"
+            );
+            match step {
+                ScanStep::Done => break,
+                ScanStep::Batch { batch, row_ids } => batches.push((batch, row_ids)),
+                other => {
+                    let rem_marker = "remaining_rgs: ";
+                    let rem_start =
+                        dbg_after.find(rem_marker).expect("remaining_rgs") + rem_marker.len();
+                    let rem_len = dbg_after[rem_start..]
+                        .find(|c: char| !c.is_ascii_digit())
+                        .unwrap_or(dbg_after[rem_start..].len());
+                    let remaining_rgs: usize = dbg_after[rem_start..rem_start + rem_len]
+                        .parse()
+                        .expect("parse remaining_rgs");
+                    let cur_rg = total_rgs - 1 - remaining_rgs;
+                    let (_, before_pack) = src.gets();
+                    c_answer(&mut machine, cetra.as_ref(), Some(&*src.resolver), other)
+                        .expect("answer");
+                    let (_, after_pack) = src.gets();
+                    rg_pack_gets[cur_rg] += after_pack - before_pack;
+                }
+            }
+        }
+
+        assert!(
+            rg_pack_gets[0] > 0,
+            "RG 0 must build Cr01PackPlan with > 0 pack GETs (remote={remote})"
+        );
+        for (rg, &gets) in rg_pack_gets.iter().enumerate().skip(1) {
+            assert_eq!(
+                gets, 0,
+                "RG {rg} must reuse cached Cr01PackPlan with 0 pack GETs (remote={remote})"
+            );
+        }
+        assert_eq!(flatten_rows(&batches), vec![vec![ScalarValue::Int64(1)]]);
+        assert_parity(&fx, remote, "cr01 cross-rg cache", &req, false);
+    }
+}
+
+#[test]
+fn scan_machine_multi_pack_row_spanning_boundary_preserves_parity() {
+    use crate::payload::PayloadRefRow;
+
+    let pack_a = [0xF1u8; 16];
+    let pack_b = [0xF2u8; 16];
+
+    let mut builder_a = ChunkPackBuilder::new(pack_a, PackWriteOptions::default());
+    let a_c0 = format!("SPAN_ROW_HIT_A_{}", noise(101, 200 * 1024));
+    let a_c1 = format!("SINGLE_A_HIT_{}", noise(102, 200 * 1024));
+    assert_eq!(builder_a.intern_chunk(a_c0.as_bytes()).unwrap(), 0);
+    assert_eq!(builder_a.intern_chunk(a_c1.as_bytes()).unwrap(), 1);
+    for c in 2..12usize {
+        assert_eq!(
+            builder_a
+                .intern_chunk(noise(100 + c, 200 * 1024).as_bytes())
+                .unwrap(),
+            c as u32
+        );
+    }
+    let mut bytes_a = Vec::new();
+    builder_a.finish(&mut bytes_a).unwrap();
+
+    let mut builder_b = ChunkPackBuilder::new(pack_b, PackWriteOptions::default());
+    let b_c0 = format!("SPAN_ROW_HIT_B_{}", noise(201, 200 * 1024));
+    let b_c1 = format!("SINGLE_B_HIT_{}", noise(202, 200 * 1024));
+    assert_eq!(builder_b.intern_chunk(b_c0.as_bytes()).unwrap(), 0);
+    assert_eq!(builder_b.intern_chunk(b_c1.as_bytes()).unwrap(), 1);
+    for c in 2..12usize {
+        assert_eq!(
+            builder_b
+                .intern_chunk(noise(200 + c, 200 * 1024).as_bytes())
+                .unwrap(),
+            c as u32
+        );
+    }
+    let mut bytes_b = Vec::new();
+    builder_b.finish(&mut bytes_b).unwrap();
+
+    let packs = vec![(pack_a, bytes_a), (pack_b, bytes_b)];
+
+    // Schema: `id`, `body` (phys_col 1), `messages: List<Struct<role, content>>` (phys_col 2 =
+    // list header, phys_col 3 = `messages.content` payload). Row 0 has 2 list items spanning
+    // `pack_a` (item 0) and `pack_b` (item 1).
+    let msg_fields = vec![
+        FormatField::new("role", PhysicalType::Utf8, false),
+        FormatField::new("content", PhysicalType::Utf8, true),
+    ];
+    let msg_struct_dt = PhysicalType::Struct(msg_fields.clone());
+    let schema = Arc::new(
+        FormatSchema::try_new(vec![
+            FormatField::new("id", PhysicalType::Int64, false),
+            FormatField::new("body", PhysicalType::Utf8, true),
+            FormatField::new(
+                "messages",
+                PhysicalType::List(Box::new(msg_struct_dt.clone())),
+                true,
+            ),
+        ])
+        .unwrap(),
+    );
+
+    let n = 8usize;
+    let total_items = n + 1;
+    let mut offsets = Vec::with_capacity(n + 1);
+    offsets.push(0u32);
+    offsets.push(2u32);
+    for r in 1..n {
+        offsets.push((r + 2) as u32);
+    }
+    let roles = vec!["user"; total_items];
+    let contents = vec![""; total_items];
+    let struct_col = DecodedColumn::Flat(
+        DecodedFlatColumn::try_new(
+            DecodedFlat::Struct(Box::new(crate::column::DecodedStruct {
+                fields: msg_fields,
+                columns: vec![
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::Utf8(Utf8Buffer::try_from_slices(roles).unwrap()),
+                            None,
+                        )
+                        .unwrap(),
+                    ),
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::Utf8(Utf8Buffer::try_from_slices(contents).unwrap()),
+                            Some(Bitmap::new_ones(total_items)),
+                        )
+                        .unwrap(),
+                    ),
+                ],
+                row_count: total_items,
+            })),
+            None,
+        )
+        .unwrap(),
+    );
+    let batch = DecodedBatch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(DecodedFlat::Int64((0..n as i64).collect()), None)
+                    .unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(Utf8Buffer::try_from_slices(vec![""; n]).unwrap()),
+                    Some(Bitmap::new_ones(n)),
+                )
+                .unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::List(Box::new(crate::column::DecodedList {
+                        item_type: msg_struct_dt,
+                        offsets,
+                        values: Box::new(struct_col),
+                    })),
+                    Some(Bitmap::new_ones(n)),
+                )
+                .unwrap(),
+            ),
+        ],
+        n,
+    )
+    .unwrap();
+
+    let mut opts = WriteOptions::new(WriteProfile::L1Compact);
+    opts.payload_cols = vec!["body".to_owned(), "messages.content".to_owned()];
+    opts.row_group_size = n;
+    opts.mini_block_size = n;
+
+    let mut file = Vec::new();
+    {
+        let mut w = CetraWriter::new_with_owned_pack(
+            Cursor::new(&mut file),
+            schema,
+            opts,
+            None::<ChunkPackBuilder>,
+        )
+        .unwrap();
+        w.set_pack_ids(vec![pack_a, pack_b]);
+        let mut prechunked = HashMap::new();
+        prechunked.insert(
+            1usize,
+            vec![
+                PayloadRefRow::Chunks(vec![(0, 1)]),
+                PayloadRefRow::Chunks(vec![(1, 1)]),
+                PayloadRefRow::Chunks(vec![(0, 2)]),
+                PayloadRefRow::Chunks(vec![(1, 2)]),
+                PayloadRefRow::Chunks(vec![(0, 3)]),
+                PayloadRefRow::Chunks(vec![(1, 3)]),
+                PayloadRefRow::Chunks(vec![(0, 4)]),
+                PayloadRefRow::Chunks(vec![(1, 4)]),
+            ],
+        );
+        prechunked.insert(
+            4usize,
+            vec![
+                PayloadRefRow::Chunks(vec![(0, 0)]),
+                PayloadRefRow::Chunks(vec![(1, 0)]),
+                PayloadRefRow::Chunks(vec![(0, 2)]),
+                PayloadRefRow::Chunks(vec![(1, 2)]),
+                PayloadRefRow::Chunks(vec![(0, 3)]),
+                PayloadRefRow::Chunks(vec![(1, 3)]),
+                PayloadRefRow::Chunks(vec![(0, 4)]),
+                PayloadRefRow::Chunks(vec![(1, 4)]),
+                PayloadRefRow::Chunks(vec![(0, 5)]),
+            ],
+        );
+        w.write_batch_with_prechunked_refs(&batch, &prechunked, None)
+            .unwrap();
+        w.finish().unwrap();
+    }
+
+    let cases: [(&str, &str, &str, Vec<i64>); 4] = [
+        (
+            "nested item in pack_a",
+            "messages.content",
+            "SPAN_ROW_HIT_A_",
+            vec![0],
+        ),
+        (
+            "nested item in pack_b",
+            "messages.content",
+            "SPAN_ROW_HIT_B_",
+            vec![0],
+        ),
+        ("body single pack b", "body", "SINGLE_B_HIT_", vec![1]),
+        (
+            "absent",
+            "messages.content",
+            "NO_SUCH_SPANNING_NEEDLE",
+            vec![],
+        ),
+    ];
+    for (label, col, needle, expected_ids) in cases {
+        let mk = || substring_req(col, needle, None, vec![0]);
+        for remote in [false, true] {
+            for with_ids in [false, true] {
+                let (_, batches) =
+                    assert_multi_pack_parity(&file, &packs, remote, label, &mk, with_ids);
+                let got_ids: Vec<i64> = flatten_rows(&batches)
+                    .into_iter()
+                    .map(|r| match r[0] {
+                        ScalarValue::Int64(v) => v,
+                        ref other => panic!("unexpected scalar {other:?}"),
+                    })
+                    .collect();
+                assert_eq!(got_ids, expected_ids, "{label} (remote={remote})");
+            }
+        }
+    }
+
+    let or_mk = || ScanRequest {
+        projection: Some(vec![0]),
+        substrings: vec![vec![
+            SubstringQuery::like("body", "SINGLE_B_HIT_"),
+            SubstringQuery::like("messages.content", "SPAN_ROW_HIT_A_"),
+        ]],
+        ..ScanRequest::default()
+    };
+    for remote in [false, true] {
+        let (_, batches) =
+            assert_multi_pack_parity(&file, &packs, remote, "multi-pack OR group", &or_mk, true);
+        let got_ids: Vec<i64> = flatten_rows(&batches)
+            .into_iter()
+            .map(|r| match r[0] {
+                ScalarValue::Int64(v) => v,
+                ref other => panic!("unexpected scalar {other:?}"),
+            })
+            .collect();
+        assert_eq!(got_ids, vec![0, 1], "OR group (remote={remote})");
+    }
+}
