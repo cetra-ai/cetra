@@ -1,13 +1,20 @@
-// Renders public/og.png, the Open Graph image of every marketing page (1200x630).
+// Renders public/og.png and public/og/*.png, the Open Graph social cards (1200x630).
 // Usage: pnpm --dir website exec node scripts/og-image.mjs
 // Needs Chromium: `pnpm --dir website exec playwright install chromium` once.
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import {
+  findResult,
+  formatEntry,
+  lead,
+  loadBenchmarks,
+} from "../src/marketing/data/benchmarks.mjs";
+import { loadIntegrations, MIGRATING_GROUP } from "../src/marketing/data/integrations.mjs";
+import { formatMoney, formatUnits, PLANS } from "../src/marketing/data/pricing.mjs";
 
 const SITE = dirname(dirname(fileURLToPath(import.meta.url)));
-const OUT = join(SITE, "public/og.png");
 
 // Chromium blocks file:// fonts in a setContent page, so the fonts are inlined as data URIs.
 const font = (family, file, weight) => {
@@ -28,32 +35,136 @@ const FONTS = [
 ].join("\n");
 
 const rawLogo = readFileSync(join(SITE, "src/marketing/assets/cetra-logo-on-dark.svg"), "utf8");
-const logo = rawLogo.replace("<svg ", '<svg style="height:56px;width:auto" ');
+const logo = rawLogo.replace("<svg ", '<svg style="height:52px;width:auto" ');
 if (logo === rawLogo) throw Error("logo SVG did not match");
 
-const html = `<!doctype html>
+const b = loadBenchmarks();
+const ingest = lead(findResult(b, "ingest-rate"));
+if (!ingest) throw Error("og-image: missing ingest lead");
+const ingestLead = Math.floor(ingest.ratio);
+const idleRam = formatEntry(findResult(b, "idle-memory").values.cetra, "MiB");
+const searchMs = formatEntry(findResult(b, "search-phrase").values.cetra, "ms");
+const diskSize = formatEntry(findResult(b, "disk").values.cetra, "MiB");
+const integrationCount = loadIntegrations(
+  join(SITE, "src/content/docs/docs/integrations/index.mdx"),
+).filter((i) => i.group !== MIGRATING_GROUP).length;
+
+/** @type {readonly { file: string, eyebrow: string, title: string, tagline: string, domain: string }[]} */
+const CARDS = [
+  {
+    file: "public/og.png",
+    eyebrow: "OPEN-SOURCE · MIT CORE · SINGLE RUST BINARY",
+    title: "Open-source LLM observability.",
+    tagline: `${ingestLead}× faster ingest · ${idleRam} RAM · One binary or cetra Cloud.`,
+    domain: "cetra.sh",
+  },
+  {
+    file: "public/og/benchmarks.png",
+    eyebrow: "BENCHMARKS · 1 MILLION SPANS",
+    title: `One binary, ${ingestLead}× the ingest.`,
+    tagline: `${searchMs} search · ${diskSize} disk · ${idleRam} RAM · Reproducible on GitHub.`,
+    domain: "cetra.sh/benchmarks",
+  },
+  {
+    file: "public/og/pricing.png",
+    eyebrow: "PRICING",
+    title: "Free to start. Free to self-host.",
+    tagline: `${formatUnits(PLANS[0].includedUnits)} free units/mo on Cloud · Paid from ${formatMoney(PLANS[1].priceMonthly)}/mo · MIT self-hosted with no limits.`,
+    domain: "cetra.sh/pricing",
+  },
+  {
+    file: "public/og/self-hosting.png",
+    eyebrow: "SELF-HOSTING",
+    title: "One binary on one machine.",
+    tagline: "No ClickHouse, Postgres, Redis or MinIO. Binary, Docker or Helm.",
+    domain: "cetra.sh/self-hosting",
+  },
+  {
+    file: "public/og/security.png",
+    eyebrow: "SECURITY",
+    title: "Your data, where you decide.",
+    tagline: "Self-hosted or EU/US Cloud · OIDC & SAML SSO · SCIM · Audit log.",
+    domain: "cetra.sh/security",
+  },
+  {
+    file: "public/og/integrations.png",
+    eyebrow: "INTEGRATIONS",
+    title: "Works with your stack.",
+    tagline: `${integrationCount} integrations over OpenTelemetry HTTP and gRPC.`,
+    domain: "cetra.sh/integrations",
+  },
+  {
+    file: "public/og/docs.png",
+    eyebrow: "DOCUMENTATION",
+    title: "cetra documentation.",
+    tagline: "Quickstart, OpenTelemetry integrations, evaluation, SQL analytics and self-hosting.",
+    domain: "cetra.sh/docs",
+  },
+];
+
+function escapeHtml(text) {
+  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+
+function renderCard({ eyebrow, title, tagline, domain }) {
+  return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
 <style>
 ${FONTS}
-html, body { margin: 0; width: 1200px; height: 630px; background: #141414; }
-body { display: flex; flex-direction: column; justify-content: space-between; padding: 72px 80px; box-sizing: border-box; }
-h1 { font: 600 68px/1.05 "Space Grotesk"; letter-spacing: -0.03em; color: #f5f5f4; margin: 0; max-width: 900px; }
-.tagline { font: 400 30px/1.3 "Space Grotesk"; color: #a8a29e; margin: 20px 0 0; }
-.domain { font: 500 24px "JetBrains Mono"; color: #2dd4bf; margin: 0; }
+html, body {
+  margin: 0;
+  width: 1200px;
+  height: 630px;
+  background-color: #141414;
+  background-image: radial-gradient(60% 65% at 88% 12%, rgba(45, 212, 191, 0.14), transparent 72%);
+}
+body {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 68px 80px;
+  box-sizing: border-box;
+}
+.eyebrow {
+  font: 500 18px/1.2 "JetBrains Mono";
+  letter-spacing: 0.1em;
+  color: #2dd4bf;
+  margin: 0 0 18px;
+}
+h1 {
+  font: 600 66px/1.05 "Space Grotesk";
+  letter-spacing: -0.03em;
+  color: #f5f5f4;
+  margin: 0;
+  max-width: 1020px;
+}
+.tagline {
+  font: 400 28px/1.35 "Space Grotesk";
+  color: #a8a29e;
+  margin: 22px 0 0;
+  max-width: 1020px;
+}
+.domain {
+  font: 500 22px "JetBrains Mono";
+  color: #2dd4bf;
+  margin: 0;
+}
 svg { align-self: flex-start; }
 </style>
 </head>
 <body>
 ${logo}
 <div>
-<h1>LLM observability you run yourself.</h1>
-<p class="tagline">One binary on your server, or cetra Cloud.</p>
+<p class="eyebrow">${escapeHtml(eyebrow)}</p>
+<h1>${escapeHtml(title)}</h1>
+<p class="tagline">${escapeHtml(tagline)}</p>
 </div>
-<p class="domain">cetra.sh</p>
+<p class="domain">${escapeHtml(domain)}</p>
 </body>
 </html>`;
+}
 
 const browser = await chromium.launch();
 try {
@@ -61,17 +172,21 @@ try {
     viewport: { width: 1200, height: 630 },
     deviceScaleFactor: 1,
   });
-  await page.setContent(html);
-  const headingFaces = await page.evaluate(
-    async () => (await document.fonts.load('600 68px "Space Grotesk"')).length,
-  );
-  if (headingFaces === 0) throw Error("font did not load");
-  const domainFaces = await page.evaluate(
-    async () => (await document.fonts.load('500 24px "JetBrains Mono"')).length,
-  );
-  if (domainFaces === 0) throw Error("font did not load");
-  await page.screenshot({ path: OUT, type: "png" });
+  for (const card of CARDS) {
+    const outPath = join(SITE, card.file);
+    mkdirSync(dirname(outPath), { recursive: true });
+    await page.setContent(renderCard(card));
+    const headingFaces = await page.evaluate(
+      async () => (await document.fonts.load('600 66px "Space Grotesk"')).length,
+    );
+    if (headingFaces === 0) throw Error("Space Grotesk font did not load");
+    const monoFaces = await page.evaluate(
+      async () => (await document.fonts.load('500 22px "JetBrains Mono"')).length,
+    );
+    if (monoFaces === 0) throw Error("JetBrains Mono font did not load");
+    await page.screenshot({ path: outPath, type: "png" });
+    console.log(`wrote ${card.file}`);
+  }
 } finally {
   await browser.close();
 }
-console.log("wrote public/og.png");

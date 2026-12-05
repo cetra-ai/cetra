@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import { ALWAYS_NOINDEX, MARKETING_ROUTES } from "../src/marketing/routes.mjs";
 import {
   checkDarkModeOptOut,
+  checkOgImage,
   checkPage,
   checkSitemap,
   listedRoutes,
@@ -364,6 +365,61 @@ describe("checkPage", () => {
     assert.deepEqual(checkPage("/x/", page(), { noindex: true, distFiles: new Set() }), [
       "og image /og.png not built",
     ]);
+  });
+
+  it("per-route og image passes when built and fails when absent", () => {
+    const ogImage = '<meta property="og:image" content="https://cetra.sh/og/benchmarks.png">';
+    assert.deepEqual(
+      checkPage("/x/", page({ ogImage }), {
+        noindex: true,
+        distFiles: new Set(["/og/benchmarks.png"]),
+      }),
+      [],
+    );
+    assert.deepEqual(
+      checkPage("/x/", page({ ogImage }), {
+        noindex: true,
+        distFiles: new Set(["/og.png"]),
+      }),
+      ["og image /og/benchmarks.png not built"],
+    );
+  });
+});
+
+describe("checkOgImage", () => {
+  it("passes for /og/benchmarks.png when present in distFiles", () => {
+    const ogImage = '<meta property="og:image" content="https://cetra.sh/og/benchmarks.png">';
+    assert.deepEqual(checkOgImage(page({ ogImage }), new Set(["/og/benchmarks.png"])), []);
+  });
+
+  it("fails when the referenced og image path is absent from distFiles", () => {
+    const ogImage = '<meta property="og:image" content="https://cetra.sh/og/benchmarks.png">';
+    assert.deepEqual(checkOgImage(page({ ogImage }), new Set(["/og.png"])), [
+      "og image /og/benchmarks.png not built",
+    ]);
+  });
+
+  it("fails when og:image is missing, non-local, or inside a script", () => {
+    assert.deepEqual(checkOgImage(page({ ogImage: "" }), new Set(["/og.png"])), [
+      "og:image missing",
+    ]);
+    assert.deepEqual(
+      checkOgImage(
+        page({ ogImage: '<meta property="og:image" content="https://example.com/og.png">' }),
+        new Set(["/og.png"]),
+      ),
+      ["og:image missing"],
+    );
+    assert.deepEqual(
+      checkOgImage(
+        page({
+          ogImage:
+            '<script>"<meta property=\\"og:image\\" content=\\"https://cetra.sh/og.png\\">"</script>',
+        }),
+        new Set(["/og.png"]),
+      ),
+      ["og:image missing"],
+    );
   });
 });
 

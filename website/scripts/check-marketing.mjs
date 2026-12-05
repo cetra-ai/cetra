@@ -142,6 +142,20 @@ function isNamed(element, html) {
 }
 
 /**
+ * The findings for the og:image meta tag and its built asset on one page (marketing or docs).
+ * `distFiles` holds the built paths, e.g. "/og/benchmarks.png".
+ */
+export function checkOgImage(html, distFiles) {
+  const metas = tags(stripBlocks(html), "meta");
+  const ogMeta = metas.find(
+    (m) => m.get("property") === "og:image" && (m.get("content") ?? "").startsWith(`${SITE_URL}/`),
+  );
+  if (!ogMeta) return ["og:image missing"];
+  const ogPath = new URL(ogMeta.get("content")).pathname;
+  return distFiles.has(ogPath) ? [] : [`og image ${ogPath} not built`];
+}
+
+/**
  * The findings for the dark-mode opt-out of one built page (marketing or docs): the site has its own dark
  * theme, so Dark Reader must be locked off and the page must declare a dark colour scheme, which keeps the
  * browsers' automatic dark mode away.
@@ -263,12 +277,7 @@ export function checkPage(route, html, { noindex, distFiles = new Set(), launche
   for (const m of scanned.matchAll(BANNED_WORD)) findings.push(`banned word: ${m[0]}`);
   findings.push(...Array.from(scanned.matchAll(CETRA_CAPS), () => "write cetra in lower case"));
 
-  const hasOgImage = metas.some(
-    (m) => m.get("property") === "og:image" && (m.get("content") ?? "").startsWith(`${SITE_URL}/`),
-  );
-  if (!hasOgImage) findings.push("og:image missing");
-  if (!distFiles.has("/og.png")) findings.push("og image /og.png not built");
-
+  findings.push(...checkOgImage(html, distFiles));
   findings.push(...checkDarkModeOptOut(html));
 
   return findings;
@@ -376,6 +385,7 @@ function run() {
     if (!file.startsWith("/docs/") || !file.endsWith(".html")) continue;
     const html = readFileSync(join(DIST, file), "utf8");
     for (const message of checkDarkModeOptOut(html)) findings.push(`${file}: ${message}`);
+    for (const message of checkOgImage(html, distFiles)) findings.push(`${file}: ${message}`);
   }
 
   if (findings.length > 0) {
