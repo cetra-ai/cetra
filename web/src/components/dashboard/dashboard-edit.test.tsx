@@ -306,6 +306,50 @@ it("offers the chart options of the chosen type only", async () => {
   await user.selectOptions(screen.getByRole("combobox", { name: "Chart type" }), "table");
   expect(screen.getByRole("checkbox", { name: /Show each row's share/ })).toBeInTheDocument();
   expect(screen.queryByRole("checkbox", { name: "Stack the series" })).not.toBeInTheDocument();
+
+  await user.selectOptions(screen.getByRole("combobox", { name: "Chart type" }), "bubble");
+  expect(
+    screen.getByText(/Measure 1 = X axis \(also ranks top groups\), Measure 2 = Y axis/),
+  ).toBeInTheDocument();
+
+  await user.selectOptions(screen.getByRole("combobox", { name: "Chart type" }), "band");
+  expect(
+    screen.getByText("Pick 2 to 5 distinct distribution stats on the same numeric field."),
+  ).toBeInTheDocument();
+
+  await user.selectOptions(screen.getByRole("combobox", { name: "Chart type" }), "radar");
+  expect(screen.getByRole("checkbox", { name: "Compare previous period" })).toBeInTheDocument();
+  expect(screen.getByRole("checkbox", { name: "Break down by a field" })).toBeChecked();
+  expect(screen.getByRole("checkbox", { name: "Group the rest as Other" })).not.toBeChecked();
+});
+
+it("saves a radar widget with Compare previous period and other: false", async () => {
+  const requests = recordRequests();
+  try {
+    const { user } = await editing();
+    await user.click(screen.getByRole("button", { name: "Add widget" }));
+    await user.type(screen.getByLabelText("Title"), "Eval radar");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Chart type" }), "radar");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Breakdown field" }), "name");
+    await user.click(screen.getByRole("checkbox", { name: "Compare previous period" }));
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    expect(screen.getByRole("region", { name: "Eval radar" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    const body = (await savedBody(requests)) as { definition: Definition };
+    expect(body.definition.widgets.at(-1)).toMatchObject({
+      title: "Eval radar",
+      kind: "chart",
+      chart: { type: "radar", compare: true },
+      query: {
+        source: "traces",
+        measures: [{ agg: "count" }],
+        breakdown: { field: "name", limit: 5, other: false },
+      },
+    });
+  } finally {
+    requests.stop();
+  }
 });
 
 it("saves a distinct count of a metadata key typed by hand", async () => {

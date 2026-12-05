@@ -1,7 +1,10 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { expect, it } from "vitest";
+import type { Schema } from "@/api/types";
 import { OVERVIEW } from "@/lib/dashboards/overview";
+import type { Dashboard } from "@/lib/dashboards/types";
+import { dashboardHandlers } from "@/mocks/dashboards";
 import { server } from "@/mocks/node";
 import { renderApp } from "@/test/render";
 import { recordRequests } from "@/test/requests";
@@ -159,4 +162,135 @@ it("deletes a custom dashboard and opens the Overview", async () => {
   const dialog = await screen.findByRole("dialog");
   await user.click(within(dialog).getByRole("button", { name: "Delete dashboard" }));
   await waitFor(() => expect(router.state.location.pathname).toBe(OVERVIEW_URL));
+});
+
+it("drills down from donut/treemap groups and span buckets while preserving range, filters, and eval/exp flags", async () => {
+  const custom: Dashboard = {
+    ...(dashboardDocument as unknown as Dashboard),
+    definition: {
+      widgets: [
+        {
+          id: "traces-donut",
+          title: "Traces by flag",
+          kind: "chart",
+          chart: { type: "donut" },
+          query: {
+            source: "traces",
+            filter: "status = 'error'",
+            measures: [{ agg: "count" }],
+            breakdown: { field: "metadata['FeatureFlag']" },
+          },
+          layout: { x: 0, y: 0, w: 30, h: 7 },
+        },
+        {
+          id: "spans-treemap",
+          title: "Spans cost by model",
+          kind: "chart",
+          chart: { type: "treemap" },
+          query: {
+            source: "spans",
+            filter: "span_kind = 'llm'",
+            measures: [{ agg: "sum", field: "cost_total" }],
+            breakdown: { field: "model" },
+          },
+          layout: { x: 30, y: 0, w: 30, h: 7 },
+        },
+        {
+          id: "spans-band",
+          title: "LLM latency band",
+          kind: "chart",
+          chart: { type: "band" },
+          query: {
+            source: "spans",
+            filter: "span_kind = 'llm'",
+            measures: [
+              { agg: "p50", field: "duration_ns" },
+              { agg: "p95", field: "duration_ns" },
+            ],
+          },
+          layout: { x: 0, y: 7, w: 60, h: 7 },
+        },
+      ],
+    },
+  };
+  server.use(
+    ...dashboardHandlers([custom]),
+    http.post("/api/v1/projects/:project/dashboards/query", async ({ request }) => {
+      const body = (await request.json()) as Schema<"WidgetQueryRequest">;
+      if (body.shape === "series") {
+        return HttpResponse.json({
+          shape: "series",
+          bucket_ns: 600_000_000_000,
+          series: [
+            {
+              measure: 0,
+              other: false,
+              points: [{ time: "2026-01-01T10:00:00.000000000Z", value: 120_000_000, rows: 2 }],
+            },
+            {
+              measure: 1,
+              other: false,
+              points: [{ time: "2026-01-01T10:00:00.000000000Z", value: 300_000_000, rows: 2 }],
+            },
+          ],
+        });
+      }
+      if (body.query.source === "traces") {
+        return HttpResponse.json({
+          shape: "total",
+          rows: [{ group: "beta", other: false, values: [12] }],
+        });
+      }
+      return HttpResponse.json({
+        shape: "total",
+        rows: [{ group: "gpt-4o", other: false, values: [4.5] }],
+      });
+    }),
+  );
+
+  const url = `${CUSTOM}?range=7d&filter=environment%20%3D%20'prod'&eval=1&exp=1`;
+  const tracesRun = await renderApp(url);
+  const donutCard = await screen.findByRole("region", { name: "Traces by flag" });
+  fireEvent.click(await within(donutCard).findByRole("button", { name: /beta/ }));
+  await waitFor(() =>
+    expect(tracesRun.router.state.location.pathname).toBe("/acme/support-bot/traces"),
+  );
+  expect(tracesRun.router.state.location.search).toEqual({
+    range: "7d",
+    filter: "environment = 'prod' AND status = 'error' AND metadata['FeatureFlag'] = 'beta'",
+    eval: 1,
+    exp: 1,
+  });
+  tracesRun.unmount();
+
+  const spansRun = await renderApp(url);
+  const treemapCard = await screen.findByRole("region", { name: "Spans cost by model" });
+  fireEvent.click(await within(treemapCard).findByRole("button", { name: /^gpt-4o:/ }));
+  await waitFor(() =>
+    expect(spansRun.router.state.location.pathname).toBe("/acme/support-bot/spans"),
+  );
+  expect(spansRun.router.state.location.search).toEqual({
+    range: "7d",
+    filter: "span_kind = 'llm' AND model = 'gpt-4o'",
+    eval: 1,
+    exp: 1,
+  });
+  spansRun.unmount();
+
+  const bandRun = await renderApp(url);
+  const bandCard = await screen.findByRole("region", { name: "LLM latency band" });
+  const bandChart = await within(bandCard).findByRole("group", { name: /^LLM latency band\./ });
+  bandChart.focus();
+  fireEvent.keyDown(bandChart, { key: "ArrowRight" });
+  fireEvent.keyDown(bandChart, { key: "Enter" });
+  await waitFor(() =>
+    expect(bandRun.router.state.location.pathname).toBe("/acme/support-bot/spans"),
+  );
+  expect(bandRun.router.state.location.search).toEqual({
+    from: "2026-01-01T10:00:00.000Z",
+    to: "2026-01-01T10:10:00.000Z",
+    filter: "span_kind = 'llm'",
+    eval: 1,
+    exp: 1,
+  });
 });

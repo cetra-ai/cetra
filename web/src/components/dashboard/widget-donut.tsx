@@ -111,7 +111,7 @@ export function WidgetDonut({ title, plot, colorOf, onGroup }: WidgetDonutProps)
           </PieChart>
         </ChartContainer>
         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-6 text-center">
-          <span className="max-w-full truncate font-mono text-lg font-semibold leading-tight tabular-nums text-foreground">
+          <span className="max-w-full truncate font-mono text-heading font-semibold leading-tight tabular-nums text-foreground">
             {formatValue(kind, active ? active.value : total)}
           </span>
           <span className="max-w-24 truncate text-caption text-muted-foreground">

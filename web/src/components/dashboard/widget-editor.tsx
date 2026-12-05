@@ -205,6 +205,16 @@ function EditorForm({
             </Button>
           </div>
         ) : null}
+        {form.type === "bubble" ? (
+          <p className="text-caption text-muted-foreground">
+            Measure 1 = X axis (also ranks top groups), Measure 2 = Y axis, optional Measure 3 =
+            bubble size.
+          </p>
+        ) : form.type === "band" ? (
+          <p className="text-caption text-muted-foreground">
+            Pick 2 to 5 distinct distribution stats on the same numeric field.
+          </p>
+        ) : null}
       </fieldset>
 
       <fieldset className="flex flex-col gap-3">
@@ -293,7 +303,9 @@ function EditorForm({
             onChange={(event) => {
               const next = CHART_TYPES.find((item) => item === event.target.value);
               if (next) {
-                update({ type: next });
+                update(
+                  next === "radar" ? { type: next, other: false, breakdown: true } : { type: next },
+                );
               }
             }}
           >
@@ -478,7 +490,13 @@ function ChartOptions({
   update: (patch: Partial<WidgetForm>) => void;
 }) {
   const options = optionsOf(form.type);
-  if (!options.stacked && !options.split && !options.fadeBelow && !options.share) {
+  if (
+    !options.stacked &&
+    !options.split &&
+    !options.fadeBelow &&
+    !options.share &&
+    !options.compare
+  ) {
     return null;
   }
   return (
@@ -521,6 +539,15 @@ function ChartOptions({
           onChange={(value) => update({ share: value })}
         >
           Show each row's share of the first measure
+        </CheckField>
+      ) : null}
+      {options.compare ? (
+        <CheckField
+          id="widget-compare"
+          checked={form.compare}
+          onChange={(value) => update({ compare: value })}
+        >
+          Compare previous period
         </CheckField>
       ) : null}
     </div>

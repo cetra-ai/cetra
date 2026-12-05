@@ -666,3 +666,197 @@ describe("other widgets", () => {
     expect(await screen.findByRole("group", { name: /^Test\./ })).toBeInTheDocument();
   });
 });
+
+describe("new chart types", () => {
+  it("renders a percentile band widget without group_by even when context.groupBy is set", async () => {
+    const bodies = answer(() =>
+      seriesAnswer([
+        {
+          measure: 0,
+          other: false,
+          points: [
+            { time: H1, value: 100_000_000, rows: 4 },
+            { time: H2, value: 150_000_000, rows: 5 },
+          ],
+        },
+        {
+          measure: 1,
+          other: false,
+          points: [
+            { time: H1, value: 300_000_000, rows: 4 },
+            { time: H2, value: 400_000_000, rows: 5 },
+          ],
+        },
+      ]),
+    );
+    const onBucket = vi.fn();
+    renderWidget(
+      widget(
+        { type: "band" },
+        {
+          source: "traces",
+          measures: [
+            { agg: "p50", field: "duration_ns" },
+            { agg: "p95", field: "duration_ns" },
+          ],
+        },
+      ),
+      { onBucket },
+      { ...CONTEXT, groupBy: "model" },
+    );
+
+    const chart = await screen.findByRole("group", { name: /^Test\. Arrow keys/ });
+    expect(screen.getByText("p50–p95")).toBeInTheDocument();
+    expect(bodies[0]).toMatchObject({ shape: "series", bucket: "1m" });
+    expect(bodies[0]?.group_by).toBeUndefined();
+
+    chart.focus();
+    fireEvent.keyDown(chart, { key: "ArrowRight" });
+    fireEvent.keyDown(chart, { key: "Enter" });
+    expect(onBucket).toHaveBeenCalledWith({
+      from: "2026-01-01T10:00:00.000Z",
+      to: "2026-01-01T10:10:00.000Z",
+    });
+  });
+
+  it("renders a radar widget, sends compare only when enabled, and fires onGroup for traces", async () => {
+    const bodies = answer(() =>
+      totalAnswer([
+        { group: "accuracy", other: false, values: [0.9], previous: [0.8] },
+        { group: "relevance", other: false, values: [0.85], previous: [0.75] },
+        { group: "safety", other: false, values: [0.95], previous: [0.9] },
+      ]),
+    );
+    const onGroup = vi.fn();
+    const { unmount } = renderWidget(
+      widget(
+        { type: "radar", compare: true },
+        {
+          source: "traces",
+          measures: [{ agg: "count" }],
+          breakdown: { field: "name", limit: 5, other: false },
+        },
+      ),
+      { onGroup },
+    );
+
+    expect(await screen.findByRole("figure", { name: "Test" })).toBeInTheDocument();
+    expect(screen.getByText("Previous")).toBeInTheDocument();
+    expect(bodies[0]).toMatchObject({ shape: "total", compare: true });
+
+    fireEvent.click(screen.getByRole("button", { name: "accuracy" }));
+    expect(onGroup).toHaveBeenCalledWith("name = 'accuracy'");
+
+    unmount();
+    bodies.length = 0;
+    renderWidget(
+      widget(
+        { type: "radar" },
+        {
+          source: "scores",
+          measures: [{ agg: "avg", field: "value_num" }],
+          breakdown: { field: "name", limit: 5, other: false },
+        },
+      ),
+      { onGroup },
+    );
+
+    await screen.findByRole("figure", { name: "Test" });
+    expect(bodies[0]).toMatchObject({ shape: "total" });
+    expect(bodies[0]?.compare).toBeUndefined();
+    expect(screen.queryByRole("button", { name: "accuracy" })).not.toBeInTheDocument();
+  });
+
+  it("renders treemap, donut, and bubble widgets, drilling down on traces/spans with mixed-case map keys and cycling palette colors", async () => {
+    const bodies = answer(() =>
+      totalAnswer([
+        { group: "Alpha", other: false, values: [60, 200_000_000, 10] },
+        { group: "Beta", other: false, values: [30, 150_000_000, 5] },
+        { group: "Gamma", other: false, values: [20, 120_000_000, 4] },
+        { group: "Delta", other: false, values: [15, 110_000_000, 3] },
+        { group: "Epsilon", other: false, values: [10, 100_000_000, 2] },
+        { group: "Zeta", other: false, values: [5, 90_000_000, 1] },
+      ]),
+    );
+    const onGroup = vi.fn();
+
+    const treemapView = renderWidget(
+      widget(
+        { type: "treemap" },
+        {
+          source: "traces",
+          measures: [{ agg: "count" }],
+          breakdown: { field: "metadata['FeatureFlag']" },
+        },
+      ),
+      { onGroup },
+    );
+    const alphaTile = await screen.findByRole("button", { name: /^Alpha:/ });
+    expect(bodies.at(-1)?.shape).toBe("total");
+    fireEvent.click(alphaTile);
+    expect(onGroup).toHaveBeenLastCalledWith("metadata['FeatureFlag'] = 'Alpha'");
+    // 6th non-model item cycles to PALETTE[0] rather than falling back to gray.
+    const zetaTile = screen.getByRole("button", { name: /^Zeta:/ });
+    expect(
+      (zetaTile.querySelector("span[aria-hidden='true']") as HTMLElement).style.backgroundColor,
+    ).toBe("var(--chart-1)");
+    treemapView.unmount();
+
+    const donutView = renderWidget(
+      widget(
+        { type: "donut" },
+        {
+          source: "spans",
+          measures: [{ agg: "sum", field: "cost_total" }],
+          breakdown: { field: "model" },
+        },
+      ),
+      { onGroup },
+      { ...CONTEXT, ranking: ["Beta", "Alpha"] },
+    );
+    const betaButton = await screen.findByRole("button", { name: /Beta/ });
+    expect(
+      (betaButton.querySelector("span[aria-hidden='true']") as HTMLElement).style.backgroundColor,
+    ).toBe("var(--chart-1)");
+    expect(bodies.at(-1)?.shape).toBe("total");
+    fireEvent.click(betaButton);
+    expect(onGroup).toHaveBeenLastCalledWith("model = 'Beta'");
+    donutView.unmount();
+
+    const bubbleView = renderWidget(
+      widget(
+        { type: "bubble" },
+        {
+          source: "traces",
+          measures: [
+            { agg: "sum", field: "cost_total" },
+            { agg: "p95", field: "duration_ns" },
+            { agg: "count" },
+          ],
+          breakdown: { field: "models" },
+        },
+      ),
+      { onGroup },
+    );
+    const gammaBubble = await screen.findByRole("button", { name: "Gamma" });
+    expect(bodies.at(-1)?.shape).toBe("total");
+    fireEvent.click(gammaBubble);
+    expect(onGroup).toHaveBeenLastCalledWith("models @> ['Gamma']");
+    bubbleView.unmount();
+
+    // Scores widgets disable drill-down click targets.
+    renderWidget(
+      widget(
+        { type: "bubble" },
+        {
+          source: "scores",
+          measures: [{ agg: "avg", field: "value_num" }, { agg: "count" }],
+          breakdown: { field: "name" },
+        },
+      ),
+      { onGroup },
+    );
+    await screen.findByRole("figure", { name: "Test" });
+    expect(screen.queryByRole("button", { name: "Alpha" })).not.toBeInTheDocument();
+  });
+});
