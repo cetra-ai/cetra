@@ -635,7 +635,7 @@ pub(super) fn draft_dashboard_schema() -> Value {
                 "type": "array",
                 "minItems": 2,
                 "maxItems": 3,
-                "description": "Sankey only (2 or 3 distinct scalar fields; single count or non-scores sum measure).",
+                "description": "Sankey only (2 or 3 distinct scalar fields; single count or non-scores sum measure, no where).",
                 "items": {
                     "type": "object",
                     "additionalProperties": false,

@@ -21,7 +21,7 @@ Every project starts with a ready-to-use **Overview** dashboard. Members can edi
 The top toolbar scopes every widget simultaneously:
 
 - **Time range & Filter bar:** pick a preset or custom interval and filter with any `traces` [Filter DSL](/docs/tracing/search-and-filters/) expression (propagates automatically to `spans` and `scores` widgets).
-- **Group by:** slice the dashboard by `model`, `environment`, or `release` on the fly. **Number**, **Percentile band**, distribution **Heatmap**, and **Sankey** widgets ignore **Group by**, and widgets that define their own **Breakdown** keep it.
+- **Group by:** slice the dashboard by `model`, `environment`, or `release` on the fly. **Number**, **Percentile band**, distribution **Heatmap**, **Sankey**, and `scores` widgets ignore **Group by**, and widgets that define their own **Breakdown** keep it.
 - **Drag to zoom & click to inspect:** on `traces` and `spans` widgets, drag across any time-series or **Heatmap** chart to zoom in, or click to jump to **Traces** / **Spans** pre-filtered to that slice:
   - **Time series & matrix Heatmaps:** click a time bucket (or time bucket × group cell) to filter by that bucket and group.
   - **Distribution Heatmaps:** click a cell to filter by both the time bucket and the Y-axis numeric bin.
@@ -40,9 +40,9 @@ Open the dashboard switcher and click **New dashboard** to start from **Blank** 
 
 Each chart widget combines a **Source** (`traces`, `spans`, or `scores`), an optional **Filter** scoped to that widget, 1–6 **Measures** (`count`, `count_distinct`, `sum`, `avg`, `min`, `max`, `p50`–`p99`, or `rate` with a `where` condition), and a chart type:
 
-- **Time series:** **Line** (supports **One small chart per group** up to 6 groups), **Bar** (supports **Stack the series** and **Fade buckets with fewer rows than**), **Area** (supports **Stack the series**), and **Percentile band** (renders a primary curve with shaded bands across 2–5 ordered aggregates on one field, such as `p50`, `p95`, and `p99`).
+- **Time series:** **Line** (supports **One small chart per group** up to 6 groups), **Bar** (supports **Stack the series** and **Fade buckets with fewer rows than**), **Area** (supports **Stack the series**), and **Percentile band** (renders a primary curve with shaded bands across 2–5 ordered `min`, `max`, or percentile aggregates on one field, such as `p50`, `p95`, and `p99`).
 - **KPIs & ranked totals:** **Number** (headline value, sparkline, and period-over-period delta), **Horizontal bar** (top groups ranked by the first measure), and **Table** (multi-measure ranked breakdown with optional **Show each row's share of the first measure**).
-- **Part-to-whole & comparisons:** **Treemap** (hierarchical tiles sized by the first additive measure, with an optional second measure inside larger tiles), **Donut** (share ring with total readout), **Bubble** (plots groups across `X`, `Y`, and optional `size` measures), and **Radar** (polar profile across 3–8 groups, with **Compare previous period** to overlay the prior range).
+- **Part-to-whole & comparisons:** **Treemap** (proportional tiles sized by the first additive measure, with an optional second measure inside larger tiles), **Donut** (share ring with total readout), **Bubble** (plots groups across `X`, `Y`, and optional `size` measures), and **Radar** (polar profile across 3–8 groups, with **Compare previous period** to overlay the prior range).
 - **Distributions & flows:** **Heatmap** supports two modes — **Value distribution (bins)** using **Bins** (`Y-axis field`, 4–24 **Bin count**, and `Logarithmic` or `Linear` **Bin scale** with a single `count` measure) and **Category matrix (breakdown)** (time × group color matrix). **Sankey** flows an additive `count` or `sum` measure across 2 or 3 **Stages** (distinct scalar fields with per-stage limits and optional `Other` grouping).
 - **Breakdown (optional):** group supported charts by any top-level field (`model`, `environment`, `release`, `user_id`, etc.) or map key (`metadata['customer']`, `attributes['http.route']`).
 

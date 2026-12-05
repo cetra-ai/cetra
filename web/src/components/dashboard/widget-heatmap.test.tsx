@@ -410,7 +410,7 @@ describe("WidgetHeatmap", () => {
       height: 220,
       toJSON: () => ({}),
     });
-    // Y_AXIS_WIDTH=76, plotWidth=420, 3 cols => col0 starts at 76, col2 covers ~356..496.
+    // Y_AXIS_WIDTH_DISTRIBUTION=76, plotWidth=420, 3 cols => col0 starts at 76, col2 covers ~356..496.
     fireEvent.pointerDown(svg, { button: 0, clientX: 90, pointerType: "mouse" });
     fireEvent.pointerMove(svg, { clientX: 400, pointerType: "mouse" });
     fireEvent.pointerUp(svg, { button: 0, clientX: 400, pointerType: "mouse" });
