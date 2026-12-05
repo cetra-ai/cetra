@@ -558,20 +558,11 @@ impl CetraReader {
         packs: Option<Arc<dyn PackResolver>>,
     ) -> Result<Self, FormatError> {
         let (meta, tail_start, tail) = CetraFileMeta::read_from_with_tail(reader.as_ref(), None)?;
-        let retain_tail = reader.is_remote()
-            && tail_start < meta.hot_tail_start
-            && tail.len() <= crate::io::MAX_RETAINED_TAIL_BYTES;
-        let reader: Arc<dyn RangeReader> = if retain_tail {
-            Arc::new(crate::io::TailCachedReader::new(reader, tail_start, tail)?)
-        } else {
-            reader
-        };
-        Self::open_with_shared_meta_staged(
+        Self::open_with_shared_meta_and_tail(
             reader,
             Arc::new(meta),
             packs,
-            retain_tail.then_some(tail_start),
-            false,
+            Some((tail_start, tail)),
         )
     }
 
@@ -591,6 +582,48 @@ impl CetraReader {
         packs: Option<Arc<dyn PackResolver>>,
     ) -> Result<Self, FormatError> {
         Self::open_with_shared_meta_staged(reader, meta, packs, None, false)
+    }
+
+    /// Opens a [`CetraReader`] with externally cached [`CetraFileMeta`] and an optional cold-open
+    /// tail suffix `(tail_start, tail)`.
+    ///
+    /// Validates `meta.file_len == reader.file_len()` and, when `tail` is `Some`, validates that
+    /// `tail_start + tail.len() == meta.file_len` on both local and remote readers. On remote
+    /// readers, wraps `reader` in an in-memory tail cache (`TailCachedReader`) when
+    /// `tail_start < meta.hot_tail_start` and `tail.len() <= MAX_RETAINED_TAIL_BYTES` (1 MiB).
+    pub fn open_with_shared_meta_and_tail(
+        reader: Arc<dyn RangeReader>,
+        meta: Arc<CetraFileMeta>,
+        packs: Option<Arc<dyn PackResolver>>,
+        tail: Option<(u64, Bytes)>,
+    ) -> Result<Self, FormatError> {
+        if meta.file_len != reader.file_len() {
+            return Err(FormatError::Corrupt {
+                reason: "shared metadata file_len disagrees with reader length",
+            });
+        }
+        let mut retained_tail_start = None;
+        let reader: Arc<dyn RangeReader> = if let Some((tail_start, tail_bytes)) = tail {
+            if tail_start.checked_add(tail_bytes.len() as u64) != Some(meta.file_len) {
+                return Err(FormatError::Corrupt {
+                    reason: "retained tail does not end at meta.file_len",
+                });
+            }
+            if reader.is_remote()
+                && tail_start < meta.hot_tail_start
+                && tail_bytes.len() <= crate::io::MAX_RETAINED_TAIL_BYTES
+            {
+                retained_tail_start = Some(tail_start);
+                Arc::new(crate::io::TailCachedReader::new(
+                    reader, tail_start, tail_bytes,
+                )?)
+            } else {
+                reader
+            }
+        } else {
+            reader
+        };
+        Self::open_with_shared_meta_staged(reader, meta, packs, retained_tail_start, false)
     }
 
     /// The one constructor body: pre-seeds `caches.blooms` / `caches.dicts` from the hot sections, then stores

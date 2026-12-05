@@ -1207,17 +1207,20 @@ impl CetraFileMeta {
         Self::read_from_with_tail(reader, tail_hint).map(|(meta, _, _)| meta)
     }
 
-    /// Reads and validates the Hot Tail using an optional catalog-stored footer size hint.
+    /// Reads and validates the Hot Tail using an optional catalog-stored `footer_size` hint
+    /// (`Some(0)` is treated as `None`) and returns `(meta, tail_start, tail)` so remote callers
+    /// can retain the fetched suffix in [`crate::CetraReader::open_with_shared_meta_and_tail`].
     ///
     /// On remote readers (`reader.is_remote()`), expands the tail fetch ONLY upward from
     /// `DEFAULT_TAIL_HINT` (preserving 1-GET prefetch of `inline_lazy` sections on small files
     /// while also opening large Hot Tails in 1 GET), clamped to `MAX_HOT_TAIL_BYTES`.
-    /// On local readers, uses `stored_footer_bytes` directly (clamped to `MAX_HOT_TAIL_BYTES`).
-    pub fn read_from_with_hint(
+    /// On local readers, uses `stored_footer_bytes` directly (ignoring `Some(0)`, clamped to
+    /// `MAX_HOT_TAIL_BYTES`).
+    pub fn read_from_with_hint_and_tail(
         reader: &dyn RangeReader,
         stored_footer_bytes: Option<u64>,
-    ) -> Result<Self, FormatError> {
-        let tail_hint = stored_footer_bytes.map(|h| {
+    ) -> Result<(Self, u64, Bytes), FormatError> {
+        let tail_hint = stored_footer_bytes.filter(|&h| h > 0).map(|h| {
             let bytes = if reader.is_remote() {
                 h.max(u64::from(DEFAULT_TAIL_HINT))
             } else {
@@ -1225,7 +1228,22 @@ impl CetraFileMeta {
             };
             bytes.min(MAX_HOT_TAIL_BYTES as u64) as u32
         });
-        Self::read_from(reader, tail_hint)
+        Self::read_from_with_tail(reader, tail_hint)
+    }
+
+    /// Reads and validates the Hot Tail using an optional catalog-stored footer size hint
+    /// (`Some(0)` is treated as `None`).
+    ///
+    /// On remote readers (`reader.is_remote()`), expands the tail fetch ONLY upward from
+    /// `DEFAULT_TAIL_HINT` (preserving 1-GET prefetch of `inline_lazy` sections on small files
+    /// while also opening large Hot Tails in 1 GET), clamped to `MAX_HOT_TAIL_BYTES`.
+    /// On local readers, uses `stored_footer_bytes` directly (ignoring `Some(0)`, clamped to
+    /// `MAX_HOT_TAIL_BYTES`).
+    pub fn read_from_with_hint(
+        reader: &dyn RangeReader,
+        stored_footer_bytes: Option<u64>,
+    ) -> Result<Self, FormatError> {
+        Self::read_from_with_hint_and_tail(reader, stored_footer_bytes).map(|(meta, _, _)| meta)
     }
 
     /// Returns a deterministic non-zero heap memory estimate in bytes for external metadata caches.
@@ -2971,6 +2989,184 @@ mod tests {
             inline.lookup_cached_rows_in_rg(0, &[1], 0, 10),
             Err(FormatError::Corrupt {
                 reason: "cr01 inline bucket slice out of bounds"
+            })
+        ));
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn read_from_with_hint_and_tail_ignores_zero_hint_and_retains_remote_tail() {
+        use std::ops::Range;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::format::{DEFAULT_TAIL_HINT, POSTSCRIPT_LEN};
+        use crate::io::{RangeReader, SimulatedS3Config, SimulatedS3Reader};
+        use crate::reader::{CetraReader, ScanRequest};
+
+        struct LocalCountingReader {
+            inner: SliceReader,
+            reads: AtomicUsize,
+        }
+        impl LocalCountingReader {
+            fn new(data: Vec<u8>) -> Self {
+                Self {
+                    inner: SliceReader::new(data),
+                    reads: AtomicUsize::new(0),
+                }
+            }
+        }
+        impl RangeReader for LocalCountingReader {
+            fn file_len(&self) -> u64 {
+                self.inner.file_len()
+            }
+            fn read_range(&self, range: Range<u64>) -> Result<bytes::Bytes, FormatError> {
+                self.reads.fetch_add(1, Ordering::SeqCst);
+                self.inner.read_range(range)
+            }
+        }
+
+        let schema = Arc::new(
+            FormatSchema::try_new(vec![
+                FormatField::new("id", PhysicalType::Int64, false),
+                FormatField::new("tag", PhysicalType::Utf8, false),
+            ])
+            .unwrap(),
+        );
+        let n = 16usize;
+        let tags: Vec<String> = (0..n).map(|i| format!("tag_{i:02}")).collect();
+        let batch = DecodedBatch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Int64((0..n as i64).collect()), None)
+                        .unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(tags.iter().map(String::as_str)).unwrap(),
+                        ),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+            ],
+            n,
+        )
+        .unwrap();
+
+        let opts = crate::writer::test_spans_write_options(crate::WriteProfile::L1Compact);
+        let mut statam_bytes = Vec::new();
+        let mut w = crate::writer::CetraWriter::new(
+            Cursor::new(&mut statam_bytes),
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        w.write_batch(&batch).unwrap();
+        w.finish().unwrap();
+
+        assert!(statam_bytes.len() > POSTSCRIPT_LEN);
+        assert!(statam_bytes.len() <= DEFAULT_TAIL_HINT as usize);
+
+        // 1. Local counting reader with Some(0) ignores zero hint and reads in 1 read.
+        let local_rr = Arc::new(LocalCountingReader::new(statam_bytes.clone()));
+        let (local_meta, local_tail_start, local_tail) =
+            super::CetraFileMeta::read_from_with_hint_and_tail(local_rr.as_ref(), Some(0)).unwrap();
+        assert_eq!(
+            local_rr.reads.load(Ordering::SeqCst),
+            1,
+            "Some(0) local hint must not shrink to 112 B and force 2 reads"
+        );
+        assert!(local_meta.hot_tail_start > 0);
+        assert_eq!(
+            local_tail_start + local_tail.len() as u64,
+            local_meta.file_len
+        );
+
+        // 2. Remote counting reader retains cold-open tail covering data blocks -> 1 GET total for open + scan.
+        let no_cache_cfg = SimulatedS3Config {
+            cache_capacity_blocks: 0,
+            ..SimulatedS3Config::default()
+        };
+        let remote_rr = Arc::new(
+            SimulatedS3Reader::from_bytes(statam_bytes.clone(), no_cache_cfg)
+                .with_remote_hint(true),
+        );
+        let (remote_meta, tail_start, tail) =
+            super::CetraFileMeta::read_from_with_hint_and_tail(remote_rr.as_ref(), Some(0))
+                .unwrap();
+        assert_eq!(remote_rr.counters().gets, 1);
+        assert_eq!(tail_start, 0);
+        assert!(tail_start < remote_meta.hot_tail_start);
+
+        let remote_meta = Arc::new(remote_meta);
+        let remote_reader = CetraReader::open_with_shared_meta_and_tail(
+            Arc::clone(&remote_rr) as Arc<dyn RangeReader>,
+            Arc::clone(&remote_meta),
+            None,
+            Some((tail_start, tail.clone())),
+        )
+        .unwrap();
+        let scanned = remote_reader.scan(&ScanRequest::default()).unwrap();
+        let scanned_rows: usize = scanned.iter().map(DecodedBatch::num_rows).sum();
+        assert_eq!(scanned_rows, n);
+        assert_eq!(
+            remote_rr.counters().gets,
+            1,
+            "open_with_shared_meta_and_tail + full scan on <= 192 KiB remote file must take 1 GET total"
+        );
+
+        // 3. Rejections: non-suffix tail on BOTH local and remote readers, and file_len mismatch.
+        let truncated_tail = (tail_start, tail.slice(0..tail.len() - 1));
+        assert!(matches!(
+            CetraReader::open_with_shared_meta_and_tail(
+                Arc::clone(&local_rr) as Arc<dyn RangeReader>,
+                Arc::clone(&remote_meta),
+                None,
+                Some(truncated_tail.clone()),
+            ),
+            Err(FormatError::Corrupt {
+                reason: "retained tail does not end at meta.file_len"
+            })
+        ));
+        assert!(matches!(
+            CetraReader::open_with_shared_meta_and_tail(
+                Arc::clone(&remote_rr) as Arc<dyn RangeReader>,
+                Arc::clone(&remote_meta),
+                None,
+                Some(truncated_tail),
+            ),
+            Err(FormatError::Corrupt {
+                reason: "retained tail does not end at meta.file_len"
+            })
+        ));
+        let shifted_tail = (tail_start + 1, tail.clone());
+        assert!(matches!(
+            CetraReader::open_with_shared_meta_and_tail(
+                Arc::clone(&local_rr) as Arc<dyn RangeReader>,
+                Arc::clone(&remote_meta),
+                None,
+                Some(shifted_tail),
+            ),
+            Err(FormatError::Corrupt {
+                reason: "retained tail does not end at meta.file_len"
+            })
+        ));
+
+        let wrong_len_local = Arc::new(SliceReader::new(
+            statam_bytes[..statam_bytes.len() - 1].to_vec(),
+        ));
+        assert!(matches!(
+            CetraReader::open_with_shared_meta_and_tail(
+                wrong_len_local,
+                Arc::clone(&remote_meta),
+                None,
+                Some((tail_start, tail)),
+            ),
+            Err(FormatError::Corrupt {
+                reason: "shared metadata file_len disagrees with reader length"
             })
         ));
     }

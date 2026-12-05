@@ -2605,38 +2605,26 @@ impl PackToc {
     pub(crate) fn cached_trigram_section(&self) -> Option<&TrigramSectionData> {
         self.trigram_cache.get()
     }
-    /// Reads and validates a `.ctpk` [`PackToc`] using an optional catalog-stored TOC size hint.
+    /// Reads and validates a `.ctpk` [`PackToc`] using an optional catalog-stored TOC size hint
+    /// (`Some(0)` is treated as `None`).
     ///
-    /// On remote readers, expands the tail fetch ONLY upward from the default pack tail hint
-    /// (`PACK_REMOTE_SMALL_TAIL_HINT` for packs `<= 4 MiB`, else `PACK_DEFAULT_TAIL_HINT`),
-    /// clamped to `MAX_HOT_TAIL_BYTES`, and returns the retained `(tail_start, tail_bytes)` slice
-    /// when eligible. On local readers, uses `stored_toc_bytes` directly (clamped to
-    /// `MAX_HOT_TAIL_BYTES`).
+    /// On remote readers, uses [`pack_open_tail_hint`] (fetching the full pack in 1 GET when
+    /// `file_len <= 1 MiB`, else expanding the tail fetch ONLY upward from the adaptive remote
+    /// default `PACK_REMOTE_SMALL_TAIL_HINT` for packs `<= 4 MiB` / `PACK_DEFAULT_TAIL_HINT`
+    /// otherwise, clamped to `MAX_HOT_TAIL_BYTES`), and returns the retained
+    /// `(tail_start, tail_bytes)` slice when eligible. On local readers, uses `stored_toc_bytes`
+    /// directly (ignoring `Some(0)`, clamped to `MAX_HOT_TAIL_BYTES`).
     #[allow(clippy::type_complexity)]
     pub fn read_from_with_hint(
         reader: &dyn RangeReader,
         stored_toc_bytes: Option<u64>,
     ) -> Result<(Arc<Self>, Option<(u64, Bytes)>), FormatError> {
-        let file_len = reader.file_len();
-        let default_hint = if reader.is_remote() {
-            if file_len <= S3_CACHE_BLOCK_BYTES {
-                file_len as u32
-            } else if file_len <= PACK_REMOTE_ADAPTIVE_TAIL_MAX_FILE_LEN {
-                PACK_REMOTE_SMALL_TAIL_HINT
-            } else {
-                PACK_DEFAULT_TAIL_HINT
-            }
-        } else {
-            PACK_DEFAULT_TAIL_HINT
-        };
-        let tail_hint = stored_toc_bytes.map(|h| {
-            let bytes = if reader.is_remote() {
-                h.max(u64::from(default_hint))
-            } else {
-                h
-            };
-            bytes.min(MAX_HOT_TAIL_BYTES as u64) as u32
-        });
+        let tail_hint = pack_open_tail_hint(
+            reader.file_len(),
+            reader.is_remote(),
+            None,
+            stored_toc_bytes,
+        );
         let opened = drive_pack_open(reader, tail_hint)?;
         Ok((opened.toc, opened.retained_tail))
     }
@@ -2679,6 +2667,54 @@ impl PackToc {
         }
         bytes
     }
+}
+
+/// Computes the optimal suffix read hint for opening a `.ctpk` pack.
+///
+/// Precedence on remote readers (`is_remote == true`):
+/// 1. Small packs (`file_len <= S3_CACHE_BLOCK_BYTES`, 1 MiB): `Some(file_len as u32)` so the
+///    entire pack is fetched and cached in 1 GET.
+/// 2. Matching [`ExternalPackHint`] (`hint.file_len == file_len`) with a valid hinted tail
+///    start (`TOC + Dict + TS03 <= 1 MiB`): exact `Some((file_len - start) as u32)` without
+///    upward-clamping to `PACK_DEFAULT_TAIL_HINT`.
+/// 3. Fallback: `catalog_toc_size` (ignoring `Some(0)`) upward-clamped against the adaptive
+///    remote default (`384 KiB` for `<= 4 MiB`, else `256 KiB`) and capped at `MAX_HOT_TAIL_BYTES`.
+///
+/// On local readers (`is_remote == false`), returns `catalog_toc_size` (ignoring `Some(0)`)
+/// capped at `MAX_HOT_TAIL_BYTES`, or `None` to use `PACK_DEFAULT_TAIL_HINT`.
+pub fn pack_open_tail_hint(
+    file_len: u64,
+    is_remote: bool,
+    hint: Option<&ExternalPackHint>,
+    catalog_toc_size: Option<u64>,
+) -> Option<u32> {
+    if is_remote {
+        if file_len <= S3_CACHE_BLOCK_BYTES {
+            return Some(file_len as u32);
+        }
+        if let Some(h) = hint
+            && h.file_len == file_len
+            && let Some(start) = crate::async_io::hinted_pack_tail_start(h)
+            && let Ok(len) = u32::try_from(file_len - start)
+        {
+            return Some(len);
+        }
+        let default_hint = if file_len <= PACK_REMOTE_ADAPTIVE_TAIL_MAX_FILE_LEN {
+            PACK_REMOTE_SMALL_TAIL_HINT
+        } else {
+            PACK_DEFAULT_TAIL_HINT
+        };
+        return catalog_toc_size
+            .filter(|&h| h > 0)
+            .map(|h| {
+                h.max(u64::from(default_hint))
+                    .min(MAX_HOT_TAIL_BYTES as u64) as u32
+            })
+            .or(Some(default_hint));
+    }
+    catalog_toc_size
+        .filter(|&h| h > 0)
+        .map(|h| h.min(MAX_HOT_TAIL_BYTES as u64) as u32)
 }
 
 /// Validates `file_len >= PACK_HEADER_LEN + PACK_POSTSCRIPT_LEN` ("pack file smaller than header +
@@ -4292,7 +4328,8 @@ impl ChunkPackReader {
         Ok(out)
     }
 
-    pub(crate) fn toc_arc(&self) -> &Arc<PackToc> {
+    /// Returns the shared decoded [`PackToc`] for external metadata caching.
+    pub fn toc_arc(&self) -> &Arc<PackToc> {
         &self.toc
     }
 
@@ -13559,5 +13596,160 @@ pub(crate) mod tests {
             PackToc::from_external_hint(pack_id, &forged_hint),
             Err(FormatError::Corrupt { .. })
         ));
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn pack_open_tail_hint_precedence_and_zero_filter() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::io::{SimulatedS3Config, SimulatedS3Reader};
+
+        let make_hint = |file_len: u64, tail_bytes: u64| -> ExternalPackHint {
+            let toc_stored_len = 16 * 1024u32;
+            let dict_len = 8 * 1024u32;
+            let ts03_len = (tail_bytes as u32) - toc_stored_len - dict_len;
+            ExternalPackHint {
+                file_len,
+                toc_stored_len,
+                chunk_count: 10,
+                has_edges: false,
+                dict_off: file_len - tail_bytes,
+                dict_len,
+                ts03_off: file_len - u64::from(toc_stored_len) - u64::from(ts03_len),
+                ts03_len,
+                compact_trigram_bloom: None,
+                inline_toc: None,
+            }
+        };
+
+        // 1. Remote file_len <= 1 MiB returns Some(file_len as u32) even with hint / catalog_toc_size.
+        let small_remote_len = 512 * 1024u64;
+        let small_hint = make_hint(small_remote_len, 50 * 1024);
+        assert_eq!(
+            pack_open_tail_hint(small_remote_len, true, Some(&small_hint), Some(4096)),
+            Some(small_remote_len as u32)
+        );
+        assert_eq!(
+            pack_open_tail_hint(
+                S3_CACHE_BLOCK_BYTES,
+                true,
+                Some(&make_hint(S3_CACHE_BLOCK_BYTES, 50 * 1024)),
+                Some(4096)
+            ),
+            Some(S3_CACHE_BLOCK_BYTES as u32)
+        );
+
+        // 2. Remote file_len > 1 MiB with matching ExternalPackHint (TOC+Dict+TS03 = 50 KiB < 256 KiB)
+        // returns exact Some(50 KiB) without upward clamping.
+        let medium_len = 2 * 1024 * 1024u64;
+        let matching_hint = make_hint(medium_len, 50 * 1024);
+        assert_eq!(
+            pack_open_tail_hint(medium_len, true, Some(&matching_hint), Some(4096)),
+            Some(50 * 1024)
+        );
+
+        // 3. Remote file_len > 1 MiB with mismatched hint.file_len falls back to catalog_toc_size
+        // clamped against adaptive default (384 KiB for <= 4 MiB, 256 KiB for > 4 MiB), and Some(0)
+        // falls back to adaptive default.
+        let mismatched_hint = make_hint(medium_len + 1, 50 * 1024);
+        assert_eq!(
+            pack_open_tail_hint(medium_len, true, Some(&mismatched_hint), Some(4096)),
+            Some(PACK_REMOTE_SMALL_TAIL_HINT)
+        );
+        assert_eq!(
+            pack_open_tail_hint(medium_len, true, Some(&mismatched_hint), Some(512 * 1024)),
+            Some(512 * 1024)
+        );
+        assert_eq!(
+            pack_open_tail_hint(medium_len, true, Some(&mismatched_hint), Some(0)),
+            Some(PACK_REMOTE_SMALL_TAIL_HINT)
+        );
+        assert_eq!(
+            pack_open_tail_hint(medium_len, true, None, None),
+            Some(PACK_REMOTE_SMALL_TAIL_HINT)
+        );
+
+        let large_len = 8 * 1024 * 1024u64;
+        let large_mismatched = make_hint(large_len - 1, 50 * 1024);
+        assert_eq!(
+            pack_open_tail_hint(large_len, true, Some(&large_mismatched), Some(4096)),
+            Some(PACK_DEFAULT_TAIL_HINT)
+        );
+        assert_eq!(
+            pack_open_tail_hint(large_len, true, Some(&large_mismatched), Some(512 * 1024)),
+            Some(512 * 1024)
+        );
+        assert_eq!(
+            pack_open_tail_hint(large_len, true, Some(&large_mismatched), Some(0)),
+            Some(PACK_DEFAULT_TAIL_HINT)
+        );
+
+        // 4. Local Some(0) -> None, local Some(4096) -> Some(4096).
+        assert_eq!(
+            pack_open_tail_hint(medium_len, false, Some(&matching_hint), Some(0)),
+            None
+        );
+        assert_eq!(pack_open_tail_hint(medium_len, false, None, None), None);
+        assert_eq!(
+            pack_open_tail_hint(medium_len, false, Some(&matching_hint), Some(4096)),
+            Some(4096)
+        );
+
+        // 5. ChunkPackReader::open_with_tail_hint on a <= 1 MiB remote pack caches the full pack
+        // and exposes toc_arc(); PackToc::read_from_with_hint with Some(0) on local reads in 1 read.
+        let pack_id = [0x55u8; 16];
+        let mut builder = ChunkPackBuilder::new(pack_id, PackWriteOptions::default());
+        for i in 0..8u32 {
+            let payload = format!("pack-tail-hint-chunk-{i}-{}", "z".repeat(400));
+            builder.intern_chunk(payload.as_bytes()).unwrap();
+        }
+        let mut pack_bytes = Vec::new();
+        builder.finish(&mut pack_bytes).unwrap();
+        assert!(pack_bytes.len() <= S3_CACHE_BLOCK_BYTES as usize);
+
+        struct LocalCountingReader {
+            data: Bytes,
+            reads: AtomicUsize,
+        }
+        impl RangeReader for LocalCountingReader {
+            fn file_len(&self) -> u64 {
+                self.data.len() as u64
+            }
+            fn read_range(&self, range: Range<u64>) -> Result<Bytes, FormatError> {
+                self.reads.fetch_add(1, Ordering::SeqCst);
+                Ok(self.data.slice(range.start as usize..range.end as usize))
+            }
+        }
+        let local_rr = LocalCountingReader {
+            data: Bytes::from(pack_bytes.clone()),
+            reads: AtomicUsize::new(0),
+        };
+        let (local_toc, _) = PackToc::read_from_with_hint(&local_rr, Some(0)).unwrap();
+        assert_eq!(local_toc.postscript.pack_id, pack_id);
+        assert_eq!(local_rr.reads.load(Ordering::SeqCst), 1);
+
+        let no_cache_cfg = SimulatedS3Config {
+            cache_capacity_blocks: 0,
+            ..SimulatedS3Config::default()
+        };
+        let remote_rr = Arc::new(
+            SimulatedS3Reader::from_bytes(pack_bytes, no_cache_cfg).with_remote_hint(true),
+        );
+        let hint_bytes =
+            pack_open_tail_hint(remote_rr.file_len(), remote_rr.is_remote(), None, Some(0));
+        assert_eq!(hint_bytes, Some(remote_rr.file_len() as u32));
+        let pack_reader =
+            ChunkPackReader::open_with_tail_hint(remote_rr.clone(), hint_bytes).unwrap();
+        assert_eq!(remote_rr.counters().gets, 1);
+        assert_eq!(pack_reader.toc_arc().postscript.pack_id, pack_id);
+
+        let chunks = pack_reader.read_chunks(&[0, 1]).unwrap();
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(
+            remote_rr.counters().gets,
+            1,
+            "<= 1 MiB remote pack opened with pack_open_tail_hint must serve chunks with 0 extra GETs"
+        );
     }
 }

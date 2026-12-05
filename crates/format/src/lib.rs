@@ -111,7 +111,7 @@ pub use object_store_io::{
 pub use parallel::{ExecutorScopeGuard, TaskExecutor, enter_executor_scope};
 pub use payload::{
     PayloadRefRow, decode_payload_refs,
-    pack::{ChunkPackReader, PackToc},
+    pack::{ChunkPackReader, PackToc, pack_open_tail_hint},
     posting::PackPostingGranularity,
     search::{search_pack_chunks, search_pack_rows},
 };
