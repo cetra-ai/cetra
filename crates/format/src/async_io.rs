@@ -8,12 +8,12 @@
 //! On native targets the futures and the reader types are `Send` (so they can run on
 //! `tokio::spawn` or DataFusion). On `wasm32` the traits and futures are `!Send`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, hash_map::Entry};
 use std::fmt;
 use std::ops::Range;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, Wake, Waker};
 
 use bytes::Bytes;
 
@@ -317,13 +317,104 @@ struct CachedAsyncPack {
     opened: OpenedPackToc,
 }
 
+type OwnedPackOpenRawFuture = BoxFuture<'static, Result<Option<CachedAsyncPack>, FormatError>>;
+
+struct WakerState {
+    waiters: Vec<Waker>,
+    woken: bool,
+}
+
+/// Pure-`std` fan-out waker for single-flight pack opens. Holds only `Waker`s (never `fut`),
+/// so it is `Send + Sync + 'static` on both native and `wasm32`.
+/// Lock ordering: ALWAYS Lock A (`AsyncPackCache`) -> Lock B (`InflightWaker`).
+/// `Wake::wake` / `wake_by_ref` acquires ONLY Lock B and drops it BEFORE waking.
+struct InflightWaker {
+    state: Mutex<WakerState>,
+}
+
+impl InflightWaker {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(WakerState {
+                waiters: Vec::new(),
+                woken: false,
+            }),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, WakerState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn clear_woken(&self) {
+        self.lock().woken = false;
+    }
+
+    fn register_waker(&self, waker: &Waker) {
+        let mut state = self.lock();
+        if !state.waiters.iter().any(|w| w.will_wake(waker)) {
+            state.waiters.push(waker.clone());
+        }
+    }
+
+    /// Drains all waiters under Lock B (caller MUST drop Lock A and Lock B before waking).
+    fn take_waiters(&self) -> Vec<Waker> {
+        std::mem::take(&mut self.lock().waiters)
+    }
+
+    /// Checks `woken` under Lock B: if `true`, clears `woken` and returns `Some(drained_waiters)`
+    /// (caller MUST drop Lock A before waking them); if `false`, registers `waker` (when
+    /// `register` is `true`) and returns `None`.
+    fn on_pending(&self, waker: &Waker, register: bool) -> Option<Vec<Waker>> {
+        let mut state = self.lock();
+        if state.woken {
+            state.woken = false;
+            return Some(std::mem::take(&mut state.waiters));
+        }
+        if register && !state.waiters.iter().any(|w| w.will_wake(waker)) {
+            state.waiters.push(waker.clone());
+        }
+        None
+    }
+}
+
+impl Wake for InflightWaker {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        let waiters = {
+            let mut state = self.lock();
+            state.woken = true;
+            std::mem::take(&mut state.waiters)
+        };
+        for w in waiters {
+            w.wake();
+        }
+    }
+}
+
+struct InflightPackEntry {
+    fut: Option<OwnedPackOpenRawFuture>,
+    waker: Arc<InflightWaker>,
+}
+
+#[derive(Default)]
+struct AsyncPackCacheInner {
+    packs: HashMap<[u8; 16], CachedAsyncPack>,
+    inflight: HashMap<[u8; 16], InflightPackEntry>,
+}
+
 /// Thread-safe cache of opened external `.ctpk` packs shared across [`AsyncCetraReader`]
 /// and [`crate::AsyncArrowCetraReader`] instances.
 ///
 /// Manual privacy-safe `fmt::Debug` (logs `cached_packs_len` only, never paths or bytes).
 #[derive(Default)]
 pub struct AsyncPackCache {
-    packs: Mutex<HashMap<[u8; 16], CachedAsyncPack>>,
+    inner: Mutex<AsyncPackCacheInner>,
 }
 
 impl fmt::Debug for AsyncPackCache {
@@ -342,7 +433,7 @@ impl AsyncPackCache {
 
     /// Number of opened packs currently cached.
     pub fn len(&self) -> usize {
-        self.lock().len()
+        self.lock().packs.len()
     }
 
     /// Returns `true` when no packs are cached.
@@ -350,31 +441,72 @@ impl AsyncPackCache {
         self.len() == 0
     }
 
-    /// Drops all cached pack entries.
+    /// Drops all cached pack entries (leaving any in-flight single-flight opens intact).
     pub fn clear(&self) {
-        self.lock().clear();
+        self.lock().packs.clear();
     }
 
     /// Locks the pack cache. A poisoned lock still holds consistent entries (inserts are atomic), so
     /// the guard is recovered instead of panicking. Never hold the guard across an `.await`.
-    fn lock(&self) -> MutexGuard<'_, HashMap<[u8; 16], CachedAsyncPack>> {
-        self.packs
+    fn lock(&self) -> MutexGuard<'_, AsyncPackCacheInner> {
+        self.inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
 
+/// Owns the stolen future while `fut.as_mut().poll(&mut waker_cx)` runs on the stack.
+/// Normal `Ready`/`Pending` paths take `fut` back and disarm it. If `fut.poll()` panics and
+/// unwinds, `Drop` drops the panicked `fut` FIRST, then removes `inflight[pack_id]` (if
+/// matching `waker`), drops Lock A and Lock B, and wakes all drained waiters cleanly.
+struct PollStealGuard<'a> {
+    cache: &'a AsyncPackCache,
+    pack_id: [u8; 16],
+    waker: Arc<InflightWaker>,
+    fut: Option<OwnedPackOpenRawFuture>,
+    armed: bool,
+}
+
+impl Drop for PollStealGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        // Drop the panicked future BEFORE acquiring Lock A or waking any waiter.
+        drop(self.fut.take());
+        let waiters = {
+            let mut guard = self.cache.lock();
+            if guard
+                .inflight
+                .get(&self.pack_id)
+                .is_some_and(|e| Arc::ptr_eq(&e.waker, &self.waker))
+            {
+                guard.inflight.remove(&self.pack_id);
+            }
+            self.waker.take_waiters()
+        };
+        for w in waiters {
+            w.wake();
+        }
+    }
+}
+
 fn is_cached(cache: &AsyncPackCache, pack_id: [u8; 16]) -> bool {
-    cache.lock().contains_key(&pack_id)
+    cache.lock().packs.contains_key(&pack_id)
 }
 
 fn cached_opened(cache: &AsyncPackCache, pack_id: [u8; 16]) -> Option<OpenedPackToc> {
-    cache.lock().get(&pack_id).map(|entry| entry.opened.clone())
+    cache
+        .lock()
+        .packs
+        .get(&pack_id)
+        .map(|entry| entry.opened.clone())
 }
 
 fn cached_reader(cache: &AsyncPackCache, pack_id: [u8; 16]) -> Option<Arc<dyn AsyncRangeReader>> {
     cache
         .lock()
+        .packs
         .get(&pack_id)
         .map(|entry| Arc::clone(&entry.reader))
 }
@@ -570,67 +702,180 @@ where
     .await
 }
 
-/// Opens an external pack through `packs` and caches it. Returns `Ok(None)` when no resolver is
-/// configured or the pack is missing. Opens are only cached after their `pack_id` is verified,
-/// so a bad pack never poisons the cache.
+fn open_pack_raw_uncancellable(
+    pack_id: [u8; 16],
+    relative_path: String,
+    packs: Arc<dyn AsyncPackResolver>,
+    meta: Option<Arc<CetraFileMeta>>,
+) -> OwnedPackOpenRawFuture {
+    Box::pin(async move {
+        let hint = meta.as_deref().and_then(|m| m.pack_hint(pack_id));
+        let pack_reader = match packs
+            .open_pack_with_hint(pack_id, &relative_path, hint)
+            .await
+        {
+            Ok(reader) => reader,
+            Err(FormatError::MissingPack { .. }) => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        let tail_hint = pack_reader.cached_tail_len().or_else(|| {
+            hint.filter(|h| h.file_len == pack_reader.file_len())
+                .and_then(|h| {
+                    hinted_pack_tail_start(h)
+                        .and_then(|start| u32::try_from(h.file_len - start).ok())
+                })
+        });
+        let mut machine = Box::new(PackOpenMachine::new(
+            pack_reader.file_len(),
+            pack_reader.is_remote(),
+            tail_hint,
+        )?);
+        let opened = loop {
+            match machine.poll()? {
+                PackOpenStep::NeedRange(range) => {
+                    let bytes = pack_reader.read_range(range).await?;
+                    machine.feed(bytes)?;
+                }
+                PackOpenStep::Done(opened) => break opened,
+            }
+        };
+        if opened.toc.postscript.pack_id != pack_id {
+            return Err(FormatError::Corrupt {
+                reason: "pack_id header mismatch",
+            });
+        }
+        Ok(Some(CachedAsyncPack {
+            reader: pack_reader,
+            opened,
+        }))
+    })
+}
+
+/// Opens an external pack through `packs` and caches it via cooperative poll-stealing single-flight
+/// deduplication. Returns `Ok(None)` when no resolver is configured or the pack is missing. Opens
+/// are only cached after their `pack_id` is verified, so a bad pack never poisons the cache.
 async fn open_pack_async(
     pack_id: [u8; 16],
     relative_path: &str,
-    packs: Option<&dyn AsyncPackResolver>,
+    packs: Option<&Arc<dyn AsyncPackResolver>>,
     pack_cache: &AsyncPackCache,
-    meta: Option<&CetraFileMeta>,
+    meta: Option<&Arc<CetraFileMeta>>,
     cancel: Option<&Arc<dyn CancelFlag>>,
 ) -> Result<Option<OpenedPackToc>, FormatError> {
-    if let Some(opened) = cached_opened(pack_cache, pack_id) {
-        return Ok(Some(opened));
-    }
-    let Some(packs) = packs else {
-        return Ok(None);
-    };
-    let hint = meta.and_then(|m| m.pack_hint(pack_id));
-    let pack_reader = match packs
-        .open_pack_with_hint(pack_id, relative_path, hint)
-        .await
-    {
-        Ok(reader) => reader,
-        Err(FormatError::MissingPack { .. }) => return Ok(None),
-        Err(err) => return Err(err),
-    };
-    check_cancel(cancel)?;
-    let tail_hint = pack_reader.cached_tail_len().or_else(|| {
-        hint.filter(|h| h.file_len == pack_reader.file_len())
-            .and_then(|h| {
-                hinted_pack_tail_start(h).and_then(|start| u32::try_from(h.file_len - start).ok())
-            })
-    });
-    let mut machine = Box::new(PackOpenMachine::new(
-        pack_reader.file_len(),
-        pack_reader.is_remote(),
-        tail_hint,
-    )?);
-    let opened = loop {
-        match machine.poll()? {
-            PackOpenStep::NeedRange(range) => {
-                let bytes = pack_reader.read_range(range).await?;
-                check_cancel(cancel)?;
-                machine.feed(bytes)?;
-            }
-            PackOpenStep::Done(opened) => break opened,
+    std::future::poll_fn(move |cx| {
+        if cancel.is_some_and(|c| c.is_cancelled()) {
+            return Poll::Ready(Err(FormatError::Cancelled));
         }
-    };
-    if opened.toc.postscript.pack_id != pack_id {
-        return Err(FormatError::Corrupt {
-            reason: "pack_id header mismatch",
-        });
-    }
-    // Keep the first winning entry when two opens race, so an existing cache entry is never
-    // replaced.
-    let mut cache = pack_cache.lock();
-    let entry = cache.entry(pack_id).or_insert_with(|| CachedAsyncPack {
-        reader: pack_reader,
-        opened: opened.clone(),
-    });
-    Ok(Some(entry.opened.clone()))
+        let mut guard = pack_cache.lock();
+        if let Some(entry) = guard.packs.get(&pack_id) {
+            return Poll::Ready(Ok(Some(entry.opened.clone())));
+        }
+        let entry = match guard.inflight.entry(pack_id) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => {
+                let Some(packs) = packs else {
+                    return Poll::Ready(Ok(None));
+                };
+                e.insert(InflightPackEntry {
+                    fut: Some(open_pack_raw_uncancellable(
+                        pack_id,
+                        relative_path.to_owned(),
+                        Arc::clone(packs),
+                        meta.cloned(),
+                    )),
+                    waker: Arc::new(InflightWaker::new()),
+                })
+            }
+        };
+        if let Some(fut) = entry.fut.take() {
+            let waker = Arc::clone(&entry.waker);
+            waker.clear_woken();
+            drop(guard);
+            let shared_waker = Waker::from(Arc::clone(&waker));
+            let mut waker_cx = Context::from_waker(&shared_waker);
+            let mut steal_guard = PollStealGuard {
+                cache: pack_cache,
+                pack_id,
+                waker: Arc::clone(&waker),
+                fut: Some(fut),
+                armed: true,
+            };
+            let Some(fut_ref) = steal_guard.fut.as_mut() else {
+                steal_guard.armed = false;
+                return Poll::Ready(Err(FormatError::Corrupt {
+                    reason: "missing stolen pack open future",
+                }));
+            };
+            let poll_res = fut_ref.as_mut().poll(&mut waker_cx);
+            steal_guard.armed = false;
+            let mut fut = steal_guard.fut.take();
+            match poll_res {
+                Poll::Ready(res) => {
+                    drop(fut);
+                    let (waiters, out) = {
+                        let mut guard = pack_cache.lock();
+                        let out = match res {
+                            Ok(Some(cached)) => {
+                                let entry = guard.packs.entry(pack_id).or_insert(cached);
+                                Ok(Some(entry.opened.clone()))
+                            }
+                            Ok(None) => Ok(None),
+                            Err(err) => Err(err),
+                        };
+                        if guard
+                            .inflight
+                            .get(&pack_id)
+                            .is_some_and(|e| Arc::ptr_eq(&e.waker, &waker))
+                        {
+                            guard.inflight.remove(&pack_id);
+                        }
+                        (waker.take_waiters(), out)
+                    };
+                    for w in waiters {
+                        w.wake();
+                    }
+                    if cancel.is_some_and(|c| c.is_cancelled()) {
+                        Poll::Ready(Err(FormatError::Cancelled))
+                    } else {
+                        Poll::Ready(out)
+                    }
+                }
+                Poll::Pending => {
+                    let cancelled_mid_poll = cancel.is_some_and(|c| c.is_cancelled());
+                    let woken_waiters = {
+                        let mut guard = pack_cache.lock();
+                        if let Some(entry) = guard.inflight.get_mut(&pack_id)
+                            && Arc::ptr_eq(&entry.waker, &waker)
+                        {
+                            entry.fut = fut.take();
+                        }
+                        waker.on_pending(cx.waker(), !cancelled_mid_poll)
+                    };
+                    drop(fut);
+                    if let Some(waiters) = woken_waiters {
+                        for w in waiters {
+                            w.wake();
+                        }
+                        if cancelled_mid_poll {
+                            Poll::Ready(Err(FormatError::Cancelled))
+                        } else {
+                            cx.waker().wake_by_ref();
+                            Poll::Pending
+                        }
+                    } else if cancelled_mid_poll {
+                        Poll::Ready(Err(FormatError::Cancelled))
+                    } else {
+                        Poll::Pending
+                    }
+                }
+            }
+        } else {
+            entry.waker.register_waker(cx.waker());
+            drop(guard);
+            Poll::Pending
+        }
+    })
+    .await
 }
 
 /// Fetches `ranges` from `target`. An external pack is read through its cached reader, which
@@ -802,9 +1047,9 @@ fn spawn_open_pack_owned(
         open_pack_async(
             pack_id,
             &relative_path,
-            Some(packs.as_ref()),
+            Some(&packs),
             pack_cache.as_ref(),
-            meta.as_deref(),
+            meta.as_ref(),
             None,
         )
         .await
@@ -840,9 +1085,9 @@ async fn await_cancellable_pack_open(
 async fn open_or_adopt_pack_async(
     req: &PackOpenRequest,
     adopted: Option<OwnedPackOpenFuture>,
-    packs: Option<&dyn AsyncPackResolver>,
+    packs: Option<&Arc<dyn AsyncPackResolver>>,
     pack_cache: &AsyncPackCache,
-    meta: Option<&CetraFileMeta>,
+    meta: Option<&Arc<CetraFileMeta>>,
     cancel: Option<&Arc<dyn CancelFlag>>,
 ) -> Result<Option<OpenedPackToc>, FormatError> {
     if let Some(opened) = cached_opened(pack_cache, req.pack_id) {
@@ -870,9 +1115,9 @@ async fn open_or_adopt_pack_async(
 /// order. Missing packs map to `Ok(None)` and do not abort sibling opens; other errors fail fast.
 async fn open_packs_async<'a>(
     packs_to_open: &'a [PackOpenRequest],
-    packs: Option<&'a dyn AsyncPackResolver>,
+    packs: Option<&'a Arc<dyn AsyncPackResolver>>,
     pack_cache: &'a AsyncPackCache,
-    meta: Option<&'a CetraFileMeta>,
+    meta: Option<&'a Arc<CetraFileMeta>>,
     pending_prefetches: &mut PendingPrefetches,
     cancel: Option<&'a Arc<dyn CancelFlag>>,
 ) -> Result<Vec<PackOpenResult>, FormatError> {
@@ -1028,9 +1273,9 @@ async fn fulfill(
             let open_res = if lookahead.is_none() {
                 open_packs_async(
                     &to_open,
-                    packs.map(|p| p.as_ref()),
+                    packs,
                     pack_cache,
-                    meta.map(|m| m.as_ref()),
+                    meta,
                     pending_prefetches,
                     cancel,
                 )
@@ -1038,9 +1283,9 @@ async fn fulfill(
             } else {
                 let mut open_fut = Box::pin(open_packs_async(
                     &to_open,
-                    packs.map(|p| p.as_ref()),
+                    packs,
                     pack_cache,
-                    meta.map(|m| m.as_ref()),
+                    meta,
                     pending_prefetches,
                     cancel,
                 ));
@@ -1289,6 +1534,51 @@ impl AsyncCetraReader {
             retained_tail,
             pack_cache,
         })
+    }
+
+    /// Opens multiple `.cetra` files concurrently (bounded by `max_concurrency`, clamped `>= 1`),
+    /// sharing `pack_cache` across all opened readers and returning them in exact input order.
+    pub async fn open_many_with_pack_cache(
+        readers: Vec<Arc<dyn AsyncRangeReader>>,
+        packs: Option<Arc<dyn AsyncPackResolver>>,
+        tail_hint: Option<u32>,
+        pack_cache: Arc<AsyncPackCache>,
+        max_concurrency: usize,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+    ) -> Result<Vec<Self>, FormatError> {
+        let tasks: Vec<_> = readers
+            .into_iter()
+            .map(|reader| {
+                let packs = packs.clone();
+                let pack_cache = Arc::clone(&pack_cache);
+                move || -> BoxFuture<'_, Result<Self, FormatError>> {
+                    Box::pin(Self::open_with_pack_cache(
+                        reader, packs, tail_hint, pack_cache,
+                    ))
+                }
+            })
+            .collect();
+        run_bounded_concurrent(tasks, max_concurrency.max(1), cancel).await
+    }
+
+    /// Scans `readers` concurrently (bounded by `max_concurrency`, clamped `>= 1`) with `req`,
+    /// returning per-file `Vec<DecodedBatch>` results in exact input reader order.
+    pub async fn scan_many(
+        readers: &[Self],
+        req: ScanRequest,
+        max_concurrency: usize,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+    ) -> Result<Vec<Vec<DecodedBatch>>, FormatError> {
+        let tasks: Vec<_> = readers
+            .iter()
+            .map(|reader| {
+                let req = req.clone();
+                move || -> BoxFuture<'_, Result<Vec<DecodedBatch>, FormatError>> {
+                    Box::pin(reader.scan_with_hooks(req, cancel, None))
+                }
+            })
+            .collect();
+        run_bounded_concurrent(tasks, max_concurrency.max(1), cancel).await
     }
 
     /// The shared external pack cache used by this reader.
@@ -2698,7 +2988,7 @@ mod tests {
         let bufs = &responses[0].1;
         assert_eq!(&bufs[0][..], &fx.bytes[1..3]);
         assert_eq!(&bufs[1][..], &fx.bytes[10..12]);
-        assert!(cache.lock().contains_key(&PACK_ID));
+        assert!(cache.lock().packs.contains_key(&PACK_ID));
     }
 
     /// The budget admits the first batch but not the second. The failing call rolls back to the
@@ -3674,6 +3964,7 @@ mod tests {
                 relative_path: "p2.ctpk".to_owned(),
             },
         ];
+        let packs: Arc<dyn AsyncPackResolver> = Arc::new(packs);
         let cache = AsyncPackCache::new();
         let mut pending = PendingPrefetches::default();
         let opened = open_packs_async(&reqs, Some(&packs), &cache, None, &mut pending, None)
@@ -3742,16 +4033,9 @@ mod tests {
                 relative_path: "p1.ctpk".to_owned(),
             },
         ];
-        open_packs_async(
-            &open_reqs,
-            Some(packs.as_ref()),
-            &cache,
-            None,
-            &mut pending,
-            None,
-        )
-        .await
-        .unwrap();
+        open_packs_async(&open_reqs, Some(&packs), &cache, None, &mut pending, None)
+            .await
+            .unwrap();
         peak_in_flight.store(0, Ordering::SeqCst);
 
         let reqs = vec![
@@ -3863,7 +4147,7 @@ mod tests {
     #[cfg(feature = "write")]
     struct PendingGate {
         released: AtomicBool,
-        waker: Mutex<Option<std::task::Waker>>,
+        waker: Mutex<Option<Waker>>,
     }
 
     #[cfg(feature = "write")]
@@ -4037,7 +4321,7 @@ mod tests {
         let open_reqs = [pack_req];
         let mut open_fut = std::pin::pin!(open_packs_async(
             &open_reqs,
-            Some(packs.as_ref()),
+            Some(&packs),
             &cache,
             None,
             &mut pending,
@@ -4117,7 +4401,7 @@ mod tests {
         let opened = {
             let mut open_fut = std::pin::pin!(open_packs_async(
                 &open_reqs,
-                Some(packs.as_ref()),
+                Some(&packs),
                 &cache,
                 None,
                 &mut pending,
@@ -4193,7 +4477,7 @@ mod tests {
         let open_reqs = [pack_req];
         let mut open_fut = std::pin::pin!(open_packs_async(
             &open_reqs,
-            Some(packs.as_ref()),
+            Some(&packs),
             &cache,
             None,
             &mut pending,
@@ -4267,7 +4551,7 @@ mod tests {
             let open_reqs = [pack_req];
             let mut open_fut = std::pin::pin!(open_packs_async(
                 &open_reqs,
-                Some(packs.as_ref()),
+                Some(&packs),
                 &cache,
                 None,
                 &mut pending,
@@ -4783,5 +5067,635 @@ mod tests {
             2,
             "cancelled lookahead must never fall back to a retry read"
         );
+    }
+
+    #[cfg(feature = "write")]
+    struct FlagWaker(AtomicBool);
+
+    #[cfg(feature = "write")]
+    impl Wake for FlagWaker {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[cfg(feature = "write")]
+    struct YieldingHintCountingPacks {
+        inner: AsyncInMemoryPackResolver,
+        open_hint_calls: AtomicUsize,
+        yields: usize,
+    }
+
+    #[cfg(feature = "write")]
+    impl AsyncPackResolver for YieldingHintCountingPacks {
+        fn open_pack<'a>(
+            &'a self,
+            pack_id: [u8; 16],
+            relative_path: &'a str,
+        ) -> BoxFuture<'a, Result<Arc<dyn AsyncRangeReader>, FormatError>> {
+            self.inner.open_pack(pack_id, relative_path)
+        }
+
+        fn open_pack_with_hint<'a>(
+            &'a self,
+            pack_id: [u8; 16],
+            relative_path: &'a str,
+            hint: Option<&'a crate::format::ExternalPackHint>,
+        ) -> BoxFuture<'a, Result<Arc<dyn AsyncRangeReader>, FormatError>> {
+            self.open_hint_calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                YieldN(self.yields).await;
+                self.inner
+                    .open_pack_with_hint(pack_id, relative_path, hint)
+                    .await
+            })
+        }
+    }
+
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn async_pack_cache_single_flight_dedups_concurrent_opens() {
+        let fx = fixture(Some(PACK_ID));
+        let mut inner = AsyncInMemoryPackResolver::new();
+        inner.insert_bytes(PACK_ID, fx.pack.unwrap().1);
+        let counting = Arc::new(YieldingHintCountingPacks {
+            inner,
+            open_hint_calls: AtomicUsize::new(0),
+            yields: 2,
+        });
+        let packs: Arc<dyn AsyncPackResolver> = Arc::clone(&counting) as Arc<dyn AsyncPackResolver>;
+        let cache = Arc::new(AsyncPackCache::new());
+
+        let tasks: Vec<_> = (0..4)
+            .map(|_| {
+                let packs = Arc::clone(&packs);
+                let cache = Arc::clone(&cache);
+                move || -> BoxFuture<'_, Result<Option<OpenedPackToc>, FormatError>> {
+                    Box::pin(async move {
+                        open_pack_async(PACK_ID, "shared.ctpk", Some(&packs), &cache, None, None)
+                            .await
+                    })
+                }
+            })
+            .collect();
+
+        let opened = run_bounded_concurrent(tasks, 4, None).await.unwrap();
+        assert_eq!(opened.len(), 4);
+        for item in opened {
+            let toc = item.expect("pack must open");
+            assert_eq!(toc.toc.postscript.pack_id, PACK_ID);
+        }
+        assert_eq!(counting.open_hint_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(cache.len(), 1);
+    }
+
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn async_pack_cache_poll_stealing_survives_parked_prefetch_and_cancel() {
+        // 1. Stream 1 starts a speculative open via `YieldingEventPackResolver`, gets polled once,
+        //    and parks (stops being polled). Stream 2 steals `fut` and completes cleanly.
+        let fx = fixture(Some(PACK_ID));
+        let pack_bytes = fx.pack.unwrap().1;
+        let mut inner = AsyncInMemoryPackResolver::new();
+        inner.insert_bytes(PACK_ID, pack_bytes.clone());
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let packs: Arc<dyn AsyncPackResolver> = Arc::new(YieldingEventPackResolver {
+            inner,
+            events: Arc::clone(&events),
+            open_yields: 3,
+        });
+        let cache = Arc::new(AsyncPackCache::new());
+
+        let mut fut1 = Box::pin(open_pack_async(
+            PACK_ID,
+            "p.ctpk",
+            Some(&packs),
+            &cache,
+            None,
+            None,
+        ));
+        let flag1 = Arc::new(FlagWaker(AtomicBool::new(false)));
+        let waker1 = Waker::from(Arc::clone(&flag1));
+        let mut cx1 = Context::from_waker(&waker1);
+        assert!(fut1.as_mut().poll(&mut cx1).is_pending());
+        // `fut1` is now parked; do NOT poll `fut1` again until after `fut2` finishes.
+
+        let opened2 = open_pack_async(PACK_ID, "p.ctpk", Some(&packs), &cache, None, None)
+            .await
+            .unwrap()
+            .expect("stream 2 must steal and open pack");
+        assert_eq!(opened2.toc.postscript.pack_id, PACK_ID);
+
+        let evs = events.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        assert_eq!(
+            evs.iter().filter(|e| **e == "pack_open_start").count(),
+            1,
+            "expected exactly 1 underlying pack open start: {evs:?}"
+        );
+        assert_eq!(
+            evs.iter().filter(|e| **e == "pack_open_done").count(),
+            1,
+            "expected exactly 1 underlying pack open done: {evs:?}"
+        );
+        assert!(flag1.0.load(Ordering::SeqCst));
+        assert!(matches!(
+            fut1.as_mut().poll(&mut cx1),
+            Poll::Ready(Ok(Some(toc))) if toc.toc.postscript.pack_id == PACK_ID
+        ));
+
+        // 2. Cancelling Poller 1 mid-poll restores `fut` cleanly without registering a dead
+        //    waker, and Follower 2 steals and completes with 1 underlying open.
+        let mut inner = AsyncInMemoryPackResolver::new();
+        inner.insert_bytes(PACK_ID, pack_bytes);
+        let gate = PendingGate::new();
+        let resolver = Arc::new(GatedPackResolver {
+            inner,
+            gate: Arc::clone(&gate),
+            open_pack_calls: AtomicUsize::new(0),
+            fail_first_attempt: false,
+        });
+        let packs: Arc<dyn AsyncPackResolver> = Arc::clone(&resolver) as Arc<dyn AsyncPackResolver>;
+        let cache = Arc::new(AsyncPackCache::new());
+
+        let cancel1: Arc<dyn CancelFlag> = Arc::new(CancelAfter {
+            polls: AtomicUsize::new(0),
+            after: 1,
+        });
+        let err = open_pack_async(
+            PACK_ID,
+            "p.ctpk",
+            Some(&packs),
+            &cache,
+            None,
+            Some(&cancel1),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, FormatError::Cancelled));
+        assert!(cache.is_empty());
+        assert_eq!(resolver.open_pack_calls.load(Ordering::SeqCst), 1);
+
+        let mut fut2 = std::pin::pin!(open_pack_async(
+            PACK_ID,
+            "p.ctpk",
+            Some(&packs),
+            &cache,
+            None,
+            None,
+        ));
+        let mut released = false;
+        let opened2 = std::future::poll_fn(|cx| match fut2.as_mut().poll(cx) {
+            Poll::Ready(res) => Poll::Ready(res),
+            Poll::Pending => {
+                if !released {
+                    released = true;
+                    gate.release();
+                }
+                Poll::Pending
+            }
+        })
+        .await
+        .unwrap()
+        .expect("follower 2 must complete after poller 1 mid-poll cancel");
+        assert_eq!(opened2.toc.postscript.pack_id, PACK_ID);
+        assert_eq!(resolver.open_pack_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(cache.len(), 1);
+    }
+
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn async_pack_cache_abba_two_pack_no_deadlock() {
+        let p = [0x61; 16];
+        let q = [0x62; 16];
+        let mut inner = AsyncInMemoryPackResolver::new();
+        inner.insert_bytes(p, fixture(Some(p)).pack.unwrap().1);
+        inner.insert_bytes(q, fixture(Some(q)).pack.unwrap().1);
+        let counting = Arc::new(YieldingHintCountingPacks {
+            inner,
+            open_hint_calls: AtomicUsize::new(0),
+            yields: 2,
+        });
+        let packs: Arc<dyn AsyncPackResolver> = Arc::clone(&counting) as Arc<dyn AsyncPackResolver>;
+        let cache = Arc::new(AsyncPackCache::new());
+
+        let mut prefetches_a = PendingPrefetches::default();
+        enqueue_prefetch_packs(
+            Some(&packs),
+            &cache,
+            None,
+            vec![PackOpenRequest {
+                pack_id: p,
+                relative_path: "p.ctpk".to_owned(),
+            }],
+            &mut prefetches_a,
+        );
+        let mut prefetches_b = PendingPrefetches::default();
+        enqueue_prefetch_packs(
+            Some(&packs),
+            &cache,
+            None,
+            vec![PackOpenRequest {
+                pack_id: q,
+                relative_path: "q.ctpk".to_owned(),
+            }],
+            &mut prefetches_b,
+        );
+
+        // Poll both prefetches once so each task parks one pack open in `PendingPrefetches`.
+        poll_background_once(&mut prefetches_a, &mut None).await;
+        poll_background_once(&mut prefetches_b, &mut None).await;
+
+        let req_a = [
+            PackOpenRequest {
+                pack_id: q,
+                relative_path: "q.ctpk".to_owned(),
+            },
+            PackOpenRequest {
+                pack_id: p,
+                relative_path: "p.ctpk".to_owned(),
+            },
+        ];
+        let req_b = [
+            PackOpenRequest {
+                pack_id: p,
+                relative_path: "p.ctpk".to_owned(),
+            },
+            PackOpenRequest {
+                pack_id: q,
+                relative_path: "q.ctpk".to_owned(),
+            },
+        ];
+
+        let (res_a, res_b) = tokio::join!(
+            open_packs_async(&req_a, Some(&packs), &cache, None, &mut prefetches_a, None),
+            open_packs_async(&req_b, Some(&packs), &cache, None, &mut prefetches_b, None),
+        );
+        let res_a = res_a.unwrap();
+        let res_b = res_b.unwrap();
+        assert_eq!(res_a[0].0, q);
+        assert_eq!(res_a[1].0, p);
+        assert_eq!(res_b[0].0, p);
+        assert_eq!(res_b[1].0, q);
+        assert!(res_a.iter().all(|(_, toc)| toc.is_some()));
+        assert!(res_b.iter().all(|(_, toc)| toc.is_some()));
+        assert_eq!(counting.open_hint_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(cache.len(), 2);
+    }
+
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn async_pack_cache_panic_in_poll_cleans_up_and_wakes_waiter() {
+        struct PanicOncePacks {
+            inner: AsyncInMemoryPackResolver,
+            attempts: AtomicUsize,
+            in_poll: Arc<AtomicBool>,
+            waiter_registered: Arc<AtomicBool>,
+        }
+
+        impl AsyncPackResolver for PanicOncePacks {
+            fn open_pack<'a>(
+                &'a self,
+                pack_id: [u8; 16],
+                relative_path: &'a str,
+            ) -> BoxFuture<'a, Result<Arc<dyn AsyncRangeReader>, FormatError>> {
+                let attempt = self.attempts.fetch_add(1, Ordering::SeqCst) + 1;
+                if attempt == 1 {
+                    let in_poll = Arc::clone(&self.in_poll);
+                    let waiter_registered = Arc::clone(&self.waiter_registered);
+                    return Box::pin(std::future::poll_fn(move |_cx| {
+                        in_poll.store(true, Ordering::SeqCst);
+                        while !waiter_registered.load(Ordering::SeqCst) {
+                            std::thread::yield_now();
+                        }
+                        panic!("injected pack open panic");
+                    }));
+                }
+                self.inner.open_pack(pack_id, relative_path)
+            }
+        }
+
+        let fx = fixture(Some(PACK_ID));
+        let mut inner = AsyncInMemoryPackResolver::new();
+        inner.insert_bytes(PACK_ID, fx.pack.unwrap().1);
+        let in_poll = Arc::new(AtomicBool::new(false));
+        let waiter_registered = Arc::new(AtomicBool::new(false));
+        let resolver = Arc::new(PanicOncePacks {
+            inner,
+            attempts: AtomicUsize::new(0),
+            in_poll: Arc::clone(&in_poll),
+            waiter_registered: Arc::clone(&waiter_registered),
+        });
+        let packs: Arc<dyn AsyncPackResolver> = Arc::clone(&resolver) as Arc<dyn AsyncPackResolver>;
+        let cache = Arc::new(AsyncPackCache::new());
+
+        let packs2 = Arc::clone(&packs);
+        let cache2 = Arc::clone(&cache);
+        let in_poll2 = Arc::clone(&in_poll);
+        let waiter_registered2 = Arc::clone(&waiter_registered);
+        let waiter_woken = Arc::new(FlagWaker(AtomicBool::new(false)));
+        let waiter_woken2 = Arc::clone(&waiter_woken);
+        let handle = std::thread::spawn(move || {
+            while !in_poll2.load(Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+            let mut fut2 = Box::pin(async move {
+                open_pack_async(PACK_ID, "p.ctpk", Some(&packs2), &cache2, None, None).await
+            });
+            let waker2 = Waker::from(waiter_woken2);
+            let mut cx2 = Context::from_waker(&waker2);
+            assert!(fut2.as_mut().poll(&mut cx2).is_pending());
+            waiter_registered2.store(true, Ordering::SeqCst);
+            fut2
+        });
+
+        let panic_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut fut1 = Box::pin(open_pack_async(
+                PACK_ID,
+                "p.ctpk",
+                Some(&packs),
+                &cache,
+                None,
+                None,
+            ));
+            let waker1 = Waker::from(Arc::new(FlagWaker(AtomicBool::new(false))));
+            let mut cx1 = Context::from_waker(&waker1);
+            let _ = fut1.as_mut().poll(&mut cx1);
+        }));
+        assert!(panic_res.is_err());
+
+        let fut2 = handle.join().unwrap();
+        assert!(
+            waiter_woken.0.load(Ordering::SeqCst),
+            "PollStealGuard must wake registered waiter when fut.poll panics"
+        );
+        assert!(cache.is_empty());
+
+        let opened2 = fut2
+            .await
+            .unwrap()
+            .expect("second caller must retry cleanly without poisoned state");
+        assert_eq!(opened2.toc.postscript.pack_id, PACK_ID);
+        assert_eq!(resolver.attempts.load(Ordering::SeqCst), 2);
+        assert_eq!(cache.len(), 1);
+    }
+
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn async_pack_cache_clear_leaves_inflight_intact() {
+        let other_id = [0x71; 16];
+        let mut inner = AsyncInMemoryPackResolver::new();
+        inner.insert_bytes(other_id, fixture(Some(other_id)).pack.unwrap().1);
+        inner.insert_bytes(PACK_ID, fixture(Some(PACK_ID)).pack.unwrap().1);
+        let gate = PendingGate::new();
+        let resolver = Arc::new(GatedPackResolver {
+            inner,
+            gate: Arc::clone(&gate),
+            open_pack_calls: AtomicUsize::new(0),
+            fail_first_attempt: false,
+        });
+        let packs: Arc<dyn AsyncPackResolver> = Arc::clone(&resolver) as Arc<dyn AsyncPackResolver>;
+        let cache = Arc::new(AsyncPackCache::new());
+
+        // Cache `other_id` first so `clear()` actually clears `packs` while `PACK_ID` is inflight.
+        gate.release();
+        let other = open_pack_async(other_id, "other.ctpk", Some(&packs), &cache, None, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(other.toc.postscript.pack_id, other_id);
+        assert_eq!(cache.len(), 1);
+
+        let gate2 = PendingGate::new();
+        let mut inner2 = AsyncInMemoryPackResolver::new();
+        inner2.insert_bytes(PACK_ID, fixture(Some(PACK_ID)).pack.unwrap().1);
+        let resolver2 = Arc::new(GatedPackResolver {
+            inner: inner2,
+            gate: Arc::clone(&gate2),
+            open_pack_calls: AtomicUsize::new(0),
+            fail_first_attempt: false,
+        });
+        let packs2: Arc<dyn AsyncPackResolver> =
+            Arc::clone(&resolver2) as Arc<dyn AsyncPackResolver>;
+
+        let mut fut1 = Box::pin(open_pack_async(
+            PACK_ID,
+            "p.ctpk",
+            Some(&packs2),
+            &cache,
+            None,
+            None,
+        ));
+        let waker1 = Waker::from(Arc::new(FlagWaker(AtomicBool::new(false))));
+        let mut cx1 = Context::from_waker(&waker1);
+        assert!(fut1.as_mut().poll(&mut cx1).is_pending());
+        assert_eq!(resolver2.open_pack_calls.load(Ordering::SeqCst), 1);
+
+        // Clearing the cache removes `other_id` from `packs` but leaves `PACK_ID` in-flight.
+        cache.clear();
+        assert!(cache.is_empty());
+
+        let mut fut2 = Box::pin(open_pack_async(
+            PACK_ID,
+            "p.ctpk",
+            Some(&packs2),
+            &cache,
+            None,
+            None,
+        ));
+        let mut released = false;
+        let (r1, r2) = std::future::poll_fn(|cx| {
+            let p1 = fut1.as_mut().poll(cx);
+            let p2 = fut2.as_mut().poll(cx);
+            if !released {
+                released = true;
+                gate2.release();
+            }
+            match (p1, p2) {
+                (Poll::Ready(a), Poll::Ready(b)) => Poll::Ready((a, b)),
+                _ => Poll::Pending,
+            }
+        })
+        .await;
+        assert_eq!(r1.unwrap().unwrap().toc.postscript.pack_id, PACK_ID);
+        assert_eq!(r2.unwrap().unwrap().toc.postscript.pack_id, PACK_ID);
+        assert_eq!(resolver2.open_pack_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(cache.len(), 1);
+        assert!(is_cached(&cache, PACK_ID));
+    }
+
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn async_cetra_reader_open_many_and_scan_many_preserve_order_and_dedup_shared_pack() {
+        use crate::writer::test_spans_write_options;
+        use crate::{
+            CetraWriter, ChunkPackBuilder, DecodedColumn, DecodedFlat, DecodedFlatColumn,
+            FormatField, FormatSchema, PackWriteOptions, PhysicalType, TimeUnit, Utf8Buffer,
+            WriteProfile,
+        };
+        use std::io::Cursor;
+
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("start_time", PhysicalType::timestamp_utc(), false),
+            FormatField::new("input", PhysicalType::Utf8, false),
+        ])
+        .unwrap();
+        let make_batch = |offset: usize, count: usize| {
+            let starts: Vec<i64> = (0..count)
+                .map(|i| 10_000 + (offset + i) as i64 * 100)
+                .collect();
+            let filler = "p".repeat(2_000);
+            let inputs: Vec<String> = (0..count)
+                .map(|i| format!("file_row_{}_{filler}", offset + i))
+                .collect();
+            DecodedBatch::try_new_all(
+                Arc::clone(&schema),
+                vec![
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::Timestamp {
+                                values: starts,
+                                unit: TimeUnit::Nanosecond,
+                                tz: Some("UTC".to_owned()),
+                            },
+                            None,
+                        )
+                        .unwrap(),
+                    ),
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::Utf8(
+                                Utf8Buffer::try_from_slices(inputs.iter().map(String::as_str))
+                                    .unwrap(),
+                            ),
+                            None,
+                        )
+                        .unwrap(),
+                    ),
+                ],
+                count,
+            )
+            .unwrap()
+        };
+
+        let mut pb = ChunkPackBuilder::new_streaming(
+            PACK_ID,
+            PackWriteOptions {
+                target_frame_raw_bytes: 32 * 1024,
+                ..PackWriteOptions::default()
+            },
+            Cursor::new(Vec::new()),
+        )
+        .unwrap();
+        let mut opts = test_spans_write_options(WriteProfile::L1Compact);
+        opts.sort_cols = vec![0];
+        opts.row_group_size = 64;
+        opts.mini_block_size = 32;
+        opts.pack_id = Some(PACK_ID);
+
+        let counts = [25usize, 40, 15, 50];
+        let mut offsets = Vec::with_capacity(counts.len());
+        let mut acc = 0usize;
+        for &c in &counts {
+            offsets.push(acc);
+            acc += c;
+        }
+        let mut file_bytes = Vec::with_capacity(counts.len());
+        for (&offset, &count) in offsets.iter().zip(counts.iter()) {
+            let mut buf = Vec::new();
+            let mut w = CetraWriter::new(
+                Cursor::new(&mut buf),
+                Arc::clone(&schema),
+                opts.clone(),
+                Some(&mut pb),
+            )
+            .unwrap();
+            w.write_batch(&make_batch(offset, count)).unwrap();
+            w.finish().unwrap();
+            file_bytes.push(buf);
+        }
+        let (pack_cursor, _) = pb.finish_into_inner().unwrap();
+        let pack_bytes = pack_cursor.into_inner();
+
+        let mut inner_packs = AsyncInMemoryPackResolver::new();
+        inner_packs.insert_bytes(PACK_ID, pack_bytes);
+        let counting_packs = Arc::new(YieldingHintCountingPacks {
+            inner: inner_packs,
+            open_hint_calls: AtomicUsize::new(0),
+            yields: 2,
+        });
+        let packs_dyn: Arc<dyn AsyncPackResolver> = counting_packs.clone();
+        let pack_cache = Arc::new(AsyncPackCache::new());
+
+        let readers: Vec<Arc<dyn AsyncRangeReader>> = file_bytes
+            .iter()
+            .map(|bytes| {
+                Arc::new(YieldingReader {
+                    inner: AsyncSliceReader::new(bytes.clone()).with_remote_hint(true),
+                    yields: 1,
+                }) as Arc<dyn AsyncRangeReader>
+            })
+            .collect();
+
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            assert_send(AsyncCetraReader::open_many_with_pack_cache(
+                readers.clone(),
+                Some(Arc::clone(&packs_dyn)),
+                None,
+                Arc::clone(&pack_cache),
+                4,
+                None,
+            ));
+        }
+
+        let opened_readers = AsyncCetraReader::open_many_with_pack_cache(
+            readers,
+            Some(Arc::clone(&packs_dyn)),
+            None,
+            Arc::clone(&pack_cache),
+            4,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(opened_readers.len(), 4);
+        for (idx, reader) in opened_readers.iter().enumerate() {
+            assert_eq!(reader.meta().postscript.row_count, counts[idx] as u64);
+            assert_eq!(reader.meta().file_len, file_bytes[idx].len() as u64);
+        }
+
+        let req = ScanRequest {
+            projection: Some(vec![0, 1]),
+            ..ScanRequest::default()
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        assert_send(AsyncCetraReader::scan_many(
+            &opened_readers,
+            req.clone(),
+            4,
+            None,
+        ));
+
+        let many_batches = AsyncCetraReader::scan_many(&opened_readers, req.clone(), 4, None)
+            .await
+            .unwrap();
+        assert_eq!(many_batches.len(), 4);
+        assert_eq!(
+            counting_packs.open_hint_calls.load(Ordering::SeqCst),
+            1,
+            "4 concurrent scans sharing 1 pack must issue exactly 1 external pack open"
+        );
+        assert_eq!(pack_cache.len(), 1);
+
+        for (idx, (got, reader)) in many_batches.iter().zip(opened_readers.iter()).enumerate() {
+            let seq = reader.scan(req.clone()).await.unwrap();
+            let got_rows = rows(got);
+            assert_eq!(got_rows.len(), counts[idx]);
+            assert_eq!(got_rows, rows(&seq));
+        }
     }
 }
