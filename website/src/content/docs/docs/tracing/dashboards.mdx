@@ -7,6 +7,8 @@ import Screenshot from "../../../../components/Screenshot.astro";
 import { Aside } from "@astrojs/starlight/components";
 import dashboardCustom from "../../../../assets/screenshots/dashboard-custom.png";
 import dashboardOverview from "../../../../assets/screenshots/dashboard-overview.png";
+import dashboardTemplateCost from "../../../../assets/screenshots/dashboard-template-cost.png";
+import dashboardTemplateLatency from "../../../../assets/screenshots/dashboard-template-latency.png";
 
 Open **Dashboard** (`g` then `d`) for live project metrics — volume, error rates, p95 latency, `TTFT`, evaluation scores, and USD spend — with click-to-drill-down straight into the underlying traces.
 
@@ -19,28 +21,37 @@ Every project starts with a ready-to-use **Overview** dashboard. Members can edi
 The top toolbar scopes every widget simultaneously:
 
 - **Time range & Filter bar:** pick a preset or custom interval and filter with any `traces` [Filter DSL](/docs/tracing/search-and-filters/) expression (propagates automatically to `spans` and `scores` widgets).
-- **Group by:** slice the dashboard by `model`, `environment`, or `release` on the fly.
-- **Drag to zoom / click to inspect:** drag across any chart to zoom in, or click a time bucket or model row to jump to **Traces** / **Spans** pre-filtered to that exact slice.
+- **Group by:** slice the dashboard by `model`, `environment`, or `release` on the fly. **Number**, **Percentile band**, distribution **Heatmap**, and **Sankey** widgets ignore **Group by**, and widgets that define their own **Breakdown** keep it.
+- **Drag to zoom & click to inspect:** on `traces` and `spans` widgets, drag across any time-series or **Heatmap** chart to zoom in, or click to jump to **Traces** / **Spans** pre-filtered to that slice:
+  - **Time series & matrix Heatmaps:** click a time bucket (or time bucket × group cell) to filter by that bucket and group.
+  - **Distribution Heatmaps:** click a cell to filter by both the time bucket and the Y-axis numeric bin.
+  - **Radar, Treemap, Donut, Bubble & Sankey:** click a spoke, tile, slice, bubble, or Sankey node or link to open **Traces** / **Spans** filtered to that group or pair across the full dashboard range.
+  - Click-through and drag-zoom are disabled on `scores` widgets.
 
 ## Building custom dashboards
 
 Open the dashboard switcher and click **New dashboard** to start from **Blank** or a template (**Cost**, **Latency**, **Quality**, or **Coding agents**). All dashboards are shared project-wide (Members and Admins can edit; Viewers can view).
 
+<Screenshot src={dashboardTemplateCost} label="Template · Cost" alt="Cost dashboard template showing four top KPI tiles above Cost over time by model, a Spend share by model donut chart, a Spend by trace name treemap, a Cost vs latency by model bubble chart, and a three-stage Cost flow Sankey diagram." />
+
+<Screenshot src={dashboardTemplateLatency} label="Template · Latency" alt="Latency dashboard template showing p50 and p95 trace duration KPI tiles above a Trace latency percentiles band chart, a Latency distribution heatmap, an LLM latency by model matrix heatmap, and Slowest trace names horizontal bars." />
+
 <Screenshot src={dashboardCustom} label="Dashboard · Production & cost" alt="Custom dashboard titled Production & cost showing Cost by feature and Cost by model share tables above LLM latency percentiles and a correctness score area chart." />
 
-Each chart widget combines four settings across **Line**, **Bar**, **Area**, **Horizontal bar**, **Number** (KPI + sparkline), and **Table** charts:
+Each chart widget combines a **Source** (`traces`, `spans`, or `scores`), an optional **Filter** scoped to that widget, 1–6 **Measures** (`count`, `count_distinct`, `sum`, `avg`, `min`, `max`, `p50`–`p99`, or `rate` with a `where` condition), and a chart type:
 
-- **Source:** `traces`, `spans`, or `scores`.
-- **Filter (optional):** Filter DSL expression scoped to that widget (e.g. `span_kind = 'llm'`).
-- **Measures (1–6):** `count`, `count_distinct`, `sum`, `avg`, `min`, `max`, `p50`–`p99`, or `rate` (with a `where` condition such as `status = 'error'`).
-- **Breakdown (optional):** group by any top-level field (`model`, `environment`, `release`, `user_id`, etc.) or map key (`metadata['customer']`, `attributes['http.route']`).
+- **Time series:** **Line** (supports **One small chart per group** up to 6 groups), **Bar** (supports **Stack the series** and **Fade buckets with fewer rows than**), **Area** (supports **Stack the series**), and **Percentile band** (renders a primary curve with shaded bands across 2–5 ordered aggregates on one field, such as `p50`, `p95`, and `p99`).
+- **KPIs & ranked totals:** **Number** (headline value, sparkline, and period-over-period delta), **Horizontal bar** (top groups ranked by the first measure), and **Table** (multi-measure ranked breakdown with optional **Show each row's share of the first measure**).
+- **Part-to-whole & comparisons:** **Treemap** (hierarchical tiles sized by the first additive measure, with an optional second measure inside larger tiles), **Donut** (share ring with total readout), **Bubble** (plots groups across `X`, `Y`, and optional `size` measures), and **Radar** (polar profile across 3–8 groups, with **Compare previous period** to overlay the prior range).
+- **Distributions & flows:** **Heatmap** supports two modes — **Value distribution (bins)** using **Bins** (`Y-axis field`, 4–24 **Bin count**, and `Logarithmic` or `Linear` **Bin scale** with a single `count` measure) and **Category matrix (breakdown)** (time × group color matrix). **Sankey** flows an additive `count` or `sum` measure across 2 or 3 **Stages** (distinct scalar fields with per-stage limits and optional `Other` grouping).
+- **Breakdown (optional):** group supported charts by any top-level field (`model`, `environment`, `release`, `user_id`, etc.) or map key (`metadata['customer']`, `attributes['http.route']`).
 
 ### Example: tracking cost and latency per release
 
 1. Create a **Blank** dashboard and click **Edit** → **Add widget**.
 2. Add a **Line** chart: Source `spans`, Filter `span_kind = 'llm'`, Measure `p95(duration_ns)`, Breakdown `release`.
-3. Add a **Stacked bar** chart: Source `traces`, Measure `sum(cost_total)`, Breakdown `release`.
-4. Add a **Table** widget: Source `traces`, Measures `sum(cost_total)`, `count`, and `rate` (`where`: `status = 'error'`), Breakdown `release`, with **Share** enabled.
+3. Add a **Bar** chart with **Stack the series** enabled: Source `traces`, Measure `sum(cost_total)`, Breakdown `release`.
+4. Add a **Table** widget: Source `traces`, Measures `sum(cost_total)`, `count`, and `rate` (`where`: `status = 'error'`), Breakdown `release`, with **Show each row's share of the first measure** enabled.
 
 <Aside>
   Need multi-view joins, custom ratios, or CSV/Parquet exports? Use [SQL analytics](/docs/tracing/sql-analytics/) — its **Chart** tab also plots arbitrary SQL results.
