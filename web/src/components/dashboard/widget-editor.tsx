@@ -29,7 +29,7 @@ import {
   widgetOf,
   withSource,
 } from "@/lib/dashboards/editor";
-import { breakdownFields, fieldsForAgg, mapColumns } from "@/lib/dashboards/fields";
+import { breakdownFields, fieldsForAgg, mapColumns, numericFields } from "@/lib/dashboards/fields";
 import type { Definition, Widget as WidgetModel } from "@/lib/dashboards/types";
 import { validateDefinition } from "@/lib/dashboards/validate";
 import { uuidv7 } from "@/lib/uuid";
@@ -214,68 +214,148 @@ function EditorForm({
           <p className="text-caption text-muted-foreground">
             Pick 2 to 5 distinct distribution stats on the same numeric field.
           </p>
+        ) : form.type === "heatmap" && form.heatmapMode === "bins" ? (
+          <p className="text-caption text-muted-foreground">
+            Distribution heatmaps count rows across time and Y bins (use a single count measure with
+            no condition).
+          </p>
         ) : null}
       </fieldset>
 
-      <fieldset className="flex flex-col gap-3">
-        <legend className="text-body font-medium">Breakdown</legend>
-        <CheckField
-          id="widget-breakdown-on"
-          checked={form.breakdown}
-          onChange={(value) => update({ breakdown: value })}
-        >
-          Break down by a field
-        </CheckField>
-        {form.breakdown ? (
-          <div className="grid gap-3 sm:grid-cols-2">
+      {form.type === "heatmap" ? (
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="widget-heatmap-mode">Heatmap mode</Label>
+          <select
+            id="widget-heatmap-mode"
+            aria-label="Heatmap mode"
+            className={selectClass}
+            value={form.heatmapMode}
+            onChange={(event) => {
+              const mode = event.target.value === "breakdown" ? "breakdown" : "bins";
+              if (mode === "breakdown") {
+                update({ heatmapMode: "breakdown", breakdown: true });
+              } else {
+                update({ heatmapMode: "bins", breakdown: false });
+              }
+            }}
+          >
+            <option value="bins">Value distribution (bins)</option>
+            <option value="breakdown">Category matrix (breakdown)</option>
+          </select>
+        </div>
+      ) : null}
+
+      {form.type === "heatmap" && form.heatmapMode === "bins" ? (
+        <fieldset className="flex flex-col gap-3">
+          <legend className="text-body font-medium">Bins</legend>
+          <div className="grid gap-3 sm:grid-cols-3">
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="widget-breakdown-field">Breakdown field</Label>
+              <Label htmlFor="widget-bins-field">Y-axis field</Label>
               <select
-                id="widget-breakdown-field"
+                id="widget-bins-field"
+                aria-label="Y-axis field"
                 className={selectClass}
-                value={form.breakdownField}
-                onChange={(event) => update({ breakdownField: event.target.value })}
+                value={form.binsField}
+                onChange={(event) => update({ binsField: event.target.value })}
               >
-                <option value="">Choose a field</option>
-                {breakdownFields(source).map((field) => (
+                {numericFields(source).map((field) => (
                   <option key={field} value={field}>
                     {field}
                   </option>
                 ))}
               </select>
             </div>
-            {hasMapColumns(source) ? (
-              <div className="flex flex-col gap-1.5">
-                <Label htmlFor="widget-breakdown-key">Map key</Label>
-                <Input
-                  id="widget-breakdown-key"
-                  placeholder={`${mapColumns(source)[0]}['key']`}
-                  value={form.breakdownMapKey}
-                  onChange={(event) => update({ breakdownMapKey: event.target.value })}
-                />
-              </div>
-            ) : null}
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="widget-breakdown-limit">Groups (1 to 20)</Label>
+              <Label htmlFor="widget-bins-count">Bin count</Label>
               <Input
-                id="widget-breakdown-limit"
+                id="widget-bins-count"
                 type="number"
-                min={1}
-                max={20}
-                value={form.limit}
-                onChange={(event) => update({ limit: event.target.value })}
+                min={4}
+                max={24}
+                aria-label="Bin count"
+                value={form.binsCount}
+                onChange={(event) => update({ binsCount: event.target.value })}
               />
             </div>
-            <CheckField
-              id="widget-breakdown-other"
-              checked={form.other}
-              onChange={(value) => update({ other: value })}
-            >
-              Group the rest as Other
-            </CheckField>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="widget-bins-scale">Bin scale</Label>
+              <select
+                id="widget-bins-scale"
+                aria-label="Bin scale"
+                className={selectClass}
+                value={form.binsScale}
+                onChange={(event) => {
+                  const scale = event.target.value === "linear" ? "linear" : "log";
+                  update({ binsScale: scale });
+                }}
+              >
+                <option value="log">Logarithmic</option>
+                <option value="linear">Linear</option>
+              </select>
+            </div>
           </div>
-        ) : null}
-      </fieldset>
+        </fieldset>
+      ) : (
+        <fieldset className="flex flex-col gap-3">
+          <legend className="text-body font-medium">Breakdown</legend>
+          <CheckField
+            id="widget-breakdown-on"
+            checked={form.breakdown}
+            onChange={(value) => update({ breakdown: value })}
+          >
+            Break down by a field
+          </CheckField>
+          {form.breakdown ? (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="widget-breakdown-field">Breakdown field</Label>
+                <select
+                  id="widget-breakdown-field"
+                  className={selectClass}
+                  value={form.breakdownField}
+                  onChange={(event) => update({ breakdownField: event.target.value })}
+                >
+                  <option value="">Choose a field</option>
+                  {breakdownFields(source).map((field) => (
+                    <option key={field} value={field}>
+                      {field}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {hasMapColumns(source) ? (
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="widget-breakdown-key">Map key</Label>
+                  <Input
+                    id="widget-breakdown-key"
+                    placeholder={`${mapColumns(source)[0]}['key']`}
+                    value={form.breakdownMapKey}
+                    onChange={(event) => update({ breakdownMapKey: event.target.value })}
+                  />
+                </div>
+              ) : null}
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="widget-breakdown-limit">Groups (1 to 20)</Label>
+                <Input
+                  id="widget-breakdown-limit"
+                  type="number"
+                  min={1}
+                  max={20}
+                  value={form.limit}
+                  onChange={(event) => update({ limit: event.target.value })}
+                />
+              </div>
+              <CheckField
+                id="widget-breakdown-other"
+                checked={form.other}
+                onChange={(value) => update({ other: value })}
+              >
+                Group the rest as Other
+              </CheckField>
+            </div>
+          ) : null}
+        </fieldset>
+      )}
 
       <div className="flex flex-col gap-1.5">
         <span className="text-body font-medium">Widget filter</span>
@@ -303,9 +383,17 @@ function EditorForm({
             onChange={(event) => {
               const next = CHART_TYPES.find((item) => item === event.target.value);
               if (next) {
-                update(
-                  next === "radar" ? { type: next, other: false, breakdown: true } : { type: next },
-                );
+                if (next === "radar") {
+                  update({ type: next, other: false, breakdown: true });
+                } else if (next === "heatmap") {
+                  update({
+                    type: "heatmap",
+                    heatmapMode: form.breakdown ? "breakdown" : "bins",
+                    binsField: form.binsField || (numericFields(form.source)[0] ?? ""),
+                  });
+                } else {
+                  update({ type: next });
+                }
               }
             }}
           >

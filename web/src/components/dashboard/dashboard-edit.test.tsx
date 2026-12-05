@@ -970,3 +970,85 @@ it("viewing the preset Overview saves nothing", async () => {
     requests.stop();
   }
 });
+
+it("configures and saves a heatmap widget in distribution mode and matrix mode", async () => {
+  const requests = recordRequests();
+  try {
+    const { user } = await editing();
+    await user.click(screen.getByRole("button", { name: "Add widget" }));
+    await user.type(screen.getByLabelText("Title"), "Latency heatmap");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Chart type" }), "heatmap");
+
+    expect(
+      screen.getByText(
+        "Distribution heatmaps count rows across time and Y bins (use a single count measure with no condition).",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Heatmap mode" })).toHaveValue("bins");
+
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Y-axis field" }),
+      "total_tokens",
+    );
+    const binCount = screen.getByRole("spinbutton", { name: "Bin count" });
+    await user.clear(binCount);
+    await user.type(binCount, "16");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Bin scale" }), "linear");
+
+    // Toggle to breakdown mode, then back to bins mode to verify clean state reset and measure preservation.
+    await user.selectOptions(screen.getByRole("combobox", { name: "Heatmap mode" }), "breakdown");
+    expect(screen.getByRole("checkbox", { name: "Break down by a field" })).toBeChecked();
+    await user.selectOptions(screen.getByRole("combobox", { name: "Heatmap mode" }), "bins");
+    expect(screen.getByRole("combobox", { name: "Aggregate" })).toHaveValue("count");
+
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    expect(screen.getByRole("region", { name: "Latency heatmap" })).toBeInTheDocument();
+
+    // Add a second widget in matrix heatmap mode.
+    await user.click(screen.getByRole("button", { name: "Add widget" }));
+    await user.type(screen.getByLabelText("Title"), "Model matrix");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Source" }), "spans");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Aggregate" }), "p95");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Field" }), "duration_ns");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Chart type" }), "heatmap");
+    // Switching chart type preserves existing measure.
+    expect(screen.getByRole("combobox", { name: "Aggregate" })).toHaveValue("p95");
+
+    await user.selectOptions(screen.getByRole("combobox", { name: "Heatmap mode" }), "breakdown");
+    expect(screen.getByRole("checkbox", { name: "Break down by a field" })).toBeChecked();
+    await user.selectOptions(screen.getByRole("combobox", { name: "Breakdown field" }), "model");
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    expect(screen.getByRole("region", { name: "Model matrix" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    const body = (await savedBody(requests)) as { definition: Definition };
+    const distWidget = body.definition.widgets.find((w) => w.title === "Latency heatmap");
+    const matrixWidget = body.definition.widgets.find((w) => w.title === "Model matrix");
+
+    expect(distWidget).toMatchObject({
+      title: "Latency heatmap",
+      kind: "chart",
+      chart: { type: "heatmap" },
+      query: {
+        source: "traces",
+        measures: [{ agg: "count" }],
+        bins: { field: "total_tokens", count: 16, scale: "linear" },
+      },
+    });
+    expect(distWidget?.query?.breakdown).toBeUndefined();
+
+    expect(matrixWidget).toMatchObject({
+      title: "Model matrix",
+      kind: "chart",
+      chart: { type: "heatmap" },
+      query: {
+        source: "spans",
+        measures: [{ agg: "p95", field: "duration_ns" }],
+        breakdown: { field: "model", limit: 5 },
+      },
+    });
+    expect(matrixWidget?.query?.bins).toBeUndefined();
+  } finally {
+    requests.stop();
+  }
+});

@@ -8,8 +8,10 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { type ChartBucket, chooseBucket } from "@/lib/chart-scale";
 import { cn } from "@/lib/cn";
+import { fieldKind } from "@/lib/dashboards/fields";
 import { formatValue, measureKind } from "@/lib/dashboards/format";
 import {
+  binClause,
   groupClause,
   isErrorMeasure,
   type PlotColumn,
@@ -23,6 +25,7 @@ import { WidgetBand } from "./widget-band";
 import { WidgetBarH } from "./widget-bar-h";
 import { WidgetBubble } from "./widget-bubble";
 import { WidgetDonut } from "./widget-donut";
+import { WidgetHeatmap } from "./widget-heatmap";
 import { WidgetNumber } from "./widget-number";
 import { WidgetPlot } from "./widget-plot";
 import { WidgetRadar } from "./widget-radar";
@@ -208,14 +211,20 @@ function ChartWidget({
     chart.type === "treemap" ||
     chart.type === "donut" ||
     chart.type === "bubble";
+  const shape =
+    chart.type === "heatmap" && query.bins !== undefined
+      ? "heatmap"
+      : totalShape
+        ? "total"
+        : "series";
   const isNumber = chart.type === "number";
-  const suppressGroupBy = isNumber || chart.type === "band";
+  const suppressGroupBy = isNumber || chart.type === "band" || shape === "heatmap";
   const requestCompare = isNumber || (chart.type === "radar" && chart.compare === true);
   const answer = useQuery(
     widgetQuery(
       org,
       project,
-      bodyOf(context, totalShape ? "total" : "series", query, {
+      bodyOf(context, shape, query, {
         suppressGroupBy,
         compare: requestCompare,
       }),
@@ -281,8 +290,33 @@ function ChartWidget({
       />,
     );
   }
-  if (data.shape !== "total") {
-    return card(empty);
+  if (data.shape === "heatmap") {
+    if (data.y_edges.length < 2 || data.cells.length === 0) {
+      return card(empty);
+    }
+    const yKind = fieldKind(data.y_field);
+    const clickable = query.source !== "scores";
+    return card(
+      <WidgetHeatmap
+        mode="distribution"
+        title={title}
+        answer={data}
+        yKind={yKind}
+        onCell={
+          onBucket && clickable
+            ? (cell) =>
+                onBucket({
+                  ...bucketRange(cell.timeMs, data.bucket_ns),
+                  clause: binClause(data.y_field, cell.low, cell.high, {
+                    isLast: cell.isLast,
+                    overflow: cell.overflow,
+                  }),
+                })
+            : undefined
+        }
+        onZoom={clickable ? onZoom : undefined}
+      />,
+    );
   }
   if (chart.type === "number") {
     const measure = query.measures[0];
@@ -431,6 +465,26 @@ function SeriesBody({
       />
     );
   }
+  if (chart.type === "heatmap") {
+    return (
+      <WidgetHeatmap
+        mode="matrix"
+        title={title}
+        plot={plot}
+        bucketNs={answer.bucket_ns}
+        onCell={
+          open
+            ? (cell) => {
+                if (!cell.other && cell.group !== null) {
+                  open(cell.timeMs, cell.group);
+                }
+              }
+            : undefined
+        }
+        onZoom={zoom}
+      />
+    );
+  }
   if (chart.type === "line" && chart.split) {
     const groups = sortedGroups(plot.columns);
     const shown = groups.slice(0, SPLIT_CHARTS);
@@ -510,12 +564,12 @@ function bucketOf(context: WidgetContext): ChartBucket {
 }
 
 /**
- * The request of a widget. `suppressGroupBy` omits the dashboard's split (numbers and percentile
- * bands ignore `group_by`); `compare` requests the previous period on `total` queries.
+ * The request of a widget. `suppressGroupBy` omits the dashboard's split (numbers, percentile
+ * bands, and distribution heatmaps ignore `group_by`); `compare` requests the previous period on `total` queries.
  */
 function bodyOf(
   context: WidgetContext,
-  shape: "series" | "total",
+  shape: "series" | "total" | "heatmap",
   query: WidgetQuery,
   options: { suppressGroupBy: boolean; compare: boolean },
 ): Schema<"WidgetQueryRequest"> {
@@ -529,7 +583,7 @@ function bodyOf(
     ...(context.filter ? { filter: context.filter } : {}),
     ...(context.groupBy && !options.suppressGroupBy ? { group_by: context.groupBy } : {}),
   } satisfies Partial<Schema<"WidgetQueryRequest">>;
-  if (shape === "series") {
+  if (shape === "series" || shape === "heatmap") {
     return { ...base, bucket: bucketOf(context) };
   }
   return options.compare ? { ...base, compare: true } : base;

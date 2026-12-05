@@ -294,3 +294,109 @@ it("drills down from donut/treemap groups and span buckets while preserving rang
     exp: 1,
   });
 });
+
+it("drills down from distribution and matrix heatmap cells while preserving filters and eval/exp flags", async () => {
+  const custom: Dashboard = {
+    ...(dashboardDocument as unknown as Dashboard),
+    definition: {
+      widgets: [
+        {
+          id: "traces-heatmap-dist",
+          title: "Trace duration distribution",
+          kind: "chart",
+          chart: { type: "heatmap" },
+          query: {
+            source: "traces",
+            filter: "status = 'error'",
+            measures: [{ agg: "count" }],
+            bins: { field: "duration_ns", count: 8, scale: "log" },
+          },
+          layout: { x: 0, y: 0, w: 30, h: 7 },
+        },
+        {
+          id: "spans-heatmap-matrix",
+          title: "Span latency matrix",
+          kind: "chart",
+          chart: { type: "heatmap" },
+          query: {
+            source: "spans",
+            filter: "span_kind = 'llm'",
+            measures: [{ agg: "p95", field: "duration_ns" }],
+            breakdown: { field: "model", limit: 5 },
+          },
+          layout: { x: 30, y: 0, w: 30, h: 7 },
+        },
+      ],
+    },
+  };
+  server.use(
+    ...dashboardHandlers([custom]),
+    http.post("/api/v1/projects/:project/dashboards/query", async ({ request }) => {
+      const body = (await request.json()) as Schema<"WidgetQueryRequest">;
+      if (body.shape === "heatmap") {
+        return HttpResponse.json({
+          shape: "heatmap",
+          bucket_ns: 600_000_000_000,
+          y_field: "duration_ns",
+          y_edges: [10_000_000, 100_000_000, 500_000_000],
+          overflow: true,
+          cells: [
+            { time: "2026-01-01T10:00:00.000000000Z", bin: 0, count: 4 },
+            { time: "2026-01-01T10:10:00.000000000Z", bin: 1, count: 2 },
+          ],
+        });
+      }
+      return HttpResponse.json({
+        shape: "series",
+        bucket_ns: 600_000_000_000,
+        series: [
+          {
+            measure: 0,
+            group: "gpt-4o",
+            other: false,
+            points: [{ time: "2026-01-01T10:00:00.000000000Z", value: 120_000_000, rows: 3 }],
+          },
+        ],
+      });
+    }),
+  );
+
+  const url = `${CUSTOM}?range=7d&filter=environment%20%3D%20'prod'&eval=1&exp=1`;
+  const distRun = await renderApp(url);
+  const distCard = await screen.findByRole("region", { name: "Trace duration distribution" });
+  const distSvg = await within(distCard).findByRole("img", {
+    name: "Trace duration distribution",
+  });
+  const distCell = distSvg.querySelector('rect[data-row="1"][data-col="0"]');
+  expect(distCell).not.toBeNull();
+  if (distCell) fireEvent.click(distCell);
+  await waitFor(() =>
+    expect(distRun.router.state.location.pathname).toBe("/acme/support-bot/traces"),
+  );
+  expect(distRun.router.state.location.search).toEqual({
+    from: "2026-01-01T10:00:00.000Z",
+    to: "2026-01-01T10:10:00.000Z",
+    filter:
+      "environment = 'prod' AND status = 'error' AND duration_ns >= 10000000 AND duration_ns < 100000000",
+    eval: 1,
+    exp: 1,
+  });
+  distRun.unmount();
+
+  const matrixRun = await renderApp(url);
+  const matrixCard = await screen.findByRole("region", { name: "Span latency matrix" });
+  const matrixSvg = await within(matrixCard).findByRole("img", { name: "Span latency matrix" });
+  const matrixCell = matrixSvg.querySelector('rect[data-row="0"][data-col="0"]');
+  expect(matrixCell).not.toBeNull();
+  if (matrixCell) fireEvent.click(matrixCell);
+  await waitFor(() =>
+    expect(matrixRun.router.state.location.pathname).toBe("/acme/support-bot/spans"),
+  );
+  expect(matrixRun.router.state.location.search).toEqual({
+    from: "2026-01-01T10:00:00.000Z",
+    to: "2026-01-01T10:10:00.000Z",
+    filter: "span_kind = 'llm' AND model = 'gpt-4o'",
+    eval: 1,
+    exp: 1,
+  });
+});

@@ -859,4 +859,214 @@ describe("new chart types", () => {
     await screen.findByRole("figure", { name: "Test" });
     expect(screen.queryByRole("button", { name: "Alpha" })).not.toBeInTheDocument();
   });
+
+  it("renders distribution heatmap without group_by, handles empty state, and drills down with binClause", async () => {
+    const bodies = answer(() => ({
+      shape: "heatmap",
+      bucket_ns: 600_000_000_000,
+      y_field: "duration_ns",
+      y_edges: [10_000_000, 100_000_000, 500_000_000],
+      overflow: true,
+      cells: [
+        { time: H1, bin: 0, count: 4 },
+        { time: H2, bin: 1, count: 2 },
+      ],
+    }));
+    const onBucket = vi.fn();
+    const onZoom = vi.fn();
+    const { unmount } = renderWidget(
+      widget(
+        { type: "heatmap" },
+        {
+          source: "traces",
+          measures: [{ agg: "count" }],
+          bins: { field: "duration_ns", count: 8, scale: "log" },
+        },
+      ),
+      { onBucket, onZoom },
+      { ...CONTEXT, groupBy: "model" },
+    );
+
+    const svg = await screen.findByRole("img", { name: "Test" });
+    expect(bodies[0]).toMatchObject({ shape: "heatmap", bucket: "1m" });
+    expect(bodies[0]?.group_by).toBeUndefined();
+
+    // Bottom row (rowIdx=1) is bin 0 at colIdx=0 (H1): [10_000_000, 100_000_000).
+    const interiorCell = svg.querySelector('rect[data-row="1"][data-col="0"]');
+    expect(interiorCell).not.toBeNull();
+    if (interiorCell) fireEvent.click(interiorCell);
+    expect(onBucket).toHaveBeenLastCalledWith({
+      from: "2026-01-01T10:00:00.000Z",
+      to: "2026-01-01T10:10:00.000Z",
+      clause: "duration_ns >= 10000000 AND duration_ns < 100000000",
+    });
+
+    // Top row (rowIdx=0) is bin 1 (overflow) at colIdx=1 (H2): >= 100_000_000.
+    const overflowCell = svg.querySelector('rect[data-row="0"][data-col="1"]');
+    expect(overflowCell).not.toBeNull();
+    if (overflowCell) fireEvent.click(overflowCell);
+    expect(onBucket).toHaveBeenLastCalledWith({
+      from: "2026-01-01T10:10:00.000Z",
+      to: "2026-01-01T10:20:00.000Z",
+      clause: "duration_ns >= 100000000",
+    });
+
+    // Drag zoom across the two columns.
+    if (interiorCell && overflowCell) {
+      fireEvent.pointerDown(interiorCell, { button: 0, clientX: 100, pointerType: "mouse" });
+      fireEvent.pointerMove(overflowCell, { clientX: 160, pointerType: "mouse" });
+      fireEvent.pointerUp(overflowCell, { button: 0, clientX: 160, pointerType: "mouse" });
+    }
+    expect(onZoom).toHaveBeenCalledWith(Date.parse(H1), Date.parse(H2) + 600_000);
+    unmount();
+
+    // Empty y_edges/cells falls back to emptyReason.
+    answer(() => ({
+      shape: "heatmap",
+      bucket_ns: 600_000_000_000,
+      y_field: "duration_ns",
+      y_edges: [],
+      overflow: false,
+      cells: [],
+    }));
+    renderWidget(
+      widget(
+        { type: "heatmap" },
+        {
+          source: "traces",
+          measures: [{ agg: "count" }],
+          bins: { field: "duration_ns", count: 8, scale: "log" },
+        },
+      ),
+    );
+    expect(await screen.findByText("No traces in range.")).toBeInTheDocument();
+  });
+
+  it("renders matrix heatmap with breakdown drill-down and disables clicks/zoom on scores", async () => {
+    const bodies = answer(() =>
+      seriesAnswer([
+        {
+          measure: 0,
+          group: "gpt-4o",
+          other: false,
+          points: [
+            { time: H1, value: 4, rows: 4 },
+            { time: H2, value: 7, rows: 7 },
+          ],
+        },
+        {
+          measure: 0,
+          other: true,
+          points: [{ time: H1, value: 2, rows: 2 }],
+        },
+      ]),
+    );
+    const onBucket = vi.fn();
+    const onZoom = vi.fn();
+    const { unmount } = renderWidget(
+      widget(
+        { type: "heatmap" },
+        {
+          source: "spans",
+          measures: [{ agg: "count" }],
+          breakdown: { field: "model", limit: 5 },
+        },
+      ),
+      { onBucket, onZoom },
+    );
+
+    const svg = await screen.findByRole("img", { name: "Test" });
+    expect(bodies[0]).toMatchObject({ shape: "series", bucket: "1m" });
+
+    // Row 0 is gpt-4o, col 0 is H1.
+    const cell = svg.querySelector('rect[data-row="0"][data-col="0"]');
+    expect(cell).not.toBeNull();
+    if (cell) fireEvent.click(cell);
+    expect(onBucket).toHaveBeenCalledTimes(1);
+    expect(onBucket).toHaveBeenLastCalledWith({
+      from: "2026-01-01T10:00:00.000Z",
+      to: "2026-01-01T10:10:00.000Z",
+      clause: "model = 'gpt-4o'",
+    });
+
+    // Other group cell (row 1) does not trigger onBucket.
+    const otherCell = svg.querySelector('rect[data-row="1"][data-col="0"]');
+    if (otherCell) fireEvent.click(otherCell);
+    expect(onBucket).toHaveBeenCalledTimes(1);
+    unmount();
+
+    // Scores heatmap (both matrix and distribution) disables cell clicks and zoom.
+    const scoresOnBucket = vi.fn();
+    const scoresOnZoom = vi.fn();
+    answer(() =>
+      seriesAnswer([
+        {
+          measure: 0,
+          group: "accuracy",
+          other: false,
+          points: [
+            { time: H1, value: 0.9, rows: 1 },
+            { time: H2, value: 0.8, rows: 1 },
+          ],
+        },
+      ]),
+    );
+    const scoresMatrix = renderWidget(
+      widget(
+        { type: "heatmap" },
+        {
+          source: "scores",
+          measures: [{ agg: "avg", field: "value_num" }],
+          breakdown: { field: "name", limit: 5 },
+        },
+      ),
+      { onBucket: scoresOnBucket, onZoom: scoresOnZoom },
+    );
+    const scoresSvg = await screen.findByRole("img", { name: "Test" });
+    const scoreCell0 = scoresSvg.querySelector('rect[data-row="0"][data-col="0"]');
+    const scoreCell1 = scoresSvg.querySelector('rect[data-row="0"][data-col="1"]');
+    if (scoreCell0 && scoreCell1) {
+      fireEvent.click(scoreCell0);
+      fireEvent.pointerDown(scoreCell0, { button: 0, clientX: 100, pointerType: "mouse" });
+      fireEvent.pointerMove(scoreCell1, { clientX: 160, pointerType: "mouse" });
+      fireEvent.pointerUp(scoreCell1, { button: 0, clientX: 160, pointerType: "mouse" });
+    }
+    expect(scoresOnBucket).not.toHaveBeenCalled();
+    expect(scoresOnZoom).not.toHaveBeenCalled();
+    scoresMatrix.unmount();
+
+    answer(() => ({
+      shape: "heatmap",
+      bucket_ns: 600_000_000_000,
+      y_field: "value_num",
+      y_edges: [0, 0.5, 1],
+      overflow: false,
+      cells: [
+        { time: H1, bin: 0, count: 2 },
+        { time: H2, bin: 1, count: 3 },
+      ],
+    }));
+    renderWidget(
+      widget(
+        { type: "heatmap" },
+        {
+          source: "scores",
+          measures: [{ agg: "count" }],
+          bins: { field: "value_num", count: 8, scale: "linear" },
+        },
+      ),
+      { onBucket: scoresOnBucket, onZoom: scoresOnZoom },
+    );
+    const distScoresSvg = await screen.findByRole("img", { name: "Test" });
+    const distCell0 = distScoresSvg.querySelector('rect[data-row="1"][data-col="0"]');
+    const distCell1 = distScoresSvg.querySelector('rect[data-row="0"][data-col="1"]');
+    if (distCell0 && distCell1) {
+      fireEvent.click(distCell0);
+      fireEvent.pointerDown(distCell0, { button: 0, clientX: 100, pointerType: "mouse" });
+      fireEvent.pointerMove(distCell1, { clientX: 160, pointerType: "mouse" });
+      fireEvent.pointerUp(distCell1, { button: 0, clientX: 160, pointerType: "mouse" });
+    }
+    expect(scoresOnBucket).not.toHaveBeenCalled();
+    expect(scoresOnZoom).not.toHaveBeenCalled();
+  });
 });
