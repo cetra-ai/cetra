@@ -630,6 +630,22 @@ impl Drop for StreamStepGuard<'_, '_, '_> {
 /// Default upper bound on concurrent in-flight async I/O operations per multi-target step.
 pub(crate) const DEFAULT_ASYNC_IO_CONCURRENCY: usize = 16;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn default_async_io_concurrency() -> usize {
+    static CONC: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *CONC.get_or_init(|| {
+        std::env::var("CETRA_TEST_S3_CONC")
+            .ok()
+            .and_then(|s| s.parse::<usize>().ok())
+            .map_or(DEFAULT_ASYNC_IO_CONCURRENCY, |n| n.clamp(1, 128))
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn default_async_io_concurrency() -> usize {
+    DEFAULT_ASYNC_IO_CONCURRENCY
+}
+
 /// Drives `tasks` with at most `max_concurrency` in-flight futures at once using pure `std`
 /// polling (zero runtime or `futures` dependency, `Send` on native and `!Send` on `wasm32`).
 /// Preserves exact input order in the returned `Vec<T>`. Checks `cancel` on every poll and
@@ -1149,7 +1165,7 @@ async fn open_packs_async<'a>(
             }
         })
         .collect();
-    run_bounded_concurrent(tasks, DEFAULT_ASYNC_IO_CONCURRENCY, cancel).await
+    run_bounded_concurrent(tasks, default_async_io_concurrency(), cancel).await
 }
 
 type TargetRangeResponses = Vec<(IoTarget, Vec<Bytes>)>;
@@ -1179,7 +1195,7 @@ async fn fetch_all_targets<'a>(
             }
         })
         .collect();
-    run_bounded_concurrent(tasks, DEFAULT_ASYNC_IO_CONCURRENCY, cancel).await
+    run_bounded_concurrent(tasks, default_async_io_concurrency(), cancel).await
 }
 
 /// Runs the requested ranges while driving speculative opens of `prefetch_packs` and any active

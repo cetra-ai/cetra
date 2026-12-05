@@ -184,12 +184,43 @@ const ADAPTIVE_LARGE_FRAME_RAW_BYTES: usize = 64 * 1024;
 /// Minimum compression savings required for binary blob frames before falling back to `Codec::None`.
 #[cfg(feature = "write")]
 const BLOB_MIN_SAVINGS_PCT: u8 = 12;
+/// Coalescing mode for remote `.ctpk` byte-range waves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PackCoalesceMode {
+    /// Sparse random frame takes (`take_rows`, `CoalesceMode::Point`, `PackFetchMachine`):
+    /// tight gap (`32 KiB` unconditional, `64 KiB` waste-guarded) to avoid pulling dead frames.
+    Point,
+    /// Bulk scan / substring search / `PB02` / `EB01` waves: wider waste-guarded gap.
+    Scan,
+}
+
 /// Unconditional remote `.ctpk` coalescing gap (`32 KiB`) bridged regardless of waste ratio.
 const REMOTE_PACK_UNCONDITIONAL_GAP: u64 = 32 * 1024;
-/// Maximum gap (`192 KiB`) between `.ctpk` frames coalesced into one remote range read.
-const REMOTE_PACK_COALESCE_MAX_GAP: u64 = 192 * 1024;
+/// Maximum gap (`64 KiB`) between `.ctpk` frames coalesced in [`PackCoalesceMode::Point`].
+const REMOTE_PACK_POINT_COALESCE_MAX_GAP: u64 = 64 * 1024;
+/// Maximum gap (`192 KiB`) between `.ctpk` frames coalesced in [`PackCoalesceMode::Scan`].
+const REMOTE_PACK_SCAN_COALESCE_MAX_GAP: u64 = 192 * 1024; // kept at 192 KiB until M5.6 locks R2 winner
 /// Maximum total span (`4 MiB`) of a single coalesced remote `.ctpk` range read.
 const REMOTE_PACK_COALESCE_MAX_SPAN: u64 = 4 * 1024 * 1024;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn remote_pack_scan_coalesce_max_gap() -> u64 {
+    static GAP: OnceLock<u64> = OnceLock::new();
+    *GAP.get_or_init(|| {
+        std::env::var("CETRA_TEST_SCAN_COALESCE_GAP_KIB")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .filter(|&kib| kib > 0)
+            .map_or(REMOTE_PACK_SCAN_COALESCE_MAX_GAP, |kib| {
+                kib.saturating_mul(1024)
+            })
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn remote_pack_scan_coalesce_max_gap() -> u64 {
+    REMOTE_PACK_SCAN_COALESCE_MAX_GAP
+}
 /// 1 MiB `ReadCache` boundary guard threshold: pad if `< 8 KiB` left in current 1 MiB block.
 #[cfg(feature = "write")]
 const BOUNDARY_GUARD_THRESHOLD: usize = 8_192;
@@ -3038,12 +3069,17 @@ pub(crate) struct PackCoalescedPlan {
 
 /// Plans the coalesced spans for `ranges` (the pure part of `read_ranges_remote_coalesced`):
 /// rejects inverted ranges, skips empty ones, sorts by `(start, end)`, and merges under the
-/// `REMOTE_PACK_UNCONDITIONAL_GAP` / `REMOTE_PACK_COALESCE_MAX_GAP` / `REMOTE_PACK_COALESCE_MAX_SPAN`
+/// `REMOTE_PACK_UNCONDITIONAL_GAP` / mode-aware max gap / `REMOTE_PACK_COALESCE_MAX_SPAN`
 /// rules, never merging across `retained_tail_start`.
 pub(crate) fn plan_pack_coalesced_ranges(
     ranges: &[Range<u64>],
     retained_tail_start: Option<u64>,
+    mode: PackCoalesceMode,
 ) -> Result<PackCoalescedPlan, FormatError> {
+    let max_gap = match mode {
+        PackCoalesceMode::Point => REMOTE_PACK_POINT_COALESCE_MAX_GAP,
+        PackCoalesceMode::Scan => remote_pack_scan_coalesce_max_gap(),
+    };
     for r in ranges {
         if r.start > r.end {
             return Err(FormatError::Corrupt {
@@ -3071,9 +3107,7 @@ pub(crate) fn plan_pack_coalesced_ranges(
             let within_span =
                 r.end <= last_span.end || new_span_len <= REMOTE_PACK_COALESCE_MAX_SPAN;
             let within_gap = gap <= REMOTE_PACK_UNCONDITIONAL_GAP
-                || (gap <= REMOTE_PACK_COALESCE_MAX_GAP
-                    && added_useful > 0
-                    && new_wasted <= new_useful);
+                || (gap <= max_gap && added_useful > 0 && new_wasted <= new_useful);
             !crosses_tail && within_span && within_gap
         } else {
             false
@@ -3845,8 +3879,9 @@ impl ChunkPackReader {
     fn read_ranges_remote_coalesced(
         &self,
         ranges: &[Range<u64>],
+        mode: PackCoalesceMode,
     ) -> Result<Vec<Bytes>, FormatError> {
-        let plan = plan_pack_coalesced_ranges(ranges, self.retained_tail_start())?;
+        let plan = plan_pack_coalesced_ranges(ranges, self.retained_tail_start(), mode)?;
         if plan.spans.is_empty() {
             return Ok(vec![Bytes::new(); ranges.len()]);
         }
@@ -3860,6 +3895,7 @@ impl ChunkPackReader {
         expected_frames: usize,
         dict: Option<Arc<PackDecoderDict>>,
         has_trailing_dict: bool,
+        mode: PackCoalesceMode,
     ) -> Result<(Vec<Bytes>, Option<Arc<PackDecoderDict>>), FormatError> {
         let expected_total = expected_frames + usize::from(has_trailing_dict);
         if ranges.len() != expected_total {
@@ -3876,7 +3912,7 @@ impl ChunkPackReader {
             }
             parts
         } else {
-            self.read_ranges_remote_coalesced(ranges)?
+            self.read_ranges_remote_coalesced(ranges, mode)?
         };
         let dict = if has_trailing_dict {
             let Some(dict_framed) = fetched.pop() else {
@@ -4009,8 +4045,13 @@ impl ChunkPackReader {
         self.check_chunks_budget(chunk_ids, &mut total_chunk_bytes, &mut total_frame_bytes)?;
         let (frame_groups, ranges, dict, has_trailing_dict) =
             self.prepare_frame_chunk_groups(chunk_ids)?;
-        let (frame_bytes_list, dict) =
-            self.fetch_frames_and_dict(&ranges, frame_groups.len(), dict, has_trailing_dict)?;
+        let (frame_bytes_list, dict) = self.fetch_frames_and_dict(
+            &ranges,
+            frame_groups.len(),
+            dict,
+            has_trailing_dict,
+            PackCoalesceMode::Point,
+        )?;
         decompress_fetched_frame_groups_as_bytes_with_toc(
             &self.toc,
             &frame_groups,
@@ -4061,17 +4102,27 @@ impl ChunkPackReader {
         &self,
         chunk_ids: &[u32],
     ) -> Result<FetchedFrameGroups, FormatError> {
-        self.fetch_frame_chunk_groups(chunk_ids)
+        self.prepare_and_fetch_frames_with_mode(chunk_ids, PackCoalesceMode::Scan)
+    }
+
+    /// Like [`Self::prepare_and_fetch_frames`], using the specified remote coalescing mode.
+    pub(crate) fn prepare_and_fetch_frames_with_mode(
+        &self,
+        chunk_ids: &[u32],
+        mode: PackCoalesceMode,
+    ) -> Result<FetchedFrameGroups, FormatError> {
+        self.fetch_frame_chunk_groups(chunk_ids, mode)
     }
 
     fn fetch_frame_chunk_groups(
         &self,
         chunk_ids: &[u32],
+        mode: PackCoalesceMode,
     ) -> Result<FetchedFrameGroups, FormatError> {
         let (frame_groups, ranges, dict, has_trailing_dict) =
             self.prepare_frame_chunk_groups(chunk_ids)?;
         let (frame_bytes_list, dict) =
-            self.fetch_frames_and_dict(&ranges, frame_groups.len(), dict, has_trailing_dict)?;
+            self.fetch_frames_and_dict(&ranges, frame_groups.len(), dict, has_trailing_dict, mode)?;
         Ok((frame_groups, frame_bytes_list, dict))
     }
 
@@ -4095,12 +4146,14 @@ impl ChunkPackReader {
         &self,
         chunk_ids: &[u32],
         read_threads: usize,
+        mode: PackCoalesceMode,
     ) -> Result<Vec<(u32, Bytes)>, FormatError> {
         if chunk_ids.is_empty() {
             return Ok(Vec::new());
         }
 
-        let (frame_groups, frame_bytes_list, dict) = self.fetch_frame_chunk_groups(chunk_ids)?;
+        let (frame_groups, frame_bytes_list, dict) =
+            self.fetch_frame_chunk_groups(chunk_ids, mode)?;
         let threads = read_threads.clamp(1, MAX_PARALLEL_THREADS);
         let mut compressed_frames = 0usize;
         let mut compressed_raw_bytes = 0usize;
@@ -4294,7 +4347,8 @@ impl ChunkPackReader {
             return Ok(());
         }
 
-        let (frame_groups, frame_bytes_list, dict) = self.fetch_frame_chunk_groups(chunk_ids)?;
+        let (frame_groups, frame_bytes_list, dict) =
+            self.fetch_frame_chunk_groups(chunk_ids, PackCoalesceMode::Scan)?;
         let mut dict_decomp = PackFrameDecompressor::new();
 
         for ((fid, cids), raw) in frame_groups.iter().zip(frame_bytes_list.iter()) {
@@ -4352,7 +4406,8 @@ impl ChunkPackReader {
             return Ok(Vec::new());
         }
 
-        let (frame_groups, frame_bytes_list, dict) = self.fetch_frame_chunk_groups(chunk_ids)?;
+        let (frame_groups, frame_bytes_list, dict) =
+            self.fetch_frame_chunk_groups(chunk_ids, PackCoalesceMode::Scan)?;
 
         let threads = read_threads.clamp(1, MAX_PARALLEL_THREADS);
         let mut compressed_frames = 0usize;
@@ -4491,7 +4546,8 @@ impl ChunkPackReader {
             return Ok(Vec::new());
         }
 
-        let (frame_groups, frame_bytes_list, dict) = self.fetch_frame_chunk_groups(chunk_ids)?;
+        let (frame_groups, frame_bytes_list, dict) =
+            self.fetch_frame_chunk_groups(chunk_ids, PackCoalesceMode::Scan)?;
 
         let threads = read_threads.clamp(1, MAX_PARALLEL_THREADS);
         let mut compressed_frames = 0usize;
@@ -4655,8 +4711,13 @@ impl ChunkPackReader {
                 },
             )?
         } else {
-            let (frame_bytes_list, dict) =
-                self.fetch_frames_and_dict(&ranges, frame_groups.len(), dict, has_trailing_dict)?;
+            let (frame_bytes_list, dict) = self.fetch_frames_and_dict(
+                &ranges,
+                frame_groups.len(),
+                dict,
+                has_trailing_dict,
+                PackCoalesceMode::Scan,
+            )?;
             let Some(workers) = workers_opt else {
                 let mut state = init()?;
                 let mut dict_decomp = PackFrameDecompressor::new();
@@ -4794,8 +4855,13 @@ impl ChunkPackReader {
                 },
             )?
         } else {
-            let (frame_bytes_list, dict) =
-                self.fetch_frames_and_dict(&ranges, frame_groups.len(), dict, has_trailing_dict)?;
+            let (frame_bytes_list, dict) = self.fetch_frames_and_dict(
+                &ranges,
+                frame_groups.len(),
+                dict,
+                has_trailing_dict,
+                PackCoalesceMode::Scan,
+            )?;
             return self.scan_fetched_frames_parallel_static_cancellable(
                 frame_groups,
                 frame_bytes_list,
@@ -4970,7 +5036,7 @@ impl ChunkPackReader {
             slices
         } else if self.reader.is_remote() && plan.missing.len() > 1 {
             let ranges: Vec<Range<u64>> = plan.missing.iter().map(|m| m.range.clone()).collect();
-            self.read_ranges_remote_coalesced(&ranges)?
+            self.read_ranges_remote_coalesced(&ranges, PackCoalesceMode::Scan)?
         } else {
             let mut raws = Vec::with_capacity(plan.missing.len());
             for m in &plan.missing {
@@ -5227,7 +5293,7 @@ impl ChunkPackReader {
         } else {
             let ranges: Vec<Range<u64>> = plan.missing.iter().map(|m| m.range.clone()).collect();
             if self.reader.is_remote() && plan.missing.len() > 1 {
-                self.read_ranges_remote_coalesced(&ranges)?
+                self.read_ranges_remote_coalesced(&ranges, PackCoalesceMode::Scan)?
             } else {
                 self.reader.read_ranges(&ranges)?
             }
@@ -7707,7 +7773,13 @@ pub(crate) mod tests {
         let (frame_groups, ranges, dict, has_trailing_dict) =
             reader.prepare_frame_chunk_groups(&wanted).unwrap();
         let (fetched, dict) = reader
-            .fetch_frames_and_dict(&ranges, frame_groups.len(), dict, has_trailing_dict)
+            .fetch_frames_and_dict(
+                &ranges,
+                frame_groups.len(),
+                dict,
+                has_trailing_dict,
+                PackCoalesceMode::Scan,
+            )
             .unwrap();
         assert!(
             fetched.len() >= 2,
@@ -8518,8 +8590,12 @@ pub(crate) mod tests {
         let r_a = 1_000u64..2_000;
         let r_b = 2_000 + 16 * 1024..2_000 + 16 * 1024 + 1_000;
         let r_c = 10 * mib..10 * mib + 4096;
-        let plan =
-            plan_pack_coalesced_ranges(&[r_c.clone(), r_a.clone(), r_b.clone()], None).unwrap();
+        let plan = plan_pack_coalesced_ranges(
+            &[r_c.clone(), r_a.clone(), r_b.clone()],
+            None,
+            PackCoalesceMode::Scan,
+        )
+        .unwrap();
         assert_eq!(plan.spans, vec![r_a.start..r_b.end, r_c]);
         assert_eq!(plan.members, vec![vec![1, 2], vec![0]]);
 
@@ -8527,7 +8603,7 @@ pub(crate) mod tests {
         let a = 0..3 * mib;
         let b = 3 * mib..6 * mib;
         let c = 6 * mib..7 * mib;
-        let plan = plan_pack_coalesced_ranges(&[a, b, c], None).unwrap();
+        let plan = plan_pack_coalesced_ranges(&[a, b, c], None, PackCoalesceMode::Scan).unwrap();
         assert_eq!(plan.spans, vec![0..3 * mib, 3 * mib..7 * mib]);
         assert_eq!(plan.members, vec![vec![0], vec![1, 2]]);
         assert!(plan.spans.iter().all(|s| s.end - s.start <= cap));
@@ -8535,7 +8611,9 @@ pub(crate) mod tests {
         // Case 3: a range larger than the cap followed by a tiny one stays in two spans.
         let huge = 64..(64 + cap + 64 * 1024);
         let tiny = huge.end + 100..huge.end + 200;
-        let plan = plan_pack_coalesced_ranges(&[tiny.clone(), huge.clone()], None).unwrap();
+        let plan =
+            plan_pack_coalesced_ranges(&[tiny.clone(), huge.clone()], None, PackCoalesceMode::Scan)
+                .unwrap();
         assert_eq!(plan.spans, vec![huge, tiny]);
         assert_eq!(plan.members, vec![vec![1], vec![0]]);
 
@@ -8543,22 +8621,30 @@ pub(crate) mod tests {
         // without a retained tail the same 100-byte gap merges.
         let pre_tail = 1_000u64..2_000;
         let in_tail = 2_100u64..2_200;
-        let plan =
-            plan_pack_coalesced_ranges(&[pre_tail.clone(), in_tail.clone()], Some(2_000)).unwrap();
+        let plan = plan_pack_coalesced_ranges(
+            &[pre_tail.clone(), in_tail.clone()],
+            Some(2_000),
+            PackCoalesceMode::Scan,
+        )
+        .unwrap();
         assert_eq!(plan.spans, vec![pre_tail.clone(), in_tail.clone()]);
-        let plan = plan_pack_coalesced_ranges(&[pre_tail.clone(), in_tail], None).unwrap();
+        let plan =
+            plan_pack_coalesced_ranges(&[pre_tail.clone(), in_tail], None, PackCoalesceMode::Scan)
+                .unwrap();
         assert_eq!(plan.spans, vec![1_000..2_200]);
         assert_eq!(plan.members, vec![vec![0, 1]]);
 
         // Empty ranges are skipped but keep their input index out of every member list.
-        let plan = plan_pack_coalesced_ranges(&[5..5, pre_tail.clone()], None).unwrap();
+        let plan =
+            plan_pack_coalesced_ranges(&[5..5, pre_tail.clone()], None, PackCoalesceMode::Scan)
+                .unwrap();
         assert_eq!(plan.spans, vec![pre_tail]);
         assert_eq!(plan.members, vec![vec![1]]);
 
         // Unpacking fetched spans returns each input range in input order, equal to a direct slice.
         let buf: Vec<u8> = (0..400_000u32).map(|i| (i % 251) as u8).collect();
         let ranges = [0u64..100, 300_000..300_100, 50..50, 150..200];
-        let plan = plan_pack_coalesced_ranges(&ranges, None).unwrap();
+        let plan = plan_pack_coalesced_ranges(&ranges, None, PackCoalesceMode::Scan).unwrap();
         assert_eq!(plan.spans, vec![0..200, 300_000..300_100]);
         let fetched: Vec<Bytes> = plan
             .spans
@@ -8578,7 +8664,11 @@ pub(crate) mod tests {
             end: 4u64,
         };
         assert!(matches!(
-            plan_pack_coalesced_ranges(std::slice::from_ref(&inverted), None),
+            plan_pack_coalesced_ranges(
+                std::slice::from_ref(&inverted),
+                None,
+                PackCoalesceMode::Scan,
+            ),
             Err(FormatError::Corrupt {
                 reason: "inverted pack read range"
             })
@@ -8599,7 +8689,8 @@ pub(crate) mod tests {
                 reason: "short read on coalesced pack frame span"
             })
         ));
-        let empty_only = plan_pack_coalesced_ranges(&[3..3, 7..7], None).unwrap();
+        let empty_only =
+            plan_pack_coalesced_ranges(&[3..3, 7..7], None, PackCoalesceMode::Scan).unwrap();
         assert!(empty_only.spans.is_empty());
         let out = unpack_pack_coalesced_ranges(&[3..3, 7..7], &empty_only, vec![]).unwrap();
         assert_eq!(out, vec![Bytes::new(), Bytes::new()]);
@@ -8631,6 +8722,48 @@ pub(crate) mod tests {
                 reason: "coalesced pack member index out of range"
             })
         ));
+    }
+
+    #[test]
+    fn plan_pack_coalesced_ranges_point_vs_scan_gap() {
+        let kib = 1024u64;
+        // Two 100 KiB frames separated by a 96 KiB gap: <= 192 KiB Scan (and 96K <= 200K useful),
+        // but > 64 KiB Point.
+        let r0 = 0..(100 * kib);
+        let r1 = (196 * kib)..(296 * kib);
+        let point_plan =
+            plan_pack_coalesced_ranges(&[r0.clone(), r1.clone()], None, PackCoalesceMode::Point)
+                .unwrap();
+        assert_eq!(point_plan.spans, vec![r0.clone(), r1.clone()]);
+        let scan_plan =
+            plan_pack_coalesced_ranges(&[r0.clone(), r1.clone()], None, PackCoalesceMode::Scan)
+                .unwrap();
+        assert_eq!(scan_plan.spans, vec![r0.start..r1.end]);
+
+        // Two 100 KiB frames separated by a 48 KiB gap (<= 64 KiB Point, 48K <= 200K useful):
+        // both Point and Scan merge into 1 span.
+        let r2 = (148 * kib)..(248 * kib);
+        let point_merged =
+            plan_pack_coalesced_ranges(&[r0.clone(), r2.clone()], None, PackCoalesceMode::Point)
+                .unwrap();
+        assert_eq!(point_merged.spans, vec![r0.start..r2.end]);
+        let scan_merged =
+            plan_pack_coalesced_ranges(&[r0.clone(), r2.clone()], None, PackCoalesceMode::Scan)
+                .unwrap();
+        assert_eq!(scan_merged.spans, vec![r0.start..r2.end]);
+    }
+
+    #[test]
+    fn plan_pack_coalesced_ranges_point_respects_waste_ratio() {
+        let kib = 1024u64;
+        // Two 8 KiB frames separated by a 48 KiB gap (> 32 KiB unconditional, 48K > 16K useful):
+        // Point must refuse to merge (2 spans).
+        let r0 = 0..(8 * kib);
+        let r1 = (56 * kib)..(64 * kib);
+        let plan =
+            plan_pack_coalesced_ranges(&[r0.clone(), r1.clone()], None, PackCoalesceMode::Point)
+                .unwrap();
+        assert_eq!(plan.spans, vec![r0, r1]);
     }
 
     #[test]
@@ -9187,12 +9320,15 @@ pub(crate) mod tests {
 
         // 1. Gap <= 32 KiB merges unconditionally; gap in (32 KiB..=192 KiB] merges iff
         //    `new_wasted <= new_useful`; gap > 192 KiB splits.
-        let gap = REMOTE_PACK_COALESCE_MAX_GAP;
+        let gap = REMOTE_PACK_SCAN_COALESCE_MAX_GAP;
         let r_a = 1_000..101_000u64; // 100 KiB useful
         let r_b = (r_a.end + gap)..(r_a.end + gap + 100_000); // exact 192 KiB gap, 200 KiB useful -> merges with r_a!
         let r_c = (r_b.end + gap + 1)..(r_b.end + gap + 1 + 100_000); // 192 KiB + 1 -> splits
         let out = remote_pack
-            .read_ranges_remote_coalesced(&[r_c.clone(), r_a.clone(), r_b.clone()])
+            .read_ranges_remote_coalesced(
+                &[r_c.clone(), r_a.clone(), r_b.clone()],
+                PackCoalesceMode::Scan,
+            )
             .unwrap();
         assert_eq!(
             out[0].as_ref(),
@@ -9220,7 +9356,7 @@ pub(crate) mod tests {
             off += 32 * 1024 + 128 * 1024; // 160 KiB stride (128 KiB gap <= 192 KiB), 30 * 160 KiB > 4 MiB
         }
         let cap_out = remote_pack
-            .read_ranges_remote_coalesced(&cap_ranges)
+            .read_ranges_remote_coalesced(&cap_ranges, PackCoalesceMode::Scan)
             .unwrap();
         for (r, got) in cap_ranges.iter().zip(cap_out.iter()) {
             assert_eq!(got.as_ref(), &pack_bytes[r.start as usize..r.end as usize]);
@@ -9243,7 +9379,7 @@ pub(crate) mod tests {
         let huge = 64..(64 + REMOTE_PACK_COALESCE_MAX_SPAN + 64 * 1024);
         let tiny = (huge.end + 1024)..(huge.end + 2048);
         let huge_out = remote_pack
-            .read_ranges_remote_coalesced(&[huge.clone(), tiny.clone()])
+            .read_ranges_remote_coalesced(&[huge.clone(), tiny.clone()], PackCoalesceMode::Scan)
             .unwrap();
         assert_eq!(huge_out[0].len() as u64, huge.end - huge.start);
         assert_eq!(
@@ -9260,9 +9396,12 @@ pub(crate) mod tests {
         //    across `retained_tail_start`, so the in-tail range stays a 0-I/O TailCachedReader hit!
         let pre_tail = (tail_start - 16 * 1024)..(tail_start - 8 * 1024);
         let in_tail = (tail_start + 1024)..(tail_start + 5 * 1024);
-        assert!(in_tail.start - pre_tail.end <= REMOTE_PACK_COALESCE_MAX_GAP);
+        assert!(in_tail.start - pre_tail.end <= REMOTE_PACK_SCAN_COALESCE_MAX_GAP);
         let tail_out = remote_pack
-            .read_ranges_remote_coalesced(&[pre_tail.clone(), in_tail.clone()])
+            .read_ranges_remote_coalesced(
+                &[pre_tail.clone(), in_tail.clone()],
+                PackCoalesceMode::Scan,
+            )
             .unwrap();
         assert_eq!(
             tail_out[0].as_ref(),
@@ -9281,7 +9420,8 @@ pub(crate) mod tests {
         // 5. Short-read on coalesced span returns Err(FormatError::Corrupt).
         rec_remote.short_next.store(true, Ordering::SeqCst);
         assert!(matches!(
-            remote_pack.read_ranges_remote_coalesced(&[r_a.clone(), r_b.clone()]),
+            remote_pack
+                .read_ranges_remote_coalesced(&[r_a.clone(), r_b.clone()], PackCoalesceMode::Scan,),
             Err(FormatError::Corrupt {
                 reason: "short read on coalesced pack frame span"
             })
@@ -9295,7 +9435,13 @@ pub(crate) mod tests {
         assert!(local_pack.retained_tail_start().is_none());
         rec_local.take_calls();
         let (local_out, _) = local_pack
-            .fetch_frames_and_dict(&[r_a.clone(), r_b.clone()], 2, None, false)
+            .fetch_frames_and_dict(
+                &[r_a.clone(), r_b.clone()],
+                2,
+                None,
+                false,
+                PackCoalesceMode::Scan,
+            )
             .unwrap();
         assert_eq!(local_out.len(), 2);
         assert_eq!(
@@ -9712,7 +9858,7 @@ pub(crate) mod tests {
 
         for threads in [1usize, 8] {
             let dense_got: HashMap<u32, Bytes> = reader
-                .scan_chunks_as_bytes_parallel(&all_cids, threads)
+                .scan_chunks_as_bytes_parallel(&all_cids, threads, PackCoalesceMode::Scan)
                 .unwrap()
                 .into_iter()
                 .collect();
@@ -9722,7 +9868,7 @@ pub(crate) mod tests {
             }
 
             let sparse_got: HashMap<u32, Bytes> = reader
-                .scan_chunks_as_bytes_parallel(&sparse_cids, threads)
+                .scan_chunks_as_bytes_parallel(&sparse_cids, threads, PackCoalesceMode::Scan)
                 .unwrap()
                 .into_iter()
                 .collect();
@@ -10142,7 +10288,10 @@ pub(crate) mod tests {
         rec_coal.calls.lock().unwrap().clear();
 
         let coal_small_gap = p_coal
-            .read_ranges_remote_coalesced(&[0..8_192, (8_192 + 24_576)..(16_384 + 24_576)])
+            .read_ranges_remote_coalesced(
+                &[0..8_192, (8_192 + 24_576)..(16_384 + 24_576)],
+                PackCoalesceMode::Scan,
+            )
             .unwrap();
         assert_eq!(coal_small_gap.len(), 2);
         assert_eq!(
@@ -10153,7 +10302,10 @@ pub(crate) mod tests {
         rec_coal.calls.lock().unwrap().clear();
 
         let coal_big_waste = p_coal
-            .read_ranges_remote_coalesced(&[0..8_192, (8_192 + 65_536)..(16_384 + 65_536)])
+            .read_ranges_remote_coalesced(
+                &[0..8_192, (8_192 + 65_536)..(16_384 + 65_536)],
+                PackCoalesceMode::Scan,
+            )
             .unwrap();
         assert_eq!(coal_big_waste.len(), 2);
         assert_eq!(

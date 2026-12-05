@@ -38,7 +38,7 @@ use crate::hooks::CancelFlag;
 use crate::parallel::{MAX_PARALLEL_THREADS, in_parallel_scope, parallel_map_in_order_static};
 use crate::payload::PayloadRefRow;
 use crate::payload::pack::{
-    ChunkPackReader, FlatEdgeTable, PackCoalescedPlan,
+    ChunkPackReader, FlatEdgeTable, PackCoalesceMode, PackCoalescedPlan,
     decompress_fetched_frame_groups_as_bytes_with_toc, plan_pack_coalesced_ranges,
     unpack_pack_coalesced_ranges,
 };
@@ -3001,7 +3001,11 @@ impl Cr01ColEvalStepper {
             }));
             return Ok(Some(Cr01ColEvalWave::NeedPackRanges(yielded)));
         }
-        let plan = plan_pack_coalesced_ranges(&ranges, self.pack_retained_tail_start)?;
+        let plan = plan_pack_coalesced_ranges(
+            &ranges,
+            self.pack_retained_tail_start,
+            PackCoalesceMode::Scan,
+        )?;
         if plan.spans.is_empty() {
             let bufs = unpack_pack_coalesced_ranges(&ranges, &plan, Vec::new())?;
             self.resume_frames(frames, bufs, pack, cancel)?;

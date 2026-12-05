@@ -39,7 +39,7 @@ use crate::format::{
 use crate::hooks::{CancelFlag, MemoryBudget};
 use crate::io::{PackLocation, RangeReader, StagedRangeReader, resolve_pack_location};
 use crate::parallel::{MAX_PARALLEL_THREADS, TaskExecutor, enter_executor_scope};
-use crate::payload::pack::{ChunkPackReader, plan_pack_coalesced_ranges};
+use crate::payload::pack::{ChunkPackReader, PackCoalesceMode, plan_pack_coalesced_ranges};
 use crate::payload::search::{
     Cr01PackPlan, Cr01PackPlanStepper, NeedleMatcher, PackRowSearchStepper, PackSearchWave,
     RetainedPackChunks, pack_hint_short_circuits_all, pack_short_circuits_all,
@@ -971,6 +971,14 @@ fn push_dedup_cols(dst: &mut Vec<usize>, seen: &mut HashSet<usize>, src: &[usize
 }
 
 impl ScanMachine {
+    fn pack_coalesce_mode(&self) -> PackCoalesceMode {
+        if self.mode == CoalesceMode::Point {
+            PackCoalesceMode::Point
+        } else {
+            PackCoalesceMode::Scan
+        }
+    }
+
     /// Validates `req` and builds the machine. Mirrors `CetraScanIter`'s constructor: the same
     /// projection, predicate, filter and time validation, `early_empty`, `desc_limit`, and
     /// `CoalesceMode::Auto` resolution.
@@ -5824,7 +5832,12 @@ impl ScanMachine {
             };
             let (_, ranges, _, _) = pack.prepare_frame_chunk_groups(&missing_cids)?;
             let spans: Vec<Range<u64>> = if self.is_remote && ranges.len() > 1 {
-                plan_pack_coalesced_ranges(&ranges, pack.retained_tail_start())?.spans
+                plan_pack_coalesced_ranges(
+                    &ranges,
+                    pack.retained_tail_start(),
+                    self.pack_coalesce_mode(),
+                )?
+                .spans
             } else {
                 ranges
             };
@@ -6015,6 +6028,7 @@ impl ScanMachine {
             cur.l0_parsed.as_deref().map(L0PayloadSource::Full),
             pre_resolved,
             self.read_threads,
+            self.pack_coalesce_mode(),
         )?;
         let mut batches = self.inner.materialize_phase2_mbs(
             cur.rg_idx,
@@ -6173,6 +6187,7 @@ impl ScanMachine {
                         cur.l0_parsed.as_deref().map(L0PayloadSource::Full),
                         &cur.retained_chunks,
                         threads,
+                        self.pack_coalesce_mode(),
                     )?;
                     self.staged_packs.clear_staged();
                     cur.phase = ActivePhase::ReadyPayload(ReadyPayloadStage::Yielding {

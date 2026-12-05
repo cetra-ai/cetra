@@ -16,7 +16,7 @@ use crate::format::{ChunkLoc, MAX_ROW_PAYLOAD_BYTES, PackDecoderDict, PackPostsc
 use crate::hooks::CancelFlag;
 use crate::payload::pack::{
     ChunkPackReader, EdgePostingBucketPlan, EdgePostingBuckets, EdgePostingMeta, FlatEdgeTable,
-    PackCoalescedPlan, PackToc, PostingBucketPlan, TrigramSectionData,
+    PackCoalesceMode, PackCoalescedPlan, PackToc, PostingBucketPlan, TrigramSectionData,
     check_chunks_budget_with_toc, plan_pack_coalesced_ranges, unpack_pack_coalesced_ranges,
 };
 use crate::payload::posting::{
@@ -7659,7 +7659,8 @@ impl PendingPackWave {
             return Ok(PackWaveStart::Ready(Vec::new()));
         }
         if coalesce_remote && ranges.len() > 1 {
-            let plan = plan_pack_coalesced_ranges(&ranges, retained_tail_start)?;
+            let plan =
+                plan_pack_coalesced_ranges(&ranges, retained_tail_start, PackCoalesceMode::Scan)?;
             if plan.spans.is_empty() {
                 let out = unpack_pack_coalesced_ranges(&ranges, &plan, Vec::new())?;
                 return Ok(PackWaveStart::Ready(out));

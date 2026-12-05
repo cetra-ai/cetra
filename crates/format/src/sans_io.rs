@@ -28,8 +28,8 @@ use bytes::{Bytes, BytesMut};
 use crate::FormatError;
 use crate::format::{PackDecoderDict, PackFrameDecompressor};
 use crate::payload::pack::{
-    PackCoalescedPlan, PackOpenPrefix, PackToc, PostingBucketPlan, TrigramSectionData,
-    check_chunks_budget_with_toc, decompress_and_run_frame_with_toc,
+    PackCoalesceMode, PackCoalescedPlan, PackOpenPrefix, PackToc, PostingBucketPlan,
+    TrigramSectionData, check_chunks_budget_with_toc, decompress_and_run_frame_with_toc,
     decompress_fetched_frame_groups_as_bytes_with_toc, decompress_frame_chunks_as_bytes_with_toc,
     install_decoder_dict_from_framed_for_toc, install_posting_buckets_for_toc,
     install_trigram_section_for_toc, pack_open_finish, pack_open_prefix, pack_open_tail_range,
@@ -417,6 +417,7 @@ impl TailResolvedWave {
         is_remote: bool,
         file_len: u64,
         retained_tail: Option<&(u64, Bytes)>,
+        mode: PackCoalesceMode,
     ) -> Result<Self, FormatError> {
         for r in &ranges {
             if r.start > r.end || r.end > file_len {
@@ -438,7 +439,7 @@ impl TailResolvedWave {
             None => None,
         };
         let (span_list, plan) = if is_remote && ranges.len() > 1 {
-            let plan = plan_pack_coalesced_ranges(&ranges, retained_tail.map(|(s, _)| *s))?;
+            let plan = plan_pack_coalesced_ranges(&ranges, retained_tail.map(|(s, _)| *s), mode)?;
             (plan.spans.clone(), Some(plan))
         } else {
             (ranges.clone(), None)
@@ -713,6 +714,7 @@ impl PackFetchMachine {
             is_remote,
             opened.file_len,
             opened.retained_tail.as_ref(),
+            PackCoalesceMode::Point,
         )?;
         if wave.wire.is_empty() {
             let fetched = wave.complete(Vec::new())?;
@@ -1040,6 +1042,7 @@ impl PackSearchMachine {
             self.is_remote,
             self.opened.file_len,
             self.opened.retained_tail.as_ref(),
+            PackCoalesceMode::Scan,
         )?;
         if wave.wire.is_empty() {
             let section =
@@ -1109,6 +1112,7 @@ impl PackSearchMachine {
             self.is_remote,
             self.opened.file_len,
             self.opened.retained_tail.as_ref(),
+            PackCoalesceMode::Scan,
         )?;
         if wave.wire.is_empty() {
             let fetched = wave.complete(Vec::new())?;
@@ -1208,6 +1212,7 @@ impl PackSearchMachine {
             self.is_remote,
             self.opened.file_len,
             self.opened.retained_tail.as_ref(),
+            PackCoalesceMode::Scan,
         )?;
         if wave.wire.is_empty() {
             let fetched = wave.complete(Vec::new())?;
@@ -1334,7 +1339,7 @@ pub(crate) mod tests {
     use bytes::Bytes;
 
     #[cfg(feature = "write")]
-    use super::{OpenMachine, OpenStep, OpenedCetraMeta};
+    use super::{OpenMachine, OpenStep, OpenedCetraMeta, PackCoalesceMode};
     #[cfg(feature = "write")]
     use crate::FormatError;
     #[cfg(feature = "write")]
@@ -1935,14 +1940,28 @@ pub(crate) mod tests {
         let file: Vec<u8> = (0..200u8).collect();
         let retained = (100u64, Bytes::from(file[100..200].to_vec()));
         #[allow(clippy::single_range_in_vec_init)]
-        let wave = TailResolvedWave::new(vec![90..150], true, 200, Some(&retained)).unwrap();
+        let wave = TailResolvedWave::new(
+            vec![90..150],
+            true,
+            200,
+            Some(&retained),
+            PackCoalesceMode::Scan,
+        )
+        .unwrap();
         assert_eq!(wave.wire, vec![90..100]);
         let out = wave
             .complete(vec![Bytes::from(file[90..100].to_vec())])
             .unwrap();
         assert_eq!(out[0].as_ref(), &file[90..150]);
         #[allow(clippy::single_range_in_vec_init)]
-        let wave = TailResolvedWave::new(vec![120..180], true, 200, Some(&retained)).unwrap();
+        let wave = TailResolvedWave::new(
+            vec![120..180],
+            true,
+            200,
+            Some(&retained),
+            PackCoalesceMode::Scan,
+        )
+        .unwrap();
         assert!(wave.wire.is_empty());
         assert_eq!(
             wave.complete(Vec::new()).unwrap()[0].as_ref(),

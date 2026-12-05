@@ -11697,7 +11697,7 @@ fn pass24_fused_take_rg_and_lpt_pack_frames_parity() {
         let ref_map = pack_reader.read_chunks(&all_cids).unwrap();
         for threads in [1usize, 4, 8] {
             let got: HashMap<u32, Bytes> = pack_reader
-                .scan_chunks_as_bytes_parallel(&all_cids, threads)
+                .scan_chunks_as_bytes_parallel(&all_cids, threads, PackCoalesceMode::Scan)
                 .unwrap()
                 .into_iter()
                 .collect();

@@ -16,6 +16,7 @@ use crate::format::{
 };
 use crate::hooks::{CancelFlag, MemoryBudget};
 use crate::parallel::{TaskExecutor, enter_executor_scope};
+use crate::payload::pack::PackCoalesceMode;
 use crate::payload::search::RetainedPackChunks;
 use crate::simd::bloom::cetra_bloom_hash;
 
@@ -415,6 +416,14 @@ impl CetraReader {
             cur_rg: None,
             done,
         })
+    }
+}
+
+fn pack_coalesce_mode(mode: CoalesceMode) -> PackCoalesceMode {
+    if mode == CoalesceMode::Point {
+        PackCoalesceMode::Point
+    } else {
+        PackCoalesceMode::Scan
     }
 }
 
@@ -1280,6 +1289,7 @@ impl CetraScanIter {
                                 cur.l0_parsed.as_deref().map(L0PayloadSource::Full),
                                 &cur.retained_chunks,
                                 self.read_threads,
+                                pack_coalesce_mode(self.mode),
                             )?;
                             *state = ReadyPayloadState::Yielding {
                                 wave: RgResolvedWave {
@@ -1338,6 +1348,7 @@ impl CetraScanIter {
                         &cur.retained_chunks,
                         &cur.block_reader,
                         self.read_threads,
+                        pack_coalesce_mode(self.mode),
                     )?;
                     *state = ReadyPayloadState::Yielding {
                         wave: RgResolvedWave {
@@ -1435,6 +1446,7 @@ impl CetraScanIter {
                     pre_resolved,
                     &cur.block_reader,
                     self.read_threads,
+                    pack_coalesce_mode(self.mode),
                 )?;
                 check_cancel(cancel)?;
                 let mut batches = self.reader.materialize_phase2_mbs(
@@ -1549,6 +1561,7 @@ impl CetraScanIter {
                         cur.l0_parsed.as_deref().map(L0PayloadSource::Full),
                         pre_resolved,
                         self.read_threads,
+                        pack_coalesce_mode(self.mode),
                     )?;
                     check_cancel(cancel)?;
                     let mut batches = self.reader.materialize_phase2_mbs(

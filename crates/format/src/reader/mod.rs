@@ -58,7 +58,7 @@ use crate::io::{RangeReader, SubRangeReader};
 use crate::parallel::{
     MAX_PARALLEL_THREADS, TaskExecutor, enter_executor_scope, in_parallel_scope,
 };
-use crate::payload::pack::{ChunkPackReader, PackToc};
+use crate::payload::pack::{ChunkPackReader, PackCoalesceMode, PackToc};
 use crate::payload::search::{
     NeedleMatcher, RetainedPackChunks, pack_hint_short_circuits_all, pack_short_circuits_all,
     pack_toc_short_circuits_all_if_cached,
@@ -91,6 +91,23 @@ const SCAN_COALESCE_MAX_GAP: u64 = 64 * 1024;
 /// Maximum gap (192 KiB) between blocks coalesced on remote readers when wasted gap bytes do not
 /// exceed useful payload bytes (`new_wasted <= new_useful`).
 const REMOTE_SCAN_COALESCE_MAX_GAP: u64 = 192 * 1024;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn remote_scan_coalesce_max_gap() -> u64 {
+    static GAP: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *GAP.get_or_init(|| {
+        std::env::var("CETRA_TEST_SCAN_COALESCE_GAP_KIB")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .filter(|&kib| kib > 0)
+            .map_or(REMOTE_SCAN_COALESCE_MAX_GAP, |kib| kib.saturating_mul(1024))
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn remote_scan_coalesce_max_gap() -> u64 {
+    REMOTE_SCAN_COALESCE_MAX_GAP
+}
 /// Maximum total span (4 MiB) of a single coalesced `Scan` range read.
 const SCAN_COALESCE_MAX_SPAN: u64 = 4 * 1024 * 1024;
 /// Maximum gap (64 KiB) between blocks coalesced in `CoalesceMode::Point` on local readers.
@@ -2491,8 +2508,11 @@ impl CetraReader {
                     reserve_batches(&rg_batches, res.as_deref_mut())?;
                     out_batches.append(&mut rg_batches);
                 } else {
-                    let mut wave_ext_chunks =
-                        self.resolve_external_pack_chunks(merged_ext_by_pack, read_threads)?;
+                    let mut wave_ext_chunks = self.resolve_external_pack_chunks(
+                        merged_ext_by_pack,
+                        read_threads,
+                        PackCoalesceMode::Point,
+                    )?;
                     for prep in prepared {
                         let mut rg_batches = materialize_prepared_rg(
                             prep,
@@ -2529,8 +2549,11 @@ impl CetraReader {
                     }
                     let taken_ext = std::mem::take(ext);
                     let (ext_c, ext_f) = self.measure_external_pack_bytes(&taken_ext)?;
-                    let mut ext_chunks =
-                        self.resolve_external_pack_chunks(taken_ext, read_threads)?;
+                    let mut ext_chunks = self.resolve_external_pack_chunks(
+                        taken_ext,
+                        read_threads,
+                        PackCoalesceMode::Point,
+                    )?;
                     *l0_c = 0;
                     *l0_f = 0;
                     for prep in rgs.drain(..) {
@@ -2609,6 +2632,7 @@ impl CetraReader {
                                 &empty_pre,
                                 &block_reader,
                                 read_threads,
+                                PackCoalesceMode::Point,
                             )?;
                             let take_mbs = wave_mbs
                                 .into_iter()
@@ -2984,6 +3008,7 @@ impl CetraReader {
                     &empty_pre,
                     &block_reader,
                     read_threads,
+                    PackCoalesceMode::Scan,
                 )?;
                 for batch in rg_batches {
                     if !batch.is_empty() {
@@ -3407,6 +3432,7 @@ impl CetraReader {
                         &wave_retained_map,
                         &p2_reader,
                         read_threads,
+                        PackCoalesceMode::Scan,
                     )?;
                     for batch in rg_batches {
                         if !batch.is_empty() {
@@ -3532,6 +3558,7 @@ impl CetraReader {
             &retained_chunks,
             &block_reader,
             read_threads,
+            PackCoalesceMode::Point,
         )
     }
 
@@ -3773,6 +3800,7 @@ impl CetraReader {
             &retained_chunks,
             &p2_reader,
             read_threads,
+            PackCoalesceMode::Scan,
         )
     }
 

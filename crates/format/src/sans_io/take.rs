@@ -22,7 +22,9 @@ use crate::format::{
 use crate::hooks::{CancelFlag, MemoryBudget};
 use crate::io::{PackLocation, RangeReader, StagedRangeReader, resolve_pack_location};
 use crate::parallel::{MAX_PARALLEL_THREADS, TaskExecutor, enter_executor_scope};
-use crate::payload::pack::{ChunkPackReader, PackToc, plan_pack_coalesced_ranges};
+use crate::payload::pack::{
+    ChunkPackReader, PackCoalesceMode, PackToc, plan_pack_coalesced_ranges,
+};
 use crate::reader::materialize::mask_from_indices;
 use crate::reader::meta::ProjectedStructNode;
 use crate::reader::payload::{
@@ -1225,10 +1227,11 @@ impl TakeRowsMachine {
             if let Some(awaiting) = self.stage_ext_packs(&group.ext)? {
                 return Ok(Progress::Need(awaiting));
             }
-            group.resolved = Some(
-                self.inner_reader
-                    .resolve_external_pack_chunks(group.ext.clone(), self.read_threads)?,
-            );
+            group.resolved = Some(self.inner_reader.resolve_external_pack_chunks(
+                group.ext.clone(),
+                self.read_threads,
+                PackCoalesceMode::Point,
+            )?);
         }
         match self.materialize_prepared(group, block_reader, cancel, budget)? {
             Some(awaiting) => Ok(Progress::Need(awaiting)),
@@ -1294,10 +1297,11 @@ impl TakeRowsMachine {
             if let Some(awaiting) = self.stage_ext_packs(&sub.ext)? {
                 return Ok(Progress::Need(awaiting));
             }
-            sub.resolved = Some(
-                self.inner_reader
-                    .resolve_external_pack_chunks(sub.ext.clone(), self.read_threads)?,
-            );
+            sub.resolved = Some(self.inner_reader.resolve_external_pack_chunks(
+                sub.ext.clone(),
+                self.read_threads,
+                PackCoalesceMode::Point,
+            )?);
         }
         if !sub.l0_cids.is_empty() {
             let l0 = split.l0_dir.as_deref().ok_or(FormatError::Corrupt {
@@ -1649,7 +1653,12 @@ impl TakeRowsMachine {
         // Mirrors `ChunkPackReader`'s remote coalescing: only a remote reader with several ranges
         // coalesces, and the staged bytes cover the coalesced spans the pack then reads exactly.
         let spans = if self.is_remote && ranges.len() > 1 {
-            plan_pack_coalesced_ranges(&ranges, pack.retained_tail_start())?.spans
+            plan_pack_coalesced_ranges(
+                &ranges,
+                pack.retained_tail_start(),
+                PackCoalesceMode::Point,
+            )?
+            .spans
         } else {
             ranges
         };

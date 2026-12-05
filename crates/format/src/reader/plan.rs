@@ -32,8 +32,8 @@ use super::meta::ProjectedStructNode;
 use super::payload::ParsedL0Payload;
 use super::{
     CetraFileMeta, CetraReader, FilterExpr, IdLookup, MapReadMode, POINT_COALESCE_MAX_GAP,
-    Predicate, REMOTE_POINT_COALESCE_MAX_GAP, REMOTE_SCAN_COALESCE_MAX_GAP, SCAN_COALESCE_MAX_GAP,
-    SCAN_COALESCE_MAX_SPAN, SubstringQuery, TimeRange, rg_pack_hints_short_circuit_query,
+    Predicate, REMOTE_POINT_COALESCE_MAX_GAP, SCAN_COALESCE_MAX_GAP, SCAN_COALESCE_MAX_SPAN,
+    SubstringQuery, TimeRange, remote_scan_coalesce_max_gap, rg_pack_hints_short_circuit_query,
 };
 
 #[derive(Clone, Debug)]
@@ -1328,7 +1328,7 @@ pub(crate) fn plan_coalesced_blocks(
             let within_span = e <= last_r.end || new_span_len <= SCAN_COALESCE_MAX_SPAN;
             let within_gap = gap <= SCAN_COALESCE_MAX_GAP
                 || (is_remote
-                    && gap <= REMOTE_SCAN_COALESCE_MAX_GAP
+                    && gap <= remote_scan_coalesce_max_gap()
                     && added_useful > 0
                     && new_wasted <= new_useful);
             if !crosses_tail && within_span && within_gap {
