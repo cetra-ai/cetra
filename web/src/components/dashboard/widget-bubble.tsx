@@ -103,7 +103,10 @@ export function WidgetBubble({ title, plot, colorOf, onGroup }: WidgetBubbleProp
         initialDimension={{ width: 640, height: 180 }}
         className="aspect-auto min-h-0 w-full flex-1"
       >
-        <ScatterChart margin={{ top: 8, right: 16, left: 0, bottom: 0 }}>
+        <ScatterChart
+          accessibilityLayer={false}
+          margin={{ top: 16, right: 28, left: 0, bottom: 0 }}
+        >
           <CartesianGrid stroke="var(--border)" strokeDasharray="2 3" strokeOpacity={0.65} />
           <XAxis
             type="number"
@@ -161,14 +164,14 @@ export function WidgetBubble({ title, plot, colorOf, onGroup }: WidgetBubbleProp
         aria-label={`${title} legend`}
       >
         {points.map((point, index) => {
-          const clickable = Boolean(onGroup && !point.other && point.group);
+          const clickableGroup = onGroup && !point.other && point.group ? point.group : undefined;
           return (
             // biome-ignore lint/suspicious/noArrayIndexKey: points are positional; labels can repeat
             <li key={index} className="min-w-0">
-              {clickable && point.group ? (
+              {clickableGroup ? (
                 <button
                   type="button"
-                  onClick={() => onGroup?.(point.group as string)}
+                  onClick={() => onGroup?.(clickableGroup)}
                   className="focus-ring inline-flex max-w-44 cursor-pointer items-center gap-1.5 rounded-full border border-border/60 bg-background/60 px-2 py-0.5 text-caption text-foreground transition-colors hover:bg-muted"
                 >
                   <span

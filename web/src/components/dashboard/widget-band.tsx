@@ -206,8 +206,11 @@ export function WidgetBand({ title, measures, plot, bucketNs, onBucket, onZoom }
   // Only the chart under the pointer shows its tooltip; the others share its cursor line.
   const [hovered, setHovered] = useState(false);
 
+  const hasData = primaryEntry !== undefined && plot.rows.length > 0;
+
   const root = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState<number | undefined>(undefined);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-attach observer when chart mounts/unmounts
   useEffect(() => {
     const element = root.current;
     if (!element) return;
@@ -221,14 +224,14 @@ export function WidgetBand({ title, measures, plot, bucketNs, onBucket, onZoom }
     });
     observer.observe(element);
     return () => observer.disconnect();
-  }, []);
+  }, [hasData]);
 
   const layoutKey = useContext(LayoutKey);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a new key is what asks for a measure
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new key or chart mount asks for a measure
   useLayoutEffect(() => {
     const measured = root.current?.clientWidth ?? 0;
     if (measured > 0) setWidth(measured);
-  }, [layoutKey]);
+  }, [layoutKey, hasData]);
 
   const compact = width !== undefined && width < COMPACT_WIDTH_THRESHOLD;
   const yAxisWidth = compact ? COMPACT_Y_AXIS_WIDTH : Y_AXIS_WIDTH;
@@ -237,7 +240,7 @@ export function WidgetBand({ title, measures, plot, bucketNs, onBucket, onZoom }
   const plotWidth = (width ?? UNMEASURED_WIDTH) - yAxisWidth - rightMargin;
   const drag = useDragZoom({ rows: plot.rows, bucketNs, onZoom });
 
-  if (!primaryEntry) {
+  if (!hasData || !primaryEntry) {
     return (
       <div className="flex flex-1 items-center justify-center p-2">
         <p className="text-center text-caption text-muted-foreground">No data in this range.</p>

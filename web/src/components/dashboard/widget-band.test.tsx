@@ -257,4 +257,103 @@ describe("WidgetBand", () => {
     );
     expect(screen.getByText("p50–p95")).toBeInTheDocument();
   });
+
+  it("renders empty state for empty plot.rows and attaches ResizeObserver when populated", async () => {
+    const observeSpy = vi.fn();
+    const disconnectSpy = vi.fn();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private readonly callback: ResizeObserverCallback) {}
+        observe(target: Element): void {
+          observeSpy(target);
+          this.callback(
+            [
+              {
+                target,
+                contentRect: { width: 200, height: 160 },
+              } as unknown as ResizeObserverEntry,
+            ],
+            this as unknown as ResizeObserver,
+          );
+        }
+        unobserve(): void {}
+        disconnect(): void {
+          disconnectSpy();
+        }
+      },
+    );
+    try {
+      const measures: Measure[] = [
+        { agg: "p50", field: "duration_ns" },
+        { agg: "p95", field: "duration_ns" },
+      ];
+      const emptyRowsPlot = makePlot(["p50", "p95"], []);
+      const populatedPlot = makePlot(
+        ["p50", "p95"],
+        [
+          { time: START, m0: 100_000_000, m1: 250_000_000 },
+          { time: START + BUCKET_MS, m0: 120_000_000, m1: 280_000_000 },
+        ],
+      );
+
+      const observedGroups = () =>
+        observeSpy.mock.calls.filter(
+          ([el]) => el instanceof Element && el.getAttribute("role") === "group",
+        );
+
+      const { container, rerender } = render(
+        <WidgetBand
+          title="Latency"
+          measures={measures}
+          plot={emptyRowsPlot}
+          bucketNs={BUCKET_NS}
+        />,
+      );
+      expect(screen.getByText("No data in this range.")).toBeInTheDocument();
+      expect(observedGroups()).toHaveLength(0);
+
+      rerender(
+        <WidgetBand
+          title="Latency"
+          measures={measures}
+          plot={populatedPlot}
+          bucketNs={BUCKET_NS}
+        />,
+      );
+      expect(screen.getByText("p50–p95")).toBeInTheDocument();
+      const chart = screen.getByRole("group", {
+        name: /^Latency\. Arrow keys move between time buckets/,
+      });
+      expect(observedGroups()).toHaveLength(1);
+      expect(observedGroups()[0]?.[0]).toBe(chart);
+
+      await waitFor(() => {
+        expect(container.querySelectorAll(".recharts-line")).toHaveLength(2);
+      });
+
+      rerender(
+        <WidgetBand
+          title="Latency"
+          measures={measures}
+          plot={emptyRowsPlot}
+          bucketNs={BUCKET_NS}
+        />,
+      );
+      expect(screen.getByText("No data in this range.")).toBeInTheDocument();
+      expect(disconnectSpy).toHaveBeenCalled();
+
+      rerender(
+        <WidgetBand
+          title="Latency"
+          measures={measures}
+          plot={populatedPlot}
+          bucketNs={BUCKET_NS}
+        />,
+      );
+      expect(observedGroups()).toHaveLength(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

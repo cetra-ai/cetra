@@ -56,26 +56,57 @@ export function squarify(
   width: number,
   height: number,
 ): TreemapTile[] {
+  if (
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    width <= 0 ||
+    height <= 0
+  ) {
+    return [];
+  }
   const valid = items
     .filter((item) => Number.isFinite(item.value) && item.value > 0)
     .sort((left, right) => right.value - left.value);
-  if (valid.length === 0 || width <= 0 || height <= 0) return [];
+  if (valid.length === 0) return [];
   const totalValue = valid.reduce((sum, item) => sum + item.value, 0);
-  if (totalValue <= 0) return [];
+  if (!Number.isFinite(totalValue) || totalValue <= 0) return [];
 
   const totalArea = width * height;
+  if (!Number.isFinite(totalArea) || totalArea <= 0) return [];
   const areas = valid.map((item) => (item.value / totalValue) * totalArea);
   const tiles: TreemapTile[] = [];
   const right = x + width;
   const bottom = y + height;
   let rx = x;
   let ry = y;
-  let remArea = totalArea;
   let cursor = 0;
 
   while (cursor < valid.length) {
-    const rw = right - rx;
-    const rh = bottom - ry;
+    let remArea = 0;
+    for (let i = cursor; i < areas.length; i += 1) {
+      remArea += areas[i] ?? 0;
+    }
+    if (!Number.isFinite(remArea) || remArea <= 0) {
+      for (let i = cursor; i < valid.length; i += 1) {
+        const item = valid[i];
+        if (!item) continue;
+        tiles.push({
+          x: rx,
+          y: ry,
+          w: 0,
+          h: 0,
+          row: item.row,
+          index: item.index,
+          share: item.share,
+        });
+      }
+      break;
+    }
+
+    const rw = Math.max(0, right - rx);
+    const rh = Math.max(0, bottom - ry);
     const horizontalStrip = rw < rh;
     const side = horizontalStrip ? rw : rh;
 
@@ -91,16 +122,22 @@ export function squarify(
       end += 1;
     }
 
+    if (!Number.isFinite(stripArea) || stripArea <= 0) {
+      break;
+    }
+
     const isLast = end === valid.length;
     if (horizontalStrip) {
-      const stripH = isLast ? rh : Math.min(rh, (stripArea / remArea) * rh);
+      const stripH = isLast ? rh : Math.max(0, Math.min(rh, (stripArea / remArea) * rh));
       let cx = rx;
       for (let i = cursor; i < end; i += 1) {
         const item = valid[i];
         const area = areas[i] ?? 0;
         if (!item) continue;
         const w =
-          i === end - 1 ? Math.max(0, right - cx) : Math.min(right - cx, (area / stripArea) * rw);
+          i === end - 1
+            ? Math.max(0, right - cx)
+            : Math.max(0, Math.min(right - cx, (area / stripArea) * rw));
         tiles.push({
           x: cx,
           y: ry,
@@ -110,18 +147,20 @@ export function squarify(
           index: item.index,
           share: item.share,
         });
-        cx += w;
+        cx = Math.min(right, cx + w);
       }
-      ry += stripH;
+      ry = Math.min(bottom, ry + stripH);
     } else {
-      const stripW = isLast ? rw : Math.min(rw, (stripArea / remArea) * rw);
+      const stripW = isLast ? rw : Math.max(0, Math.min(rw, (stripArea / remArea) * rw));
       let cy = ry;
       for (let i = cursor; i < end; i += 1) {
         const item = valid[i];
         const area = areas[i] ?? 0;
         if (!item) continue;
         const h =
-          i === end - 1 ? Math.max(0, bottom - cy) : Math.min(bottom - cy, (area / stripArea) * rh);
+          i === end - 1
+            ? Math.max(0, bottom - cy)
+            : Math.max(0, Math.min(bottom - cy, (area / stripArea) * rh));
         tiles.push({
           x: rx,
           y: cy,
@@ -131,11 +170,10 @@ export function squarify(
           index: item.index,
           share: item.share,
         });
-        cy += h;
+        cy = Math.min(bottom, cy + h);
       }
-      rx += stripW;
+      rx = Math.min(right, rx + stripW);
     }
-    remArea -= stripArea;
     cursor = end;
   }
 
@@ -173,6 +211,25 @@ export function WidgetTreemap({ title, plot, colorOf, onGroup }: WidgetTreemapPr
   const [size, setSize] = useState<{ width: number; height: number } | undefined>(undefined);
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
 
+  const items = useMemo<TreemapInput[]>(() => {
+    const positive = plot.rows
+      .map((row) => ({ row, value: row.values[0] }))
+      .filter(
+        (entry): entry is { row: TableRow; value: number } =>
+          typeof entry.value === "number" && Number.isFinite(entry.value) && entry.value > 0,
+      )
+      .sort((left, right) => right.value - left.value);
+    const total = positive.reduce((sum, entry) => sum + entry.value, 0);
+    return positive.map((entry, index) => ({
+      row: entry.row,
+      value: entry.value,
+      index,
+      share: total > 0 ? entry.value / total : 0,
+    }));
+  }, [plot.rows]);
+  const hasItems = items.length > 0;
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-attach observer when figure mounts/unmounts
   useEffect(() => {
     const element = root.current;
     if (!element) return;
@@ -191,10 +248,10 @@ export function WidgetTreemap({ title, plot, colorOf, onGroup }: WidgetTreemapPr
     });
     observer.observe(element);
     return () => observer.disconnect();
-  }, []);
+  }, [hasItems]);
 
   const layoutKey = useContext(LayoutKey);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a new key is what asks for a measure
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new key or figure mount asks for a measure
   useLayoutEffect(() => {
     const element = root.current;
     if (!element) return;
@@ -205,24 +262,7 @@ export function WidgetTreemap({ title, plot, colorOf, onGroup }: WidgetTreemapPr
         prev && prev.width === width && prev.height === height ? prev : { width, height },
       );
     }
-  }, [layoutKey]);
-
-  const items = useMemo<TreemapInput[]>(() => {
-    const positive = plot.rows
-      .map((row) => ({ row, value: row.values[0] }))
-      .filter(
-        (entry): entry is { row: TableRow; value: number } =>
-          typeof entry.value === "number" && Number.isFinite(entry.value) && entry.value > 0,
-      )
-      .sort((left, right) => right.value - left.value);
-    const total = positive.reduce((sum, entry) => sum + entry.value, 0);
-    return positive.map((entry, index) => ({
-      row: entry.row,
-      value: entry.value,
-      index,
-      share: total > 0 ? entry.value / total : 0,
-    }));
-  }, [plot.rows]);
+  }, [layoutKey, hasItems]);
 
   const boxWidth = size?.width ?? DEFAULT_WIDTH;
   const boxHeight = size?.height ?? DEFAULT_HEIGHT;
@@ -231,7 +271,7 @@ export function WidgetTreemap({ title, plot, colorOf, onGroup }: WidgetTreemapPr
     [items, boxWidth, boxHeight],
   );
 
-  if (items.length === 0) {
+  if (!hasItems) {
     return (
       <figure
         aria-label={title}

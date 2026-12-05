@@ -78,7 +78,7 @@ export function WidgetDonut({ title, plot, colorOf, onGroup }: WidgetDonutProps)
           initialDimension={{ width: 200, height: 180 }}
           className="aspect-auto h-full w-full"
         >
-          <PieChart>
+          <PieChart accessibilityLayer={false}>
             <Pie
               data={slices}
               dataKey="value"

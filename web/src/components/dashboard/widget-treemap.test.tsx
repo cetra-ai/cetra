@@ -83,11 +83,40 @@ describe("squarify", () => {
     }
   });
 
-  it("returns an empty list for empty inputs or non-positive bounds", () => {
+  it("returns an empty list for empty inputs, non-positive bounds, or non-finite bounds", () => {
     const items = [makeItem("a", 10, 0, 10)];
     expect(squarify([], 0, 0, 500, 200)).toEqual([]);
     expect(squarify(items, 0, 0, 0, 200)).toEqual([]);
     expect(squarify(items, 0, 0, 500, -10)).toEqual([]);
+    expect(squarify(items, Number.NaN, 0, 500, 200)).toEqual([]);
+    expect(squarify(items, 0, Number.POSITIVE_INFINITY, 500, 200)).toEqual([]);
+    expect(squarify(items, 0, 0, Number.NaN, 200)).toEqual([]);
+    expect(squarify(items, 0, 0, 500, Number.POSITIVE_INFINITY)).toEqual([]);
+    expect(squarify(items, 0, 0, Number.NEGATIVE_INFINITY, 200)).toEqual([]);
+  });
+
+  it("handles extreme value ratios without NaN, Infinity, or out-of-bounds tiles", () => {
+    for (const values of [
+      [1e18, 1, 1],
+      [1e308, 1e-20, 1e-20],
+    ]) {
+      const total = values.reduce((sum, value) => sum + value, 0);
+      const items = values.map((value, index) => makeItem(`g-${index}`, value, index, total));
+      const tiles = squarify(items, 10, 20, 520, 220);
+      expect(tiles).toHaveLength(values.length);
+      for (const tile of tiles) {
+        expect(Number.isFinite(tile.x)).toBe(true);
+        expect(Number.isFinite(tile.y)).toBe(true);
+        expect(Number.isFinite(tile.w)).toBe(true);
+        expect(Number.isFinite(tile.h)).toBe(true);
+        expect(tile.w).toBeGreaterThanOrEqual(0);
+        expect(tile.h).toBeGreaterThanOrEqual(0);
+        expect(tile.x).toBeGreaterThanOrEqual(10 - 1e-6);
+        expect(tile.y).toBeGreaterThanOrEqual(20 - 1e-6);
+        expect(tile.x + tile.w).toBeLessThanOrEqual(530 + 1e-6);
+        expect(tile.y + tile.h).toBeLessThanOrEqual(240 + 1e-6);
+      }
+    }
   });
 });
 
@@ -209,6 +238,65 @@ describe("WidgetTreemap", () => {
           <WidgetTreemap title="Measured" plot={plot} colorOf={colorOf} />
         </LayoutKey.Provider>,
       );
+      expect(container.querySelector("figure > div")).toHaveStyle({
+        width: "640px",
+        height: "240px",
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("attaches ResizeObserver when transitioning from empty to populated", () => {
+    const observeSpy = vi.fn();
+    const disconnectSpy = vi.fn();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class extends FixedSizeObserver {
+        constructor(callback: ResizeObserverCallback) {
+          super(callback, 640, 240);
+        }
+        override observe(target: Element): void {
+          observeSpy(target);
+          super.observe(target);
+        }
+        override disconnect(): void {
+          disconnectSpy();
+        }
+      },
+    );
+    try {
+      const emptyPlot: TablePlot = {
+        columns: [{ label: "Traces", kind: "count" }],
+        rows: [
+          { group: "zero", other: false, values: [0] },
+          { group: "neg", other: false, values: [-4] },
+        ],
+      };
+      const populatedPlot: TablePlot = {
+        columns: [{ label: "Traces", kind: "count" }],
+        rows: [{ group: "gpt-4o", other: false, values: [100] }],
+      };
+
+      const { container, rerender } = render(
+        <WidgetTreemap title="Transition" plot={emptyPlot} colorOf={colorOf} />,
+      );
+      expect(screen.getByText("No positive values in this range.")).toBeInTheDocument();
+      expect(observeSpy).toHaveBeenCalledTimes(0);
+
+      rerender(<WidgetTreemap title="Transition" plot={populatedPlot} colorOf={colorOf} />);
+      expect(observeSpy).toHaveBeenCalledTimes(1);
+      expect(container.querySelector("figure > div")).toHaveStyle({
+        width: "640px",
+        height: "240px",
+      });
+
+      rerender(<WidgetTreemap title="Transition" plot={emptyPlot} colorOf={colorOf} />);
+      expect(screen.getByText("No positive values in this range.")).toBeInTheDocument();
+      expect(disconnectSpy).toHaveBeenCalledTimes(1);
+
+      rerender(<WidgetTreemap title="Transition" plot={populatedPlot} colorOf={colorOf} />);
+      expect(observeSpy).toHaveBeenCalledTimes(2);
       expect(container.querySelector("figure > div")).toHaveStyle({
         width: "640px",
         height: "240px",
