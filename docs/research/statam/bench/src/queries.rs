@@ -1340,18 +1340,19 @@ async fn run_query_across_formats(
                         .as_ref()
                         .map(|r| Arc::clone(r) as Arc<dyn AsyncPackResolver>);
                     let pack_cache = Arc::new(AsyncPackCache::new());
-                    let mut async_readers = Vec::with_capacity(s3_files.len());
-                    for f in &s3_files {
-                        async_readers.push(
-                            AsyncCetraReader::open_with_pack_cache(
-                                Arc::clone(f) as Arc<dyn AsyncRangeReader>,
-                                pack_dyn.clone(),
-                                None,
-                                Arc::clone(&pack_cache),
-                            )
-                            .await?,
-                        );
-                    }
+                    let readers_in: Vec<Arc<dyn AsyncRangeReader>> = s3_files
+                        .iter()
+                        .map(|f| Arc::clone(f) as Arc<dyn AsyncRangeReader>)
+                        .collect();
+                    let async_readers = AsyncCetraReader::open_many_with_pack_cache(
+                        readers_in,
+                        pack_dyn,
+                        None,
+                        pack_cache,
+                        s3_files.len().max(1),
+                        None,
+                    )
+                    .await?;
                     let m = run_statam_query_async(
                         &async_readers,
                         wl.table,
@@ -2077,8 +2078,8 @@ pub async fn run_statam_query_async(
     let mut agg: BTreeMap<(i64, String), (usize, f64, i64)> = BTreeMap::new();
     let mut topk: BinaryHeap<Reverse<(i64, usize)>> = BinaryHeap::new();
 
-    for r in readers {
-        let batches = r.scan(req.clone()).await?;
+    let all_batches = AsyncCetraReader::scan_many(readers, req, readers.len().max(1), None).await?;
+    for batches in all_batches {
         if qname == "top_k_list" {
             for b in &batches {
                 topk_statam_batch(b, &mut topk);

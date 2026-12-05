@@ -39,6 +39,29 @@ const MAX_CONCURRENT_GETS: usize = 16;
 const MULTIPART_THRESHOLD_BYTES: usize = 16 * 1024 * 1024;
 const MULTIPART_PART_BYTES: usize = 8 * 1024 * 1024;
 
+fn max_concurrent_gets() -> usize {
+    static VALUE: OnceLock<usize> = OnceLock::new();
+    *VALUE.get_or_init(|| {
+        std::env::var("CETRA_TEST_S3_CONC")
+            .ok()
+            .and_then(|s| s.trim().parse::<usize>().ok())
+            .map(|n| n.clamp(1, 128))
+            .unwrap_or(MAX_CONCURRENT_GETS)
+    })
+}
+
+fn max_wan_range_bytes() -> u64 {
+    static VALUE: OnceLock<u64> = OnceLock::new();
+    *VALUE.get_or_init(|| {
+        std::env::var("CETRA_TEST_S3_WAN_SPLIT_KIB")
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .filter(|&kib| kib > 0)
+            .map(|kib| kib.saturating_mul(1024))
+            .unwrap_or(MAX_WAN_RANGE_BYTES)
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RealS3Mode {
     /// Existing in-memory 1 MiB ReadCache S3 simulator (default when `STATAM_REAL_S3` is unset).
@@ -195,7 +218,7 @@ impl RealS3Client {
         let client_opts = ClientOptions::new()
             .with_timeout(Duration::from_secs(180))
             .with_connect_timeout(Duration::from_secs(15))
-            .with_pool_max_idle_per_host(32);
+            .with_pool_max_idle_per_host(max_concurrent_gets().max(32));
 
         let s3 = AmazonS3Builder::new()
             .with_endpoint(&endpoint)
@@ -566,10 +589,11 @@ impl BenchS3Reader {
     }
 
     fn push_wan_chunks(range: &Range<u64>, out: &mut Vec<Range<u64>>) -> usize {
+        let max_wan = max_wan_range_bytes();
         let mut off = range.start;
         let mut count = 0usize;
         while off < range.end {
-            let end = off.saturating_add(MAX_WAN_RANGE_BYTES).min(range.end);
+            let end = off.saturating_add(max_wan).min(range.end);
             out.push(off..end);
             off = end;
             count += 1;
@@ -648,7 +672,7 @@ impl BenchS3Reader {
                     return Ok(Bytes::new());
                 }
                 if *mode == RealS3Mode::Direct {
-                    if range.end - range.start <= MAX_WAN_RANGE_BYTES {
+                    if range.end - range.start <= max_wan_range_bytes() {
                         return Self::fetch_raw_range(client, path, *mode, gets, bytes, range)
                             .await;
                     }
@@ -659,7 +683,7 @@ impl BenchS3Reader {
                             .into_iter()
                             .map(|r| Self::fetch_raw_range(client, path, *mode, gets, bytes, r)),
                     )
-                    .buffered(MAX_CONCURRENT_GETS)
+                    .buffered(max_concurrent_gets())
                     .try_collect()
                     .await?;
                     return Self::reassemble_chunks(range.end - range.start, parts.into_iter());
@@ -763,7 +787,7 @@ impl BenchS3Reader {
                         Ok::<_, FormatError>((rs, re, data))
                     }
                 }))
-                .buffer_unordered(MAX_CONCURRENT_GETS)
+                .buffer_unordered(max_concurrent_gets())
                 .try_collect()
                 .await;
 
@@ -862,10 +886,10 @@ impl BenchS3Reader {
                     return self.read_ranges_readcache_async(ranges).await;
                 }
                 // Direct mode: coalesce nearby ranges within DIRECT_COALESCE_GAP_BYTES up to
-                // `DIRECT_COALESCE_MAX_SPAN_BYTES` (2 MiB, matching `ObjectStoreRangeReader`),
-                // split any individual span > 2 MiB into <= 2 MiB sub-ranges, and dispatch one
-                // flat stream of concurrent GETs (max 16 in-flight).
-                const DIRECT_COALESCE_MAX_SPAN_BYTES: u64 = MAX_WAN_RANGE_BYTES;
+                // `direct_coalesce_max_span_bytes` (default 2 MiB, matching `ObjectStoreRangeReader`),
+                // split any individual span > `max_wan_range_bytes()` into sub-ranges, and dispatch
+                // one flat stream of concurrent GETs (bounded by `max_concurrent_gets()`).
+                let direct_coalesce_max_span_bytes = max_wan_range_bytes();
                 for r in ranges {
                     if r.start > r.end || r.end > *file_len {
                         return Err(FormatError::BoundsExceeded {
@@ -884,7 +908,7 @@ impl BenchS3Reader {
                     if let Some((last_span, members)) = spans.last_mut()
                         && r.start <= last_span.end.saturating_add(DIRECT_COALESCE_GAP_BYTES)
                         && last_span.end.max(r.end).saturating_sub(last_span.start)
-                            <= DIRECT_COALESCE_MAX_SPAN_BYTES
+                            <= direct_coalesce_max_span_bytes
                     {
                         last_span.end = last_span.end.max(r.end);
                         members.push(idx);
@@ -904,7 +928,7 @@ impl BenchS3Reader {
                         .into_iter()
                         .map(|r| Self::fetch_raw_range(client, path, *mode, gets, bytes, r)),
                 )
-                .buffered(MAX_CONCURRENT_GETS)
+                .buffered(max_concurrent_gets())
                 .try_collect()
                 .await?;
 
