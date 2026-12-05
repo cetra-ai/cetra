@@ -21,6 +21,7 @@ use crate::column::DecodedBatch;
 use crate::error::FormatError;
 use crate::hooks::{CancelFlag, MemoryBudget};
 use crate::io::{MAX_RETAINED_TAIL_BYTES, validate_range};
+use crate::payload::pack::opened_pack_toc_from_external_hint;
 use crate::reader::{CetraFileMeta, ScanRequest};
 use crate::sans_io::{
     IoTarget, OpenMachine, OpenStep, OpenedCetraMeta, OpenedPackToc, PackOpenMachine,
@@ -758,32 +759,40 @@ fn open_pack_raw_uncancellable(
             Err(FormatError::MissingPack { .. }) => return Ok(None),
             Err(err) => return Err(err),
         };
-        let tail_hint = pack_reader.cached_tail_len().or_else(|| {
-            hint.filter(|h| h.file_len == pack_reader.file_len())
-                .and_then(|h| {
-                    hinted_pack_tail_start(h)
-                        .and_then(|start| u32::try_from(h.file_len - start).ok())
-                })
-        });
-        let mut machine = Box::new(PackOpenMachine::new(
-            pack_reader.file_len(),
-            pack_reader.is_remote(),
-            tail_hint,
-        )?);
-        let opened = loop {
-            match machine.poll()? {
-                PackOpenStep::NeedRange(range) => {
-                    let bytes = pack_reader.read_range(range).await?;
-                    machine.feed(bytes)?;
-                }
-                PackOpenStep::Done(opened) => break opened,
-            }
-        };
-        if opened.toc.postscript.pack_id != pack_id {
-            return Err(FormatError::Corrupt {
-                reason: "pack_id header mismatch",
+        let opened = if let Some(h) = hint
+            && pack_reader.file_len() == h.file_len
+            && let Some(opened) = opened_pack_toc_from_external_hint(pack_id, h)?
+        {
+            opened
+        } else {
+            let tail_hint = pack_reader.cached_tail_len().or_else(|| {
+                hint.filter(|h| h.file_len == pack_reader.file_len())
+                    .and_then(|h| {
+                        hinted_pack_tail_start(h)
+                            .and_then(|start| u32::try_from(h.file_len - start).ok())
+                    })
             });
-        }
+            let mut machine = Box::new(PackOpenMachine::new(
+                pack_reader.file_len(),
+                pack_reader.is_remote(),
+                tail_hint,
+            )?);
+            let opened = loop {
+                match machine.poll()? {
+                    PackOpenStep::NeedRange(range) => {
+                        let bytes = pack_reader.read_range(range).await?;
+                        machine.feed(bytes)?;
+                    }
+                    PackOpenStep::Done(opened) => break opened,
+                }
+            };
+            if opened.toc.postscript.pack_id != pack_id {
+                return Err(FormatError::Corrupt {
+                    reason: "pack_id header mismatch",
+                });
+            }
+            opened
+        };
         Ok(Some(CachedAsyncPack {
             reader: pack_reader,
             opened,
@@ -5975,5 +5984,173 @@ mod tests {
             assert_eq!(got_rows.len(), counts[idx]);
             assert_eq!(got_rows, rows(&seq));
         }
+    }
+
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn open_pack_async_inline_toc_falls_back_on_file_len_mismatch() {
+        use std::io::Cursor;
+
+        use crate::writer::test_spans_write_options;
+        use crate::{
+            CetraWriter, ChunkPackBuilder, DecodedColumn, DecodedFlat, DecodedFlatColumn,
+            FormatField, FormatSchema, PackWriteOptions, PhysicalType, TimeUnit, Utf8Buffer,
+            WriteProfile,
+        };
+
+        let build_unindexed = |row_count: usize| {
+            let schema = FormatSchema::try_new_arc(vec![
+                FormatField::new("start_time", PhysicalType::timestamp_utc(), false),
+                FormatField::new("input", PhysicalType::Utf8, false),
+            ])
+            .unwrap();
+            let starts: Vec<i64> = (0..row_count).map(|i| 10_000 + i as i64 * 100).collect();
+            let filler = "p".repeat(2_000);
+            let inputs: Vec<String> = (0..row_count)
+                .map(|i| format!("mismatch_row_{i}_{filler}"))
+                .collect();
+            let batch = DecodedBatch::try_new_all(
+                Arc::clone(&schema),
+                vec![
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::Timestamp {
+                                values: starts,
+                                unit: TimeUnit::Nanosecond,
+                                tz: Some("UTC".to_owned()),
+                            },
+                            None,
+                        )
+                        .unwrap(),
+                    ),
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::Utf8(
+                                Utf8Buffer::try_from_slices(inputs.iter().map(String::as_str))
+                                    .unwrap(),
+                            ),
+                            None,
+                        )
+                        .unwrap(),
+                    ),
+                ],
+                row_count,
+            )
+            .unwrap();
+
+            let mut opts = test_spans_write_options(WriteProfile::L1Compact);
+            opts.sort_cols = vec![0];
+            opts.row_group_size = 64;
+            opts.mini_block_size = 32;
+            opts.pack_id = Some(PACK_ID);
+            let pb = ChunkPackBuilder::new_streaming(
+                PACK_ID,
+                PackWriteOptions {
+                    enable_trigram_skip: false,
+                    target_frame_raw_bytes: 32 * 1024,
+                    ..PackWriteOptions::default()
+                },
+                Cursor::new(Vec::new()),
+            )
+            .unwrap();
+            let mut writer =
+                CetraWriter::new_with_owned_pack(Cursor::new(Vec::new()), schema, opts, Some(pb))
+                    .unwrap();
+            writer.write_batch(&batch).unwrap();
+            let (cetra, _stats, owned_pack) = writer.finish_into_inner().unwrap();
+            let (pack, _pack_stats) = owned_pack.unwrap();
+            (cetra.into_inner(), pack.into_inner())
+        };
+
+        let (cetra_small, pack_small) = build_unindexed(60);
+        let (_cetra_large, pack_large) = build_unindexed(180);
+        assert_ne!(pack_small.len(), pack_large.len());
+
+        let meta_small = Arc::new(
+            CetraFileMeta::read_from(&crate::io::SliceReader::new(Bytes::from(cetra_small)), None)
+                .unwrap(),
+        );
+        let hint_small = meta_small
+            .pack_hint(PACK_ID)
+            .expect("unindexed small pack must carry ExternalPackHint");
+        assert!(hint_small.inline_toc.is_some());
+        assert_eq!(hint_small.file_len, pack_small.len() as u64);
+
+        struct FallbackCountingReader {
+            inner: AsyncSliceReader,
+            reads: Arc<AtomicUsize>,
+        }
+
+        impl AsyncRangeReader for FallbackCountingReader {
+            fn file_len(&self) -> u64 {
+                self.inner.file_len()
+            }
+
+            fn read_range(&self, range: Range<u64>) -> BoxFuture<'_, Result<Bytes, FormatError>> {
+                self.reads.fetch_add(1, Ordering::SeqCst);
+                self.inner.read_range(range)
+            }
+
+            fn is_remote(&self) -> bool {
+                self.inner.is_remote()
+            }
+        }
+
+        struct FallbackPackResolver {
+            pack_bytes: Bytes,
+            reads: Arc<AtomicUsize>,
+        }
+
+        impl AsyncPackResolver for FallbackPackResolver {
+            fn open_pack<'a>(
+                &'a self,
+                _pack_id: [u8; 16],
+                _relative_path: &'a str,
+            ) -> BoxFuture<'a, Result<Arc<dyn AsyncRangeReader>, FormatError>> {
+                Box::pin(std::future::ready(Ok(Arc::new(FallbackCountingReader {
+                    inner: AsyncSliceReader::new(self.pack_bytes.clone()).with_remote_hint(true),
+                    reads: Arc::clone(&self.reads),
+                })
+                    as Arc<dyn AsyncRangeReader>)))
+            }
+
+            fn open_pack_with_hint<'a>(
+                &'a self,
+                pack_id: [u8; 16],
+                relative_path: &'a str,
+                _hint: Option<&'a crate::format::ExternalPackHint>,
+            ) -> BoxFuture<'a, Result<Arc<dyn AsyncRangeReader>, FormatError>> {
+                self.open_pack(pack_id, relative_path)
+            }
+        }
+
+        let reads = Arc::new(AtomicUsize::new(0));
+        let packs: Arc<dyn AsyncPackResolver> = Arc::new(FallbackPackResolver {
+            pack_bytes: Bytes::from(pack_large.clone()),
+            reads: Arc::clone(&reads),
+        });
+        let cache = Arc::new(AsyncPackCache::new());
+
+        let opened = open_pack_async(
+            PACK_ID,
+            "mismatch.ctpk",
+            Some(&packs),
+            &cache,
+            Some(&meta_small),
+            None,
+        )
+        .await
+        .unwrap()
+        .expect("fallback PackOpenMachine must open mismatched pack cleanly");
+
+        assert!(
+            reads.load(Ordering::SeqCst) > 0,
+            "file_len mismatch must fall back to PackOpenMachine tail reads"
+        );
+        assert_eq!(opened.toc.postscript.pack_id, PACK_ID);
+        assert_ne!(opened.toc.chunks.len(), hint_small.chunk_count as usize);
+        assert_eq!(cache.len(), 1);
+        let cached = cached_opened(&cache, PACK_ID).unwrap();
+        assert_eq!(cached.toc.chunks.len(), opened.toc.chunks.len());
     }
 }

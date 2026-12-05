@@ -36,6 +36,9 @@ pub struct ObjectStoreRangeReader {
     location: Path,
     file_len: u64,
     is_remote: bool,
+    /// Present when this reader backs an external `.ctpk` pack, so `NotFound` maps to
+    /// `FormatError::MissingPack { pack_id }`.
+    pack_id: Option<[u8; 16]>,
     /// Optional validated trailing slice `[tail_start..file_len)` captured during 1-RTT suffix open.
     cached_tail: Option<(u64, Bytes)>,
     /// Max concurrent `get_range` requests (clamped `>= 1`).
@@ -52,6 +55,7 @@ impl fmt::Debug for ObjectStoreRangeReader {
         f.debug_struct("ObjectStoreRangeReader")
             .field("file_len", &self.file_len)
             .field("is_remote", &self.is_remote)
+            .field("is_pack", &self.pack_id.is_some())
             .field("cached_tail_len", &self.cached_tail_len())
             .field("max_concurrency", &self.max_concurrency)
             .field("max_range_bytes", &self.max_range_bytes)
@@ -98,6 +102,7 @@ impl ObjectStoreRangeReader {
             location,
             file_len,
             is_remote,
+            pack_id: None,
             cached_tail: Some((tail_start, tail_bytes)),
             max_concurrency: DEFAULT_OBJECT_STORE_MAX_CONCURRENCY,
             max_range_bytes: DEFAULT_REMOTE_MAX_RANGE_BYTES,
@@ -117,6 +122,7 @@ impl ObjectStoreRangeReader {
             location,
             file_len,
             is_remote,
+            pack_id: None,
             cached_tail: None,
             max_concurrency: DEFAULT_OBJECT_STORE_MAX_CONCURRENCY,
             max_range_bytes: DEFAULT_REMOTE_MAX_RANGE_BYTES,
@@ -178,6 +184,20 @@ impl ObjectStoreRangeReader {
             && (range.end - range.start) > self.max_range_bytes
     }
 
+    fn with_pack_id(mut self, pack_id: [u8; 16]) -> Self {
+        self.pack_id = Some(pack_id);
+        self
+    }
+
+    fn map_read_error(&self, err: &object_store::Error) -> FormatError {
+        if let Some(pack_id) = self.pack_id
+            && matches!(err, object_store::Error::NotFound { .. })
+        {
+            return FormatError::MissingPack { pack_id };
+        }
+        map_store_error(err, "object store read failed")
+    }
+
     fn fetch_one_checked(&self, range: Range<u64>) -> BoxFuture<'_, Result<Bytes, FormatError>> {
         Box::pin(async move {
             let expected = range.end - range.start;
@@ -185,7 +205,7 @@ impl ObjectStoreRangeReader {
                 .store
                 .get_range(&self.location, range)
                 .await
-                .map_err(|e| map_store_error(&e, "object store read failed"))?;
+                .map_err(|e| self.map_read_error(&e))?;
             if bytes.len() as u64 != expected {
                 return Err(FormatError::Corrupt {
                     reason: "short object store range read",
@@ -227,6 +247,7 @@ async fn open_with_suffix_or_head(
                         location,
                         file_len,
                         is_remote,
+                        pack_id: is_pack.then_some(pack_id),
                         cached_tail: Some((range.start, bytes)),
                         max_concurrency: DEFAULT_OBJECT_STORE_MAX_CONCURRENCY,
                         max_range_bytes: DEFAULT_REMOTE_MAX_RANGE_BYTES,
@@ -248,9 +269,14 @@ async fn open_with_suffix_or_head(
     }
 
     match store.head(&location).await {
-        Ok(meta) => Ok(ObjectStoreRangeReader::with_len(
-            store, location, meta.size, is_remote,
-        )),
+        Ok(meta) => {
+            let reader = ObjectStoreRangeReader::with_len(store, location, meta.size, is_remote);
+            Ok(if is_pack {
+                reader.with_pack_id(pack_id)
+            } else {
+                reader
+            })
+        }
         Err(object_store::Error::NotFound { .. }) => Err(if is_pack {
             FormatError::MissingPack { pack_id }
         } else {
@@ -403,7 +429,7 @@ impl AsyncRangeReader for ObjectStoreRangeReader {
                     .store
                     .get_ranges(&self.location, &wire_ranges)
                     .await
-                    .map_err(|e| map_store_error(&e, "object store read failed"))?;
+                    .map_err(|e| self.map_read_error(&e))?;
                 if fetched.len() != wire_ranges.len() {
                     return Err(FormatError::Corrupt {
                         reason: "short object store range read",
@@ -576,9 +602,14 @@ impl ObjectStorePackResolver {
         Ok(pack_path)
     }
 
-    fn configure_reader(&self, reader: ObjectStoreRangeReader) -> Arc<dyn AsyncRangeReader> {
+    fn configure_reader(
+        &self,
+        reader: ObjectStoreRangeReader,
+        pack_id: [u8; 16],
+    ) -> Arc<dyn AsyncRangeReader> {
         Arc::new(
             reader
+                .with_pack_id(pack_id)
                 .with_max_concurrency(self.max_concurrency)
                 .with_max_range_bytes(self.max_range_bytes)
                 .with_store_get_ranges(self.use_store_get_ranges),
@@ -603,7 +634,7 @@ impl AsyncPackResolver for ObjectStorePackResolver {
                 pack_id,
             )
             .await?;
-            Ok(self.configure_reader(reader))
+            Ok(self.configure_reader(reader, pack_id))
         })
     }
 
@@ -615,6 +646,19 @@ impl AsyncPackResolver for ObjectStorePackResolver {
     ) -> BoxFuture<'a, Result<Arc<dyn AsyncRangeReader>, FormatError>> {
         Box::pin(async move {
             let pack_path = self.resolve_pack_path(relative_path)?;
+            if let Some(hint) = hint
+                && hint.inline_toc.is_some()
+            {
+                return Ok(self.configure_reader(
+                    ObjectStoreRangeReader::with_len(
+                        Arc::clone(&self.store),
+                        pack_path,
+                        hint.file_len,
+                        self.is_remote,
+                    ),
+                    pack_id,
+                ));
+            }
             if let Some(hint) = hint
                 && let Some(hint_start) = crate::async_io::hinted_pack_tail_start(hint)
             {
@@ -645,6 +689,7 @@ impl AsyncPackResolver for ObjectStorePackResolver {
                                         hint_start,
                                         bytes,
                                     ),
+                                    pack_id,
                                 ));
                             }
                         }
@@ -661,7 +706,7 @@ impl AsyncPackResolver for ObjectStorePackResolver {
                 pack_id,
             )
             .await?;
-            Ok(self.configure_reader(reader))
+            Ok(self.configure_reader(reader, pack_id))
         })
     }
 }
@@ -2920,5 +2965,293 @@ mod tests {
         assert_eq!(store5.head_calls(&pack_loc), 0);
         assert_eq!(store5.suffix_calls(&pack_loc), 0);
         assert_eq!(store5.bounded_calls(&pack_loc), 1);
+    }
+
+    #[cfg(feature = "write")]
+    fn build_unindexed_inline_toc_fixture(pack_id: [u8; 16]) -> (Vec<u8>, Vec<u8>) {
+        use std::io::Cursor;
+
+        use crate::writer::test_spans_write_options;
+        use crate::{
+            CetraWriter, ChunkPackBuilder, DecodedBatch, DecodedColumn, DecodedFlat,
+            DecodedFlatColumn, FormatField, FormatSchema, PackWriteOptions, PhysicalType, TimeUnit,
+            Utf8Buffer, WriteProfile,
+        };
+
+        let n = 120usize;
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("start_time", PhysicalType::timestamp_utc(), false),
+            FormatField::new("input", PhysicalType::Utf8, false),
+        ])
+        .unwrap();
+        let starts: Vec<i64> = (0..n).map(|i| 10_000 + i as i64 * 100).collect();
+        let filler = "p".repeat(2_000);
+        let inputs: Vec<String> = (0..n).map(|i| format!("inline_row_{i}_{filler}")).collect();
+        let batch = DecodedBatch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Timestamp {
+                            values: starts,
+                            unit: TimeUnit::Nanosecond,
+                            tz: Some("UTC".to_owned()),
+                        },
+                        None,
+                    )
+                    .unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(inputs.iter().map(String::as_str)).unwrap(),
+                        ),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+            ],
+            n,
+        )
+        .unwrap();
+
+        let mut opts = test_spans_write_options(WriteProfile::L1Compact);
+        opts.sort_cols = vec![0];
+        opts.row_group_size = 64;
+        opts.mini_block_size = 32;
+        opts.pack_id = Some(pack_id);
+        let pb = ChunkPackBuilder::new_streaming(
+            pack_id,
+            PackWriteOptions {
+                enable_trigram_skip: false,
+                target_frame_raw_bytes: 32 * 1024,
+                ..PackWriteOptions::default()
+            },
+            Cursor::new(Vec::new()),
+        )
+        .unwrap();
+        let mut writer =
+            CetraWriter::new_with_owned_pack(Cursor::new(Vec::new()), schema, opts, Some(pb))
+                .unwrap();
+        writer.write_batch(&batch).unwrap();
+        let (cetra_cur, _stats, owned_pack) = writer.finish_into_inner().unwrap();
+        let (pack_cur, _pack_stats) = owned_pack.unwrap();
+        (cetra_cur.into_inner(), pack_cur.into_inner())
+    }
+
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn inline_toc_opens_pack_with_zero_gets_and_fetches_frames() {
+        use crate::{
+            AsyncCetraReader, CetraFileMeta, CetraReader, InMemoryPackResolver, PackResolver,
+            ScanRequest, format_pack_uuid,
+        };
+
+        const PACK_ID: [u8; 16] = [0x88; 16];
+        let (cetra_bytes, pack_bytes) = build_unindexed_inline_toc_fixture(PACK_ID);
+        let meta = CetraFileMeta::read_from(
+            &crate::io::SliceReader::new(Bytes::from(cetra_bytes.clone())),
+            None,
+        )
+        .unwrap();
+        let hint = meta
+            .pack_hint(PACK_ID)
+            .expect("owned unindexed pack must emit ExternalPackHint")
+            .clone();
+        assert_eq!(hint.ts03_len, 0);
+        assert_eq!(hint.dict_len, 0);
+        assert!(hint.inline_toc.is_some());
+
+        let cetra_loc = Path::from("data/2026/inline-part-0.cetra");
+        let pack_rel = format!("{}.ctpk", format_pack_uuid(PACK_ID));
+        let pack_loc = Path::parse(format!("data/2026/{pack_rel}")).unwrap();
+        let inner = InMemory::new();
+        inner
+            .put(&cetra_loc, PutPayload::from(cetra_bytes.clone()))
+            .await
+            .unwrap();
+        inner
+            .put(&pack_loc, PutPayload::from(pack_bytes.clone()))
+            .await
+            .unwrap();
+
+        let store = Arc::new(CountingStore::new(inner));
+        let store_dyn: Arc<dyn ObjectStore> = store.clone();
+        let cetra_reader =
+            ObjectStoreRangeReader::open(Arc::clone(&store_dyn), cetra_loc.clone(), true)
+                .await
+                .unwrap();
+        let resolver = Arc::new(ObjectStorePackResolver::for_cetra_location(
+            store_dyn, &cetra_loc, true,
+        ));
+
+        // Direct resolver open with inline_toc hint must issue 0 GETs and 0 HEADs.
+        let lazy_pack_reader = resolver
+            .open_pack_with_hint(PACK_ID, &pack_rel, Some(&hint))
+            .await
+            .unwrap();
+        assert_eq!(lazy_pack_reader.file_len(), hint.file_len);
+        assert_eq!(store.head_calls(&pack_loc), 0);
+        assert_eq!(store.suffix_calls(&pack_loc), 0);
+        assert_eq!(store.bounded_calls(&pack_loc), 0);
+
+        let async_reader = AsyncCetraReader::open(Arc::new(cetra_reader), Some(resolver))
+            .await
+            .unwrap();
+        assert_eq!(store.head_calls(&pack_loc), 0);
+        assert_eq!(store.suffix_calls(&pack_loc), 0);
+        assert_eq!(store.bounded_calls(&pack_loc), 0);
+
+        let req = ScanRequest {
+            projection: Some(vec![0, 1]),
+            ..ScanRequest::default()
+        };
+        let async_batches = async_reader.take_rows(&[42], req).await.unwrap();
+        assert_eq!(store.head_calls(&pack_loc), 0);
+        assert_eq!(store.suffix_calls(&pack_loc), 0);
+        assert_eq!(store.bounded_calls(&pack_loc), 1);
+        assert_eq!(store.get_ranges_calls(), 0);
+        let data_end = hint.file_len - u64::from(hint.toc_stored_len);
+        let bounded = store.bounded_ranges(&pack_loc);
+        assert_eq!(bounded.len(), 1);
+        assert!(
+            bounded[0].end <= data_end,
+            "expected frame-only GET before TOC ({data_end}), got {:?}",
+            bounded[0]
+        );
+
+        let mut sync_packs = InMemoryPackResolver::new();
+        sync_packs.insert_bytes(PACK_ID, pack_bytes).unwrap();
+        let sync_reader = CetraReader::open(
+            Arc::new(crate::io::SliceReader::new(Bytes::from(cetra_bytes))),
+            Some(Arc::new(sync_packs) as Arc<dyn PackResolver>),
+        )
+        .unwrap();
+        let sync_batches = sync_reader.take_rows(&[42], Some(&[0, 1]), 1).unwrap();
+
+        assert_eq!(async_batches.len(), 1);
+        assert_eq!(sync_batches.len(), 1);
+        let a = async_batches[0].compact().unwrap();
+        let s = sync_batches[0].compact().unwrap();
+        assert_eq!(a.num_rows(), 1);
+        assert_eq!(s.num_rows(), 1);
+        for col in 0..2 {
+            assert_eq!(
+                a.columns()[col].get_scalar(0).unwrap(),
+                s.columns()[col].get_scalar(0).unwrap()
+            );
+        }
+    }
+
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn inline_toc_deleted_pack_maps_not_found_to_missing_pack_on_both_read_modes() {
+        use crate::{AsyncCetraReader, CetraFileMeta, ScanRequest, format_pack_uuid};
+
+        const PACK_ID: [u8; 16] = [0x89; 16];
+        let (cetra_bytes, _pack_bytes) = build_unindexed_inline_toc_fixture(PACK_ID);
+        let meta = CetraFileMeta::read_from(
+            &crate::io::SliceReader::new(Bytes::from(cetra_bytes.clone())),
+            None,
+        )
+        .unwrap();
+        let hint = meta
+            .pack_hint(PACK_ID)
+            .expect("owned unindexed pack must emit ExternalPackHint")
+            .clone();
+        assert!(hint.inline_toc.is_some());
+
+        let cetra_loc = Path::from("data/2026/deleted-pack.cetra");
+        let pack_rel = format!("{}.ctpk", format_pack_uuid(PACK_ID));
+        let inner = InMemory::new();
+        inner
+            .put(&cetra_loc, PutPayload::from(cetra_bytes))
+            .await
+            .unwrap();
+        // Deliberately omit `.ctpk` from `InMemory`.
+
+        for use_store_get_ranges in [false, true] {
+            let store = Arc::new(CountingStore::new(inner.fork()));
+            let store_dyn: Arc<dyn ObjectStore> = store.clone();
+            let cetra_reader =
+                ObjectStoreRangeReader::open(Arc::clone(&store_dyn), cetra_loc.clone(), true)
+                    .await
+                    .unwrap()
+                    .with_store_get_ranges(use_store_get_ranges);
+            let resolver = Arc::new(
+                ObjectStorePackResolver::for_cetra_location(store_dyn, &cetra_loc, true)
+                    .with_store_get_ranges(use_store_get_ranges),
+            );
+            let async_reader = AsyncCetraReader::open(Arc::new(cetra_reader), Some(resolver))
+                .await
+                .unwrap();
+
+            let err = async_reader
+                .take_rows(
+                    &[7],
+                    ScanRequest {
+                        projection: Some(vec![0, 1]),
+                        ..ScanRequest::default()
+                    },
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, FormatError::MissingPack { pack_id } if pack_id == PACK_ID),
+                "use_store_get_ranges={use_store_get_ranges}: expected MissingPack, got {err:?}"
+            );
+            assert_eq!(store.get_ranges_calls(), usize::from(use_store_get_ranges));
+        }
+
+        // Also check direct `read_range` on a lazy pack reader when `.ctpk` is missing.
+        let store = Arc::new(CountingStore::new(inner));
+        let resolver = ObjectStorePackResolver::for_cetra_location(
+            store as Arc<dyn ObjectStore>,
+            &cetra_loc,
+            true,
+        );
+        let lazy_pack = resolver
+            .open_pack_with_hint(PACK_ID, &pack_rel, Some(&hint))
+            .await
+            .unwrap();
+        let err = lazy_pack.read_range(0..1).await.unwrap_err();
+        assert!(matches!(err, FormatError::MissingPack { pack_id } if pack_id == PACK_ID));
+    }
+
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn inline_toc_still_validates_relative_path() {
+        use crate::CetraFileMeta;
+
+        const PACK_ID: [u8; 16] = [0x8A; 16];
+        let (cetra_bytes, _pack_bytes) = build_unindexed_inline_toc_fixture(PACK_ID);
+        let meta =
+            CetraFileMeta::read_from(&crate::io::SliceReader::new(Bytes::from(cetra_bytes)), None)
+                .unwrap();
+        let hint = meta
+            .pack_hint(PACK_ID)
+            .expect("owned unindexed pack must emit ExternalPackHint")
+            .clone();
+        assert!(hint.inline_toc.is_some());
+
+        let cetra_loc = Path::from("data/2026/part-0.cetra");
+        let store = Arc::new(CountingStore::new(InMemory::new()));
+        let resolver = ObjectStorePackResolver::for_cetra_location(
+            store as Arc<dyn ObjectStore>,
+            &cetra_loc,
+            true,
+        );
+        for bad_rel in ["../escape.ctpk", "/abs.ctpk", "a/%2e%2e/b.ctpk"] {
+            let Err(err) = resolver
+                .open_pack_with_hint(PACK_ID, bad_rel, Some(&hint))
+                .await
+            else {
+                panic!("expected Corrupt for {bad_rel:?}");
+            };
+            assert!(
+                matches!(err, FormatError::Corrupt { .. }),
+                "expected Corrupt for {bad_rel:?}, got {err:?}"
+            );
+        }
     }
 }
