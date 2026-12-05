@@ -3,11 +3,7 @@ title: n8n
 description: "Send n8n workflow and node spans to cetra from n8n's OpenTelemetry export, with the token counts of its AI nodes. Node content is not exported."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 cetra reads the spans n8n sends for each workflow execution and each node it runs, including the token counts of its AI nodes.
-
-<Backing fixtures={["n8n/agent-webhook"]} />
 
 ## Install
 

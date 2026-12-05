@@ -3,11 +3,7 @@ title: Guardrails AI
 description: "Trace Guardrails AI guards and validators with cetra from Python, with the model call they check."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 Trace Guardrails AI guards and validators with cetra from Python, with the model call they check.
-
-<Backing fixtures={["openinference/guardrails-guard"]} />
 
 ## Install
 
@@ -31,7 +27,6 @@ from guardrails.validators import (
     register_validator,
 )
 
-
 @register_validator(name="no-banned-word", data_type="string")
 class NoBannedWord(Validator):
     """Reject text that contains the word secret."""
@@ -44,7 +39,6 @@ class NoBannedWord(Validator):
         if "secret" in value:
             return FailResult(error_message="contains banned word")
         return PassResult()
-
 
 cetra.init(use_global_provider=True, instrument=["openai"])
 

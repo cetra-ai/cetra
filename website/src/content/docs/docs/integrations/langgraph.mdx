@@ -4,11 +4,8 @@ description: "Trace LangGraph graphs with cetra from Python and TypeScript, thro
 ---
 
 import { Tabs, TabItem } from "@astrojs/starlight/components";
-import Backing from "../../../../components/Backing.astro";
 
 Trace LangGraph graphs with cetra from Python and TypeScript, through the OpenInference LangChain instrumentation. The one `langchain` instrumentor covers LangChain, LangGraph and Deep Agents; see [LangChain](/docs/integrations/langchain/) and [Deep Agents](/docs/integrations/deepagents/).
-
-<Backing fixtures={["openinference/langgraph-agent", "openllmetry/langgraph-agent"]} tests={["sdks/typescript/src/instrument.test.ts::langchain helper"]} />
 
 ## Install
 
@@ -48,12 +45,10 @@ from pydantic import SecretStr
 
 cetra.init(instrument=["langchain"])
 
-
 @tool
 def get_weather(city: str) -> str:
     """Look up the weather for a city."""
     return json.dumps({"temperature_c": 18, "conditions": "sunny", "city": city})
-
 
 model = ChatOpenAI(model="gpt-4o-mini", api_key=SecretStr(os.environ["OPENAI_API_KEY"]))
 agent = create_agent(

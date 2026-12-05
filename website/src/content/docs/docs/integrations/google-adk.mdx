@@ -3,11 +3,7 @@ title: Google ADK
 description: "Trace Google ADK agents with cetra from Python: invocations, agent runs, model calls and tool calls, over OpenTelemetry."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 cetra reads the spans that Google's Agent Development Kit emits itself, and the spans of OpenInference's ADK instrumentation.
-
-<Backing fixtures={["google_adk/agent-tool", "google_adk/agent-stream", "google_adk/agent-thoughts", "openinference/google-adk-agent-tool"]} />
 
 ## Point the exporter at cetra
 

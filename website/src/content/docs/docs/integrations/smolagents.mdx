@@ -3,11 +3,7 @@ title: smolagents
 description: "Trace Hugging Face smolagents runs with cetra from Python: agent steps, model calls and tools."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 Trace Hugging Face smolagents runs with cetra from Python: agent steps, model calls and tools.
-
-<Backing fixtures={["openinference/smolagents-code-agent"]} />
 
 ## Install
 
@@ -26,7 +22,6 @@ from smolagents import CodeAgent, OpenAIServerModel, tool
 
 cetra.init(instrument=["smolagents"])
 
-
 @tool
 def get_weather(city: str) -> str:
     """Look up the weather for a city.
@@ -35,7 +30,6 @@ def get_weather(city: str) -> str:
         city: the city name
     """
     return f"sunny in {city}"
-
 
 model = OpenAIServerModel(model_id="gpt-4o-mini", api_key=os.environ["OPENAI_API_KEY"])
 agent = CodeAgent(tools=[get_weather], model=model, name="weather_agent")

@@ -59,25 +59,6 @@ const anyLanguageItems = items
 const guides = items.filter((item) => item.group === MIGRATING_GROUP).length;
 const integrationCount = items.length - guides;
 
-/** One test badge, e.g. "Recorded traces · Python". The docs page has the detail. */
-function testLabel(test: {
-  kind: "recorded" | "sdk" | "handwritten";
-  lang: string | null;
-}): string {
-  const kind =
-    test.kind === "recorded"
-      ? "Recorded traces"
-      : test.kind === "handwritten"
-        ? "Hand-written traces"
-        : "SDK test";
-  return test.lang ? `${kind} · ${test.lang}` : kind;
-}
-
-/** The tile's tooltip: its description and what it is tested against. */
-function tooltip(item: (typeof items)[number]): string {
-  return `${item.description} Tested against: ${item.tests.map(testLabel).join(", ")}.`;
-}
-
 // The directory's data for the page script. "<" is escaped so no docs text can close the tag.
 const filterData = JSON.stringify(
   items.map(({ group, title, description, languages }) => ({
@@ -91,7 +72,7 @@ const filterData = JSON.stringify(
 
 <MarketingLayout
   title="Integrations"
-  description="The frameworks, providers and instrumentation libraries cetra works with, over OpenTelemetry, and what each one is tested against."
+  description="The frameworks, providers and instrumentation libraries cetra works with, over OpenTelemetry."
   route="/integrations/"
 >
   <Section tone="ink" pad="md" labelledby="integrations-title">
@@ -101,7 +82,7 @@ const filterData = JSON.stringify(
         eyebrow="Integrations"
         title="Works with your stack."
         id="integrations-title"
-        lede={`${integrationCount} integrations and ${guides} migration guides, each with a setup page and tested against real traces or SDK tests. Anything else that speaks OpenTelemetry works too.`}
+        lede={`${integrationCount} integrations and ${guides} migration guides, each with a setup page. Anything else that speaks OpenTelemetry works too.`}
       />
       <div class="setup">
         <Tabs id="setup" label="Set up cetra" labels={["Python", "TypeScript", "Any OTLP exporter"]}>
@@ -158,7 +139,7 @@ const filterData = JSON.stringify(
     <ul class="tiles" role="list" data-directory-grid>
       {items.map((item, index) => (
         <li class="tile" data-index={index}>
-          <a href={item.href} title={tooltip(item)}>
+          <a href={item.href} title={item.description}>
             <span class="mono" aria-hidden="true">{monogram(item.title)}</span>
             <span class="text">
               <span class="name">{item.title}</span>
@@ -180,7 +161,7 @@ const filterData = JSON.stringify(
       <ul class="tiles" role="list" aria-labelledby="any-language-title">
         {anyLanguageItems.map(({ item, index }) => (
           <li class="tile" data-index={index}>
-            <a href={item.href} title={tooltip(item)}>
+            <a href={item.href} title={item.description}>
               <span class="mono" aria-hidden="true">{monogram(item.title)}</span>
               <span class="text">
                 <span class="name">{item.title}</span>

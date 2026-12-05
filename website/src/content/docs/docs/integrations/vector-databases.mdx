@@ -3,11 +3,7 @@ title: Vector databases
 description: "Trace Chroma, Qdrant, Milvus, Pinecone and Weaviate calls through OpenLIT or OpenLLMetry: reads are retriever spans, writes are plain spans."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 cetra reads the spans of your Chroma, Qdrant and Milvus calls through OpenLIT or OpenLLMetry, and the same instrumentors cover Pinecone and Weaviate. A read is a `retriever` span; a write is a plain `span`.
-
-<Backing fixtures={["genai/openlit-vector", "openllmetry/vector-databases"]} />
 
 ## Install
 

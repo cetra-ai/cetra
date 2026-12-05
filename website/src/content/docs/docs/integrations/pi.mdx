@@ -3,11 +3,7 @@ title: Pi
 description: "Connect pi to cetra with a cetra extension: each prompt becomes one trace of model and tool calls, with the session, tokens and the prompts."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 This page shows how to send pi's traces to cetra with `cetra agents setup pi`, and what you see in the UI.
-
-<Backing fixtures={["pi/read-file"]} />
 
 pi has no hook and no config file for telemetry. cetra's setup writes an extension that pi loads, and it reads the server and the key from your shell environment.
 

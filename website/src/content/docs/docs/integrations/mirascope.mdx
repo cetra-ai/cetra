@@ -3,11 +3,7 @@ title: Mirascope
 description: "Trace Mirascope calls and tool loops with cetra from Python: ops traces, sessions, model calls and tool calls."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 cetra traces Mirascope calls with its ops tracing: each traced function is a `chain` span, and each model call is an `llm` span.
-
-<Backing fixtures={["genai/mirascope-agent-tool"]} />
 
 ## Install
 
@@ -35,18 +31,15 @@ llm.register_provider(
 ops.configure(tracer_provider=cetra.tracer_provider())
 ops.instrument_llm()
 
-
 @llm.tool
 def get_weather(city: str) -> str:
     """Get the weather."""
     return f"sunny in {city}"
 
-
 @ops.trace
 @llm.call("openai:completions/gpt-4o-mini", tools=[get_weather])
 def ask(question: str) -> str:
     return question
-
 
 @ops.trace
 def run(question: str) -> str:
@@ -54,7 +47,6 @@ def run(question: str) -> str:
     while response.tool_calls:
         response = response.resume(response.execute_tools())
     return response.text()
-
 
 with ops.session(id="sess-1"):
     run("What is the weather in Paris?")

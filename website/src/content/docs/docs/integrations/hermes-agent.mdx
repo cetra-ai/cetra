@@ -3,11 +3,7 @@ title: Hermes Agent
 description: "Send Hermes Agent's traces to cetra with the hermes-otel plugin: each turn becomes one trace of model and tool calls, with the session, tokens and the prompts."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 This page shows how to send Hermes Agent's traces to cetra with `hermes-otel`, and what you see in the UI.
-
-<Backing fixtures={["hermes_agent/read-file"]} />
 
 The telemetry comes from `hermes-otel`, a community plugin. `cetra agents setup` has no Hermes target, because setup cannot install a Python package into Hermes's environment: you install the plugin yourself.
 

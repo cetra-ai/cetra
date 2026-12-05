@@ -3,11 +3,7 @@ title: Instructor
 description: "Trace Instructor structured outputs with cetra from Python, with the model call, its tokens and cost."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 Trace Instructor structured outputs with cetra from Python, with the model call, its tokens and cost.
-
-<Backing fixtures={["openinference/instructor-structured-output"]} />
 
 ## Install
 
@@ -26,13 +22,11 @@ import instructor
 import openai
 from pydantic import BaseModel
 
-
 class User(BaseModel):
     """The model extracted from the prompt."""
 
     name: str
     age: int
-
 
 cetra.init(instrument=["instructor", "openai"])
 

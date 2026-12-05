@@ -3,11 +3,7 @@ title: OpenTelemetry GenAI instrumentations
 description: "Send the official OpenTelemetry GenAI instrumentation packages to cetra: OpenAI and Google Gen AI, with GenAI semantic conventions."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 cetra reads the OpenTelemetry GenAI semantic conventions, so the official `opentelemetry-instrumentation-*` packages work with a plain OTLP exporter.
-
-<Backing fixtures={["genai/openai-v2-chat-tool", "genai/openai-v2-chat-stream", "genai/openai-v2-embeddings", "genai/google-genai-stream", "genai/google-genai-multimodal", "genai/chat-cache-tokens", "genai/tool-span", "genai/operation-details-event", "genai/legacy-message-events"]} />
 
 ## Point the exporter at cetra
 

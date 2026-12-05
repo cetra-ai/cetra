@@ -3,11 +3,7 @@ title: OpenAI Agents SDK
 description: "Trace the OpenAI Agents SDK with cetra from Python: agent runs, turns, model calls and function tools."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 cetra traces OpenAI Agents SDK runs as a tree of agent, turn, model call and tool spans.
-
-<Backing fixtures={["openinference/openai-agents-tool", "openllmetry/openai-agents-tool"]} tests={["sdks/python/tests/test_instrument.py::test_other_registry_entries_import[openai-agents]"]} />
 
 ## Install
 
@@ -24,11 +20,9 @@ from agents import Agent, Runner, function_tool
 
 cetra.init(instrument=["openai-agents"])
 
-
 @function_tool
 def get_weather(city: str) -> str:
     return f"It is 18 degrees and sunny in {city}."
-
 
 agent = Agent(
     name="weather",

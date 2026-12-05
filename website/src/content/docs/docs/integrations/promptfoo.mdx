@@ -3,11 +3,7 @@ title: Promptfoo
 description: "Send Promptfoo eval spans to cetra from Promptfoo's own OpenTelemetry export: test cases, provider calls, graders and the model calls the graders make."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 cetra reads the spans Promptfoo exports for an eval: the test cases, the provider calls and the graders of each assertion. Its model calls are `llm` spans, and its graders are `evaluator` spans.
-
-<Backing fixtures={["genai/promptfoo-eval"]} />
 
 ## Install
 
@@ -41,7 +37,6 @@ The fixture's eval has one prompt, one provider, a `contains` assertion and an `
 `PROMPTFOO_OTEL_ENDPOINT` is passed to the exporter as it is given, so it must be the full `/v1/traces` URL.
 
 The header was checked with Promptfoo 0.125.1 and a local stand-in for cetra, not with cetra itself. With `OTEL_EXPORTER_OTLP_HEADERS` set, the trace POST carried `Authorization: Bearer sk-test`. With `OTEL_EXPORTER_OTLP_TRACES_HEADERS` set, it carried the same header. With neither, no `Authorization` header was sent. The fixture's own capture sent no key.
-
 
 ## What you get
 

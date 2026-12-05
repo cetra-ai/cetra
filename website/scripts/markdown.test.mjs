@@ -36,16 +36,6 @@ test("prepass drops sample markers and MDX comments", () => {
   assert.equal(out, "Text.\nMore.");
 });
 
-test("prepass drops a one-line Backing element", () => {
-  const out = prepass('Before.\n<Backing fixtures={["a/b"]} tests={["x"]} />\nAfter.');
-  assert.equal(out, "Before.\nAfter.");
-});
-
-test("prepass drops a Backing element that spans three lines", () => {
-  const out = prepass('Before.\n<Backing\n  fixtures={["a/b"]}\n  tests={["x"]}\n/>\nAfter.');
-  assert.equal(out, "Before.\nAfter.");
-});
-
 test("prepass drops the Image element", () => {
   const out = prepass('Before.\n<Image src={traceView} alt="The trace view" />\nAfter.');
   assert.equal(out, "Before.\nAfter.");
@@ -136,7 +126,7 @@ test("prepass does not close a backtick fence on a line with a language after th
 
 test("prepass leaves a fence with component-like lines untouched", () => {
   const source =
-    '```mdx\n<TabItem label="X">\n{/* test */}\n<Backing fixtures={["a"]} tests={["b"]} />\n```';
+    '```mdx\n<TabItem label="X">\n{/* test */}\n<Image src={traceView} alt="Traces" />\n```';
   assert.equal(prepass(source), source);
 });
 
@@ -145,10 +135,10 @@ test("prepass leaves the front matter untouched", () => {
   assert.equal(prepass(source), source);
 });
 
-test("prepass throws on a Backing element that is never closed", () => {
+test("prepass throws on a Screenshot element that is never closed", () => {
   assert.throws(
-    () => prepass('Text.\n<Backing fixtures={["a/b"]}\n  tests={["x"]}\nMore text.'),
-    /unclosed <Backing>, <Image>, or <Screenshot> at line 2/,
+    () => prepass('Text.\n<Screenshot src={x}\n  alt="y"\nMore text.'),
+    /unclosed <Image> or <Screenshot> at line 2/,
   );
 });
 
@@ -227,7 +217,6 @@ test("toMarkdown converts the OpenAI integration page", () => {
   assert.ok(out.includes("**Python**"));
   assert.ok(out.includes("**TypeScript**"));
   assert.doesNotMatch(out, /\{\/\*/);
-  assert.doesNotMatch(out, /<Backing/);
   assert.doesNotMatch(out, /<Tab/);
 });
 

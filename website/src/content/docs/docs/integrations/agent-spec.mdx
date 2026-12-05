@@ -3,11 +3,7 @@ title: Agent Spec
 description: "Trace Oracle Agent Spec agents with cetra from Python, through OpenInference's Agent Spec instrumentor: agent runs, model calls and tool calls."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 cetra traces Oracle Agent Spec agents from Python, through OpenInference's Agent Spec instrumentor: the agent run, its model calls and its tool calls.
-
-<Backing fixtures={["openinference/agentspec-agent"]} />
 
 ## Install
 
@@ -50,12 +46,10 @@ READ_FILE = ServerTool(
     inputs=[StringProperty(title="path")],
 )
 
-
 def read_file(path: str) -> str:
     """Read a file and return its text."""
     with open(path, encoding="utf-8") as file:
         return file.read()
-
 
 llm = OpenAiConfig(
     name="openai-gpt-4o-mini",

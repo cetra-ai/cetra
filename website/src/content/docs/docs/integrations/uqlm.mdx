@@ -28,7 +28,6 @@ cetra.init(instrument=["openai"])
 scorers = ["exact_match"]
 scorer = BlackBoxUQ(llm=ChatOpenAI(model="gpt-4o-mini"), scorers=scorers)
 
-
 async def main() -> None:
     question = "What is the capital of France?"
     async with cetra.span("uqlm", input={"question": question}):
@@ -44,7 +43,6 @@ async def main() -> None:
                     name=name,
                     value=row[name],
                 )
-
 
 asyncio.run(main())
 cetra.flush()

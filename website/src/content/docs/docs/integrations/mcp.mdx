@@ -3,11 +3,7 @@ title: MCP
 description: "Trace MCP tool calls and their server spans with the native OpenTelemetry tracing of the MCP Python SDK 2.x. The SDK records no arguments or results."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 cetra reads the spans that the MCP Python SDK writes for each request, with a server's tool call as a `tool` span that joins the client's trace.
-
-<Backing fixtures={["genai/mcp-tool"]} tests={["sdks/python/tests/test_instrument.py::test_other_registry_entries_import[mcp]"]} />
 
 ## Install
 
@@ -44,12 +40,10 @@ trace.set_tracer_provider(provider)
 
 server = MCPServer("weather")
 
-
 @server.tool()
 def get_weather(city: str) -> str:
     """Look up the weather for a city."""
     return f'{{"temperature_c": 18, "conditions": "sunny", "city": "{city}"}}'
-
 
 if __name__ == "__main__":
     server.run("stdio")
@@ -79,12 +73,10 @@ params = StdioServerParameters(
     env={k: v for k, v in os.environ.items() if k in ("PATH", "HOME") or k.startswith("OTEL_")},
 )
 
-
 async def main() -> None:
     async with Client(params) as client:
         await client.call_tool("get_weather", {"city": "Paris"})
     provider.force_flush()
-
 
 asyncio.run(main())
 ```

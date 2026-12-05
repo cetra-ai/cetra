@@ -3,12 +3,9 @@ title: Anthropic
 description: "Trace Anthropic calls with cetra: messages, streaming, tool use, thinking blocks and cache tokens, from Python and TypeScript."
 ---
 
-import Backing from "../../../../components/Backing.astro";
 import { Tabs, TabItem } from "@astrojs/starlight/components";
 
 cetra traces Anthropic messages, including streamed answers, tool use, thinking blocks and prompt caching.
-
-<Backing fixtures={["openinference/anthropic-cache-tokens", "openinference/anthropic-stream-tool", "openinference/anthropic-thinking", "openllmetry/anthropic-cache-tokens", "openllmetry/anthropic-stream-tool", "openllmetry/chat-anthropic-cache", "genai/chat-cache-tokens"]} tests={["sdks/python/tests/test_instrument.py::test_anthropic_end_to_end", "sdks/python/tests/test_instrument.py::test_anthropic_sdk_span_is_not_doubled", "sdks/typescript/src/instrument.test.ts::anthropic helper"]} />
 
 ## Install
 

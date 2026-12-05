@@ -4,11 +4,8 @@ description: "Trace Microsoft Agent Framework agents and workflows with cetra fr
 ---
 
 import { Tabs, TabItem } from "@astrojs/starlight/components";
-import Backing from "../../../../components/Backing.astro";
 
 cetra traces Microsoft Agent Framework agent runs and workflows, from the spans the framework writes itself.
-
-<Backing fixtures={["genai/agent-framework-agent-tool", "genai/agent-framework-workflow", "genai/agent-framework-dotnet-tool"]} />
 
 ## Install
 
@@ -54,12 +51,10 @@ from agent_framework.openai import OpenAIChatCompletionClient
 cetra.init(use_global_provider=True)
 enable_instrumentation(enable_sensitive_data=True)
 
-
 @tool
 def get_weather(city: str) -> str:
     """Get the weather."""
     return f"sunny in {city}"
-
 
 client = OpenAIChatCompletionClient(
     model="gpt-4o-mini",
@@ -72,10 +67,8 @@ agent = Agent(
     tools=[get_weather],
 )
 
-
 async def run() -> None:
     await agent.run("What is the weather in Paris?")
-
 
 asyncio.run(run())
 

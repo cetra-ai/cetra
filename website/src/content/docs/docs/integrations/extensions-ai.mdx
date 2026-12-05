@@ -3,11 +3,7 @@ title: Microsoft.Extensions.AI
 description: "Trace Microsoft.Extensions.AI chat calls with cetra from .NET: model calls with their messages and tokens, and tool calls."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 cetra traces Microsoft.Extensions.AI `IChatClient` calls as model call and tool spans, from the OpenTelemetry instrumentation that `UseOpenTelemetry` adds to the client.
-
-<Backing fixtures={["genai/extensions-ai-dotnet-tool"]} />
 
 ## Install
 

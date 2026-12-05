@@ -32,7 +32,6 @@ metric = DiscreteMetric(
     allowed_values=["pass", "fail"],
 )
 
-
 async def main() -> None:
     question = "What is the capital of France?"
     response = "Paris."
@@ -48,7 +47,6 @@ async def main() -> None:
             value=result.value,
             reason=result.reason,
         )
-
 
 asyncio.run(main())
 cetra.flush()

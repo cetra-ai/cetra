@@ -3,11 +3,7 @@ title: Migrating from Langfuse
 description: "Keep the Langfuse Python SDK and send its spans to cetra: what carries over (sessions, users, tags, metadata, cost) and what changes."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 cetra reads the spans that the Langfuse Python SDK produces, so you can keep your Langfuse instrumentation while you move.
-
-<Backing fixtures={["langfuse/observe-nested", "langfuse/openai-wrapper-chat", "langfuse/generation-usage-cost", "langfuse/level-error", "langfuse/completion-start-time", "langfuse/cost-details-reported", "langfuse/generation-usage-details"]} />
 
 ## Point the exporter at cetra
 

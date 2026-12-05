@@ -3,11 +3,7 @@ title: Migrating from Laminar
 description: "Keep the Laminar SDK and send its spans to cetra: what carries over (sessions, users, tags, metadata) and what changes."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 cetra reads the spans that the Laminar Python SDK produces, so you can keep your Laminar instrumentation while you move.
-
-<Backing fixtures={["laminar/observe-session", "laminar/openai-chat", "laminar/openai-chat-stream", "laminar/association-properties", "laminar/llm-span"]} />
 
 ## Point the exporter at cetra
 

@@ -3,11 +3,7 @@ title: Qwen Code
 description: "Connect Qwen Code to cetra: each model call and tool call becomes a span, with the session, tokens and the prompts and answers."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 This page shows how to send Qwen Code's traces to cetra with `cetra agents setup`, and what you see in the UI.
-
-<Backing fixtures={["qwen_code/shell-tool"]} />
 
 The captured run asked Qwen Code to print a file. Qwen Code's file-read tool needs an absolute path, so the run used its shell tool instead.
 

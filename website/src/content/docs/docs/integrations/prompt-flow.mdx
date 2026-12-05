@@ -3,11 +3,7 @@ title: Prompt Flow
 description: "Send Prompt Flow traces to cetra from its own OpenTelemetry setup, with the model calls' tokens and cost. Give the full traces URL."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 cetra reads the spans of Prompt Flow's `@trace` functions and of the OpenAI calls they make, with the messages, the tokens and the cost of each call.
-
-<Backing fixtures={["promptflow/openai-trace"]} />
 
 ## Install
 
@@ -40,7 +36,6 @@ from promptflow.tracing._start_trace import setup_exporter_from_environ
 setup_exporter_from_environ()
 client = OpenAI()
 
-
 @trace
 def answer(question: str) -> str:
     response = client.chat.completions.create(
@@ -48,7 +43,6 @@ def answer(question: str) -> str:
         messages=[{"role": "user", "content": question}],
     )
     return response.choices[0].message.content or ""
-
 
 print(answer("What is the weather in Paris?"))
 ```

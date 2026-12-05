@@ -3,11 +3,7 @@ title: OpenCode
 description: "Connect OpenCode to cetra with cetra's OpenCode plugin: each turn becomes one trace of model and tool calls, with the session, tokens and the prompts."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 This page shows how to send OpenCode's traces to cetra with `cetra agents setup opencode`, and what you see in the UI.
-
-<Backing fixtures={["opencode/shell-tool", "opencode/shell-tool-v1"]} />
 
 OpenCode's own exporter is not used. Once `OTEL_EXPORTER_OTLP_ENDPOINT` is set, it sends hundreds of internal spans per turn that no setting turns off, and the v2 build also sends the prompt in a log record. cetra's setup writes a small plugin instead, and the plugin sends only the turns, the model calls and the tool calls. Both builds are supported: the npm 1.x build, `opencode-ai`, and the v2 build.
 

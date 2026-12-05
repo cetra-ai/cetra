@@ -3,11 +3,7 @@ title: Agno
 description: "Trace Agno agents with cetra from Python: agent runs, model calls and tool calls."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 Trace Agno agents with cetra from Python: agent runs, model calls and tool calls.
-
-<Backing fixtures={["openinference/agno-agent-tool"]} />
 
 ## Install
 
@@ -27,11 +23,9 @@ from agno.models.openai import OpenAIChat
 
 cetra.init(instrument=["agno"])
 
-
 def get_weather(city: str) -> str:
     """Look up the weather for a city."""
     return f"sunny in {city}"
-
 
 agent = Agent(
     name="weather-agent",

@@ -3,11 +3,7 @@ title: Strands Agents
 description: "Trace Strands Agents with cetra from Python: agent runs, event loop cycles, model calls and tool calls, with their messages."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 cetra traces Strands Agents runs as agent, event loop, model call and tool spans, with the messages and the time to first token.
-
-<Backing fixtures={["genai/strands-agent-tool", "genai/strands-agent-tool-latest"]} />
 
 ## Install
 
@@ -29,12 +25,10 @@ from strands.models.openai import OpenAIModel
 
 cetra.init(use_global_provider=True)
 
-
 @tool
 def get_weather(city: str) -> str:
     """Get the weather."""
     return f"sunny in {city}"
-
 
 model = OpenAIModel(
     client_args={"api_key": os.environ["OPENAI_API_KEY"]},

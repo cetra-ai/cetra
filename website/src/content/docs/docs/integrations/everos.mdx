@@ -3,11 +3,7 @@ title: EverOS
 description: "Send EverOS memory spans to cetra through its built-in OTLP export: one trace per add, flush and search call, with the pipeline's LLM and embedding calls."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 cetra reads the spans EverOS's memory server exports for each `add`, `flush` and `search` call, with the token counts of its LLM and embedding calls.
-
-<Backing fixtures={["genai/everos-memory"]} />
 
 ## Install
 

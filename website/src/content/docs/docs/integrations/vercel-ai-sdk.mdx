@@ -3,11 +3,7 @@ title: Vercel AI SDK
 description: "Trace the Vercel AI SDK with cetra: generateText, streamText, tool calls, structured output and embeddings, versions 4 to 7."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 cetra traces the Vercel AI SDK's generateText, streamText, generateObject, tool calls and embeddings, with sessions, users and metadata.
-
-<Backing fixtures={["vercel/v5-generate-text-tool", "vercel/v5-stream-text", "vercel/v5-generate-object", "vercel/v5-embed-many", "vercel/v5-anthropic-cache", "vercel/v6-generate-text-tool", "vercel/v6-stream-text", "vercel/v6-generate-object", "vercel/v6-anthropic-cache", "vercel/v7-generate-text-tool", "vercel/v7-stream-text", "vercel/v7-generate-object", "vercel/v7-anthropic-cache", "vercel/v4-args-result"]} tests={["sdks/typescript/src/ai.test.ts::returns a tracer of our provider with the context values as metadata"]} />
 
 ## Install
 

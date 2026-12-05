@@ -3,11 +3,7 @@ title: Temporal
 description: "Trace OpenAI Agents SDK workflows on Temporal with cetra from Python, through Temporal's OpenAI Agents plugin."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 Trace OpenAI Agents SDK workflows on Temporal with cetra from Python, through Temporal's OpenAI Agents plugin.
-
-<Backing fixtures={["openinference/temporal-openai-agents"]} />
 
 ## Install
 
@@ -32,7 +28,6 @@ provider = create_tracer_provider()
 trace.set_tracer_provider(provider)
 cetra.init(use_global_provider=True)
 
-
 async def main() -> None:
     client = await Client.connect(
         "localhost:7233",
@@ -42,7 +37,6 @@ async def main() -> None:
         ],
     )
     # Run workers and workflows as usual.
-
 
 asyncio.run(main())
 ```

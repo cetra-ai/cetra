@@ -3,11 +3,7 @@ title: AutoGen
 description: "Trace AutoGen AgentChat agents with cetra from Python: agent runs, model calls and tool calls, through the OpenInference AutoGen instrumentor."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 cetra traces AutoGen AgentChat runs through the OpenInference AutoGen instrumentor: agent, model call and tool spans.
-
-<Backing fixtures={["openinference/autogen-agentchat-tool"]} />
 
 ## Install
 
@@ -37,11 +33,9 @@ cetra.init(instrument=["autogen-agentchat"])
 from autogen_agentchat.agents import AssistantAgent  # noqa: E402
 from autogen_ext.models.openai import OpenAIChatCompletionClient  # noqa: E402
 
-
 async def get_weather(city: str) -> str:
     """Get the weather."""
     return f"sunny in {city}"
-
 
 client = OpenAIChatCompletionClient(
     model="gpt-4o-mini",
@@ -55,10 +49,8 @@ agent = AssistantAgent(
     reflect_on_tool_use=True,
 )
 
-
 async def run() -> None:
     await agent.run(task="What is the weather in Paris?")
-
 
 asyncio.run(run())
 

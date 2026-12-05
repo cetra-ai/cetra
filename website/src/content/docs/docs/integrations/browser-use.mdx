@@ -3,11 +3,7 @@ title: Browser Use
 description: "Trace Browser Use 1.0 agent runs with the GenAI spans of Pydantic AI, which Browser Use 1.0 is built on, sent to cetra over OpenTelemetry."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 cetra reads the spans of a Browser Use 1.0 agent: the agent, each model call and each tool call. Browser Use 1.0 is built on Pydantic AI, and its spans are Pydantic AI's.
-
-<Backing fixtures={["genai/browser-use-agent"]} />
 
 ## Install
 
@@ -51,7 +47,6 @@ provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))
 trace.set_tracer_provider(provider)
 PydanticAgent.instrument_all(True)
 
-
 async def main() -> None:
     agent = Agent(
         task="Reply with done.",
@@ -61,7 +56,6 @@ async def main() -> None:
     )
     await agent.run(max_steps=1)
     provider.force_flush()
-
 
 asyncio.run(main())
 ```

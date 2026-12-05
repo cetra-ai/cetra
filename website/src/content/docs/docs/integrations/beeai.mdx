@@ -3,11 +3,7 @@ title: BeeAI Framework
 description: "Trace BeeAI Framework agents with cetra from Python: agent runs, model calls and tools."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 Trace BeeAI Framework agents with cetra from Python: agent runs, model calls and tools.
-
-<Backing fixtures={["openinference/beeai-agent"]} />
 
 ## Install
 
@@ -29,12 +25,10 @@ from beeai_framework.tools import tool
 
 cetra.init(instrument=["beeai"])
 
-
 @tool
 def get_weather(city: str) -> str:
     """Look up the weather for a city."""
     return f"sunny in {city}"
-
 
 async def main() -> None:
     llm = OpenAIChatModel("gpt-4o-mini", api_key=os.environ["OPENAI_API_KEY"])
@@ -45,7 +39,6 @@ async def main() -> None:
         name="weather-agent",
     )
     await agent.run("What is the weather in Paris?")
-
 
 asyncio.run(main())
 

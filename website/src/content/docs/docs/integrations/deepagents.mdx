@@ -3,11 +3,7 @@ title: Deep Agents
 description: "Trace LangChain Deep Agents with cetra from Python, through the OpenInference LangChain instrumentation."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 Trace LangChain Deep Agents with cetra from Python, through the OpenInference LangChain instrumentation. Deep Agents have no instrumentor of their own: the `langchain` one covers them, as it covers [LangChain](/docs/integrations/langchain/) and [LangGraph](/docs/integrations/langgraph/).
-
-<Backing fixtures={["openinference/deepagents-agent"]} />
 
 ## Install
 
@@ -31,12 +27,10 @@ from pydantic import SecretStr
 
 cetra.init(instrument=["langchain"])
 
-
 @tool
 def get_weather(city: str) -> str:
     """Look up the weather for a city."""
     return json.dumps({"temperature_c": 18, "conditions": "sunny", "city": city})
-
 
 model = ChatOpenAI(model="gpt-4o-mini", api_key=SecretStr(os.environ["OPENAI_API_KEY"]))
 agent = create_deep_agent(

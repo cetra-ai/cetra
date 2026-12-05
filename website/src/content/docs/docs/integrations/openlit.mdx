@@ -3,11 +3,7 @@ title: OpenLIT
 description: "Send OpenLIT's OpenAI, embedding and vector database spans to cetra over OpenTelemetry, with the content OpenLIT records and the cost priced by cetra."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 cetra reads the spans OpenLIT writes around your model and vector database calls: the messages, the token counts and the operation of each call, with the content OpenLIT records.
-
-<Backing fixtures={["genai/openlit-chat", "genai/openlit-vector"]} />
 
 ## Install
 

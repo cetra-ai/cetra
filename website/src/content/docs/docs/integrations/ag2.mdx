@@ -3,11 +3,7 @@ title: AG2
 description: "Trace AG2 agents with cetra from Python: agent runs, model calls and tool calls, through AG2's telemetry middleware."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 cetra traces AG2 agent runs through AG2's telemetry middleware: agent, model call and tool spans.
-
-<Backing fixtures={["genai/ag2-agent-tool"]} />
 
 ## Install
 
@@ -31,12 +27,10 @@ from ag2.middleware.builtin.telemetry import TelemetryMiddleware
 
 cetra.init()
 
-
 @tool
 def get_weather(city: str) -> str:
     """Get the weather."""
     return f"sunny in {city}"
-
 
 config = OpenAIConfig(model="gpt-4o-mini", api_key=os.environ["OPENAI_API_KEY"])
 middleware = [
@@ -55,11 +49,9 @@ agent = Agent(
     middleware=middleware,
 )
 
-
 async def run() -> None:
     reply = await agent.ask("What is the weather in Paris?")
     await reply.content()
-
 
 asyncio.run(run())
 

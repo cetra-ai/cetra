@@ -3,11 +3,7 @@ title: Spring AI
 description: "Trace Spring AI model calls with cetra on Spring Boot: Spring AI's own observations through Boot's OpenTelemetry starter, or OpenInference's handler."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 cetra traces Spring AI chat calls and tool executions from a Spring Boot application. There are two routes from Spring AI's observations to OTLP: Boot's OpenTelemetry starter on Spring AI's own observations (route 1), or OpenInference's Spring AI handler as the only observation handler (route 2). Pick one of the two; never both.
-
-<Backing fixtures={["genai/spring-ai-boot-tool", "openinference/spring-ai-tool"]} />
 
 ## Install
 

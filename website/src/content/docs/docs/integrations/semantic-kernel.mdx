@@ -4,11 +4,8 @@ description: "Trace Semantic Kernel agents with cetra from Python and .NET: agen
 ---
 
 import { Tabs, TabItem } from "@astrojs/starlight/components";
-import Backing from "../../../../components/Backing.astro";
 
 cetra traces Semantic Kernel agent runs as agent, model call and tool spans, from Semantic Kernel's own diagnostics.
-
-<Backing fixtures={["genai/semantic-kernel-agent-tool", "genai/semantic-kernel-dotnet-tool"]} />
 
 ## Install
 
@@ -59,7 +56,6 @@ from semantic_kernel.agents import ChatCompletionAgent  # noqa: E402
 from semantic_kernel.connectors.ai.open_ai import OpenAIChatCompletion  # noqa: E402
 from semantic_kernel.functions import kernel_function  # noqa: E402
 
-
 class WeatherPlugin:
     """Plugin that answers the weather question."""
 
@@ -67,12 +63,10 @@ class WeatherPlugin:
     def get_weather(self, city: str) -> str:
         return f"sunny in {city}"
 
-
 service = OpenAIChatCompletion(
     ai_model_id="gpt-4o-mini",
     async_client=AsyncOpenAI(api_key=os.environ["OPENAI_API_KEY"]),
 )
-
 
 async def run() -> None:
     agent = ChatCompletionAgent(
@@ -82,7 +76,6 @@ async def run() -> None:
         plugins=[WeatherPlugin()],
     )
     await agent.get_response(messages="What is the weather in Paris?")
-
 
 asyncio.run(run())
 

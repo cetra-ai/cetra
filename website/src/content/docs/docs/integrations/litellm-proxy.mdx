@@ -3,13 +3,9 @@ title: LiteLLM Proxy
 description: "Send LiteLLM Proxy model calls to cetra from the proxy's OpenTelemetry callback, with the cost the proxy computes."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 cetra reads the spans LiteLLM Proxy sends for every model call it routes, with the cost the proxy computes.
 
 Running the LiteLLM Python library in your own code instead? See [LiteLLM](/docs/integrations/litellm/).
-
-<Backing fixtures={["genai/litellm-proxy-chat", "genai/litellm-proxy-embedding"]} />
 
 ## Install
 

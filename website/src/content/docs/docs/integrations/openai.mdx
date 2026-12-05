@@ -3,12 +3,9 @@ title: OpenAI
 description: "Trace OpenAI calls with cetra: chat completions, the Responses API and embeddings, from Python and TypeScript."
 ---
 
-import Backing from "../../../../components/Backing.astro";
 import { Tabs, TabItem } from "@astrojs/starlight/components";
 
 cetra traces OpenAI chat completions, Responses API calls and embeddings, with their messages, tool calls, token counts and cost.
-
-<Backing fixtures={["openinference/openai-chat-tool", "openinference/openai-chat-stream", "openinference/openai-embeddings", "openinference/openai-responses-tool", "openllmetry/openai-chat-tool", "openllmetry/openai-chat-stream", "openllmetry/openai-embeddings", "genai/openai-v2-chat-tool", "genai/openai-v2-chat-stream", "genai/openai-v2-embeddings"]} tests={["sdks/python/tests/test_instrument.py::test_openai_end_to_end", "sdks/typescript/src/instrument.test.ts::openai helper"]} />
 
 ## Install
 
