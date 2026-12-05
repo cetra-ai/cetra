@@ -15,6 +15,11 @@ interface Props {
   mobileMinWidth?: number;
   /** Caption alignment on wide screens ("center" | "start"). */
   captionAlign?: "center" | "start";
+  /**
+   * An alert notice that slides into the frame's corner, its rule and channel: a beat after the
+   * first hover, or a few seconds after the preview comes into view on a screen without hover.
+   */
+  alert?: { rule: string; channel: string };
 }
 
 const {
@@ -26,6 +31,7 @@ const {
   mobileHeight,
   mobileMinWidth,
   captionAlign = "center",
+  alert,
 } = Astro.props;
 
 const envDemoUrl = import.meta.env.PUBLIC_DEMO_URL;
@@ -72,6 +78,19 @@ const styleVars = [
           allow="clipboard-write"
         ></iframe>
       </div>
+      {
+        alert ? (
+          <p class="embed-alert">
+            <svg class="embed-alert-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
+            </svg>
+            <span class="embed-alert-title">Alert fired</span>
+            <span class="embed-alert-text">
+              {alert.rule} · sent to {alert.channel}
+            </span>
+          </p>
+        ) : null
+      }
       <div class="embed-toast" data-embed-toast role="status" aria-live="polite" hidden>
         <span class="embed-toast-text">Preview only</span>
         <span class="embed-toast-sep" aria-hidden="true">—</span>
@@ -101,6 +120,16 @@ const styleVars = [
     {caption}
   </p>
 </div>
+
+<script>
+  import { armEmbedAlert, browserEnv } from "../lib/embed-alert.mjs";
+
+  for (const root of document.querySelectorAll<HTMLElement>("[data-live-embed]")) {
+    if (root.querySelector(".embed-alert")) {
+      armEmbedAlert(root, browserEnv());
+    }
+  }
+</script>
 
 <style>
   .live-embed {
@@ -282,6 +311,67 @@ const styleVars = [
   .live-embed[data-embed-ready="true"] .live-pill {
     opacity: 1;
   }
+  /* The alert lands in the bottom-left corner, under the span tree, once embed-alert.mjs says so
+     and the preview is ready; the "Preview only" notice hides it while shown, since both sit at
+     the bottom. */
+  .embed-alert {
+    position: absolute;
+    left: 14px;
+    bottom: 14px;
+    z-index: 15;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    max-width: calc(100% - 28px);
+    margin: 0;
+    padding: 8px 12px;
+    border: 1px solid rgb(248 113 113 / 0.45);
+    border-radius: var(--radius);
+    background: color-mix(in oklab, var(--c-ink-3) 94%, black);
+    box-shadow: 0 10px 28px rgb(0 0 0 / 0.5);
+    font-size: var(--text-xs);
+    line-height: 1.2;
+    white-space: nowrap;
+    pointer-events: none;
+    opacity: 0;
+    visibility: hidden;
+  }
+  .live-embed[data-embed-ready="true"][data-embed-alert="shown"] .embed-alert {
+    visibility: visible;
+    animation: embed-alert-in 0.3s ease-out both;
+  }
+  .embed-stage-wrap:has(.embed-toast:not([hidden])) .embed-alert {
+    visibility: hidden;
+  }
+  .embed-alert-icon {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+    fill: none;
+    stroke: rgb(248 113 113);
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .embed-alert-title {
+    color: rgb(248 113 113);
+    font-weight: 500;
+  }
+  .embed-alert-text {
+    color: var(--fg-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  @keyframes embed-alert-in {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
   .embed-toast {
     position: absolute;
     bottom: 14px;
@@ -350,6 +440,10 @@ const styleVars = [
     }
   }
   @media (prefers-reduced-motion: reduce) {
+    .live-embed[data-embed-ready="true"][data-embed-alert="shown"] .embed-alert {
+      animation: none;
+      opacity: 1;
+    }
     .embed-pulse,
     .embed-toast,
     .live-embed[data-embed-ready="true"] .live-dot::after,

@@ -28,12 +28,17 @@ export function ChatView({
       <SystemInstructions value={systemInstructions} />
       <Tools tools={tools} called={calledNames(messages)} />
       <MessageList messages={input} projectRef={projectRef} links={links} />
-      <div className="flex items-center gap-2 text-body text-muted-foreground">
-        <span className="h-px flex-1 bg-border" />
-        <span>Output</span>
-        <span className="h-px flex-1 bg-border" />
-      </div>
-      <MessageList messages={output} projectRef={projectRef} links={links} />
+      {/* The divider labels the answer; a call without one (a failed call, say) has none. */}
+      {output.length === 0 ? null : (
+        <>
+          <div className="flex items-center gap-2 text-body text-muted-foreground">
+            <span className="h-px flex-1 bg-border" />
+            <span>Output</span>
+            <span className="h-px flex-1 bg-border" />
+          </div>
+          <MessageList messages={output} projectRef={projectRef} links={links} />
+        </>
+      )}
     </div>
   );
 }

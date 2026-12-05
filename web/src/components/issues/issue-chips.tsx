@@ -24,7 +24,7 @@ export function IssueChips({ traceId }: { traceId: string }) {
   }
   return (
     <>
-      {issues.data.map((issue) => (
+      {issues.data.map(({ issue }) => (
         <Link
           key={issue.id}
           to="/$org/$project/issues/$issueId"

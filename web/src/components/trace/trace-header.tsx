@@ -308,7 +308,7 @@ export function TraceHeader({
               <ScoreBadge name={score.name} value={score.value} text={badgeValue(score.value)} />
             </span>
           ))}
-          <IssueChips traceId={trace.trace_id} />
+          {full ? <IssueChips traceId={trace.trace_id} /> : null}
           {full ? <QueuesChip traceId={trace.trace_id} /> : null}
         </div>
       </section>

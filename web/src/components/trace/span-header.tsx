@@ -3,6 +3,7 @@ import { Clock, Coins, DollarSign, Sparkles, Timer, Zap } from "lucide-react";
 import type { ReactNode } from "react";
 import type { Schema } from "@/api/types";
 import { IdText } from "@/components/id-text";
+import { SpanIssues } from "@/components/issues/span-issues";
 import { KindIcon, kindLabel } from "@/components/kind-icon";
 import { useProject } from "@/components/shell/project-context";
 import { TimeText } from "@/components/time-text";
@@ -200,6 +201,7 @@ export function SpanHeader({ span, detached }: { span: HeaderSpan; detached: boo
           ))}
         </div>
       ) : null}
+      <SpanIssues traceId={span.trace_id} spanId={span.span_id} />
     </header>
   );
 }

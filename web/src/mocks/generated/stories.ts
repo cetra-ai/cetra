@@ -183,6 +183,38 @@ function reasonOf(issue: StoryIssue, trace: Trace, position: number): string | u
   return reasons.length === 0 ? undefined : reasons[position % reasons.length];
 }
 
+/** The homepage hero's support trace: its primary model call hits the rate limit. */
+const SUPPORT_HERO_ERROR_TRACE_ID = "a000000000000000000000000000000b";
+
+/** The index of the trace with the id in the dataset, or -1 when it has none. */
+function traceIndex(traceId: string): (dataset: Dataset) => number {
+  return (dataset) => dataset.traces.findIndex((trace) => trace.trace_id === traceId);
+}
+
+/**
+ * The percent of a day's support traces the rate-limit issue takes, today first: it started six
+ * days ago and grows every day (the support dataset has about 700 traces a day over the last two
+ * days and about 35 a day before, so about 6, 9, 13, 18, 24, 35 and 35 occurrences a day).
+ */
+const RATE_LIMITED_PERCENT = [5, 5, 69, 51, 37, 26, 17] as const;
+
+/**
+ * The support traces of the rate-limit issue: the hero trace, its newest, and before it the traces
+ * of the last seven days, a growing share by trace id (`RATE_LIMITED_PERCENT`).
+ */
+const rateLimited = (trace: Trace, now: number) => {
+  if (trace.trace_id === SUPPORT_HERO_ERROR_TRACE_ID) {
+    return true;
+  }
+  const age = now - Date.parse(trace.start_time);
+  const percent = RATE_LIMITED_PERCENT[Math.floor(age / DAY_MS)];
+  return (
+    age > 2 * MINUTE_MS &&
+    percent !== undefined &&
+    Number.parseInt(trace.trace_id.slice(-4), 16) % 100 < percent
+  );
+};
+
 /** The scanned-PDF issue, which the extraction rule counts (M19). */
 const SCANNED_ISSUE_ID = "01900000-0000-7000-8000-000000570104";
 
@@ -261,6 +293,29 @@ export const STORY_ISSUES: readonly StoryIssue[] = [
       "invoice-2026-0617.pdf: scanned image, no text layer",
       "invoice-2026-0608.pdf: scanned image, no text layer",
       "invoice-2026-0623.pdf: scanned image, no text layer",
+    ],
+  },
+  {
+    // The homepage hero's issue: the hero trace's failed primary call, shown in its span panel.
+    id: "01900000-0000-7000-8000-000000570106",
+    story: "support",
+    eventId: "01900000-0000-7000-8000-000000570116",
+    sourceId: "01900000-0000-7000-8000-000000570306",
+    sourceName: "Errors",
+    kind: "error",
+    title: "RateLimitError: rate_limit_exceeded",
+    description: "The primary model's rate limit sends answers to the slower fallback model.",
+    hero: {
+      index: traceIndex(SUPPORT_HERO_ERROR_TRACE_ID),
+      spanId: errorSpan("draft answer (sonnet-4-5)"),
+    },
+    matches: rateLimited,
+    reasons: [
+      "429 rate_limit_exceeded on claude-sonnet-4-5, retry after 2 s",
+      "429 rate_limit_exceeded on claude-sonnet-4-5, retry after 4 s",
+      "429 rate_limit_exceeded on claude-sonnet-4-5, retry after 1 s",
+      "429 rate_limit_exceeded on claude-sonnet-4-5, retry after 3 s",
+      "429 rate_limit_exceeded on claude-sonnet-4-5, retry after 6 s",
     ],
   },
   {
@@ -991,6 +1046,43 @@ export function storyIssue(dataset: Dataset, issue: StoryIssue): Schema<"Issue">
   };
 }
 
+/**
+ * The occurrence score of `issue` on the trace, as the issue writer stores it (06 § Occurrences):
+ * the hero's carries the span it came from in `cetra.issue.span_id`. Undefined when the trace is no
+ * occurrence of the issue.
+ */
+function occurrenceScore(
+  dataset: Dataset,
+  issue: StoryIssue,
+  traceId: string,
+): Schema<"Score"> | undefined {
+  const traces = matchedTraces(dataset, issue);
+  const trace = traces?.matched.find((candidate) => candidate.trace_id === traceId);
+  if (traces === undefined || trace === undefined) {
+    return undefined;
+  }
+  const spanId =
+    trace.trace_id === traces.hero?.trace_id
+      ? issue.hero.spanId?.(dataset, issue.hero.index(dataset))
+      : undefined;
+  return {
+    score_id: `${issue.id.slice(0, 24)}${traceId.slice(-12)}`,
+    project_id: storyProject(issue.story).id,
+    target: { type: "trace", trace_id: traceId },
+    name: `issue:${issue.id}`,
+    value: { data_type: "boolean", value: true },
+    source: "issue",
+    metadata: {
+      "cetra.issue.source_id": issue.sourceId,
+      ...(spanId === undefined ? {} : { "cetra.issue.span_id": spanId }),
+    },
+    created_at: trace.start_time,
+    updated_at: trace.start_time,
+    ingest_time: trace.start_time,
+    deleted: false,
+  };
+}
+
 export function storyIssueEvents(
   dataset: Dataset,
   issue: StoryIssue,
@@ -1184,18 +1276,33 @@ export function storyHandlers(dataset: Dataset, project?: string): HttpHandler[]
     return queue !== undefined && queue.itemId === itemId ? heroItem(queue) : undefined;
   };
   return [
-    http.get(`${prefix}/issues`, () =>
-      HttpResponse.json({
-        data: [
-          ...issues.flatMap((issue) => {
-            const detail = storyIssue(dataset, issue);
-            return detail === undefined ? [] : [detail];
-          }),
-          ...(withFixtures ? issuesFixture.data : []),
-        ],
+    http.get(`${prefix}/issues`, ({ request }) => {
+      // `ids` keeps the named issues only (the trace view's issue chips and span cards ask for them).
+      const ids = new URL(request.url).searchParams.get("ids")?.split(",");
+      const all = [
+        ...issues.flatMap((issue) => {
+          const detail = storyIssue(dataset, issue);
+          return detail === undefined ? [] : [detail];
+        }),
+        ...(withFixtures ? issuesFixture.data : []),
+      ];
+      return HttpResponse.json({
+        data: ids === undefined ? all : all.filter((issue) => ids.includes(issue.id)),
         next_cursor: null,
-      }),
-    ),
+      });
+    }),
+    // A trace's issue occurrences (`source=issue`); every other score read falls through.
+    http.get(`${prefix}/scores`, ({ request }) => {
+      const url = new URL(request.url);
+      const traceId = url.searchParams.get("trace_id");
+      if (url.searchParams.get("source") !== "issue" || traceId === null) {
+        return undefined;
+      }
+      return HttpResponse.json({
+        data: issues.flatMap((issue) => occurrenceScore(dataset, issue, traceId) ?? []),
+        next_cursor: null,
+      });
+    }),
     http.get(`${prefix}/issues/:id`, ({ params }) => {
       const issue = issueById(idParam(params.id));
       const detail = issue ? storyIssue(dataset, issue) : undefined;
