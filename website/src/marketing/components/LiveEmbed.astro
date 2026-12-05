@@ -1,4 +1,6 @@
 ---
+import { Image } from "astro:assets";
+import type { ImageMetadata } from "astro";
 import { DEFAULT_DEMO_ORIGIN } from "../data/embeds.mjs";
 import { CLOUD } from "../site";
 
@@ -20,6 +22,14 @@ interface Props {
    * first hover, or a few seconds after the preview comes into view on a screen without hover.
    */
   alert?: { rule: string; channel: string };
+  /** Static SSR fallback screenshot rendered underneath the iframe until data-embed-ready="true". */
+  poster?: ImageMetadata;
+  /** Accessible alt text for the poster screenshot (required whenever poster is passed). */
+  posterAlt?: string;
+  /** True for the above-the-fold Hero embed (loading="eager", fetchpriority="high"). */
+  posterPriority?: boolean;
+  /** Optional map of EmbedTarget.key -> { src, alt } for swapping poster on tab switches before ready. */
+  posterMap?: Record<string, { src: string; alt: string }>;
 }
 
 const {
@@ -32,7 +42,13 @@ const {
   mobileMinWidth,
   captionAlign = "center",
   alert,
+  poster,
+  posterAlt,
+  posterPriority = false,
+  posterMap,
 } = Astro.props;
+
+const serializedPosterMap = posterMap ? JSON.stringify(posterMap).replaceAll("<", "\\u003c") : null;
 
 const envDemoUrl = import.meta.env.PUBLIC_DEMO_URL;
 const demoOrigin =
@@ -67,10 +83,29 @@ const styleVars = [
       </span>
     </div>
     <div class="embed-stage-wrap">
-      <div class="embed-loader" aria-hidden="true">
-        <span class="embed-pulse"></span>
-      </div>
+      {
+        !poster && (
+          <div class="embed-loader" aria-hidden="true">
+            <span class="embed-pulse"></span>
+          </div>
+        )
+      }
       <div class="embed-stage">
+        {
+          poster && (
+            <Image
+              src={poster}
+              alt={posterAlt ?? iframeTitle}
+              class="embed-poster"
+              data-embed-poster
+              width={1200}
+              format="webp"
+              loading={posterPriority ? "eager" : "lazy"}
+              fetchpriority={posterPriority ? "high" : undefined}
+              decoding={posterPriority ? "sync" : "async"}
+            />
+          )
+        }
         <iframe
           class="embed-iframe"
           data-embed-iframe
@@ -119,6 +154,11 @@ const styleVars = [
   >
     {caption}
   </p>
+  {
+    serializedPosterMap && (
+      <script type="application/json" data-embed-posters is:inline set:html={serializedPosterMap} />
+    )
+  }
 </div>
 
 <script>
@@ -249,7 +289,7 @@ const styleVars = [
   .embed-loader {
     position: absolute;
     inset: 0;
-    z-index: 1;
+    z-index: 2;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -287,9 +327,25 @@ const styleVars = [
     height: 100%;
     overflow: hidden;
   }
+  .embed-poster {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: top left;
+    transition: opacity 0.22s ease, visibility 0.22s ease;
+    pointer-events: none;
+    z-index: 0;
+  }
+  .live-embed[data-embed-ready="true"] .embed-poster {
+    opacity: 0;
+    visibility: hidden;
+  }
   .embed-iframe {
     position: absolute;
     inset: 0;
+    z-index: 1;
     width: 100%;
     height: 100%;
     border: 0;
@@ -450,6 +506,7 @@ const styleVars = [
     .live-embed[data-embed-ready="true"] .live-text {
       animation: none;
     }
+    .embed-poster,
     .embed-iframe,
     .live-embed[data-embed-ready="true"][data-embed-switching="true"] .embed-iframe {
       transition: none;
@@ -487,6 +544,9 @@ const styleVars = [
       -webkit-overflow-scrolling: touch;
       scrollbar-width: thin;
       scrollbar-color: var(--line-strong) transparent;
+    }
+    .live-embed:not([data-embed-ready="true"]) .embed-stage {
+      overflow-x: hidden;
     }
     .embed-iframe {
       position: relative;

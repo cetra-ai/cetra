@@ -1,5 +1,6 @@
 ---
 import { findResult, formatEntry, lead, loadBenchmarks } from "../marketing/data/benchmarks.mjs";
+import { DEFAULT_DEMO_ORIGIN } from "../marketing/data/embeds.mjs";
 import { homeFaqItems } from "../marketing/data/faq.mjs";
 import { PLANS } from "../marketing/data/pricing.mjs";
 import AgentEra from "../marketing/home/AgentEra.astro";
@@ -19,6 +20,7 @@ import {
   softwareApplicationSchema,
   websiteSchema,
 } from "../marketing/lib/seo.mjs";
+import { CLOUD } from "../marketing/site";
 
 const b = loadBenchmarks();
 const ingestLead = lead(findResult(b, "ingest-rate"));
@@ -31,9 +33,12 @@ const jsonLd = [
   softwareApplicationSchema({ plans: PLANS }),
   faqPageSchema(homeFaqItems(b)),
 ];
+const demoOrigin = import.meta.env.PUBLIC_DEMO_URL || DEFAULT_DEMO_ORIGIN;
 ---
 
 <MarketingLayout title="cetra" description={description} route="/" jsonLd={jsonLd}>
+  <link rel="preconnect" href={demoOrigin} slot="head" />
+  <link rel="dns-prefetch" href={new URL(CLOUD.signup).origin} slot="head" />
   <Hero />
   <ProofStrip />
   <Chapters />

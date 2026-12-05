@@ -37,6 +37,16 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
   const captionEl = root.querySelector<HTMLElement>("[data-embed-caption]");
   const toastEl = root.querySelector<HTMLElement>("[data-embed-toast]");
   const toastCloseBtn = root.querySelector<HTMLButtonElement>("[data-embed-toast-close]");
+  const posterImg = root.querySelector<HTMLImageElement>("[data-embed-poster]");
+  let posterMap: Record<string, { src: string; alt: string }> | null = null;
+  const posterJson = root.querySelector<HTMLScriptElement>("[data-embed-posters]")?.textContent;
+  if (posterJson) {
+    try {
+      posterMap = JSON.parse(posterJson) as Record<string, { src: string; alt: string }>;
+    } catch {
+      posterMap = null;
+    }
+  }
 
   let current = initial;
   let started = false;
@@ -123,6 +133,14 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
   const applyMeta = (target: EmbedTarget) => {
     if (labelEl) labelEl.textContent = target.label;
     if (captionEl) captionEl.textContent = target.caption;
+    if (!ready && posterImg && posterMap?.[target.key]) {
+      const next = posterMap[target.key];
+      if (posterImg.getAttribute("src") !== next.src) {
+        posterImg.src = next.src;
+        posterImg.removeAttribute("srcset");
+      }
+      posterImg.alt = next.alt;
+    }
   };
 
   const bootIframe = () => {

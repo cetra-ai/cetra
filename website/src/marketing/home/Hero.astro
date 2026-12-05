@@ -1,4 +1,5 @@
 ---
+import heroPoster from "../../assets/screenshots/marketing-trace-view.png";
 import Button from "../components/Button.astro";
 import LiveEmbed from "../components/LiveEmbed.astro";
 import { HERO_EMBED_ROUTES } from "../data/embeds.mjs";
@@ -45,6 +46,9 @@ if (!initialHero) throw new Error('Hero: missing "support" panel');
         mobileHeight={520}
         alert={{ rule: "Error rate above 15%", channel: "Slack #support-oncall" }}
         mobileMinWidth={760}
+        poster={heroPoster}
+        posterAlt={initialHero.alt}
+        posterPriority={true}
       />
     </div>
   </div>

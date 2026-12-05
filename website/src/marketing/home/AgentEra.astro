@@ -1,4 +1,5 @@
 ---
+import costPoster from "../../assets/screenshots/dashboard-custom.png";
 import Button from "../components/Button.astro";
 import CopyCommand from "../components/CopyCommand.astro";
 import LiveEmbed from "../components/LiveEmbed.astro";
@@ -135,6 +136,8 @@ const PREFIX: Record<string, string> = {
           iframeTitle="LLM cost by feature"
           label="Cost by feature"
           height={296}
+          poster={costPoster}
+          posterAlt="cetra custom dashboard showing LLM cost by feature and cost by model over the last 7 days."
         />
       </div>
 
