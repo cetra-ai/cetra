@@ -57,9 +57,9 @@ use crate::reader::payload::{
     eval_l0_local_chunks_substring, scan_mb_pass1, validate_pack_refs_against_bounds,
 };
 use crate::reader::plan::{
-    ActiveMiniBlock, BlockCacheReader, DecodedPhase1, ResolvedFilterExpr, ResolvedSubTarget,
-    RgIoPlan, build_point_block_reader_and_l0, plan_coalesced_blocks, plan_point_rg,
-    resolve_time_column,
+    ActiveMiniBlock, BlockCacheReader, DecodedPhase1, PointRgPlan, ResolvedFilterExpr,
+    ResolvedSubTarget, RgIoPlan, build_point_block_reader_and_l0, plan_coalesced_blocks,
+    plan_point_rg, resolve_time_column,
 };
 use crate::reader::top_k::{
     SharedTopKP1Plan, TopKHeapEntry, TopKOrderedRg, block_pruned_by_heap,
@@ -67,8 +67,8 @@ use crate::reader::top_k::{
 };
 use crate::reader::{
     CetraFileMeta, CetraReader, CoalesceMode, IO_WAVE_MAX_BYTES, IdLookup, MapReadMode,
-    PackResolver, Predicate, REMOTE_SINGLE_WAVE_P2_MAX_BYTES, ScanRequest, TimeRange, TopKSpec,
-    rg_has_hint_pruned_external_sub_clause, truncate_batch_selection,
+    P1_WAVE_MAX_RAW_BYTES, PackResolver, Predicate, REMOTE_SINGLE_WAVE_P2_MAX_BYTES, ScanRequest,
+    TimeRange, TopKSpec, rg_has_hint_pruned_external_sub_clause, truncate_batch_selection,
     truncate_batch_selection_tail,
 };
 use crate::simd::bloom::cetra_bloom_hash;
@@ -274,6 +274,124 @@ struct ActiveRg {
     sub_eval: Option<Box<PointEval>>,
 }
 
+impl ActiveRg {
+    fn new(
+        rg_idx: usize,
+        plan: Arc<RgIoPlan>,
+        block_reader: BlockCacheReader,
+        l0_parsed: Option<Arc<ParsedL0Payload>>,
+        phase: ActivePhase,
+        retained_chunks: RetainedChunkMap,
+    ) -> Self {
+        Self {
+            rg_idx,
+            plan,
+            block_reader,
+            l0_parsed,
+            phase,
+            current: None,
+            multi: None,
+            retained_chunks,
+            current_retained: None,
+            multi_retained: None,
+            sub_eval: None,
+        }
+    }
+}
+
+/// One RG planned into a remote cross-RG unfiltered wave.
+struct PlannedUnfilteredRg {
+    rg_idx: usize,
+    surviving: Vec<usize>,
+    plan: Arc<RgIoPlan>,
+    ranges: Vec<(u64, u64)>,
+    dict_cols: Vec<usize>,
+    l0_span: Option<(u64, u64)>,
+    eligible_pack_prefetch: bool,
+}
+
+struct UnfilteredWaveRun {
+    rgs: Vec<PlannedUnfilteredRg>,
+}
+
+/// One RG planned into a remote cross-RG filtered (`!has_payload_sub`) wave.
+struct PlannedFilteredRg {
+    rg_idx: usize,
+    surviving: Vec<usize>,
+    plan: Arc<RgIoPlan>,
+    deferred_p1: HashSet<usize>,
+    p1_ranges: Vec<(u64, u64)>,
+    p1_dict_cols: Vec<usize>,
+    p1_l0_end: u64,
+    p2_folded: bool,
+}
+
+/// One surviving RG from `FilteredWaveRun::Wave1` that still needs a Phase-2 `.cetra` fetch.
+struct FilteredWaveP2Item {
+    rg_idx: usize,
+    plan: Arc<RgIoPlan>,
+    p1_cache: Arc<HashMap<(u64, u64), Bytes>>,
+    active: VecDeque<ActiveMiniBlock>,
+    retained_chunks: RetainedChunkMap,
+    p2_ranges: Vec<(u64, u64)>,
+    p2_dict_cols: Vec<usize>,
+    p2_l0_key: Option<(u64, u64)>,
+}
+
+/// Preserves exact RG ordering when folded (`Ready`) and unfolded (`NeedsP2`) RGs interleave
+/// inside a single remote filtered wave.
+enum FilteredP2Entry {
+    NeedsP2(FilteredWaveP2Item),
+    Ready(Box<ActiveRg>),
+}
+
+struct UnfilteredRgIo {
+    ranges: Vec<(u64, u64)>,
+    rg_bytes: u64,
+    l0_span: Option<(u64, u64)>,
+    dict_cols: Vec<usize>,
+    eligible_pack_prefetch: bool,
+}
+
+struct FilteredP1RgIo {
+    p1_ranges: Vec<(u64, u64)>,
+    p1_bytes: u64,
+    p1_raw_bytes: u64,
+    p1_l0_needed: bool,
+    p1_l0_end: u64,
+    p1_dict_cols: Vec<usize>,
+}
+
+struct FilteredP2Wave {
+    entries: Vec<FilteredP2Entry>,
+}
+
+enum FilteredWaveRun {
+    Wave1(Vec<PlannedFilteredRg>),
+    Wave2(FilteredP2Wave),
+}
+
+/// One RG planned into a remote cross-RG `Point` wave (`!has_payload_sub && remaining_limit.is_none()`).
+struct PlannedPointRg {
+    rg_idx: usize,
+    surviving: Vec<usize>,
+    plan: Arc<RgIoPlan>,
+    point_plan: PointRgPlan,
+    eligible_pack_prefetch: bool,
+}
+
+struct PointWaveRun {
+    rgs: Vec<PlannedPointRg>,
+}
+
+/// Remote cross-RG Wave-1 staging for `has_payload_sub && remaining_limit.is_none()` when
+/// `PreProbe` does not apply on the batched RGs.
+struct SubWaveStageRun {
+    rgs: Vec<RgOpen>,
+    wanted_ranges: Vec<(u64, u64)>,
+    eligible_pack_prefetch: bool,
+}
+
 enum ScanState {
     LoadLazy,
     NextRg,
@@ -284,6 +402,14 @@ enum ScanState {
     RgWave1Followup(Box<Wave1Followup>),
     RgWave2(Box<RgFiltered>),
     Active(Box<ActiveRg>),
+    /// Remote cross-RG unfiltered wave.
+    UnfilteredWave(Box<UnfilteredWaveRun>),
+    /// Remote cross-RG filtered (`!has_payload_sub`) Wave 1 or Wave 2.
+    FilteredWave(Box<FilteredWaveRun>),
+    /// Remote cross-RG `Point` wave.
+    PointWave(Box<PointWaveRun>),
+    /// Remote cross-RG Wave-1 staging for `has_payload_sub`.
+    SubWaveStage(Box<SubWaveStageRun>),
     /// `top_k` planning (State 3): the State 2 probe of each candidate row group, then the plan.
     TopKPlan(Box<TopKPlanRun>),
     /// `top_k` Phase 1 (State 8): candidate row groups and the Top-K heap.
@@ -390,6 +516,10 @@ impl ScanState {
             Self::RgWave1Followup(_) => "RgWave1Followup",
             Self::RgWave2(_) => "RgWave2",
             Self::Active(_) => "Active",
+            Self::UnfilteredWave(_) => "UnfilteredWave",
+            Self::FilteredWave(_) => "FilteredWave",
+            Self::PointWave(_) => "PointWave",
+            Self::SubWaveStage(_) => "SubWaveStage",
             Self::TopKPlan(_) => "TopKPlan",
             Self::TopKScanRg(_) => "TopKScanRg",
             Self::TopKTake(_) => "TopKTake",
@@ -725,6 +855,14 @@ pub struct ScanMachine {
     read_threads: usize,
     executor: Option<Arc<dyn TaskExecutor>>,
     rg_order: VecDeque<usize>,
+    /// Active row groups already fetched by a remote cross-RG wave, waiting to yield batches
+    /// one mini-block at a time in exact RG order.
+    queued_active_rgs: VecDeque<ActiveRg>,
+    /// Remaining `<= IO_WAVE_MAX_BYTES` Phase-2 sub-waves of a remote filtered cross-RG wave.
+    pending_p2_waves: VecDeque<FilteredP2Wave>,
+    /// Pre-staged Wave-1 row groups for a remote `has_payload_sub` cross-RG wave; while
+    /// non-empty, `step_next_rg` pops from here WITHOUT calling `staged_cetra.clear_staged()`.
+    queued_sub_wave: VecDeque<RgOpen>,
     pending: Option<Pending>,
     state: ScanState,
     /// `top_k` spec and the effective `k` (`req.limit` capped by the spec, then by the row count).
@@ -747,7 +885,10 @@ impl fmt::Debug for ScanMachine {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ScanMachine")
             .field("state", &self.state.name())
-            .field("remaining_rgs", &self.rg_order.len())
+            .field(
+                "remaining_rgs",
+                &(self.rg_order.len() + self.queued_rgs_len()),
+            )
             .field("remaining_limit", &self.remaining_limit)
             .field("mode", &self.mode)
             .field("awaiting", &self.pending.is_some())
@@ -803,6 +944,26 @@ fn by_pack_of(ext: BTreeMap<u16, BTreeSet<u32>>, l0: BTreeSet<u32>) -> Vec<(u16,
         out.push((L0_LOCAL_PACK_IDX, l0.into_iter().collect()));
     }
     out
+}
+
+fn push_dedup_ranges(
+    dst: &mut Vec<(u64, u64)>,
+    seen: &mut HashSet<(u64, u64)>,
+    src: &[(u64, u64)],
+) {
+    for &r in src {
+        if seen.insert(r) {
+            dst.push(r);
+        }
+    }
+}
+
+fn push_dedup_cols(dst: &mut Vec<usize>, seen: &mut HashSet<usize>, src: &[usize]) {
+    for &c in src {
+        if seen.insert(c) {
+            dst.push(c);
+        }
+    }
 }
 
 impl ScanMachine {
@@ -1111,6 +1272,9 @@ impl ScanMachine {
             },
             executor: req.executor,
             rg_order: rg_vec.into(),
+            queued_active_rgs: VecDeque::new(),
+            pending_p2_waves: VecDeque::new(),
+            queued_sub_wave: VecDeque::new(),
             pending: None,
             state,
             top_k: req.top_k,
@@ -1154,6 +1318,21 @@ impl ScanMachine {
         &self.meta
     }
 
+    fn queued_rgs_len(&self) -> usize {
+        let state_extra = match &self.state {
+            ScanState::UnfilteredWave(w) => w.rgs.len().saturating_sub(1),
+            ScanState::FilteredWave(w) => match &**w {
+                FilteredWaveRun::Wave1(rgs) => rgs.len().saturating_sub(1),
+                FilteredWaveRun::Wave2(p2) => p2.entries.len().saturating_sub(1),
+            },
+            ScanState::PointWave(w) => w.rgs.len().saturating_sub(1),
+            ScanState::SubWaveStage(w) => w.rgs.len().saturating_sub(1),
+            _ => 0,
+        };
+        let p2_queued: usize = self.pending_p2_waves.iter().map(|w| w.entries.len()).sum();
+        self.queued_active_rgs.len() + self.queued_sub_wave.len() + p2_queued + state_extra
+    }
+
     /// Advances the machine. Returns the next step; a batch is the only step that carries data.
     /// After `Done`, every call returns `Done`, even if `cancel` was set later. A `Failed` machine
     /// keeps returning its error. Otherwise `cancel` is checked before any other work; a cancel
@@ -1189,6 +1368,9 @@ impl ScanMachine {
             self.state = ScanState::Failed;
             self.pending = None;
             self.embedded_open = None;
+            self.queued_active_rgs.clear();
+            self.pending_p2_waves.clear();
+            self.queued_sub_wave.clear();
             self.staged_cetra.clear_staged();
             self.staged_packs.clear_staged();
             if let (Some(b), Some(before)) = (budget, before)
@@ -1207,6 +1389,10 @@ impl ScanMachine {
         if result.is_err() {
             self.state = ScanState::Failed;
             self.pending = None;
+            self.embedded_open = None;
+            self.queued_active_rgs.clear();
+            self.pending_p2_waves.clear();
+            self.queued_sub_wave.clear();
             if let (Some(b), Some(before)) = (budget, before)
                 && b.size() > before
             {
@@ -1403,6 +1589,9 @@ impl ScanMachine {
                 // The limit is reached: the scan is over now, so a later cancelled poll still
                 // returns `Done`, and the staged bytes go at once.
                 self.state = ScanState::Done;
+                self.queued_active_rgs.clear();
+                self.pending_p2_waves.clear();
+                self.queued_sub_wave.clear();
                 self.staged_cetra.clear_staged();
                 self.staged_packs.clear_staged();
             }
@@ -1426,6 +1615,10 @@ impl ScanMachine {
             ScanState::RgWave1Followup(f) => self.step_wave1_followup(f, cancel),
             ScanState::RgWave2(filtered) => self.step_rg_wave2(*filtered),
             ScanState::Active(cur) => self.step_active(cur, cancel),
+            ScanState::UnfilteredWave(w) => self.step_unfiltered_wave_batch(w),
+            ScanState::FilteredWave(w) => self.step_filtered_wave(*w, cancel),
+            ScanState::PointWave(w) => self.step_point_wave_batch(w, cancel),
+            ScanState::SubWaveStage(w) => self.step_sub_wave_stage(w),
             ScanState::TopKScanRg(run) => self.step_top_k_scan(run, cancel, budget),
             ScanState::TopKTake(_) => Err(FormatError::Corrupt {
                 reason: "top_k take state reached the step loop",
@@ -1583,8 +1776,84 @@ impl ScanMachine {
         Ok((ScanState::NextRg, None))
     }
 
-    /// State 3/4 setup: picks the next row group, prunes its mini-blocks and builds its I/O plan.
+    /// State 3/4 setup: pops any pre-fetched cross-RG wave item first, otherwise plans a remote
+    /// cross-RG wave when eligible, or falls back to the per-RG path.
     fn step_next_rg(&mut self) -> Result<(ScanState, Option<Emit>), FormatError> {
+        if let Some(active_rg) = self.queued_active_rgs.pop_front() {
+            self.staged_cetra.clear_staged();
+            self.staged_packs.clear_staged();
+            return Ok((ScanState::Active(Box::new(active_rg)), None));
+        }
+        if let Some(p2_wave) = self.pending_p2_waves.pop_front() {
+            self.staged_cetra.clear_staged();
+            self.staged_packs.clear_staged();
+            return Ok((
+                ScanState::FilteredWave(Box::new(FilteredWaveRun::Wave2(p2_wave))),
+                None,
+            ));
+        }
+        if let Some(open) = self.queued_sub_wave.pop_front() {
+            // Keep `staged_cetra`: Wave 1 for this RG was already staged by `SubWaveStage`.
+            self.staged_packs.clear_staged();
+            return Ok((ScanState::RgWave1(Box::new(open)), None));
+        }
+
+        if self.is_remote && !self.rg_order.is_empty() {
+            if !self.has_filters && self.mode != CoalesceMode::Point {
+                let (consumed, planned) =
+                    self.plan_unfiltered_wave_from(&self.rg_order, self.remaining_limit)?;
+                if planned.len() >= 2 {
+                    self.rg_order.drain(..consumed);
+                    self.staged_cetra.clear_staged();
+                    self.staged_packs.clear_staged();
+                    return Ok((
+                        ScanState::UnfilteredWave(Box::new(UnfilteredWaveRun { rgs: planned })),
+                        None,
+                    ));
+                }
+            } else if self.has_filters
+                && !self.has_payload_sub
+                && self.mode != CoalesceMode::Point
+                && self.remaining_limit.is_none()
+            {
+                let (consumed, planned) = self.plan_filtered_wave_from(&self.rg_order)?;
+                if planned.len() >= 2 {
+                    self.rg_order.drain(..consumed);
+                    self.staged_cetra.clear_staged();
+                    self.staged_packs.clear_staged();
+                    return Ok((
+                        ScanState::FilteredWave(Box::new(FilteredWaveRun::Wave1(planned))),
+                        None,
+                    ));
+                }
+            } else if self.mode == CoalesceMode::Point
+                && !self.has_payload_sub
+                && self.remaining_limit.is_none()
+            {
+                let (consumed, planned) = self.plan_point_wave_from(&self.rg_order)?;
+                if planned.len() >= 2 {
+                    self.rg_order.drain(..consumed);
+                    self.staged_cetra.clear_staged();
+                    self.staged_packs.clear_staged();
+                    return Ok((
+                        ScanState::PointWave(Box::new(PointWaveRun { rgs: planned })),
+                        None,
+                    ));
+                }
+            } else if self.has_payload_sub
+                && self.remaining_limit.is_none()
+                && self.mode != CoalesceMode::Point
+            {
+                let (consumed, stage_run) = self.plan_sub_wave_stage_from(&self.rg_order)?;
+                if stage_run.rgs.len() >= 2 {
+                    self.rg_order.drain(..consumed);
+                    self.staged_cetra.clear_staged();
+                    self.staged_packs.clear_staged();
+                    return Ok((ScanState::SubWaveStage(Box::new(stage_run)), None));
+                }
+            }
+        }
+
         while let Some(rg_idx) = self.rg_order.pop_front() {
             if !self.lookup_hashes.is_empty()
                 && !self.inner.rg_blooms_may_match(rg_idx, &self.lookup_hashes)
@@ -1647,6 +1916,8 @@ impl ScanMachine {
             }
             return self.finish_next_rg(rg_idx, surviving);
         }
+        self.staged_cetra.clear_staged();
+        self.staged_packs.clear_staged();
         Ok((ScanState::Done, None))
     }
 
@@ -1705,6 +1976,1121 @@ impl ScanMachine {
             })),
             None,
         ))
+    }
+
+    fn dict_cols_for_mbs<'a>(
+        &self,
+        rg_idx: usize,
+        surviving: &[usize],
+        cols: impl Iterator<Item = &'a usize>,
+    ) -> Vec<usize> {
+        cols.copied()
+            .filter(|&pidx| {
+                (self.meta.col_dir[pidx].col_flags & COL_FLAG_HAS_FILE_DICT) != 0
+                    && surviving.iter().any(|&mb| {
+                        self.meta
+                            .rg_blocks(pidx, rg_idx)
+                            .get(mb)
+                            .is_some_and(|b| b.encoding == Encoding::Dict)
+                    })
+            })
+            .collect()
+    }
+
+    fn build_unfiltered_rg_io(
+        &self,
+        rg_idx: usize,
+        surviving: &[usize],
+        plan: &RgIoPlan,
+    ) -> Result<UnfilteredRgIo, FormatError> {
+        let rg = self.meta.rg_dir.get(rg_idx).ok_or(FormatError::Corrupt {
+            reason: "scan row group index out of bounds",
+        })?;
+        let mut ranges: Vec<(u64, u64)> = Vec::new();
+        let mut rg_bytes = 0u64;
+        for &mb_idx in surviving {
+            for &pidx in plan.all_phys_cols() {
+                if plan.phase2_skip_subcols.contains(&(mb_idx, pidx)) {
+                    continue;
+                }
+                if self
+                    .meta
+                    .schema_meta
+                    .schema
+                    .fields()
+                    .get(pidx)
+                    .is_some_and(|f| f.data_type.is_map_utf8())
+                    && plan.phase2_map_fast_path.contains(&(mb_idx, pidx))
+                {
+                    continue;
+                }
+                let blk = self.rg_blocks_at(pidx, rg_idx, mb_idx)?;
+                if let Some((start, end)) =
+                    block_span(blk.offset, blk.stored_len, "Scan block length overflow")?
+                {
+                    ranges.push((start, end));
+                    rg_bytes = rg_bytes.saturating_add(end - start);
+                }
+            }
+        }
+        let l0_span = if self.has_payload_proj && rg.l0_payload_len > 0 {
+            let l0_end = rg
+                .l0_payload_offset
+                .checked_add(u64::from(rg.l0_payload_len))
+                .ok_or(FormatError::BoundsExceeded {
+                    reason: "Scan L0 payload end overflow",
+                })?;
+            ranges.push((rg.l0_payload_offset, l0_end));
+            rg_bytes = rg_bytes.saturating_add(u64::from(rg.l0_payload_len));
+            Some((rg.l0_payload_offset, l0_end))
+        } else {
+            None
+        };
+        let dict_cols = self.dict_cols_for_mbs(rg_idx, surviving, plan.all_phys_cols());
+        let eligible_pack_prefetch =
+            self.has_payload_proj && self.has_non_null_payload(rg_idx, surviving)?;
+        Ok(UnfilteredRgIo {
+            ranges,
+            rg_bytes,
+            l0_span,
+            dict_cols,
+            eligible_pack_prefetch,
+        })
+    }
+
+    fn build_filtered_p1_rg_io(
+        &self,
+        rg_idx: usize,
+        surviving: &[usize],
+        plan: &RgIoPlan,
+        deferred_p1: &HashSet<usize>,
+    ) -> Result<FilteredP1RgIo, FormatError> {
+        let rg = self.meta.rg_dir.get(rg_idx).ok_or(FormatError::Corrupt {
+            reason: "scan row group index out of bounds",
+        })?;
+        let p1_l0_end = rg
+            .l0_payload_offset
+            .checked_add(u64::from(rg.l0_payload_len))
+            .ok_or(FormatError::BoundsExceeded {
+                reason: "Phase 1 L0 payload end overflow",
+            })?;
+        let mut p1_ranges: Vec<(u64, u64)> = Vec::new();
+        let mut p1_bytes = 0u64;
+        let mut p1_raw_bytes = 0u64;
+        for &mb_idx in surviving {
+            for &pidx in &plan.phase1_phys_cols {
+                if deferred_p1.contains(&pidx) {
+                    continue;
+                }
+                let blk = self.rg_blocks_at(pidx, rg_idx, mb_idx)?;
+                p1_raw_bytes = p1_raw_bytes.saturating_add(u64::from(blk.raw_len));
+                if let Some((start, end)) =
+                    block_span(blk.offset, blk.stored_len, "Phase 1 block length overflow")?
+                {
+                    p1_ranges.push((start, end));
+                    p1_bytes = p1_bytes.saturating_add(end - start);
+                }
+            }
+        }
+        let p1_l0_needed = rg.l0_payload_len > 0 && self.has_payload_sub;
+        if p1_l0_needed {
+            p1_ranges.push((rg.l0_payload_offset, p1_l0_end));
+            p1_bytes = p1_bytes.saturating_add(u64::from(rg.l0_payload_len));
+        }
+        let p1_dict_cols = self.dict_cols_for_mbs(
+            rg_idx,
+            surviving,
+            plan.phase1_phys_cols
+                .iter()
+                .filter(|pidx| !deferred_p1.contains(pidx)),
+        );
+        Ok(FilteredP1RgIo {
+            p1_ranges,
+            p1_bytes,
+            p1_raw_bytes,
+            p1_l0_needed,
+            p1_l0_end,
+            p1_dict_cols,
+        })
+    }
+
+    fn is_sub_rg_eligible_pack_prefetch(
+        &self,
+        rg_idx: usize,
+        surviving: &[usize],
+    ) -> Result<bool, FormatError> {
+        let subs = &self.resolved_subs;
+        if !self.has_payload_sub
+            || !self.resolved_preds.is_empty()
+            || !self.resolved_filter_exprs.is_empty()
+            || self.time_col_idx.is_some()
+            || !self.resolved_lookups.is_empty()
+            || rg_has_hint_pruned_external_sub_clause(&self.meta, rg_idx, surviving, subs)
+        {
+            return Ok(false);
+        }
+        for t in subs.iter().flatten() {
+            if self.meta.col_dir[t.phys_col].locality_group != LocalityGroup::ExternalPayload {
+                continue;
+            }
+            for &mb in surviving {
+                if self.rg_blocks_at(t.phys_col, rg_idx, mb)?.encoding != Encoding::ConstNull {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    fn plan_unfiltered_wave_from(
+        &self,
+        rgs: &VecDeque<usize>,
+        limit: Option<usize>,
+    ) -> Result<(usize, Vec<PlannedUnfilteredRg>), FormatError> {
+        let mut consumed = 0usize;
+        let mut planned = Vec::new();
+        let mut wave_bytes = 0u64;
+        let mut seen_dicts: Vec<usize> = Vec::new();
+        let mut covered_rows = 0usize;
+
+        for (idx, &rg_idx) in rgs.iter().enumerate() {
+            if let Some(lim) = limit
+                && covered_rows >= lim
+            {
+                break;
+            }
+            let mb_count = self.meta.rg_blocks(0, rg_idx).len();
+            if mb_count == 0 {
+                consumed = idx + 1;
+                continue;
+            }
+            let mut surviving: Vec<usize> = (0..mb_count).collect();
+            if self.desc_limit {
+                surviving.reverse();
+            }
+            if let Some(lim) = limit {
+                let rem = lim.saturating_sub(covered_rows);
+                if rem == 0 {
+                    break;
+                }
+                let mut rg_covered = 0usize;
+                let mut keep_cnt = 0usize;
+                for &mb in &surviving {
+                    keep_cnt += 1;
+                    rg_covered = rg_covered
+                        .saturating_add(self.rg_blocks_at(0, rg_idx, mb)?.row_count as usize);
+                    if rg_covered >= rem {
+                        break;
+                    }
+                }
+                surviving.truncate(keep_cnt);
+                covered_rows = covered_rows.saturating_add(rg_covered);
+            }
+            let plan = Arc::new(self.inner.build_rg_io_plan(
+                rg_idx,
+                &surviving,
+                &self.proj_indices,
+                &self.projected_structs,
+                &self.map_proj_by_col,
+                None,
+                &TimeRange::unbounded(),
+                &[],
+                &[],
+                &[],
+                &[],
+            ));
+            let UnfilteredRgIo {
+                ranges,
+                rg_bytes,
+                l0_span,
+                dict_cols,
+                eligible_pack_prefetch,
+            } = self.build_unfiltered_rg_io(rg_idx, &surviving, &plan)?;
+            let new_dicts: Vec<usize> = dict_cols
+                .iter()
+                .copied()
+                .filter(|c| !seen_dicts.contains(c))
+                .collect();
+            let rg_total_bytes =
+                rg_bytes.saturating_add(self.inner.uncached_non_inline_lazy_dict_bytes(&new_dicts));
+            if !planned.is_empty() && wave_bytes.saturating_add(rg_total_bytes) > IO_WAVE_MAX_BYTES
+            {
+                break;
+            }
+            seen_dicts.extend(new_dicts);
+            wave_bytes = wave_bytes.saturating_add(rg_total_bytes);
+            planned.push(PlannedUnfilteredRg {
+                rg_idx,
+                surviving,
+                plan,
+                ranges,
+                dict_cols,
+                l0_span,
+                eligible_pack_prefetch,
+            });
+            consumed = idx + 1;
+        }
+        Ok((consumed, planned))
+    }
+
+    fn plan_filtered_wave_from(
+        &self,
+        rgs: &VecDeque<usize>,
+    ) -> Result<(usize, Vec<PlannedFilteredRg>), FormatError> {
+        let lookup_refs: Vec<(usize, &IdLookup)> = self
+            .resolved_lookups
+            .iter()
+            .map(|(c, lk)| (*c, lk))
+            .collect();
+        let pred_refs: Vec<(usize, &Predicate)> =
+            self.resolved_preds.iter().map(|(c, p)| (*c, p)).collect();
+        let subs = Arc::clone(&self.resolved_subs);
+
+        let mut consumed = 0usize;
+        let mut planned = Vec::new();
+        let mut wave_bytes = 0u64;
+        let mut wave_raw_bytes = 0u64;
+        let mut seen_dicts: Vec<usize> = Vec::new();
+
+        for (idx, &rg_idx) in rgs.iter().enumerate() {
+            if !self.lookup_hashes.is_empty()
+                && !self.inner.rg_blooms_may_match(rg_idx, &self.lookup_hashes)
+            {
+                consumed = idx + 1;
+                continue;
+            }
+            let mb_count = self.meta.rg_blocks(0, rg_idx).len();
+            if mb_count == 0 {
+                consumed = idx + 1;
+                continue;
+            }
+            let surviving = self.inner.prune_rg_mini_blocks(
+                rg_idx,
+                mb_count,
+                self.time_col_idx,
+                &self.time_range,
+                &lookup_refs,
+                &pred_refs,
+                &self.resolved_filter_exprs,
+                &subs,
+                &self.dict_sub_bitmaps,
+            )?;
+            if surviving.is_empty() {
+                consumed = idx + 1;
+                continue;
+            }
+
+            let plan = Arc::new(self.inner.build_rg_io_plan(
+                rg_idx,
+                &surviving,
+                &self.proj_indices,
+                &self.projected_structs,
+                &self.map_proj_by_col,
+                self.time_col_idx,
+                &self.time_range,
+                &lookup_refs,
+                &pred_refs,
+                &self.resolved_filter_exprs,
+                &subs,
+            ));
+            let deferred_p1 = self.inner.collect_deferred_p1_cols(
+                rg_idx,
+                &surviving,
+                &plan,
+                &self.proj_payload_cols,
+                self.has_payload_sub,
+                &lookup_refs,
+                &pred_refs,
+                &self.resolved_filter_exprs,
+                &subs,
+            );
+            let FilteredP1RgIo {
+                mut p1_ranges,
+                p1_bytes: p1_block_bytes,
+                p1_raw_bytes: rg_raw_bytes,
+                p1_l0_needed: _p1_l0_needed,
+                p1_l0_end,
+                mut p1_dict_cols,
+            } = self.build_filtered_p1_rg_io(rg_idx, &surviving, &plan, &deferred_p1)?;
+
+            let new_p1_dicts: Vec<usize> = p1_dict_cols
+                .iter()
+                .copied()
+                .filter(|c| !seen_dicts.contains(c))
+                .collect();
+            let rg_p1_bytes = p1_block_bytes.saturating_add(
+                self.inner
+                    .uncached_non_inline_lazy_dict_bytes(&new_p1_dicts),
+            );
+
+            let cand = self.inner.collect_p2_candidate_ranges_and_dicts(
+                rg_idx,
+                &surviving,
+                &plan,
+                &deferred_p1,
+                false,
+                p1_l0_end,
+                self.has_payload_proj,
+            )?;
+            let p2_candidate_bytes = cand.bytes.saturating_add(
+                self.inner
+                    .uncached_non_inline_lazy_dict_bytes(&cand.dict_cols),
+            );
+            let mut p2_folded = false;
+            let mut rg_total_bytes = rg_p1_bytes;
+            if p2_candidate_bytes > 0
+                && p2_candidate_bytes <= REMOTE_SINGLE_WAVE_P2_MAX_BYTES
+                && rg_p1_bytes.saturating_add(p2_candidate_bytes) <= IO_WAVE_MAX_BYTES
+            {
+                p1_ranges.extend_from_slice(&cand.ranges);
+                p1_dict_cols.extend_from_slice(&cand.dict_cols);
+                p2_folded = true;
+                rg_total_bytes = rg_p1_bytes.saturating_add(p2_candidate_bytes);
+            }
+
+            if !planned.is_empty()
+                && (wave_bytes.saturating_add(rg_total_bytes) > IO_WAVE_MAX_BYTES
+                    || wave_raw_bytes.saturating_add(rg_raw_bytes) > P1_WAVE_MAX_RAW_BYTES)
+            {
+                break;
+            }
+
+            for c in &p1_dict_cols {
+                if !seen_dicts.contains(c) {
+                    seen_dicts.push(*c);
+                }
+            }
+            wave_bytes = wave_bytes.saturating_add(rg_total_bytes);
+            wave_raw_bytes = wave_raw_bytes.saturating_add(rg_raw_bytes);
+            planned.push(PlannedFilteredRg {
+                rg_idx,
+                surviving,
+                plan,
+                deferred_p1,
+                p1_ranges,
+                p1_dict_cols,
+                p1_l0_end,
+                p2_folded,
+            });
+            consumed = idx + 1;
+        }
+        Ok((consumed, planned))
+    }
+
+    fn plan_point_wave_from(
+        &self,
+        rgs: &VecDeque<usize>,
+    ) -> Result<(usize, Vec<PlannedPointRg>), FormatError> {
+        let lookup_refs: Vec<(usize, &IdLookup)> = self
+            .resolved_lookups
+            .iter()
+            .map(|(c, lk)| (*c, lk))
+            .collect();
+        let pred_refs: Vec<(usize, &Predicate)> =
+            self.resolved_preds.iter().map(|(c, p)| (*c, p)).collect();
+        let subs = Arc::clone(&self.resolved_subs);
+        let allow_pre_wave1_pack_open = self.resolved_preds.is_empty()
+            && self.resolved_filter_exprs.is_empty()
+            && self.time_col_idx.is_none()
+            && self.resolved_lookups.is_empty();
+
+        let mut consumed = 0usize;
+        let mut planned = Vec::new();
+        let mut wave_bytes = 0u64;
+        let mut seen_dicts: Vec<usize> = Vec::new();
+
+        for (idx, &rg_idx) in rgs.iter().enumerate() {
+            if !self.lookup_hashes.is_empty()
+                && !self.inner.rg_blooms_may_match(rg_idx, &self.lookup_hashes)
+            {
+                consumed = idx + 1;
+                continue;
+            }
+            let mb_count = self.meta.rg_blocks(0, rg_idx).len();
+            if mb_count == 0 {
+                consumed = idx + 1;
+                continue;
+            }
+            let surviving = self.inner.prune_rg_mini_blocks(
+                rg_idx,
+                mb_count,
+                self.time_col_idx,
+                &self.time_range,
+                &lookup_refs,
+                &pred_refs,
+                &self.resolved_filter_exprs,
+                &subs,
+                &self.dict_sub_bitmaps,
+            )?;
+            if surviving.is_empty() {
+                consumed = idx + 1;
+                continue;
+            }
+            if self.pre_wave1_probe_applies(rg_idx, allow_pre_wave1_pack_open) {
+                break;
+            }
+            let plan = Arc::new(self.inner.build_rg_io_plan(
+                rg_idx,
+                &surviving,
+                &self.proj_indices,
+                &self.projected_structs,
+                &self.map_proj_by_col,
+                self.time_col_idx,
+                &self.time_range,
+                &lookup_refs,
+                &pred_refs,
+                &self.resolved_filter_exprs,
+                &subs,
+            ));
+            let point_plan = plan_point_rg(
+                &self.meta,
+                rg_idx,
+                &surviving,
+                &plan,
+                self.is_remote,
+                self.staged_cetra.retained_tail_start(),
+            )?;
+            let span_bytes: u64 = point_plan
+                .spans
+                .iter()
+                .map(|r| r.end.saturating_sub(r.start))
+                .sum();
+            let new_dicts: Vec<usize> = point_plan
+                .dict_cols
+                .iter()
+                .copied()
+                .filter(|c| !seen_dicts.contains(c))
+                .collect();
+            let rg_total_bytes = span_bytes
+                .saturating_add(self.inner.uncached_non_inline_lazy_dict_bytes(&new_dicts));
+            if !planned.is_empty() && wave_bytes.saturating_add(rg_total_bytes) > IO_WAVE_MAX_BYTES
+            {
+                break;
+            }
+            let eligible_pack_prefetch = !self.resolved_lookups.is_empty()
+                && self.has_non_null_payload(rg_idx, &surviving)?;
+            seen_dicts.extend(new_dicts);
+            wave_bytes = wave_bytes.saturating_add(rg_total_bytes);
+            planned.push(PlannedPointRg {
+                rg_idx,
+                surviving,
+                plan,
+                point_plan,
+                eligible_pack_prefetch,
+            });
+            consumed = idx + 1;
+        }
+        Ok((consumed, planned))
+    }
+
+    fn plan_sub_wave_stage_from(
+        &self,
+        rgs: &VecDeque<usize>,
+    ) -> Result<(usize, SubWaveStageRun), FormatError> {
+        let lookup_refs: Vec<(usize, &IdLookup)> = self
+            .resolved_lookups
+            .iter()
+            .map(|(c, lk)| (*c, lk))
+            .collect();
+        let pred_refs: Vec<(usize, &Predicate)> =
+            self.resolved_preds.iter().map(|(c, p)| (*c, p)).collect();
+        let subs = Arc::clone(&self.resolved_subs);
+        let allow_pre_wave1_pack_open = self.resolved_preds.is_empty()
+            && self.resolved_filter_exprs.is_empty()
+            && self.time_col_idx.is_none()
+            && self.resolved_lookups.is_empty();
+
+        let mut consumed = 0usize;
+        let mut planned = Vec::new();
+        let mut wanted_ranges = Vec::new();
+        let mut seen_ranges = HashSet::new();
+        let mut seen_dicts = Vec::new();
+        let mut wave_bytes = 0u64;
+        let mut wave_raw_bytes = 0u64;
+        let mut eligible_pack_prefetch = false;
+
+        for (idx, &rg_idx) in rgs.iter().enumerate() {
+            if !self.lookup_hashes.is_empty()
+                && !self.inner.rg_blooms_may_match(rg_idx, &self.lookup_hashes)
+            {
+                consumed = idx + 1;
+                continue;
+            }
+            let mb_count = self.meta.rg_blocks(0, rg_idx).len();
+            if mb_count == 0 {
+                consumed = idx + 1;
+                continue;
+            }
+            let surviving = self.inner.prune_rg_mini_blocks(
+                rg_idx,
+                mb_count,
+                self.time_col_idx,
+                &self.time_range,
+                &lookup_refs,
+                &pred_refs,
+                &self.resolved_filter_exprs,
+                &subs,
+                &self.dict_sub_bitmaps,
+            )?;
+            if surviving.is_empty() {
+                consumed = idx + 1;
+                continue;
+            }
+            // Check `PreProbe` BEFORE `rg_pruned_by_external_packs(..., false)` so `PreProbe` runs
+            // on its own single-RG path.
+            if self.pre_wave1_probe_applies(rg_idx, allow_pre_wave1_pack_open) {
+                break;
+            }
+            if self
+                .inner
+                .rg_pruned_by_external_packs(rg_idx, &surviving, &subs, false)?
+            {
+                consumed = idx + 1;
+                continue;
+            }
+
+            let plan = Arc::new(self.inner.build_rg_io_plan(
+                rg_idx,
+                &surviving,
+                &self.proj_indices,
+                &self.projected_structs,
+                &self.map_proj_by_col,
+                self.time_col_idx,
+                &self.time_range,
+                &lookup_refs,
+                &pred_refs,
+                &self.resolved_filter_exprs,
+                &subs,
+            ));
+            let deferred_p1 = self.inner.collect_deferred_p1_cols(
+                rg_idx,
+                &surviving,
+                &plan,
+                &self.proj_payload_cols,
+                self.has_payload_sub,
+                &lookup_refs,
+                &pred_refs,
+                &self.resolved_filter_exprs,
+                &subs,
+            );
+            let FilteredP1RgIo {
+                p1_ranges,
+                p1_bytes: p1_block_bytes,
+                p1_raw_bytes: rg_raw_bytes,
+                p1_l0_needed: _,
+                p1_l0_end: _,
+                p1_dict_cols,
+            } = self.build_filtered_p1_rg_io(rg_idx, &surviving, &plan, &deferred_p1)?;
+
+            let new_dicts: Vec<usize> = p1_dict_cols
+                .iter()
+                .copied()
+                .filter(|c| !seen_dicts.contains(c))
+                .collect();
+            let rg_total_bytes = p1_block_bytes
+                .saturating_add(self.inner.uncached_non_inline_lazy_dict_bytes(&new_dicts));
+            if !planned.is_empty()
+                && (wave_bytes.saturating_add(rg_total_bytes) > IO_WAVE_MAX_BYTES
+                    || wave_raw_bytes.saturating_add(rg_raw_bytes) > P1_WAVE_MAX_RAW_BYTES)
+            {
+                break;
+            }
+            let lazy = self.lazy_wave_ranges(&[], &[], &new_dicts)?;
+            let rg_eligible = self.is_sub_rg_eligible_pack_prefetch(rg_idx, &surviving)?;
+
+            seen_dicts.extend(new_dicts);
+            push_dedup_ranges(&mut wanted_ranges, &mut seen_ranges, &p1_ranges);
+            push_dedup_ranges(&mut wanted_ranges, &mut seen_ranges, &lazy);
+            wave_bytes = wave_bytes.saturating_add(rg_total_bytes);
+            wave_raw_bytes = wave_raw_bytes.saturating_add(rg_raw_bytes);
+            eligible_pack_prefetch |= rg_eligible;
+            planned.push(RgOpen {
+                rg_idx,
+                surviving,
+                plan,
+            });
+            consumed = idx + 1;
+        }
+        Ok((
+            consumed,
+            SubWaveStageRun {
+                rgs: planned,
+                wanted_ranges,
+                eligible_pack_prefetch,
+            },
+        ))
+    }
+
+    fn step_unfiltered_wave_batch(
+        &mut self,
+        w: Box<UnfilteredWaveRun>,
+    ) -> Result<(ScanState, Option<Emit>), FormatError> {
+        let mut wave_ranges = Vec::new();
+        let mut seen_ranges = HashSet::new();
+        let mut wave_dicts = Vec::new();
+        let mut seen_dicts = HashSet::new();
+        let mut any_eligible_prefetch = false;
+        for rg in &w.rgs {
+            push_dedup_ranges(&mut wave_ranges, &mut seen_ranges, &rg.ranges);
+            push_dedup_cols(&mut wave_dicts, &mut seen_dicts, &rg.dict_cols);
+            any_eligible_prefetch |= rg.eligible_pack_prefetch;
+        }
+        let lazy = self.lazy_wave_ranges(&[], &[], &wave_dicts)?;
+        let mut wanted = wave_ranges.clone();
+        wanted.extend(lazy);
+        if let Some(pending) = self.cetra_wave(&wanted, any_eligible_prefetch)? {
+            self.pending = Some(pending);
+            return Ok((ScanState::UnfilteredWave(w), Some(Emit::Need)));
+        }
+
+        let cache =
+            Arc::new(
+                self.inner
+                    .fetch_blocks_and_lazy(&wave_ranges, &[], &[], &wave_dicts)?,
+            );
+        self.staged_cetra.clear_staged();
+
+        let mut active_rows = 0usize;
+        for rg in w.rgs {
+            let l0_parsed = match rg.l0_span {
+                Some(key) => cache
+                    .get(&key)
+                    .map(|b| ParsedL0Payload::parse(b.clone()).map(Arc::new))
+                    .transpose()?,
+                None => None,
+            };
+            let mut active_mbs: VecDeque<ActiveMiniBlock> =
+                VecDeque::with_capacity(rg.surviving.len());
+            for &mb_idx in &rg.surviving {
+                let mut mask =
+                    Bitmap::new_ones(self.rg_blocks_at(0, rg.rg_idx, mb_idx)?.row_count as usize);
+                let hits = mask.len();
+                if hits == 0 {
+                    continue;
+                }
+                if let Some(lim) = self.remaining_limit {
+                    let rem = lim.saturating_sub(active_rows);
+                    if rem == 0 {
+                        break;
+                    }
+                    if hits > rem {
+                        trim_bitmap_mask(&mut mask, rem, self.desc_limit);
+                        active_rows = active_rows.saturating_add(rem);
+                        active_mbs.push_back((mb_idx, mask, HashMap::new()));
+                        break;
+                    }
+                    active_rows = active_rows.saturating_add(hits);
+                    active_mbs.push_back((mb_idx, mask, HashMap::new()));
+                    if active_rows >= lim {
+                        break;
+                    }
+                } else {
+                    active_rows = active_rows.saturating_add(hits);
+                    active_mbs.push_back((mb_idx, mask, HashMap::new()));
+                }
+            }
+            if active_mbs.is_empty() {
+                continue;
+            }
+            self.queued_active_rgs.push_back(ActiveRg::new(
+                rg.rg_idx,
+                rg.plan,
+                BlockCacheReader::Map {
+                    primary: Arc::clone(&cache),
+                    fallback: None,
+                    missing_reason: "missing unfiltered Scan fetched block",
+                    overflow_reason: "Scan block key overflow",
+                },
+                l0_parsed,
+                ActivePhase::Ready(active_mbs),
+                HashMap::new(),
+            ));
+        }
+        Ok((ScanState::NextRg, None))
+    }
+
+    fn step_filtered_wave(
+        &mut self,
+        w: FilteredWaveRun,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+    ) -> Result<(ScanState, Option<Emit>), FormatError> {
+        match w {
+            FilteredWaveRun::Wave1(planned) => {
+                let mut wave_p1_ranges = Vec::new();
+                let mut seen_ranges = HashSet::new();
+                let mut wave_p1_dicts = Vec::new();
+                let mut seen_dicts = HashSet::new();
+                for rg in &planned {
+                    push_dedup_ranges(&mut wave_p1_ranges, &mut seen_ranges, &rg.p1_ranges);
+                    push_dedup_cols(&mut wave_p1_dicts, &mut seen_dicts, &rg.p1_dict_cols);
+                }
+                let lazy = self.lazy_wave_ranges(&[], &[], &wave_p1_dicts)?;
+                let mut wanted = wave_p1_ranges.clone();
+                wanted.extend(lazy);
+                if let Some(pending) = self.cetra_wave(&wanted, false)? {
+                    self.pending = Some(pending);
+                    return Ok((
+                        ScanState::FilteredWave(Box::new(FilteredWaveRun::Wave1(planned))),
+                        Some(Emit::Need),
+                    ));
+                }
+
+                let p1_cache = Arc::new(self.inner.fetch_blocks_and_lazy(
+                    &wave_p1_ranges,
+                    &[],
+                    &[],
+                    &wave_p1_dicts,
+                )?);
+                self.inner
+                    .refresh_dict_sub_bitmaps(&self.resolved_subs, &mut self.dict_sub_bitmaps);
+                self.staged_cetra.clear_staged();
+
+                let p1_reader = BlockCacheReader::Map {
+                    primary: Arc::clone(&p1_cache),
+                    fallback: None,
+                    missing_reason: "missing Phase 1 fetched block",
+                    overflow_reason: "Phase 1 block key overflow",
+                };
+                let lookup_refs: Vec<(usize, &IdLookup)> = self
+                    .resolved_lookups
+                    .iter()
+                    .map(|(c, lk)| (*c, lk))
+                    .collect();
+                let pred_refs: Vec<(usize, &Predicate)> =
+                    self.resolved_preds.iter().map(|(c, p)| (*c, p)).collect();
+                let subs = Arc::clone(&self.resolved_subs);
+
+                let mut entries: Vec<(FilteredP2Entry, u64)> = Vec::new();
+                for item in planned {
+                    check_cancel(cancel)?;
+                    let retained = RetainedPackChunks::default();
+                    let mut active: VecDeque<ActiveMiniBlock> = VecDeque::new();
+                    for &mb_idx in &item.surviving {
+                        check_cancel(cancel)?;
+                        let (mask, decoded_p1) = self.inner.eval_phase1_mb(
+                            item.rg_idx,
+                            mb_idx,
+                            &item.plan,
+                            &self.proj_payload_cols,
+                            self.time_col_idx,
+                            &self.time_range,
+                            &lookup_refs,
+                            &pred_refs,
+                            &self.resolved_filter_exprs,
+                            &subs,
+                            &self.dict_sub_bitmaps,
+                            None,
+                            &p1_reader,
+                            self.read_threads,
+                            &retained,
+                            None,
+                            cancel,
+                        )?;
+                        if mask.count_ones() > 0 {
+                            active.push_back((mb_idx, mask, decoded_p1));
+                        }
+                    }
+                    if active.is_empty() {
+                        continue;
+                    }
+                    let retained_chunks = retained.into_map();
+                    let rg = self
+                        .meta
+                        .rg_dir
+                        .get(item.rg_idx)
+                        .ok_or(FormatError::Corrupt {
+                            reason: "scan row group index out of bounds",
+                        })?;
+                    if item.p2_folded {
+                        let l0_parsed = if self.has_payload_proj && rg.l0_payload_len > 0 {
+                            p1_cache
+                                .get(&(rg.l0_payload_offset, item.p1_l0_end))
+                                .map(|b| ParsedL0Payload::parse(b.clone()).map(Arc::new))
+                                .transpose()?
+                        } else {
+                            None
+                        };
+                        entries.push((
+                            FilteredP2Entry::Ready(Box::new(ActiveRg::new(
+                                item.rg_idx,
+                                item.plan,
+                                BlockCacheReader::Map {
+                                    primary: Arc::clone(&p1_cache),
+                                    fallback: None,
+                                    missing_reason: "missing Phase 1 fetched block",
+                                    overflow_reason: "Phase 1 block key overflow",
+                                },
+                                l0_parsed,
+                                ActivePhase::Ready(active),
+                                retained_chunks,
+                            ))),
+                            0,
+                        ));
+                    } else {
+                        let active_mb_ids: Vec<usize> =
+                            active.iter().map(|(mb, _, _)| *mb).collect();
+                        let cand = self.inner.collect_p2_candidate_ranges_and_dicts(
+                            item.rg_idx,
+                            &active_mb_ids,
+                            &item.plan,
+                            &item.deferred_p1,
+                            false,
+                            item.p1_l0_end,
+                            self.has_payload_proj,
+                        )?;
+                        if cand.ranges.is_empty() && cand.dict_cols.is_empty() {
+                            entries.push((
+                                FilteredP2Entry::Ready(Box::new(ActiveRg::new(
+                                    item.rg_idx,
+                                    item.plan,
+                                    BlockCacheReader::Map {
+                                        primary: Arc::clone(&p1_cache),
+                                        fallback: None,
+                                        missing_reason: "missing Phase 1 fetched block",
+                                        overflow_reason: "Phase 1 block key overflow",
+                                    },
+                                    None,
+                                    ActivePhase::Ready(active),
+                                    retained_chunks,
+                                ))),
+                                0,
+                            ));
+                        } else {
+                            let p2_l0_key = if cand.l0_needed {
+                                Some((rg.l0_payload_offset, item.p1_l0_end))
+                            } else {
+                                None
+                            };
+                            let p2_bytes = cand.bytes.saturating_add(
+                                self.inner
+                                    .uncached_non_inline_lazy_dict_bytes(&cand.dict_cols),
+                            );
+                            entries.push((
+                                FilteredP2Entry::NeedsP2(FilteredWaveP2Item {
+                                    rg_idx: item.rg_idx,
+                                    plan: item.plan,
+                                    p1_cache: Arc::clone(&p1_cache),
+                                    active,
+                                    retained_chunks,
+                                    p2_ranges: cand.ranges,
+                                    p2_dict_cols: cand.dict_cols,
+                                    p2_l0_key,
+                                }),
+                                p2_bytes,
+                            ));
+                        }
+                    }
+                }
+
+                let mut iter = entries.into_iter().peekable();
+                while let Some((FilteredP2Entry::Ready(_), _)) = iter.peek() {
+                    if let Some((FilteredP2Entry::Ready(rg), _)) = iter.next() {
+                        self.queued_active_rgs.push_back(*rg);
+                    }
+                }
+                let mut cur_entries: Vec<FilteredP2Entry> = Vec::new();
+                let mut cur_bytes = 0u64;
+                for (entry, entry_bytes) in iter {
+                    if matches!(&entry, FilteredP2Entry::NeedsP2(_))
+                        && cur_entries
+                            .iter()
+                            .any(|e| matches!(e, FilteredP2Entry::NeedsP2(_)))
+                        && cur_bytes.saturating_add(entry_bytes) > IO_WAVE_MAX_BYTES
+                    {
+                        self.pending_p2_waves.push_back(FilteredP2Wave {
+                            entries: std::mem::take(&mut cur_entries),
+                        });
+                        cur_bytes = 0;
+                    }
+                    cur_bytes = cur_bytes.saturating_add(entry_bytes);
+                    cur_entries.push(entry);
+                }
+                if !cur_entries.is_empty() {
+                    self.pending_p2_waves.push_back(FilteredP2Wave {
+                        entries: cur_entries,
+                    });
+                }
+                Ok((ScanState::NextRg, None))
+            }
+            FilteredWaveRun::Wave2(p2_wave) => {
+                let mut wave_p2_ranges = Vec::new();
+                let mut seen_ranges = HashSet::new();
+                let mut wave_p2_dicts = Vec::new();
+                let mut seen_dicts = HashSet::new();
+                for entry in &p2_wave.entries {
+                    if let FilteredP2Entry::NeedsP2(item) = entry {
+                        push_dedup_ranges(&mut wave_p2_ranges, &mut seen_ranges, &item.p2_ranges);
+                        push_dedup_cols(&mut wave_p2_dicts, &mut seen_dicts, &item.p2_dict_cols);
+                    }
+                }
+                let lazy = self.lazy_wave_ranges(&[], &[], &wave_p2_dicts)?;
+                let mut wanted = wave_p2_ranges.clone();
+                wanted.extend(lazy);
+                if let Some(pending) = self.cetra_wave(&wanted, false)? {
+                    self.pending = Some(pending);
+                    return Ok((
+                        ScanState::FilteredWave(Box::new(FilteredWaveRun::Wave2(p2_wave))),
+                        Some(Emit::Need),
+                    ));
+                }
+
+                let p2_cache = Arc::new(self.inner.fetch_blocks_and_lazy(
+                    &wave_p2_ranges,
+                    &[],
+                    &[],
+                    &wave_p2_dicts,
+                )?);
+                self.staged_cetra.clear_staged();
+
+                for entry in p2_wave.entries {
+                    match entry {
+                        FilteredP2Entry::Ready(active_rg) => {
+                            self.queued_active_rgs.push_back(*active_rg);
+                        }
+                        FilteredP2Entry::NeedsP2(item) => {
+                            let l0_parsed = match item.p2_l0_key {
+                                Some(l0_key) => p2_cache
+                                    .get(&l0_key)
+                                    .or_else(|| item.p1_cache.get(&l0_key))
+                                    .map(|b| ParsedL0Payload::parse(b.clone()).map(Arc::new))
+                                    .transpose()?,
+                                None => None,
+                            };
+                            self.queued_active_rgs.push_back(ActiveRg::new(
+                                item.rg_idx,
+                                item.plan,
+                                BlockCacheReader::Map {
+                                    primary: Arc::clone(&p2_cache),
+                                    fallback: Some(item.p1_cache),
+                                    missing_reason: "missing Phase 2 fetched block",
+                                    overflow_reason: "Phase 2 block key overflow",
+                                },
+                                l0_parsed,
+                                ActivePhase::Ready(item.active),
+                                item.retained_chunks,
+                            ));
+                        }
+                    }
+                }
+                Ok((ScanState::NextRg, None))
+            }
+        }
+    }
+
+    fn step_point_wave_batch(
+        &mut self,
+        w: Box<PointWaveRun>,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+    ) -> Result<(ScanState, Option<Emit>), FormatError> {
+        let mut wave_spans = Vec::new();
+        let mut seen_ranges = HashSet::new();
+        let mut wave_dicts = Vec::new();
+        let mut seen_dicts = HashSet::new();
+        let mut any_eligible_prefetch = false;
+        for rg in &w.rgs {
+            for span in &rg.point_plan.spans {
+                let pair = (span.start, span.end);
+                if seen_ranges.insert(pair) {
+                    wave_spans.push(pair);
+                }
+            }
+            push_dedup_cols(&mut wave_dicts, &mut seen_dicts, &rg.point_plan.dict_cols);
+            any_eligible_prefetch |= rg.eligible_pack_prefetch;
+        }
+        let lazy = self.lazy_wave_ranges(&[], &[], &wave_dicts)?;
+        let mut wanted = wave_spans.clone();
+        wanted.extend(lazy);
+        if let Some(pending) = self.cetra_wave(&wanted, any_eligible_prefetch)? {
+            self.pending = Some(pending);
+            return Ok((ScanState::PointWave(w), Some(Emit::Need)));
+        }
+
+        let fetched = self
+            .inner
+            .fetch_blocks_and_lazy(&wave_spans, &[], &[], &wave_dicts)?;
+        self.inner
+            .refresh_dict_sub_bitmaps(&self.resolved_subs, &mut self.dict_sub_bitmaps);
+        self.staged_cetra.clear_staged();
+
+        let lookup_refs: Vec<(usize, &IdLookup)> = self
+            .resolved_lookups
+            .iter()
+            .map(|(c, lk)| (*c, lk))
+            .collect();
+        let pred_refs: Vec<(usize, &Predicate)> =
+            self.resolved_preds.iter().map(|(c, p)| (*c, p)).collect();
+        let subs = Arc::clone(&self.resolved_subs);
+
+        for rg in w.rgs {
+            let (block_reader, l0_parsed) =
+                build_point_block_reader_and_l0(&rg.point_plan, &fetched)?;
+            if self.has_payload_proj {
+                let retained = RetainedPackChunks::default();
+                let mut active: VecDeque<ActiveMiniBlock> =
+                    VecDeque::with_capacity(rg.surviving.len());
+                for &mb_idx in &rg.surviving {
+                    check_cancel(cancel)?;
+                    let (mask, decoded_p1) = self.inner.eval_phase1_mb(
+                        rg.rg_idx,
+                        mb_idx,
+                        &rg.plan,
+                        &self.proj_payload_cols,
+                        self.time_col_idx,
+                        &self.time_range,
+                        &lookup_refs,
+                        &pred_refs,
+                        &self.resolved_filter_exprs,
+                        &subs,
+                        &self.dict_sub_bitmaps,
+                        l0_parsed.as_deref(),
+                        &block_reader,
+                        self.read_threads,
+                        &retained,
+                        None,
+                        cancel,
+                    )?;
+                    if mask.count_ones() > 0 {
+                        active.push_back((mb_idx, mask, decoded_p1));
+                    }
+                }
+                if active.is_empty() {
+                    continue;
+                }
+                self.queued_active_rgs.push_back(ActiveRg::new(
+                    rg.rg_idx,
+                    rg.plan,
+                    block_reader,
+                    l0_parsed,
+                    ActivePhase::Ready(active),
+                    retained.into_map(),
+                ));
+            } else {
+                self.queued_active_rgs.push_back(ActiveRg::new(
+                    rg.rg_idx,
+                    rg.plan,
+                    block_reader,
+                    l0_parsed,
+                    ActivePhase::Point(rg.surviving.into()),
+                    HashMap::new(),
+                ));
+            }
+        }
+        Ok((ScanState::NextRg, None))
+    }
+
+    fn step_sub_wave_stage(
+        &mut self,
+        run: Box<SubWaveStageRun>,
+    ) -> Result<(ScanState, Option<Emit>), FormatError> {
+        if let Some(pending) = self.cetra_wave(&run.wanted_ranges, run.eligible_pack_prefetch)? {
+            self.pending = Some(pending);
+            return Ok((ScanState::SubWaveStage(run), Some(Emit::Need)));
+        }
+        // Keep `staged_cetra` intact so `RgWave1` for each RG in `run.rgs` hits 100% staged bytes.
+        for open in run.rgs {
+            self.queued_sub_wave.push_back(open);
+        }
+        Ok((ScanState::NextRg, None))
     }
 
     /// Whether State 2 runs for `rg_idx` (reference `rg_pruned_by_external_packs` with
@@ -2108,65 +3494,13 @@ impl ScanMachine {
     ) -> Result<(ScanState, Option<Emit>), FormatError> {
         let rg_idx = open.rg_idx;
         let plan = Arc::clone(&open.plan);
-        let rg = self.meta.rg_dir.get(rg_idx).ok_or(FormatError::Corrupt {
-            reason: "scan row group index out of bounds",
-        })?;
-
-        let mut ranges: Vec<(u64, u64)> = Vec::new();
-        for &mb_idx in &open.surviving {
-            for &pidx in plan.all_phys_cols() {
-                if plan.phase2_skip_subcols.contains(&(mb_idx, pidx)) {
-                    continue;
-                }
-                if self
-                    .meta
-                    .schema_meta
-                    .schema
-                    .fields()
-                    .get(pidx)
-                    .is_some_and(|f| f.data_type.is_map_utf8())
-                    && plan.phase2_map_fast_path.contains(&(mb_idx, pidx))
-                {
-                    continue;
-                }
-                let blk = self.rg_blocks_at(pidx, rg_idx, mb_idx)?;
-                if let Some(span) =
-                    block_span(blk.offset, blk.stored_len, "Scan block length overflow")?
-                {
-                    ranges.push(span);
-                }
-            }
-        }
-        let l0_needed = self.has_payload_proj && rg.l0_payload_len > 0;
-        let l0_span = if l0_needed {
-            let l0_end = rg
-                .l0_payload_offset
-                .checked_add(u64::from(rg.l0_payload_len))
-                .ok_or(FormatError::BoundsExceeded {
-                    reason: "Scan L0 payload end overflow",
-                })?;
-            ranges.push((rg.l0_payload_offset, l0_end));
-            Some((rg.l0_payload_offset, l0_end))
-        } else {
-            None
-        };
-
-        let dict_cols: Vec<usize> = plan
-            .all_phys_cols()
-            .copied()
-            .filter(|&pidx| {
-                (self.meta.col_dir[pidx].col_flags & COL_FLAG_HAS_FILE_DICT) != 0
-                    && open.surviving.iter().any(|&mb| {
-                        self.meta
-                            .rg_blocks(pidx, rg_idx)
-                            .get(mb)
-                            .is_some_and(|b| b.encoding == Encoding::Dict)
-                    })
-            })
-            .collect();
-
-        let eligible_for_pack_prefetch =
-            self.has_payload_proj && self.has_non_null_payload(rg_idx, &open.surviving)?;
+        let UnfilteredRgIo {
+            ranges,
+            rg_bytes: _rg_bytes,
+            l0_span,
+            dict_cols,
+            eligible_pack_prefetch: eligible_for_pack_prefetch,
+        } = self.build_unfiltered_rg_io(rg_idx, &open.surviving, &plan)?;
 
         let lazy = self.lazy_wave_ranges(&[], &[], &dict_cols)?;
         let mut wanted = ranges.clone();
@@ -2256,12 +3590,6 @@ impl ScanMachine {
         let rg = self.meta.rg_dir.get(rg_idx).ok_or(FormatError::Corrupt {
             reason: "scan row group index out of bounds",
         })?;
-        let p1_l0_end = rg
-            .l0_payload_offset
-            .checked_add(u64::from(rg.l0_payload_len))
-            .ok_or(FormatError::BoundsExceeded {
-                reason: "Phase 1 L0 payload end overflow",
-            })?;
 
         let lookup_refs: Vec<(usize, &IdLookup)> = self
             .resolved_lookups
@@ -2287,44 +3615,14 @@ impl ScanMachine {
             HashSet::new()
         };
 
-        let mut p1_ranges: Vec<(u64, u64)> = Vec::new();
-        let mut p1_bytes = 0u64;
-        for &mb_idx in &open.surviving {
-            for &pidx in &plan.phase1_phys_cols {
-                if deferred_p1.contains(&pidx) {
-                    continue;
-                }
-                let blk = self.rg_blocks_at(pidx, rg_idx, mb_idx)?;
-                if let Some((start, end)) =
-                    block_span(blk.offset, blk.stored_len, "Phase 1 block length overflow")?
-                {
-                    p1_ranges.push((start, end));
-                    p1_bytes = p1_bytes.saturating_add(end - start);
-                }
-            }
-        }
-        // The L0 payload region feeds the substring search of the L0-local chunks (stream.rs 1071).
-        let p1_l0_needed = rg.l0_payload_len > 0 && self.has_payload_sub;
-        if p1_l0_needed {
-            p1_ranges.push((rg.l0_payload_offset, p1_l0_end));
-            p1_bytes = p1_bytes.saturating_add(u64::from(rg.l0_payload_len));
-        }
-
-        let mut p1_dict_cols: Vec<usize> = plan
-            .phase1_phys_cols
-            .iter()
-            .copied()
-            .filter(|&pidx| {
-                !deferred_p1.contains(&pidx)
-                    && (self.meta.col_dir[pidx].col_flags & COL_FLAG_HAS_FILE_DICT) != 0
-                    && open.surviving.iter().any(|&mb| {
-                        self.meta
-                            .rg_blocks(pidx, rg_idx)
-                            .get(mb)
-                            .is_some_and(|b| b.encoding == Encoding::Dict)
-                    })
-            })
-            .collect();
+        let FilteredP1RgIo {
+            mut p1_ranges,
+            p1_bytes,
+            p1_raw_bytes: _p1_raw_bytes,
+            p1_l0_needed,
+            p1_l0_end,
+            mut p1_dict_cols,
+        } = self.build_filtered_p1_rg_io(rg_idx, &open.surviving, &plan, &deferred_p1)?;
 
         // Remote readers fold the Phase 2 candidates into this wave when they fit. Payload
         // substring search never folds (stream.rs 1097).
@@ -2355,27 +3653,8 @@ impl ScanMachine {
 
         // Pack prefetch with the Phase 1 wave (stream.rs 1121-1135): only for a substring-only
         // request whose payload blocks of this RG are not all null.
-        let mut eligible_for_pack_prefetch = self.has_payload_sub
-            && self.resolved_preds.is_empty()
-            && self.resolved_filter_exprs.is_empty()
-            && self.time_col_idx.is_none()
-            && self.resolved_lookups.is_empty()
-            && !rg_has_hint_pruned_external_sub_clause(&self.meta, rg_idx, &open.surviving, &subs);
-        if eligible_for_pack_prefetch {
-            let mut any_non_null = false;
-            'search: for t in subs.iter().flatten() {
-                if self.meta.col_dir[t.phys_col].locality_group != LocalityGroup::ExternalPayload {
-                    continue;
-                }
-                for &mb in &open.surviving {
-                    if self.rg_blocks_at(t.phys_col, rg_idx, mb)?.encoding != Encoding::ConstNull {
-                        any_non_null = true;
-                        break 'search;
-                    }
-                }
-            }
-            eligible_for_pack_prefetch = any_non_null;
-        }
+        let eligible_for_pack_prefetch =
+            self.is_sub_rg_eligible_pack_prefetch(rg_idx, &open.surviving)?;
 
         let lazy = self.lazy_wave_ranges(&[], &[], &p1_dict_cols)?;
         let mut wanted = p1_ranges.clone();

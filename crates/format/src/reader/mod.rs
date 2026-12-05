@@ -102,7 +102,7 @@ const REMOTE_POINT_COALESCE_MAX_GAP: u64 = 256 * 1024;
 /// Maximum cumulative `.cetra` byte range volume fetched in a single cross-RG I/O wave (`64 MiB`).
 pub(crate) const IO_WAVE_MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// Maximum cumulative uncompressed Phase-1 block bytes decoded in a single filtered wave (`128 MiB`).
-const P1_WAVE_MAX_RAW_BYTES: u64 = 128 * 1024 * 1024;
+pub(crate) const P1_WAVE_MAX_RAW_BYTES: u64 = 128 * 1024 * 1024;
 /// Maximum candidate Phase-2 `.cetra` bytes (blocks + L0 payload + uncached non-inline lazy
 /// dicts) folded into Wave 1 on remote readers (when `!has_payload_sub`) to eliminate the
 /// Phase-2 round-trip (`1.5 MiB`).
