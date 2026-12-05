@@ -6288,7 +6288,7 @@ fn drive_scan_inner(
                                 Some(pack) => Arc::clone(pack),
                                 None => packs
                                     .ok_or(FormatError::MissingPack { pack_id })?
-                                    .resolve(pack_id)?,
+                                    .resolve_with_hint(pack_id, machine.meta.pack_hint(pack_id))?,
                             };
                             pack.read_pack_ranges_raw(&req.ranges)?
                         }
@@ -6301,7 +6301,9 @@ fn drive_scan_inner(
                 let mut results = Vec::with_capacity(to_open.len());
                 for req in to_open {
                     let resolved = match packs {
-                        Some(resolver) => match resolver.resolve(req.pack_id) {
+                        Some(resolver) => match resolver
+                            .resolve_with_hint(req.pack_id, machine.meta.pack_hint(req.pack_id))
+                        {
                             Ok(pack) => Some(pack),
                             Err(FormatError::MissingPack { .. }) => None,
                             Err(e) => return Err(e),

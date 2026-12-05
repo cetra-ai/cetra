@@ -1691,11 +1691,12 @@ impl DirPackResolver {
             cache: Mutex::new(HashMap::new()),
         })
     }
-}
 
-#[cfg(not(target_arch = "wasm32"))]
-impl PackResolver for DirPackResolver {
-    fn resolve(&self, pack_id: [u8; 16]) -> Result<Arc<ChunkPackReader>, FormatError> {
+    fn resolve_inner(
+        &self,
+        pack_id: [u8; 16],
+        hint: Option<&crate::format::ExternalPackHint>,
+    ) -> Result<Arc<ChunkPackReader>, FormatError> {
         let cached = self
             .cache
             .lock()
@@ -1718,17 +1719,40 @@ impl PackResolver for DirPackResolver {
             }
             Err(e) => return Err(e),
         };
-        let pack = ChunkPackReader::open(Arc::new(file))?;
-        if pack.postscript().pack_id != pack_id {
-            return Err(FormatError::Corrupt {
-                reason: "pack_id header mismatch",
-            });
-        }
+        let pack = if let Some(h) = hint
+            && file.file_len() == h.file_len
+            && let Some(toc) = PackToc::from_external_hint(pack_id, h)?
+        {
+            ChunkPackReader::open_with_toc(Arc::new(file), toc)?
+        } else {
+            let pack = ChunkPackReader::open(Arc::new(file))?;
+            if pack.postscript().pack_id != pack_id {
+                return Err(FormatError::Corrupt {
+                    reason: "pack_id header mismatch",
+                });
+            }
+            pack
+        };
 
         // Keep the first cached `Arc` when two callers race to open the same pack.
         let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
         let entry = cache.entry(pack_id).or_insert_with(|| Arc::new(pack));
         Ok(Arc::clone(entry))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl PackResolver for DirPackResolver {
+    fn resolve(&self, pack_id: [u8; 16]) -> Result<Arc<ChunkPackReader>, FormatError> {
+        self.resolve_inner(pack_id, None)
+    }
+
+    fn resolve_with_hint(
+        &self,
+        pack_id: [u8; 16],
+        hint: Option<&crate::format::ExternalPackHint>,
+    ) -> Result<Arc<ChunkPackReader>, FormatError> {
+        self.resolve_inner(pack_id, hint)
     }
 
     fn cached_toc(&self, pack_id: [u8; 16]) -> Option<Arc<PackToc>> {
@@ -2824,5 +2848,143 @@ mod tests {
         }
         meta.schema_meta.pack_paths = vec!["packs/ok.ctpk".to_string()];
         assert!(DirPackResolver::for_cetra_file("x.cetra", &meta).is_ok());
+    }
+
+    #[cfg(all(feature = "write", not(target_arch = "wasm32")))]
+    #[test]
+    fn dir_pack_resolver_resolve_with_hint_hydrates_inline_toc_and_handles_missing_and_mismatch() {
+        use crate::codec::WriteProfile;
+        use crate::column::{
+            DecodedBatch, DecodedColumn, DecodedFlat, DecodedFlatColumn, Utf8Buffer,
+        };
+        use crate::payload::pack::{ChunkPackBuilder, PackWriteOptions};
+        use crate::reader::{CetraReader, InMemoryPackResolver};
+        use crate::types::{FormatField, FormatSchema, PhysicalType};
+        use crate::writer::{CetraWriter, PackMode, WriteOptions};
+
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("id", PhysicalType::Utf8, false),
+            FormatField::new("body", PhysicalType::Utf8, true),
+        ])
+        .unwrap();
+        let ids: Vec<String> = (0..6).map(|i| format!("id-{i:04}")).collect();
+        let id_refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let pad = "x".repeat(400);
+        let bodies: Vec<String> = (0..6).map(|i| format!("row-{i:04}-{pad}")).collect();
+        let body_refs: Vec<&str> = bodies.iter().map(String::as_str).collect();
+        let batch = DecodedBatch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(Utf8Buffer::try_from_slices(id_refs).unwrap()),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(Utf8Buffer::try_from_slices(body_refs).unwrap()),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+            ],
+            6,
+        )
+        .unwrap();
+
+        let pack_id = [0x61u8; 16];
+        let mut opts = WriteOptions::new(WriteProfile::L1Compact);
+        opts.pack_mode = PackMode::External;
+        opts.payload_cols = vec!["body".to_owned()];
+        let pack_opts = PackWriteOptions {
+            enable_trigram_skip: false,
+            target_frame_raw_bytes: 512,
+            ..PackWriteOptions::default()
+        };
+        let pb =
+            ChunkPackBuilder::new_streaming(pack_id, pack_opts, std::io::Cursor::new(Vec::new()))
+                .unwrap();
+        let mut writer = CetraWriter::new_with_owned_pack(
+            std::io::Cursor::new(Vec::new()),
+            Arc::clone(&schema),
+            opts,
+            Some(pb),
+        )
+        .unwrap();
+        writer.write_batch(&batch).unwrap();
+        let (cetra_cur, _wstats, meta, pack_opt) = writer.finish_with_meta().unwrap();
+        let (pack_cur, _pstats) = pack_opt.unwrap();
+        let cetra_bytes = cetra_cur.into_inner();
+        let pack_bytes = pack_cur.into_inner();
+
+        let hint = meta
+            .pack_hint(pack_id)
+            .expect("owned pack must emit hint")
+            .clone();
+        assert!(hint.inline_toc.is_some());
+
+        let dir = tempfile::tempdir().unwrap();
+        let cetra_path = dir.path().join("data.cetra");
+        let pack_path = dir
+            .path()
+            .join(format!("{}.ctpk", format_pack_uuid(pack_id)));
+        std::fs::write(&cetra_path, &cetra_bytes).unwrap();
+        std::fs::write(&pack_path, &pack_bytes).unwrap();
+
+        // 1. Hydrates cleanly from inline_toc and reads every chunk with parity.
+        let resolver = DirPackResolver::for_cetra_file(&cetra_path, &meta).unwrap();
+        let hydrated = resolver.resolve_with_hint(pack_id, Some(&hint)).unwrap();
+        let baseline =
+            ChunkPackReader::open(Arc::new(SliceReader::new(pack_bytes.clone()))).unwrap();
+        assert_eq!(hydrated.toc_arc().postscript, baseline.toc_arc().postscript);
+        assert_eq!(hydrated.toc_arc().frames, baseline.toc_arc().frames);
+        assert_eq!(hydrated.toc_arc().chunks, baseline.toc_arc().chunks);
+        let all_cids: Vec<u32> = (0..baseline.toc_arc().chunks.len() as u32).collect();
+        assert_eq!(
+            hydrated.read_chunks(&all_cids).unwrap(),
+            baseline.read_chunks(&all_cids).unwrap()
+        );
+
+        // End-to-end CetraReader::take_rows parity with DirPackResolver.
+        let mut mem_res = InMemoryPackResolver::new();
+        mem_res.insert_bytes(pack_id, pack_bytes).unwrap();
+        let mem_reader = CetraReader::open(
+            Arc::new(SliceReader::new(cetra_bytes)),
+            Some(Arc::new(mem_res)),
+        )
+        .unwrap();
+        let dir_resolver = DirPackResolver::for_cetra_file(&cetra_path, &meta).unwrap();
+        let dir_reader = CetraReader::open(
+            Arc::new(FileReader::open(&cetra_path).unwrap()),
+            Some(Arc::new(dir_resolver)),
+        )
+        .unwrap();
+        assert_eq!(
+            dir_reader.take_rows(&[0, 3, 5], None, 1).unwrap(),
+            mem_reader.take_rows(&[0, 3, 5], None, 1).unwrap()
+        );
+
+        // 2. Missing .ctpk returns FormatError::MissingPack even with inline_toc.
+        let empty_dir = tempfile::tempdir().unwrap();
+        let missing_resolver = DirPackResolver::new(empty_dir.path());
+        assert!(matches!(
+            missing_resolver.resolve_with_hint(pack_id, Some(&hint)),
+            Err(FormatError::MissingPack { pack_id: p }) if p == pack_id
+        ));
+
+        // 3. Mismatched hint.file_len falls back cleanly to ChunkPackReader::open.
+        let mismatch_resolver = DirPackResolver::new(dir.path());
+        let mut bad_hint = hint;
+        bad_hint.file_len = bad_hint.file_len.saturating_add(1);
+        let fallback = mismatch_resolver
+            .resolve_with_hint(pack_id, Some(&bad_hint))
+            .unwrap();
+        assert_eq!(fallback.toc_arc().chunks, baseline.toc_arc().chunks);
+        assert_eq!(
+            fallback.read_chunks(&[0]).unwrap(),
+            baseline.read_chunks(&[0]).unwrap()
+        );
     }
 }

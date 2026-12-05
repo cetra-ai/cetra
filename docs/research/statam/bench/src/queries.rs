@@ -113,10 +113,12 @@ impl SimS3PackResolver {
         let mut guard = self.opened.lock().unwrap_or_else(|p| p.into_inner());
         *guard = None;
     }
-}
 
-impl PackResolver for SimS3PackResolver {
-    fn resolve(&self, pack_id: [u8; 16]) -> Result<Arc<ChunkPackReader>, FormatError> {
+    fn resolve_inner(
+        &self,
+        pack_id: [u8; 16],
+        hint: Option<&cetra_format::ExternalPackHint>,
+    ) -> Result<Arc<ChunkPackReader>, FormatError> {
         if pack_id != self.pack_id {
             return Err(FormatError::MissingPack { pack_id });
         }
@@ -125,9 +127,30 @@ impl PackResolver for SimS3PackResolver {
             return Ok(Arc::clone(p));
         }
         let reader: Arc<dyn RangeReader> = Arc::clone(&self.s3) as Arc<dyn RangeReader>;
-        let pack = Arc::new(ChunkPackReader::open(reader)?);
+        let pack = if let Some(h) = hint
+            && self.s3.file_len() == h.file_len
+            && let Some(toc) = cetra_format::PackToc::from_external_hint(pack_id, h)?
+        {
+            Arc::new(ChunkPackReader::open_with_toc(reader, toc)?)
+        } else {
+            Arc::new(ChunkPackReader::open(reader)?)
+        };
         *guard = Some(Arc::clone(&pack));
         Ok(pack)
+    }
+}
+
+impl PackResolver for SimS3PackResolver {
+    fn resolve(&self, pack_id: [u8; 16]) -> Result<Arc<ChunkPackReader>, FormatError> {
+        self.resolve_inner(pack_id, None)
+    }
+
+    fn resolve_with_hint(
+        &self,
+        pack_id: [u8; 16],
+        hint: Option<&cetra_format::ExternalPackHint>,
+    ) -> Result<Arc<ChunkPackReader>, FormatError> {
+        self.resolve_inner(pack_id, hint)
     }
 }
 

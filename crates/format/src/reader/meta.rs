@@ -2736,7 +2736,7 @@ impl CetraReader {
                 .packs
                 .as_ref()
                 .ok_or(FormatError::MissingPack { pack_id })?;
-            resolver.resolve(pack_id)?
+            resolver.resolve_with_hint(pack_id, self.meta.pack_hint(pack_id))?
         };
         let mut guard = self.caches.lock().unwrap_or_else(|p| p.into_inner());
         guard.packs.insert(pack_id, Arc::clone(&pack));

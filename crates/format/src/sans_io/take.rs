@@ -2187,7 +2187,9 @@ fn drive_take_loop(
                 let mut results = Vec::with_capacity(to_open.len());
                 for req in to_open {
                     let resolved = match packs {
-                        Some(resolver) => match resolver.resolve(req.pack_id) {
+                        Some(resolver) => match resolver
+                            .resolve_with_hint(req.pack_id, machine.meta.pack_hint(req.pack_id))
+                        {
                             Ok(pack) => Some(pack),
                             Err(FormatError::MissingPack { .. }) => None,
                             Err(err) => return Err(err),
@@ -2213,7 +2215,10 @@ fn drive_take_loop(
                             let pack = match opened.get(&pack_id) {
                                 Some(pack) => Arc::clone(pack),
                                 None => match packs {
-                                    Some(resolver) => resolver.resolve(pack_id)?,
+                                    Some(resolver) => resolver.resolve_with_hint(
+                                        pack_id,
+                                        machine.meta.pack_hint(pack_id),
+                                    )?,
                                     None => return Err(FormatError::MissingPack { pack_id }),
                                 },
                             };
@@ -5236,5 +5241,267 @@ mod tests {
             m.poll(None, None),
             Err(FormatError::Corrupt { .. })
         ));
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn sync_take_rows_and_drive_loops_pass_pack_hint_for_zero_tail_open() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::codec::WriteProfile;
+        use crate::column::{
+            DecodedBatch, DecodedColumn, DecodedFlat, DecodedFlatColumn, Utf8Buffer,
+        };
+        use crate::format::ExternalPackHint;
+        use crate::payload::pack::{ChunkPackBuilder, PackWriteOptions};
+        use crate::reader::InMemoryPackResolver;
+        use crate::sans_io::{ScanMachine, drive_scan_sync};
+        use crate::types::{FormatField, FormatSchema, PhysicalType};
+        use crate::writer::{CetraWriter, PackMode, WriteOptions};
+
+        struct RecordingRangeReader {
+            inner: SliceReader,
+            reads: Mutex<Vec<Range<u64>>>,
+        }
+
+        impl RecordingRangeReader {
+            fn new(bytes: Vec<u8>) -> Self {
+                Self {
+                    inner: SliceReader::new(bytes),
+                    reads: Mutex::new(Vec::new()),
+                }
+            }
+
+            fn max_read_end(&self) -> u64 {
+                self.reads
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|r| r.end)
+                    .max()
+                    .unwrap_or(0)
+            }
+        }
+
+        impl RangeReader for RecordingRangeReader {
+            fn file_len(&self) -> u64 {
+                self.inner.file_len()
+            }
+
+            fn read_range(&self, range: Range<u64>) -> Result<Bytes, FormatError> {
+                self.reads.lock().unwrap().push(range.clone());
+                self.inner.read_range(range)
+            }
+        }
+
+        struct CountingHintResolver {
+            expected_pack_id: [u8; 16],
+            pack_reader: Arc<RecordingRangeReader>,
+            resolve_without_hint_calls: AtomicUsize,
+            hint_hydrated_calls: AtomicUsize,
+        }
+
+        impl CountingHintResolver {
+            fn new(expected_pack_id: [u8; 16], pack_bytes: Vec<u8>) -> Self {
+                Self {
+                    expected_pack_id,
+                    pack_reader: Arc::new(RecordingRangeReader::new(pack_bytes)),
+                    resolve_without_hint_calls: AtomicUsize::new(0),
+                    hint_hydrated_calls: AtomicUsize::new(0),
+                }
+            }
+        }
+
+        impl PackResolver for CountingHintResolver {
+            fn resolve(&self, pack_id: [u8; 16]) -> Result<Arc<ChunkPackReader>, FormatError> {
+                self.resolve_without_hint_calls
+                    .fetch_add(1, Ordering::Relaxed);
+                if pack_id != self.expected_pack_id {
+                    return Err(FormatError::MissingPack { pack_id });
+                }
+                Ok(Arc::new(ChunkPackReader::open(
+                    Arc::clone(&self.pack_reader) as Arc<dyn RangeReader>,
+                )?))
+            }
+
+            fn resolve_with_hint(
+                &self,
+                pack_id: [u8; 16],
+                hint: Option<&ExternalPackHint>,
+            ) -> Result<Arc<ChunkPackReader>, FormatError> {
+                if pack_id != self.expected_pack_id {
+                    return Err(FormatError::MissingPack { pack_id });
+                }
+                let rr: Arc<dyn RangeReader> =
+                    Arc::clone(&self.pack_reader) as Arc<dyn RangeReader>;
+                if let Some(h) = hint
+                    && rr.file_len() == h.file_len
+                    && let Some(toc) = PackToc::from_external_hint(pack_id, h)?
+                {
+                    self.hint_hydrated_calls.fetch_add(1, Ordering::Relaxed);
+                    return Ok(Arc::new(ChunkPackReader::open_with_toc(rr, toc)?));
+                }
+                self.resolve(pack_id)
+            }
+        }
+
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("id", PhysicalType::Utf8, false),
+            FormatField::new("body", PhysicalType::Utf8, true),
+        ])
+        .unwrap();
+        let ids: Vec<String> = (0..12).map(|i| format!("id-{i:04}")).collect();
+        let id_refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let pad = "z".repeat(300);
+        let bodies: Vec<String> = (0..12).map(|i| format!("payload-{i:04}-{pad}")).collect();
+        let body_refs: Vec<&str> = bodies.iter().map(String::as_str).collect();
+        let batch = DecodedBatch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(Utf8Buffer::try_from_slices(id_refs).unwrap()),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(Utf8Buffer::try_from_slices(body_refs).unwrap()),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+            ],
+            12,
+        )
+        .unwrap();
+
+        let pack_id = [0x71u8; 16];
+        let mut opts = WriteOptions::new(WriteProfile::L1Compact);
+        opts.pack_mode = PackMode::External;
+        opts.payload_cols = vec!["body".to_owned()];
+        let pack_opts = PackWriteOptions {
+            enable_trigram_skip: false,
+            target_frame_raw_bytes: 512,
+            ..PackWriteOptions::default()
+        };
+        let pb =
+            ChunkPackBuilder::new_streaming(pack_id, pack_opts, std::io::Cursor::new(Vec::new()))
+                .unwrap();
+        let mut writer = CetraWriter::new_with_owned_pack(
+            std::io::Cursor::new(Vec::new()),
+            Arc::clone(&schema),
+            opts,
+            Some(pb),
+        )
+        .unwrap();
+        writer.write_batch(&batch).unwrap();
+        let (cetra_cur, _wstats, meta, pack_opt) = writer.finish_with_meta().unwrap();
+        let (pack_cur, _pstats) = pack_opt.unwrap();
+        let cetra_bytes = cetra_cur.into_inner();
+        let pack_bytes = pack_cur.into_inner();
+
+        let hint = meta.pack_hint(pack_id).expect("pack hint").clone();
+        assert!(hint.inline_toc.is_some());
+        let data_end = hint.file_len - u64::from(hint.toc_stored_len);
+
+        let mut baseline_res = InMemoryPackResolver::new();
+        baseline_res
+            .insert_bytes(pack_id, pack_bytes.clone())
+            .unwrap();
+        let baseline_reader = CetraReader::open(
+            Arc::new(SliceReader::new(cetra_bytes.clone())),
+            Some(Arc::new(baseline_res)),
+        )
+        .unwrap();
+        let expected_take = baseline_reader.take_rows(&[0, 5, 11], None, 1).unwrap();
+        let expected_scan = baseline_reader.scan(&ScanRequest::default()).unwrap();
+
+        // 1. CetraReader::take_rows passes pack_hint and performs 0 TOC/tail reads.
+        let take_resolver = Arc::new(CountingHintResolver::new(pack_id, pack_bytes.clone()));
+        let reader = CetraReader::open(
+            Arc::new(SliceReader::new(cetra_bytes.clone())),
+            Some(Arc::clone(&take_resolver) as Arc<dyn PackResolver>),
+        )
+        .unwrap();
+        let got_take = reader.take_rows(&[0, 5, 11], None, 1).unwrap();
+        assert_eq!(got_take, expected_take);
+        assert_eq!(
+            take_resolver
+                .resolve_without_hint_calls
+                .load(Ordering::Relaxed),
+            0
+        );
+        assert!(take_resolver.hint_hydrated_calls.load(Ordering::Relaxed) >= 1);
+        assert!(
+            take_resolver.pack_reader.max_read_end() > 0
+                && take_resolver.pack_reader.max_read_end() <= data_end,
+            "expected frame-only reads <= {data_end}, got max_end={}",
+            take_resolver.pack_reader.max_read_end()
+        );
+
+        // 2. drive_take_loop passes pack_hint and performs 0 TOC/tail reads.
+        let loop_take_resolver = CountingHintResolver::new(pack_id, pack_bytes.clone());
+        let cetra_slice = SliceReader::new(cetra_bytes);
+        let shared_meta = Arc::new(CetraFileMeta::read_from(&cetra_slice, None).unwrap());
+        let mut take_machine = TakeRowsMachine::new(
+            Arc::clone(&shared_meta),
+            false,
+            None,
+            &[0, 5, 11],
+            ScanRequest::default(),
+        )
+        .unwrap();
+        let got_loop_take = drive_take_loop(
+            &mut take_machine,
+            &cetra_slice,
+            Some(&loop_take_resolver),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(got_loop_take, expected_take);
+        assert_eq!(
+            loop_take_resolver
+                .resolve_without_hint_calls
+                .load(Ordering::Relaxed),
+            0
+        );
+        assert!(
+            loop_take_resolver
+                .hint_hydrated_calls
+                .load(Ordering::Relaxed)
+                >= 1
+        );
+        assert!(
+            loop_take_resolver.pack_reader.max_read_end() > 0
+                && loop_take_resolver.pack_reader.max_read_end() <= data_end
+        );
+
+        // 3. drive_scan_sync passes pack_hint and performs 0 TOC/tail reads.
+        let scan_resolver = CountingHintResolver::new(pack_id, pack_bytes);
+        let mut scan_machine =
+            ScanMachine::new(shared_meta, false, None, ScanRequest::default(), false).unwrap();
+        let got_scan = drive_scan_sync(
+            &mut scan_machine,
+            &cetra_slice,
+            Some(&scan_resolver),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(got_scan, expected_scan);
+        assert_eq!(
+            scan_resolver
+                .resolve_without_hint_calls
+                .load(Ordering::Relaxed),
+            0
+        );
+        assert!(scan_resolver.hint_hydrated_calls.load(Ordering::Relaxed) >= 1);
+        assert!(
+            scan_resolver.pack_reader.max_read_end() > 0
+                && scan_resolver.pack_reader.max_read_end() <= data_end
+        );
     }
 }

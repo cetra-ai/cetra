@@ -135,6 +135,16 @@ pub trait PackResolver: Send + Sync {
     /// Returns the opened [`ChunkPackReader`] for `pack_id`, or `FormatError::MissingPack`.
     fn resolve(&self, pack_id: [u8; 16]) -> Result<Arc<ChunkPackReader>, FormatError>;
 
+    /// Resolves the pack with an optional [`crate::format::ExternalPackHint`] from the `.cetra`
+    /// schema metadata (allowing zero-I/O TOC hydration when `inline_toc` is present).
+    fn resolve_with_hint(
+        &self,
+        pack_id: [u8; 16],
+        _hint: Option<&crate::format::ExternalPackHint>,
+    ) -> Result<Arc<ChunkPackReader>, FormatError> {
+        self.resolve(pack_id)
+    }
+
     /// Returns a previously cached [`PackToc`] in memory without performing any I/O.
     /// Default returns `None`.
     fn cached_toc(&self, _pack_id: [u8; 16]) -> Option<Arc<PackToc>> {
