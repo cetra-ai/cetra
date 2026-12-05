@@ -2758,6 +2758,11 @@ impl PackResolver for SingleFilePackResolver {
             Some(self.pack.toc_size),
         );
         let reader = ChunkPackReader::open_with_tail_hint(rr, tail_hint)?;
+        if reader.toc_arc().postscript.pack_id != pack_id {
+            return Err(FormatError::Corrupt {
+                reason: "pack_id header mismatch",
+            });
+        }
         self.metadata_cache
             .insert_pack(pack_id, Arc::clone(reader.toc_arc()));
         Ok(Arc::new(reader))
