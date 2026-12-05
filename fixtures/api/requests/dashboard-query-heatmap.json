@@ -1,0 +1,11 @@
+{
+  "from": "2026-01-01T10:00:00Z",
+  "to": "2026-01-01T11:00:00Z",
+  "bucket": "10m",
+  "shape": "heatmap",
+  "query": {
+    "source": "traces",
+    "measures": [{ "agg": "count", "label": "Traces" }],
+    "bins": { "field": "duration_ns", "count": 8, "scale": "log" }
+  }
+}

@@ -94,6 +94,7 @@ export const CHART_LABELS: Record<ChartType, string> = {
   treemap: "Treemap",
   donut: "Donut",
   bubble: "Bubble",
+  heatmap: "Heatmap",
 };
 
 /** The aggregates in the order the editor lists them. */

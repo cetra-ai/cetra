@@ -966,6 +966,12 @@ fn check_query(query: &WidgetQueryBody, widget: &Widget, base: &str, errors: &mu
             Some(_) => {}
         }
     }
+    if chart.chart_type != ChartType::Heatmap && query.bins.is_some() && query.breakdown.is_none() {
+        errors.push(field(
+            format!("{query_base}.bins"),
+            "bins is only valid on heatmap charts",
+        ));
+    }
     match chart.chart_type {
         ChartType::BarH if query.breakdown.is_none() => errors.push(field(
             format!("{query_base}.breakdown"),
@@ -990,6 +996,7 @@ fn check_query(query: &WidgetQueryBody, widget: &Widget, base: &str, errors: &mu
         ChartType::Treemap => check_treemap_query(query, &query_base, errors),
         ChartType::Donut => check_donut_query(query, &query_base, errors),
         ChartType::Bubble => check_bubble_query(query, &query_base, errors),
+        ChartType::Heatmap => check_heatmap_query(query, &query_base, errors),
         _ => {}
     }
 }
@@ -1176,6 +1183,41 @@ fn check_bubble_query(query: &WidgetQueryBody, query_base: &str, errors: &mut Ve
     }
 }
 
+fn check_heatmap_query(query: &WidgetQueryBody, query_base: &str, errors: &mut Vec<FieldError>) {
+    if query.measures.len() != 1 {
+        errors.push(field(
+            format!("{query_base}.measures"),
+            "a heatmap chart has exactly one measure",
+        ));
+    }
+    if query.bins.is_none() && query.breakdown.is_none() {
+        errors.push(field(
+            format!("{query_base}.bins"),
+            "a heatmap chart needs either bins or a breakdown",
+        ));
+    }
+    if query.bins.is_some()
+        && let Some(first) = query.measures.first()
+    {
+        if first.agg != AggBody::Count {
+            errors.push(field(
+                format!("{query_base}.measures[0].agg"),
+                "a distribution heatmap must use count",
+            ));
+        }
+        if first
+            .condition
+            .as_deref()
+            .is_some_and(|where_clause| !where_clause.trim().is_empty())
+        {
+            errors.push(field(
+                format!("{query_base}.measures[0].where"),
+                "a distribution heatmap measure cannot have a condition",
+            ));
+        }
+    }
+}
+
 /// Parses every chart widget's expressions against their views (spec 05). Runs only when the
 /// shape checks passed. Stops at the first invalid expression.
 pub(crate) async fn check_expressions(
@@ -1252,7 +1294,8 @@ pub(crate) async fn widget_data(
     let (from, to) = query_range(&body).map_err(Arc::new)?;
     // The shape is checked before the cache, so a refused query never takes a cache slot.
     let query = body.query.to_storage();
-    storage::validate_shape(&query).map_err(|error| Arc::new(widget_error(error)))?;
+    let shape = storage_shape(body.shape);
+    storage::validate_request(shape, &query).map_err(|error| Arc::new(widget_error(error)))?;
     let key = WidgetKey::new(
         access.project.id,
         crate::entitlements::of(state, access.project.org_id)
@@ -1283,7 +1326,7 @@ pub(crate) async fn widget_data(
                         include_eval: body.include_eval,
                         include_experiments: body.include_experiments,
                         query: &query,
-                        shape: storage_shape(body.shape),
+                        shape,
                         compare: body.compare,
                         timeout: READ_TIMEOUT,
                     },
@@ -1338,6 +1381,7 @@ fn storage_shape(shape: WidgetShape) -> storage::Shape {
     match shape {
         WidgetShape::Series => storage::Shape::Series,
         WidgetShape::Total => storage::Shape::Total,
+        WidgetShape::Heatmap => storage::Shape::Heatmap,
     }
 }
 
@@ -2133,6 +2177,170 @@ mod tests {
         assert_eq!(
             paths_of(one_widget(no_breakdown)),
             ["definition.widgets[0].query.breakdown"]
+        );
+    }
+
+    fn errors_of(value: Value) -> Vec<(String, String)> {
+        let mut errors = Vec::new();
+        check_definition(&definition(value), "definition", &mut errors);
+        errors
+            .into_iter()
+            .map(|error| (error.field, error.message))
+            .collect()
+    }
+
+    #[test]
+    fn heatmap_validates_distribution_and_matrix_modes() {
+        let valid_dist = chart(
+            json!({"type": "heatmap"}),
+            json!({
+                "source": "traces",
+                "measures": [{"agg": "count"}],
+                "bins": {"field": "duration_ns"}
+            }),
+        );
+        assert!(errors_of(one_widget(valid_dist)).is_empty());
+
+        let valid_dist_explicit = chart(
+            json!({"type": "heatmap"}),
+            json!({
+                "source": "spans",
+                "measures": [{"agg": "count"}],
+                "bins": {"field": "ttft_ns", "count": 8, "scale": "linear"}
+            }),
+        );
+        assert!(errors_of(one_widget(valid_dist_explicit)).is_empty());
+
+        let valid_matrix = chart(
+            json!({"type": "heatmap"}),
+            json!({
+                "source": "traces",
+                "measures": [{"agg": "p95", "field": "duration_ns"}],
+                "breakdown": {"field": "name"}
+            }),
+        );
+        assert!(errors_of(one_widget(valid_matrix)).is_empty());
+
+        let two_measures = chart(
+            json!({"type": "heatmap"}),
+            json!({
+                "source": "traces",
+                "measures": [{"agg": "count"}, {"agg": "count"}],
+                "breakdown": {"field": "name"}
+            }),
+        );
+        assert_eq!(
+            errors_of(one_widget(two_measures)),
+            [(
+                "definition.widgets[0].query.measures".to_owned(),
+                "a heatmap chart has exactly one measure".to_owned(),
+            )]
+        );
+
+        let missing_both = chart(json!({"type": "heatmap"}), query(json!([{"agg": "count"}])));
+        assert_eq!(
+            errors_of(one_widget(missing_both)),
+            [(
+                "definition.widgets[0].query.bins".to_owned(),
+                "a heatmap chart needs either bins or a breakdown".to_owned(),
+            )]
+        );
+
+        let both_set = chart(
+            json!({"type": "heatmap"}),
+            json!({
+                "source": "traces",
+                "measures": [{"agg": "count"}],
+                "breakdown": {"field": "name"},
+                "bins": {"field": "duration_ns"}
+            }),
+        );
+        assert_eq!(
+            errors_of(one_widget(both_set)),
+            [(
+                "definition.widgets[0].query.bins".to_owned(),
+                "bins and breakdown cannot both be set".to_owned(),
+            )]
+        );
+
+        let non_count_dist = chart(
+            json!({"type": "heatmap"}),
+            json!({
+                "source": "traces",
+                "measures": [{"agg": "avg", "field": "duration_ns"}],
+                "bins": {"field": "duration_ns"}
+            }),
+        );
+        assert_eq!(
+            errors_of(one_widget(non_count_dist)),
+            [(
+                "definition.widgets[0].query.measures[0].agg".to_owned(),
+                "a distribution heatmap must use count".to_owned(),
+            )]
+        );
+
+        let where_dist = chart(
+            json!({"type": "heatmap"}),
+            json!({
+                "source": "traces",
+                "measures": [{"agg": "count", "where": "status = 'error'"}],
+                "bins": {"field": "duration_ns"}
+            }),
+        );
+        assert_eq!(
+            errors_of(one_widget(where_dist)),
+            [(
+                "definition.widgets[0].query.measures[0].where".to_owned(),
+                "a distribution heatmap measure cannot have a condition".to_owned(),
+            )]
+        );
+
+        let bins_on_line = chart(
+            json!({"type": "line"}),
+            json!({
+                "source": "traces",
+                "measures": [{"agg": "count"}],
+                "bins": {"field": "duration_ns"}
+            }),
+        );
+        assert_eq!(
+            errors_of(one_widget(bins_on_line)),
+            [(
+                "definition.widgets[0].query.bins".to_owned(),
+                "bins is only valid on heatmap charts".to_owned(),
+            )]
+        );
+
+        let non_numeric_bins = chart(
+            json!({"type": "heatmap"}),
+            json!({
+                "source": "traces",
+                "measures": [{"agg": "count"}],
+                "bins": {"field": "name"}
+            }),
+        );
+        assert_eq!(
+            errors_of(one_widget(non_numeric_bins)),
+            [(
+                "definition.widgets[0].query.bins.field".to_owned(),
+                "not a numeric field of this source".to_owned(),
+            )]
+        );
+
+        let bad_bin_count = chart(
+            json!({"type": "heatmap"}),
+            json!({
+                "source": "traces",
+                "measures": [{"agg": "count"}],
+                "bins": {"field": "duration_ns", "count": 3}
+            }),
+        );
+        assert_eq!(
+            errors_of(one_widget(bad_bin_count)),
+            [(
+                "definition.widgets[0].query.bins.count".to_owned(),
+                "must be 4 to 24".to_owned(),
+            )]
         );
     }
 
@@ -3158,6 +3366,111 @@ mod tests {
         assert!(
             !computed(&app, key_of(&app, &seeded, &body)).await,
             "the seeded entry is still cached"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn dashboards_query_heatmap_round_trip_and_shape_cross_validation() {
+        let (app, seeded) = loaded().await;
+        let valid_heatmap = json!({
+            "from": FROM,
+            "to": TO,
+            "bucket": "10m",
+            "shape": "heatmap",
+            "query": {
+                "source": "traces",
+                "measures": [{"agg": "count", "label": "Traces"}],
+                "bins": {"field": "duration_ns", "count": 8, "scale": "log"}
+            }
+        });
+        let (status, body) = post_query(&app, &seeded, &valid_heatmap).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["shape"], "heatmap");
+        assert_eq!(body["bucket_ns"], TEN_MINUTES);
+        assert_eq!(body["y_field"], "duration_ns");
+        assert!(body["overflow"].is_boolean(), "{body}");
+        let edges = body["y_edges"].as_array().expect("y_edges");
+        assert!(edges.len() >= 2, "{body}");
+        for pair in edges.windows(2) {
+            assert!(
+                pair[0].as_f64().unwrap() < pair[1].as_f64().unwrap(),
+                "y_edges must be strictly ascending: {edges:?}"
+            );
+        }
+        let cells = body["cells"].as_array().expect("cells");
+        assert!(!cells.is_empty(), "{body}");
+        let num_bins = edges.len() - 1;
+        for cell in cells {
+            assert!(cell["time"].is_string(), "{cell}");
+            let bin = cell["bin"].as_u64().unwrap() as usize;
+            assert!(bin < num_bins, "{cell}");
+            assert!(cell["count"].as_u64().unwrap() > 0, "{cell}");
+        }
+
+        // Cross-validation errors: heatmap missing bins.
+        let missing_bins = json!({
+            "from": FROM,
+            "to": TO,
+            "bucket": "10m",
+            "shape": "heatmap",
+            "query": {
+                "source": "traces",
+                "measures": [{"agg": "count"}]
+            }
+        });
+        let (status, answer) = post_query(&app, &seeded, &missing_bins).await;
+        assert_refused_at(status, &answer, "bad_request", "query.bins");
+
+        // Heatmap with breakdown is refused.
+        let with_breakdown = json!({
+            "from": FROM,
+            "to": TO,
+            "bucket": "10m",
+            "shape": "heatmap",
+            "query": {
+                "source": "traces",
+                "measures": [{"agg": "count"}],
+                "breakdown": {"field": "name"},
+                "bins": {"field": "duration_ns"}
+            }
+        });
+        let (status, answer) = post_query(&app, &seeded, &with_breakdown).await;
+        assert_refused_at(status, &answer, "bad_request", "query.breakdown");
+
+        // Heatmap with non-count agg and where is refused.
+        let non_count = json!({
+            "from": FROM,
+            "to": TO,
+            "bucket": "10m",
+            "shape": "heatmap",
+            "query": {
+                "source": "traces",
+                "measures": [{"agg": "avg", "field": "duration_ns", "where": "status = 'error'"}],
+                "bins": {"field": "duration_ns"}
+            }
+        });
+        let (status, answer) = post_query(&app, &seeded, &non_count).await;
+        assert_refused_at(status, &answer, "bad_request", "query.measures[0].agg");
+        assert_refused_at(status, &answer, "bad_request", "query.measures[0].where");
+
+        // Series shape with bins is checked BEFORE the cache.
+        let series_with_bins = json!({
+            "from": FROM,
+            "to": TO,
+            "bucket": "10m",
+            "shape": "series",
+            "query": {
+                "source": "traces",
+                "measures": [{"agg": "count"}],
+                "bins": {"field": "duration_ns"}
+            }
+        });
+        assert!(computed(&app, key_of(&app, &seeded, &series_with_bins)).await);
+        let (status, answer) = post_query(&app, &seeded, &series_with_bins).await;
+        assert_refused_at(status, &answer, "bad_request", "query.bins");
+        assert!(
+            !computed(&app, key_of(&app, &seeded, &series_with_bins)).await,
+            "the pre-seeded cache entry was not evicted or bypassed"
         );
     }
 

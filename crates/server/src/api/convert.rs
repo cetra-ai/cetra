@@ -22,8 +22,8 @@ use cetra_core::span::{Span, SpanEvent, SpanLink};
 use uuid::Uuid;
 
 use super::dashboards::{
-    TotalRow, WidgetPoint, WidgetQueryResponse, WidgetSeries, WidgetSeriesResponse,
-    WidgetTotalResponse,
+    HeatmapCell, TotalRow, WidgetHeatmapResponse, WidgetPoint, WidgetQueryResponse, WidgetSeries,
+    WidgetSeriesResponse, WidgetTotalResponse,
 };
 use super::payload::Payload;
 use super::schema::{ColumnSchema, ColumnType, FunctionSchema, SchemaResponse, ViewSchema};
@@ -1438,6 +1438,26 @@ pub(crate) fn widget_response(data: cetra_storage::WidgetData) -> WidgetQueryRes
                     .collect(),
             })
         }
+        cetra_storage::WidgetData::Heatmap {
+            bucket_ns,
+            y_field,
+            y_edges,
+            overflow,
+            cells,
+        } => WidgetQueryResponse::Heatmap(WidgetHeatmapResponse {
+            bucket_ns,
+            y_field,
+            y_edges,
+            overflow,
+            cells: cells
+                .into_iter()
+                .map(|cell| HeatmapCell {
+                    time: cell.time,
+                    bin: cell.bin,
+                    count: cell.count,
+                })
+                .collect(),
+        }),
     }
 }
 

@@ -83,7 +83,31 @@ pub struct BreakdownBody {
     pub other: Option<bool>,
 }
 
-/// A widget's query: one source, its measures and an optional breakdown.
+/// Scale for a heatmap distribution's Y bins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BinScaleBody {
+    /// Logarithmic bin spacing (falls back to linear on non-positive ranges).
+    Log,
+    /// Linear bin spacing.
+    Linear,
+}
+
+/// Numeric Y-axis binning for a distribution heatmap widget.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BinsBody {
+    /// Numeric field of `source` to bin on the Y axis.
+    pub field: String,
+    /// Number of Y bins, 4 to 24. Defaults to 12.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<usize>,
+    /// Bin scale: `log` or `linear`. Defaults to `log`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<BinScaleBody>,
+}
+
+/// A widget's query: one source, its measures and an optional breakdown or Y-axis bins.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WidgetQueryBody {
@@ -97,6 +121,9 @@ pub struct WidgetQueryBody {
     /// The split, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub breakdown: Option<BreakdownBody>,
+    /// Numeric Y-axis bins (heatmap distribution mode only; mutually exclusive with `breakdown`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bins: Option<BinsBody>,
 }
 
 impl WidgetQueryBody {
@@ -142,11 +169,19 @@ impl WidgetQueryBody {
                         .unwrap_or(cetra_storage::DEFAULT_BREAKDOWN_LIMIT),
                     other: breakdown.other.unwrap_or(true),
                 }),
+            bins: self.bins.as_ref().map(|bins| cetra_storage::Bins {
+                field: bins.field.clone(),
+                count: bins.count.unwrap_or(cetra_storage::DEFAULT_HEATMAP_BINS),
+                scale: match bins.scale.unwrap_or(BinScaleBody::Log) {
+                    BinScaleBody::Log => cetra_storage::BinScale::Log,
+                    BinScaleBody::Linear => cetra_storage::BinScale::Linear,
+                },
+            }),
         }
     }
 }
 
-/// Whether a widget query answers one value per bucket or one value over the range.
+/// Whether a widget query answers one value per bucket, one value over the range, or a 2D distribution heatmap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WidgetShape {
@@ -154,6 +189,8 @@ pub enum WidgetShape {
     Series,
     /// One value over `[from, to)`.
     Total,
+    /// Sparse 2D time × value-bin counts (`bins` required).
+    Heatmap,
 }
 
 /// Body of `POST /api/v1/projects/{project}/dashboards/query`. Spec 05 § Dashboard queries.
@@ -172,7 +209,7 @@ pub struct WidgetQueryRequest {
     /// The dashboard's filter, a traces expression.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filter: Option<String>,
-    /// The dashboard's split. Ignored when the query has its own breakdown, and for scores.
+    /// The dashboard's split. Ignored when the query has its own breakdown, for scores, and for `heatmap`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_by: Option<MetricsGroupBy>,
     /// Include traces from the reserved environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`). Default false.
@@ -183,7 +220,7 @@ pub struct WidgetQueryRequest {
     pub include_experiments: bool,
     /// The widget's query.
     pub query: WidgetQueryBody,
-    /// `series` or `total`.
+    /// `series`, `total` or `heatmap`.
     pub shape: WidgetShape,
     /// `total` only: also the value over the previous range of the same length. Default false.
     #[serde(default)]
@@ -249,6 +286,35 @@ pub struct WidgetTotalResponse {
     pub rows: Vec<TotalRow>,
 }
 
+/// One non-empty cell of a distribution heatmap.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct HeatmapCell {
+    /// Start of the time bucket, RFC 3339 UTC.
+    #[serde(with = "cetra_core::time_serde")]
+    #[schema(value_type = String, format = DateTime)]
+    pub time: i64,
+    /// Zero-based Y-bin index (`0..y_edges.len() - 1`).
+    pub bin: usize,
+    /// Rows falling into this `(time, bin)` cell.
+    pub count: u64,
+}
+
+/// A distribution heatmap answer (`shape: "heatmap"`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct WidgetHeatmapResponse {
+    /// Width of each time bucket, in nanoseconds.
+    pub bucket_ns: i64,
+    /// Numeric field binned on the Y axis.
+    pub y_field: String,
+    /// Ascending bin boundaries (`B + 1` entries, strictly ascending for non-constant ranges,
+    /// `[v, v]` for constant distributions, or empty when no finite rows match).
+    pub y_edges: Vec<f64>,
+    /// True when outliers above `p99` are grouped into the final bin (`≥ y_edges[B - 1]`).
+    pub overflow: bool,
+    /// Sparse non-zero cells ordered by `(time, bin)`.
+    pub cells: Vec<HeatmapCell>,
+}
+
 /// A widget answer, tagged by `shape`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "shape", rename_all = "snake_case")]
@@ -257,6 +323,8 @@ pub enum WidgetQueryResponse {
     Series(WidgetSeriesResponse),
     /// `shape: total`.
     Total(WidgetTotalResponse),
+    /// `shape: heatmap`.
+    Heatmap(WidgetHeatmapResponse),
 }
 
 /// Position and size of a widget on the 60-column grid (D-C-19).
@@ -299,6 +367,8 @@ pub enum ChartType {
     Donut,
     /// 2D/3D scatter plotting one group per bubble.
     Bubble,
+    /// 2D density grid over time (numeric distribution via `bins`, or category matrix via `breakdown`).
+    Heatmap,
 }
 
 /// How a chart widget draws its data.

@@ -102,6 +102,7 @@ fn activity_query() -> storage::WidgetQuery {
             },
         ],
         breakdown: None,
+        bins: None,
     }
 }
 

@@ -621,6 +621,17 @@ async fn generate() -> (BTreeMap<String, String>, Vec<Example>) {
         "responses/dashboard-query-total.json",
         &total,
     );
+    let heatmap_request: Value =
+        read_json(&api_dir().join("requests/dashboard-query-heatmap.json"));
+    let heatmap: WidgetQueryResponse =
+        post_json(&app, cookie, "/dashboards/query", &heatmap_request).await;
+    out.add(
+        "query_widget",
+        &[],
+        &[],
+        "responses/dashboard-query-heatmap.json",
+        &heatmap,
+    );
 
     // Checked against the static files, not written.
     let schema: SchemaResponse = fetch(&app, cookie, "/schema").await;

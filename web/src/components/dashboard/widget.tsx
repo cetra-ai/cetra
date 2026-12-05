@@ -281,6 +281,9 @@ function ChartWidget({
       />,
     );
   }
+  if (data.shape !== "total") {
+    return card(empty);
+  }
   if (chart.type === "number") {
     const measure = query.measures[0];
     const value = data.rows[0]?.values[0] ?? null;

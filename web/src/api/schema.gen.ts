@@ -2403,7 +2403,7 @@ export interface paths {
         put?: never;
         /**
          * Get one widget's data
-         * @description Answers one widget query over `[from, to)`: a series (one value per bucket) or a total (one value over the range, with `compare` also the previous range). The dashboard's `filter` is a traces expression, and the default exclusions apply: evaluation, playground and assistant traces (`environment = cetra-eval`, `environment = cetra-playground` or `environment = cetra-assistant`) and experiment traces are left out unless `include_eval` or `include_experiments` is set. A read: a read-only personal access token and a `read` key may call it. Results are cached for 10 seconds per project and body.
+         * @description Answers one widget query over `[from, to)`: a series (one value per bucket), a total (one value over the range, with `compare` also the previous range), or a distribution heatmap (sparse time × value-bin counts). The dashboard's `filter` is a traces expression, and the default exclusions apply: evaluation, playground and assistant traces (`environment = cetra-eval`, `environment = cetra-playground` or `environment = cetra-assistant`) and experiment traces are left out unless `include_eval` or `include_experiments` is set. A read: a read-only personal access token and a `read` key may call it. Results are cached for 10 seconds per project and body.
          */
         post: operations["query_widget"];
         delete?: never;
@@ -5458,6 +5458,20 @@ export interface components {
          * @enum {string}
          */
         BackfillStatus: "running" | "done" | "failed";
+        /**
+         * @description Scale for a heatmap distribution's Y bins.
+         * @enum {string}
+         */
+        BinScaleBody: "log" | "linear";
+        /** @description Numeric Y-axis binning for a distribution heatmap widget. */
+        BinsBody: {
+            /** @description Number of Y bins, 4 to 24. Defaults to 12. */
+            count?: number;
+            /** @description Numeric field of `source` to bin on the Y axis. */
+            field: string;
+            /** @description Bin scale: `log` or `linear`. Defaults to `log`. */
+            scale?: components["schemas"]["BinScaleBody"];
+        };
         /** @description Inline base64 media, before extraction replaces it with a URI. */
         BlobPart: {
             /** @description Base64 payload. */
@@ -5566,7 +5580,7 @@ export interface components {
          * @description Type of a chart widget.
          * @enum {string}
          */
-        ChartType: "line" | "bar" | "area" | "bar_h" | "number" | "table" | "band" | "radar" | "treemap" | "donut" | "bubble";
+        ChartType: "line" | "bar" | "area" | "bar_h" | "number" | "table" | "band" | "radar" | "treemap" | "donut" | "bubble" | "heatmap";
         /** @description One column of a logical view. */
         ColumnSchema: {
             /** @description Type the filter UI uses to pick operators. */
@@ -7659,6 +7673,21 @@ export interface components {
             name: string;
             /** @description Argument and return types, for example `score(name: string) -> float`. */
             signature: string;
+        };
+        /** @description One non-empty cell of a distribution heatmap. */
+        HeatmapCell: {
+            /** @description Zero-based Y-bin index (`0..y_edges.len() - 1`). */
+            bin: number;
+            /**
+             * Format: int64
+             * @description Rows falling into this `(time, bin)` cell.
+             */
+            count: number;
+            /**
+             * Format: date-time
+             * @description Start of the time bucket, RFC 3339 UTC.
+             */
+            time: string;
         };
         /** @description Where one CSV column goes. */
         ImportColumn: {
@@ -12379,6 +12408,25 @@ export interface components {
             /** @description Title, 0 to 100 characters (1 to 100 for a heading). */
             title: string;
         };
+        /** @description A distribution heatmap answer (`shape: "heatmap"`). */
+        WidgetHeatmapResponse: {
+            /**
+             * Format: int64
+             * @description Width of each time bucket, in nanoseconds.
+             */
+            bucket_ns: number;
+            /** @description Sparse non-zero cells ordered by `(time, bin)`. */
+            cells: components["schemas"]["HeatmapCell"][];
+            /** @description True when outliers above `p99` are grouped into the final bin (`≥ y_edges[B - 1]`). */
+            overflow: boolean;
+            /**
+             * @description Ascending bin boundaries (`B + 1` entries, strictly ascending for non-constant ranges,
+             *     `[v, v]` for constant distributions, or empty when no finite rows match).
+             */
+            y_edges: number[];
+            /** @description Numeric field binned on the Y axis. */
+            y_field: string;
+        };
         /**
          * @description Kind of a widget.
          * @enum {string}
@@ -12402,8 +12450,10 @@ export interface components {
              */
             value?: number;
         };
-        /** @description A widget's query: one source, its measures and an optional breakdown. */
+        /** @description A widget's query: one source, its measures and an optional breakdown or Y-axis bins. */
         WidgetQueryBody: {
+            /** @description Numeric Y-axis bins (heatmap distribution mode only; mutually exclusive with `breakdown`). */
+            bins?: components["schemas"]["BinsBody"];
             /** @description The split, if any. */
             breakdown?: components["schemas"]["BreakdownBody"];
             /** @description A filter over the source view. */
@@ -12426,7 +12476,7 @@ export interface components {
              * @description Inclusive range start, RFC 3339.
              */
             from: string;
-            /** @description The dashboard's split. Ignored when the query has its own breakdown, and for scores. */
+            /** @description The dashboard's split. Ignored when the query has its own breakdown, for scores, and for `heatmap`. */
             group_by?: components["schemas"]["MetricsGroupBy"];
             /** @description Include traces from the reserved environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`). Default false. */
             include_eval?: boolean;
@@ -12434,7 +12484,7 @@ export interface components {
             include_experiments?: boolean;
             /** @description The widget's query. */
             query: components["schemas"]["WidgetQueryBody"];
-            /** @description `series` or `total`. */
+            /** @description `series`, `total` or `heatmap`. */
             shape: components["schemas"]["WidgetShape"];
             /**
              * Format: date-time
@@ -12449,6 +12499,9 @@ export interface components {
         }) | (components["schemas"]["WidgetTotalResponse"] & {
             /** @enum {string} */
             shape: "total";
+        }) | (components["schemas"]["WidgetHeatmapResponse"] & {
+            /** @enum {string} */
+            shape: "heatmap";
         });
         /** @description One measure of one group over the buckets. */
         WidgetSeries: {
@@ -12472,10 +12525,10 @@ export interface components {
             series: components["schemas"]["WidgetSeries"][];
         };
         /**
-         * @description Whether a widget query answers one value per bucket or one value over the range.
+         * @description Whether a widget query answers one value per bucket, one value over the range, or a 2D distribution heatmap.
          * @enum {string}
          */
-        WidgetShape: "series" | "total";
+        WidgetShape: "series" | "total" | "heatmap";
         /**
          * @description The view a widget query reads.
          * @enum {string}
