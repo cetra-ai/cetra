@@ -20,6 +20,7 @@ mod targets;
 mod traces;
 mod users;
 mod widgets;
+mod widgets_sankey;
 
 use crate::views::TimeWindow;
 
@@ -75,9 +76,11 @@ pub use users::{
     user_extras, user_list,
 };
 pub use widgets::{
-    Agg, Breakdown, DEFAULT_BREAKDOWN_LIMIT, FieldError, GroupBy, MAX_BREAKDOWN_LIMIT, MAX_MAP_KEY,
-    MAX_MEASURES, Measure, Shape, TotalRow, WidgetData, WidgetError, WidgetPoint, WidgetQuery,
-    WidgetRequest, WidgetSeries, WidgetSource, validate_expressions, validate_shape, widget_query,
+    Agg, Breakdown, DEFAULT_BREAKDOWN_LIMIT, DEFAULT_SANKEY_LIMIT, FieldError, GroupBy,
+    MAX_BREAKDOWN_LIMIT, MAX_MAP_KEY, MAX_MEASURES, MAX_SANKEY_LIMIT, MAX_SANKEY_STAGES,
+    MIN_SANKEY_STAGES, Measure, SankeyLink, SankeyNode, SankeyStage, Shape, Stage, TotalRow,
+    WidgetData, WidgetError, WidgetPoint, WidgetQuery, WidgetRequest, WidgetSeries, WidgetSource,
+    validate_expressions, validate_request, validate_shape, widget_query,
 };
 
 pub(crate) use context::EngineContext;

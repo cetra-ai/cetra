@@ -982,6 +982,7 @@ async fn run_query(
                     },
                 ],
                 breakdown: None,
+                stages: Vec::new(),
             };
             widget_query(
                 &ctx,
