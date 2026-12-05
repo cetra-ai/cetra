@@ -2,139 +2,61 @@
 
 # OpenTelemetry (Python)
 
-Enable instrumentors, work next to an existing OpenTelemetry setup, mask payloads and know the limits of the Python SDK.
+Enable instrumentors, integrate with an existing OpenTelemetry setup, mask payloads, flush in serverless and review known limits.
 
-Use these settings to capture spans from LLM libraries, to share a process with other OpenTelemetry code and to keep content out of your traces.
+Configure auto-instrumentation, integrate with existing OpenTelemetry pipelines, and redact sensitive payloads before spans leave your process.
 
 ## Instrumentation
 
-`init(instrument=[...])` enables [OpenInference](https://github.com/Arize-ai/openinference)
-instrumentors by name, from the fixed registry in the [install table](https://cetra.sh/docs/reference/python/#install):
+`init(instrument=[...])` enables [OpenInference](https://github.com/Arize-ai/openinference) instrumentors from the [install table](https://cetra.sh/docs/reference/python/#install):
 
 ```python
 cetra.init(api_key="sk-cetra-test", instrument=["openai", "anthropic"])
 ```
 
-An unknown name raises `ConfigError` listing the known names; a name whose
-package is missing raises `ConfigError` naming the extra to install (for
-example `instrument: 'openai' needs \`pip install cetra-sdk[openai]\``). Nothing
-is installed when a name fails: the error surfaces from `init()` itself.
-
-The instrumentors are created with our tracer provider, so their spans nest
-under ours and carry the `context()` values. A library you already
-instrumented yourself is left alone (one debug line). `shutdown()` uninstruments
-everything the SDK enabled. Our provider raises the OTel attribute limit to
-10 000, so flattened message attributes are not clipped.
-
-With `instrument=["openai"]`, cetra records the host of the OpenAI client's base URL as `server.address`, so calls to OpenRouter, Novita or another provider behind the OpenAI client show that provider.
-The host is the only part of the URL that is recorded.
-Only the `create` methods of chat completions, responses and embeddings record the host; spans of `parse` or `stream` calls do not.
+- Unknown names or missing extras raise `ConfigError` from `init()` before any instrumentor is enabled.
+- Instrumentors bind to cetra's tracer provider so their spans nest under `@observe` and inherit `context()`. Libraries you already instrumented yourself are left untouched.
+- `shutdown()` uninstruments everything the SDK enabled. The provider raises OTel's attribute limit to 10,000 so flattened message lists are not clipped.
+- With `instrument=["openai"]`, cetra records the base URL's host as `server.address` on `create` calls (chat completions, responses, embeddings) so OpenAI-compatible providers like OpenRouter or Together show their real provider name.
 
 ## Existing OpenTelemetry setups
 
-By default `init()` builds its own `TracerProvider` and never registers it
-globally: your OTel setup is untouched, and instrumentor spans reach cetra
-because the SDK binds them to our provider. The OTel *context* is always the
-global one, so spans nest correctly in both modes.
+By default, `init()` creates a private `TracerProvider` and never registers it globally, leaving your existing OpenTelemetry setup untouched. OpenTelemetry *context* is always global, so spans still nest across both providers.
 
 With `use_global_provider=True`:
 
-- an app's SDK `TracerProvider` already set as global takes our span processor
-  (the app keeps its sampler: a `sample_rate` below 1 logs one warning and is
-  ignored);
-- when nothing is registered yet, our provider becomes the global one;
-- any other global provider cannot take processors: the SDK logs one warning
-  and keeps its own.
+- If your app already registered an OTel SDK `TracerProvider`, cetra attaches its span processor to it (keeping your app's sampler; `sample_rate < 1` logs one warning and is ignored).
+- If no global provider is registered yet, cetra registers its own globally.
+- If a non-SDK global provider is registered, cetra logs one warning and falls back to its private provider.
 
-In global mode other libraries create spans on the same provider, so the
-default export filter keeps only the LLM-related ones: spans whose
-instrumentation scope is `cetra` or `ai`, or with an attribute key starting
-with `cetra.`, `gen_ai.`, `llm.`, `openinference.`, `ai.`, `traceloop.`,
-`langfuse.`, `lmnr.` or `gcp.vertex.agent.`, or with an `input.value` /
-`output.value` key. Pass your own callable as `export_filter=` to replace that
-rule in either mode: it receives the finished span and returns a boolean; if
-it raises, the span is exported.
+In global mode, the default export filter keeps only LLM spans (scope `cetra` or `ai`, attribute prefixes `cetra.`, `gen_ai.`, `llm.`, `openinference.`, `ai.`, `traceloop.`, `langfuse.`, `lmnr.`, `gcp.vertex.agent.`, or `input.value` / `output.value`). Pass `export_filter=fn` to replace that rule in either mode; if `fn(span)` raises, the span is exported.
 
-`cetra.span_processor()` returns our span processor for apps that build their
-own OTel pipeline, and `cetra.tracer_provider()` returns the provider in use
-(a no-op provider before `init()`, when disabled or after `shutdown()`), for
-libraries that accept a provider or tracer.
+For custom OTel pipelines, `cetra.span_processor()` returns the SDK's span processor and `cetra.tracer_provider()` returns the active provider (a no-op provider before `init()`, when disabled, or after `shutdown()`).
 
 ## Masking and `capture_content`
 
-`mask` is a callable applied at capture time to every value the SDK records —
-inputs, outputs, metadata values, LLM messages — before serialization:
+`mask` runs on every value captured by the SDK (inputs, outputs, metadata, LLM messages) before serialization, and again at export time on payload attributes of external instrumentor spans:
 
 ```python
-def redact(value): ...  # return the value with secrets removed
+def redact(value):
+    return value.replace("sk-live-", "[REDACTED]") if isinstance(value, str) else value
 
 cetra.init(api_key="sk-cetra-test", mask=redact)
 ```
 
-At export time a second pass rewrites spans from *other* instrumentation
-scopes (the instrumentors'): for each attribute under a payload key —
-`cetra.input`, `cetra.output`, `gen_ai.input.messages`,
-`gen_ai.output.messages`, `gen_ai.system_instructions`, `input.value`,
-`output.value`, the `llm.input_messages.*` / `llm.output_messages.*` /
-`gen_ai.prompt.*` / `gen_ai.completion.` prefixes and the other payload keys in
-[Span attributes](https://cetra.sh/docs/reference/attributes/) — the mask receives the decoded value (JSON-parsed when the string is a
-JSON object or array) and the result is serialized back. Only string values
-are masked; a non-string value under a payload key is deleted. If `mask`
-raises, the value becomes `[cetra: mask failed]` — the SDK fails closed, and
-a batch that cannot be rewritten is dropped, never exported unmasked.
+At export time, JSON object/array strings under payload keys (see [Span attributes](https://cetra.sh/docs/reference/attributes/)) are decoded, passed to `mask`, and re-serialized; non-string values under payload keys are removed. Masking fails closed: if `mask` raises, the value becomes `[cetra: mask failed]`, and a batch that cannot be rewritten is dropped rather than exported unmasked.
 
-`capture_content=False` records no payloads at all on our spans (no
-input/output, no messages, no system instructions; metrics-like attributes —
-models, params, token counts, cost — are kept), deletes the payload keys from
-instrumentor spans, and configures the OpenInference instrumentors we create
-with their hide-inputs/hide-outputs options.
+`capture_content=False` omits all payloads on `cetra` spans, strips payload keys from instrumentor spans, and configures OpenInference instrumentors with their hide-inputs/hide-outputs options — while keeping models, parameters, token counts, and costs.
 
 ## Serverless
 
-`atexit` handlers do not run when a serverless platform freezes or terminates
-an invocation. Call `cetra.flush()` at the end of every invocation (or
-`cetra.shutdown()` when the instance is not reused); otherwise spans and
-scores still sitting in the batch queue are lost.
+`atexit` hooks do not run when a serverless platform freezes or kills an invocation. Call `cetra.flush()` before returning (or `cetra.shutdown()` if the process will not be reused) so queued spans and scores are exported.
 
 ## Known limits
 
-- **Abandoned async generators are never exported.** An async generator that
-  is neither exhausted nor `aclose()`d leaves its span unended — an async
-  generator cannot be closed from a finalizer. `aclose()` it when you stop
-  early.
-- **`inspect.isasyncgenfunction` (and `isgeneratorfunction`) is false on a
-  wrapped function.** `observe` detects generator functions at decoration
-  time; decorating an already-wrapped async generator function traces it as a
-  plain call whose output is not recorded.
-- **In global mode, the app's own spans get `cetra.*` attributes.** Our
-  processor stamps `cetra.session.id`, `cetra.user.id`, `cetra.tags`,
-  `cetra.metadata.*`, `cetra.environment` and `cetra.release` on every span
-  of the provider it is attached to, so the app's other exporters see them.
-- **`OTEL_EXPORTER_OTLP_HEADERS` is sent to cetra too.** The OTel HTTP
-  exporter merges `OTEL_EXPORTER_OTLP_HEADERS` and
-  `OTEL_EXPORTER_OTLP_TRACES_HEADERS` from the environment into its request
-  headers; headers meant for another OTLP backend reach the cetra server as
-  well. Unset them if that matters.
-- **`KeyboardInterrupt` and `asyncio.CancelledError` are not errors.** Only
-  `Exception` gets the error status. A `BaseException` that is not an
-  `Exception` — inside a `span()` / `llm_span()` block or raised through
-  `@observe` (functions, coroutine functions and both generator wrappers)
-  alike — ends the span with the status unset, records no output, and is
-  re-raised unchanged.
-- **Zero-argument functions and `None`**: a call with no arguments records
-  `{}` as input; a `None` return records `null` as output. TypeScript records
-  no input for no arguments and no output for `undefined` (return `null` there
-  to record a JSON `null`).
-- **Integral floats**: Python writes `1.0` as a double; TypeScript has one
-  number type and writes an integral value as an int. The server reads both.
-- **Large integers**: Python ints beyond ±(2^53−1) inside JSON payloads are
-  written as JSON numbers; TypeScript `bigint` becomes a decimal string. As
-  metadata values both are JSON strings.
-- **Resource attributes**: Python reads `OTEL_RESOURCE_ATTRIBUTES`; TypeScript
-  reads only `OTEL_SERVICE_NAME`.
-- **Abandoned sync generators** that are garbage-collected half-consumed end
-  with status ok (TypeScript has no finalizer and leaves them unexported).
-- **Usage counts**: `set_usage` records any non-negative `int`, including
-  values beyond 2^53; TypeScript `setUsage` records only safe integers.
-- **Threads and serverless**: see [Threads](https://cetra.sh/docs/reference/python/context/#threads) and
-  [Serverless](#serverless).
+- **Abandoned async generators are never exported.** Python cannot close an async generator from a finalizer; call `await gen.aclose()` if you stop iterating early.
+- **Pre-wrapped generator functions:** `@observe` checks `inspect.isgeneratorfunction` / `isasyncgenfunction` at decoration time. Decorating an already-wrapped generator traces it as a regular call without capturing yielded items.
+- **Global provider mode stamps `cetra.*` on all spans:** When attached to your global provider, cetra's span processor adds `cetra.session.id`, `cetra.user.id`, `cetra.tags`, `cetra.metadata.*`, `cetra.environment`, and `cetra.release` to every span on that provider, which other exporters will also see.
+- **`OTEL_EXPORTER_OTLP_HEADERS` applies to cetra too:** OpenTelemetry's HTTP exporter merges `OTEL_EXPORTER_OTLP_HEADERS` and `OTEL_EXPORTER_OTLP_TRACES_HEADERS` into outgoing requests. Unset them if they carry credentials for another backend.
+- **`KeyboardInterrupt` and `asyncio.CancelledError` are not marked as errors:** Only `Exception` subclasses set span status to `error`. Other `BaseException`s end the span with status `unset` and re-raise unchanged.
+- **Threads and serverless:** Copy context across threads with `contextvars.copy_context()` (see [Threads](https://cetra.sh/docs/reference/python/context/#threads)) and call `flush()` in serverless handlers (see [Serverless](#serverless)).

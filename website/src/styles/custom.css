@@ -181,6 +181,14 @@ starlight-tabs
 .sl-markdown-content th {
   font-weight: 600;
   color: var(--sl-color-white);
+  white-space: nowrap;
+}
+.sl-markdown-content table td {
+  vertical-align: top;
+}
+.sl-markdown-content table td:first-child code,
+.sl-markdown-content table td:nth-child(2):not(:last-child) code {
+  white-space: nowrap;
 }
 
 /* The header is the site's dark bar in both themes (src/components/Header.astro): its search box,
