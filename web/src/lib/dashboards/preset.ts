@@ -9,6 +9,8 @@ export const CHART_HEIGHT = 7;
 export const NUMBER_HEIGHT = 4;
 /** Half the grid's width. */
 export const HALF = COLUMNS / 2;
+/** Full width of the grid. */
+export const FULL = COLUMNS;
 /** LLM spans with a model. */
 export const LLM = "span_kind = 'llm' AND model IS NOT NULL";
 /** LLM spans with a time to first token. */
@@ -27,7 +29,7 @@ export function numberAt(id: string, title: string, x: number, w: number, q: Wid
   };
 }
 
-/** A chart half the width and `CHART_HEIGHT` rows tall, at column `x` and row `y`. */
+/** A chart at `(x, y)` — defaults to half width (`w: 30`), standard height (`h: 7`). */
 export function chartAt(
   id: string,
   title: string,
@@ -35,24 +37,27 @@ export function chartAt(
   y: number,
   settings: Chart,
   q: WidgetQuery,
+  size: { w?: number; h?: number } = {},
 ): Widget {
   return {
     id,
     title,
+    layout: { x, y, w: size.w ?? HALF, h: size.h ?? CHART_HEIGHT },
     kind: "chart",
     chart: settings,
     query: q,
-    layout: { x, y, w: HALF, h: CHART_HEIGHT },
   };
 }
 
-/** A query over one source: its measures, an optional filter and breakdown. */
+/** A query over one source: its measures, an optional filter, breakdown, bins, or stages. */
 export function query(
   source: WidgetSource,
   measures: Measure[],
   options: {
     filter?: string;
     breakdown?: WidgetQuery["breakdown"];
+    bins?: WidgetQuery["bins"];
+    stages?: WidgetQuery["stages"];
   } = {},
 ): WidgetQuery {
   return {
@@ -60,5 +65,7 @@ export function query(
     measures,
     ...(options.filter ? { filter: options.filter } : {}),
     ...(options.breakdown ? { breakdown: options.breakdown } : {}),
+    ...(options.bins ? { bins: options.bins } : {}),
+    ...(options.stages ? { stages: options.stages } : {}),
   };
 }
