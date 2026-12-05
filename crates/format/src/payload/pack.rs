@@ -1965,10 +1965,11 @@ impl<W: Write> ChunkPackBuilder<W> {
     }
 
     /// Deterministically adapts `effective_target_frame_raw_bytes` at most once per pack:
-    /// - In the default `Frame`-granularity adaptive `16–64 KiB` (or `16–32 KiB` with `frame32` cap)
-    ///   mode (`adaptive_large_target.is_some()`), starts at `16 KiB` (`ADAPTIVE_SMALL_FRAME_RAW_BYTES`)
-    ///   and ramps once after `ADAPTIVE_LARGE_PACK_RAW_THRESHOLD` (`8 MiB`) of non-bypass frames to
-    ///   `64 KiB` (`ADAPTIVE_LARGE_FRAME_RAW_BYTES`) or `32 KiB` (`FRAME32_CAP_BYTES`).
+    /// - In opt-in `Frame`-granularity adaptive `16–64 KiB` (`adaptive`) or `16–32 KiB`
+    ///   (`adaptive32` / `frame32` cap) mode (`adaptive_large_target.is_some()`), starts at `16 KiB`
+    ///   (`ADAPTIVE_SMALL_FRAME_RAW_BYTES`) and ramps once after `ADAPTIVE_LARGE_PACK_RAW_THRESHOLD`
+    ///   (`8 MiB`) of non-bypass frames to `64 KiB` (`ADAPTIVE_LARGE_FRAME_RAW_BYTES`) or `32 KiB`
+    ///   (`FRAME32_CAP_BYTES`). The default `frame16` mode keeps a `16 KiB` cap throughout.
     /// - Otherwise (legacy `2 MiB` heuristic when `target_frame_raw_bytes == DEFAULT_TARGET_FRAME_RAW_BYTES`),
     ///   decides once after `DICT_TRAIN_MIN_RAW` (`2 MiB`) of non-bypass frames whether to adapt
     ///   `effective_target_frame_raw_bytes` from `256 KiB` to:
