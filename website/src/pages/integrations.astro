@@ -5,59 +5,141 @@ import Section from "../marketing/components/Section.astro";
 import SectionHeading from "../marketing/components/SectionHeading.astro";
 import Tabs from "../marketing/components/Tabs.astro";
 import {
-  groups,
   LANGUAGE_CHIPS,
   loadIntegrations,
   MIGRATING_GROUP,
-  monogram,
 } from "../marketing/data/integrations.mjs";
+import ClosingCta from "../marketing/home/ClosingCta.astro";
 import MarketingLayout from "../marketing/layouts/MarketingLayout.astro";
 import { LANGUAGE_FILTERS } from "../marketing/lib/integrations-filter.mjs";
 
-const items = loadIntegrations();
+const allItems = loadIntegrations();
+const items = allItems.filter((item) => item.group !== MIGRATING_GROUP);
+const migrationItems = allItems
+  .filter((item) => item.group === MIGRATING_GROUP)
+  .sort((a, b) =>
+    a.title === "From Langfuse"
+      ? -1
+      : b.title === "From Langfuse"
+        ? 1
+        : a.title.localeCompare(b.title),
+  );
 
 /** The hero's setup snippets, one entry per tab, each split into its install command and its code. */
 const SETUP = [
-  [
-    { lang: "shellscript", code: 'pip install "cetra-sdk[openai]" openai' },
-    { lang: "python", code: 'import cetra\ncetra.init(instrument=["openai"])' },
-  ],
-  [
-    {
-      lang: "shellscript",
-      code: "npm install @cetra-ai/sdk @arizeai/openinference-instrumentation-openai openai",
-    },
-    {
-      lang: "typescript",
-      code: [
-        'import { init } from "@cetra-ai/sdk";',
-        'import { openai } from "@cetra-ai/sdk/openai";',
-        'import OpenAI from "openai";',
-        "",
-        "init({ apiKey: process.env.CETRA_API_KEY, instrument: [openai(OpenAI)] });",
-      ].join("\n"),
-    },
-  ],
-  [
-    {
-      lang: "shellscript",
-      code: [
-        "export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:8080",
-        'export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer sk-cetra-…"',
-        "# then start any OpenTelemetry SDK or collector",
-      ].join("\n"),
-    },
-  ],
+  {
+    label: "Python",
+    caption: "Python SDK · OpenAI",
+    blocks: [
+      { lang: "shellscript", code: 'pip install "cetra-sdk[openai]" openai' },
+      { lang: "python", code: 'import cetra\ncetra.init(instrument=["openai"])' },
+    ],
+  },
+  {
+    label: "TypeScript",
+    caption: "TypeScript SDK · OpenAI",
+    blocks: [
+      {
+        lang: "shellscript",
+        code: "npm install @cetra-ai/sdk @arizeai/openinference-instrumentation-openai openai",
+      },
+      {
+        lang: "typescript",
+        code: [
+          'import { init } from "@cetra-ai/sdk";',
+          'import { openai } from "@cetra-ai/sdk/openai";',
+          'import OpenAI from "openai";',
+          "",
+          "init({ apiKey: process.env.CETRA_API_KEY, instrument: [openai(OpenAI)] });",
+        ].join("\n"),
+      },
+    ],
+  },
+  {
+    label: "Any OTLP exporter",
+    caption: "OpenTelemetry · HTTP / gRPC",
+    blocks: [
+      {
+        lang: "shellscript",
+        code: [
+          "export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:8080",
+          'export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer sk-cetra-…"',
+          "# then start any OpenTelemetry SDK or collector",
+        ].join("\n"),
+      },
+    ],
+  },
 ] as const;
-const groupChips = groups(items).map((group) => ({
-  group,
-  count: items.filter((item) => item.group === group).length,
-}));
-const anyLanguageItems = items
-  .map((item, index) => ({ item, index }))
-  .filter(({ item }) => item.languages.length === 0);
-const guides = items.filter((item) => item.group === MIGRATING_GROUP).length;
-const integrationCount = items.length - guides;
+
+const POPULAR_TITLES = [
+  "OpenAI",
+  "Anthropic",
+  "LangGraph",
+  "Vercel AI SDK",
+  "OpenAI Agents SDK",
+  "Claude Code",
+  "Pydantic AI",
+  "LlamaIndex",
+] as const;
+
+const popularItems = POPULAR_TITLES.map((title) =>
+  items.find((item) => item.title === title),
+).filter((item): item is (typeof items)[number] => item !== undefined);
+
+const GROUP_META: readonly {
+  group: string;
+  blurb: string;
+  icon: "providers" | "frameworks" | "agents" | "gateways" | "apps" | "otel";
+}[] = [
+  {
+    group: "Providers",
+    blurb: "Direct SDK instrumentation for model providers.",
+    icon: "providers",
+  },
+  {
+    group: "Frameworks",
+    blurb: "Agent loops, chains, graphs and tool calls across Python, TypeScript, JVM and .NET.",
+    icon: "frameworks",
+  },
+  {
+    group: "Coding agents",
+    blurb: "Terminal and IDE coding agents with per-user cost, repo and tool traces.",
+    icon: "agents",
+  },
+  {
+    group: "Gateways",
+    blurb: "AI proxies and gateways exporting OpenTelemetry spans.",
+    icon: "gateways",
+  },
+  {
+    group: "Apps and tools",
+    blurb: "Workflow builders, voice agents, eval runners and MCP.",
+    icon: "apps",
+  },
+  {
+    group: "Instrumentation libraries",
+    blurb: "Bring your existing OpenTelemetry, OpenInference or OpenLLMetry setup.",
+    icon: "otel",
+  },
+];
+
+const knownGroups = new Set(GROUP_META.map((entry) => entry.group));
+const extraGroups = [...new Set(items.map((item) => item.group))].filter(
+  (group) => !knownGroups.has(group),
+);
+
+const indexedItems = items.map((item, index) => ({ item, index }));
+const groupedSections = [
+  ...GROUP_META,
+  ...extraGroups.map((group) => ({ group, blurb: "", icon: "apps" as const })),
+]
+  .map((meta) => ({
+    ...meta,
+    entries: indexedItems.filter(({ item }) => item.group === meta.group),
+  }))
+  .filter((section) => section.entries.length > 0);
+
+const anyLanguageItems = indexedItems.filter(({ item }) => item.languages.length === 0);
 
 /** One test badge, e.g. "Recorded traces · Python". The docs page has the detail. */
 function testLabel(test: {
@@ -74,13 +156,22 @@ function testLabel(test: {
 }
 
 /** The tile's tooltip: its description and what it is tested against. */
-function tooltip(item: (typeof items)[number]): string {
+function tooltip(item: (typeof allItems)[number]): string {
   return `${item.description} Tested against: ${item.tests.map(testLabel).join(", ")}.`;
 }
 
 // The directory's data for the page script. "<" is escaped so no docs text can close the tag.
 const filterData = JSON.stringify(
   items.map(({ group, title, description, languages }) => ({
+    group,
+    title,
+    description,
+    languages,
+  })),
+).replaceAll("<", "\\u003c");
+
+const migrationFilterData = JSON.stringify(
+  migrationItems.map(({ group, title, description, languages }) => ({
     group,
     title,
     description,
@@ -94,58 +185,87 @@ const filterData = JSON.stringify(
   description="The frameworks, providers and instrumentation libraries cetra works with, over OpenTelemetry, and what each one is tested against."
   route="/integrations/"
 >
-  <Section tone="ink" pad="md" labelledby="integrations-title">
-    <div class="hero">
-      <SectionHeading
-        level={1}
-        eyebrow="Integrations"
-        title="Works with your stack."
-        id="integrations-title"
-        lede={`${integrationCount} integrations and ${guides} migration guides, each with a setup page and tested against real traces or SDK tests. Anything else that speaks OpenTelemetry works too.`}
-      />
-      <div class="setup">
-        <Tabs id="setup" label="Set up cetra" labels={["Python", "TypeScript", "Any OTLP exporter"]}>
-          {SETUP.map((panel) => (
-            <div data-tab-panel>
-              <div class="code">
-                {panel.map((block) => (
-                  <Code code={block.code} lang={block.lang} theme="css-variables" />
-                ))}
+  <div class="integrations-hero">
+    <Section tone="ink" pad="md" labelledby="integrations-title">
+      <div class="hero">
+        <SectionHeading
+          level={1}
+          eyebrow="Integrations"
+          title="Works with your stack."
+          id="integrations-title"
+          lede={`${items.length} integrations, each with a setup guide and tested against real traces or SDK tests. Anything else that speaks OpenTelemetry works too.`}
+        />
+        <div class="setup" data-setup-snippets>
+          <Tabs id="setup" label="Set up cetra" labels={SETUP.map((panel) => panel.label)}>
+            {SETUP.map((panel) => (
+              <div data-tab-panel>
+                <div class="code-card">
+                  <div class="code-bar">
+                    <span class="code-caption">{panel.caption}</span>
+                    <button
+                      type="button"
+                      class="copy-btn"
+                      aria-label={`Copy ${panel.label} snippet`}
+                      data-snippet-copy={panel.blocks.map((block) => block.code).join("\n\n")}
+                    >
+                      Copy
+                    </button>
+                  </div>
+                  <div class="code">
+                    {panel.blocks.map((block) => (
+                      <Code code={block.code} lang={block.lang} theme="css-variables" />
+                    ))}
+                  </div>
+                </div>
               </div>
-            </div>
-          ))}
-        </Tabs>
-        <p class="setup-note">OpenAI shown, abridged. Each integration's page has its own lines.</p>
+            ))}
+          </Tabs>
+          <span class="visually-hidden" role="status" aria-live="polite" data-snippet-status></span>
+          <p class="setup-note">OpenAI example. Click any integration below for its setup guide.</p>
+        </div>
       </div>
-    </div>
-  </Section>
+    </Section>
+  </div>
 
-  <Section tone="raised" pad="md" divider labelledby="directory-title">
-    <h2 id="directory-title" class="visually-hidden">All integrations</h2>
+  <Section tone="raised" pad="md" hairline labelledby="directory-title">
+    <h2 id="directory-title" class="visually-hidden">Integrations directory</h2>
+
     <div class="controls" data-directory-controls hidden>
-      <label class="visually-hidden" for="integration-search">Search integrations</label>
-      <input
-        id="integration-search"
-        type="search"
-        class="search"
-        placeholder="Search: OpenAI, LangGraph, Claude Code…"
-        autocomplete="off"
-      />
-      <div class="chips" role="group" aria-label="Group">
+      <div class="search-row">
+        <div class="search-wrap">
+          <svg class="search-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <circle cx="7" cy="7" r="4.75" stroke="currentColor" stroke-width="1.5" />
+            <path d="M10.5 10.5L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+          </svg>
+          <label class="visually-hidden" for="integration-search">Search integrations</label>
+          <input
+            id="integration-search"
+            type="search"
+            class="search"
+            placeholder="Search: OpenAI, LangGraph, Claude Code, Langfuse…"
+            autocomplete="off"
+          />
+        </div>
+        <div class="status-meta">
+          <p class="count" aria-live="polite" data-directory-count></p>
+          <button type="button" class="reset-btn" data-directory-reset hidden>Reset</button>
+        </div>
+      </div>
+      <div class="chips chips--groups" role="group" aria-label="Category">
         <button type="button" class="chip" data-group-chip="" aria-pressed="true">
-          All {items.length}
+          All <span class="chip-count">{items.length}</span>
         </button>
-        {groupChips.map(({ group, count }) => (
+        {groupedSections.map(({ group, entries }) => (
           <button type="button" class="chip" data-group-chip={group} aria-pressed="false">
-            {group} {count}
+            {group} <span class="chip-count">{entries.length}</span>
           </button>
         ))}
       </div>
-      <div class="chips" role="group" aria-label="Language">
+      <div class="chips chips--langs" role="group" aria-label="Language">
         {LANGUAGE_FILTERS.map((filter) => (
           <button
             type="button"
-            class="chip"
+            class="chip chip--lang"
             data-language-chip={filter.id}
             aria-pressed={filter.id === "any" ? "true" : "false"}
           >
@@ -153,43 +273,29 @@ const filterData = JSON.stringify(
           </button>
         ))}
       </div>
-      <p class="count" aria-live="polite" data-directory-count></p>
     </div>
-    <ul class="tiles" role="list" data-directory-grid>
-      {items.map((item, index) => (
-        <li class="tile" data-index={index}>
-          <a href={item.href} title={tooltip(item)}>
-            <span class="mono" aria-hidden="true">{monogram(item.title)}</span>
-            <span class="text">
-              <span class="name">{item.title}</span>
-              {item.languages.length > 0 && (
-                <span class="langs">
-                  {item.languages.map((language) => (
-                    <span class="lang">{LANGUAGE_CHIPS[language]}</span>
-                  ))}
-                </span>
-              )}
-            </span>
-          </a>
-        </li>
-      ))}
-    </ul>
-    <div class="any-language" data-any-language hidden>
-      <h3 id="any-language-title">Works with any language</h3>
-      <p>Tools you configure rather than import.</p>
-      <ul class="tiles" role="list" aria-labelledby="any-language-title">
-        {anyLanguageItems.map(({ item, index }) => (
-          <li class="tile" data-index={index}>
+
+    <div class="popular" data-popular-section>
+      <div class="subhead">
+        <h3>Popular integrations</h3>
+        <span class="subhead-note">Most teams start here</span>
+      </div>
+      <ul class="tiles tiles--popular" role="list">
+        {popularItems.map((item) => (
+          <li class="tile tile--popular">
             <a href={item.href} title={tooltip(item)}>
-              <span class="mono" aria-hidden="true">{monogram(item.title)}</span>
-              <span class="text">
+              <span class="tile-top">
                 <span class="name">{item.title}</span>
-                {item.languages.length > 0 && (
-                  <span class="langs">
-                    {item.languages.map((language) => (
-                      <span class="lang">{LANGUAGE_CHIPS[language]}</span>
-                    ))}
-                  </span>
+                <span class="arrow" aria-hidden="true">→</span>
+              </span>
+              <span class="desc">{item.description}</span>
+              <span class="langs">
+                {item.languages.length > 0 ? (
+                  item.languages.map((language) => (
+                    <span class="lang">{LANGUAGE_CHIPS[language]}</span>
+                  ))
+                ) : (
+                  <span class="lang lang--any">any language</span>
                 )}
               </span>
             </a>
@@ -197,44 +303,274 @@ const filterData = JSON.stringify(
         ))}
       </ul>
     </div>
+
+    <div class="groups" data-directory-groups>
+      {groupedSections.map((section) => (
+        <div class="group-block" data-group-block={section.group}>
+          <div class="group-head">
+            <div class="group-title-row">
+              <span class="group-icon" aria-hidden="true">
+                {section.icon === "providers" && (
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                    <path d="M8 2L13.5 5.2V10.8L8 14L2.5 10.8V5.2L8 2Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
+                    <path d="M8 8V14M8 8L13.5 5.2M8 8L2.5 5.2" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
+                  </svg>
+                )}
+                {section.icon === "frameworks" && (
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                    <rect x="2" y="2.5" width="4.5" height="4.5" rx="1" stroke="currentColor" stroke-width="1.4" />
+                    <rect x="9.5" y="2.5" width="4.5" height="4.5" rx="1" stroke="currentColor" stroke-width="1.4" />
+                    <rect x="5.75" y="9.5" width="4.5" height="4.5" rx="1" stroke="currentColor" stroke-width="1.4" />
+                    <path d="M6.5 4.75H9.5M4.25 7V8.25C4.25 8.94 4.81 9.5 5.5 9.5H5.75M11.75 7V8.25C11.75 8.94 11.19 9.5 10.5 9.5H10.25" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+                  </svg>
+                )}
+                {section.icon === "agents" && (
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                    <rect x="2" y="3" width="12" height="10" rx="2" stroke="currentColor" stroke-width="1.4" />
+                    <path d="M5 6.5L7 8.25L5 10M8.5 10H11" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                )}
+                {section.icon === "gateways" && (
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                    <circle cx="3.5" cy="8" r="1.5" stroke="currentColor" stroke-width="1.4" />
+                    <circle cx="12.5" cy="4" r="1.5" stroke="currentColor" stroke-width="1.4" />
+                    <circle cx="12.5" cy="12" r="1.5" stroke="currentColor" stroke-width="1.4" />
+                    <path d="M5 8H8.25L11 4.6M8.25 8L11 11.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                )}
+                {section.icon === "apps" && (
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                    <rect x="2.25" y="2.25" width="4.75" height="4.75" rx="1" stroke="currentColor" stroke-width="1.4" />
+                    <rect x="9" y="2.25" width="4.75" height="4.75" rx="1" stroke="currentColor" stroke-width="1.4" />
+                    <rect x="2.25" y="9" width="4.75" height="4.75" rx="1" stroke="currentColor" stroke-width="1.4" />
+                    <rect x="9" y="9" width="4.75" height="4.75" rx="1" stroke="currentColor" stroke-width="1.4" />
+                  </svg>
+                )}
+                {section.icon === "otel" && (
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                    <path d="M2 10.5L5.2 7.3L8.2 9.6L14 4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+                    <path d="M11 4H14V7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+                    <path d="M2 13H14" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+                  </svg>
+                )}
+              </span>
+              <h3>{section.group}</h3>
+              <span class="group-count" data-group-count>{section.entries.length}</span>
+            </div>
+            {section.blurb && <p class="group-blurb">{section.blurb}</p>}
+          </div>
+          <ul class="tiles" role="list">
+            {section.entries.map(({ item, index }) => (
+              <li class="tile" data-index={index}>
+                <a href={item.href} title={tooltip(item)}>
+                  <span class="tile-top">
+                    <span class="name">{item.title}</span>
+                    <span class="arrow" aria-hidden="true">→</span>
+                  </span>
+                  <span class="desc">{item.description}</span>
+                  <span class="langs">
+                    {item.languages.length > 0 ? (
+                      item.languages.map((language) => (
+                        <span class="lang">{LANGUAGE_CHIPS[language]}</span>
+                      ))
+                    ) : (
+                      <span class="lang lang--any">any language</span>
+                    )}
+                  </span>
+                </a>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </div>
+
+    <div class="group-block migration-matches" data-migration-matches hidden>
+      <div class="group-head">
+        <div class="group-title-row">
+          <h3>Migration guides</h3>
+          <span class="group-count" data-migration-count>{migrationItems.length}</span>
+        </div>
+        <p class="group-blurb">Keep your existing SDK and forward its spans to cetra.</p>
+      </div>
+      <ul class="tiles" role="list">
+        {migrationItems.map((item, index) => (
+          <li class="tile" data-migration-index={index}>
+            <a href={item.href} title={tooltip(item)}>
+              <span class="tile-top">
+                <span class="name">{item.title}</span>
+                <span class="arrow" aria-hidden="true">→</span>
+              </span>
+              <span class="desc">{item.description}</span>
+              <span class="langs">
+                {item.languages.map((language) => (
+                  <span class="lang">{LANGUAGE_CHIPS[language]}</span>
+                ))}
+                <span class="lang">otlp</span>
+              </span>
+            </a>
+          </li>
+        ))}
+      </ul>
+    </div>
+
+    <div class="any-language" data-any-language hidden>
+      <div class="group-head">
+        <div class="group-title-row">
+          <h3 id="any-language-title">Works with any language</h3>
+          <span class="group-count" data-any-count>{anyLanguageItems.length}</span>
+        </div>
+        <p class="group-blurb">Tools you configure rather than import.</p>
+      </div>
+      <ul class="tiles" role="list" aria-labelledby="any-language-title">
+        {anyLanguageItems.map(({ item, index }) => (
+          <li class="tile" data-index={index}>
+            <a href={item.href} title={tooltip(item)}>
+              <span class="tile-top">
+                <span class="name">{item.title}</span>
+                <span class="arrow" aria-hidden="true">→</span>
+              </span>
+              <span class="desc">{item.description}</span>
+              <span class="langs">
+                <span class="lang lang--any">any language</span>
+              </span>
+            </a>
+          </li>
+        ))}
+      </ul>
+    </div>
+
     <p class="empty" data-directory-empty hidden>
       No integration matches. <a href="#send-title">Anything that speaks OpenTelemetry works</a>.
     </p>
     <script type="application/json" id="integrations-data" is:inline set:html={filterData}></script>
+    <script
+      type="application/json"
+      id="migrations-data"
+      is:inline
+      set:html={migrationFilterData}
+    ></script>
   </Section>
 
-  <Section tone="teal" divider labelledby="send-title">
+  <Section tone="ink" pad="md" hairline labelledby="migrating-title">
     <SectionHeading
-      title="Anything that speaks OpenTelemetry"
-      id="send-title"
-      lede="Point any OTLP exporter at cetra: /v1/traces over HTTP, or gRPC on port 4317."
+      eyebrow="Migrating"
+      title="Switching from Langfuse or Laminar?"
+      id="migrating-title"
+      lede="Keep your existing SDK instrumentation and point its OTLP export at cetra. No rewrite needed."
     />
-    <div class="actions">
-      <Button href="/docs/get-started/instrument/">Send OpenTelemetry</Button>
+    <div class="migration-grid">
+      {migrationItems.map((item) => (
+        <a class="migration-card" href={item.href}>
+          <div class="migration-top">
+            <h3>{item.title}</h3>
+            <span class="langs">
+              {item.languages.map((language) => (
+                <span class="lang">{LANGUAGE_CHIPS[language]}</span>
+              ))}
+              <span class="lang">otlp</span>
+            </span>
+          </div>
+          <p class="migration-desc">{item.description}</p>
+          <span class="migration-cta">Read migration guide →</span>
+        </a>
+      ))}
     </div>
   </Section>
+
+  <Section tone="teal" pad="md" hairline labelledby="send-title">
+    <div class="otel-band">
+      <SectionHeading
+        eyebrow="OpenTelemetry"
+        title="Anything that speaks OpenTelemetry"
+        id="send-title"
+        lede="Point any OTLP exporter at cetra: /v1/traces over HTTP, or gRPC on port 4317."
+      />
+      <div class="otel-side">
+        <div class="otel-endpoints" aria-label="Supported OTLP endpoints">
+          <span class="endpoint-chip">HTTP <code>/v1/traces</code></span>
+          <span class="endpoint-chip">gRPC <code>:4317</code></span>
+        </div>
+        <Button href="/docs/get-started/instrument/">Send OpenTelemetry</Button>
+      </div>
+    </div>
+  </Section>
+
+  <ClosingCta />
 </MarketingLayout>
 
 <style>
+  .integrations-hero :global(.section) {
+    background:
+      radial-gradient(55% 85% at 78% 12%, rgb(45 212 191 / 0.08), transparent 72%),
+      var(--band-bg);
+  }
   .hero {
     display: grid;
     gap: var(--space-7);
   }
   @media (min-width: 960px) {
     .hero {
-      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
       align-items: center;
     }
   }
   .setup {
     min-width: 0;
   }
-  .code {
-    margin: var(--space-3) 0 0;
-    padding: var(--space-4);
-    background: var(--c-ink-2);
-    border: 1px solid var(--line);
+  .code-card {
+    margin-top: var(--space-3);
+    background: var(--c-ink-0);
+    border: 1px solid var(--line-strong);
     border-radius: var(--radius);
+    box-shadow: var(--shadow-panel);
+    overflow: hidden;
+  }
+  .code-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: 0.55rem var(--space-4);
+    background: var(--c-ink-2);
+    border-bottom: 1px solid var(--line);
+  }
+  .code-caption {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--fg-muted);
+  }
+  .copy-btn {
+    font: inherit;
+    font-family: var(--font-body);
+    font-size: var(--text-xs);
+    font-weight: 600;
+    color: var(--fg);
+    background: transparent;
+    border: 1px solid var(--line-strong);
+    border-radius: 999px;
+    padding: 0.22rem 0.72rem;
+    cursor: pointer;
+    transition:
+      border-color 0.15s ease,
+      color 0.15s ease,
+      background-color 0.15s ease;
+  }
+  .copy-btn:hover {
+    border-color: var(--fg-muted);
+  }
+  .copy-btn[data-copied="true"] {
+    border-color: var(--accent);
+    color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+  }
+  .copy-btn:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  .code {
+    padding: var(--space-4);
+    overflow-x: auto;
     font-size: var(--text-sm);
     line-height: 1.7;
     /* Shiki's css-variables theme reads these: the site palette, not a stock theme */
@@ -257,6 +593,8 @@ const filterData = JSON.stringify(
   }
   .code :global(pre + pre) {
     margin-top: var(--space-4);
+    padding-top: var(--space-4);
+    border-top: 1px solid var(--line);
   }
   .code :global([style*="--astro-code-token-comment"]) {
     font-style: italic;
@@ -266,58 +604,243 @@ const filterData = JSON.stringify(
     color: var(--fg-muted);
     margin-top: var(--space-2);
   }
+
+  /* Filter controls */
+  .controls {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    padding-bottom: var(--space-6);
+    border-bottom: 1px solid var(--line);
+  }
+  .search-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
+  }
+  .search-wrap {
+    position: relative;
+    flex: 1 1 320px;
+  }
+  .search-icon {
+    position: absolute;
+    left: var(--space-4);
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--fg-muted);
+    pointer-events: none;
+  }
   .search {
     width: 100%;
-    padding: var(--space-3) var(--space-4);
-    background: var(--surface);
+    padding: 0.7rem var(--space-4) 0.7rem 2.6rem;
+    background: var(--c-ink);
     border: 1px solid var(--line-strong);
     border-radius: var(--radius);
     color: var(--fg);
     font: inherit;
+    font-size: var(--text-sm);
+    transition: border-color 0.15s ease;
+  }
+  .search:hover {
+    border-color: var(--fg-muted);
+  }
+  .status-meta {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+  }
+  .count {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--fg-muted);
+    white-space: nowrap;
+  }
+  .reset-btn {
+    font: inherit;
+    font-size: var(--text-xs);
+    font-weight: 500;
+    color: var(--accent);
+    background: transparent;
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
+    border-radius: 999px;
+    padding: 0.2rem 0.65rem;
+    cursor: pointer;
+    transition: background-color 0.15s ease;
+  }
+  .reset-btn:hover {
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+  }
+  .reset-btn[hidden] {
+    display: none;
   }
   .chips {
     display: flex;
     flex-wrap: wrap;
-    gap: var(--space-2);
-    margin-top: var(--space-4);
+    gap: 0.45rem;
   }
   .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    font: inherit;
     font-size: var(--text-xs);
-    padding: 4px 12px;
+    font-weight: 500;
+    padding: 0.32rem 0.78rem;
     border: 1px solid var(--line-strong);
     border-radius: 999px;
-    background: transparent;
+    background: var(--c-ink);
     color: var(--fg-muted);
     cursor: pointer;
+    transition:
+      border-color 0.15s ease,
+      color 0.15s ease,
+      background-color 0.15s ease;
   }
-  .chip[aria-pressed="true"] {
+  .chip:hover {
+    border-color: var(--fg-muted);
+    color: var(--fg);
+  }
+  .chip-count {
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    opacity: 0.78;
+  }
+  .chips--groups .chip[aria-pressed="true"] {
+    background: var(--accent);
     border-color: var(--accent);
+    color: var(--accent-fg);
+    font-weight: 600;
+  }
+  .chips--groups .chip[aria-pressed="true"] .chip-count {
+    opacity: 0.85;
+  }
+  .chip--lang {
+    background: transparent;
+    border-color: var(--line);
+  }
+  .chip--lang[aria-pressed="true"] {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
     color: var(--accent);
   }
   .chip:focus-visible,
-  .search:focus-visible {
+  .search:focus-visible,
+  .reset-btn:focus-visible {
     outline: 2px solid var(--focus);
     outline-offset: -2px;
   }
-  .count {
+
+  /* Popular quick-start strip */
+  .popular {
+    margin-top: var(--space-6);
+    padding-bottom: var(--space-7);
+    border-bottom: 1px solid var(--line);
+  }
+  .popular[hidden] {
+    display: none;
+  }
+  .subhead {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+  .subhead h3 {
+    font-size: var(--text-lg);
+    color: var(--fg);
+  }
+  .subhead-note {
     font-size: var(--text-xs);
     color: var(--fg-muted);
-    margin-top: var(--space-4);
   }
+
+  /* Grouped sections */
+  .groups {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-7);
+    margin-top: var(--space-7);
+  }
+  .group-block[hidden] {
+    display: none;
+  }
+  .group-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--space-2) var(--space-4);
+  }
+  .group-title-row {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+  .group-icon {
+    width: 28px;
+    height: 28px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--radius-sm);
+    background: color-mix(in srgb, var(--accent) 12%, var(--c-ink));
+    border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
+    color: var(--accent);
+    flex: none;
+  }
+  .group-head h3 {
+    font-size: var(--text-lg);
+    color: var(--fg);
+  }
+  .group-count {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--fg-muted);
+    padding: 0.08rem 0.5rem;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--c-ink);
+  }
+  .group-blurb {
+    font-size: var(--text-xs);
+    color: var(--fg-muted);
+  }
+
+  /* 4-column desktop grid eliminates card name truncation */
   .tiles {
     list-style: none;
     margin: var(--space-4) 0 0;
     padding: 0;
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-    gap: var(--space-2);
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: var(--space-3);
+  }
+  @media (max-width: 1080px) {
+    .tiles {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+  @media (max-width: 760px) {
+    .tiles {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (max-width: 480px) {
+    .tiles {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  .tile[hidden] {
+    display: none;
   }
   .tile a {
     display: flex;
-    align-items: center;
-    gap: var(--space-3);
-    padding: var(--space-3);
-    background: var(--surface);
+    flex-direction: column;
+    gap: 0.45rem;
+    padding: var(--space-4);
+    background: var(--c-ink);
     border: 1px solid var(--line);
     border-radius: var(--radius);
     color: var(--fg);
@@ -325,108 +848,364 @@ const filterData = JSON.stringify(
     height: 100%;
     box-sizing: border-box;
     min-width: 0;
+    transition:
+      border-color 0.15s ease,
+      background-color 0.15s ease;
+  }
+  .tile--popular a {
+    border-color: color-mix(in srgb, var(--accent) 26%, var(--line));
+    background:
+      radial-gradient(90% 60% at 100% 0%, rgb(45 212 191 / 0.06), transparent 70%),
+      var(--c-ink);
   }
   .tile a:hover,
   .tile a:focus-visible {
     border-color: var(--accent);
+    background: var(--surface);
   }
   .tile a:focus-visible {
     outline: 2px solid var(--focus);
     outline-offset: -2px;
   }
-  .mono {
-    width: 28px;
-    height: 28px;
+  .tile-top {
     display: flex;
-    align-items: center;
-    justify-content: center;
-    flex: none;
-    border-radius: var(--radius-sm);
-    background: var(--surface-2);
-    color: var(--accent);
-    font-weight: 600;
-    font-size: var(--text-sm);
-  }
-  .text {
-    min-width: 0;
-    display: grid;
-    gap: 2px;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--space-2);
   }
   .name {
     font-size: var(--text-sm);
-    white-space: nowrap;
+    font-weight: 600;
+    line-height: 1.3;
+    color: var(--fg);
+  }
+  .arrow {
+    color: var(--fg-muted);
+    font-size: var(--text-xs);
+    opacity: 0.45;
+    flex: none;
+    transition:
+      transform 0.15s ease,
+      color 0.15s ease,
+      opacity 0.15s ease;
+  }
+  .tile a:hover .arrow,
+  .tile a:focus-visible .arrow {
+    color: var(--accent);
+    opacity: 1;
+    transform: translateX(2px);
+  }
+  .desc {
+    font-size: var(--text-xs);
+    line-height: 1.45;
+    color: var(--fg-muted);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
     overflow: hidden;
-    text-overflow: ellipsis;
   }
   .langs {
     display: flex;
     flex-wrap: wrap;
-    gap: 4px;
+    gap: 0.35rem;
+    margin-top: auto;
+    padding-top: 0.25rem;
   }
   .lang {
     font-family: var(--font-mono);
     font-size: 11px;
+    line-height: 1.5;
     color: var(--fg-muted);
     border: 1px solid var(--line);
     border-radius: 999px;
-    padding: 0 6px;
+    padding: 0 0.45rem;
   }
+  .lang--any {
+    border-style: dashed;
+    opacity: 0.8;
+  }
+
+  .migration-matches,
   .any-language {
     margin-top: var(--space-7);
+    padding-top: var(--space-6);
+    border-top: 1px solid var(--line);
   }
-  .any-language h3 {
-    font-size: var(--text-lg);
-  }
-  .any-language p {
-    color: var(--fg-muted);
-    font-size: var(--text-sm);
+  .migration-matches[hidden],
+  .any-language[hidden] {
+    display: none;
   }
   .empty {
     margin-top: var(--space-6);
     color: var(--fg-muted);
   }
-  .actions {
+
+  /* Dedicated migration callout band */
+  .migration-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-4);
     margin-top: var(--space-6);
+  }
+  @media (max-width: 760px) {
+    .migration-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  .migration-card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    padding: var(--space-5);
+    border-radius: var(--radius-lg);
+    border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
+    background:
+      radial-gradient(80% 70% at 100% 0%, rgb(45 212 191 / 0.08), transparent 72%),
+      var(--surface);
+    color: var(--fg);
+    text-decoration: none;
+    transition: border-color 0.15s ease;
+  }
+  .migration-card:hover,
+  .migration-card:focus-visible {
+    border-color: var(--accent);
+  }
+  .migration-card:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+  .migration-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+  .migration-top h3 {
+    font-size: var(--text-lg);
+    color: var(--fg);
+  }
+  .migration-top .langs {
+    margin-top: 0;
+    padding-top: 0;
+  }
+  .migration-desc {
+    font-size: var(--text-sm);
+    color: var(--fg-muted);
+  }
+  .migration-cta {
+    margin-top: auto;
+    font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--accent);
+  }
+
+  /* OpenTelemetry teal band */
+  .otel-band {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: var(--space-6);
+  }
+  .otel-side {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-4);
+  }
+  @media (min-width: 960px) {
+    .otel-side {
+      align-items: flex-end;
+    }
+  }
+  .otel-endpoints {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+  .endpoint-chip {
+    font-size: var(--text-xs);
+    color: var(--fg-muted);
+    padding: 0.25rem 0.65rem;
+    border-radius: 999px;
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
+  }
+  .endpoint-chip code {
+    font-family: var(--font-mono);
+    color: var(--fg);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .copy-btn,
+    .search,
+    .reset-btn,
+    .chip,
+    .tile a,
+    .arrow,
+    .migration-card {
+      transition: none;
+    }
   }
 </style>
 
 <script>
   import { type FilterItem, filterIntegrations } from "../marketing/lib/integrations-filter.mjs";
 
+  // Wire hero snippet Copy buttons.
+  const snippetRoot = document.querySelector<HTMLElement>("[data-setup-snippets]");
+  const snippetStatus = snippetRoot?.querySelector<HTMLElement>("[data-snippet-status]");
+  const copyTimers = new WeakMap<HTMLButtonElement, number>();
+
+  async function writeClipboard(text: string): Promise<boolean> {
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch {
+        // Fall through to execCommand fallback below.
+      }
+    }
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.left = "-9999px";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    let ok = false;
+    try {
+      ok = document.execCommand("copy");
+    } catch {
+      ok = false;
+    }
+    area.remove();
+    return ok;
+  }
+
+  for (const button of document.querySelectorAll<HTMLButtonElement>("[data-snippet-copy]")) {
+    button.addEventListener("click", async () => {
+      const text = button.dataset.snippetCopy ?? "";
+      const ok = await writeClipboard(text);
+      button.textContent = ok ? "✓ Copied" : "Copy failed";
+      if (ok) {
+        button.dataset.copied = "true";
+      } else {
+        delete button.dataset.copied;
+      }
+      if (snippetStatus) {
+        snippetStatus.textContent = "";
+        window.setTimeout(() => {
+          snippetStatus.textContent = ok ? "Copied snippet" : "Could not copy snippet";
+        }, 50);
+      }
+      window.clearTimeout(copyTimers.get(button));
+      copyTimers.set(
+        button,
+        window.setTimeout(() => {
+          button.textContent = "Copy";
+          delete button.dataset.copied;
+        }, 1800),
+      );
+    });
+  }
+
+  // Wire directory filtering.
   const controls = document.querySelector<HTMLElement>("[data-directory-controls]");
   const search = document.querySelector<HTMLInputElement>("#integration-search");
   const data = document.querySelector<HTMLScriptElement>("#integrations-data");
+  const migrationData = document.querySelector<HTMLScriptElement>("#migrations-data");
+  const popular = document.querySelector<HTMLElement>("[data-popular-section]");
+  const groupsWrap = document.querySelector<HTMLElement>("[data-directory-groups]");
+  const migrationBlock = document.querySelector<HTMLElement>("[data-migration-matches]");
+  const migrationCount = document.querySelector<HTMLElement>("[data-migration-count]");
   const strip = document.querySelector<HTMLElement>("[data-any-language]");
+  const anyCount = document.querySelector<HTMLElement>("[data-any-count]");
   const empty = document.querySelector<HTMLElement>("[data-directory-empty]");
   const count = document.querySelector<HTMLElement>("[data-directory-count]");
+  const resetBtn = document.querySelector<HTMLButtonElement>("[data-directory-reset]");
 
-  if (controls && search && data && strip && empty && count) {
+  if (controls && search && data && groupsWrap && strip && empty && count) {
     const items: FilterItem[] = JSON.parse(data.textContent ?? "[]");
-    const mainTiles = Array.from(document.querySelectorAll<HTMLElement>("[data-directory-grid] > li"));
+    const migrations: FilterItem[] = JSON.parse(migrationData?.textContent ?? "[]");
+    const groupBlocks = Array.from(groupsWrap.querySelectorAll<HTMLElement>("[data-group-block]")).map(
+      (block) => ({
+        block,
+        countEl: block.querySelector<HTMLElement>("[data-group-count]"),
+        tiles: Array.from(block.querySelectorAll<HTMLElement>("li[data-index]")),
+      }),
+    );
+    const migrationTiles = Array.from(
+      migrationBlock?.querySelectorAll<HTMLElement>("li[data-migration-index]") ?? [],
+    );
     const stripTiles = Array.from(strip.querySelectorAll<HTMLElement>("li[data-index]"));
     let group: string | null = null;
     let language = "any";
 
     const render = () => {
-      const { matched, anyLanguage } = filterIntegrations(items, { group, language, query: search.value });
+      const query = search.value;
+      const isFiltered = group !== null || language !== "any" || query.trim() !== "";
+      if (popular) popular.hidden = isFiltered;
+      if (resetBtn) resetBtn.hidden = !isFiltered;
+
+      const { matched, anyLanguage } = filterIntegrations(items, { group, language, query });
       const shown = new Set(matched);
       const shownAny = new Set(anyLanguage);
-      for (const tile of mainTiles) tile.hidden = !shown.has(Number(tile.dataset.index));
+
+      for (const entry of groupBlocks) {
+        let visible = 0;
+        for (const tile of entry.tiles) {
+          const keep = shown.has(Number(tile.dataset.index));
+          tile.hidden = !keep;
+          if (keep) visible += 1;
+        }
+        entry.block.hidden = visible === 0;
+        if (entry.countEl) entry.countEl.textContent = String(visible);
+      }
+
+      // Surface matching migration guides when searching without a category filter.
+      let migrationMatched = 0;
+      if (migrationBlock && query.trim() !== "" && group === null) {
+        const migResult = filterIntegrations(migrations, { group: null, language, query });
+        const shownMig = new Set([...migResult.matched, ...migResult.anyLanguage]);
+        for (const tile of migrationTiles) {
+          const keep = shownMig.has(Number(tile.dataset.migrationIndex));
+          tile.hidden = !keep;
+          if (keep) migrationMatched += 1;
+        }
+        migrationBlock.hidden = migrationMatched === 0;
+        if (migrationCount) migrationCount.textContent = String(migrationMatched);
+      } else if (migrationBlock) {
+        migrationBlock.hidden = true;
+      }
+
       for (const tile of stripTiles) tile.hidden = !shownAny.has(Number(tile.dataset.index));
       strip.hidden = anyLanguage.length === 0;
-      const total = matched.length + anyLanguage.length;
+      if (anyCount) anyCount.textContent = String(anyLanguage.length);
+
+      const total = matched.length + anyLanguage.length + migrationMatched;
       empty.hidden = total > 0;
-      count.textContent = `${total} of ${items.length} shown`;
+      count.textContent =
+        migrationMatched > 0
+          ? `${total} shown`
+          : `${matched.length + anyLanguage.length} of ${items.length} shown`;
+    };
+
+    const setPressed = (attribute: string, value: string) => {
+      for (const chip of controls.querySelectorAll<HTMLButtonElement>(`[${attribute}]`)) {
+        chip.setAttribute("aria-pressed", chip.getAttribute(attribute) === value ? "true" : "false");
+      }
     };
 
     // Each chip group is a radio-like set: the clicked chip is pressed, its siblings are not.
     const wire = (attribute: string, select: (value: string) => void) => {
       for (const chip of controls.querySelectorAll<HTMLButtonElement>(`[${attribute}]`)) {
         chip.addEventListener("click", () => {
-          select(chip.getAttribute(attribute) ?? "");
-          for (const sibling of chip.parentElement?.querySelectorAll<HTMLButtonElement>(`[${attribute}]`) ?? []) {
-            sibling.setAttribute("aria-pressed", sibling === chip ? "true" : "false");
-          }
+          const value = chip.getAttribute(attribute) ?? "";
+          select(value);
+          setPressed(attribute, value);
           render();
         });
       }
@@ -438,6 +1217,16 @@ const filterData = JSON.stringify(
       language = value;
     });
     search.addEventListener("input", render);
+
+    resetBtn?.addEventListener("click", () => {
+      group = null;
+      language = "any";
+      search.value = "";
+      setPressed("data-group-chip", "");
+      setPressed("data-language-chip", "any");
+      render();
+      search.focus();
+    });
 
     controls.hidden = false;
     render();
