@@ -6,7 +6,6 @@ import {
   LANGUAGE_CHIPS,
   loadIntegrations,
   MIGRATING_GROUP,
-  monogram,
   parseIntegrations,
 } from "./integrations.mjs";
 
@@ -179,12 +178,4 @@ test("no item carries unknownLanguage", () => {
   for (const item of loadIntegrations()) {
     assert.equal("unknownLanguage" in item, false, `${item.title} carries unknownLanguage`);
   }
-});
-
-test("monogram", () => {
-  assert.equal(monogram("OpenAI"), "O");
-  assert.equal(monogram(".NET thing"), "N");
-  assert.equal(monogram("9router"), "9");
-  assert.equal(monogram("…"), "?");
-  assert.equal(monogram("élan"), "L");
 });

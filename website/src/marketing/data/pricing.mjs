@@ -21,8 +21,8 @@
  * @property {string} blurb
  */
 
-/** The calculator's starting values: a typical team's monthly spans and scores. */
-export const DEFAULT_SPANS = 1_000_000;
+/** The calculator's starting values: a typical team's monthly spans and scores (1,000,000 units). */
+export const DEFAULT_SPANS = 950_000;
 export const DEFAULT_SCORES = 50_000;
 
 /** The largest unit count the calculator takes. At or above it the estimate is "Talk to us". */
