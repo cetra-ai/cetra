@@ -1279,7 +1279,8 @@ impl CetraFileMeta {
                     hint.compact_trigram_bloom
                         .as_ref()
                         .map_or(0, |b| b.as_bytes().len()),
-                );
+                )
+                .saturating_add(hint.inline_toc.as_ref().map_or(0, Bytes::len));
         }
         if let Some(ref ipc) = self.schema_meta.arrow_schema_ipc {
             total = total.saturating_add(ipc.len());

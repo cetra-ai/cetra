@@ -5,6 +5,8 @@ use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 
+use bytes::Bytes;
+
 use crate::FormatError;
 use crate::simd::bitpack::{zigzag_decode_i64, zigzag_encode_i64};
 use crate::simd::trigram::{MIN_TRIGRAM_BLOOM_BYTES, TrigramBloom};
@@ -120,8 +122,17 @@ pub const FLAG_HOT_TAIL_ZSTD: u16 = 0x0400;
 pub const FLAG_HAS_PACK_HINTS: u16 = 0x0800;
 /// Maximum byte size of an optional folded pack trigram bloom embedded in [`ExternalPackHint`].
 pub const MAX_PACK_HINT_BLOOM_BYTES: usize = 4 * 1024;
+/// Maximum `.ctpk` stored TOC + postscript size (`32 KiB`) that may be inlined inside an
+/// [`ExternalPackHint`] (only when `ts03_len == 0 && dict_len == 0`).
+pub const MAX_PACK_HINT_INLINE_TOC_BYTES: usize = 32 * 1024;
+/// Maximum compressed `.cetra` Hot Tail size (`160 KiB`) when inlining `.ctpk` TOCs in
+/// [`ExternalPackHint`], keeping cold open strictly within `DEFAULT_TAIL_HINT` (`192 KiB`).
+#[cfg(feature = "write")]
+pub(crate) const MAX_HOT_TAIL_WITH_INLINE_TOC_BYTES: usize = 160 * 1024;
 /// Bitmask in [`ExternalPackHint`] serialized `flags` byte: pack has a non-empty `EdgeTable`.
 const PACK_HINT_FLAG_HAS_EDGES: u8 = 0x01;
+/// Bitmask in [`ExternalPackHint`] serialized `flags` byte: entry carries an inlined `.ctpk` TOC + postscript.
+const PACK_HINT_FLAG_HAS_INLINE_TOC: u8 = 0x02;
 /// Fixed serialized header bytes per [`ExternalPackHint`] entry before optional bloom bytes.
 const PACK_HINT_FIXED_LEN: usize = 43;
 /// Mask of all recognized `.cetra` file flags in v1.
@@ -2778,6 +2789,9 @@ pub struct ExternalPackHint {
     pub has_edges: bool,
     /// Optional folded compact trigram bloom filter (`<= MAX_PACK_HINT_BLOOM_BYTES`).
     pub compact_trigram_bloom: Option<TrigramBloom>,
+    /// Optional inlined `.ctpk` trailer (`toc_stored || postscript`, `<= 32 KiB`) emitted when
+    /// `ts03_len == 0 && dict_len == 0` and the `.cetra` compressed Hot Tail remains `<= 160 KiB`.
+    pub inline_toc: Option<Bytes>,
 }
 
 impl fmt::Debug for ExternalPackHint {
@@ -2798,6 +2812,10 @@ impl fmt::Debug for ExternalPackHint {
                     .as_ref()
                     .map(|b| b.as_bytes().len()),
             )
+            .field(
+                "inline_toc_bytes",
+                &self.inline_toc.as_ref().map(Bytes::len),
+            )
             .finish()
     }
 }
@@ -2816,11 +2834,12 @@ impl ExternalPackHint {
             dict_len: stats.dict_section_bytes,
             has_edges: stats.edge_table_bytes > 0,
             compact_trigram_bloom: stats.compact_trigram_bloom.clone(),
+            inline_toc: stats.inline_toc.clone(),
         }
     }
 }
 
-fn validate_external_pack_hint(hint: &ExternalPackHint) -> Result<(), FormatError> {
+pub(crate) fn validate_external_pack_hint(hint: &ExternalPackHint) -> Result<(), FormatError> {
     if (hint.toc_stored_len as usize) < PACK_POSTSCRIPT_LEN {
         return Err(FormatError::Corrupt {
             reason: "pack hint toc_stored_len smaller than PACK_POSTSCRIPT_LEN",
@@ -2902,6 +2921,18 @@ fn validate_external_pack_hint(hint: &ExternalPackHint) -> Result<(), FormatErro
         {
             return Err(FormatError::Corrupt {
                 reason: "invalid pack hint compact_trigram_bloom length",
+            });
+        }
+    }
+    if let Some(ref toc) = hint.inline_toc {
+        if toc.len() > MAX_PACK_HINT_INLINE_TOC_BYTES {
+            return Err(FormatError::BoundsExceeded {
+                reason: "pack hint inline_toc exceeds MAX_PACK_HINT_INLINE_TOC_BYTES",
+            });
+        }
+        if hint.ts03_len != 0 || hint.dict_len != 0 || toc.len() != hint.toc_stored_len as usize {
+            return Err(FormatError::Corrupt {
+                reason: "pack hint inline_toc requires ts03_len == 0, dict_len == 0, and len == toc_stored_len",
             });
         }
     }
@@ -3224,11 +3255,13 @@ pub fn encode_schema(meta: &FileSchemaMeta) -> Result<Vec<u8>, FormatError> {
             out.extend_from_slice(&hint.ts03_len.to_le_bytes());
             out.extend_from_slice(&hint.dict_off.to_le_bytes());
             out.extend_from_slice(&hint.dict_len.to_le_bytes());
-            let hint_flags = if hint.has_edges {
-                PACK_HINT_FLAG_HAS_EDGES
-            } else {
-                0u8
-            };
+            let mut hint_flags = 0u8;
+            if hint.has_edges {
+                hint_flags |= PACK_HINT_FLAG_HAS_EDGES;
+            }
+            if hint.inline_toc.is_some() {
+                hint_flags |= PACK_HINT_FLAG_HAS_INLINE_TOC;
+            }
             out.push(hint_flags);
             if let Some(ref bloom) = hint.compact_trigram_bloom {
                 let bloom_bytes = bloom.as_bytes();
@@ -3240,6 +3273,14 @@ pub fn encode_schema(meta: &FileSchemaMeta) -> Result<Vec<u8>, FormatError> {
                 out.extend_from_slice(bloom_bytes);
             } else {
                 out.extend_from_slice(&0u16.to_le_bytes());
+            }
+            if let Some(ref toc) = hint.inline_toc {
+                let toc_len =
+                    u32::try_from(toc.len()).map_err(|_| FormatError::BoundsExceeded {
+                        reason: "pack hint inline_toc length exceeds u32::MAX",
+                    })?;
+                out.extend_from_slice(&toc_len.to_le_bytes());
+                out.extend_from_slice(toc);
             }
         }
     }
@@ -3640,7 +3681,7 @@ pub fn decode_schema_with_flags(
             let dict_off = cur.read_u64()?;
             let dict_len = cur.read_u32()?;
             let hint_flags = cur.read_u8()?;
-            if (hint_flags & !PACK_HINT_FLAG_HAS_EDGES) != 0 {
+            if (hint_flags & !(PACK_HINT_FLAG_HAS_EDGES | PACK_HINT_FLAG_HAS_INLINE_TOC)) != 0 {
                 return Err(FormatError::Corrupt {
                     reason: "unknown ExternalPackHint flags",
                 });
@@ -3664,6 +3705,22 @@ pub fn decode_schema_with_flags(
                 let bloom_bytes = cur.read_exact(bloom_len)?.to_vec();
                 Some(TrigramBloom::from_bytes(bloom_bytes)?)
             };
+            let inline_toc = if (hint_flags & PACK_HINT_FLAG_HAS_INLINE_TOC) != 0 {
+                let inline_len = cur.read_u32()? as usize;
+                if inline_len > MAX_PACK_HINT_INLINE_TOC_BYTES {
+                    return Err(FormatError::BoundsExceeded {
+                        reason: "pack hint inline_toc exceeds MAX_PACK_HINT_INLINE_TOC_BYTES",
+                    });
+                }
+                if inline_len == 0 {
+                    return Err(FormatError::Corrupt {
+                        reason: "empty pack hint inline_toc with flag set",
+                    });
+                }
+                Some(Bytes::copy_from_slice(cur.read_exact(inline_len)?))
+            } else {
+                None
+            };
             let hint = ExternalPackHint {
                 file_len,
                 toc_stored_len,
@@ -3674,6 +3731,7 @@ pub fn decode_schema_with_flags(
                 dict_len,
                 has_edges: (hint_flags & PACK_HINT_FLAG_HAS_EDGES) != 0,
                 compact_trigram_bloom,
+                inline_toc,
             };
             validate_external_pack_hint(&hint)?;
             hints.push(hint);
@@ -9070,6 +9128,7 @@ mod tests {
             dict_len: 11_808,
             has_edges: true,
             compact_trigram_bloom: Some(bloom_4k),
+            inline_toc: None,
         };
         let hint_no_bloom = ExternalPackHint {
             file_len: 50_000,
@@ -9081,6 +9140,7 @@ mod tests {
             dict_len: 0,
             has_edges: false,
             compact_trigram_bloom: None,
+            inline_toc: None,
         };
 
         let meta = FileSchemaMeta {
@@ -9170,7 +9230,7 @@ mod tests {
             };
 
         // 4. Unknown hint_flags bits rejected.
-        let bad_flags = build_raw_hint_schema(&hint_no_bloom, 0x02, &[], None);
+        let bad_flags = build_raw_hint_schema(&hint_no_bloom, 0x04, &[], None);
         assert!(matches!(
             decode_schema_with_flags(&bad_flags, FLAG_HAS_PACK_REFS | FLAG_HAS_PACK_HINTS),
             Err(FormatError::Corrupt { .. })
@@ -9296,6 +9356,166 @@ mod tests {
         let truncated = &valid_single_wire[..valid_single_wire.len() - 1];
         assert!(matches!(
             decode_schema_with_flags(truncated, FLAG_HAS_PACK_REFS | FLAG_HAS_PACK_HINTS),
+            Err(FormatError::Corrupt { .. })
+        ));
+    }
+
+    #[test]
+    fn external_pack_hint_inline_toc_roundtrip_and_validation() {
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("ts", PhysicalType::Int64, false),
+            FormatField::new("body", PhysicalType::Utf8, true),
+        ])
+        .unwrap();
+        let toc_len = PACK_POSTSCRIPT_LEN + 64;
+        let inline_bytes = Bytes::from(vec![0xABu8; toc_len]);
+        let hint_with_inline = ExternalPackHint {
+            file_len: 50_000,
+            toc_stored_len: toc_len as u32,
+            chunk_count: 16,
+            ts03_off: 0,
+            ts03_len: 0,
+            dict_off: 0,
+            dict_len: 0,
+            has_edges: false,
+            compact_trigram_bloom: None,
+            inline_toc: Some(inline_bytes.clone()),
+        };
+        let hint_without_inline = ExternalPackHint {
+            inline_toc: None,
+            ..hint_with_inline.clone()
+        };
+
+        let make_meta = |hint: ExternalPackHint| FileSchemaMeta {
+            sort_cols: vec![0],
+            pack_ids: vec![[0x11; 16]],
+            schema: Arc::clone(&schema),
+            locality_groups: vec![LocalityGroup::Core, LocalityGroup::ExternalPayload],
+            shredded_maps: Vec::new(),
+            embedded_pack: None,
+            pack_paths: Vec::new(),
+            arrow_schema_ipc: None,
+            shredded_structs: Vec::new(),
+            pack_hints: vec![hint],
+        };
+
+        // (a) Roundtrip with inline_toc: Some(...) and privacy-safe Debug output.
+        let meta_inline = make_meta(hint_with_inline.clone());
+        let encoded_inline = encode_schema(&meta_inline).unwrap();
+        let decoded_inline =
+            decode_schema_with_flags(&encoded_inline, FLAG_HAS_PACK_REFS | FLAG_HAS_PACK_HINTS)
+                .unwrap();
+        assert_eq!(decoded_inline, meta_inline);
+        let dbg = format!("{hint_with_inline:?}");
+        assert!(dbg.contains(&format!("inline_toc_bytes: Some({toc_len})")));
+        assert!(!dbg.contains("171"));
+
+        // (b) Wire size is unchanged (+0 bytes beyond fixed PACK_HINT_FIXED_LEN) when inline_toc: None.
+        let base_meta = FileSchemaMeta {
+            pack_hints: Vec::new(),
+            ..make_meta(hint_without_inline.clone())
+        };
+        let base_len = encode_schema(&base_meta).unwrap().len();
+        let encoded_no_inline = encode_schema(&make_meta(hint_without_inline.clone())).unwrap();
+        assert_eq!(encoded_no_inline.len(), base_len + PACK_HINT_FIXED_LEN);
+        assert_eq!(encoded_inline.len(), encoded_no_inline.len() + 4 + toc_len);
+
+        // Helper to build raw single-hint wire bytes bypassing encode_schema validation.
+        let base_bytes = encode_schema(&base_meta).unwrap();
+        let build_raw_inline = |h: &ExternalPackHint,
+                                hint_flags: u8,
+                                raw_inline: Option<&[u8]>,
+                                len_override: Option<u32>| {
+            let mut buf = base_bytes.clone();
+            buf.extend_from_slice(&h.file_len.to_le_bytes());
+            buf.extend_from_slice(&h.toc_stored_len.to_le_bytes());
+            buf.extend_from_slice(&h.chunk_count.to_le_bytes());
+            buf.extend_from_slice(&h.ts03_off.to_le_bytes());
+            buf.extend_from_slice(&h.ts03_len.to_le_bytes());
+            buf.extend_from_slice(&h.dict_off.to_le_bytes());
+            buf.extend_from_slice(&h.dict_len.to_le_bytes());
+            buf.push(hint_flags);
+            buf.extend_from_slice(&0u16.to_le_bytes()); // bloom_len = 0
+            if let Some(bytes) = raw_inline {
+                let len = len_override.unwrap_or(bytes.len() as u32);
+                buf.extend_from_slice(&len.to_le_bytes());
+                buf.extend_from_slice(bytes);
+            } else if let Some(len) = len_override {
+                buf.extend_from_slice(&len.to_le_bytes());
+            }
+            buf
+        };
+
+        // (c) Decode rejects inline_len > MAX_PACK_HINT_INLINE_TOC_BYTES with BoundsExceeded.
+        let oversized = vec![0u8; MAX_PACK_HINT_INLINE_TOC_BYTES + 1];
+        let wire_oversized = build_raw_inline(
+            &hint_without_inline,
+            PACK_HINT_FLAG_HAS_INLINE_TOC,
+            Some(&oversized),
+            None,
+        );
+        assert!(matches!(
+            decode_schema_with_flags(&wire_oversized, FLAG_HAS_PACK_REFS | FLAG_HAS_PACK_HINTS),
+            Err(FormatError::BoundsExceeded { .. })
+        ));
+
+        // (d) Decode rejects PACK_HINT_FLAG_HAS_INLINE_TOC with inline_len == 0 as Corrupt.
+        let wire_empty = build_raw_inline(
+            &hint_without_inline,
+            PACK_HINT_FLAG_HAS_INLINE_TOC,
+            None,
+            Some(0),
+        );
+        assert!(matches!(
+            decode_schema_with_flags(&wire_empty, FLAG_HAS_PACK_REFS | FLAG_HAS_PACK_HINTS),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // (e) Decode rejects inline_toc: Some(...) with ts03_len > 0, dict_len > 0, or inline_len != toc_stored_len as Corrupt.
+        let bad_ts03 = ExternalPackHint {
+            ts03_off: PACK_HEADER_LEN as u64,
+            ts03_len: 64,
+            ..hint_with_inline.clone()
+        };
+        let wire_ts03 = build_raw_inline(
+            &bad_ts03,
+            PACK_HINT_FLAG_HAS_INLINE_TOC,
+            Some(&inline_bytes),
+            None,
+        );
+        assert!(matches!(
+            decode_schema_with_flags(&wire_ts03, FLAG_HAS_PACK_REFS | FLAG_HAS_PACK_HINTS),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        let bad_dict = ExternalPackHint {
+            dict_off: PACK_HEADER_LEN as u64,
+            dict_len: 64,
+            ..hint_with_inline.clone()
+        };
+        let wire_dict = build_raw_inline(
+            &bad_dict,
+            PACK_HINT_FLAG_HAS_INLINE_TOC,
+            Some(&inline_bytes),
+            None,
+        );
+        assert!(matches!(
+            decode_schema_with_flags(&wire_dict, FLAG_HAS_PACK_REFS | FLAG_HAS_PACK_HINTS),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        let bad_len_mismatch = ExternalPackHint {
+            toc_stored_len: (toc_len + 16) as u32,
+            ..hint_with_inline
+        };
+        let wire_mismatch = build_raw_inline(
+            &bad_len_mismatch,
+            PACK_HINT_FLAG_HAS_INLINE_TOC,
+            Some(&inline_bytes),
+            None,
+        );
+        assert!(matches!(
+            decode_schema_with_flags(&wire_mismatch, FLAG_HAS_PACK_REFS | FLAG_HAS_PACK_HINTS),
             Err(FormatError::Corrupt { .. })
         ));
     }

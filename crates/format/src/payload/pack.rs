@@ -30,31 +30,28 @@ use crate::format::MAX_PACK_FRAMES;
 #[cfg(feature = "write")]
 use crate::format::MAX_ROW_PAYLOAD_BYTES;
 #[cfg(feature = "write")]
-use crate::format::PACK_FLAG_HAS_POSTING;
-#[cfg(feature = "write")]
-use crate::format::PACK_FLAG_HAS_TRIGRAM;
-#[cfg(feature = "write")]
 use crate::format::PACK_FRAME_MAGIC;
 #[cfg(any(feature = "write", test))]
 use crate::format::encode_pack_toc_soa;
 #[cfg(feature = "write")]
 use crate::format::pack_frame_crc;
 use crate::format::{
-    ChunkLoc, Codec, FrameEntry, MAX_BATCH_DECODED_BYTES, MAX_BLOCK_RAW_BYTES, MAX_BLOOM_BYTES,
-    MAX_EDGE_ENTRY_RAW_BYTES, MAX_FRAME_RAW_BYTES, MAX_HOT_TAIL_BYTES, MAX_PACK_DICT_BYTES,
-    MAX_POSTING_BUCKET_STORED_BYTES, MAX_POSTING_BUCKETS, MAX_POSTING_INDEX_BYTES, PACK_EDGE_LEN,
-    PACK_FLAG_HAS_DICT, PACK_FLAG_TOC_LZ4, PACK_FLAG_TOC_ZSTD, PACK_FRAME_FLAG_USES_DICT,
+    ChunkLoc, Codec, ExternalPackHint, FrameEntry, MAX_BATCH_DECODED_BYTES, MAX_BLOCK_RAW_BYTES,
+    MAX_BLOOM_BYTES, MAX_EDGE_ENTRY_RAW_BYTES, MAX_FRAME_RAW_BYTES, MAX_HOT_TAIL_BYTES,
+    MAX_PACK_DICT_BYTES, MAX_POSTING_BUCKET_STORED_BYTES, MAX_POSTING_BUCKETS,
+    MAX_POSTING_INDEX_BYTES, PACK_EDGE_LEN, PACK_FLAG_HAS_DICT, PACK_FLAG_HAS_POSTING,
+    PACK_FLAG_HAS_TRIGRAM, PACK_FLAG_TOC_LZ4, PACK_FLAG_TOC_ZSTD, PACK_FRAME_FLAG_USES_DICT,
     PACK_FRAME_HEADER_LEN, PACK_HEADER_LEN, PACK_POSTSCRIPT_LEN, PACK_TRIGRAM_V3_MAGIC,
     PackDecoderDict, PackFrameDecompressor, PackHeader, PackPostscript, STATIC_PACK_FLAGS,
     decode_pack_toc_soa, decompress_checked, decompress_verified_pack_frame_with_decompressor,
     max_edge_table_frames, max_edge_table_stored_bytes, read_framed_pack_frame,
-    verify_pack_frame_matches_entry,
+    validate_external_pack_hint, verify_pack_frame_matches_entry,
 };
 #[cfg(feature = "write")]
 use crate::format::{
-    FramedWriteInfo, MAX_PACK_HINT_BLOOM_BYTES, PackDictCompressor, PackEncoderDict,
-    compress_guarded, write_framed_pack_frame, write_framed_pack_frame_with_compressor_min_savings,
-    write_framed_pack_frame_with_limit,
+    FramedWriteInfo, MAX_PACK_HINT_BLOOM_BYTES, MAX_PACK_HINT_INLINE_TOC_BYTES, PackDictCompressor,
+    PackEncoderDict, compress_guarded, write_framed_pack_frame,
+    write_framed_pack_frame_with_compressor_min_savings, write_framed_pack_frame_with_limit,
 };
 #[cfg(test)]
 use crate::format::{read_framed_pack_frame_with_decompressor, read_framed_pack_frame_with_dict};
@@ -311,6 +308,9 @@ pub struct PackWriteStats {
     pub toc_stored_bytes: u32,
     /// Compact folded pack trigram bloom filter (`<= 4 KiB`) when `TS03` pack bloom is present.
     pub compact_trigram_bloom: Option<TrigramBloom>,
+    /// Inlined `.ctpk` trailer (`toc_stored || postscript`) when `trigram_section_bytes == 0`,
+    /// `dict_section_bytes == 0`, and `toc_stored_bytes <= MAX_PACK_HINT_INLINE_TOC_BYTES`.
+    pub inline_toc: Option<Bytes>,
 }
 
 #[cfg(feature = "write")]
@@ -336,6 +336,10 @@ impl fmt::Debug for PackWriteStats {
                     .compact_trigram_bloom
                     .as_ref()
                     .map(|b| b.as_bytes().len()),
+            )
+            .field(
+                "inline_toc_bytes",
+                &self.inline_toc.as_ref().map(Bytes::len),
             )
             .finish()
     }
@@ -1854,6 +1858,18 @@ impl<W: Write> ChunkPackBuilder<W> {
         self.out.write_all(&toc_stored)?;
         self.out.write_all(&ps_bytes)?;
 
+        let inline_toc = if trigram_len == 0
+            && dict_len == 0
+            && (toc_stored_len as usize) <= MAX_PACK_HINT_INLINE_TOC_BYTES
+        {
+            let mut buf = bytes::BytesMut::with_capacity(toc_stored_len as usize);
+            buf.extend_from_slice(&toc_stored);
+            buf.extend_from_slice(&ps_bytes);
+            Some(buf.freeze())
+        } else {
+            None
+        };
+
         let total_bytes = cur_off.saturating_add(u64::from(toc_stored_len));
         self.out.flush()?;
 
@@ -1874,6 +1890,7 @@ impl<W: Write> ChunkPackBuilder<W> {
                 edge_table_bytes: edge_table_len,
                 toc_stored_bytes: toc_stored_len,
                 compact_trigram_bloom,
+                inline_toc,
             },
         ))
     }
@@ -2570,6 +2587,15 @@ impl PartialEq for PackToc {
 impl Eq for PackToc {}
 
 impl PackToc {
+    /// Hydrates a validated [`Arc<PackToc>`] from `hint.inline_toc` without reading the `.ctpk`
+    /// file. Returns `Ok(None)` when `hint.inline_toc` is `None`.
+    pub fn from_external_hint(
+        pack_id: [u8; 16],
+        hint: &ExternalPackHint,
+    ) -> Result<Option<Arc<Self>>, FormatError> {
+        Ok(opened_pack_toc_from_external_hint(pack_id, hint)?.map(|o| o.toc))
+    }
+
     /// Returns `true` iff `frames` partition `0..chunks.len()` contiguously.
     pub fn frames_contiguous(&self) -> bool {
         self.frames_contiguous
@@ -2964,6 +2990,51 @@ pub(crate) fn pack_open_finish(
         inline_trigram,
         inline_edge_table,
     })
+}
+
+/// Hydrates an [`OpenedPackToc`] directly from `hint.inline_toc` with zero `.ctpk` I/O.
+/// Returns `Ok(None)` when `hint.inline_toc` is `None`.
+/// Validates `hint`, TOC CRC-32C, frame/chunk bounds, and every postscript cross-field
+/// against `pack_id` and `hint`.
+pub(crate) fn opened_pack_toc_from_external_hint(
+    pack_id: [u8; 16],
+    hint: &ExternalPackHint,
+) -> Result<Option<OpenedPackToc>, FormatError> {
+    let Some(ref inline_toc) = hint.inline_toc else {
+        return Ok(None);
+    };
+    validate_external_pack_hint(hint)?;
+    let tail_start = hint.file_len - u64::from(hint.toc_stored_len);
+    let prefix = pack_open_prefix(hint.file_len, tail_start, inline_toc)?;
+    if prefix.body_range.is_some() {
+        return Err(FormatError::Corrupt {
+            reason: "inline pack TOC unexpectedly requires extra body range",
+        });
+    }
+    let ps = &prefix.ps;
+    if ps.pack_id != pack_id
+        || ps.toc_stored_len != hint.toc_stored_len
+        || ps.chunk_count != hint.chunk_count
+        || ps.trigram_off != hint.ts03_off
+        || ps.trigram_len != hint.ts03_len
+        || ps.dict_off != hint.dict_off
+        || ps.dict_len != hint.dict_len
+        || (ps.flags & (PACK_FLAG_HAS_DICT | PACK_FLAG_HAS_TRIGRAM | PACK_FLAG_HAS_POSTING)) != 0
+        || (ps.edge_table_len > 0) != hint.has_edges
+    {
+        return Err(FormatError::Corrupt {
+            reason: "inline pack TOC postscript disagrees with ExternalPackHint",
+        });
+    }
+    let opened = pack_open_finish(
+        &prefix,
+        hint.file_len,
+        false,
+        tail_start,
+        inline_toc.clone(),
+        None,
+    )?;
+    Ok(Some(opened))
 }
 
 /// The one sync driver of [`PackOpenMachine`] over a [`RangeReader`].
@@ -13383,5 +13454,110 @@ pub(crate) mod tests {
             let stepper_hits: Vec<usize> = stepper.into_bitmaps()[0].iter_ones().collect();
             assert_eq!(stepper_hits, expected_rows);
         }
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn pack_toc_from_external_hint_validates_crc_and_cross_fields() {
+        let pack_id = [0x44u8; 16];
+        let opts = PackWriteOptions {
+            codec: test_codec(),
+            zstd_level: 3,
+            target_frame_raw_bytes: 1024,
+            enable_trigram_skip: false,
+            posting_granularity: PackPostingGranularity::Frame,
+            max_frame_raw_bytes_cap: None,
+            compress_toc_lz4: true,
+            write_threads: 1,
+            emit_hash_table: false,
+        };
+        let mut builder = ChunkPackBuilder::new(pack_id, opts);
+        for i in 0..8u32 {
+            let payload = format!("unindexed-chunk-{i}-{}", "x".repeat(400));
+            builder.intern_chunk(payload.as_bytes()).unwrap();
+        }
+        let mut pack_bytes = Vec::new();
+        let pstats = builder.finish(&mut pack_bytes).unwrap();
+        assert_eq!(pstats.trigram_section_bytes, 0);
+        assert_eq!(pstats.dict_section_bytes, 0);
+        assert!(pstats.inline_toc.is_some());
+
+        let hint = ExternalPackHint::from_pack_stats(&pstats);
+        let opened_pack = ChunkPackReader::open(Arc::new(SliceReader::new(pack_bytes))).unwrap();
+        let expected_toc = opened_pack.toc_arc();
+        let hydrated = PackToc::from_external_hint(pack_id, &hint)
+            .unwrap()
+            .expect("inline_toc should hydrate PackToc");
+
+        assert_eq!(hydrated.postscript, expected_toc.postscript);
+        assert_eq!(hydrated.frames, expected_toc.frames);
+        assert_eq!(hydrated.chunks, expected_toc.chunks);
+        assert_eq!(hydrated.frames_contiguous, expected_toc.frames_contiguous);
+        assert_eq!(hydrated.min_chunk_raw_len, expected_toc.min_chunk_raw_len);
+        assert_eq!(hydrated.as_ref(), expected_toc.as_ref());
+
+        // None inline_toc returns Ok(None).
+        let no_inline = ExternalPackHint {
+            inline_toc: None,
+            ..hint.clone()
+        };
+        assert!(
+            PackToc::from_external_hint(pack_id, &no_inline)
+                .unwrap()
+                .is_none()
+        );
+
+        // 1. Flipped TOC body byte -> ChecksumMismatch.
+        let mut bad_crc_bytes = hint.inline_toc.as_ref().unwrap().to_vec();
+        bad_crc_bytes[0] ^= 0x01;
+        let bad_crc_hint = ExternalPackHint {
+            inline_toc: Some(Bytes::from(bad_crc_bytes)),
+            ..hint.clone()
+        };
+        assert!(matches!(
+            PackToc::from_external_hint(pack_id, &bad_crc_hint),
+            Err(FormatError::ChecksumMismatch { .. })
+        ));
+
+        // 2. Wrong pack_id -> Corrupt.
+        assert!(matches!(
+            PackToc::from_external_hint([0x99u8; 16], &hint),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // 3. Wrong chunk_count -> Corrupt.
+        let bad_chunks_hint = ExternalPackHint {
+            chunk_count: hint.chunk_count + 1,
+            ..hint.clone()
+        };
+        assert!(matches!(
+            PackToc::from_external_hint(pack_id, &bad_chunks_hint),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // 4. Wrong has_edges -> Corrupt.
+        let bad_edges_hint = ExternalPackHint {
+            has_edges: !hint.has_edges,
+            ..hint.clone()
+        };
+        assert!(matches!(
+            PackToc::from_external_hint(pack_id, &bad_edges_hint),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // 5. Forged PACK_FLAG_HAS_TRIGRAM bit in postscript -> Corrupt.
+        let mut forged_bytes = hint.inline_toc.as_ref().unwrap().to_vec();
+        let mut forged_ps = expected_toc.postscript;
+        forged_ps.flags |= PACK_FLAG_HAS_TRIGRAM;
+        let ps_off = forged_bytes.len() - PACK_POSTSCRIPT_LEN;
+        forged_bytes[ps_off..].copy_from_slice(&forged_ps.encode());
+        let forged_hint = ExternalPackHint {
+            inline_toc: Some(Bytes::from(forged_bytes)),
+            ..hint
+        };
+        assert!(matches!(
+            PackToc::from_external_hint(pack_id, &forged_hint),
+            Err(FormatError::Corrupt { .. })
+        ));
     }
 }

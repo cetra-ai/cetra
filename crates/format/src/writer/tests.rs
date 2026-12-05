@@ -6478,3 +6478,310 @@ fn owned_pack_emits_external_pack_hint_while_borrowed_and_empty_omit_it() {
     .unwrap();
     b_reader.verify_full().unwrap();
 }
+
+#[test]
+fn writer_owned_pack_inlines_small_unindexed_toc_and_respects_caps() {
+    use crate::format::{MAX_HOT_TAIL_WITH_INLINE_TOC_BYTES, MAX_PACK_HINT_INLINE_TOC_BYTES};
+    use crate::payload::posting::PackPostingGranularity;
+
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("id", PhysicalType::Utf8, false),
+        FormatField::new("body", PhysicalType::Utf8, true),
+    ])
+    .unwrap();
+    let make_batch = |n_rows: usize, payload_len: usize, prefix: &str| {
+        let ids: Vec<String> = (0..n_rows).map(|i| format!("{prefix}-id-{i:06}")).collect();
+        let id_refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let pad = "p".repeat(payload_len);
+        let bodies: Vec<String> = (0..n_rows)
+            .map(|i| format!("{prefix}-row-{i:06}-{pad}"))
+            .collect();
+        let body_refs: Vec<&str> = bodies.iter().map(String::as_str).collect();
+        DecodedBatch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(Utf8Buffer::try_from_slices(id_refs).unwrap()),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(Utf8Buffer::try_from_slices(body_refs).unwrap()),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+            ],
+            n_rows,
+        )
+        .unwrap()
+    };
+
+    let unindexed_pack_opts = PackWriteOptions {
+        enable_trigram_skip: false,
+        target_frame_raw_bytes: 1024,
+        ..PackWriteOptions::default()
+    };
+
+    // (a) Unindexed owned pack (enable_trigram_skip: false, no dict, TOC <= 32 KiB)
+    // emits hint.inline_toc.is_some(), hot_tail_len <= 160 KiB, and memory_bytes() reflects it.
+    let small_batch = make_batch(8, 1_500, "small");
+    let pack_id_a = [0x51u8; 16];
+    let mut opts_a = WriteOptions::new(WriteProfile::L1Compact);
+    opts_a.pack_mode = PackMode::External;
+    opts_a.payload_cols = vec!["body".to_owned()];
+    let pb_a = ChunkPackBuilder::new_streaming(
+        pack_id_a,
+        unindexed_pack_opts,
+        std::io::Cursor::new(Vec::new()),
+    )
+    .unwrap();
+    let mut writer_a = CetraWriter::new_with_owned_pack(
+        std::io::Cursor::new(Vec::new()),
+        Arc::clone(&schema),
+        opts_a.clone(),
+        Some(pb_a),
+    )
+    .unwrap();
+    writer_a.write_batch(&small_batch).unwrap();
+    let (cur_a, wstats_a, mut meta_a, pack_opt_a) = writer_a.finish_with_meta().unwrap();
+    let (pack_cur_a, pstats_a) = pack_opt_a.unwrap();
+    assert_eq!(pstats_a.trigram_section_bytes, 0);
+    assert_eq!(pstats_a.dict_section_bytes, 0);
+    let inline_toc_a = pstats_a
+        .inline_toc
+        .as_ref()
+        .expect("unindexed small pack must produce PackWriteStats::inline_toc");
+    assert!(inline_toc_a.len() <= MAX_PACK_HINT_INLINE_TOC_BYTES);
+    assert!(wstats_a.hot_tail_bytes as usize <= MAX_HOT_TAIL_WITH_INLINE_TOC_BYTES);
+    let hint_a = meta_a
+        .pack_hint(pack_id_a)
+        .expect("owned pack must emit ExternalPackHint")
+        .clone();
+    assert_eq!(hint_a.inline_toc.as_ref(), Some(inline_toc_a));
+
+    let mem_with_inline = meta_a.memory_bytes();
+    meta_a.schema_meta.pack_hints[0].inline_toc = None;
+    let mem_without_inline = meta_a.memory_bytes();
+    assert_eq!(mem_with_inline, mem_without_inline + inline_toc_a.len());
+
+    let mut resolver_a = InMemoryPackResolver::new();
+    resolver_a
+        .insert_bytes(pack_id_a, pack_cur_a.into_inner())
+        .unwrap();
+    let reader_a = CetraReader::open(
+        Arc::new(SliceReader::new(cur_a.into_inner())),
+        Some(Arc::new(resolver_a)),
+    )
+    .unwrap();
+    assert_eq!(reader_a.meta().pack_hint(pack_id_a), Some(&hint_a));
+    reader_a.verify_full().unwrap();
+
+    // (b) Indexed owned pack (ts03_len > 0) emits hint.inline_toc.is_none().
+    let pack_id_b = [0x52u8; 16];
+    let pb_b = ChunkPackBuilder::new_streaming(
+        pack_id_b,
+        PackWriteOptions {
+            enable_trigram_skip: true,
+            target_frame_raw_bytes: 1024,
+            ..PackWriteOptions::default()
+        },
+        std::io::Cursor::new(Vec::new()),
+    )
+    .unwrap();
+    let mut writer_b = CetraWriter::new_with_owned_pack(
+        std::io::Cursor::new(Vec::new()),
+        Arc::clone(&schema),
+        opts_a.clone(),
+        Some(pb_b),
+    )
+    .unwrap();
+    writer_b.write_batch(&small_batch).unwrap();
+    let (_cur_b, _wstats_b, meta_b, pack_opt_b) = writer_b.finish_with_meta().unwrap();
+    let (_pack_cur_b, pstats_b) = pack_opt_b.unwrap();
+    assert!(pstats_b.trigram_section_bytes > 0);
+    assert!(pstats_b.inline_toc.is_none());
+    assert!(
+        meta_b
+            .pack_hint(pack_id_b)
+            .expect("indexed pack emits hint")
+            .inline_toc
+            .is_none()
+    );
+
+    // (c1) Unindexed owned pack with toc_stored_bytes > MAX_PACK_HINT_INLINE_TOC_BYTES
+    // sets pstats.inline_toc.is_none() and hint.inline_toc.is_none().
+    let many_chunks_batch = make_batch(2_400, 1_100, "bigtoc");
+    let pack_id_c1 = [0x53u8; 16];
+    let pb_c1 = ChunkPackBuilder::new_streaming(
+        pack_id_c1,
+        PackWriteOptions {
+            codec: Codec::Lz4,
+            enable_trigram_skip: false,
+            compress_toc_lz4: false,
+            target_frame_raw_bytes: 1,
+            posting_granularity: PackPostingGranularity::Frame,
+            ..PackWriteOptions::default()
+        },
+        std::io::Cursor::new(Vec::new()),
+    )
+    .unwrap();
+    let mut writer_c1 = CetraWriter::new_with_owned_pack(
+        std::io::Cursor::new(Vec::new()),
+        Arc::clone(&schema),
+        opts_a,
+        Some(pb_c1),
+    )
+    .unwrap();
+    writer_c1.write_batch(&many_chunks_batch).unwrap();
+    let (cur_c1, _wstats_c1, meta_c1, pack_opt_c1) = writer_c1.finish_with_meta().unwrap();
+    let (pack_cur_c1, pstats_c1) = pack_opt_c1.unwrap();
+    assert_eq!(pstats_c1.trigram_section_bytes, 0);
+    assert_eq!(pstats_c1.dict_section_bytes, 0);
+    assert!(pstats_c1.toc_stored_bytes as usize > MAX_PACK_HINT_INLINE_TOC_BYTES);
+    assert!(pstats_c1.inline_toc.is_none());
+    assert!(meta_c1.pack_hint(pack_id_c1).unwrap().inline_toc.is_none());
+    let mut resolver_c1 = InMemoryPackResolver::new();
+    resolver_c1
+        .insert_bytes(pack_id_c1, pack_cur_c1.into_inner())
+        .unwrap();
+    let reader_c1 = CetraReader::open(
+        Arc::new(SliceReader::new(cur_c1.into_inner())),
+        Some(Arc::new(resolver_c1)),
+    )
+    .unwrap();
+    reader_c1.verify_full().unwrap();
+
+    // (c2) Unindexed owned pack with pstats.inline_toc.is_some() written into a .cetra file
+    // whose baseline hot_tail_len + toc > MAX_HOT_TAIL_WITH_INLINE_TOC_BYTES (160 KiB):
+    // both the upfront estimate rejection and the tight Pass-2 prev_hints rollback branch.
+    let mut opts_c2 = WriteOptions::new(WriteProfile::L1Compact);
+    opts_c2.pack_mode = PackMode::External;
+    opts_c2.payload_cols = vec!["body".to_owned()];
+    opts_c2.compress_hot_tail_lz4 = false;
+    opts_c2.bloom_cols = vec!["id".to_owned()];
+    opts_c2.hot_bloom_col = Some("id".to_owned());
+    opts_c2.arrow_schema_ipc = Some(vec![0x5Au8; 158 * 1024]);
+
+    let pack_id_c2 = [0x54u8; 16];
+    let c2_batch = make_batch(320, 1_100, "cap160k");
+    let pb_c2 = ChunkPackBuilder::new_streaming(
+        pack_id_c2,
+        PackWriteOptions {
+            codec: Codec::Lz4,
+            enable_trigram_skip: false,
+            compress_toc_lz4: false,
+            target_frame_raw_bytes: 1,
+            ..PackWriteOptions::default()
+        },
+        std::io::Cursor::new(Vec::new()),
+    )
+    .unwrap();
+    let mut writer_c2 = CetraWriter::new_with_owned_pack(
+        std::io::Cursor::new(Vec::new()),
+        Arc::clone(&schema),
+        opts_c2.clone(),
+        Some(pb_c2),
+    )
+    .unwrap();
+    writer_c2.write_batch(&c2_batch).unwrap();
+    let (cur_c2, wstats_c2, meta_c2, pack_opt_c2) = writer_c2.finish_with_meta().unwrap();
+    let (pack_cur_c2, pstats_c2) = pack_opt_c2.unwrap();
+    let toc_len_c2 = pstats_c2
+        .inline_toc
+        .as_ref()
+        .expect("c2 pack itself has inline_toc <= 32 KiB")
+        .len();
+    assert!(toc_len_c2 <= MAX_PACK_HINT_INLINE_TOC_BYTES);
+    assert!(wstats_c2.hot_tail_bytes as usize + toc_len_c2 > MAX_HOT_TAIL_WITH_INLINE_TOC_BYTES);
+    assert!(meta_c2.postscript.hot_bloom_len > 0);
+    assert!(meta_c2.pack_hint(pack_id_c2).unwrap().inline_toc.is_none());
+    let mut resolver_c2 = InMemoryPackResolver::new();
+    resolver_c2
+        .insert_bytes(pack_id_c2, pack_cur_c2.into_inner())
+        .unwrap();
+    let reader_c2 = CetraReader::open(
+        Arc::new(SliceReader::new(cur_c2.into_inner())),
+        Some(Arc::new(resolver_c2)),
+    )
+    .unwrap();
+    reader_c2.verify_full().unwrap();
+
+    // Tight boundary case: baseline.hot_tail_len + inline_toc_bytes == 160 KiB - 2 (passes
+    // fits_est_compressed), while with_inline.hot_tail_len == 160 KiB + 2 (includes 4-byte
+    // inline_toc length prefix) > 160 KiB, exercising the Pass-2 prev_hints rollback directly.
+    let probe_ipc_len = 1024usize;
+    let mut opts_probe = opts_c2.clone();
+    opts_probe.arrow_schema_ipc = Some(vec![0x5Au8; probe_ipc_len]);
+    let pb_probe = ChunkPackBuilder::new_streaming(
+        pack_id_c2,
+        PackWriteOptions {
+            codec: Codec::Lz4,
+            enable_trigram_skip: false,
+            compress_toc_lz4: false,
+            target_frame_raw_bytes: 1,
+            ..PackWriteOptions::default()
+        },
+        std::io::Cursor::new(Vec::new()),
+    )
+    .unwrap();
+    let mut writer_probe = CetraWriter::new_with_owned_pack(
+        std::io::Cursor::new(Vec::new()),
+        Arc::clone(&schema),
+        opts_probe,
+        Some(pb_probe),
+    )
+    .unwrap();
+    writer_probe.write_batch(&c2_batch).unwrap();
+    let (_cur_p, wstats_p, meta_p, pack_opt_p) = writer_probe.finish_with_meta().unwrap();
+    let (_pack_cur_p, pstats_p) = pack_opt_p.unwrap();
+    assert!(meta_p.pack_hint(pack_id_c2).unwrap().inline_toc.is_some());
+    let baseline_p =
+        (wstats_p.hot_tail_bytes as usize) - 4 - pstats_p.inline_toc.as_ref().unwrap().len();
+    let exact_ipc_len =
+        probe_ipc_len + (MAX_HOT_TAIL_WITH_INLINE_TOC_BYTES - baseline_p - toc_len_c2 - 2);
+    let mut opts_boundary = opts_c2;
+    opts_boundary.arrow_schema_ipc = Some(vec![0x5Au8; exact_ipc_len]);
+    let pb_boundary = ChunkPackBuilder::new_streaming(
+        pack_id_c2,
+        PackWriteOptions {
+            codec: Codec::Lz4,
+            enable_trigram_skip: false,
+            compress_toc_lz4: false,
+            target_frame_raw_bytes: 1,
+            ..PackWriteOptions::default()
+        },
+        std::io::Cursor::new(Vec::new()),
+    )
+    .unwrap();
+    let mut writer_boundary = CetraWriter::new_with_owned_pack(
+        std::io::Cursor::new(Vec::new()),
+        Arc::clone(&schema),
+        opts_boundary,
+        Some(pb_boundary),
+    )
+    .unwrap();
+    writer_boundary.write_batch(&c2_batch).unwrap();
+    let (cur_bd, wstats_bd, meta_bd, pack_opt_bd) = writer_boundary.finish_with_meta().unwrap();
+    let (pack_cur_bd, pstats_bd) = pack_opt_bd.unwrap();
+    assert_eq!(pstats_bd.inline_toc.as_ref().unwrap().len(), toc_len_c2);
+    assert_eq!(
+        wstats_bd.hot_tail_bytes as usize + toc_len_c2,
+        MAX_HOT_TAIL_WITH_INLINE_TOC_BYTES - 2
+    );
+    assert!(meta_bd.postscript.hot_bloom_len > 0);
+    assert!(meta_bd.pack_hint(pack_id_c2).unwrap().inline_toc.is_none());
+    let mut resolver_bd = InMemoryPackResolver::new();
+    resolver_bd
+        .insert_bytes(pack_id_c2, pack_cur_bd.into_inner())
+        .unwrap();
+    let reader_bd = CetraReader::open(
+        Arc::new(SliceReader::new(cur_bd.into_inner())),
+        Some(Arc::new(resolver_bd)),
+    )
+    .unwrap();
+    reader_bd.verify_full().unwrap();
+}

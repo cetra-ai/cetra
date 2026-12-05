@@ -27,11 +27,11 @@ use crate::format::{
     FLAG_HAS_SHREDDED_MAPS, FLAG_HAS_SHREDDED_STRUCTS, FLAG_HAS_TRIGRAM_INDEX, FLAG_HOT_TAIL_LZ4,
     FLAG_HOT_TAIL_ZSTD, FLAG_L1_COMPACT, FORMAT_VERSION, FileHeader, FileSchemaMeta,
     LAZY_INDEX_ENTRY_LEN, LocalityGroup, MAX_ARROW_SCHEMA_BYTES, MAX_BATCH_DECODED_BYTES,
-    MAX_FRAME_RAW_BYTES, MAX_LOGICAL_COLUMNS, MAX_MINI_BLOCK_SIZE, MAX_PACK_REFS,
-    MAX_PHYSICAL_COLUMNS, MAX_ROW_GROUP_SIZE, MAX_ROW_PAYLOAD_BYTES, MAX_TOTAL_BLOCKS,
-    MINI_BLOCK_SIZE, PACK_HEADER_LEN, PACK_POSTSCRIPT_LEN, POSTSCRIPT_LEN, Postscript,
-    ROW_GROUP_SIZE, RowGroupEntry, ShreddedMapDir, ShreddedStructDir, ShreddedStructField,
-    compress_guarded, encode_block_dir_soa, encode_rg_dir_soa, encode_schema,
+    MAX_FRAME_RAW_BYTES, MAX_HOT_TAIL_WITH_INLINE_TOC_BYTES, MAX_LOGICAL_COLUMNS,
+    MAX_MINI_BLOCK_SIZE, MAX_PACK_REFS, MAX_PHYSICAL_COLUMNS, MAX_ROW_GROUP_SIZE,
+    MAX_ROW_PAYLOAD_BYTES, MAX_TOTAL_BLOCKS, MINI_BLOCK_SIZE, PACK_HEADER_LEN, PACK_POSTSCRIPT_LEN,
+    POSTSCRIPT_LEN, Postscript, ROW_GROUP_SIZE, RowGroupEntry, ShreddedMapDir, ShreddedStructDir,
+    ShreddedStructField, compress_guarded, encode_block_dir_soa, encode_rg_dir_soa, encode_schema,
     validate_relative_pack_path,
 };
 use crate::payload::chunk_row_index::{
@@ -2460,7 +2460,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
             Vec::new()
         };
 
-        let pack_hints = if embedded_pack.is_none()
+        let mut candidate_pack_hints = if embedded_pack.is_none()
             && !pack_ids.is_empty()
             && self.pack_hints.len() == pack_ids.len()
         {
@@ -2468,8 +2468,20 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
         } else {
             Vec::new()
         };
+        let has_inline_toc = candidate_pack_hints.iter().any(|h| h.inline_toc.is_some());
+        let baseline_pack_hints = if has_inline_toc {
+            candidate_pack_hints
+                .iter()
+                .map(|h| ExternalPackHint {
+                    inline_toc: None,
+                    ..h.clone()
+                })
+                .collect()
+        } else {
+            std::mem::take(&mut candidate_pack_hints)
+        };
 
-        let schema_meta = FileSchemaMeta {
+        let mut schema_meta = FileSchemaMeta {
             sort_cols: self.options.sort_cols.clone(),
             pack_ids: pack_ids.clone(),
             schema: Arc::clone(&self.schema),
@@ -2479,7 +2491,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
             pack_paths: pack_paths.clone(),
             arrow_schema_ipc: self.options.arrow_schema_ipc.clone(),
             shredded_structs: self.shredded_structs.clone(),
-            pack_hints,
+            pack_hints: baseline_pack_hints,
         };
         let schema_bytes = encode_schema(&schema_meta)?;
 
@@ -2670,6 +2682,50 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                 &trigram_items,
                 &cr01_items,
             )?;
+        }
+
+        if has_inline_toc {
+            let inline_toc_bytes: usize = candidate_pack_hints
+                .iter()
+                .filter_map(|h| h.inline_toc.as_ref())
+                .map(bytes::Bytes::len)
+                .sum();
+            let inline_overhead = inline_toc_bytes.saturating_add(
+                candidate_pack_hints
+                    .iter()
+                    .filter(|h| h.inline_toc.is_some())
+                    .count()
+                    .saturating_mul(4),
+            );
+            let fits_raw = (assembled.hot_tail_raw_len as usize).saturating_add(inline_overhead)
+                <= crate::format::MAX_HOT_TAIL_BYTES;
+            let fits_est_compressed = (assembled.hot_tail_len as usize)
+                .saturating_add(inline_toc_bytes)
+                <= MAX_HOT_TAIL_WITH_INLINE_TOC_BYTES;
+            if fits_raw && fits_est_compressed {
+                let prev_hints =
+                    std::mem::replace(&mut schema_meta.pack_hints, candidate_pack_hints);
+                let schema_bytes_inline = encode_schema(&schema_meta)?;
+                if let Ok(with_inline) = assemble_hot_tail_and_lazy(
+                    &col_dirs,
+                    &schema_bytes_inline,
+                    &rg_dir_bytes,
+                    &block_dir_bytes,
+                    self.cur_data_offset,
+                    hot_tail_codec,
+                    self.options.zstd_level,
+                    primary_bloom.as_ref(),
+                    &dict_items,
+                    &sec_blooms,
+                    &trigram_items,
+                    &cr01_items,
+                ) && (with_inline.hot_tail_len as usize) <= MAX_HOT_TAIL_WITH_INLINE_TOC_BYTES
+                {
+                    assembled = with_inline;
+                } else {
+                    schema_meta.pack_hints = prev_hints;
+                }
+            }
         }
 
         let hot_tail_raw_len = assembled.hot_tail_raw_len;

@@ -75,14 +75,15 @@ pub use format::{
     MAX_ARROW_SCHEMA_BYTES, MAX_BATCH_DECODED_BYTES, MAX_BLOCK_RAW_BYTES, MAX_BLOOM_BYTES,
     MAX_CHUNKS_PER_ROW, MAX_DECOMPRESS_RATIO, MAX_DECOMPRESS_SLACK, MAX_DICT_BYTES,
     MAX_FRAME_RAW_BYTES, MAX_HOT_TAIL_BYTES, MAX_LOGICAL_COLUMNS, MAX_NESTING_DEPTH,
-    MAX_PACK_HINT_BLOOM_BYTES, MAX_PACK_PATH_BYTES, MAX_PHYSICAL_COLUMNS, MAX_REF_CHAIN_DEPTH,
-    MAX_ROW_GROUPS, MAX_ROW_PAYLOAD_BYTES, MAX_ROWS_PER_FILE, MAX_SHREDDED_KEYS, MAX_TOTAL_BLOCKS,
-    MINI_BLOCK_SIZE, PACK_FRAME_HEADER_LEN, PACK_FRAME_MAGIC, PACK_HEADER_LEN, PACK_MAGIC,
-    PACK_POSTSCRIPT_LEN, PACK_POSTSCRIPT_MAGIC, POSTSCRIPT_LEN, POSTSCRIPT_MAGIC, PackHeader,
-    PackPostscript, Postscript, ROW_GROUP_SIZE, RowGroupEntry, SOA_CHUNK_LOC_MIN_BYTES,
-    SOA_FRAME_ENTRY_MIN_BYTES, ShreddedMapDir, ShreddedMapKeyEntry, ShreddedStructDir,
-    ShreddedStructField, decode_block_dir_soa, decode_pack_toc_soa, decode_rg_dir_soa,
-    encode_block_dir_soa, encode_pack_toc_soa, encode_rg_dir_soa, validate_relative_pack_path,
+    MAX_PACK_HINT_BLOOM_BYTES, MAX_PACK_HINT_INLINE_TOC_BYTES, MAX_PACK_PATH_BYTES,
+    MAX_PHYSICAL_COLUMNS, MAX_REF_CHAIN_DEPTH, MAX_ROW_GROUPS, MAX_ROW_PAYLOAD_BYTES,
+    MAX_ROWS_PER_FILE, MAX_SHREDDED_KEYS, MAX_TOTAL_BLOCKS, MINI_BLOCK_SIZE, PACK_FRAME_HEADER_LEN,
+    PACK_FRAME_MAGIC, PACK_HEADER_LEN, PACK_MAGIC, PACK_POSTSCRIPT_LEN, PACK_POSTSCRIPT_MAGIC,
+    POSTSCRIPT_LEN, POSTSCRIPT_MAGIC, PackHeader, PackPostscript, Postscript, ROW_GROUP_SIZE,
+    RowGroupEntry, SOA_CHUNK_LOC_MIN_BYTES, SOA_FRAME_ENTRY_MIN_BYTES, ShreddedMapDir,
+    ShreddedMapKeyEntry, ShreddedStructDir, ShreddedStructField, decode_block_dir_soa,
+    decode_pack_toc_soa, decode_rg_dir_soa, encode_block_dir_soa, encode_pack_toc_soa,
+    encode_rg_dir_soa, validate_relative_pack_path,
 };
 pub use format::{L0_LOCAL_PACK_IDX, PackDecoderDict};
 #[cfg(feature = "write")]
