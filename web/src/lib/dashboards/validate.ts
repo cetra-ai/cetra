@@ -31,6 +31,9 @@ const MIN_TREEMAP_MEASURES = 1;
 const MAX_TREEMAP_MEASURES = 2;
 const MIN_BUBBLE_MEASURES = 2;
 const MAX_BUBBLE_MEASURES = 3;
+export const MIN_HEATMAP_BINS = 4;
+export const MAX_HEATMAP_BINS = 24;
+export const DEFAULT_HEATMAP_BINS = 12;
 const BAND_AGGS: ReadonlySet<Agg> = new Set(["min", "p50", "p75", "p90", "p95", "p99", "max"]);
 
 /** Characters, as Rust's `chars().count()` counts them. */
@@ -202,6 +205,9 @@ function validateQuery(query: WidgetQuery, widget: Widget, base: string): FieldI
       });
     }
   }
+  if (chart.type !== "heatmap" && query.bins !== undefined && query.breakdown === undefined) {
+    issues.push({ field: `${queryBase}.bins`, message: "bins is only valid on heatmap charts" });
+  }
   if (chart.type === "bar_h" && query.breakdown === undefined) {
     issues.push({
       field: `${queryBase}.breakdown`,
@@ -233,6 +239,9 @@ function validateQuery(query: WidgetQuery, widget: Widget, base: string): FieldI
   }
   if (chart.type === "bubble") {
     issues.push(...validateBubbleQuery(query, queryBase));
+  }
+  if (chart.type === "heatmap") {
+    issues.push(...validateHeatmapQuery(query, queryBase));
   }
   return issues;
 }
@@ -410,6 +419,38 @@ function validateBubbleQuery(query: WidgetQuery, queryBase: string): FieldIssue[
   return issues;
 }
 
+function validateHeatmapQuery(query: WidgetQuery, queryBase: string): FieldIssue[] {
+  const issues: FieldIssue[] = [];
+  if (query.measures.length !== 1) {
+    issues.push({
+      field: `${queryBase}.measures`,
+      message: "a heatmap chart has exactly one measure",
+    });
+  }
+  if (query.bins === undefined && query.breakdown === undefined) {
+    issues.push({
+      field: `${queryBase}.bins`,
+      message: "a heatmap chart needs either bins or a breakdown",
+    });
+  }
+  const first = query.measures[0];
+  if (query.bins !== undefined && first !== undefined) {
+    if (first.agg !== "count") {
+      issues.push({
+        field: `${queryBase}.measures[0].agg`,
+        message: "a distribution heatmap must use count",
+      });
+    }
+    if (first.where !== undefined && first.where.trim() !== "") {
+      issues.push({
+        field: `${queryBase}.measures[0].where`,
+        message: "a distribution heatmap measure cannot have a condition",
+      });
+    }
+  }
+  return issues;
+}
+
 /**
  * The fields of a query, as `validate_shape` checks them: 1 to 6 measures, each measure's field
  * and condition for its aggregate, and the breakdown's field and limit.
@@ -433,6 +474,34 @@ function validateShape(query: WidgetQuery, queryBase: string): FieldIssue[] {
     }
     if (limit !== undefined && (limit < 1 || limit > MAX_BREAKDOWN_LIMIT)) {
       issues.push({ field: `${queryBase}.breakdown.limit`, message: "must be 1 to 20" });
+    }
+  }
+  if (query.bins !== undefined && query.breakdown !== undefined) {
+    issues.push({
+      field: `${queryBase}.bins`,
+      message: "bins and breakdown cannot both be set",
+    });
+  }
+  if (query.bins !== undefined) {
+    const bins = query.bins;
+    if (!numericFields(source).includes(bins.field)) {
+      issues.push({
+        field: `${queryBase}.bins.field`,
+        message: "not a numeric field of this source",
+      });
+    }
+    if (
+      bins.count !== undefined &&
+      !(
+        Number.isInteger(bins.count) &&
+        bins.count >= MIN_HEATMAP_BINS &&
+        bins.count <= MAX_HEATMAP_BINS
+      )
+    ) {
+      issues.push({
+        field: `${queryBase}.bins.count`,
+        message: "must be 4 to 24",
+      });
     }
   }
   return issues;

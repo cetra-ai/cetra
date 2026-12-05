@@ -174,6 +174,40 @@ export function groupClause(source: WidgetSource, field: string, value: string):
   });
 }
 
+function numberText(value: number): string {
+  return Object.is(value, -0) ? "0" : String(value);
+}
+
+/**
+ * Filter DSL clause for one heatmap Y bin:
+ * - Overflow final bin: `field >= low`
+ * - Non-overflow final bin: `field >= low AND field <= high`
+ * - All other bins: `field >= low AND field < high`
+ */
+export function binClause(
+  field: string,
+  low: number,
+  high: number,
+  options: { isLast: boolean; overflow: boolean },
+): string {
+  const lower = serializeChip({
+    kind: "compare",
+    field: { column: field },
+    op: ">=",
+    value: { kind: "number", value: low, text: numberText(low) },
+  });
+  if (options.isLast && options.overflow) {
+    return lower;
+  }
+  const upper = serializeChip({
+    kind: "compare",
+    field: { column: field },
+    op: options.isLast ? "<=" : "<",
+    value: { kind: "number", value: high, text: numberText(high) },
+  });
+  return `${lower} AND ${upper}`;
+}
+
 /** Whether a measure is an error count: its `where` is exactly `status = 'error'`. */
 export function isErrorMeasure(measure: Measure): boolean {
   return (

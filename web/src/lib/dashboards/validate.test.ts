@@ -526,6 +526,145 @@ it("validates bubble charts", () => {
   ).toEqual(["definition.widgets[0].query.breakdown: a bubble chart needs a breakdown"]);
 });
 
+it("validates heatmap charts in distribution and matrix modes", () => {
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "heatmap" },
+        query: query([{ agg: "count" }], {
+          bins: { field: "duration_ns", count: 12, scale: "log" },
+        }),
+      }),
+    ),
+  ).toEqual([]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "heatmap" },
+        query: query([{ agg: "count" }], {
+          bins: { field: "duration_ns" },
+        }),
+      }),
+    ),
+  ).toEqual([]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "heatmap" },
+        query: query([{ agg: "avg", field: "duration_ns" }], {
+          breakdown: { field: "name" },
+        }),
+      }),
+    ),
+  ).toEqual([]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "heatmap" },
+        query: query([{ agg: "count" }, { agg: "count" }], {
+          bins: { field: "duration_ns" },
+        }),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.measures: a heatmap chart has exactly one measure"]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "heatmap" },
+        query: query([{ agg: "count" }]),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.bins: a heatmap chart needs either bins or a breakdown"]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "heatmap" },
+        query: query([{ agg: "avg", field: "duration_ns", where: "status = 'ok'" }], {
+          bins: { field: "duration_ns", count: 12, scale: "linear" },
+        }),
+      }),
+    ),
+  ).toEqual([
+    "definition.widgets[0].query.measures[0].agg: a distribution heatmap must use count",
+    "definition.widgets[0].query.measures[0].where: a distribution heatmap measure cannot have a condition",
+  ]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "heatmap" },
+        query: query([{ agg: "count" }], {
+          bins: { field: "name", count: 3 },
+        }),
+      }),
+    ),
+  ).toEqual([
+    "definition.widgets[0].query.bins.field: not a numeric field of this source",
+    "definition.widgets[0].query.bins.count: must be 4 to 24",
+  ]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "heatmap" },
+        query: query([{ agg: "count" }], {
+          bins: { field: "duration_ns", count: 25 },
+        }),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.bins.count: must be 4 to 24"]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "heatmap" },
+        query: query([{ agg: "count" }], {
+          bins: { field: "duration_ns", count: 12.5 },
+        }),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.bins.count: must be 4 to 24"]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "heatmap" },
+        query: query([{ agg: "count" }], {
+          bins: { field: "duration_ns", count: Number.NaN },
+        }),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.bins.count: must be 4 to 24"]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "heatmap" },
+        query: query([{ agg: "count" }], {
+          breakdown: { field: "name" },
+          bins: { field: "duration_ns" },
+        }),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.bins: bins and breakdown cannot both be set"]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "line" },
+        query: query([{ agg: "count" }], {
+          bins: { field: "duration_ns" },
+        }),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.bins: bins is only valid on heatmap charts"]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "line" },
+        query: query([{ agg: "count" }], {
+          breakdown: { field: "name" },
+          bins: { field: "duration_ns" },
+        }),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.bins: bins and breakdown cannot both be set"]);
+});
+
 it("needs a breakdown for a split line chart, at most 6 groups", () => {
   const split = (breakdown?: Record<string, unknown>) =>
     issuesOf(

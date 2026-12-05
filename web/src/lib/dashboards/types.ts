@@ -32,3 +32,11 @@ export type CreateDashboard = Schema<"CreateDashboard">;
 export type UpdateDashboard = Schema<"UpdateDashboard">;
 /** Body of `PUT …/dashboards/overview`. */
 export type SaveOverview = Schema<"SaveOverview">;
+/** Scale for a heatmap distribution's Y bins. */
+export type BinScale = Schema<"BinScaleBody">;
+/** Numeric Y-axis binning for a distribution heatmap widget. */
+export type Bins = Schema<"BinsBody">;
+/** A distribution heatmap answer. */
+export type HeatmapAnswer = Schema<"WidgetHeatmapResponse">;
+/** One non-empty cell of a distribution heatmap. */
+export type HeatmapCell = Schema<"HeatmapCell">;

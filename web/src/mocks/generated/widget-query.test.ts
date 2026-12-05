@@ -231,3 +231,92 @@ it("refuses a metadata breakdown on scores", async () => {
   });
   expect(answer.status).toBe(400);
 });
+
+it("answers a heatmap query with finite ascending y_edges, sparse sorted cells, and overflow on outliers", async () => {
+  // Build >= 101 traces so nearest-rank p99 < max and overflow triggers.
+  const baseTrace = dataset.traces[0];
+  if (!baseTrace) {
+    throw new Error("dataset has no traces");
+  }
+  const outlierDataset = {
+    ...dataset,
+    traces: Array.from({ length: 105 }, (_, index) => ({
+      ...baseTrace,
+      trace_id: `trace-${index}`,
+      start_time: new Date(NOW - (index % 3) * 3_600_000 - 1_000).toISOString(),
+      duration_ns: index === 0 ? 1_000_000_000_000 : (index + 1) * 1_000_000,
+    })),
+  };
+  server.use(...largeHandlers(outlierDataset));
+
+  const answer = await ask({
+    shape: "heatmap",
+    bucket: "1h",
+    group_by: "model",
+    query: {
+      source: "traces",
+      measures: [{ agg: "count" }],
+      bins: { field: "duration_ns", count: 12, scale: "log" },
+    },
+  });
+  expect(answer.status).toBe(200);
+  const body = answer.json as Schema<"WidgetHeatmapResponse"> & { shape: string };
+  expect(body.shape).toBe("heatmap");
+  expect(body.y_field).toBe("duration_ns");
+  expect(body.overflow).toBe(true);
+  expect(body.y_edges.length).toBeGreaterThanOrEqual(3);
+  for (let index = 1; index < body.y_edges.length; index += 1) {
+    expect(body.y_edges[index]).toBeGreaterThan(
+      body.y_edges[index - 1] ?? Number.NEGATIVE_INFINITY,
+    );
+  }
+  const totalCount = body.cells.reduce((sum, cell) => sum + cell.count, 0);
+  expect(totalCount).toBe(105);
+  for (let index = 1; index < body.cells.length; index += 1) {
+    const prev = body.cells[index - 1];
+    const curr = body.cells[index];
+    if (prev && curr) {
+      const order = prev.time.localeCompare(curr.time) || prev.bin - curr.bin;
+      expect(order).toBeLessThan(0);
+    }
+  }
+});
+
+it("returns an empty heatmap response on an empty range and rejects invalid bins", async () => {
+  const empty = await ask({
+    from: new Date(NOW + 10 * DAY_MS).toISOString(),
+    to: new Date(NOW + 11 * DAY_MS).toISOString(),
+    shape: "heatmap",
+    bucket: "1h",
+    query: {
+      source: "traces",
+      measures: [{ agg: "count" }],
+      bins: { field: "duration_ns", count: 8, scale: "linear" },
+    },
+  });
+  expect(empty.status).toBe(200);
+  expect(empty.json).toEqual({
+    shape: "heatmap",
+    bucket_ns: 3_600_000_000_000,
+    y_field: "duration_ns",
+    y_edges: [],
+    overflow: false,
+    cells: [],
+  });
+
+  const missingBins = await ask({
+    shape: "heatmap",
+    query: { source: "traces", measures: [{ agg: "count" }] },
+  });
+  expect(missingBins.status).toBe(400);
+
+  const badField = await ask({
+    shape: "heatmap",
+    query: {
+      source: "traces",
+      measures: [{ agg: "count" }],
+      bins: { field: "unknown_field" },
+    },
+  });
+  expect(badField.status).toBe(400);
+});

@@ -170,7 +170,7 @@ function answer(dataset: Dataset, body: Body) {
   const from = Date.parse(body.from);
   const to = Date.parse(body.to);
   const previousFrom = from - (to - from);
-  const start = body.compare ? previousFrom : from;
+  const start = body.shape === "total" && body.compare ? previousFrom : from;
   // A filter that names `environment` lifts the evaluation exclusion (spec 05 § Default exclusions).
   const texts = [body.filter, query.filter, ...query.measures.map((measure) => measure.where)];
   const names = texts.some((text) => text !== undefined && /\benvironment\b/i.test(text));
@@ -206,6 +206,9 @@ function answer(dataset: Dataset, body: Body) {
   }
   const current = scoped.filter((row) => (row.__time as number) >= from);
   const previous = scoped.filter((row) => (row.__time as number) < from);
+  if (body.shape === "heatmap") {
+    return heatmapAnswer(body, query, current, from, to);
+  }
   const groups = groupsOf(body, query, current);
 
   if (body.shape === "total") {
@@ -613,4 +616,206 @@ function groupColumn(groupBy: string, source: Source): string {
 
 function bucketStart(time: number, width: number): number {
   return Math.floor(time / width) * width;
+}
+
+function heatmapAnswer(
+  body: Body,
+  query: Query,
+  current: readonly Row[],
+  from: number,
+  to: number,
+) {
+  const bins = query.bins;
+  if (!bins) {
+    throw new Unsupported("query.bins");
+  }
+  if (!COLUMNS[query.source].has(bins.field)) {
+    throw new Unsupported("query.bins.field");
+  }
+  const width = bucketWidth(body.bucket, from, to);
+  const bucketNs = width * MS_PER_NS;
+  const finiteRows: { row: Row; value: number }[] = [];
+  for (const row of current) {
+    const value = row[bins.field];
+    if (typeof value === "number" && Number.isFinite(value)) {
+      finiteRows.push({ row, value });
+    }
+  }
+  if (finiteRows.length === 0) {
+    return {
+      shape: "heatmap" as const,
+      bucket_ns: bucketNs,
+      y_field: bins.field,
+      y_edges: [] as number[],
+      overflow: false,
+      cells: [] as Schema<"HeatmapCell">[],
+    };
+  }
+  const values = finiteRows.map((entry) => entry.value);
+  let min = Number.POSITIVE_INFINITY;
+  let max = Number.NEGATIVE_INFINITY;
+  let minPos: number | undefined;
+  for (const value of values) {
+    if (value < min) {
+      min = value;
+    }
+    if (value > max) {
+      max = value;
+    }
+    if (value > 0 && (minPos === undefined || value < minPos)) {
+      minPos = value;
+    }
+  }
+  const p99 = percentile(values, 99) ?? max;
+  const count = bins.count ?? 12;
+  const scale = bins.scale ?? "log";
+  const { yEdges, overflow } = computeHeatmapEdges(min, max, p99, minPos, count, scale);
+  if (yEdges.length < 2) {
+    return {
+      shape: "heatmap" as const,
+      bucket_ns: bucketNs,
+      y_field: bins.field,
+      y_edges: [] as number[],
+      overflow: false,
+      cells: [] as Schema<"HeatmapCell">[],
+    };
+  }
+  const numBins = yEdges.length - 1;
+  const byTime = new Map<number, Map<number, number>>();
+  for (const { row, value } of finiteRows) {
+    let bin = numBins - 1;
+    for (let index = 0; index < numBins - 1; index += 1) {
+      const upper = yEdges[index + 1];
+      if (upper !== undefined && value < upper) {
+        bin = index;
+        break;
+      }
+    }
+    const timeMs = bucketStart(row.__time as number, width);
+    let binsMap = byTime.get(timeMs);
+    if (!binsMap) {
+      binsMap = new Map<number, number>();
+      byTime.set(timeMs, binsMap);
+    }
+    binsMap.set(bin, (binsMap.get(bin) ?? 0) + 1);
+  }
+  const cells: Schema<"HeatmapCell">[] = [];
+  for (const timeMs of [...byTime.keys()].sort((left, right) => left - right)) {
+    const binsMap = byTime.get(timeMs);
+    if (!binsMap) {
+      continue;
+    }
+    const time = rfc3339(timeMs);
+    for (const bin of [...binsMap.keys()].sort((left, right) => left - right)) {
+      const cellCount = binsMap.get(bin);
+      if (cellCount !== undefined && cellCount > 0) {
+        cells.push({ time, bin, count: cellCount });
+      }
+    }
+  }
+  return {
+    shape: "heatmap" as const,
+    bucket_ns: bucketNs,
+    y_field: bins.field,
+    y_edges: yEdges,
+    overflow,
+    cells,
+  };
+}
+
+function computeHeatmapEdges(
+  min: number,
+  max: number,
+  p99: number,
+  minPos: number | undefined,
+  count: number,
+  scale: Schema<"BinScaleBody">,
+): { yEdges: number[]; overflow: boolean } {
+  if (!Number.isFinite(min) || !Number.isFinite(max) || min > max || count < 1) {
+    return { yEdges: [], overflow: false };
+  }
+  if (min === max) {
+    return { yEdges: [min, max], overflow: false };
+  }
+  const p99Clamped = Number.isFinite(p99) ? Math.min(max, Math.max(min, p99)) : max;
+  let cap: number;
+  let overflow: boolean;
+  let regularBins: number;
+  if (count >= 2 && p99Clamped > min && max > p99Clamped) {
+    cap = p99Clamped;
+    overflow = true;
+    regularBins = count - 1;
+  } else {
+    cap = max;
+    overflow = false;
+    regularBins = count;
+  }
+
+  const edges: number[] = [];
+  const useLog =
+    scale === "log" &&
+    cap > 0 &&
+    minPos !== undefined &&
+    Number.isFinite(minPos) &&
+    minPos > 0 &&
+    minPos < cap;
+
+  if (useLog) {
+    if (min <= 0 && regularBins >= 2) {
+      edges.push(min);
+      pushLogEdges(edges, minPos, cap, regularBins - 1);
+    } else if (min > 0) {
+      pushLogEdges(edges, min, cap, regularBins);
+    } else {
+      pushLinearEdges(edges, min, cap, regularBins);
+    }
+  } else {
+    pushLinearEdges(edges, min, cap, regularBins);
+  }
+
+  if (overflow) {
+    edges.push(max);
+  }
+
+  const deduped: number[] = [];
+  for (const edge of edges) {
+    if (!Number.isFinite(edge)) {
+      continue;
+    }
+    const prev = deduped.at(-1);
+    if (prev === undefined || edge > prev) {
+      deduped.push(edge);
+    }
+  }
+  if (deduped.length < 2) {
+    return { yEdges: [min, max], overflow: false };
+  }
+  return { yEdges: deduped, overflow: overflow && deduped.length >= 3 };
+}
+
+function pushLinearEdges(out: number[], lo: number, hi: number, n: number): void {
+  const span = hi - lo;
+  out.push(lo);
+  for (let index = 1; index < n; index += 1) {
+    const t = index / n;
+    const value = Number.isFinite(span) ? lo + span * t : lo * (1 - t) + hi * t;
+    if (Number.isFinite(value) && value > lo && value < hi) {
+      out.push(value);
+    }
+  }
+  out.push(hi);
+}
+
+function pushLogEdges(out: number[], lo: number, hi: number, n: number): void {
+  const lnLo = Math.log(lo);
+  const lnHi = Math.log(hi);
+  out.push(lo);
+  for (let index = 1; index < n; index += 1) {
+    const t = index / n;
+    const value = Math.exp(lnLo + (lnHi - lnLo) * t);
+    if (Number.isFinite(value) && value > lo && value < hi) {
+      out.push(value);
+    }
+  }
+  out.push(hi);
 }

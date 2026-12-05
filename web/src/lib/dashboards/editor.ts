@@ -1,7 +1,9 @@
 import { uuidv7 } from "@/lib/uuid";
-import { breakdownFields, fieldsForAgg, isMapKeyField, mapColumns } from "./fields";
+import { breakdownFields, fieldsForAgg, isMapKeyField, mapColumns, numericFields } from "./fields";
 import type {
   Agg,
+  BinScale,
+  Bins,
   Breakdown,
   Chart,
   ChartType,
@@ -10,6 +12,8 @@ import type {
   WidgetQuery,
   WidgetSource,
 } from "./types";
+
+const DEFAULT_HEATMAP_BINS = 12;
 
 /** The widget editor's state: every control as text or a flag, converted by `widgetOf`. */
 export type MeasureForm = {
@@ -43,6 +47,10 @@ export type WidgetForm = {
   fadeBelow: string;
   share: boolean;
   compare: boolean;
+  heatmapMode: "bins" | "breakdown";
+  binsField: string;
+  binsCount: string;
+  binsScale: BinScale;
 };
 
 export const SOURCES: readonly WidgetSource[] = ["traces", "spans", "scores"];
@@ -58,6 +66,7 @@ export const CHART_TYPES: readonly ChartType[] = [
   "treemap",
   "donut",
   "bubble",
+  "heatmap",
 ];
 export const MAX_MEASURES = 6;
 
@@ -135,6 +144,11 @@ export function defaultField(source: WidgetSource, agg: Agg): string {
   return fieldsForAgg(source, agg)[0] ?? "";
 }
 
+/** The numeric field a distribution heatmap starts with on `source`. */
+export function defaultBinsField(source: WidgetSource): string {
+  return numericFields(source)[0] ?? "";
+}
+
 /** A new chart's form: traces, a count, a line. */
 export function blankForm(): WidgetForm {
   return {
@@ -153,6 +167,10 @@ export function blankForm(): WidgetForm {
     fadeBelow: "",
     share: false,
     compare: false,
+    heatmapMode: "bins",
+    binsField: "duration_ns",
+    binsCount: "12",
+    binsScale: "log",
   };
 }
 
@@ -191,6 +209,10 @@ export function formOf(widget: Widget): WidgetForm {
     fadeBelow: chart.fade_below === undefined ? "" : String(chart.fade_below),
     share: chart.share ?? false,
     compare: chart.compare ?? false,
+    heatmapMode: query.breakdown ? "breakdown" : "bins",
+    binsField: query.bins?.field ?? defaultBinsField(source),
+    binsCount: String(query.bins?.count ?? DEFAULT_HEATMAP_BINS),
+    binsScale: query.bins?.scale ?? "log",
   };
 }
 
@@ -211,11 +233,13 @@ export function widgetOf(form: WidgetForm, base: Widget): Widget {
     ...(options.share && form.share ? { share: true } : {}),
     ...(options.compare && form.compare ? { compare: true } : {}),
   };
+  const isHeatmapBins = form.type === "heatmap" && form.heatmapMode === "bins";
   const query: WidgetQuery = {
     source: form.source,
     measures: form.measures.map((measure) => measureOf(measure)),
     ...(form.filter.trim() !== "" ? { filter: form.filter.trim() } : {}),
-    ...(form.breakdown ? { breakdown: breakdownOf(form) } : {}),
+    ...(!isHeatmapBins && form.breakdown ? { breakdown: breakdownOf(form) } : {}),
+    ...(isHeatmapBins ? { bins: binsOf(form) } : {}),
   };
   return {
     id: base.id,
@@ -259,6 +283,14 @@ function breakdownOf(form: WidgetForm): Breakdown {
   };
 }
 
+function binsOf(form: WidgetForm): Bins {
+  return {
+    field: form.binsField,
+    count: form.binsCount.trim() === "" ? DEFAULT_HEATMAP_BINS : numberOf(form.binsCount),
+    scale: form.binsScale,
+  };
+}
+
 function numberOf(text: string): number {
   const value = Number(text);
   return Number.isNaN(value) ? 0 : value;
@@ -272,6 +304,7 @@ function numberOf(text: string): number {
  */
 export function withSource(form: WidgetForm, source: WidgetSource): WidgetForm {
   const fields = breakdownFields(source);
+  const numeric = numericFields(source);
   return {
     ...form,
     source,
@@ -288,6 +321,7 @@ export function withSource(form: WidgetForm, source: WidgetSource): WidgetForm {
     }),
     breakdownField: fields.includes(form.breakdownField) ? form.breakdownField : "",
     breakdownMapKey: mapKeyOn(source, form.breakdownMapKey) ? form.breakdownMapKey : "",
+    binsField: numeric.includes(form.binsField) ? form.binsField : defaultBinsField(source),
   };
 }
 
