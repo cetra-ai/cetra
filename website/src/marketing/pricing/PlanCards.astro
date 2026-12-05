@@ -13,7 +13,13 @@ import Price from "./Price.astro";
 
 const PLAN_EXTRAS: Record<
   string,
-  { badge?: string; leadBullet: string; seatsLabel?: string; extraBullets: string[] }
+  {
+    badge?: string;
+    leadBullet: string;
+    seatsLabel?: string;
+    rulesLabel?: string;
+    extraBullets: string[];
+  }
 > = {
   free: {
     leadBullet: "Full product: traces, SQL, LLM judges, prompts & MCP",
@@ -27,6 +33,8 @@ const PLAN_EXTRAS: Record<
   pro: {
     badge: "For production",
     leadBullet: "Everything in Starter, plus:",
+    rulesLabel:
+      "Unlimited alert rules, online evaluation rules, annotation queues and issue sources",
     extraBullets: [
       "Per-project retention controls",
       "Eligible for Teams add-on (OIDC SSO & project roles)",
@@ -87,7 +95,7 @@ const TRUST_POINTS = [
             <li>{plan.dataAccess} of history</li>
             {plan.id !== "pro" && <li>{extra?.seatsLabel ?? plan.seats}</li>}
             {plan.projects && <li>{plan.projects}</li>}
-            <li>{plan.rules}</li>
+            <li>{extra?.rulesLabel ?? plan.rules}</li>
             {plan.support && <li>{plan.support}</li>}
             {extra?.extraBullets.map((item) => <li>{item}</li>)}
           </ul>
