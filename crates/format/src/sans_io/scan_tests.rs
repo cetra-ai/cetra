@@ -914,21 +914,31 @@ fn drive_collect(
         match machine.poll(None, None)? {
             ScanStep::Done => return Ok(out),
             ScanStep::Batch { batch, row_ids } => out.push((batch, row_ids)),
-            ScanStep::NeedRanges { target, ranges, .. } => {
-                let bufs = match target {
-                    IoTarget::Cetra => reader.read_ranges(&ranges)?,
-                    IoTarget::Pack(pack_id) => packs
-                        .ok_or(FormatError::MissingPack { pack_id })?
-                        .resolve(pack_id)?
-                        .read_pack_ranges_raw(&ranges)?,
-                };
-                machine.feed_ranges(target, bufs)?;
+            ScanStep::NeedRanges { requests, .. } => {
+                let mut responses = Vec::with_capacity(requests.len());
+                for req in requests {
+                    let bufs = match req.target {
+                        IoTarget::Cetra => reader.read_ranges(&req.ranges)?,
+                        IoTarget::Pack(pack_id) => packs
+                            .ok_or(FormatError::MissingPack { pack_id })?
+                            .resolve(pack_id)?
+                            .read_pack_ranges_raw(&req.ranges)?,
+                    };
+                    responses.push((req.target, bufs));
+                }
+                machine.feed_ranges(responses)?;
             }
-            ScanStep::NeedPackOpen { pack_id, .. } => {
-                let opened = packs
-                    .and_then(|p| p.resolve(pack_id).ok())
-                    .map(|pack| pack.opened_pack_toc());
-                machine.feed_pack_open(pack_id, opened)?;
+            ScanStep::NeedPackOpen { packs: to_open } => {
+                let opened = to_open
+                    .into_iter()
+                    .map(|req| {
+                        let toc = packs
+                            .and_then(|p| p.resolve(req.pack_id).ok())
+                            .map(|pack| pack.opened_pack_toc());
+                        (req.pack_id, toc)
+                    })
+                    .collect();
+                machine.feed_pack_opens(opened)?;
             }
         }
     }
@@ -1611,21 +1621,31 @@ fn c_answer(
 ) -> Result<(), FormatError> {
     match step {
         ScanStep::Done | ScanStep::Batch { .. } => Ok(()),
-        ScanStep::NeedRanges { target, ranges, .. } => {
-            let bufs = match target {
-                IoTarget::Cetra => reader.read_ranges(&ranges)?,
-                IoTarget::Pack(pack_id) => packs
-                    .ok_or(FormatError::MissingPack { pack_id })?
-                    .resolve(pack_id)?
-                    .read_pack_ranges_raw(&ranges)?,
-            };
-            machine.feed_ranges(target, bufs)
+        ScanStep::NeedRanges { requests, .. } => {
+            let mut responses = Vec::with_capacity(requests.len());
+            for req in requests {
+                let bufs = match req.target {
+                    IoTarget::Cetra => reader.read_ranges(&req.ranges)?,
+                    IoTarget::Pack(pack_id) => packs
+                        .ok_or(FormatError::MissingPack { pack_id })?
+                        .resolve(pack_id)?
+                        .read_pack_ranges_raw(&req.ranges)?,
+                };
+                responses.push((req.target, bufs));
+            }
+            machine.feed_ranges(responses)
         }
-        ScanStep::NeedPackOpen { pack_id, .. } => {
-            let opened = packs
-                .and_then(|p| p.resolve(pack_id).ok())
-                .map(|pack| pack.opened_pack_toc());
-            machine.feed_pack_open(pack_id, opened)
+        ScanStep::NeedPackOpen { packs: to_open } => {
+            let opened = to_open
+                .into_iter()
+                .map(|req| {
+                    let toc = packs
+                        .and_then(|p| p.resolve(req.pack_id).ok())
+                        .map(|pack| pack.opened_pack_toc());
+                    (req.pack_id, toc)
+                })
+                .collect();
+            machine.feed_pack_opens(opened)
         }
     }
 }
@@ -1695,8 +1715,8 @@ fn c_drive_counting(
             ScanStep::Done => return Ok((out, opens)),
             ScanStep::Batch { batch, row_ids } => out.push((batch, row_ids)),
             step => {
-                if matches!(step, ScanStep::NeedPackOpen { .. }) {
-                    opens += 1;
+                if let ScanStep::NeedPackOpen { ref packs } = step {
+                    opens += packs.len() as u64;
                 }
                 c_answer(machine, reader, packs, step)?;
             }
@@ -2055,11 +2075,14 @@ fn scan_machine_and_take_cancel_budget_rollback_and_protocol_errors() {
             },
         )
         .unwrap();
-        let ScanStep::NeedRanges { target, ranges, .. } = take.poll(None, None).unwrap() else {
+        let ScanStep::NeedRanges { requests, .. } = take.poll(None, None).unwrap() else {
             panic!("the take awaits its first range");
         };
-        let bufs = src.reader().read_ranges(&ranges).unwrap();
-        take.feed_ranges(target, bufs).unwrap();
+        let responses = requests
+            .into_iter()
+            .map(|req| (req.target, src.reader().read_ranges(&req.ranges).unwrap()))
+            .collect();
+        take.feed_ranges(responses).unwrap();
         // Mid-take: the next step after a feed observes the flag before any further work.
         let cancelled = c_cancelled();
         assert!(matches!(
@@ -2180,64 +2203,70 @@ fn scan_machine_and_take_cancel_budget_rollback_and_protocol_errors() {
         Some(&*resolver),
         "RgWave1"
     ));
-    let ScanStep::NeedRanges { target, ranges, .. } = machine.poll(None, None).unwrap() else {
+    let ScanStep::NeedRanges { mut requests, .. } = machine.poll(None, None).unwrap() else {
         panic!("the awaited request is still pending");
     };
+    assert_eq!(requests.len(), 1);
+    let req = requests.pop().unwrap();
+    let (target, ranges) = (req.target, req.ranges);
     assert_eq!(target, IoTarget::Cetra);
     let bufs = reader.read_ranges(&ranges).unwrap();
     assert!(matches!(
-        machine.feed_ranges(IoTarget::Pack([9; 16]), bufs.clone()),
+        machine.feed_ranges(vec![(IoTarget::Pack([9; 16]), bufs.clone())]),
         Err(FormatError::Corrupt { .. })
     ));
     assert!(matches!(
-        machine.feed_ranges(IoTarget::Cetra, Vec::new()),
+        machine.feed_ranges(vec![(IoTarget::Cetra, Vec::new())]),
         Err(FormatError::Corrupt { .. })
     ));
     let mut short = bufs.clone();
     short[0] = short[0].slice(..short[0].len() - 1);
     assert!(matches!(
-        machine.feed_ranges(IoTarget::Cetra, short),
+        machine.feed_ranges(vec![(IoTarget::Cetra, short)]),
         Err(FormatError::Corrupt { .. })
     ));
     match machine.poll(None, None).unwrap() {
-        ScanStep::NeedRanges {
-            target: t2,
-            ranges: r2,
-            ..
-        } => assert!(
-            t2 == IoTarget::Cetra && r2 == ranges,
+        ScanStep::NeedRanges { requests: r2, .. } => assert!(
+            r2.len() == 1 && r2[0].target == IoTarget::Cetra && r2[0].ranges == ranges,
             "the same request stays pending"
         ),
         other => panic!("expected the pending request, got {other:?}"),
     }
-    machine.feed_ranges(IoTarget::Cetra, bufs).unwrap();
+    machine.feed_ranges(vec![(IoTarget::Cetra, bufs)]).unwrap();
     let got = c_finish(&mut machine, reader.as_ref(), Some(&*resolver)).unwrap();
     let expected = run_reference(&filtered, false, c_filtered_req(false), false, false);
     assert_eq!(flatten_rows(&got), flatten_rows(&expected.batches));
     assert!(matches!(machine.poll(None, None).unwrap(), ScanStep::Done));
     assert!(matches!(machine.poll(None, None).unwrap(), ScanStep::Done));
 
-    // A wrong pack id in `feed_pack_open` is refused and the pending open survives.
+    // A wrong pack id in `feed_pack_opens` is refused and the pending open survives.
     let (mut machine, src) = c_machine(&filtered, false, c_filtered_req(true), false);
     let reader = src.cetra.reader();
     let resolver = Arc::clone(&src.resolver);
     let pending = loop {
         match machine.poll(None, None).unwrap() {
-            ScanStep::NeedPackOpen { pack_id, .. } => break pack_id,
+            ScanStep::NeedPackOpen { mut packs } => {
+                assert_eq!(packs.len(), 1);
+                break packs.pop().unwrap().pack_id;
+            }
             ScanStep::Done => panic!("the payload scan must open its pack"),
             step => c_answer(&mut machine, reader.as_ref(), Some(&*resolver), step).unwrap(),
         }
     };
     assert!(matches!(
-        machine.feed_pack_open([0xEE; 16], None),
+        machine.feed_pack_opens(vec![([0xEE; 16], None)]),
         Err(FormatError::Corrupt { .. })
     ));
-    let ScanStep::NeedPackOpen { pack_id, .. } = machine.poll(None, None).unwrap() else {
+    let ScanStep::NeedPackOpen { packs } = machine.poll(None, None).unwrap() else {
         panic!("the pending pack open stays pending");
     };
+    assert_eq!(packs.len(), 1);
+    let pack_id = packs[0].pack_id;
     assert_eq!(pack_id, pending);
     let opened = resolver.resolve(pack_id).unwrap().opened_pack_toc();
-    machine.feed_pack_open(pack_id, Some(opened)).unwrap();
+    machine
+        .feed_pack_opens(vec![(pack_id, Some(opened))])
+        .unwrap();
     let got = c_finish(&mut machine, reader.as_ref(), Some(&*resolver)).unwrap();
     let expected = run_reference(&filtered, false, c_filtered_req(true), false, false);
     assert_eq!(flatten_rows(&got), flatten_rows(&expected.batches));
@@ -2251,11 +2280,13 @@ fn scan_machine_and_take_cancel_budget_rollback_and_protocol_errors() {
         Some(&*resolver),
         "TopKTake"
     ));
-    let ScanStep::NeedRanges { target, .. } = machine.poll(None, None).unwrap() else {
+    let ScanStep::NeedRanges { mut requests, .. } = machine.poll(None, None).unwrap() else {
         panic!("TopKTake awaits bytes");
     };
+    assert_eq!(requests.len(), 1);
+    let target = requests.pop().unwrap().target;
     assert!(matches!(
-        machine.feed_ranges(target, Vec::new()),
+        machine.feed_ranges(vec![(target, Vec::new())]),
         Err(FormatError::Corrupt { .. })
     ));
     assert!(format!("{machine:?}").contains("Failed"));
@@ -2454,28 +2485,38 @@ fn b_machine_steps(fx: &Fixture, remote: bool, req: ScanRequest) -> BSteps {
                 steps.batches += 1;
                 steps.rows += batch.compact().unwrap().num_rows();
             }
-            ScanStep::NeedRanges { target, ranges, .. } => {
+            ScanStep::NeedRanges { requests, .. } => {
                 steps.need_ranges += 1;
-                let bufs = match target {
-                    IoTarget::Cetra => cetra.read_ranges(&ranges).unwrap(),
-                    IoTarget::Pack(pack_id) => {
-                        steps.need_ranges_pack += 1;
-                        packs
-                            .resolve(pack_id)
-                            .unwrap()
-                            .read_pack_ranges_raw(&ranges)
-                            .unwrap()
-                    }
-                };
-                machine.feed_ranges(target, bufs).unwrap();
+                let mut responses = Vec::with_capacity(requests.len());
+                for req in requests {
+                    let bufs = match req.target {
+                        IoTarget::Cetra => cetra.read_ranges(&req.ranges).unwrap(),
+                        IoTarget::Pack(pack_id) => {
+                            steps.need_ranges_pack += 1;
+                            packs
+                                .resolve(pack_id)
+                                .unwrap()
+                                .read_pack_ranges_raw(&req.ranges)
+                                .unwrap()
+                        }
+                    };
+                    responses.push((req.target, bufs));
+                }
+                machine.feed_ranges(responses).unwrap();
             }
-            ScanStep::NeedPackOpen { pack_id, .. } => {
+            ScanStep::NeedPackOpen { packs: to_open } => {
                 steps.need_pack_open += 1;
-                let opened = packs
-                    .resolve(pack_id)
-                    .ok()
-                    .map(|pack| pack.opened_pack_toc());
-                machine.feed_pack_open(pack_id, opened).unwrap();
+                let opened = to_open
+                    .into_iter()
+                    .map(|req| {
+                        let toc = packs
+                            .resolve(req.pack_id)
+                            .ok()
+                            .map(|pack| pack.opened_pack_toc());
+                        (req.pack_id, toc)
+                    })
+                    .collect();
+                machine.feed_pack_opens(opened).unwrap();
             }
         }
     }
@@ -2837,20 +2878,30 @@ fn b_top_k_take_rolls_back_to_a_nonzero_reservation() {
         let (err, last_state) = loop {
             let state = format!("{machine:?}");
             match machine.poll(None, Some(&mut budget)) {
-                Ok(ScanStep::NeedRanges { target, ranges, .. }) => {
-                    let bufs = match target {
-                        IoTarget::Cetra => cetra.read_ranges(&ranges).unwrap(),
-                        IoTarget::Pack(pack_id) => packs
-                            .resolve(pack_id)
-                            .unwrap()
-                            .read_pack_ranges_raw(&ranges)
-                            .unwrap(),
-                    };
-                    machine.feed_ranges(target, bufs).unwrap();
+                Ok(ScanStep::NeedRanges { requests, .. }) => {
+                    let mut responses = Vec::with_capacity(requests.len());
+                    for req in requests {
+                        let bufs = match req.target {
+                            IoTarget::Cetra => cetra.read_ranges(&req.ranges).unwrap(),
+                            IoTarget::Pack(pack_id) => packs
+                                .resolve(pack_id)
+                                .unwrap()
+                                .read_pack_ranges_raw(&req.ranges)
+                                .unwrap(),
+                        };
+                        responses.push((req.target, bufs));
+                    }
+                    machine.feed_ranges(responses).unwrap();
                 }
-                Ok(ScanStep::NeedPackOpen { pack_id, .. }) => {
-                    let opened = packs.resolve(pack_id).ok().map(|p| p.opened_pack_toc());
-                    machine.feed_pack_open(pack_id, opened).unwrap();
+                Ok(ScanStep::NeedPackOpen { packs: to_open }) => {
+                    let opened = to_open
+                        .into_iter()
+                        .map(|req| {
+                            let toc = packs.resolve(req.pack_id).ok().map(|p| p.opened_pack_toc());
+                            (req.pack_id, toc)
+                        })
+                        .collect();
+                    machine.feed_pack_opens(opened).unwrap();
                 }
                 Ok(other) => {
                     panic!("remote={remote}: expected the take to run out of memory, got {other:?}")
@@ -3122,7 +3173,9 @@ fn scan_machine_cancel_while_awaiting_ranges_is_sticky() {
         Err(FormatError::Corrupt { .. })
     ));
     assert!(
-        machine.feed_ranges(IoTarget::Cetra, Vec::new()).is_err(),
+        machine
+            .feed_ranges(vec![(IoTarget::Cetra, Vec::new())])
+            .is_err(),
         "the cancelled request is gone, so feeding it fails"
     );
 }
@@ -3146,8 +3199,9 @@ fn scan_machine_top_k_take_cancel_and_failed_feed_roll_budget_back() {
             let step = machine.poll(None, Some(&mut budget)).unwrap();
             let in_take = format!("{machine:?}").contains("state: \"TopKTake\"");
             match step {
-                ScanStep::NeedRanges { target, .. } if in_take => {
-                    awaiting = Some(target);
+                ScanStep::NeedRanges { mut requests, .. } if in_take => {
+                    assert_eq!(requests.len(), 1);
+                    awaiting = Some(requests.pop().unwrap().target);
                     break;
                 }
                 step => c_answer(&mut machine, reader.as_ref(), Some(&*packs), step).unwrap(),
@@ -3161,7 +3215,7 @@ fn scan_machine_top_k_take_cancel_and_failed_feed_roll_budget_back() {
 
         if bad_feed {
             // A feed that does not fit the request fails the take; the next poll rolls back.
-            assert!(machine.feed_ranges(target, Vec::new()).is_err());
+            assert!(machine.feed_ranges(vec![(target, Vec::new())]).is_err());
             assert!(matches!(
                 machine.poll(None, Some(&mut budget)),
                 Err(FormatError::Corrupt { .. })

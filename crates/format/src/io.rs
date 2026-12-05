@@ -480,20 +480,19 @@ impl StagedRangeReader {
         Ok(merge_intervals(missing))
     }
 
-    /// Atomically validates `ranges.len() == bufs.len()`, every range against `0..=file_len`, and
-    /// `buf.len() == range.len()` (`Corrupt` on mismatch) before mutating the staged set. Then
-    /// appends each non-empty `(range, buf)`.
-    pub(crate) fn insert_ranges(
+    /// Validates `ranges.len() == bufs.len()`, every range against `0..=file_len`, and
+    /// `buf.len() == range.len()` (`Corrupt` on mismatch) without mutating staged ranges.
+    pub(crate) fn validate_ranges(
         &self,
         ranges: &[Range<u64>],
-        bufs: Vec<Bytes>,
+        bufs: &[Bytes],
     ) -> Result<(), FormatError> {
         if ranges.len() != bufs.len() {
             return Err(FormatError::Corrupt {
                 reason: "staged range and buffer counts differ",
             });
         }
-        for (r, buf) in ranges.iter().zip(&bufs) {
+        for (r, buf) in ranges.iter().zip(bufs) {
             validate_range(r, self.file_len)?;
             if buf.len() as u64 != r.end - r.start {
                 return Err(FormatError::Corrupt {
@@ -501,6 +500,16 @@ impl StagedRangeReader {
                 });
             }
         }
+        Ok(())
+    }
+
+    /// Atomically validates and appends each non-empty `(range, buf)`.
+    pub(crate) fn insert_ranges(
+        &self,
+        ranges: &[Range<u64>],
+        bufs: Vec<Bytes>,
+    ) -> Result<(), FormatError> {
+        self.validate_ranges(ranges, &bufs)?;
         let mut staged = self.staged.lock().unwrap_or_else(|p| p.into_inner());
         for (r, buf) in ranges.iter().zip(bufs) {
             if r.start < r.end {

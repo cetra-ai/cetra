@@ -14,7 +14,9 @@ mod scan_tests;
 mod take;
 
 pub use scan::{ScanMachine, drive_scan_sync};
-pub use take::{IoTarget, ScanStep, TakeRowsMachine, drive_take_sync};
+pub use take::{
+    IoTarget, PackOpenRequest, ScanStep, TakeRowsMachine, TargetRangeRequest, drive_take_sync,
+};
 
 use std::collections::HashMap;
 use std::fmt;

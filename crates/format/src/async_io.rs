@@ -23,8 +23,8 @@ use crate::hooks::{CancelFlag, MemoryBudget};
 use crate::io::{MAX_RETAINED_TAIL_BYTES, validate_range};
 use crate::reader::{CetraFileMeta, ScanRequest};
 use crate::sans_io::{
-    IoTarget, OpenMachine, OpenStep, OpenedCetraMeta, OpenedPackToc, PackOpenMachine, PackOpenStep,
-    ScanMachine, ScanStep, TakeRowsMachine,
+    IoTarget, OpenMachine, OpenStep, OpenedCetraMeta, OpenedPackToc, PackOpenMachine,
+    PackOpenRequest, PackOpenStep, ScanMachine, ScanStep, TakeRowsMachine, TargetRangeRequest,
 };
 
 /// Target-gated boxed future (`Send` on native for `tokio::spawn` / DataFusion; `!Send` on `wasm32`).
@@ -581,44 +581,61 @@ async fn fetch_ranges_for_target(
     }
 }
 
+type TargetRangeResponses = Vec<(IoTarget, Vec<Bytes>)>;
+
+/// Fetches `requests` sequentially across targets (Phase `M4a.2` upgrades this to bounded
+/// concurrent execution).
+async fn fetch_all_targets(
+    reader: &dyn AsyncRangeReader,
+    pack_cache: &AsyncPackCache,
+    requests: &[TargetRangeRequest],
+) -> Result<TargetRangeResponses, FormatError> {
+    let mut responses = Vec::with_capacity(requests.len());
+    for req in requests {
+        let bufs = fetch_ranges_for_target(reader, pack_cache, req.target, &req.ranges).await?;
+        responses.push((req.target, bufs));
+    }
+    Ok(responses)
+}
+
 /// Runs the requested ranges together with speculative opens of `prefetch_packs`. A prefetch
 /// failure is ignored (it is only a hint). The request's own failure is returned, and it drops
 /// the remaining prefetches. A successful request waits for the prefetches to finish, so every
 /// verified pack is cached before the next step.
-#[allow(clippy::too_many_arguments)]
 async fn fetch_ranges_and_prefetch<'a>(
     reader: &'a dyn AsyncRangeReader,
     packs: Option<&'a dyn AsyncPackResolver>,
     pack_cache: &'a AsyncPackCache,
     meta: Option<&'a CetraFileMeta>,
-    target: IoTarget,
-    ranges: &'a [Range<u64>],
-    prefetch_packs: Vec<([u8; 16], String)>,
+    requests: &'a [TargetRangeRequest],
+    prefetch_packs: Vec<PackOpenRequest>,
     cancel: Option<&'a Arc<dyn CancelFlag>>,
-) -> Result<Vec<Bytes>, FormatError> {
+) -> Result<TargetRangeResponses, FormatError> {
+    check_cancel(cancel)?;
     let Some(packs) = packs else {
-        return fetch_ranges_for_target(reader, pack_cache, target, ranges).await;
+        return fetch_all_targets(reader, pack_cache, requests).await;
     };
-    let mut uncached: Vec<([u8; 16], String)> = Vec::new();
-    for (pack_id, relative_path) in prefetch_packs {
-        if !is_cached(pack_cache, pack_id) && !uncached.iter().any(|(id, _)| *id == pack_id) {
-            uncached.push((pack_id, relative_path));
+    let mut uncached: Vec<PackOpenRequest> = Vec::new();
+    for req in prefetch_packs {
+        if !is_cached(pack_cache, req.pack_id) && !uncached.iter().any(|r| r.pack_id == req.pack_id)
+        {
+            uncached.push(req);
         }
     }
     if uncached.is_empty() {
-        return fetch_ranges_for_target(reader, pack_cache, target, ranges).await;
+        return fetch_all_targets(reader, pack_cache, requests).await;
     }
 
-    let mut range_fut: BoxFuture<'a, Result<Vec<Bytes>, FormatError>> =
-        Box::pin(fetch_ranges_for_target(reader, pack_cache, target, ranges));
+    let mut range_fut: BoxFuture<'a, Result<TargetRangeResponses, FormatError>> =
+        Box::pin(fetch_all_targets(reader, pack_cache, requests));
     let mut prefetch_futs: Vec<BoxFuture<'a, ()>> = uncached
         .into_iter()
-        .map(|(pack_id, relative_path)| -> BoxFuture<'a, ()> {
+        .map(|req| -> BoxFuture<'a, ()> {
             Box::pin(async move {
                 // Prefetch errors are ignored: the machine asks for the pack again if it needs it.
                 let _ = open_pack_async(
-                    pack_id,
-                    &relative_path,
+                    req.pack_id,
+                    &req.relative_path,
                     Some(packs),
                     pack_cache,
                     meta,
@@ -629,23 +646,23 @@ async fn fetch_ranges_and_prefetch<'a>(
         })
         .collect();
 
-    let mut range_out: Option<Vec<Bytes>> = None;
+    let mut range_out: Option<Vec<(IoTarget, Vec<Bytes>)>> = None;
     std::future::poll_fn(move |cx| {
         if cancel.is_some_and(|flag| flag.is_cancelled()) {
             return Poll::Ready(Err(FormatError::Cancelled));
         }
         if range_out.is_none() {
             match range_fut.as_mut().poll(cx) {
-                Poll::Ready(Ok(bufs)) => range_out = Some(bufs),
+                Poll::Ready(Ok(responses)) => range_out = Some(responses),
                 Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
                 Poll::Pending => {}
             }
         }
         prefetch_futs.retain_mut(|fut| fut.as_mut().poll(cx).is_pending());
         if prefetch_futs.is_empty()
-            && let Some(bufs) = range_out.take()
+            && let Some(responses) = range_out.take()
         {
-            return Poll::Ready(Ok(bufs));
+            return Poll::Ready(Ok(responses));
         }
         Poll::Pending
     })
@@ -654,14 +671,8 @@ async fn fetch_ranges_and_prefetch<'a>(
 
 /// The I/O a driver performed for one machine step, ready to feed back to that machine.
 enum Fulfilled {
-    PackOpen {
-        pack_id: [u8; 16],
-        opened: Option<OpenedPackToc>,
-    },
-    Ranges {
-        target: IoTarget,
-        bufs: Vec<Bytes>,
-    },
+    PackOpens(Vec<([u8; 16], Option<OpenedPackToc>)>),
+    Ranges(Vec<(IoTarget, Vec<Bytes>)>),
 }
 
 /// Performs the I/O requested by a [`ScanStep::NeedPackOpen`] or [`ScanStep::NeedRanges`] step.
@@ -676,35 +687,41 @@ async fn fulfill(
     step: ScanStep,
 ) -> Result<Fulfilled, FormatError> {
     match step {
-        ScanStep::NeedPackOpen {
-            pack_id,
-            relative_path,
-        } => {
+        ScanStep::NeedPackOpen { packs: to_open } => {
             check_cancel(cancel)?;
-            let opened =
-                open_pack_async(pack_id, &relative_path, packs, pack_cache, meta, cancel).await?;
-            check_cancel(cancel)?;
-            Ok(Fulfilled::PackOpen { pack_id, opened })
+            let mut opened = Vec::with_capacity(to_open.len());
+            for req in to_open {
+                let toc = open_pack_async(
+                    req.pack_id,
+                    &req.relative_path,
+                    packs,
+                    pack_cache,
+                    meta,
+                    cancel,
+                )
+                .await?;
+                check_cancel(cancel)?;
+                opened.push((req.pack_id, toc));
+            }
+            Ok(Fulfilled::PackOpens(opened))
         }
         ScanStep::NeedRanges {
-            target,
-            ranges,
+            requests,
             prefetch_packs,
         } => {
             check_cancel(cancel)?;
-            let bufs = fetch_ranges_and_prefetch(
+            let responses = fetch_ranges_and_prefetch(
                 reader,
                 packs,
                 pack_cache,
                 meta,
-                target,
-                &ranges,
+                &requests,
                 prefetch_packs,
                 cancel,
             )
             .await?;
             check_cancel(cancel)?;
-            Ok(Fulfilled::Ranges { target, bufs })
+            Ok(Fulfilled::Ranges(responses))
         }
         ScanStep::Batch { .. } | ScanStep::Done => Err(FormatError::Corrupt {
             reason: "driver fulfilled a step that needs no I/O",
@@ -913,10 +930,8 @@ impl AsyncCetraReader {
                     )
                     .await?;
                     match fulfilled {
-                        Fulfilled::PackOpen { pack_id, opened } => {
-                            machine.feed_pack_open(pack_id, opened)?;
-                        }
-                        Fulfilled::Ranges { target, bufs } => machine.feed_ranges(target, bufs)?,
+                        Fulfilled::PackOpens(opened) => machine.feed_pack_opens(opened)?,
+                        Fulfilled::Ranges(responses) => machine.feed_ranges(responses)?,
                     }
                 }
             }
@@ -1024,12 +1039,8 @@ async fn advance(
                 )
                 .await?;
                 match fulfilled {
-                    Fulfilled::PackOpen { pack_id, opened } => {
-                        machine.feed_pack_open(pack_id, opened)?;
-                    }
-                    Fulfilled::Ranges { target, bufs } => {
-                        machine.feed_ranges(target, bufs)?;
-                    }
+                    Fulfilled::PackOpens(opened) => machine.feed_pack_opens(opened)?,
+                    Fulfilled::Ranges(responses) => machine.feed_ranges(responses)?,
                 }
             }
         }
@@ -1139,22 +1150,26 @@ mod tests {
         packs.insert_bytes([3; 16], Bytes::from_static(b"not a pack"));
         let cache = AsyncPackCache::new();
         let prefetch = vec![
-            ([4; 16], "missing.ctpk".to_owned()),
-            ([3; 16], "bad.ctpk".to_owned()),
+            PackOpenRequest {
+                pack_id: [4; 16],
+                relative_path: "missing.ctpk".to_owned(),
+            },
+            PackOpenRequest {
+                pack_id: [3; 16],
+                relative_path: "bad.ctpk".to_owned(),
+            },
         ];
-        let bufs = fetch_ranges_and_prefetch(
-            &reader,
-            Some(&packs),
-            &cache,
-            None,
-            IoTarget::Cetra,
-            std::slice::from_ref(&(1..3)),
-            prefetch,
-            None,
-        )
-        .await
-        .unwrap();
-        assert_eq!(&bufs[0][..], b"12");
+        let reqs = [TargetRangeRequest {
+            target: IoTarget::Cetra,
+            ranges: std::slice::from_ref(&(1..3)).to_vec(),
+        }];
+        let responses =
+            fetch_ranges_and_prefetch(&reader, Some(&packs), &cache, None, &reqs, prefetch, None)
+                .await
+                .unwrap();
+        assert_eq!(responses.len(), 1);
+        assert_eq!(responses[0].0, IoTarget::Cetra);
+        assert_eq!(&responses[0].1[0][..], b"12");
         assert!(cache.is_empty());
     }
 
@@ -1169,14 +1184,20 @@ mod tests {
         let flag = Arc::new(AtomicCancelFlag::default());
         flag.cancel();
         let dyn_flag: Arc<dyn CancelFlag> = flag;
-        let prefetch = vec![([4; 16], "x.ctpk".to_owned())];
+        let prefetch = vec![PackOpenRequest {
+            pack_id: [4; 16],
+            relative_path: "x.ctpk".to_owned(),
+        }];
+        let reqs = [TargetRangeRequest {
+            target: IoTarget::Cetra,
+            ranges: std::slice::from_ref(&(1..3)).to_vec(),
+        }];
         let err = fetch_ranges_and_prefetch(
             &reader,
             Some(&packs),
             &cache,
             None,
-            IoTarget::Cetra,
-            std::slice::from_ref(&(1..3)),
+            &reqs,
             prefetch,
             Some(&dyn_flag),
         )
@@ -1246,19 +1267,26 @@ mod tests {
             }),
         );
         let cache = AsyncPackCache::new();
-        let bufs = fetch_ranges_and_prefetch(
+        let reqs = [TargetRangeRequest {
+            target: IoTarget::Cetra,
+            ranges: std::slice::from_ref(&(1..3)).to_vec(),
+        }];
+        let responses = fetch_ranges_and_prefetch(
             &reader,
             Some(&packs),
             &cache,
             None,
-            IoTarget::Cetra,
-            std::slice::from_ref(&(1..3)),
-            vec![([3; 16], "bad.ctpk".to_owned())],
+            &reqs,
+            vec![PackOpenRequest {
+                pack_id: [3; 16],
+                relative_path: "bad.ctpk".to_owned(),
+            }],
             None,
         )
         .await
         .unwrap();
-        assert_eq!(&bufs[0][..], b"12");
+        assert_eq!(responses.len(), 1);
+        assert_eq!(&responses[0].1[0][..], b"12");
         assert!(cache.is_empty());
     }
 
@@ -1719,19 +1747,26 @@ mod tests {
         packs.insert_bytes(PACK_ID, fx.pack.as_ref().unwrap().1.clone());
         let cache = AsyncPackCache::new();
         let reader = AsyncSliceReader::new(fx.bytes.clone());
-        let bufs = fetch_ranges_and_prefetch(
+        let reqs = [TargetRangeRequest {
+            target: IoTarget::Cetra,
+            ranges: std::slice::from_ref(&(0..4)).to_vec(),
+        }];
+        let responses = fetch_ranges_and_prefetch(
             &reader,
             Some(&packs),
             &cache,
             None,
-            IoTarget::Cetra,
-            std::slice::from_ref(&(0..4)),
-            vec![(PACK_ID, "x.ctpk".to_owned())],
+            &reqs,
+            vec![PackOpenRequest {
+                pack_id: PACK_ID,
+                relative_path: "x.ctpk".to_owned(),
+            }],
             None,
         )
         .await
         .unwrap();
-        assert_eq!(bufs.len(), 1);
+        assert_eq!(responses.len(), 1);
+        assert_eq!(responses[0].1.len(), 1);
         assert!(is_cached(&cache, PACK_ID));
     }
 
@@ -1889,19 +1924,25 @@ mod tests {
         packs.insert_bytes(wrong_id, pack_bytes);
         let reader = AsyncSliceReader::new(fx.bytes.clone());
         let cache = AsyncPackCache::new();
-        let bufs = fetch_ranges_and_prefetch(
+        let reqs = [TargetRangeRequest {
+            target: IoTarget::Cetra,
+            ranges: std::slice::from_ref(&(1..3)).to_vec(),
+        }];
+        let responses = fetch_ranges_and_prefetch(
             &reader,
             Some(&packs),
             &cache,
             None,
-            IoTarget::Cetra,
-            std::slice::from_ref(&(1..3)),
-            vec![(wrong_id, "wrong.ctpk".to_owned())],
+            &reqs,
+            vec![PackOpenRequest {
+                pack_id: wrong_id,
+                relative_path: "wrong.ctpk".to_owned(),
+            }],
             None,
         )
         .await
         .unwrap();
-        assert_eq!(&bufs[0][..], &fx.bytes[1..3]);
+        assert_eq!(&responses[0].1[0][..], &fx.bytes[1..3]);
         assert!(cache.is_empty());
     }
 
@@ -1925,19 +1966,25 @@ mod tests {
             yields: 3,
         };
         let cache = AsyncPackCache::new();
-        let ranges = [1..3, 10..12];
-        let bufs = fetch_ranges_and_prefetch(
+        let reqs = [TargetRangeRequest {
+            target: IoTarget::Cetra,
+            ranges: vec![1..3, 10..12],
+        }];
+        let responses = fetch_ranges_and_prefetch(
             &reader,
             Some(&packs),
             &cache,
             None,
-            IoTarget::Cetra,
-            &ranges,
-            vec![(PACK_ID, "p.ctpk".to_owned())],
+            &reqs,
+            vec![PackOpenRequest {
+                pack_id: PACK_ID,
+                relative_path: "p.ctpk".to_owned(),
+            }],
             None,
         )
         .await
         .unwrap();
+        let bufs = &responses[0].1;
         assert_eq!(&bufs[0][..], &fx.bytes[1..3]);
         assert_eq!(&bufs[1][..], &fx.bytes[10..12]);
         assert!(cache.lock().contains_key(&PACK_ID));

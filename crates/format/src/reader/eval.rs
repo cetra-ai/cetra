@@ -11107,10 +11107,16 @@ mod tests {
                 match machine.poll(None, None).unwrap() {
                     ScanStep::Done => return out,
                     ScanStep::Batch { batch, .. } => out.push(batch),
-                    ScanStep::NeedRanges { target, ranges, .. } => {
-                        assert_eq!(target, IoTarget::Cetra);
-                        let bufs = slice_reader.read_ranges(&ranges).unwrap();
-                        machine.feed_ranges(target, bufs).unwrap();
+                    ScanStep::NeedRanges { requests, .. } => {
+                        let responses = requests
+                            .into_iter()
+                            .map(|req| {
+                                assert_eq!(req.target, IoTarget::Cetra);
+                                let bufs = slice_reader.read_ranges(&req.ranges).unwrap();
+                                (req.target, bufs)
+                            })
+                            .collect();
+                        machine.feed_ranges(responses).unwrap();
                     }
                     ScanStep::NeedPackOpen { .. } => panic!("unexpected external pack"),
                 }

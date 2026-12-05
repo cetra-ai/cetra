@@ -129,7 +129,8 @@ pub use reader::{
     TimeRange, TopKSpec,
 };
 pub use sans_io::{
-    IoTarget, ScanMachine, ScanStep, TakeRowsMachine, drive_scan_sync, drive_take_sync,
+    IoTarget, PackOpenRequest, ScanMachine, ScanStep, TakeRowsMachine, TargetRangeRequest,
+    drive_scan_sync, drive_take_sync,
 };
 pub use sans_io::{
     OpenMachine, OpenStep, OpenedCetraMeta, OpenedPackToc, PackFetchMachine, PackFetchStep,

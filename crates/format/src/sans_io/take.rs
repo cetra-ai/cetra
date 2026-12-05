@@ -5,7 +5,7 @@
 //! embedded `.ctpk` region) and pack-relative offsets (for every `.ctpk` pack). The helpers below
 //! translate between them, and never mix them in one staged buffer.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
@@ -49,24 +49,36 @@ pub enum IoTarget {
     Pack([u8; 16]),
 }
 
+/// One external `.ctpk` pack open request in a [`ScanStep::NeedPackOpen`] or prefetch list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackOpenRequest {
+    pub pack_id: [u8; 16],
+    /// Validated relative path (`<uuid>.ctpk` or `pack_paths[i]`).
+    pub relative_path: String,
+}
+
+/// One target's byte-range batch in a [`ScanStep::NeedRanges`] step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetRangeRequest {
+    pub target: IoTarget,
+    pub ranges: Vec<Range<u64>>,
+}
+
 /// Step yielded by [`TakeRowsMachine::poll`] and [`ScanMachine::poll`].
 #[derive(Debug)]
 pub enum ScanStep {
-    /// Driver must attempt to open the external `.ctpk` pack (`pack_id`) via [`PackOpenMachine`]
-    /// and call `feed_pack_open(pack_id, Some(opened))`, or `feed_pack_open(pack_id, None)` when
-    /// the pack is unavailable. Never emitted for embedded `.ctpk` packs.
-    NeedPackOpen {
-        pack_id: [u8; 16],
-        /// Validated relative path (`<uuid>.ctpk` or `pack_paths[i]`).
-        relative_path: String,
-    },
-    /// Driver must fetch `ranges` from `target` and pass the returned `Vec<Bytes>` (exact 1:1
-    /// length match) to `feed_ranges(target, bufs)`. `prefetch_packs` lists external packs the
-    /// driver MAY open speculatively; prefetch failures are ignored.
+    /// Driver must attempt to open every external `.ctpk` pack in `packs` (concurrently when
+    /// async) via [`PackOpenMachine`] and call `feed_pack_opens` with results in the exact same
+    /// order (`Some(opened)` or `None` when unavailable). `packs` is always non-empty with
+    /// distinct `pack_id`s. Never emitted for embedded `.ctpk` packs.
+    NeedPackOpen { packs: Vec<PackOpenRequest> },
+    /// Driver must fetch every entry in `requests` (concurrently across targets when async) and
+    /// pass `Vec<(IoTarget, Vec<Bytes>)>` matching `requests` 1:1 in order and range length to
+    /// `feed_ranges`. `prefetch_packs` lists external packs the driver MAY open speculatively;
+    /// prefetch failures are ignored. `requests` is always non-empty with distinct `target`s.
     NeedRanges {
-        target: IoTarget,
-        ranges: Vec<Range<u64>>,
-        prefetch_packs: Vec<([u8; 16], String)>,
+        requests: Vec<TargetRangeRequest>,
+        prefetch_packs: Vec<PackOpenRequest>,
     },
     /// One materialized batch (with optional file-global `u64` row IDs).
     Batch {
@@ -171,7 +183,69 @@ impl StagedPackResolver {
         Ok((staged, pack))
     }
 
+    /// Atomically validates and registers a batch of opened or missing external packs.
+    /// Rejects duplicate `pack_id`s, `postscript.pack_id` mismatches, or already-registered packs
+    /// (for `Some`) before mutating `self.packs` or `inner_reader`.
+    pub(super) fn insert_opens_batch(
+        &self,
+        entries: Vec<([u8; 16], Option<OpenedPackToc>)>,
+        inner_reader: &CetraReader,
+    ) -> Result<(), FormatError> {
+        let mut seen: HashSet<[u8; 16]> = HashSet::with_capacity(entries.len());
+        let mut prepared = Vec::with_capacity(entries.len());
+        for (pack_id, opened) in entries {
+            if !seen.insert(pack_id) {
+                return Err(FormatError::Corrupt {
+                    reason: "duplicate pack id in feed_pack_opens batch",
+                });
+            }
+            match opened {
+                Some(opened) => {
+                    if opened.toc.postscript.pack_id != pack_id {
+                        return Err(FormatError::Corrupt {
+                            reason: "opened pack id does not match the requested pack id",
+                        });
+                    }
+                    let staged = Arc::new(StagedRangeReader::new(
+                        opened.file_len,
+                        false,
+                        opened.retained_tail.clone(),
+                    )?);
+                    let opened = OpenedPackToc {
+                        retained_tail: opened.retained_tail.filter(|(_, tail)| !tail.is_empty()),
+                        ..opened
+                    };
+                    let reader: Arc<dyn RangeReader> = staged.clone();
+                    let pack = Arc::new(ChunkPackReader::from_opened_with_reader(reader, opened)?);
+                    prepared.push((pack_id, Some((staged, pack))));
+                }
+                None => prepared.push((pack_id, None)),
+            }
+        }
+        let mut packs = self.lock();
+        for (pack_id, item) in &prepared {
+            if item.is_some() && packs.contains_key(pack_id) {
+                return Err(FormatError::Corrupt {
+                    reason: "pack is already registered in the staged resolver",
+                });
+            }
+        }
+        for (pack_id, item) in prepared {
+            match item {
+                Some((staged, pack)) => {
+                    inner_reader.insert_cached_pack(pack_id, Arc::clone(&pack));
+                    packs.insert(pack_id, StagedPack::Open { staged, pack });
+                }
+                None => {
+                    packs.entry(pack_id).or_insert(StagedPack::Missing);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Marks `pack_id` unavailable. Never overwrites an opened pack.
+    #[cfg(test)]
     pub(super) fn mark_missing(&self, pack_id: [u8; 16]) {
         self.lock().entry(pack_id).or_insert(StagedPack::Missing);
     }
@@ -236,29 +310,32 @@ pub(super) fn embedded_pack_tail(
 }
 
 /// External packs a driver may open speculatively: the deduplicated uncached, non-missing
-/// `(pack_id, relative_path)` pairs. Only for a remote query on a file with 1 to 4 external packs
+/// [`PackOpenRequest`]s. Only for a remote query on a file with 1 to 4 external packs
 /// and no embedded pack, when `eligible_query` is set.
 pub(super) fn eligible_prefetch_packs(
     meta: &CetraFileMeta,
     is_remote: bool,
     eligible_query: bool,
     staged_packs: &StagedPackResolver,
-) -> Result<Vec<([u8; 16], String)>, FormatError> {
+) -> Result<Vec<PackOpenRequest>, FormatError> {
     let pack_count = meta.schema_meta.pack_ids.len();
     if !(eligible_query && is_remote && !meta.has_embedded_pack() && (1..=4).contains(&pack_count))
     {
         return Ok(Vec::new());
     }
-    let mut out: Vec<([u8; 16], String)> = Vec::with_capacity(pack_count);
+    let mut out: Vec<PackOpenRequest> = Vec::with_capacity(pack_count);
     for &pack_id in &meta.schema_meta.pack_ids {
-        if out.iter().any(|(id, _)| *id == pack_id)
+        if out.iter().any(|r| r.pack_id == pack_id)
             || staged_packs.is_known(pack_id)
             || staged_packs.is_missing(pack_id)
         {
             continue;
         }
         match resolve_pack_location(meta, pack_id)? {
-            PackLocation::RelativePath(path) => out.push((pack_id, path)),
+            PackLocation::RelativePath(relative_path) => out.push(PackOpenRequest {
+                pack_id,
+                relative_path,
+            }),
             PackLocation::Embedded { .. } => {
                 return Err(FormatError::Corrupt {
                     reason: "embedded pack listed as an external prefetch",
@@ -312,42 +389,39 @@ enum Dest {
     Pack([u8; 16]),
 }
 
+struct AwaitingTarget {
+    target: IoTarget,
+    /// Ranges in `target` coordinates, sent to the driver.
+    wire: Vec<Range<u64>>,
+    dest: Dest,
+    /// The same ranges in the coordinates of `dest` (equal to `wire` except for embedded packs).
+    dest_ranges: Vec<Range<u64>>,
+}
+
 /// The I/O request a machine waits on. Polling again while awaiting returns the same request.
 enum Awaiting {
     Ranges {
-        target: IoTarget,
-        /// Ranges in `target` coordinates, sent to the driver.
-        wire: Vec<Range<u64>>,
-        prefetch: Vec<([u8; 16], String)>,
-        dest: Dest,
-        /// The same ranges in the coordinates of `dest` (equal to `wire` except for embedded packs).
-        dest_ranges: Vec<Range<u64>>,
+        targets: Vec<AwaitingTarget>,
+        prefetch: Vec<PackOpenRequest>,
     },
-    PackOpen {
-        pack_id: [u8; 16],
-        relative_path: String,
-    },
+    PackOpens(Vec<PackOpenRequest>),
 }
 
 impl Awaiting {
     fn step(&self) -> ScanStep {
         match self {
-            Self::Ranges {
-                target,
-                wire,
-                prefetch,
-                ..
-            } => ScanStep::NeedRanges {
-                target: *target,
-                ranges: wire.clone(),
+            Self::Ranges { targets, prefetch } => ScanStep::NeedRanges {
+                requests: targets
+                    .iter()
+                    .map(|t| TargetRangeRequest {
+                        target: t.target,
+                        ranges: t.wire.clone(),
+                    })
+                    .collect(),
                 prefetch_packs: prefetch.clone(),
             },
-            Self::PackOpen {
-                pack_id,
-                relative_path,
-            } => ScanStep::NeedPackOpen {
-                pack_id: *pack_id,
-                relative_path: relative_path.clone(),
+            Self::PackOpens(packs) => ScanStep::NeedPackOpen {
+                packs: packs.clone(),
             },
         }
     }
@@ -685,77 +759,94 @@ impl TakeRowsMachine {
         }
     }
 
-    /// Supplies the bytes of the pending [`ScanStep::NeedRanges`] request (`bufs` are in the order
-    /// of its `ranges`, each of exactly that range's length). Any mismatch makes the machine fail.
-    pub fn feed_ranges(&mut self, target: IoTarget, bufs: Vec<Bytes>) -> Result<(), FormatError> {
-        let (want, dest, dest_ranges) = match &self.awaiting {
-            Some(Awaiting::Ranges {
-                target,
-                dest,
-                dest_ranges,
-                ..
-            }) => (*target, *dest, dest_ranges.clone()),
-            _ => {
-                self.fail_without_budget();
-                return Err(FormatError::Corrupt {
-                    reason: "feed_ranges without a pending range request",
-                });
-            }
-        };
-        if want != target {
+    /// Supplies the bytes of the pending [`ScanStep::NeedRanges`] request (`responses` must match
+    /// its `requests` 1:1 in target order and range lengths). Any mismatch fails atomically before
+    /// staging any bytes.
+    pub fn feed_ranges(
+        &mut self,
+        responses: Vec<(IoTarget, Vec<Bytes>)>,
+    ) -> Result<(), FormatError> {
+        let Some(Awaiting::Ranges { targets, .. }) = &self.awaiting else {
             self.fail_without_budget();
             return Err(FormatError::Corrupt {
-                reason: "feed_ranges target does not match the pending request",
+                reason: "feed_ranges without a pending range request",
+            });
+        };
+        if responses.len() != targets.len() {
+            self.fail_without_budget();
+            return Err(FormatError::Corrupt {
+                reason: "feed_ranges response count does not match the pending request",
             });
         }
-        let staged = match dest {
-            Dest::Cetra => Arc::clone(&self.staged_cetra),
-            Dest::Pack(pack_id) => match self.staged_packs.get_open(pack_id) {
-                Some((staged, _)) => staged,
-                None => {
-                    self.fail_without_budget();
-                    return Err(FormatError::MissingPack { pack_id });
-                }
-            },
+        // Pass 1: validate every target, pack state, and buffer length before mutating any reader.
+        let mut staged_readers: Vec<Arc<StagedRangeReader>> = Vec::with_capacity(targets.len());
+        for (req, (got_target, bufs)) in targets.iter().zip(&responses) {
+            if req.target != *got_target {
+                self.fail_without_budget();
+                return Err(FormatError::Corrupt {
+                    reason: "feed_ranges target does not match the pending request",
+                });
+            }
+            let staged = match req.dest {
+                Dest::Cetra => Arc::clone(&self.staged_cetra),
+                Dest::Pack(pack_id) => match self.staged_packs.get_open(pack_id) {
+                    Some((staged, _)) => staged,
+                    None => {
+                        self.fail_without_budget();
+                        return Err(FormatError::MissingPack { pack_id });
+                    }
+                },
+            };
+            if let Err(err) = staged.validate_ranges(&req.dest_ranges, bufs) {
+                self.fail_without_budget();
+                return Err(err);
+            }
+            staged_readers.push(staged);
+        }
+        // Pass 2: insert all validated buffers and clear `awaiting`.
+        let Some(Awaiting::Ranges { targets, .. }) = self.awaiting.take() else {
+            self.fail_without_budget();
+            return Err(FormatError::Corrupt {
+                reason: "feed_ranges without a pending range request",
+            });
         };
-        if let Err(err) = staged.insert_ranges(&dest_ranges, bufs) {
+        for ((req, (_, bufs)), staged) in targets.into_iter().zip(responses).zip(staged_readers) {
+            if let Err(err) = staged.insert_ranges(&req.dest_ranges, bufs) {
+                self.fail_without_budget();
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
+
+    /// Supplies opened external packs (`Some`, validated and registered by
+    /// `StagedPackResolver::insert_opens_batch`) or reports them unavailable (`None`, which makes
+    /// the next `poll` fail with `FormatError::MissingPack`).
+    pub fn feed_pack_opens(
+        &mut self,
+        opened: Vec<([u8; 16], Option<OpenedPackToc>)>,
+    ) -> Result<(), FormatError> {
+        let valid = match &self.awaiting {
+            Some(Awaiting::PackOpens(expected)) if opened.len() == expected.len() => opened
+                .iter()
+                .zip(expected)
+                .all(|((got_id, _), req)| *got_id == req.pack_id),
+            _ => false,
+        };
+        if !valid {
+            self.fail_without_budget();
+            return Err(FormatError::Corrupt {
+                reason: "feed_pack_opens without a matching pending pack open",
+            });
+        }
+        if let Err(err) = self
+            .staged_packs
+            .insert_opens_batch(opened, &self.inner_reader)
+        {
             self.fail_without_budget();
             return Err(err);
         }
         self.awaiting = None;
-        Ok(())
-    }
-
-    /// Supplies an opened external pack (`Some`, validated and registered by
-    /// `StagedPackResolver::insert_open`) or reports it unavailable (`None`, which makes the next
-    /// `poll` fail with `FormatError::MissingPack`).
-    pub fn feed_pack_open(
-        &mut self,
-        pack_id: [u8; 16],
-        opened: Option<OpenedPackToc>,
-    ) -> Result<(), FormatError> {
-        match &self.awaiting {
-            Some(Awaiting::PackOpen { pack_id: want, .. }) if *want == pack_id => {}
-            _ => {
-                self.fail_without_budget();
-                return Err(FormatError::Corrupt {
-                    reason: "feed_pack_open without a pending pack open",
-                });
-            }
-        }
-        self.awaiting = None;
-        match opened {
-            Some(opened) => {
-                if let Err(err) = self
-                    .staged_packs
-                    .insert_open(pack_id, opened, &self.inner_reader)
-                {
-                    self.fail_without_budget();
-                    return Err(err);
-                }
-            }
-            None => self.staged_packs.mark_missing(pack_id),
-        }
         Ok(())
     }
 
@@ -887,6 +978,7 @@ impl TakeRowsMachine {
 
         // Open every external pack the wave references (embedded packs are staged in `.cetra`).
         let merged = merged_ext_by_pack(&wave.prepared);
+        let mut to_open: Vec<PackOpenRequest> = Vec::new();
         for &pidx in merged.keys() {
             let pack_id = self.pack_id(pidx)?;
             if self.staged_packs.is_missing(pack_id) {
@@ -897,10 +989,12 @@ impl TakeRowsMachine {
             }
             match resolve_pack_location(&self.meta, pack_id)? {
                 PackLocation::RelativePath(relative_path) => {
-                    return Ok(Progress::Need(Awaiting::PackOpen {
-                        pack_id,
-                        relative_path,
-                    }));
+                    if !to_open.iter().any(|r| r.pack_id == pack_id) {
+                        to_open.push(PackOpenRequest {
+                            pack_id,
+                            relative_path,
+                        });
+                    }
                 }
                 PackLocation::Embedded { offset, len } => {
                     if let Some(awaiting) = self.embedded_open_need(wave, pack_id, offset, len)? {
@@ -908,6 +1002,9 @@ impl TakeRowsMachine {
                     }
                 }
             }
+        }
+        if !to_open.is_empty() {
+            return Ok(Progress::Need(Awaiting::PackOpens(to_open)));
         }
 
         if wave.units.is_none() {
@@ -1271,14 +1368,24 @@ impl TakeRowsMachine {
             pack.check_chunks_budget(&cids, &mut total_chunk_bytes, &mut total_frame_bytes)?;
             opened.push((pack_id, staged, pack, cids));
         }
-        // Pass 2: stage the uncovered ranges pack by pack.
+        // Pass 2: collect all uncovered targets across `opened`.
+        let mut targets: Vec<AwaitingTarget> = Vec::new();
         for (pack_id, staged, pack, cids) in opened {
             let (_, ranges, _, _) = pack.prepare_frame_chunk_groups(&cids)?;
-            if let Some(awaiting) = self.pack_need(pack_id, &staged, &pack, ranges)? {
-                return Ok(Some(awaiting));
+            if let Some(entry) = self.pack_need_target(pack_id, &staged, &pack, ranges)?
+                && !targets.iter().any(|t| t.target == entry.target)
+            {
+                targets.push(entry);
             }
         }
-        Ok(None)
+        if targets.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(Awaiting::Ranges {
+                targets,
+                prefetch: Vec::new(),
+            }))
+        }
     }
 
     /// Stages the missing L0 frames of `l0_cids`, installs them, and sets them on `ext`.
@@ -1531,13 +1638,13 @@ impl TakeRowsMachine {
     }
 
     /// Stages the pack-relative frame ranges of one external or embedded pack (Rule B).
-    fn pack_need(
+    fn pack_need_target(
         &self,
         pack_id: [u8; 16],
         staged: &StagedRangeReader,
         pack: &ChunkPackReader,
         ranges: Vec<Range<u64>>,
-    ) -> Result<Option<Awaiting>, FormatError> {
+    ) -> Result<Option<AwaitingTarget>, FormatError> {
         if ranges.is_empty() {
             return Ok(None);
         }
@@ -1554,10 +1661,9 @@ impl TakeRowsMachine {
         }
         let (target, wire) =
             translate_pack_ranges(self.meta.embedded_pack(), pack_id, missing.clone())?;
-        Ok(Some(Awaiting::Ranges {
+        Ok(Some(AwaitingTarget {
             target,
             wire,
-            prefetch: Vec::new(),
             dest: Dest::Pack(pack_id),
             dest_ranges: missing,
         }))
@@ -1625,7 +1731,7 @@ impl TakeRowsMachine {
     fn cetra_need(
         &self,
         spans: &[Range<u64>],
-        prefetch: Vec<([u8; 16], String)>,
+        prefetch: Vec<PackOpenRequest>,
     ) -> Result<Option<Awaiting>, FormatError> {
         let mut needed: Vec<Range<u64>> = Vec::new();
         for span in spans {
@@ -1642,11 +1748,13 @@ impl TakeRowsMachine {
             return Ok(None);
         }
         Ok(Some(Awaiting::Ranges {
-            target: IoTarget::Cetra,
-            wire: needed.clone(),
+            targets: vec![AwaitingTarget {
+                target: IoTarget::Cetra,
+                wire: needed.clone(),
+                dest: Dest::Cetra,
+                dest_ranges: needed,
+            }],
             prefetch,
-            dest: Dest::Cetra,
-            dest_ranges: needed,
         }))
     }
 
@@ -2068,38 +2176,46 @@ fn drive_take_loop(
     let mut opened: HashMap<[u8; 16], Arc<ChunkPackReader>> = HashMap::new();
     loop {
         match machine.poll(cancel, budget.as_deref_mut())? {
-            ScanStep::NeedPackOpen { pack_id, .. } => {
-                let resolved = match packs {
-                    Some(resolver) => match resolver.resolve(pack_id) {
-                        Ok(pack) => Some(pack),
-                        Err(FormatError::MissingPack { .. }) => None,
-                        Err(err) => return Err(err),
-                    },
-                    None => None,
-                };
-                match resolved {
-                    Some(pack) => {
-                        machine.feed_pack_open(pack_id, Some(pack.opened_pack_toc()))?;
-                        opened.insert(pack_id, pack);
+            ScanStep::NeedPackOpen { packs: to_open } => {
+                let mut results = Vec::with_capacity(to_open.len());
+                for req in to_open {
+                    let resolved = match packs {
+                        Some(resolver) => match resolver.resolve(req.pack_id) {
+                            Ok(pack) => Some(pack),
+                            Err(FormatError::MissingPack { .. }) => None,
+                            Err(err) => return Err(err),
+                        },
+                        None => None,
+                    };
+                    match resolved {
+                        Some(pack) => {
+                            results.push((req.pack_id, Some(pack.opened_pack_toc())));
+                            opened.insert(req.pack_id, pack);
+                        }
+                        None => results.push((req.pack_id, None)),
                     }
-                    None => machine.feed_pack_open(pack_id, None)?,
                 }
+                machine.feed_pack_opens(results)?;
             }
-            ScanStep::NeedRanges { target, ranges, .. } => {
-                let bufs = match target {
-                    IoTarget::Cetra => reader.read_ranges(&ranges)?,
-                    IoTarget::Pack(pack_id) => {
-                        let pack = match opened.get(&pack_id) {
-                            Some(pack) => Arc::clone(pack),
-                            None => match packs {
-                                Some(resolver) => resolver.resolve(pack_id)?,
-                                None => return Err(FormatError::MissingPack { pack_id }),
-                            },
-                        };
-                        pack.read_pack_ranges_raw(&ranges)?
-                    }
-                };
-                machine.feed_ranges(target, bufs)?;
+            ScanStep::NeedRanges { requests, .. } => {
+                let mut responses = Vec::with_capacity(requests.len());
+                for req in requests {
+                    let bufs = match req.target {
+                        IoTarget::Cetra => reader.read_ranges(&req.ranges)?,
+                        IoTarget::Pack(pack_id) => {
+                            let pack = match opened.get(&pack_id) {
+                                Some(pack) => Arc::clone(pack),
+                                None => match packs {
+                                    Some(resolver) => resolver.resolve(pack_id)?,
+                                    None => return Err(FormatError::MissingPack { pack_id }),
+                                },
+                            };
+                            pack.read_pack_ranges_raw(&req.ranges)?
+                        }
+                    };
+                    responses.push((req.target, bufs));
+                }
+                machine.feed_ranges(responses)?;
             }
             ScanStep::Batch { batch, .. } => batches.push(batch),
             ScanStep::Done => return Ok(batches),
@@ -2372,36 +2488,45 @@ mod tests {
     #[test]
     fn scan_step_names_the_io_target_and_ranges() {
         let step = ScanStep::NeedRanges {
-            target: IoTarget::Pack([1u8; 16]),
-            ranges: vec![0..4],
+            requests: vec![TargetRangeRequest {
+                target: IoTarget::Pack([1u8; 16]),
+                ranges: vec![0..4],
+            }],
             prefetch_packs: Vec::new(),
         };
         let ScanStep::NeedRanges {
-            target,
-            ranges,
+            requests,
             prefetch_packs,
         } = step
         else {
             panic!("expected NeedRanges");
         };
-        assert_eq!(target, IoTarget::Pack([1u8; 16]));
-        assert_eq!(ranges, vec![0..4]);
+        assert_eq!(
+            requests,
+            vec![TargetRangeRequest {
+                target: IoTarget::Pack([1u8; 16]),
+                ranges: vec![0..4],
+            }]
+        );
         assert!(prefetch_packs.is_empty());
         assert_eq!(format!("{:?}", ScanStep::Done), "Done");
 
         let pack_open = ScanStep::NeedPackOpen {
-            pack_id: [2u8; 16],
-            relative_path: "pack.ctpk".to_owned(),
+            packs: vec![PackOpenRequest {
+                pack_id: [2u8; 16],
+                relative_path: "pack.ctpk".to_owned(),
+            }],
         };
-        let ScanStep::NeedPackOpen {
-            pack_id,
-            relative_path,
-        } = pack_open
-        else {
+        let ScanStep::NeedPackOpen { packs } = pack_open else {
             panic!("expected NeedPackOpen");
         };
-        assert_eq!(pack_id, [2u8; 16]);
-        assert_eq!(relative_path, "pack.ctpk");
+        assert_eq!(
+            packs,
+            vec![PackOpenRequest {
+                pack_id: [2u8; 16],
+                relative_path: "pack.ctpk".to_owned(),
+            }]
+        );
         let schema = Arc::new(FormatSchema::try_new(Vec::new()).expect("schema"));
         let batch = DecodedBatch::try_new(schema, Vec::new(), 0, crate::column::Selection::All)
             .expect("batch");
@@ -2497,15 +2622,14 @@ mod tests {
         let mut batches = Vec::new();
         loop {
             match machine.poll(None, None).expect("poll") {
-                ScanStep::NeedRanges {
-                    target: IoTarget::Cetra,
-                    ranges,
-                    ..
-                } => {
-                    let bufs = reader.read_ranges(&ranges).expect("read ranges");
-                    emitted.extend(ranges);
+                ScanStep::NeedRanges { requests, .. } => {
+                    assert_eq!(requests.len(), 1);
+                    let req = &requests[0];
+                    assert_eq!(req.target, IoTarget::Cetra);
+                    let bufs = reader.read_ranges(&req.ranges).expect("read ranges");
+                    emitted.extend(req.ranges.iter().cloned());
                     machine
-                        .feed_ranges(IoTarget::Cetra, bufs)
+                        .feed_ranges(vec![(IoTarget::Cetra, bufs)])
                         .expect("feed ranges");
                 }
                 ScanStep::Batch { batch, .. } => batches.push(batch),
@@ -2703,14 +2827,26 @@ mod tests {
         assert_eq!(
             packs,
             vec![
-                (a, format!("{}.ctpk", format_pack_uuid(a))),
-                (b, format!("{}.ctpk", format_pack_uuid(b))),
+                PackOpenRequest {
+                    pack_id: a,
+                    relative_path: format!("{}.ctpk", format_pack_uuid(a)),
+                },
+                PackOpenRequest {
+                    pack_id: b,
+                    relative_path: format!("{}.ctpk", format_pack_uuid(b)),
+                },
             ]
         );
 
         resolver.mark_missing(a);
         let packs = eligible_prefetch_packs(&meta, true, true, &resolver).expect("ok");
-        assert_eq!(packs, vec![(b, format!("{}.ctpk", format_pack_uuid(b)))]);
+        assert_eq!(
+            packs,
+            vec![PackOpenRequest {
+                pack_id: b,
+                relative_path: format!("{}.ctpk", format_pack_uuid(b)),
+            }]
+        );
     }
 
     #[cfg(feature = "write")]
@@ -2726,7 +2862,13 @@ mod tests {
             .expect("insert");
         let meta = meta_with_packs(vec![a, b], None);
         let packs = eligible_prefetch_packs(&meta, true, true, &resolver).expect("ok");
-        assert_eq!(packs, vec![(b, format!("{}.ctpk", format_pack_uuid(b)))]);
+        assert_eq!(
+            packs,
+            vec![PackOpenRequest {
+                pack_id: b,
+                relative_path: format!("{}.ctpk", format_pack_uuid(b)),
+            }]
+        );
     }
 
     /// Incompressible bytes for `seed`, so the file and the packs exceed the 1 MiB retained tail
@@ -3806,12 +3948,19 @@ mod tests {
         let mut fed = 0usize;
         let err = loop {
             match machine.poll(Some(&cancel), None) {
-                Ok(ScanStep::NeedRanges { target, ranges, .. }) => {
-                    let bufs: Vec<Bytes> = ranges
-                        .iter()
-                        .map(|r| dyn_reader.read_range(r.clone()).expect("read"))
+                Ok(ScanStep::NeedRanges { requests, .. }) => {
+                    let responses = requests
+                        .into_iter()
+                        .map(|req| {
+                            let bufs: Vec<Bytes> = req
+                                .ranges
+                                .iter()
+                                .map(|r| dyn_reader.read_range(r.clone()).expect("read"))
+                                .collect();
+                            (req.target, bufs)
+                        })
                         .collect();
-                    machine.feed_ranges(target, bufs).expect("feed");
+                    machine.feed_ranges(responses).expect("feed");
                     fed += 1;
                     if fed == 1 {
                         flag.cancel();
@@ -3885,12 +4034,19 @@ mod tests {
         let mut batches = Vec::new();
         loop {
             match machine.poll(None, None).expect("poll") {
-                ScanStep::NeedRanges { target, ranges, .. } => {
-                    let bufs: Vec<Bytes> = ranges
-                        .iter()
-                        .map(|r| reader.read_range(r.clone()).expect("read"))
+                ScanStep::NeedRanges { requests, .. } => {
+                    let responses = requests
+                        .into_iter()
+                        .map(|req| {
+                            let bufs: Vec<Bytes> = req
+                                .ranges
+                                .iter()
+                                .map(|r| reader.read_range(r.clone()).expect("read"))
+                                .collect();
+                            (req.target, bufs)
+                        })
                         .collect();
-                    machine.feed_ranges(target, bufs).expect("feed");
+                    machine.feed_ranges(responses).expect("feed");
                 }
                 ScanStep::Batch { batch, .. } => batches.push(batch),
                 ScanStep::Done => return batches,
@@ -3921,14 +4077,21 @@ mod tests {
             format!("{again:?}"),
             "a pending request is re-reported"
         );
-        let ScanStep::NeedRanges { target, ranges, .. } = first else {
+        let ScanStep::NeedRanges { requests, .. } = first else {
             panic!("the first step must request ranges");
         };
-        let bufs: Vec<Bytes> = ranges
-            .iter()
-            .map(|r| dyn_reader.read_range(r.clone()).expect("read"))
+        let responses = requests
+            .into_iter()
+            .map(|req| {
+                let bufs: Vec<Bytes> = req
+                    .ranges
+                    .iter()
+                    .map(|r| dyn_reader.read_range(r.clone()).expect("read"))
+                    .collect();
+                (req.target, bufs)
+            })
             .collect();
-        machine.feed_ranges(target, bufs).expect("feed");
+        machine.feed_ranges(responses).expect("feed");
         let batches = drive_by_hand(&mut machine, dyn_reader.as_ref());
         assert!(!batches.is_empty());
         assert!(matches!(machine.poll(None, None), Ok(ScanStep::Done)));
@@ -3956,11 +4119,13 @@ mod tests {
             ScanRequest::default(),
         )
         .expect("machine");
-        let ScanStep::NeedRanges { target, ranges, .. } = machine.poll(None, None).expect("poll")
+        let ScanStep::NeedRanges { mut requests, .. } = machine.poll(None, None).expect("poll")
         else {
             panic!("the first step must request ranges");
         };
-        (machine, dyn_reader, target, ranges)
+        assert_eq!(requests.len(), 1);
+        let req = requests.pop().expect("one request");
+        (machine, dyn_reader, req.target, req.ranges)
     }
 
     #[cfg(feature = "write")]
@@ -3974,7 +4139,7 @@ mod tests {
         let wrong_target = IoTarget::Pack([0x77u8; 16]);
         assert_ne!(wrong_target, target);
         let err = machine
-            .feed_ranges(wrong_target, bufs)
+            .feed_ranges(vec![(wrong_target, bufs)])
             .expect_err("wrong target");
         assert!(matches!(err, FormatError::Corrupt { .. }), "{err:?}");
         let err = machine.poll(None, None).expect_err("post-failure poll");
@@ -3991,7 +4156,7 @@ mod tests {
             .collect();
         bufs.pop();
         let err = machine
-            .feed_ranges(target, bufs)
+            .feed_ranges(vec![(target, bufs)])
             .expect_err("missing buffer");
         assert!(matches!(err, FormatError::Corrupt { .. }), "{err:?}");
 
@@ -4001,7 +4166,9 @@ mod tests {
             .map(|r| reader.read_range(r.clone()).expect("read"))
             .collect();
         bufs[0] = bufs[0].slice(..bufs[0].len() - 1);
-        let err = machine.feed_ranges(target, bufs).expect_err("short buffer");
+        let err = machine
+            .feed_ranges(vec![(target, bufs)])
+            .expect_err("short buffer");
         assert!(matches!(err, FormatError::Corrupt { .. }), "{err:?}");
     }
 
@@ -4021,13 +4188,13 @@ mod tests {
         )
         .expect("machine");
         let err = machine
-            .feed_ranges(IoTarget::Cetra, Vec::new())
+            .feed_ranges(vec![(IoTarget::Cetra, Vec::new())])
             .expect_err("no request");
         assert!(matches!(err, FormatError::Corrupt { .. }), "{err:?}");
         let err = machine.poll(None, None).expect_err("failed");
         assert!(matches!(err, FormatError::Corrupt { .. }), "{err:?}");
         let err = machine
-            .feed_pack_open([0u8; 16], None)
+            .feed_pack_opens(vec![([0u8; 16], None)])
             .expect_err("no open");
         assert!(matches!(err, FormatError::Corrupt { .. }), "{err:?}");
     }
@@ -4051,17 +4218,25 @@ mod tests {
         // Step until the machine asks for the external pack, then answer with another id.
         loop {
             match machine.poll(None, None).expect("poll") {
-                ScanStep::NeedRanges { target, ranges, .. } => {
-                    let bufs: Vec<Bytes> = ranges
-                        .iter()
-                        .map(|r| dyn_reader.read_range(r.clone()).expect("read"))
+                ScanStep::NeedRanges { requests, .. } => {
+                    let responses = requests
+                        .into_iter()
+                        .map(|req| {
+                            let bufs: Vec<Bytes> = req
+                                .ranges
+                                .iter()
+                                .map(|r| dyn_reader.read_range(r.clone()).expect("read"))
+                                .collect();
+                            (req.target, bufs)
+                        })
                         .collect();
-                    machine.feed_ranges(target, bufs).expect("feed");
+                    machine.feed_ranges(responses).expect("feed");
                 }
-                ScanStep::NeedPackOpen { pack_id: asked, .. } => {
-                    assert_eq!(asked, pack_id);
+                ScanStep::NeedPackOpen { packs } => {
+                    assert_eq!(packs.len(), 1);
+                    assert_eq!(packs[0].pack_id, pack_id);
                     let err = machine
-                        .feed_pack_open([0x42u8; 16], None)
+                        .feed_pack_opens(vec![([0x42u8; 16], None)])
                         .expect_err("wrong pack id");
                     assert!(matches!(err, FormatError::Corrupt { .. }), "{err:?}");
                     break;
@@ -4263,14 +4438,19 @@ mod tests {
                     handed += batch.memory_bytes();
                     emitted = true;
                 }
-                ScanStep::NeedRanges { target, ranges, .. } if emitted => {
-                    let mut bufs = reader.read_ranges(&ranges).expect("read ranges");
+                ScanStep::NeedRanges { requests, .. } if emitted => {
+                    assert_eq!(requests.len(), 1);
+                    let req = &requests[0];
+                    let mut bufs = reader.read_ranges(&req.ranges).expect("read ranges");
                     let held = budget.size().saturating_sub(RES_BEFORE + handed);
                     assert!(held > 0, "the machine must hold a reservation at this read");
                     // One byte short in the last buffer: `feed_ranges` rejects the mismatch.
                     let last = bufs.last_mut().expect("a non-empty read");
                     *last = last.slice(..last.len() - 1);
-                    assert!(machine.feed_ranges(target, bufs).is_err(), "short feed");
+                    assert!(
+                        machine.feed_ranges(vec![(req.target, bufs)]).is_err(),
+                        "short feed"
+                    );
                     assert_eq!(
                         budget.size(),
                         RES_BEFORE + handed + held,
@@ -4299,9 +4479,15 @@ mod tests {
                     );
                     return;
                 }
-                ScanStep::NeedRanges { target, ranges, .. } => {
-                    let bufs = reader.read_ranges(&ranges).expect("read ranges");
-                    machine.feed_ranges(target, bufs).expect("feed ranges");
+                ScanStep::NeedRanges { requests, .. } => {
+                    let responses = requests
+                        .into_iter()
+                        .map(|req| {
+                            let bufs = reader.read_ranges(&req.ranges).expect("read ranges");
+                            (req.target, bufs)
+                        })
+                        .collect();
+                    machine.feed_ranges(responses).expect("feed ranges");
                 }
                 ScanStep::NeedPackOpen { .. } => panic!("the fixture has no external pack"),
                 ScanStep::Done => panic!("the take must read again after its first batch"),
@@ -4341,10 +4527,16 @@ mod tests {
                 .poll(None, Some(&mut budget as &mut dyn MemoryBudget))
                 .expect("poll")
             {
-                ScanStep::NeedRanges { target, ranges, .. } => {
+                ScanStep::NeedRanges { requests, .. } => {
                     events.push("read");
-                    let bufs = reader.read_ranges(&ranges).expect("read ranges");
-                    machine.feed_ranges(target, bufs).expect("feed ranges");
+                    let responses = requests
+                        .into_iter()
+                        .map(|req| {
+                            let bufs = reader.read_ranges(&req.ranges).expect("read ranges");
+                            (req.target, bufs)
+                        })
+                        .collect();
+                    machine.feed_ranges(responses).expect("feed ranges");
                 }
                 ScanStep::Batch { batch, .. } => {
                     events.push("batch");
@@ -4653,5 +4845,389 @@ mod tests {
             machine.gets, reference.gets,
             "the dict bytes must ride the same waves as the blocks"
         );
+    }
+
+    #[cfg(feature = "write")]
+    type MultiPackFixture = (Vec<u8>, Vec<([u8; 16], Vec<u8>)>);
+
+    #[cfg(feature = "write")]
+    fn multi_pack_external_fixture() -> MultiPackFixture {
+        use crate::WriteProfile;
+        use crate::bitmap::Bitmap;
+        use crate::column::{BinaryBuffer, DecodedColumn, DecodedFlat, DecodedFlatColumn};
+        use crate::payload::PayloadRefRow;
+        use crate::payload::pack::{ChunkPackBuilder, PackWriteOptions};
+        use crate::types::{FormatField, PhysicalType};
+        use crate::writer::{CetraWriter, WriteOptions};
+
+        let pack_ids = [[0xD1u8; 16], [0xD2u8; 16], [0xD3u8; 16]];
+        let mut packs = Vec::with_capacity(pack_ids.len());
+        for (p_idx, &pack_id) in pack_ids.iter().enumerate() {
+            let mut builder = ChunkPackBuilder::new(pack_id, PackWriteOptions::default());
+            // 7 x 200 KiB incompressible chunks (~1.4 MiB > 1 MiB retained tail) so chunk 0
+            // sits outside the pack's retained tail and triggers a real `NeedRanges` read.
+            for c_idx in 0..7usize {
+                let bytes = noise_bytes(p_idx * 100 + c_idx + 1, 200 * 1024);
+                let cid = builder.intern_chunk(&bytes).expect("intern chunk");
+                assert_eq!(cid, c_idx as u32);
+            }
+            let mut pack_bytes = Vec::new();
+            builder.finish(&mut pack_bytes).expect("finish pack");
+            packs.push((pack_id, pack_bytes));
+        }
+
+        let schema = Arc::new(
+            FormatSchema::try_new(vec![
+                FormatField::new("id", PhysicalType::Int64, false),
+                FormatField::new("blob", PhysicalType::Binary, true),
+            ])
+            .expect("schema"),
+        );
+        let n = 3usize;
+        let batch = DecodedBatch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Int64(vec![0, 1, 2]), None)
+                        .expect("ids"),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Binary(
+                            BinaryBuffer::try_new(vec![0, 0, 0, 0], Vec::new()).expect("blob"),
+                        ),
+                        Some(Bitmap::new_ones(n)),
+                    )
+                    .expect("blob col"),
+                ),
+            ],
+            n,
+        )
+        .expect("batch");
+
+        let mut opts = WriteOptions::new(WriteProfile::L1Compact);
+        opts.payload_cols = vec!["blob".to_owned()];
+        let mut file = Vec::new();
+        {
+            let mut w = CetraWriter::new_with_owned_pack(
+                std::io::Cursor::new(&mut file),
+                schema,
+                opts,
+                None::<ChunkPackBuilder>,
+            )
+            .expect("writer");
+            w.set_pack_ids(pack_ids.to_vec());
+            let mut prechunked = HashMap::new();
+            prechunked.insert(
+                1usize,
+                vec![
+                    PayloadRefRow::Chunks(vec![(0, 0)]),
+                    PayloadRefRow::Chunks(vec![(1, 0)]),
+                    PayloadRefRow::Chunks(vec![(2, 0)]),
+                ],
+            );
+            w.write_batch_with_prechunked_refs(&batch, &prechunked, None)
+                .expect("write");
+            w.finish().expect("finish");
+        }
+        (file, packs)
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn take_rows_machine_batches_multi_pack_opens_and_reads_into_single_steps() {
+        use crate::io::format_pack_uuid;
+        use crate::reader::{CetraReader, InMemoryPackResolver};
+
+        let (file, pack_blobs) = multi_pack_external_fixture();
+        let pack_ids: Vec<[u8; 16]> = pack_blobs.iter().map(|(id, _)| *id).collect();
+        let (_, cetra_reader) = s3_pair(&file);
+        let (meta, tail_start, tail) =
+            CetraFileMeta::read_from_with_tail(cetra_reader.as_ref(), None).expect("meta");
+        let mut resolver = InMemoryPackResolver::new();
+        let mut pack_readers = HashMap::new();
+        for (id, bytes) in &pack_blobs {
+            let (_, r) = s3_pair(bytes);
+            let pack = Arc::new(ChunkPackReader::open(r).expect("open pack"));
+            resolver.insert(*id, Arc::clone(&pack));
+            pack_readers.insert(*id, pack);
+        }
+        let ref_reader =
+            CetraReader::open(Arc::clone(&cetra_reader), Some(Arc::new(resolver))).expect("ref");
+        let ref_batches = ref_reader
+            .take_rows(&[0, 1, 2], None, 1)
+            .expect("reference take");
+
+        let mut machine = TakeRowsMachine::new(
+            Arc::new(meta),
+            true,
+            Some((tail_start, tail)),
+            &[0, 1, 2],
+            ScanRequest::default(),
+        )
+        .expect("machine");
+
+        let mut pack_open_steps = 0usize;
+        let mut pack_range_steps = 0usize;
+        let mut batches = Vec::new();
+        loop {
+            match machine.poll(None, None).expect("poll") {
+                ScanStep::NeedPackOpen { packs } => {
+                    pack_open_steps += 1;
+                    let expected: Vec<PackOpenRequest> = pack_ids
+                        .iter()
+                        .map(|&pack_id| PackOpenRequest {
+                            pack_id,
+                            relative_path: format!("{}.ctpk", format_pack_uuid(pack_id)),
+                        })
+                        .collect();
+                    assert_eq!(packs, expected);
+                    let opened = packs
+                        .iter()
+                        .map(|req| {
+                            let toc = pack_readers[&req.pack_id].opened_pack_toc();
+                            (req.pack_id, Some(toc))
+                        })
+                        .collect();
+                    machine.feed_pack_opens(opened).expect("feed_pack_opens");
+                }
+                ScanStep::NeedRanges { requests, .. } => {
+                    if requests
+                        .iter()
+                        .any(|r| matches!(r.target, IoTarget::Pack(_)))
+                    {
+                        pack_range_steps += 1;
+                        let targets: Vec<IoTarget> = requests.iter().map(|r| r.target).collect();
+                        assert_eq!(
+                            targets,
+                            pack_ids
+                                .iter()
+                                .copied()
+                                .map(IoTarget::Pack)
+                                .collect::<Vec<_>>()
+                        );
+                    }
+                    let responses = requests
+                        .into_iter()
+                        .map(|req| {
+                            let bufs = match req.target {
+                                IoTarget::Cetra => {
+                                    cetra_reader.read_ranges(&req.ranges).expect("read cetra")
+                                }
+                                IoTarget::Pack(pack_id) => pack_readers[&pack_id]
+                                    .read_pack_ranges_raw(&req.ranges)
+                                    .expect("read pack"),
+                            };
+                            (req.target, bufs)
+                        })
+                        .collect();
+                    machine.feed_ranges(responses).expect("feed_ranges");
+                }
+                ScanStep::Batch { batch, .. } => batches.push(batch),
+                ScanStep::Done => break,
+            }
+        }
+        assert_eq!(pack_open_steps, 1);
+        assert_eq!(pack_range_steps, 1);
+        assert_eq!(batches, ref_batches);
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn take_rows_machine_multi_pack_feed_validation_is_atomic() {
+        let (file, pack_blobs) = multi_pack_external_fixture();
+        let pack_ids: Vec<[u8; 16]> = pack_blobs.iter().map(|(id, _)| *id).collect();
+        let (_, cetra_reader) = s3_pair(&file);
+        let (meta, _, _) =
+            CetraFileMeta::read_from_with_tail(cetra_reader.as_ref(), None).expect("meta");
+        let meta = Arc::new(meta);
+        let mut pack_readers = HashMap::new();
+        for (id, bytes) in &pack_blobs {
+            let (_, r) = s3_pair(bytes);
+            let pack = Arc::new(ChunkPackReader::open(r).expect("open pack"));
+            pack_readers.insert(*id, pack);
+        }
+
+        let awaiting_pack_opens = || -> (TakeRowsMachine, Vec<PackOpenRequest>) {
+            let mut machine = TakeRowsMachine::new(
+                Arc::clone(&meta),
+                true,
+                None,
+                &[0, 1, 2],
+                ScanRequest::default(),
+            )
+            .expect("machine");
+            loop {
+                match machine.poll(None, None).expect("poll") {
+                    ScanStep::NeedPackOpen { packs } => {
+                        assert_eq!(packs.len(), 3);
+                        return (machine, packs);
+                    }
+                    ScanStep::NeedRanges { requests, .. } => {
+                        let responses = requests
+                            .into_iter()
+                            .map(|req| {
+                                (
+                                    req.target,
+                                    cetra_reader.read_ranges(&req.ranges).expect("read cetra"),
+                                )
+                            })
+                            .collect();
+                        machine.feed_ranges(responses).expect("feed_ranges");
+                    }
+                    other => panic!("unexpected step {other:?}"),
+                }
+            }
+        };
+
+        // 1. Mismatched length in `feed_pack_opens`.
+        let (mut m, packs) = awaiting_pack_opens();
+        let mut short_opens: Vec<_> = packs[..2]
+            .iter()
+            .map(|r| (r.pack_id, Some(pack_readers[&r.pack_id].opened_pack_toc())))
+            .collect();
+        let err = m
+            .feed_pack_opens(std::mem::take(&mut short_opens))
+            .expect_err("short opens");
+        assert!(matches!(err, FormatError::Corrupt { .. }), "{err:?}");
+        assert!(!m.staged_packs.is_known(pack_ids[0]));
+        assert!(matches!(
+            m.poll(None, None),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // 2a. Bad requested `pack_id` in second element of `feed_pack_opens`.
+        let (mut m, packs) = awaiting_pack_opens();
+        let bad_req_opens = vec![
+            (
+                packs[0].pack_id,
+                Some(pack_readers[&packs[0].pack_id].opened_pack_toc()),
+            ),
+            (
+                [0xFFu8; 16],
+                Some(pack_readers[&packs[1].pack_id].opened_pack_toc()),
+            ),
+            (
+                packs[2].pack_id,
+                Some(pack_readers[&packs[2].pack_id].opened_pack_toc()),
+            ),
+        ];
+        let err = m
+            .feed_pack_opens(bad_req_opens)
+            .expect_err("wrong pack_id in second entry");
+        assert!(matches!(err, FormatError::Corrupt { .. }), "{err:?}");
+        assert!(
+            !m.staged_packs.is_known(pack_ids[0]),
+            "entry 0 must not be registered when entry 1 fails"
+        );
+        assert!(matches!(
+            m.poll(None, None),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // 2b. TOC `postscript.pack_id` mismatch in second element of `feed_pack_opens`.
+        let (mut m, packs) = awaiting_pack_opens();
+        let bad_toc_opens = vec![
+            (
+                packs[0].pack_id,
+                Some(pack_readers[&packs[0].pack_id].opened_pack_toc()),
+            ),
+            (
+                packs[1].pack_id,
+                Some(pack_readers[&packs[0].pack_id].opened_pack_toc()),
+            ),
+            (
+                packs[2].pack_id,
+                Some(pack_readers[&packs[2].pack_id].opened_pack_toc()),
+            ),
+        ];
+        let err = m
+            .feed_pack_opens(bad_toc_opens)
+            .expect_err("mismatched toc pack_id in second entry");
+        assert!(matches!(err, FormatError::Corrupt { .. }), "{err:?}");
+        assert!(
+            !m.staged_packs.is_known(pack_ids[0]),
+            "entry 0 must not be registered when entry 1 TOC fails"
+        );
+        assert!(matches!(
+            m.poll(None, None),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        let awaiting_pack_ranges = || -> (TakeRowsMachine, Vec<TargetRangeRequest>) {
+            let (mut m, packs) = awaiting_pack_opens();
+            let opens = packs
+                .into_iter()
+                .map(|r| (r.pack_id, Some(pack_readers[&r.pack_id].opened_pack_toc())))
+                .collect();
+            m.feed_pack_opens(opens).expect("feed_pack_opens");
+            let ScanStep::NeedRanges { requests, .. } = m.poll(None, None).expect("poll") else {
+                panic!("expected multi-pack NeedRanges");
+            };
+            assert_eq!(requests.len(), 3);
+            (m, requests)
+        };
+
+        let read_pack_responses = |requests: &[TargetRangeRequest]| -> Vec<(IoTarget, Vec<Bytes>)> {
+            requests
+                .iter()
+                .map(|req| {
+                    let IoTarget::Pack(pack_id) = req.target else {
+                        panic!("expected IoTarget::Pack");
+                    };
+                    let bufs = pack_readers[&pack_id]
+                        .read_pack_ranges_raw(&req.ranges)
+                        .expect("read pack");
+                    (req.target, bufs)
+                })
+                .collect()
+        };
+
+        // 3. Mismatched length in `feed_ranges`.
+        let (mut m, requests) = awaiting_pack_ranges();
+        let mut responses = read_pack_responses(&requests);
+        responses.pop();
+        let err = m.feed_ranges(responses).expect_err("short responses");
+        assert!(matches!(err, FormatError::Corrupt { .. }), "{err:?}");
+        let (staged0, _) = m.staged_packs.get_open(pack_ids[0]).expect("pack 0 open");
+        assert!(staged0.read_range(requests[0].ranges[0].clone()).is_err());
+        assert!(matches!(
+            m.poll(None, None),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // 4. Swapped target order in `feed_ranges`.
+        let (mut m, requests) = awaiting_pack_ranges();
+        let mut responses = read_pack_responses(&requests);
+        responses.swap(0, 1);
+        let err = m.feed_ranges(responses).expect_err("swapped targets");
+        assert!(matches!(err, FormatError::Corrupt { .. }), "{err:?}");
+        let (staged0, _) = m.staged_packs.get_open(pack_ids[0]).expect("pack 0 open");
+        let (staged1, _) = m.staged_packs.get_open(pack_ids[1]).expect("pack 1 open");
+        assert!(staged0.read_range(requests[0].ranges[0].clone()).is_err());
+        assert!(staged1.read_range(requests[1].ranges[0].clone()).is_err());
+        assert!(matches!(
+            m.poll(None, None),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // 5. Wrong buffer length in second target of `feed_ranges` leaves target 0 unstaged.
+        let (mut m, requests) = awaiting_pack_ranges();
+        let mut responses = read_pack_responses(&requests);
+        let buf = &mut responses[1].1[0];
+        *buf = buf.slice(..buf.len() - 1);
+        let err = m
+            .feed_ranges(responses)
+            .expect_err("short buffer in second target");
+        assert!(matches!(err, FormatError::Corrupt { .. }), "{err:?}");
+        let (staged0, _) = m.staged_packs.get_open(pack_ids[0]).expect("pack 0 open");
+        assert!(
+            staged0.read_range(requests[0].ranges[0].clone()).is_err(),
+            "target 0 must remain unstaged when target 1 fails validation"
+        );
+        assert!(matches!(
+            m.poll(None, None),
+            Err(FormatError::Corrupt { .. })
+        ));
     }
 }
