@@ -82,6 +82,10 @@ fn check_cancel(cancel: Option<&Arc<dyn CancelFlag>>) -> Result<(), FormatError>
     Ok(())
 }
 
+/// Maximum compressed byte volume eligible for speculative next-wave `.cetra` lookahead
+/// (`32 MiB`, keeping peak double-buffered compressed memory bounded).
+pub(crate) const LOOKAHEAD_WAVE_MAX_BYTES: u64 = 32 * 1024 * 1024;
+
 /// Where the bytes of a pending wave go once fed.
 enum Sink {
     /// `staged_cetra`, under the wave's own ranges.
@@ -1316,6 +1320,104 @@ impl ScanMachine {
     /// speculative pack-open futures).
     pub(crate) fn meta(&self) -> &Arc<CetraFileMeta> {
         &self.meta
+    }
+
+    /// Returns `true` while the machine is actively streaming batches/packs for a fetched wave
+    /// (`ScanState::Active(_)`), so `AsyncCetraScanStream` keeps Wave `N+1` lookahead alive
+    /// across embedded-pack `.cetra` reads during Wave `N`.
+    pub(crate) fn is_active(&self) -> bool {
+        matches!(self.state, ScanState::Active(_))
+    }
+
+    /// Pure read-only lookahead hint for `AsyncCetraScanStream`: when remote, unbounded,
+    /// non-`top_k`, non-`Point`, non-`has_payload_sub`, currently in `ScanState::Active` with no
+    /// `pending_p2_waves` and at least one RG remaining in `self.rg_order`, returns the exact
+    /// coalesced `.cetra` ranges the next wave will request (when total `<= LOOKAHEAD_WAVE_MAX_BYTES`
+    /// and non-empty). Never mutates `ScanMachine` state or performs I/O.
+    pub(crate) fn peek_next_wave_ranges(&self) -> Option<Vec<Range<u64>>> {
+        self.peek_next_wave_ranges_capped(LOOKAHEAD_WAVE_MAX_BYTES)
+    }
+
+    /// Test-only variant of [`Self::peek_next_wave_ranges`] with an explicit byte cap so tests
+    /// can exercise the lookahead cap without allocating `> 32 MiB` of incompressible data.
+    #[cfg(test)]
+    pub(crate) fn peek_next_wave_ranges_with_cap(&self, max_bytes: u64) -> Option<Vec<Range<u64>>> {
+        self.peek_next_wave_ranges_capped(max_bytes)
+    }
+
+    fn peek_next_wave_ranges_capped(&self, max_bytes: u64) -> Option<Vec<Range<u64>>> {
+        if !(self.is_remote
+            && self.remaining_limit.is_none()
+            && self.top_k.is_none()
+            && self.mode != CoalesceMode::Point
+            && !self.has_payload_sub
+            && matches!(self.state, ScanState::Active(_))
+            && self.pending_p2_waves.is_empty()
+            && !self.rg_order.is_empty())
+        {
+            return None;
+        }
+
+        let mut wanted = Vec::new();
+        let mut seen_ranges = HashSet::new();
+        let mut wave_dicts = Vec::new();
+        let mut seen_dicts = HashSet::new();
+
+        if !self.has_filters {
+            let (_, planned) = self.plan_unfiltered_wave_from(&self.rg_order, None).ok()?;
+            if planned.is_empty() {
+                return None;
+            }
+            for rg in &planned {
+                push_dedup_ranges(&mut wanted, &mut seen_ranges, &rg.ranges);
+                push_dedup_cols(&mut wave_dicts, &mut seen_dicts, &rg.dict_cols);
+            }
+        } else {
+            let (_, planned) = self.plan_filtered_wave_from(&self.rg_order).ok()?;
+            if planned.is_empty() {
+                return None;
+            }
+            for rg in &planned {
+                push_dedup_ranges(&mut wanted, &mut seen_ranges, &rg.p1_ranges);
+                push_dedup_cols(&mut wave_dicts, &mut seen_dicts, &rg.p1_dict_cols);
+            }
+        }
+
+        let lazy = self.lazy_wave_ranges(&[], &[], &wave_dicts).ok()?;
+        wanted.extend(lazy);
+        if wanted.is_empty() {
+            return None;
+        }
+
+        let (coalesced, _) = plan_coalesced_blocks(
+            &wanted,
+            self.is_remote,
+            self.staged_cetra.retained_tail_start(),
+        )
+        .ok()?;
+        let mut wire_ranges = Vec::with_capacity(coalesced.len());
+        for span in &coalesced {
+            let missing = self
+                .staged_cetra
+                .missing_subranges_against_tail_only(std::slice::from_ref(span))
+                .ok()?;
+            match missing.as_slice() {
+                [] => {}
+                [single] => wire_ranges.push(single.clone()),
+                _ => wire_ranges.push(span.clone()),
+            }
+        }
+        if wire_ranges.is_empty() {
+            return None;
+        }
+        let total_bytes: u64 = wire_ranges
+            .iter()
+            .map(|r| r.end.saturating_sub(r.start))
+            .sum();
+        if total_bytes > max_bytes {
+            return None;
+        }
+        Some(wire_ranges)
     }
 
     fn queued_rgs_len(&self) -> usize {

@@ -448,14 +448,13 @@ impl StagedRangeReader {
     }
 
     /// Validates every range against `0..=file_len` and returns the sorted, non-overlapping
-    /// sub-ranges not covered by the retained tail or any staged range. Missing sub-ranges that
-    /// overlap or touch are merged, and uncovered gaps are never bridged.
-    pub(crate) fn missing_subranges(
+    /// sub-ranges not covered by `covered`. Missing sub-ranges that overlap or touch are merged,
+    /// and uncovered gaps are never bridged.
+    fn missing_subranges_against_covered(
         &self,
+        covered: &[Range<u64>],
         ranges: &[Range<u64>],
     ) -> Result<Vec<Range<u64>>, FormatError> {
-        let staged = self.staged.lock().unwrap_or_else(|p| p.into_inner());
-        let covered = self.covered_intervals(&staged);
         let mut missing: Vec<Range<u64>> = Vec::new();
         for r in ranges {
             validate_range(r, self.file_len)?;
@@ -478,6 +477,32 @@ impl StagedRangeReader {
             }
         }
         Ok(merge_intervals(missing))
+    }
+
+    /// Validates every range against `0..=file_len` and returns the sorted, non-overlapping
+    /// sub-ranges not covered by the retained tail or any staged range. Missing sub-ranges that
+    /// overlap or touch are merged, and uncovered gaps are never bridged.
+    pub(crate) fn missing_subranges(
+        &self,
+        ranges: &[Range<u64>],
+    ) -> Result<Vec<Range<u64>>, FormatError> {
+        let covered = {
+            let staged = self.staged.lock().unwrap_or_else(|p| p.into_inner());
+            self.covered_intervals(&staged)
+        };
+        self.missing_subranges_against_covered(&covered, ranges)
+    }
+
+    /// Validates every range against `0..=file_len` and returns the sorted, non-overlapping
+    /// sub-ranges not covered by `retained_tail` alone (ignoring transient staged ranges).
+    /// Used by `ScanMachine::peek_next_wave_ranges` to predict Wave `N+1`'s exact wire ranges
+    /// after `clear_staged()` runs between waves.
+    pub(crate) fn missing_subranges_against_tail_only(
+        &self,
+        ranges: &[Range<u64>],
+    ) -> Result<Vec<Range<u64>>, FormatError> {
+        let covered = self.covered_intervals(&[]);
+        self.missing_subranges_against_covered(&covered, ranges)
     }
 
     /// Validates `ranges.len() == bufs.len()`, every range against `0..=file_len`, and
@@ -1805,6 +1830,20 @@ mod tests {
         assert_eq!(r.read_range(41..45).unwrap(), whole(41..45));
         // Covered: staged 10..20, staged 40..60 (two pieces) and the tail 60..100.
         assert_eq!(r.missing_subranges(&[0..100]).unwrap(), vec![0..10, 20..40]);
+        // `missing_subranges_against_tail_only` ignores transient staged ranges and checks only
+        // `retained_tail` (60..100).
+        assert_eq!(
+            r.missing_subranges_against_tail_only(&[0..100]).unwrap(),
+            vec![0..60]
+        );
+        assert_eq!(
+            r.missing_subranges_against_tail_only(&[55..70]).unwrap(),
+            vec![55..60]
+        );
+        assert!(matches!(
+            r.missing_subranges_against_tail_only(&[90..101]),
+            Err(FormatError::Corrupt { .. })
+        ));
         // Gaps are never bridged: two separate missing sub-ranges stay separate.
         assert_eq!(
             r.missing_subranges(&[0..10, 20..30]).unwrap(),

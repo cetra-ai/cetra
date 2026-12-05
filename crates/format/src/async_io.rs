@@ -696,6 +696,101 @@ impl PendingPrefetches {
     }
 }
 
+/// One-wave speculative `.cetra` lookahead fetch owned by [`AsyncCetraScanStream`].
+/// Manual privacy-safe `fmt::Debug` (logs only `ranges_len` and `is_ready`).
+struct LookaheadCetraFetch {
+    ranges: Vec<Range<u64>>,
+    fut: Option<BoxFuture<'static, Result<Vec<Bytes>, FormatError>>>,
+    ready: Option<Result<Vec<Bytes>, FormatError>>,
+}
+
+impl fmt::Debug for LookaheadCetraFetch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LookaheadCetraFetch")
+            .field("ranges_len", &self.ranges.len())
+            .field("is_ready", &self.ready.is_some())
+            .finish()
+    }
+}
+
+impl LookaheadCetraFetch {
+    fn spawn(reader: Arc<dyn AsyncRangeReader>, ranges: Vec<Range<u64>>) -> Self {
+        let ranges_for_fut = ranges.clone();
+        let fut = Box::pin(async move { reader.read_ranges(&ranges_for_fut).await });
+        Self {
+            ranges,
+            fut: Some(fut),
+            ready: None,
+        }
+    }
+
+    fn poll_nonblocking(&mut self, cx: &mut Context<'_>) {
+        if self.ready.is_some() {
+            return;
+        }
+        if let Some(fut) = self.fut.as_mut()
+            && let Poll::Ready(res) = fut.as_mut().poll(cx)
+        {
+            self.fut = None;
+            self.ready = Some(res);
+        }
+    }
+}
+
+async fn poll_background_once(
+    pending_prefetches: &mut PendingPrefetches,
+    lookahead: &mut Option<LookaheadCetraFetch>,
+) {
+    std::future::poll_fn(|cx| {
+        pending_prefetches.poll_nonblocking(cx);
+        if let Some(la) = lookahead.as_mut() {
+            la.poll_nonblocking(cx);
+        }
+        Poll::Ready(())
+    })
+    .await;
+}
+
+fn enqueue_prefetch_packs(
+    packs: Option<&Arc<dyn AsyncPackResolver>>,
+    pack_cache: &Arc<AsyncPackCache>,
+    meta: Option<&Arc<CetraFileMeta>>,
+    prefetch_packs: Vec<PackOpenRequest>,
+    pending_prefetches: &mut PendingPrefetches,
+) {
+    if let Some(packs) = packs {
+        for req in prefetch_packs {
+            if !is_cached(pack_cache, req.pack_id) && !pending_prefetches.contains(req.pack_id) {
+                pending_prefetches.in_flight.push((
+                    req.pack_id,
+                    spawn_open_pack_owned(
+                        req.pack_id,
+                        req.relative_path,
+                        Arc::clone(packs),
+                        Arc::clone(pack_cache),
+                        meta.map(Arc::clone),
+                    ),
+                ));
+            }
+        }
+    }
+}
+
+fn maybe_start_lookahead(
+    machine: &ScanMachine,
+    reader: &Arc<dyn AsyncRangeReader>,
+    cancel: Option<&Arc<dyn CancelFlag>>,
+    lookahead: &mut Option<LookaheadCetraFetch>,
+) {
+    if reader.is_remote()
+        && lookahead.is_none()
+        && cancel.is_none_or(|c| !c.is_cancelled())
+        && let Some(ranges) = machine.peek_next_wave_ranges()
+    {
+        *lookahead = Some(LookaheadCetraFetch::spawn(Arc::clone(reader), ranges));
+    }
+}
+
 fn spawn_open_pack_owned(
     pack_id: [u8; 16],
     relative_path: String,
@@ -842,10 +937,10 @@ async fn fetch_all_targets<'a>(
     run_bounded_concurrent(tasks, DEFAULT_ASYNC_IO_CONCURRENCY, cancel).await
 }
 
-/// Runs the requested ranges while driving speculative opens of `prefetch_packs` non-blockingly.
-/// When the range request completes, still-pending prefetches remain in `pending_prefetches` so
-/// they never stall `.cetra` completion and can be adopted on a subsequent `NeedPackOpen`.
-/// Cancellation or range failure clears `pending_prefetches`.
+/// Runs the requested ranges while driving speculative opens of `prefetch_packs` and any active
+/// next-wave `.cetra` `lookahead` non-blockingly. When the range request completes, still-pending
+/// prefetches remain in `pending_prefetches` and lookahead stays in `lookahead` so neither stalls
+/// the active wave. Cancellation or range failure clears both.
 #[allow(clippy::too_many_arguments)]
 async fn fetch_ranges_and_prefetch<'a>(
     reader: &'a dyn AsyncRangeReader,
@@ -855,29 +950,16 @@ async fn fetch_ranges_and_prefetch<'a>(
     requests: &'a [TargetRangeRequest],
     prefetch_packs: Vec<PackOpenRequest>,
     pending_prefetches: &mut PendingPrefetches,
+    lookahead: &mut Option<LookaheadCetraFetch>,
     cancel: Option<&'a Arc<dyn CancelFlag>>,
 ) -> Result<TargetRangeResponses, FormatError> {
     if check_cancel(cancel).is_err() {
         pending_prefetches.clear();
+        *lookahead = None;
         return Err(FormatError::Cancelled);
     }
-    if let Some(packs) = packs {
-        for req in prefetch_packs {
-            if !is_cached(pack_cache, req.pack_id) && !pending_prefetches.contains(req.pack_id) {
-                pending_prefetches.in_flight.push((
-                    req.pack_id,
-                    spawn_open_pack_owned(
-                        req.pack_id,
-                        req.relative_path,
-                        Arc::clone(packs),
-                        Arc::clone(pack_cache),
-                        meta.map(Arc::clone),
-                    ),
-                ));
-            }
-        }
-    }
-    if pending_prefetches.in_flight.is_empty() {
+    enqueue_prefetch_packs(packs, pack_cache, meta, prefetch_packs, pending_prefetches);
+    if pending_prefetches.in_flight.is_empty() && lookahead.is_none() {
         return fetch_all_targets(reader, pack_cache, requests, cancel).await;
     }
 
@@ -887,19 +969,27 @@ async fn fetch_ranges_and_prefetch<'a>(
     std::future::poll_fn(move |cx| {
         if cancel.is_some_and(|flag| flag.is_cancelled()) {
             pending_prefetches.clear();
+            *lookahead = None;
             return Poll::Ready(Err(FormatError::Cancelled));
         }
         match range_fut.as_mut().poll(cx) {
             Poll::Ready(Ok(responses)) => {
                 pending_prefetches.poll_nonblocking(cx);
+                if let Some(la) = lookahead.as_mut() {
+                    la.poll_nonblocking(cx);
+                }
                 Poll::Ready(Ok(responses))
             }
             Poll::Ready(Err(err)) => {
                 pending_prefetches.clear();
+                *lookahead = None;
                 Poll::Ready(Err(err))
             }
             Poll::Pending => {
                 pending_prefetches.poll_nonblocking(cx);
+                if let Some(la) = lookahead.as_mut() {
+                    la.poll_nonblocking(cx);
+                }
                 Poll::Pending
             }
         }
@@ -916,47 +1006,182 @@ enum Fulfilled {
 /// Performs the I/O requested by a [`ScanStep::NeedPackOpen`] or [`ScanStep::NeedRanges`] step.
 /// Cancellation is checked before and after every await, so a cancelled call never feeds the
 /// machine.
+#[allow(clippy::too_many_arguments)]
 async fn fulfill(
     reader: &dyn AsyncRangeReader,
     packs: Option<&Arc<dyn AsyncPackResolver>>,
     pack_cache: &Arc<AsyncPackCache>,
     meta: Option<&Arc<CetraFileMeta>>,
     pending_prefetches: &mut PendingPrefetches,
+    in_active_wave: bool,
+    lookahead: &mut Option<LookaheadCetraFetch>,
     cancel: Option<&Arc<dyn CancelFlag>>,
     step: ScanStep,
 ) -> Result<Fulfilled, FormatError> {
     match step {
         ScanStep::NeedPackOpen { packs: to_open } => {
-            check_cancel(cancel)?;
-            let opened = open_packs_async(
-                &to_open,
-                packs.map(|p| p.as_ref()),
-                pack_cache,
-                meta.map(|m| m.as_ref()),
-                pending_prefetches,
-                cancel,
-            )
-            .await?;
-            check_cancel(cancel)?;
+            if check_cancel(cancel).is_err() {
+                pending_prefetches.clear();
+                *lookahead = None;
+                return Err(FormatError::Cancelled);
+            }
+            let opened = if lookahead.is_none() {
+                open_packs_async(
+                    &to_open,
+                    packs.map(|p| p.as_ref()),
+                    pack_cache,
+                    meta.map(|m| m.as_ref()),
+                    pending_prefetches,
+                    cancel,
+                )
+                .await?
+            } else {
+                let mut open_fut = Box::pin(open_packs_async(
+                    &to_open,
+                    packs.map(|p| p.as_ref()),
+                    pack_cache,
+                    meta.map(|m| m.as_ref()),
+                    pending_prefetches,
+                    cancel,
+                ));
+                let res = std::future::poll_fn(|cx| {
+                    if let Some(la) = lookahead.as_mut() {
+                        la.poll_nonblocking(cx);
+                    }
+                    open_fut.as_mut().poll(cx)
+                })
+                .await;
+                if res.is_err() {
+                    *lookahead = None;
+                }
+                res?
+            };
+            if check_cancel(cancel).is_err() {
+                pending_prefetches.clear();
+                *lookahead = None;
+                return Err(FormatError::Cancelled);
+            }
             Ok(Fulfilled::PackOpens(opened))
         }
         ScanStep::NeedRanges {
             requests,
             prefetch_packs,
         } => {
-            check_cancel(cancel)?;
-            let responses = fetch_ranges_and_prefetch(
-                reader,
-                packs,
-                pack_cache,
-                meta,
-                &requests,
-                prefetch_packs,
-                pending_prefetches,
-                cancel,
-            )
-            .await?;
-            check_cancel(cancel)?;
+            if check_cancel(cancel).is_err() {
+                pending_prefetches.clear();
+                *lookahead = None;
+                return Err(FormatError::Cancelled);
+            }
+            let responses = if requests.len() == 1
+                && requests[0].target == IoTarget::Cetra
+                && lookahead
+                    .as_ref()
+                    .is_some_and(|la| la.ranges == requests[0].ranges)
+                && let Some(mut la) = lookahead.take()
+            {
+                enqueue_prefetch_packs(packs, pack_cache, meta, prefetch_packs, pending_prefetches);
+                if let Some(res) = la.ready.take() {
+                    match res {
+                        Ok(bufs) => {
+                            if !pending_prefetches.in_flight.is_empty() {
+                                poll_background_once(pending_prefetches, &mut None).await;
+                            }
+                            if check_cancel(cancel).is_err() {
+                                pending_prefetches.clear();
+                                return Err(FormatError::Cancelled);
+                            }
+                            vec![(IoTarget::Cetra, bufs)]
+                        }
+                        Err(_speculative) => {
+                            fetch_ranges_and_prefetch(
+                                reader,
+                                packs,
+                                pack_cache,
+                                meta,
+                                &requests,
+                                Vec::new(),
+                                pending_prefetches,
+                                lookahead,
+                                cancel,
+                            )
+                            .await?
+                        }
+                    }
+                } else if let Some(mut fut) = la.fut.take() {
+                    let res = std::future::poll_fn(|cx| {
+                        if cancel.is_some_and(|flag| flag.is_cancelled()) {
+                            pending_prefetches.clear();
+                            return Poll::Ready(Err(FormatError::Cancelled));
+                        }
+                        match fut.as_mut().poll(cx) {
+                            Poll::Ready(res) => {
+                                if cancel.is_some_and(|flag| flag.is_cancelled()) {
+                                    pending_prefetches.clear();
+                                    return Poll::Ready(Err(FormatError::Cancelled));
+                                }
+                                pending_prefetches.poll_nonblocking(cx);
+                                Poll::Ready(Ok(res))
+                            }
+                            Poll::Pending => {
+                                pending_prefetches.poll_nonblocking(cx);
+                                Poll::Pending
+                            }
+                        }
+                    })
+                    .await?;
+                    match res {
+                        Ok(bufs) => vec![(IoTarget::Cetra, bufs)],
+                        Err(_speculative) => {
+                            fetch_ranges_and_prefetch(
+                                reader,
+                                packs,
+                                pack_cache,
+                                meta,
+                                &requests,
+                                Vec::new(),
+                                pending_prefetches,
+                                lookahead,
+                                cancel,
+                            )
+                            .await?
+                        }
+                    }
+                } else {
+                    fetch_ranges_and_prefetch(
+                        reader,
+                        packs,
+                        pack_cache,
+                        meta,
+                        &requests,
+                        Vec::new(),
+                        pending_prefetches,
+                        lookahead,
+                        cancel,
+                    )
+                    .await?
+                }
+            } else {
+                if !in_active_wave && requests.iter().any(|r| r.target == IoTarget::Cetra) {
+                    *lookahead = None;
+                }
+                fetch_ranges_and_prefetch(
+                    reader,
+                    packs,
+                    pack_cache,
+                    meta,
+                    &requests,
+                    prefetch_packs,
+                    pending_prefetches,
+                    lookahead,
+                    cancel,
+                )
+                .await?
+            };
+            if check_cancel(cancel).is_err() {
+                pending_prefetches.clear();
+                *lookahead = None;
+                return Err(FormatError::Cancelled);
+            }
             Ok(Fulfilled::Ranges(responses))
         }
         ScanStep::Batch { .. } | ScanStep::Done => Err(FormatError::Corrupt {
@@ -1107,6 +1332,7 @@ impl AsyncCetraReader {
             packs: self.packs.clone(),
             pack_cache: Arc::clone(&self.pack_cache),
             pending_prefetches: PendingPrefetches::default(),
+            lookahead: None,
             failed: false,
         })
     }
@@ -1164,6 +1390,8 @@ impl AsyncCetraReader {
                         &self.pack_cache,
                         Some(&self.meta),
                         &mut pending_prefetches,
+                        false,
+                        &mut None,
                         cancel,
                         step,
                     )
@@ -1180,13 +1408,15 @@ impl AsyncCetraReader {
 
 /// Streaming asynchronous scan cursor yielding one materialized [`DecodedBatch`] at a time.
 /// Sticky-failed on any error (subsequent polls return `FormatError::Corrupt { reason: "async scan stream polled after failure" }`).
-/// Manual privacy-safe `fmt::Debug` (logs `machine`, `has_pack_resolver`, `pending_prefetches`, and `failed` only).
+/// Manual privacy-safe `fmt::Debug` (logs `machine`, `has_pack_resolver`, `pending_prefetches`,
+/// `lookahead`, and `failed` only).
 pub struct AsyncCetraScanStream {
     machine: Box<ScanMachine>,
     reader: Arc<dyn AsyncRangeReader>,
     packs: Option<Arc<dyn AsyncPackResolver>>,
     pack_cache: Arc<AsyncPackCache>,
     pending_prefetches: PendingPrefetches,
+    lookahead: Option<LookaheadCetraFetch>,
     failed: bool,
 }
 
@@ -1196,6 +1426,7 @@ impl fmt::Debug for AsyncCetraScanStream {
             .field("machine", &self.machine)
             .field("has_pack_resolver", &self.packs.is_some())
             .field("pending_prefetches", &self.pending_prefetches)
+            .field("lookahead", &self.lookahead)
             .field("failed", &self.failed)
             .finish()
     }
@@ -1233,10 +1464,11 @@ impl AsyncCetraScanStream {
         let mut guard = StreamStepGuard::new(&mut self.failed, budget);
         let step = advance(
             &mut self.machine,
-            self.reader.as_ref(),
+            &self.reader,
             self.packs.as_ref(),
             &self.pack_cache,
             &mut self.pending_prefetches,
+            &mut self.lookahead,
             cancel,
             guard.budget(),
         )
@@ -1248,11 +1480,13 @@ impl AsyncCetraScanStream {
             }
             Ok(None) => {
                 self.pending_prefetches.clear();
+                self.lookahead = None;
                 guard.disarm();
                 Ok(None)
             }
             Err(err) => {
                 self.pending_prefetches.clear();
+                self.lookahead = None;
                 guard.poison();
                 Err(err)
             }
@@ -1262,28 +1496,44 @@ impl AsyncCetraScanStream {
 
 /// Drives `machine` until it yields a batch or is done, fulfilling its I/O requests. Split out of
 /// [`AsyncCetraScanStream`] so the caller can borrow the stream's `failed` flag beside it.
+#[allow(clippy::too_many_arguments)]
 async fn advance(
     machine: &mut ScanMachine,
-    reader: &dyn AsyncRangeReader,
+    reader: &Arc<dyn AsyncRangeReader>,
     packs: Option<&Arc<dyn AsyncPackResolver>>,
     pack_cache: &Arc<AsyncPackCache>,
     pending_prefetches: &mut PendingPrefetches,
+    lookahead: &mut Option<LookaheadCetraFetch>,
     cancel: Option<&Arc<dyn CancelFlag>>,
     mut budget: Option<&mut AsyncMemoryBudget<'_>>,
 ) -> Result<Option<(DecodedBatch, Vec<u64>)>, FormatError> {
     loop {
         match machine.poll(cancel, budget.as_deref_mut().map(as_sync_budget))? {
             ScanStep::Batch { batch, row_ids } => {
+                maybe_start_lookahead(machine, reader, cancel, lookahead);
+                poll_background_once(pending_prefetches, lookahead).await;
                 return Ok(Some((batch, row_ids.unwrap_or_default())));
             }
             ScanStep::Done => return Ok(None),
             step => {
+                if matches!(&step, ScanStep::NeedPackOpen { .. })
+                    || matches!(
+                        &step,
+                        ScanStep::NeedRanges { requests, .. }
+                        if !requests.iter().any(|r| r.target == IoTarget::Cetra)
+                    )
+                {
+                    maybe_start_lookahead(machine, reader, cancel, lookahead);
+                }
+                let in_active_wave = machine.is_active();
                 let fulfilled = fulfill(
-                    reader,
+                    reader.as_ref(),
                     packs,
                     pack_cache,
                     Some(machine.meta()),
                     pending_prefetches,
+                    in_active_wave,
+                    lookahead,
                     cancel,
                     step,
                 )
@@ -1415,6 +1665,7 @@ mod tests {
             ranges: std::slice::from_ref(&(1..3)).to_vec(),
         }];
         let mut pending = PendingPrefetches::default();
+        let mut lookahead = None;
         let responses = fetch_ranges_and_prefetch(
             &reader,
             Some(&packs),
@@ -1423,6 +1674,7 @@ mod tests {
             &reqs,
             prefetch,
             &mut pending,
+            &mut lookahead,
             None,
         )
         .await
@@ -1453,6 +1705,7 @@ mod tests {
             ranges: std::slice::from_ref(&(1..3)).to_vec(),
         }];
         let mut pending = PendingPrefetches::default();
+        let mut lookahead = None;
         let err = fetch_ranges_and_prefetch(
             &reader,
             Some(&packs),
@@ -1461,6 +1714,7 @@ mod tests {
             &reqs,
             prefetch,
             &mut pending,
+            &mut lookahead,
             Some(&dyn_flag),
         )
         .await
@@ -1535,6 +1789,7 @@ mod tests {
             ranges: std::slice::from_ref(&(1..3)).to_vec(),
         }];
         let mut pending = PendingPrefetches::default();
+        let mut lookahead = None;
         let responses = fetch_ranges_and_prefetch(
             &reader,
             Some(&packs),
@@ -1546,6 +1801,7 @@ mod tests {
                 relative_path: "bad.ctpk".to_owned(),
             }],
             &mut pending,
+            &mut lookahead,
             None,
         )
         .await
@@ -1562,7 +1818,8 @@ mod tests {
         use crate::{
             CetraWriter, ChunkPackBuilder, DecodedColumn, DecodedFlat, DecodedFlatColumn,
             EmbeddedPackOptions, FixedBinaryBuffer, FormatField, FormatSchema, PackMode,
-            PackWriteOptions, PhysicalType, ScalarValue, TimeUnit, Utf8Buffer, WriteProfile,
+            PackWriteOptions, PhysicalType, ScalarValue, TimeUnit, Utf8Buffer, WriteOptions,
+            WriteProfile,
         };
         use std::io::Cursor;
 
@@ -1729,6 +1986,139 @@ mod tests {
             }
         }
 
+        /// 6 RGs × 1,500 rows × 16 KiB repetitive `FixedSizeBinary` (`blob`) + `id` + payload
+        /// `input` (> 128 MiB `P1_WAVE_MAX_RAW_BYTES`, < 2 MiB compressed), splitting filtered
+        /// scans on `blob` into Wave 0 (RGs 0..=4) and Wave 1 (RG 5).
+        pub(super) fn multi_wave_filtered_fixture(external_pack: Option<[u8; 16]>) -> Fixture {
+            const BLOB_WIDTH: usize = 16 * 1024;
+            let schema = FormatSchema::try_new_arc(vec![
+                FormatField::new("id", PhysicalType::Int64, false),
+                FormatField::new(
+                    "blob",
+                    PhysicalType::FixedSizeBinary(BLOB_WIDTH as u32),
+                    false,
+                ),
+                FormatField::new("input", PhysicalType::Utf8, false),
+            ])
+            .unwrap();
+            let n_rgs = 6usize;
+            let rows_per_rg = 1_500usize;
+            let mut opts = WriteOptions::new(WriteProfile::L1Compact);
+            opts.row_group_size = rows_per_rg;
+            opts.mini_block_size = rows_per_rg;
+            opts.payload_cols = vec!["input".to_owned()];
+
+            let write_all = |writer: &mut CetraWriter<Cursor<Vec<u8>>>| {
+                for rg in 0..n_rgs {
+                    let start = (rg * rows_per_rg) as i64;
+                    let ids: Vec<i64> = (start..start + rows_per_rg as i64).collect();
+                    let mut blobs = vec![b'A'; rows_per_rg * BLOB_WIDTH];
+                    let mut inputs: Vec<String> = Vec::with_capacity(rows_per_rg);
+                    for local in 0..rows_per_rg {
+                        let global = start + local as i64;
+                        let off = local * BLOB_WIDTH;
+                        blobs[off + 32..off + 40].copy_from_slice(&global.to_le_bytes());
+                        // Keep ~60:1 Zstd compression ratio (<< MAX_DECOMPRESS_RATIO=1024) so
+                        // `L1Compact` stores compressed frames (< 2 MiB total) while `raw_len`
+                        // remains 24 MiB/RG (> 128 MiB `P1_WAVE_MAX_RAW_BYTES` across 6 RGs).
+                        let mut x = (global as u64).wrapping_add(0x9e37_79b9_7f4a_7c15);
+                        for idx in 0..32 {
+                            x ^= x << 13;
+                            x ^= x >> 7;
+                            x ^= x << 17;
+                            let dst = off + 64 + idx * 8;
+                            blobs[dst..dst + 8].copy_from_slice(&x.to_le_bytes());
+                        }
+                        // Deterministic incompressible 512-char payload so an embedded pack exceeds
+                        // `MAX_RETAINED_TAIL_BYTES` (1 MiB) and each RG reads its own frames.
+                        let mut pay = format!("row_{global:05}_");
+                        let mut px = (global as u64).wrapping_add(0xd1b5_4a32_d192_ed03);
+                        for _ in 0..512 {
+                            px ^= px << 13;
+                            px ^= px >> 7;
+                            px ^= px << 17;
+                            pay.push((b'a' + (px as u8 & 0x0f)) as char);
+                        }
+                        inputs.push(pay);
+                    }
+                    let batch = DecodedBatch::try_new_all(
+                        Arc::clone(&schema),
+                        vec![
+                            DecodedColumn::Flat(
+                                DecodedFlatColumn::try_new(DecodedFlat::Int64(ids), None).unwrap(),
+                            ),
+                            DecodedColumn::Flat(
+                                DecodedFlatColumn::try_new(
+                                    DecodedFlat::FixedSizeBinary(
+                                        FixedBinaryBuffer::try_new(BLOB_WIDTH as u32, blobs)
+                                            .unwrap(),
+                                    ),
+                                    None,
+                                )
+                                .unwrap(),
+                            ),
+                            DecodedColumn::Flat(
+                                DecodedFlatColumn::try_new(
+                                    DecodedFlat::Utf8(
+                                        Utf8Buffer::try_from_slices(
+                                            inputs.iter().map(String::as_str),
+                                        )
+                                        .unwrap(),
+                                    ),
+                                    None,
+                                )
+                                .unwrap(),
+                            ),
+                        ],
+                        rows_per_rg,
+                    )
+                    .unwrap();
+                    writer.write_batch(&batch).unwrap();
+                }
+            };
+
+            match external_pack {
+                None => {
+                    opts.pack_mode = PackMode::Embedded(EmbeddedPackOptions::default());
+                    let mut writer =
+                        CetraWriter::new(Cursor::new(Vec::new()), Arc::clone(&schema), opts, None)
+                            .unwrap();
+                    write_all(&mut writer);
+                    let (cetra, _stats, _owned_pack) = writer.finish_into_inner().unwrap();
+                    Fixture {
+                        bytes: cetra.into_inner(),
+                        pack: None,
+                    }
+                }
+                Some(pack_id) => {
+                    opts.pack_id = Some(pack_id);
+                    let pb = ChunkPackBuilder::new_streaming(
+                        pack_id,
+                        PackWriteOptions {
+                            target_frame_raw_bytes: 32 * 1024,
+                            ..PackWriteOptions::default()
+                        },
+                        Cursor::new(Vec::new()),
+                    )
+                    .unwrap();
+                    let mut writer = CetraWriter::new_with_owned_pack(
+                        Cursor::new(Vec::new()),
+                        Arc::clone(&schema),
+                        opts,
+                        Some(pb),
+                    )
+                    .unwrap();
+                    write_all(&mut writer);
+                    let (cetra, _stats, owned_pack) = writer.finish_into_inner().unwrap();
+                    let (pack, _pack_stats) = owned_pack.unwrap();
+                    Fixture {
+                        bytes: cetra.into_inner(),
+                        pack: Some((pack_id, pack.into_inner())),
+                    }
+                }
+            }
+        }
+
         pub(super) fn rows(batches: &[DecodedBatch]) -> Vec<Vec<ScalarValue>> {
             let mut out = Vec::new();
             for batch in batches {
@@ -1779,8 +2169,8 @@ mod tests {
 
     #[cfg(feature = "write")]
     use write_fixtures::{
-        PACK_ID, async_file, async_packs, fixture, fixture_no_bloom, fixture_with, rows,
-        sync_reader,
+        PACK_ID, async_file, async_packs, fixture, fixture_no_bloom, fixture_with,
+        multi_wave_filtered_fixture, rows, sync_reader,
     };
 
     #[cfg(feature = "write")]
@@ -2036,6 +2426,7 @@ mod tests {
             ranges: std::slice::from_ref(&(0..4)).to_vec(),
         }];
         let mut pending = PendingPrefetches::default();
+        let mut lookahead = None;
         let responses = fetch_ranges_and_prefetch(
             &reader,
             Some(&packs),
@@ -2047,6 +2438,7 @@ mod tests {
                 relative_path: "x.ctpk".to_owned(),
             }],
             &mut pending,
+            &mut lookahead,
             None,
         )
         .await
@@ -2216,6 +2608,7 @@ mod tests {
             ranges: std::slice::from_ref(&(1..3)).to_vec(),
         }];
         let mut pending = PendingPrefetches::default();
+        let mut lookahead = None;
         let responses = fetch_ranges_and_prefetch(
             &reader,
             Some(&packs),
@@ -2227,6 +2620,7 @@ mod tests {
                 relative_path: "wrong.ctpk".to_owned(),
             }],
             &mut pending,
+            &mut lookahead,
             None,
         )
         .await
@@ -2262,6 +2656,7 @@ mod tests {
             ranges: vec![1..3, 10..12],
         }];
         let mut pending = PendingPrefetches::default();
+        let mut lookahead = None;
         let responses = fetch_ranges_and_prefetch(
             &reader,
             Some(&packs),
@@ -2273,6 +2668,7 @@ mod tests {
                 relative_path: "p.ctpk".to_owned(),
             }],
             &mut pending,
+            &mut lookahead,
             None,
         )
         .await
@@ -3176,6 +3572,7 @@ mod tests {
         let reader = AsyncSliceReader::new(Bytes::new());
         let cache = Arc::new(AsyncPackCache::new());
         let mut pending = PendingPrefetches::default();
+        let mut lookahead = None;
         let step = ScanStep::NeedPackOpen { packs: requests };
         let fulfilled = fulfill(
             &reader,
@@ -3183,6 +3580,8 @@ mod tests {
             &cache,
             None,
             &mut pending,
+            false,
+            &mut lookahead,
             None,
             step,
         )
@@ -3347,6 +3746,7 @@ mod tests {
                 ranges: std::slice::from_ref(&(4..20)).to_vec(),
             },
         ];
+        let mut lookahead = None;
         let responses = fetch_ranges_and_prefetch(
             &cetra_reader,
             Some(&packs),
@@ -3355,6 +3755,7 @@ mod tests {
             &reqs,
             Vec::new(),
             &mut pending,
+            &mut lookahead,
             None,
         )
         .await
@@ -3527,6 +3928,7 @@ mod tests {
             ranges: std::slice::from_ref(&(0..4)).to_vec(),
         }];
         let mut pending = PendingPrefetches::default();
+        let mut lookahead = None;
         let fut = fetch_ranges_and_prefetch(
             &reader,
             Some(&packs),
@@ -3538,12 +3940,14 @@ mod tests {
                 relative_path: "x.ctpk".to_owned(),
             }],
             &mut pending,
+            &mut lookahead,
             None,
         );
         #[cfg(not(target_arch = "wasm32"))]
         assert_send(fut);
 
         let mut pending = PendingPrefetches::default();
+        let mut lookahead = None;
         let responses = fetch_ranges_and_prefetch(
             &reader,
             Some(&packs),
@@ -3555,6 +3959,7 @@ mod tests {
                 relative_path: "x.ctpk".to_owned(),
             }],
             &mut pending,
+            &mut lookahead,
             None,
         )
         .await
@@ -3590,6 +3995,7 @@ mod tests {
             relative_path: "x.ctpk".to_owned(),
         };
         let mut pending = PendingPrefetches::default();
+        let mut lookahead = None;
         let _ = fetch_ranges_and_prefetch(
             &reader,
             Some(&packs),
@@ -3598,6 +4004,7 @@ mod tests {
             &reqs,
             vec![pack_req.clone()],
             &mut pending,
+            &mut lookahead,
             None,
         )
         .await
@@ -3659,6 +4066,7 @@ mod tests {
             relative_path: "x.ctpk".to_owned(),
         };
         let mut pending = PendingPrefetches::default();
+        let mut lookahead = None;
         let _ = fetch_ranges_and_prefetch(
             &reader,
             Some(&packs),
@@ -3667,6 +4075,7 @@ mod tests {
             &reqs,
             vec![pack_req.clone()],
             &mut pending,
+            &mut lookahead,
             None,
         )
         .await
@@ -3730,6 +4139,7 @@ mod tests {
                 relative_path: "x.ctpk".to_owned(),
             };
             let mut pending = PendingPrefetches::default();
+            let mut lookahead = None;
             let _ = fetch_ranges_and_prefetch(
                 &reader,
                 Some(&packs),
@@ -3738,6 +4148,7 @@ mod tests {
                 &reqs,
                 vec![pack_req.clone()],
                 &mut pending,
+                &mut lookahead,
                 None,
             )
             .await
@@ -3850,5 +4261,420 @@ mod tests {
         assert!(matches!(err, FormatError::Cancelled));
         assert!(stream.pending_prefetches.in_flight.is_empty());
         assert_eq!(resolver.open_pack_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[cfg(feature = "write")]
+    struct LookaheadTestReader {
+        inner: AsyncSliceReader,
+        recording: AtomicBool,
+        calls: AtomicUsize,
+        recorded_batches: Mutex<Vec<Vec<Range<u64>>>>,
+        events: Arc<Mutex<Vec<&'static str>>>,
+        fail_on_call: Option<usize>,
+        gate_on_call: Option<(usize, Arc<PendingGate>)>,
+    }
+
+    #[cfg(feature = "write")]
+    impl LookaheadTestReader {
+        fn new(bytes: Vec<u8>, events: Arc<Mutex<Vec<&'static str>>>) -> Self {
+            Self {
+                inner: AsyncSliceReader::new(bytes).with_remote_hint(true),
+                recording: AtomicBool::new(false),
+                calls: AtomicUsize::new(0),
+                recorded_batches: Mutex::new(Vec::new()),
+                events,
+                fail_on_call: None,
+                gate_on_call: None,
+            }
+        }
+
+        fn start_recording(&self) {
+            self.recording.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[cfg(feature = "write")]
+    impl AsyncRangeReader for LookaheadTestReader {
+        fn file_len(&self) -> u64 {
+            self.inner.file_len()
+        }
+
+        fn read_range(&self, range: Range<u64>) -> BoxFuture<'_, Result<Bytes, FormatError>> {
+            self.inner.read_range(range)
+        }
+
+        fn read_ranges<'a>(
+            &'a self,
+            ranges: &'a [Range<u64>],
+        ) -> BoxFuture<'a, Result<Vec<Bytes>, FormatError>> {
+            if !self.recording.load(Ordering::SeqCst) {
+                return self.inner.read_ranges(ranges);
+            }
+            let call_idx = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+            self.recorded_batches
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(ranges.to_vec());
+            self.events
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push("cetra_read_ranges");
+            let fail_now = self.fail_on_call == Some(call_idx);
+            let gate = self
+                .gate_on_call
+                .as_ref()
+                .filter(|(idx, _)| *idx == call_idx)
+                .map(|(_, g)| Arc::clone(g));
+            Box::pin(async move {
+                if let Some(gate) = gate {
+                    gate.wait().await;
+                }
+                if fail_now {
+                    return Err(FormatError::Store {
+                        reason: "transient speculative lookahead error",
+                    });
+                }
+                self.inner.read_ranges(ranges).await
+            })
+        }
+
+        fn is_remote(&self) -> bool {
+            true
+        }
+    }
+
+    #[cfg(feature = "write")]
+    struct EventPackReader {
+        inner: Arc<dyn AsyncRangeReader>,
+        events: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    #[cfg(feature = "write")]
+    impl AsyncRangeReader for EventPackReader {
+        fn file_len(&self) -> u64 {
+            self.inner.file_len()
+        }
+
+        fn read_range(&self, range: Range<u64>) -> BoxFuture<'_, Result<Bytes, FormatError>> {
+            self.inner.read_range(range)
+        }
+
+        fn read_ranges<'a>(
+            &'a self,
+            ranges: &'a [Range<u64>],
+        ) -> BoxFuture<'a, Result<Vec<Bytes>, FormatError>> {
+            self.events
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push("pack_read_ranges");
+            self.inner.read_ranges(ranges)
+        }
+
+        fn is_remote(&self) -> bool {
+            self.inner.is_remote()
+        }
+    }
+
+    #[cfg(feature = "write")]
+    struct YieldingEventPackResolver {
+        inner: AsyncInMemoryPackResolver,
+        events: Arc<Mutex<Vec<&'static str>>>,
+        open_yields: usize,
+    }
+
+    #[cfg(feature = "write")]
+    impl AsyncPackResolver for YieldingEventPackResolver {
+        fn open_pack<'a>(
+            &'a self,
+            pack_id: [u8; 16],
+            relative_path: &'a str,
+        ) -> BoxFuture<'a, Result<Arc<dyn AsyncRangeReader>, FormatError>> {
+            let events = Arc::clone(&self.events);
+            let open_yields = self.open_yields;
+            Box::pin(async move {
+                events
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push("pack_open_start");
+                YieldN(open_yields).await;
+                let inner_reader = self.inner.open_pack(pack_id, relative_path).await?;
+                events
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push("pack_open_done");
+                Ok(Arc::new(EventPackReader {
+                    inner: inner_reader,
+                    events,
+                }) as Arc<dyn AsyncRangeReader>)
+            })
+        }
+    }
+
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn async_scan_stream_lookahead_overlaps_next_wave_with_pack_reads_and_never_duplicates() {
+        let fx = multi_wave_filtered_fixture(Some(PACK_ID));
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let reader_rec = Arc::new(LookaheadTestReader::new(
+            fx.bytes.clone(),
+            Arc::clone(&events),
+        ));
+        let mut inner_packs = AsyncInMemoryPackResolver::new();
+        inner_packs.insert_bytes(PACK_ID, fx.pack.as_ref().unwrap().1.clone());
+        let packs: Arc<dyn AsyncPackResolver> = Arc::new(YieldingEventPackResolver {
+            inner: inner_packs,
+            events: Arc::clone(&events),
+            open_yields: 2,
+        });
+        let reader = AsyncCetraReader::open_with_tail_hint(
+            Arc::clone(&reader_rec) as Arc<dyn AsyncRangeReader>,
+            Some(packs),
+            Some(64),
+        )
+        .await
+        .unwrap();
+
+        let req = ScanRequest {
+            projection: Some(vec![0, 2]),
+            predicates: vec![crate::reader::Predicate::new(
+                "blob",
+                crate::codec::ZonePred::Ge(crate::codec::ZoneValue::Bytes(vec![b'A'; 16])),
+            )],
+            ..ScanRequest::default()
+        };
+        let expected = rows(&sync_reader(&fx).scan(&req).unwrap());
+
+        reader_rec.start_recording();
+        let mut stream = reader.scan_stream(req).unwrap();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut probe_stream = reader.scan_stream(ScanRequest::default()).unwrap();
+            assert_send(probe_stream.next_batch(None, None));
+        }
+
+        let mut got_batches = Vec::new();
+        while let Some(batch) = stream.next_batch(None, None).await.unwrap() {
+            got_batches.push(batch);
+        }
+        assert_eq!(rows(&got_batches), expected);
+
+        let recorded = reader_rec
+            .recorded_batches
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        assert_eq!(
+            recorded.len(),
+            2,
+            "expected exactly 2 `.cetra` read_ranges waves (0 duplicate reads): {recorded:?}"
+        );
+        assert_ne!(recorded[0], recorded[1]);
+
+        let evs = events.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let wave1_pos = evs
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| **e == "cetra_read_ranges")
+            .nth(1)
+            .expect("second cetra_read_ranges event")
+            .0;
+        let first_pack_read = evs
+            .iter()
+            .position(|e| *e == "pack_read_ranges")
+            .expect("pack_read_ranges event");
+        assert!(
+            wave1_pos < first_pack_read,
+            "expected Wave 1 lookahead to start while Wave 0 pack open was pending, before Wave 0 pack reads: {evs:?}"
+        );
+    }
+
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn async_scan_stream_lookahead_survives_embedded_pack_cetra_read_in_active_wave() {
+        let fx = multi_wave_filtered_fixture(None);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let reader_rec = Arc::new(LookaheadTestReader::new(
+            fx.bytes.clone(),
+            Arc::clone(&events),
+        ));
+        let reader = AsyncCetraReader::open_with_tail_hint(
+            Arc::clone(&reader_rec) as Arc<dyn AsyncRangeReader>,
+            None,
+            Some(64),
+        )
+        .await
+        .unwrap();
+
+        let req = ScanRequest {
+            projection: Some(vec![0, 2]),
+            predicates: vec![crate::reader::Predicate::new(
+                "blob",
+                crate::codec::ZonePred::Ge(crate::codec::ZoneValue::Bytes(vec![b'A'; 16])),
+            )],
+            ..ScanRequest::default()
+        };
+        let expected = rows(&sync_reader(&fx).scan(&req).unwrap());
+
+        reader_rec.start_recording();
+        let mut stream = reader.scan_stream(req).unwrap();
+
+        // RG 0 yields Batch 0 -> spawns Wave 1 lookahead.
+        let b0 = stream.next_batch(None, None).await.unwrap().unwrap();
+        assert!(
+            stream.lookahead.is_some(),
+            "expected Wave 1 lookahead after Wave 0 Batch 0"
+        );
+        let calls_after_b0 = reader_rec.calls.load(Ordering::SeqCst);
+
+        // RG 1..4 read their embedded pack frames from `.cetra` while `in_active_wave == true`:
+        // Wave 1 lookahead must survive across those embedded-pack `.cetra` reads!
+        let b1 = stream.next_batch(None, None).await.unwrap().unwrap();
+        assert!(
+            reader_rec.calls.load(Ordering::SeqCst) > calls_after_b0,
+            "expected embedded pack `.cetra` read during RG 1"
+        );
+        assert!(
+            stream.lookahead.is_some(),
+            "Wave 1 lookahead must survive embedded-pack `.cetra` read in active wave"
+        );
+
+        let mut got_batches = vec![b0, b1];
+        while let Some(batch) = stream.next_batch(None, None).await.unwrap() {
+            got_batches.push(batch);
+        }
+        assert!(stream.lookahead.is_none());
+        assert_eq!(rows(&got_batches), expected);
+
+        let recorded = reader_rec
+            .recorded_batches
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        // Wave 1's `.cetra` ranges must appear at most once (0 duplicate reads).
+        let unique: std::collections::HashSet<_> = recorded.iter().cloned().collect();
+        assert_eq!(
+            unique.len(),
+            recorded.len(),
+            "expected zero duplicate `.cetra` reads across embedded pack active wave: {recorded:?}"
+        );
+    }
+
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn async_scan_stream_lookahead_speculative_error_falls_back_cleanly() {
+        let fx = multi_wave_filtered_fixture(None);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let mut rec = LookaheadTestReader::new(fx.bytes.clone(), Arc::clone(&events));
+        // Call 1 = Wave 0 `.cetra` read; Call 2 = Wave 1 speculative lookahead (fails);
+        // Call 3 = Wave 1 fallback retry via `fetch_ranges_and_prefetch` (succeeds).
+        rec.fail_on_call = Some(2);
+        let reader_rec = Arc::new(rec);
+        let reader = AsyncCetraReader::open_with_tail_hint(
+            Arc::clone(&reader_rec) as Arc<dyn AsyncRangeReader>,
+            None,
+            Some(64),
+        )
+        .await
+        .unwrap();
+
+        let req = ScanRequest {
+            projection: Some(vec![0]),
+            predicates: vec![crate::reader::Predicate::new(
+                "blob",
+                crate::codec::ZonePred::Ge(crate::codec::ZoneValue::Bytes(vec![b'A'; 16])),
+            )],
+            ..ScanRequest::default()
+        };
+        let expected = rows(&sync_reader(&fx).scan(&req).unwrap());
+
+        reader_rec.start_recording();
+        let mut stream = reader.scan_stream(req).unwrap();
+        let mut got_batches = Vec::new();
+        while let Some(batch) = stream.next_batch(None, None).await.unwrap() {
+            got_batches.push(batch);
+        }
+        assert_eq!(rows(&got_batches), expected);
+        assert_eq!(reader_rec.calls.load(Ordering::SeqCst), 3);
+        let recorded = reader_rec
+            .recorded_batches
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        assert_eq!(recorded[1], recorded[2]);
+    }
+
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn async_scan_stream_lookahead_drops_cleanly_on_cancel_and_done() {
+        let fx = multi_wave_filtered_fixture(None);
+        let req = || ScanRequest {
+            projection: Some(vec![0]),
+            predicates: vec![crate::reader::Predicate::new(
+                "blob",
+                crate::codec::ZonePred::Ge(crate::codec::ZoneValue::Bytes(vec![b'A'; 16])),
+            )],
+            ..ScanRequest::default()
+        };
+
+        // 1. Clean completion (`Done`) drops lookahead (`None`).
+        let reader = AsyncCetraReader::open_with_tail_hint(async_file(&fx, true), None, Some(64))
+            .await
+            .unwrap();
+        let mut stream = reader.scan_stream(req()).unwrap();
+        while stream.next_batch(None, None).await.unwrap().is_some() {}
+        assert!(stream.lookahead.is_none());
+
+        // 2. Mid-stream `CancelFlag` while Wave 1 lookahead future is pending cancels cleanly
+        //    without falling back to a fresh read and leaves `lookahead.is_none()`.
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let gate = PendingGate::new();
+        let mut rec = LookaheadTestReader::new(fx.bytes.clone(), Arc::clone(&events));
+        // Call 1 = Wave 0; Call 2 = Wave 1 lookahead (stalled behind `gate`).
+        rec.gate_on_call = Some((2, Arc::clone(&gate)));
+        let reader_rec = Arc::new(rec);
+        let reader = AsyncCetraReader::open_with_tail_hint(
+            Arc::clone(&reader_rec) as Arc<dyn AsyncRangeReader>,
+            None,
+            Some(64),
+        )
+        .await
+        .unwrap();
+        reader_rec.start_recording();
+        let mut stream = reader.scan_stream(req()).unwrap();
+
+        // Drain all 5 Wave 0 batches; lookahead stays pending without blocking Wave 0!
+        for _ in 0..5 {
+            assert!(stream.next_batch(None, None).await.unwrap().is_some());
+        }
+        assert!(stream.lookahead.is_some());
+        assert_eq!(reader_rec.calls.load(Ordering::SeqCst), 2);
+
+        // Next batch needs Wave 1, polls pending `la.fut`, and cancels mid-poll.
+        let flag = Arc::new(AtomicCancelFlag::default());
+        let dyn_flag: Arc<dyn CancelFlag> = flag.clone();
+        let err = {
+            let mut next_fut = std::pin::pin!(stream.next_batch(Some(&dyn_flag), None));
+            let mut cancelled = false;
+            std::future::poll_fn(|cx| match next_fut.as_mut().poll(cx) {
+                Poll::Ready(res) => Poll::Ready(res),
+                Poll::Pending => {
+                    if !cancelled {
+                        cancelled = true;
+                        flag.cancel();
+                        cx.waker().wake_by_ref();
+                    }
+                    Poll::Pending
+                }
+            })
+            .await
+            .unwrap_err()
+        };
+        assert!(matches!(err, FormatError::Cancelled));
+        assert!(stream.lookahead.is_none());
+        assert_eq!(
+            reader_rec.calls.load(Ordering::SeqCst),
+            2,
+            "cancelled lookahead must never fall back to a retry read"
+        );
     }
 }

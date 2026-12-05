@@ -67,7 +67,7 @@ use crate::reader::{
 };
 use crate::sans_io::{
     IoTarget, OpenMachine, OpenStep, OpenedCetraMeta, ScanMachine, ScanStep, TakeRowsMachine,
-    drive_scan_sync, drive_take_sync,
+    TargetRangeRequest, drive_scan_sync, drive_take_sync,
 };
 use crate::types::{FormatField, FormatSchema, PhysicalType, ScalarValue};
 use crate::writer::{
@@ -6065,4 +6065,217 @@ fn scan_machine_local_mode_remains_per_rg_for_cancel_and_streaming() {
     let err = machine.poll(Some(&cancel), None).unwrap_err();
     assert!(matches!(err, FormatError::Cancelled));
     assert_eq!(src.gets().0, gets_after_rg1);
+}
+
+#[test]
+fn scan_machine_peek_next_wave_ranges_matches_actual_next_wave_bit_exact() {
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("id", PhysicalType::Int64, false),
+        FormatField::new("blob", PhysicalType::Binary, false),
+    ])
+    .unwrap();
+
+    // 6 RGs × 1,500 rows × 16 KiB repetitive Binary = ~144 MiB raw (> 128 MiB P1_WAVE_MAX_RAW_BYTES),
+    // compressed with LZ4 to < 2 MiB stored (<< 32 MiB LOOKAHEAD_WAVE_MAX_BYTES).
+    let n_rgs = 6usize;
+    let rows_per_rg = 1_500usize;
+    let filler = vec![b'A'; 16 * 1024];
+    let mut opts = WriteOptions::new(WriteProfile::L0Fast);
+    opts.row_group_size = rows_per_rg;
+    opts.mini_block_size = rows_per_rg;
+    let mut raw_file_bytes = Vec::new();
+    let mut w = CetraWriter::new(
+        Cursor::new(&mut raw_file_bytes),
+        Arc::clone(&schema),
+        opts,
+        None,
+    )
+    .unwrap();
+    for rg in 0..n_rgs {
+        let start = (rg * rows_per_rg) as i64;
+        let ids: Vec<i64> = (start..start + rows_per_rg as i64).collect();
+        let mut blobs: Vec<Vec<u8>> = Vec::with_capacity(rows_per_rg);
+        for local in 0..rows_per_rg {
+            let mut b = filler.clone();
+            // Keep the 16-byte zone-map prefix identical across all RGs so all 6 RGs survive pruning.
+            b[32..40].copy_from_slice(&(start + local as i64).to_le_bytes());
+            blobs.push(b);
+        }
+        let batch = DecodedBatch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Int64(ids), None).unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Binary(
+                            crate::column::BinaryBuffer::try_from_slices(
+                                blobs.iter().map(Vec::as_slice),
+                            )
+                            .unwrap(),
+                        ),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+            ],
+            rows_per_rg,
+        )
+        .unwrap();
+        w.write_batch(&batch).unwrap();
+    }
+    w.finish().unwrap();
+
+    let fx = Fixture {
+        bytes: raw_file_bytes,
+        pack: None,
+    };
+    let open_with_small_tail = |src: &dyn RangeReader| -> OpenedCetraMeta {
+        let mut machine = OpenMachine::new(src.file_len(), Some(64)).unwrap();
+        loop {
+            match machine.poll().unwrap() {
+                OpenStep::NeedRange(range) => {
+                    let buf = src.read_range(range).unwrap();
+                    machine.feed(buf).unwrap();
+                }
+                OpenStep::Done(opened) => return *opened,
+            }
+        }
+    };
+    let req = || ScanRequest {
+        projection: Some(vec![0]),
+        predicates: vec![Predicate::new(
+            "blob",
+            ZonePred::Ge(ZoneValue::Bytes(vec![b'A'; 16])),
+        )],
+        ..ScanRequest::default()
+    };
+
+    // Remote unbounded filtered scan: Wave 0 enters `Active` (5 RGs), RG 5 stays in `rg_order`
+    // for Wave 1. `peek_next_wave_ranges()` must match Wave 1's `NeedRanges` bit-for-bit.
+    let src = Sources::new(&fx, true, false);
+    let cetra = src.cetra.reader();
+    let OpenedCetraMeta {
+        meta,
+        tail_start,
+        tail,
+    } = open_with_small_tail(cetra.as_ref());
+    let meta = Arc::new(meta);
+    let mut machine = ScanMachine::new(
+        Arc::clone(&meta),
+        true,
+        Some((tail_start, tail.clone())),
+        req(),
+        false,
+    )
+    .unwrap();
+    // Before Wave 0 enters `Active`, `peek_next_wave_ranges()` returns `None`.
+    assert!(machine.peek_next_wave_ranges().is_none());
+
+    let mut peeked: Option<Vec<Range<u64>>> = None;
+    let mut wave_0_rows = 0usize;
+    let wave_1_requests: Option<Vec<TargetRangeRequest>>;
+    loop {
+        match machine.poll(None, None).unwrap() {
+            ScanStep::Batch { batch, .. } => {
+                if peeked.is_none() {
+                    assert!(machine.is_active());
+                    let p = machine
+                        .peek_next_wave_ranges()
+                        .expect("expected Wave 1 lookahead ranges while Wave 0 is Active");
+                    let wave1_bytes: u64 = p.iter().map(|r| r.end - r.start).sum();
+                    assert!(wave1_bytes > 0);
+                    assert!(wave1_bytes <= super::scan::LOOKAHEAD_WAVE_MAX_BYTES);
+                    // Verify byte cap enforcement without allocating >32 MiB of noise.
+                    assert!(
+                        machine
+                            .peek_next_wave_ranges_with_cap(wave1_bytes - 1)
+                            .is_none()
+                    );
+                    assert_eq!(
+                        machine.peek_next_wave_ranges_with_cap(wave1_bytes),
+                        Some(p.clone())
+                    );
+                    peeked = Some(p);
+                }
+                wave_0_rows += batch.num_rows();
+            }
+            ScanStep::NeedRanges { requests, .. } => {
+                if peeked.is_some() {
+                    wave_1_requests = Some(requests.clone());
+                    let resps = requests
+                        .into_iter()
+                        .map(|r| (r.target, cetra.read_ranges(&r.ranges).unwrap()))
+                        .collect();
+                    machine.feed_ranges(resps).unwrap();
+                    break;
+                }
+                let resps = requests
+                    .into_iter()
+                    .map(|r| (r.target, cetra.read_ranges(&r.ranges).unwrap()))
+                    .collect();
+                machine.feed_ranges(resps).unwrap();
+            }
+            ScanStep::NeedPackOpen { .. } | ScanStep::Done => unreachable!(),
+        }
+    }
+    let peeked = peeked.expect("Wave 0 should have yielded batches");
+    assert_eq!(wave_0_rows, 5 * rows_per_rg);
+    assert_eq!(
+        wave_1_requests.unwrap(),
+        vec![TargetRangeRequest {
+            target: IoTarget::Cetra,
+            ranges: peeked,
+        }]
+    );
+
+    // Local mode (`is_remote == false`): `peek_next_wave_ranges()` must return `None`.
+    let mut local_machine = ScanMachine::new(Arc::clone(&meta), false, None, req(), false).unwrap();
+    loop {
+        match local_machine.poll(None, None).unwrap() {
+            ScanStep::Batch { .. } => {
+                assert!(local_machine.is_active());
+                assert!(local_machine.peek_next_wave_ranges().is_none());
+                break;
+            }
+            ScanStep::NeedRanges { requests, .. } => {
+                let resps = requests
+                    .into_iter()
+                    .map(|r| (r.target, cetra.read_ranges(&r.ranges).unwrap()))
+                    .collect();
+                local_machine.feed_ranges(resps).unwrap();
+            }
+            ScanStep::NeedPackOpen { .. } | ScanStep::Done => unreachable!(),
+        }
+    }
+
+    // Bounded remote scan (`limit.is_some()`): `peek_next_wave_ranges()` must return `None`.
+    let mut limited_req = req();
+    limited_req.limit = Some(2 * rows_per_rg);
+    let mut limited_machine = ScanMachine::new(
+        Arc::clone(&meta),
+        true,
+        Some((tail_start, tail)),
+        limited_req,
+        false,
+    )
+    .unwrap();
+    loop {
+        match limited_machine.poll(None, None).unwrap() {
+            ScanStep::Batch { .. } => {
+                assert!(limited_machine.is_active());
+                assert!(limited_machine.peek_next_wave_ranges().is_none());
+                break;
+            }
+            ScanStep::NeedRanges { requests, .. } => {
+                let resps = requests
+                    .into_iter()
+                    .map(|r| (r.target, cetra.read_ranges(&r.ranges).unwrap()))
+                    .collect();
+                limited_machine.feed_ranges(resps).unwrap();
+            }
+            ScanStep::NeedPackOpen { .. } | ScanStep::Done => unreachable!(),
+        }
+    }
 }
