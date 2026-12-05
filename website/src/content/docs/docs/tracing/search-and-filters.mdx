@@ -1,50 +1,24 @@
 ---
 title: Search, filters & saved views
-description: Narrow traces, spans, and sessions with faceted filters, the Filter DSL, full-text search, click-to-filter, and shareable saved views.
+description: Narrow traces, spans, and sessions with presets, click-to-filter, full-text search, the Filter DSL, and shareable saved views.
 ---
 
 import Screenshot from "../../../../components/Screenshot.astro";
 import { Aside } from "@astrojs/starlight/components";
 import tracesFilters from "../../../../assets/screenshots/traces-filters.png";
 
-Every list view in cetra — **Traces**, **Spans**, **Sessions**, and **Users** — shares the same filtering model. You can click facets in the sidebar, press quick preset chips, click values straight out of table cells, or edit the underlying Filter DSL expression directly. Every control stays synchronized with the URL, so copying the address bar shares your exact view.
+**Traces**, **Spans**, **Sessions**, and **Users** share one filtering model. Use toolbar presets (**Errors**, **Slow**, **Expensive**, **Has score**, **Has issue**, or **LLM** on Spans), the collapsible **Filters** facet rail, click-to-filter, full-text search, or the Filter DSL — everything stays synced in the URL so you can copy the link to share an exact view.
 
 <Screenshot src={tracesFilters} label="Traces · Filters" alt="Traces list filtered to error traces, showing the expanded Filters facet rail on the left, active filter chip, stacked histogram, and matching rows." />
 
-## Quick presets and the facet rail
+## Click-to-filter & full-text search
 
-Start with the toolbar presets to isolate the most common slices in one click:
+- **Click-to-filter:** hover any filterable table cell (`Status`, `Name`, `Models`, `Session`, `User`, `Env`, `Tags`, etc.) or any row under **Attributes** inside a span and click `+` to filter by that exact value (right-click a table cell to **Exclude** or **Copy value**).
+- **Full-text search (`/`):** on **Traces** and **Spans**, performs a case-insensitive literal substring match across `input`, `output`, `name`, and `system_instructions` (on Traces, matches if *any* span matches). Wildcard characters (`%`, `_`, `\`) are escaped automatically — use `ILIKE` in the Filter DSL when you want wildcards.
 
-- **Errors** — `status = 'error'` on Traces and Spans (`error_count > 0` on Sessions).
-- **Slow** — `duration_ms >= p95` of the current time window.
-- **Expensive** — `cost_total >= p95` of the current time window.
-- **Traces-only presets:** **Has score** (picks from your live score definitions → `has_score('<name>')`) and **Has issue** (picks from your 20 most recent open issues).
-- **Spans-only preset:** **LLM** (`span_kind = 'llm'`).
+## Filter DSL
 
-The collapsible **Filters** rail on the left shows live facet counts and range histograms with p50/p95/p99 markers for numeric fields (`Duration`, `Cost`, `Tokens`, `Spans`, `Errors`, `LLM calls`). Only expanded sections query the backend, and checking multiple values in one facet combines them automatically.
-
-## Click-to-filter
-
-When you spot an interesting model, tag, user, or metadata value while scanning rows, you do not need to retype it:
-
-- **In tables:** hover any filterable cell (`Status`, `Name`, `Models`, `Prompts`, `Session`, `User`, `Env`, `Tags`, `Kind`, `Provider`) and click `+` to append that predicate. Right-click a cell to **Filter**, **Exclude** (`!=`, for scalar fields), **Copy value**, or jump directly to **Open session** / **Open user**.
-- **Inside a span:** open the **Attributes** tab, hover any row under `Metadata` or `Attributes`, and click `+` to filter by `metadata['key'] = 'value'` or `attributes['key'] = 'value'`.
-
-## Full-text search
-
-On **Traces** and **Spans**, press `/` to focus the **Search** box (`Enter` submits immediately, `Esc` clears). Search runs separately from the filter bar and performs a case-insensitive substring match across four span columns — `input`, `output`, `name`, and `system_instructions` — backed by cetra's columnar trigram search indexes.
-
-- On **Traces**, a trace matches if **any** of its spans match the search term.
-- Special wildcard characters (`%`, `_`, `\`) are escaped automatically — search treats your query as literal text (up to 1,024 bytes) within the active time window.
-- Full-text search is not available on **Sessions** or **Users**. If you need wildcard pattern matching against a single column, use `ILIKE` in the Filter DSL instead.
-
-## Using the Filter DSL
-
-The filter bar displays top-level `AND` conditions as clickable chips, while the underlying Filter DSL expression remains the single source of truth. Press `f` (or click **Edit as text**) to open the inline editor with column, function, and live value autocomplete (`Enter` applies, `Esc` reverts).
-
-A filter is a SQL `WHERE` boolean expression evaluated against the current view (`traces`, `spans`, `sessions`, or `scores`).
-
-### Common filter recipes
+Press `f` (or click **Edit as text**) to edit the underlying SQL `WHERE` filter expression directly with autocomplete:
 
 ```sql
 -- Slow production failures on a specific model
@@ -56,45 +30,36 @@ environment = 'production'
 -- Traces tagged for a rollout and belonging to one customer
 tags @> ['rag-v2'] AND metadata['customer'] = 'acme'
 
--- Low-scoring or unannotated traces
+-- Low-scoring or categorical score checks
 has_score('helpfulness') AND score('helpfulness') < 0.7
-
--- Categorical score check
 score_label('tone') = 'terse'
 
--- Pattern match on span name (Spans view)
+-- Pattern match or raw attribute filter (Spans view)
 span_kind = 'tool' AND name ILIKE 'stripe_%' AND status != 'ok'
-
--- Raw attribute filter (Spans view)
 attributes['http.response.status_code']::BIGINT >= 500
 ```
 
-### Syntax rules worth knowing
+Key syntax notes (full grammar in the [Filter language reference](/docs/reference/filter-language/)):
 
-- **Quotes:** strings use single quotes (`'error'`; double a quote inside as `'it''s'`). Double quotes are reserved for identifiers.
-- **Lists (`tags`, `models`, `prompts`):** use `@>` with bracket arrays (`tags @> ['prod', 'vip']`), `array_has(tags, 'prod')`, or `array_length(tags) > 0`.
-- **Maps (`metadata`, `attributes`, `resource_attributes`):** always use bracket subscript with a string literal key (`metadata['customer']`), never dot notation (`metadata.customer`).
-- **Scores (`traces`, `spans`, `sessions` only):** `score('name')` returns the latest live numeric score, `score_label('name')` returns the latest label/text value, and `has_score('name')` tests presence. You can reference up to 8 distinct score names per filter.
-- **Casts:** `CAST(x AS T)` and `x::T` (`BIGINT`, `DOUBLE`, `VARCHAR`/`TEXT`/`STRING`, `BOOLEAN`, `TIMESTAMP`) are safe casts — unparseable values evaluate to `NULL` instead of failing the query.
-- **Differences from SQL:** standard comparison, boolean, `IN`, `BETWEEN`, `LIKE`/`ILIKE`, and arithmetic operators work as expected, while subqueries, regex operators, `CASE`, and JSON arrows (`->`) are not allowed in filters — use [SQL analytics](/docs/tracing/sql-analytics/) for those.
+- **Strings:** single quotes (`'error'`; escape inner quotes as `'it''s'`).
+- **Lists (`tags`, `models`, `prompts`):** use `@>` (`tags @> ['prod', 'vip']`) or `array_has(tags, 'prod')`.
+- **Maps (`metadata`, `attributes`, `resource_attributes`):** always use bracket syntax (`metadata['customer']`), not dot notation.
+- **Scores:** `score('name')` (latest numeric), `score_label('name')` (latest categorical/text), and `has_score('name')`.
+- **Casts:** `x::BIGINT`, `x::DOUBLE`, etc. are safe casts (invalid values return `NULL`). Use [SQL analytics](/docs/tracing/sql-analytics/) for joins, subqueries, `CASE`, or regex.
 
 <Aside>
-  **Default exclusions:** list views, facets, and dashboards hide reserved environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`) and experiment traces unless enabled in the toolbar **Include** menu. Referencing `environment` anywhere in your filter automatically lifts the reserved-environment exclusion (experiment exclusion still applies unless toggled).
+  List views hide internal environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`) and experiment traces by default. Toggle them in **Include**, or reference `environment` directly in your filter to lift the environment exclusion.
 </Aside>
-
-For the full grammar and every column per view, see the [Filter language reference](/docs/reference/filter-language/).
 
 ## Saved views
 
-When you have a recurring filter, column layout, sort order, or time range — such as *"Production errors (24h)"* or *"High-latency Claude calls"* — save it from the view selector (**Default view**, or the active view name) in the toolbar.
+Save any recurring filter, search, sort, time range, and column layout from the view menu (**Default view**) in the toolbar.
 
-- **What gets saved:** time range, filter, search, sort order, include toggles, and visible columns. Ephemeral state (the currently open trace/span or Live mode) is excluded.
-- **Private vs. shared:** views are private by default (any role, including Viewers, can create private views). **Members** and **Admins** can mark a view as **Shared** so everyone in the project sees it — and coding agents can list or query shared views over MCP.
-- **Defaults:** you can set one personal default and teams can set one project-wide shared default per page (`traces`, `spans`, `sessions`, `users`). Opening a list page with no URL parameters loads your personal default first, falling back to the project default.
-- **Editing:** modifying an active saved view displays a dot indicator in the menu so you can **Save**, **Save as…**, **Rename…**, **Discard changes**, or **Delete**.
+- **Private vs. shared:** any user can save private views; Members and Admins can mark a view **Shared** for the whole project (shared views are also discoverable by coding agents over MCP).
+- **Defaults:** set one personal default and/or one project-wide shared default per page (`traces`, `spans`, `sessions`, `users`).
 
 ## Next steps
 
-- [SQL analytics](/docs/tracing/sql-analytics/) — run joins, percentiles, window functions, and exports when filters are not enough.
-- [Dashboards](/docs/tracing/dashboards/) — pin your most important filters onto recurring time-series and KPI widgets.
-- [Filter language reference](/docs/reference/filter-language/) — complete operator, function, and column reference.
+- [SQL analytics](/docs/tracing/sql-analytics/) — joins, percentiles, window functions, and CSV/Parquet exports.
+- [Dashboards](/docs/tracing/dashboards/) — pin filters onto recurring time-series and KPI widgets.
+- [Filter language reference](/docs/reference/filter-language/) — full operator and column list.

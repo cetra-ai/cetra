@@ -1,6 +1,6 @@
 ---
 title: Inspecting traces
-description: Debug LLM requests in the Traces and Spans views using Live mode, Tree, Timeline, and Transcript layouts, and payload inspection.
+description: Debug LLM requests in Traces and Spans using Live mode, Tree, Timeline, and Transcript views, and payload inspection.
 ---
 
 import Screenshot from "../../../../components/Screenshot.astro";
@@ -8,88 +8,44 @@ import { Aside } from "@astrojs/starlight/components";
 import traceTimeline from "../../../../assets/screenshots/trace-timeline.png";
 import traceTranscript from "../../../../assets/screenshots/trace-transcript.png";
 
-When a user reports a slow answer, a hallucination, or a failed tool call, the trace view is where you isolate which step broke and why. cetra gives you two entry points — **Traces** (`g` then `t`) for end-to-end requests and **Spans** (`g` then `p`) for individual operations — plus three ways to read a trace once you open it.
-
-## Traces vs. Spans
-
-Use **Traces** when you start from a user-facing request, a workflow outcome, or a cost/latency budget. Each row is one trace with rolled-up duration, token count, USD cost, error count, models used, and dynamic score columns. Failed traces carry a red edge indicator, and durations of 10 seconds or more highlight in amber.
-
-Switch to **Spans** when you want to scan a single kind of step across many requests — for example, every `llm` call to a specific model, every failed `tool` execution, or time-to-first-token (`TTFT`) regressions across streaming calls. Spans adds span-level columns (`Kind`, `Model`, `TTFT`, `Provider`, `Service`) and a quick **LLM** preset chip. Clicking any row opens its parent trace with that exact span preselected.
-
-When you switch between **Traces** and **Spans** with no active URL parameters, cetra carries over compatible filters (`session_id`, `user_id`, `environment`, `release`, `tags`, `metadata`, `trace_id`) and your time range automatically.
+cetra gives you two entry points for debugging — **Traces** (`g` then `t`) for end-to-end requests and **Spans** (`g` then `p`) for individual operations (such as every `llm` call to one model, every failed `tool`, or `TTFT` regressions). Clicking any row in Spans opens its parent trace with that span selected.
 
 <Aside>
-  By default, list views hide internal evaluation runs (`cetra-eval`), Playground runs (`cetra-playground`), Assistant runs (`cetra-assistant`), and experiment traces. Toggle **Evaluation traces** or **Experiment traces** in the toolbar **Include** menu whenever you want to inspect them alongside production traffic.
+  By default, list views hide internal evaluation runs (`cetra-eval`), Playground runs (`cetra-playground`), Assistant runs (`cetra-assistant`), and experiment traces. Toggle them in the toolbar **Include** menu when you want to see them alongside production traffic.
 </Aside>
 
 ## Watching traffic in Live mode
 
-On the **Traces** page, toggle **Live** in the toolbar to stream arriving traces over Server-Sent Events (SSE) instead of hitting refresh manually.
+Toggle **Live** in the **Traces** toolbar to stream arriving traces in real time over SSE (requires a relative time range and newest-first sort). Scrolling down pauses auto-scroll and buffers new rows so the table never jumps under your cursor.
 
-- Live requires a **relative time range** (such as `Last 1 hour`) and the default **newest-first** sort (`Start` descending).
-- When you are scrolled to the top of the table, new traces appear in order and highlight briefly; updates to an in-flight trace replace its row in place.
-- When you scroll down to inspect older rows, incoming traces buffer (up to 500) so the table never jumps under your cursor. Scroll back to the top or click the buffer banner to reveal them.
-- Open a trace that ended within the last 10 minutes (or any trace while Live is on) and the trace detail panel subscribes to its span stream automatically so long-running agent runs fill in live. Click **Stop** in the trace header to freeze it.
+Opening an active or recent trace subscribes to its spans automatically so long-running agent traces fill in live; click **Stop** in the header to freeze it.
 
-Spans is a static query view and does not have Live mode or the stacked volume histogram.
+## Tree, Timeline, and Transcript
 
-## Navigating the trace list and layouts
+Press `t` inside any open trace to cycle between its three views:
 
-Above the **Traces** table, the stacked histogram charts OK and error counts over the active window. Drag across two or more bars to zoom the time range into a spike. The footer totals matching traces, errors, and cost (or selected rows when checking traces for bulk actions).
-
-Click any row (or move with `j`/`k` and press `Enter`) to open the trace. Three split layouts are available in the trace header:
-
-- **Drawer** — opens the trace on the right beside the table.
-- **Bottom** — stacks the trace below the table, giving wide columns more room.
-- **Page** — collapses the list into a narrow filmstrip on the left so the trace owns most of the viewport.
-
-In split layouts, use the header's `↑`/`↓` buttons to step through adjacent traces, **Maximize trace** to expand the panel over the list, or **Open full page** for a direct link.
-
-## Choosing between Tree, Timeline, and Transcript
-
-Press `t` anywhere inside an open trace to cycle through its three views. Each answers a different debugging question.
-
-### Tree
-
-Start in **Tree** when you want to understand control flow and token/cost attribution. It shows the full parent-child span hierarchy alongside per-span duration, tokens, and cost:
-
-- Use **Search spans…** (`Enter` / `Shift+Enter` to jump between matches) or toggle **Errors only** on deep agent traces.
-- Up to three non-root spans whose **self time** (duration excluding direct children) accounts for more than 20% of the trace duration highlight in amber so bottlenecks stand out immediately.
-- Spans whose parent was dropped or never arrived show a `detached` badge.
-
-### Timeline
-
-Switch to **Timeline** when latency is the problem. The waterfall replaces tabular numbers with color-coded bars by span kind, making sequential retries, parallel tool fan-out, and idle gaps between calls obvious at a glance.
+- **Tree** — parent-child span hierarchy with per-span duration, tokens, and cost. Use **Search spans…** or **Errors only** on deep agent traces; bottleneck spans with high self time highlight in amber.
+- **Timeline** — waterfall view of parallel tool calls, sequential retries, and idle gaps. Drag the axis header (or `Ctrl`/`⌘` + scroll) to zoom, double-click a bar to focus it, and press `0` to fit.
 
 <Screenshot src={traceTimeline} label="Timeline · Support bot" alt="Full-page Timeline view of a support-agent trace showing color-coded waterfall bars, a failed LLM span, and the selected span's Input / Output panel." />
 
-- Drag across the timeline axis header or use `Ctrl`/`⌘` + scroll to zoom into a tight cluster of spans (`Shift` + scroll pans horizontally).
-- Double-click any bar to zoom directly to that span with padding; press `0` or click **Fit** to reset.
-- Hover a bar for exact start offset, total duration, and self time.
-
-### Transcript
-
-Switch to **Transcript** when you are debugging prompt quality, tool-call arguments, or multi-step agent reasoning rather than timing. Transcript flattens the tree into a readable conversation of user inputs, assistant responses, and tool calls — and lets you toggle **Full width** when you only need to read the dialogue.
+- **Transcript** — flattens the trace into a readable conversation of user inputs, assistant replies, and tool calls. Click any turn to inspect its underlying span.
 
 <Screenshot src={traceTranscript} label="Transcript · Code agent" alt="Transcript view of a coding-agent trace showing a linear sequence of prompts, tool calls, and assistant replies alongside the trace summary." />
 
-Before you click a specific turn, the right pane displays the **Trace summary** (totals, scores, root question and final answer, and clickable error links). Clicking any turn opens that span's detail view.
+## Inspecting a span
 
-## Reading span payloads and attributes
+Selecting a span updates the right pane with timing (`TTFT`, duration), token breakdown, cost, model, provider, and links to its session, prompt version, and user.
 
-Selecting a span updates the detail pane on the right. The span header summarizes start time, duration, `TTFT`, token breakdown (`in`, `out`, `cache`, `cache write`, `reasoning`), cost (hover for input/output/source breakdown), model, provider, service, environment, release, and links to the parent session, prompt version, and user. If a payload was cut during ingestion, a `truncated at ingest` badge lists the affected fields on hover.
+- **Chat** — rendered system instructions, tool definitions, message bubbles, media attachments, and linked tool-call durations (shown when payloads normalize to messages).
+- **Input / Output** — raw payloads switchable between **Pretty**, **JSON**, and **Raw**.
+- **Attributes** — searchable metadata, OTel attributes, resource attributes, request params, events, and links. Hover any row and click `+` to filter the list by that exact key and value.
+- **Scores** and **Annotate** — inspect existing scores or record a manual score while debugging.
 
-Five tabs organize the span's data (your last selected tab is remembered across spans):
-
-- **Chat** *(shown and selected by default when input or output is normalized messages)* — renders system instructions, tool definitions, message bubbles, media attachments, and linked tool-call durations.
-- **Input / Output** — shows raw system instructions, tool definitions, input, and output blocks. Switch all payloads between **Pretty** (Markdown, structured messages, or collapsible JSON tree), **JSON** (indented), and **Raw** (compact text). Very large payloads prompt before pretty-rendering so the tab stays responsive.
-- **Attributes** — searchable accordion of `Metadata`, unconsumed OTel `Attributes`, `Resource attributes`, `Request params`, `Events`, and `Links`. Hover any `Metadata` or `Attributes` row and click `+` to filter the list by that exact key and value.
-- **Scores** and **Annotate** — inspect automated or human scores attached to the span/trace, or record a manual score directly while debugging.
-
-When an `llm` span is selected, the trace header also shows **Open in playground** to replay that exact prompt and model configuration interactively.
+When an `llm` span is selected, click **Open in playground** in the header to replay that exact prompt and model interactively.
 
 ## Next steps
 
 - [Sessions & users](/docs/tracing/sessions-and-users/) — group multi-turn conversations and track per-user cost and errors.
-- [Search, filters & saved views](/docs/tracing/search-and-filters/) — narrow millions of traces with facets, Filter DSL, and full-text search.
-- [Navigating the UI](/docs/get-started/ui/) — review the full workspace layout and keyboard shortcuts.
+- [Search, filters & saved views](/docs/tracing/search-and-filters/) — narrow traces with facets, Filter DSL, and full-text search.
+- [Navigating the UI](/docs/get-started/ui/) — keyboard shortcuts and `⌘K` tips.

@@ -7,24 +7,18 @@ import { Aside } from "@astrojs/starlight/components";
 import platformDataDeletion from "../../../../assets/screenshots/platform-data-deletion.png";
 import Screenshot from "../../../../components/Screenshot.astro";
 
-Whether you are bounding disk usage on a self-hosted server, cleaning up a noisy staging run, or fulfilling a GDPR right-to-erasure request, cetra handles retention and targeted deletions without requiring manual SQL or offline maintenance windows.
+Manage disk usage, clean up staging runs, or fulfill GDPR right-to-erasure requests directly from the UI or API without offline maintenance.
 
-## Project retention policies
+## Project retention
 
-Configure automatic expiration under **Project Settings → General → Data retention** (project `admin`):
+Set automatic expiration under **Project Settings → General → Data retention** (project `admin`, `1` to `36,500` days; default keeps data forever):
 
-- **Default:** `null` (keep forever).
-- **Range:** **1 to 36,500 days** (on cetra Cloud, custom project retention requires the `retention_management` entitlement — see [Plans & licence](/docs/platform/plans-and-licence/)).
-- **Cloud visibility window vs. physical deletion:** on cetra Cloud, plans define a `data_access_days` visibility window (see [Plans & licence](/docs/platform/plans-and-licence/)). Data older than the window is hidden from reads (upgrading reveals it), and physical deletion uses the **largest window of the last 30 days + 30 days** so downgrades never destroy data abruptly. Effective retention is `min(project.retention_days, org_cap)`.
-- **How sweeps run:** retention sweeps run **60 seconds after startup**, then **hourly**, and immediately when you update `retention_days`.
-- **Day-granular UTC expiration:** cetra drops whole daily storage partition files (`today_utc - effective_days`) across `spans`, `traces`, and `scores` without rewriting live files.
-  - Traces drop whole on their anchor day. Judge traces and scores expire on their own day (so a late evaluation can briefly outlive its target trace).
-  - Expired annotation queue items (`target_time` before the cutoff) are removed during the same sweep, and orphaned media blobs are reclaimed by daily media garbage collection.
-  - Alert history (90 days), delivery logs (30 days), and audit logs (`CETRA_AUDIT__RETENTION_DAYS`, default 365 days) follow their own independent retention rules. Datasets, prompts, evaluators, and dashboards are not expired by project retention.
+- **How expiration works:** hourly sweeps drop whole UTC daily partitions (`spans`, `traces`, `scores`) plus expired annotation queue items; orphaned media blobs are reclaimed by daily media GC. Datasets, prompts, evaluators, and dashboards are never expired by project retention.
+- **cetra Cloud:** plans define a `data_access_days` visibility window (see [Plans & licence](/docs/platform/plans-and-licence/)). Data older than the window is hidden from reads and kept for an extra 30-day buffer before physical deletion so plan changes don't destroy data abruptly.
 
-## Bulk and filtered trace deletion
+## Targeted trace deletion
 
-Deleting traces is asynchronous, atomic at a fixed `created_at` cut-off (newer ingested data is unaffected), and immediately hides deleted rows from reads while rewriting columnar files in the background.
+Deletions run asynchronously, hide matching rows from all reads (Traces, Spans, Sessions, Users, Dashboards, SQL, MCP, exports) immediately via tombstones, and physically rewrite affected columnar files in the background.
 
 <Screenshot
   src={platformDataDeletion}
@@ -32,59 +26,39 @@ Deleting traces is asynchronous, atomic at a fixed `created_at` cut-off (newer i
   alt="Project Data settings showing the Delete end-user data form and Deletion history table with user, filter, and trace ID deletion requests and their statuses."
 />
 
-Three deletion modes are available through the UI and `POST /api/v1/projects/{project}/deletions` (returns `202 Accepted` with a pollable deletion ID):
+Submit deletions in the UI or via `POST /api/v1/projects/{project}/deletions` (track progress in **Project Settings → Data**):
 
-| Kind (`kind`) | Where in UI | Scope & limits | Who can run it |
+| Kind | Where in UI | Scope | Who can run it |
 |---|---|---|---|
-| `trace_ids` | Trace detail **Delete** button | 1–1,000 explicit 32-hex trace IDs | Project `admin` (session, `read, write` PAT) or `write`-scope `sk` API key |
-| `filter` | Traces toolbar `⋯` → **Delete matching…** | Filter DSL + search + time range (`[from, to)`), up to **100,000 matching traces** (preview first via `/deletions/preview`) | Project `admin` (session or `read, write` PAT; **never an API key**) |
-| `user` | End-user page or **Settings → Data** | All data for one `user_id` (1–255 bytes) | Project `admin` (session or `read, write` PAT; **never an API key**) |
-
-Track every request in **Project Settings → Data** (or via the [REST API](/docs/reference/api/overview/)).
-
-### How tombstones and physical erasure work
-
-1. **`resolving` → `pending` (seconds):** cetra resolves matching trace IDs (and dependent judge traces/sessions) and registers an in-memory tombstone predicate so the rows disappear from **Traces**, **Spans**, **Sessions**, **Users**, **Dashboards**, **SQL**, **MCP**, and exports immediately.
-2. **`pending` → `applied` (physical rewrite):** background compaction scans candidate columnar files using zone maps and bloom filters, rewrites only the files containing covered rows (evicting old entries from read and metadata caches), and drops quarantined files.
-3. **Guaranteed physical erasure bound:** live files are rewritten within `storage.deletion.max_delay` (default **24 hours**, configurable `1h`–`30d`) and obsolete files are purged after `storage.gc.grace` (default **5 minutes**, configurable `1s`–`30d`).
-4. **Immediate media GC:** as soon as a deletion transitions to `applied`, cetra triggers per-project media garbage collection immediately (removing unreferenced blobs older than the 1-hour safety grace window).
+| `trace_ids` | Trace detail **Delete** | 1–1,000 trace IDs | Project `admin` (session/PAT) or `write` `sk` key |
+| `filter` | Traces `⋯` → **Delete matching…** | Filter DSL + search + time range (up to 100,000 traces) | Project `admin` (session or `read, write` PAT) |
+| `user` | User page or **Settings → Data** | All data for one `user_id` | Project `admin` (session or `read, write` PAT) |
 
 ## GDPR end-user erasure
 
-Because `user_id` is cetra's erasure key, submitting a `kind: "user"` deletion (from `/<org>/<project>/users/<userId>` → **Delete user data…**, **Project Settings → Data**, or `POST /api/v1/projects/{project}/deletions`) cascades across every store that holds copies of that user's data:
-
-1. **Spans and traces** matching the user's resolved `trace_id`s or `user_id`.
-2. **Evaluation / judge traces** whose `metadata['cetra.eval.target_trace_id']` targets a deleted trace.
-3. **Scores** matching the deleted traces (including judge traces), the `user_id`, or resolved `session_id`s. *(If a session is shared across multiple users, other users' spans are preserved while session-level scores are removed.)*
-4. **Media blobs** left unreferenced after the deletion is applied.
-5. **Dataset items** — hard-deletes **all versions** of any dataset item in the project whose `source_trace_id` is in the deleted trace scope.
-6. **Experiment items** referencing those traces or snapshotting a deleted dataset item revision.
-7. **Annotation queue items** targeting any deleted trace or resolved session.
-8. **Evaluation jobs** referencing the scope (in-flight judge runs that finish during deletion are caught and deleted automatically).
-9. **Issue candidates** referencing deleted traces.
-10. **Coding-agent contexts** for that user in the project.
+Submitting a `user` deletion cascades across every store that holds copies of that user's data: spans and traces, linked evaluation/judge traces, scores (trace, user, and session), unreferenced media blobs, all versions of dataset items sourced from those traces, referencing experiment items, annotation queue items, evaluation jobs, issue candidates, and coding-agent contexts.
 
 <Aside type="caution">
-  **Deletions are irreversible** once submitted. The `deletions` metadata row itself is retained permanently as a compliance audit trail (recording ID, target `user_id`, counts, timestamps, and status), and `deletion.requested` / `deletion.applied` events are written to the audit log.
+  **Deletions are irreversible.** The deletion record itself is retained permanently as a compliance audit trail (`deletion.requested` / `deletion.applied`).
 </Aside>
 
 ### Re-applying deletions after a backup restore
 
-If you restore a self-hosted backup taken *before* a deletion ran, re-apply all deletions recorded since that backup before serving traffic:
+If you restore a self-hosted backup taken *before* a deletion ran, stop `cetra serve` and re-apply all deletions recorded since that backup before serving traffic:
 
 ```bash
 cetra admin reapply-deletions --from /path/to/previous-data-dir
 ```
 
-(Stop `cetra serve` before running `reapply-deletions`.)
+<details>
+<summary>Physical erasure SLA & dropping projects/orgs</summary>
 
-## Dropping a project or organization
+- **Physical erasure timing:** columnar files containing deleted rows are rewritten within `storage.deletion.max_delay` (default **24 hours**, configurable `1h`–`30d`) and obsolete files purged after `storage.gc.grace` (default **5 minutes**), triggering immediate media GC.
+- **Drop project / org:** org Admins/Owners can delete a project (`DELETE /api/v1/projects/{project}?confirm=<slug>`, browser session); org Owners can delete an organization (`DELETE /api/v1/orgs/{org}?confirm=<slug>`). Both hide immediately and clean up storage asynchronously.
 
-- **Delete project (`DELETE /api/v1/projects/{project}?confirm=<slug>`):** requires an **org `admin` or `owner`** via browser session (a project-admin override is not sufficient). Immediately hides the project (`404`) and removes all traces, scores, media, and metadata asynchronously.
-- **Delete organization (`DELETE /api/v1/orgs/{org}?confirm=<slug>`):** requires an **org `owner`** via browser session. Removes all projects, data, and org audit records (leaving the instance audit log intact).
+</details>
 
 ## Next steps
 
-- [Sessions & users](/docs/tracing/sessions-and-users/) — choose opaque `user_id` identifiers that make GDPR erasure clean.
-- [Privacy, masking & sampling](/docs/tracing/privacy-and-sampling/) — prevent PII from entering storage in the first place.
-- [Enterprise SSO, SCIM & audit log](/docs/platform/enterprise-sso-and-audit/) — review how `deletion.requested` and `deletion.applied` events are audited.
+- [Sessions & users](/docs/tracing/sessions-and-users/) — choose opaque `user_id` identifiers for clean GDPR erasure.
+- [Privacy, masking & sampling](/docs/tracing/privacy-and-sampling/) — keep PII out of storage in the first place.

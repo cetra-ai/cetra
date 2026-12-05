@@ -5,39 +5,28 @@ description: Configure cetra with cetra.toml or CETRA_* environment variables, s
 
 import { Aside, TabItem, Tabs } from "@astrojs/starlight/components";
 
-cetra loads configuration from built-in defaults, an optional TOML file (`--config <PATH>` or `CETRA_CONFIG`), and `CETRA_*` environment variables.
-
-- **Precedence:** defaults → TOML file → split env vars (`__` separates nested tables, for example `CETRA_STORAGE__FLUSH__MAX_AGE`) → short env aliases (for example `CETRA_DATA_DIR`, `CETRA_LOG`).
-- **Strict validation:** unknown TOML keys and unknown `CETRA_*` variables fail startup immediately so typos never silently take default values. Leave unused variables commented out in `.env` files (empty values count as set).
-- **Value formats:** sizes use binary units (`"10MiB"`, `"2GiB"`), durations use human strings (`"2ms"`, `"120s"`, `"24h"`), and string lists accept TOML arrays or comma-separated strings in environment variables.
+cetra loads defaults → optional TOML (`--config <PATH>` or `CETRA_CONFIG`) → `CETRA_*` env vars (`__` separates nested tables, e.g. `CETRA_STORAGE__FLUSH__MAX_AGE`; short aliases like `CETRA_DATA_DIR` win last). Unknown keys fail startup immediately — leave unused variables commented out in `.env` files.
 
 ## Core settings
 
-| TOML key | Environment variable | Default | Purpose |
+| TOML key | Env var | Default | Purpose |
 |---|---|---|---|
-| `data_dir` | `CETRA_DATA_DIR` | `./cetra-data` (`/data` in Docker) | Persistent local directory for SQLite, WAL, keys, and cache |
-| `public_url` | `CETRA_PUBLIC_URL` | `http://localhost:8080` | External origin (`http(s)://host[:port]`, no path) |
-| `trusted_proxies` | `CETRA_TRUSTED_PROXIES` | `[]` | Comma-separated CIDRs trusted for `X-Forwarded-For` |
-| `http_addr` | `CETRA_HTTP_ADDR` | `0.0.0.0:8080` | UI, API, OTLP/HTTP, MCP, `/healthz`, `/readyz` |
-| `grpc_addr` | `CETRA_GRPC_ADDR` | `0.0.0.0:4317` | OTLP/gRPC (`""` disables) |
-| `otlp_http_addr` | `CETRA_OTLP_HTTP_ADDR` | `0.0.0.0:4318` | Dedicated OTLP/HTTP (`""` disables) |
-| `metrics_addr` | `CETRA_METRICS_ADDR` | unset (off) | Unauthenticated Prometheus `/metrics` listener |
-| `encryption_key` | `CETRA_ENCRYPTION_KEY` | `<data_dir>/secret.key` | 32-byte base64 AES-256-GCM key for stored secrets |
-| `license_key` | `CETRA_LICENSE_KEY` | unset | Offline Ed25519 enterprise licence (`cetra1.…`) |
-| `log.level` | `CETRA_LOG` | `info` | `EnvFilter` log directive (`RUST_LOG` is not read) |
-| `log.format` | `CETRA_LOG__FORMAT` | `pretty` (TTY) / `json` | Log output format |
-| `ingest.max_request_bytes` | `CETRA_INGEST__MAX_REQUEST_BYTES` | `10MiB` | Max OTLP/HTTP body (`1KiB`–`1GiB`, raw and decompressed) |
-| `ingest.max_grpc_message_bytes` | `CETRA_INGEST__MAX_GRPC_MESSAGE_BYTES` | `32MiB` | Max decoded OTLP/gRPC message (`1KiB`–`1GiB`) |
-| `ingest.max_attribute_bytes` | `CETRA_INGEST__MAX_ATTRIBUTE_BYTES` | `8MiB` | Truncation ceiling per string/message payload (`1KiB`–`64MiB`) |
-| `media.min_bytes` / `media.max_bytes` | `CETRA_MEDIA__MIN_BYTES` / `CETRA_MEDIA__MAX_BYTES` | `4KiB` / `32MiB` | Extraction floor and drop ceiling for media blobs |
+| `data_dir` | `CETRA_DATA_DIR` | `./cetra-data` (`/data` in Docker) | Local dir for SQLite, WAL, keys, cache |
+| `public_url` | `CETRA_PUBLIC_URL` | `http://localhost:8080` | External origin (`https://host`, no path) |
+| `trusted_proxies` | `CETRA_TRUSTED_PROXIES` | `[]` | CIDRs trusted for `X-Forwarded-For` |
+| `http_addr` / `grpc_addr` / `otlp_http_addr` | `CETRA_HTTP_ADDR` / `_GRPC_` / `_OTLP_HTTP_` | `:8080` / `:4317` / `:4318` | Listeners (`""` disables gRPC / 4318) |
+| `metrics_addr` | `CETRA_METRICS_ADDR` | off | Unauthenticated Prometheus `/metrics` |
+| `encryption_key` | `CETRA_ENCRYPTION_KEY` | `<data_dir>/secret.key` | 32-byte base64 AES-256-GCM key |
+| `license_key` | `CETRA_LICENSE_KEY` | unset | Offline `cetra1.…` enterprise licence |
+| `log.level` / `log.format` | `CETRA_LOG` / `CETRA_LOG__FORMAT` | `info` / `pretty` or `json` | Logging (`RUST_LOG` is not read) |
+| `ingest.max_request_bytes` / `_grpc_` / `_attribute_` | `CETRA_INGEST__*` | `10MiB` / `32MiB` / `8MiB` | OTLP body and truncation caps |
 
 ## Reverse proxy and HTTPS
 
-cetra does not terminate TLS itself. Put Caddy, nginx, Traefik, or a cloud load balancer in front of it and configure two settings carefully:
+Set two things whenever cetra runs behind TLS termination:
 
-1. **`public_url` (`https://cetra.example.com`):** cetra does **not** read `X-Forwarded-Proto`. Setting an `https://` `public_url` is what turns on `Secure` cookies, builds HTTPS OAuth/OIDC/SAML/SCIM callbacks and alert links, and sets the exact `Origin` required by CSRF checks on browser logins and writes. A mismatched `public_url` causes `403 origin check failed`.
-2. **`trusted_proxies` (`127.0.0.1/32,10.0.0.0/8`):** controls right-to-left `X-Forwarded-For` parsing for rate limits, sessions, and audit logs. Without it, every proxied request appears to come from the proxy's IP.
-3. **SSE streaming & body limits:** Live traces, Playground, and the AI Assistant stream Server-Sent Events with 15-second keepalive pings (sending `X-Accel-Buffering: no`). Disable proxy buffering, keep proxy read timeouts above 60 seconds (up to 900 s for Live streams), raise max upload body size to at least `ingest.max_request_bytes` (`10MiB`), and configure HTTP/2 (`h2c` / `grpc_pass`) if exposing `:4317`.
+1. **`CETRA_PUBLIC_URL=https://cetra.example.com`** — cetra does not read `X-Forwarded-Proto`; this enables `Secure` cookies, builds HTTPS callbacks, and sets the allowed CSRF `Origin` (a mismatch causes `403 origin check failed`).
+2. **`CETRA_TRUSTED_PROXIES`** — proxy CIDRs for `X-Forwarded-For` IP parsing. Disable proxy buffering and set read timeouts ≥ 60 s (900 s for Live SSE streams), with body limit ≥ `ingest.max_request_bytes`.
 
 <Tabs>
   <TabItem label="Caddy">
@@ -75,17 +64,11 @@ server {
   </TabItem>
 </Tabs>
 
-## Authentication and instance OAuth/OIDC
+## Authentication & instance OAuth/OIDC
 
-Control self-service registration and password sign-in with `[auth]` settings:
+Control sign-up with `CETRA_AUTH_SIGNUP` (`invite_only` default, `open`, `disabled`), `CETRA_AUTH_SIGNUP_DOMAINS`, `CETRA_AUTH_REQUIRE_EMAIL_VERIFICATION`, and `CETRA_AUTH_DISABLE_PASSWORD` (instance admins keep break-glass password login at `/login?password=1`).
 
-- `auth.signup` (`CETRA_AUTH_SIGNUP`): `invite_only` (default), `open`, or `disabled`.
-- `auth.signup_domains` (`CETRA_AUTH_SIGNUP_DOMAINS`): restrict `open` signup to specific email domains.
-- `auth.require_email_verification` (`CETRA_AUTH_REQUIRE_EMAIL_VERIFICATION`): `false` by default; requires SMTP when `true`.
-- `auth.disable_password` (`CETRA_AUTH_DISABLE_PASSWORD`): `false` by default; requires at least one OAuth/OIDC provider (instance admins keep break-glass password login at `/login?password=1`).
-- `auth.enforce_sso_domains` (`CETRA_AUTH_ENFORCE_SSO_DOMAINS`): instance-wide domain SSO enforcement (requires an enterprise licence with `sso_enforcement`).
-
-Configure instance-level `[auth.github]`, `[auth.google]`, or `[[auth.oidc]]` providers in `cetra.toml` (for per-org SSO and SAML 2.0, see [Enterprise SSO, SCIM & audit log](/docs/platform/enterprise-sso-and-audit/)):
+Configure instance-wide `[auth.github]`, `[auth.google]`, or `[[auth.oidc]]` in `cetra.toml` (for per-org SSO/SAML, see [Enterprise SSO, SCIM & audit log](/docs/platform/enterprise-sso-and-audit/)):
 
 ```toml
 [auth.google]
@@ -99,31 +82,25 @@ name = "okta"
 display_name = "Okta"
 issuer = "https://acme.okta.com/oauth2/default"
 client_id = "..."
-# Supply client_secret via env: CETRA_AUTH__OIDC__OKTA__CLIENT_SECRET
+# Keep secret in env: CETRA_AUTH__OIDC__OKTA__CLIENT_SECRET
 link_existing_by_email = false
 auto_provision = { org = "acme", role = "member" }
 # Callback: https://cetra.example.com/api/auth/callback/oidc:okta
 ```
 
-OIDC secrets can be kept out of `cetra.toml` using `CETRA_AUTH__OIDC__<NAME>__CLIENT_SECRET` (provider `name` uppercased, `-` replaced with `_`). Multi-tenant Entra issuers (`common`, `organizations`, `consumers`) are rejected; use your tenant-specific issuer URL.
-
 ## SMTP email
 
-Configure SMTP to send member invitations, password resets, email verifications, alert emails, and audit-stream failure alerts:
-
 ```bash
-# STARTTLS (port 587 default)
+# STARTTLS (587), implicit TLS (smtps://...:465), or local relay (smtp://127.0.0.1:25?tls=none)
 CETRA_SMTP_URL="smtp://user:pass@smtp.example.com:587"
-# Or implicit TLS (port 465): smtps://user:pass@smtp.example.com:465
-# Or local unencrypted relay (port 25): smtp://127.0.0.1:25?tls=none
 CETRA_EMAIL_FROM="cetra <noreply@example.com>"
 ```
 
-Percent-encode special characters in SMTP credentials. Optional `alerts.email_recipients` (`CETRA_ALERTS__EMAIL_RECIPIENTS`) accepts `members` (default when `auth.signup = "open"`) or `any` (default otherwise). Test email delivery from **Admin → Settings**.
+Percent-encode special characters in SMTP credentials and test delivery from **Admin → Settings**.
 
 ## S3-compatible object storage
 
-By default, columnar files and extracted media blobs are written to `<data_dir>/objects/`. For larger deployments, point `storage.object_store` (`CETRA_OBJECT_STORE`) at AWS S3, Cloudflare R2, MinIO, Garage, or another S3-compatible bucket:
+Offload flushed columnar files and media blobs to AWS S3, Cloudflare R2, MinIO, or Garage (credentials come from standard AWS env vars / IMDS / ECS / IRSA — never `cetra.toml`):
 
 ```toml
 [storage]
@@ -131,29 +108,22 @@ object_store = "s3://cetra-prod/observability"
 
 [storage.s3]
 region = "eu-west-1"
-# Set endpoint and force_path_style for R2, MinIO, Garage, etc.
+# Set for R2, MinIO, Garage, etc.:
 # endpoint = "https://<account-id>.r2.cloudflarestorage.com"
 # force_path_style = true
-# allow_http = false
 
 [storage.query]
-# Disk LRU cache for S3 reads (defaults to 10% of data_dir disk, capped at 100GiB; "0B" disables)
+# Local disk LRU cache for S3 reads (default 10% of disk, max 100GiB; "0B" disables)
 read_cache_bytes = "20GiB"
 ```
 
-Credentials are read from standard AWS sources (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_REGION`, EC2 IMDS, ECS task role, or EKS IRSA) — not `cetra.toml`.
-
-### What stays on local disk vs. S3
-
-- **Always on persistent local disk (`<data_dir>/`):** `meta.db`, `catalog.db`, write-ahead logs (`wal/`), `LOCK`, `secret.key`, `admin.sock`, the S3 read cache (`cache/`), and query/compaction scratch directories (`tmp/`). Local disk must remain persistent across restarts or acknowledged data not yet flushed (up to `storage.flush.max_age`, default `120s`) can be lost.
-- **Stored in S3 (`s3://<bucket>[/<prefix>]/`):** flushed columnar `.statam` / `.stpk` files (`tables/...`), extracted media blobs (`media/<project_id>/<sha256>`), and the `_probe/readyz` readiness object.
+SQLite (`meta.db`, `catalog.db`), active WAL segments (`wal/`), `secret.key`, and the S3 read cache always remain on persistent local disk (`<data_dir>/`).
 
 <Aside type="caution">
-  **Choose local disk or S3 before first start:** moving an existing data directory between local object storage and S3 is not supported. On your S3 bucket, add a lifecycle rule to abort incomplete multipart uploads (for example after 1 day), and **never** add an S3 object-expiration lifecycle rule under cetra's prefix — let cetra's own retention and garbage collection manage object lifetimes.
+  **Choose local disk or S3 before first start** (migrating an existing data dir between them is not supported). Add an S3 lifecycle rule to abort incomplete multipart uploads, and **never** add an S3 object-expiration rule under cetra's prefix — let cetra's retention and GC manage object lifetimes.
 </Aside>
 
 ## Next steps
 
-- [Operate](/docs/self-hosting/operate/) — configure backups, upgrades, Prometheus/OTLP monitoring, WAL sync, and memory sizing.
-- [Security & telemetry](/docs/self-hosting/security-and-telemetry/) — review SSRF rules, encryption at rest, crash reports, and telemetry opt-out.
-- [Plans & licence](/docs/platform/plans-and-licence/) — install an offline self-hosted enterprise licence key.
+- [Operate](/docs/self-hosting/operate/) — backups, upgrades, Prometheus/OTLP monitoring, and memory sizing.
+- [Security & telemetry](/docs/self-hosting/security-and-telemetry/) — SSRF rules, encryption at rest, and telemetry opt-out.

@@ -1,79 +1,46 @@
 ---
 title: Media
-description: Automatic extraction, deduplication, storage, audio transcripts, size limits, and UI playback for images, audio, PDFs, and binary payloads.
+description: Automatic extraction, deduplication, playback, and size limits for images, audio, PDFs, and binary payloads.
 ---
 
 import Screenshot from "../../../../components/Screenshot.astro";
 import { Aside } from "@astrojs/starlight/components";
 import mediaAudio from "../../../../assets/screenshots/media-audio.png";
 
-Multimodal LLM calls carry large base64 images, audio clips, and PDF documents inside prompt and response payloads. Keeping megabytes of base64 inline inside columnar span storage slows down queries and inflates disk usage. cetra extracts binary media automatically at ingest, stores each unique blob once by SHA-256 hash, replaces the inline data with a compact `media://<sha256>` reference, and renders images, audio waveforms, transcripts, and files directly in the trace view.
+cetra automatically extracts base64 images, audio clips, PDFs, and binary values at ingest, deduplicates each blob per project by SHA-256, replaces the inline data with a `media://<sha256>` reference, and renders it in the trace view — no extra SDK calls required.
 
-## What gets extracted automatically
+Media extraction runs **before** attribute truncation, so large images, audio clips, and PDFs do not trigger the 8 MiB text truncation limit.
 
-Media extraction runs during ingestion **after** message normalization and **before** attribute truncation — so extracted images, audio, and PDFs do not trigger the 8 MiB attribute truncation limit.
+## Supported sources
 
-cetra extracts binary payloads from four sources without extra SDK calls:
+- **Multimodal provider formats:** OpenAI (`image_url` data URIs, `input_audio`, `message.audio`), Anthropic (`image` and `document` base64 blocks), Gemini (`inline_data`), and Vercel AI SDK (`image` / `file`).
+- **Inline data URIs (`data:<mime>;base64,…`):** anywhere in messages, tool calls, system instructions, or JSON payloads.
+- **SDK binary values:** Python `bytes` / `bytearray` / `memoryview` and TypeScript `ArrayBuffer` / `Uint8Array` / `DataView` passed to `input` or `output`.
 
-1. **Normalized multimodal message parts:** OpenAI `image_url` data URIs, OpenAI `input_audio` and chat output `message.audio`, Anthropic base64 `image` and `document` (PDF) blocks, Gemini `inline_data` / `inlineData`, and Vercel AI SDK `image` / `file` base64 parts.
-2. **Inline base64 data URIs (`data:<mime>;base64,…`):** anywhere inside text, message parts, tool arguments, tool responses, `system_instructions`, `tool_definitions`, or raw JSON payloads.
-3. **Raw provider JSON shapes:** nested Anthropic `base64`, Vercel `image`/`file`, OpenAI `input_audio`, and Gemini `inline_data` objects even when they appear inside unnormalized JSON payloads.
-4. **Raw binary values from cetra SDKs:** Python `bytes` / `bytearray` / `memoryview` and TypeScript `ArrayBuffer` / `Uint8Array` / `DataView` values passed into `input` or `output` are serialized as `data:application/octet-stream;base64,…` and extracted on ingest.
+External `http://` and `https://` image/file URLs are kept verbatim and **never fetched by the server**. In the UI, they render as a pill with a manual **Load** button so opening a trace never triggers third-party requests.
 
-Every extracted blob is replaced with `media://<sha256>` (64 lowercase hex characters) and its hash is recorded in the span's `media_refs` column.
-
-### MIME types and magic-byte sniffing
-
-If the payload declares a valid `type/subtype` MIME type (up to 255 bytes), cetra keeps it as-is. If the declared MIME type is missing or malformed, cetra never rejects the span — it falls back to magic-byte sniffing across 11 common types:
-
-- **Images:** `image/png`, `image/jpeg`, `image/gif`, `image/webp`
-- **Documents:** `application/pdf`
-- **Audio:** `audio/wav`, `audio/mpeg`, `audio/ogg`, `audio/flac`
-- **Video:** `video/mp4`, `video/webm`
-- **Fallback:** `application/octet-stream`
-
-### External URLs are never fetched
-
-When a prompt references a remote `http://` or `https://` image or file URL (such as an OpenAI `image_url` pointing to S3 or a CDN), cetra leaves the URL verbatim and **never fetches it from the server**. In the web UI, external URLs render as a pill with a manual **Load** button so opening a trace never triggers unsolicited third-party network requests or leaks viewer IP addresses.
-
-## Audio playback and transcripts
-
-Voice and multimodal audio spans carry both the binary audio clip and — when the model provides one (such as OpenAI's `message.audio.transcript`) or you include `transcript` on a canonical audio part — its text transcript.
+## Playback and transcripts
 
 <Screenshot src={mediaAudio} label="Traces · Voice desk" alt="Voice-desk span detail showing caller and agent audio waveform players with timestamps and inline transcripts underneath." />
 
-- **UI playback:** audio parts render with an interactive waveform player (`Space`/`Enter` to play/pause, `←`/`→` to seek ±5s, `Home`/`End` to jump) backed by HTTP byte-range streaming (`Accept-Ranges: bytes`).
-- **Transcripts everywhere:** transcripts display directly beneath the audio player, feed `input_preview` / `output_preview` when a message has no text parts, and are preserved even if the underlying audio blob is dropped for exceeding `media.max_bytes`.
-- **Images and PDFs:** images render as lazy-loaded thumbnails that open a full-screen lightbox on click. PDFs and other binary files render as a clickable chip (MIME type + hash prefix) that opens or downloads the file in a new browser tab.
+- **Audio:** renders with an interactive waveform player (`Space` to play/pause, `←`/`→` to seek ±5s) backed by HTTP byte-range streaming. Model-provided transcripts (such as OpenAI's `message.audio.transcript`) appear directly under the player and are preserved even if an oversized audio blob is dropped.
+- **Images & files:** images open in a lightbox on click; PDFs and other binary files open or download in a new tab.
+- **Storage & GC:** blobs live per project on local disk (`<data_dir>/objects/media/<project_id>/<sha256>`) or S3, deduplicated automatically, and garbage-collected once no live spans reference them. Direct fetch: `GET /api/v1/projects/{project}/media/{sha256}`.
 
-## Deduplication, storage, and garbage collection
-
-Media blobs are content-addressed and isolated per project at `media/<project_id>/<sha256>`:
-
-- **Storage backend:** stored durably on local disk (`<data_dir>/objects/media/<project_id>/<sha256>`) or in your configured S3-compatible object store (`<prefix>/media/<project_id>/<sha256>`), indexed in `catalog.db`.
-- **Automatic deduplication:** if the same system-prompt diagram, reference PDF, or audio clip appears across thousands of requests in a project, cetra writes the bytes once and only updates `last_seen_at` and `newest_span_start`.
-- **Mark-and-sweep garbage collection:** a daily background sweep (also triggered immediately after deletions) scans `media_refs` across all live spans in the project and deletes any unreferenced blob whose `last_seen_at` is older than a 1-hour grace window. Dropping a project deletes all of its media objects.
-- **API access:** authenticated callers with project view permissions can fetch blobs directly via `GET /api/v1/projects/{project}/media/{sha256}` (supports HTTP byte-range requests; security headers are detailed in [Security & telemetry](/docs/self-hosting/security-and-telemetry/)).
-
-## Size thresholds and limits
-
-Two `[media]` settings control extraction, while `[ingest]` settings bound overall OTLP request payloads:
+## Size limits
 
 | Setting (`cetra.toml`) | Environment variable | Default | Purpose |
 |---|---|---|---|
-| `media.min_bytes` | `CETRA_MEDIA__MIN_BYTES` | `4KiB` | Blobs smaller than this stay inline rather than creating tiny object files |
-| `media.max_bytes` | `CETRA_MEDIA__MAX_BYTES` | `32MiB` | Blobs above this (estimated before base64 decode) are dropped — never decoded into RAM |
-| `ingest.max_request_bytes` | `CETRA_INGEST__MAX_REQUEST_BYTES` | `10MiB` | HTTP OTLP request body cap (base64 expands binary data by ~4/3, so raise this for large HTTP uploads) |
+| `media.min_bytes` | `CETRA_MEDIA__MIN_BYTES` | `4KiB` | Smaller blobs stay inline |
+| `media.max_bytes` | `CETRA_MEDIA__MAX_BYTES` | `32MiB` | Larger blobs are replaced with a dropped placeholder (never decoded into RAM) |
+| `ingest.max_request_bytes` | `CETRA_INGEST__MAX_REQUEST_BYTES` | `10MiB` | HTTP OTLP body cap (raise for large base64 uploads) |
 | `ingest.max_grpc_message_bytes` | `CETRA_INGEST__MAX_GRPC_MESSAGE_BYTES` | `32MiB` | gRPC OTLP message cap |
 
-When a blob exceeds `media.max_bytes`, cetra does not reject the span. It replaces the blob with a `cetra:dropped` placeholder recording the estimated size (`"Media dropped at ingest (too large, …)"` in the UI) and preserves any attached audio transcript.
-
 <Aside>
-  **SDK payload cap:** when passing raw binary bytes directly into `cetra.span(input=...)` or `withSpan(..., { input })`, the Python and TypeScript SDKs pre-truncate individual serialized payloads at **1 MiB** (~768 KiB of raw bytes before base64 encoding). Auto-instrumented OpenAI, Anthropic, Gemini, and Vercel AI SDK spans that emit OTLP attributes directly are bounded only by the server's `[ingest]` and `[media]` limits.
+  **SDK payload cap:** passing raw binary bytes directly to `cetra.span(input=...)` / `withSpan(..., { input })` pre-truncates at **1 MiB** (~768 KiB raw before base64). Auto-instrumented provider spans are bounded only by the server limits above.
 </Aside>
 
 ## Next steps
 
-- [Privacy, masking & sampling](/docs/tracing/privacy-and-sampling/) — disable content capture or redact sensitive payloads before they leave your application.
-- [Inspecting traces](/docs/tracing/inspecting-traces/) — navigate multimodal Chat and Input / Output tabs in the span inspector.
-- [Cost & tokens](/docs/tracing/cost-and-tokens/) — see how multimodal token counts and costs are recorded alongside media spans.
+- [Privacy, masking & sampling](/docs/tracing/privacy-and-sampling/) — disable content capture or redact payloads before export.
+- [Inspecting traces](/docs/tracing/inspecting-traces/) — inspect multimodal spans in the Chat and Input / Output tabs.
