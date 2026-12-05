@@ -7,7 +7,7 @@ import { Aside } from "@astrojs/starlight/components";
 import platformAlerts from "../../../../assets/screenshots/platform-alerts.png";
 import Screenshot from "../../../../components/Screenshot.astro";
 
-Dashboards tell you what happened when you look; **Alerts** (`g` then `a`) notify your team automatically when error rates jump, latency degrades, daily spend crosses a threshold, a judge score drops, or an issue spikes. Alerts deliver to **Slack**, **signed webhooks**, or **email**.
+**Alerts** (`g` then `a`) notifies your team via **Slack**, **signed webhooks**, or **email** when error rates jump, latency degrades, spend crosses a threshold, scores drop, or an issue spikes.
 
 <Screenshot
   src={platformAlerts}
@@ -15,77 +15,44 @@ Dashboards tell you what happened when you look; **Alerts** (`g` then `a`) notif
   alt="Alerts page showing active firing and OK alert rules on the left, with the selected Error rate above 15% rule's condition, threshold, and firing history on the right."
 />
 
-## Alert metrics and conditions
+## Alert metrics
 
-Every alert rule evaluates one `metric` over a rolling `window` (`1m`, `5m`, `15m`, `1h`, `6h`, or `24h`) using a comparator (`gt` `>`, `gte` `>=`, `lt` `<`, `lte` `<=`):
+Each rule evaluates one metric over a rolling window (`1m` to `24h`) with a threshold (`>`, `>=`, `<`, `<=`) and optional [Filter DSL](/docs/tracing/search-and-filters/) condition:
 
-| Metric (`metric`) | What it measures | Threshold & options | Default `min_count` |
-|---|---|---|---|
-| `error_rate` | Fraction of traces with `error_count > 0` | `0.0..=1.0`, optional `filter` | `20` |
-| `cost` | Total `sum(cost_total)` on traces in USD | `>= 0.0`, optional `filter` (no `min_count`) | — |
-| `latency_p95` | 95th-percentile duration in ms (`target`: `trace` default or `llm_span`) | `> 0.0` (must be `< window` for `trace`), optional `filter` | `20` |
-| `score` | `avg` (default) or `pass_rate` (booleans only) of live trace/span scores matching `score_name` | `0.0..=1.0` for `pass_rate`; finite float for `avg`; optional `filter` | `10` |
-| `issue_occurrences` | Live occurrences of one `issue_id` or one `source_id` (including merged issues) | Count `>= 0.0`, windows **`15m`, `1h`, `6h`, `24h` only** (no `filter` or `min_count`) | — |
+| Metric | Measures | Notes |
+|---|---|---|
+| `error_rate` | Fraction of failed traces (`0.0–1.0`) | Default `min_count = 20` avoids low-traffic noise |
+| `cost` | Total trace USD spend | No `min_count` |
+| `latency_p95` | p95 duration in ms (`trace` or `llm_span`) | Default `min_count = 20` |
+| `score` | `avg` or `pass_rate` of live scores by `score_name` | Default `min_count = 10` |
+| `issue_occurrences` | Occurrences of one issue or issue source | Windows `15m`–`24h` (`6h`+ recommended for LLM sources) |
 
-- **Filters & default exclusions:** `filter` accepts any `traces` [Filter DSL](/docs/tracing/search-and-filters/) expression and propagates to spans and scores by `trace_id`. Experiment traces are always excluded; reserved environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`) are excluded unless `filter` references `environment`.
-- **`min_count` noise protection:** for `error_rate`, `latency_p95`, and `score`, `min_count` prevents low-traffic windows from firing false alarms. For `issue_occurrences`, zero occurrences is always a valid reading (never `no_data`), and `6h` or `24h` windows are recommended for LLM-clustered issue sources (whose refit runs every 6 hours).
+Internal environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`) and experiment traces are excluded by default unless referenced in `filter`.
 
-## Evaluation cadence and hysteresis
-
-Alert rules run on a background loop every **60 seconds**:
-
-- Rules with `1m`, `5m`, or `15m` windows evaluate every **60 seconds**; rules with `1h`, `6h`, or `24h` windows evaluate every **5 minutes**.
-- Each query runs over `[now - window, now)` including in-flight memtable data (30 s query timeout, up to 4 concurrent evaluations).
-- **States (`ok`, `firing`, `no_data`) and hysteresis:**
-  - When an `ok` or `no_data` rule breaches its threshold, it transitions to `firing` and emits a `fired` event immediately.
-  - To prevent flapping, a `firing` rule requires **2 consecutive non-breaching readings** before leaving `firing`: if the second reading is clear it transitions to `ok` and sends a `resolved` notification; if traffic dropped below `min_count` it transitions to `no_data` (`no_data` event) and resolves once traffic returns clear.
-  - Enable **`notify_while_firing`** to send periodic `reminder` notifications every `cooldown_s` (5 minutes to 7 days; default 1 hour) while the rule stays firing.
-  - Editing a rule's condition or toggling `enabled` resets its state to `ok` without emitting an event.
-
-Alert events and issue digests are retained for **90 days**; delivery attempt logs are retained for **30 days**.
+Rules fire immediately on breach and require **2 consecutive clear readings** to resolve (preventing flapping). Enable **`notify_while_firing`** for periodic reminders while a rule stays firing.
 
 ## Notification channels
 
-Configure channels once per project under **Settings → Notification channels**. Channel URLs, signing secrets, and custom headers are encrypted at rest and never returned in full by the API.
+Configure channels once per project under **Settings → Notification channels** and verify with **Send test** (URLs, secrets, and headers are encrypted at rest):
 
-### Slack
-
-Paste a Slack Incoming Webhook **`https://`** URL. cetra sends a Block Kit message showing the project, metric, observed value, threshold, sample count, and direct **View rule** and **View traces** buttons.
-
-### Webhooks
-
-Provide an `http://` or `https://` URL, a write-only `secret`, and optional custom headers. Every delivery sends `POST` with `Content-Type: application/json`, a unique `X-Cetra-Delivery: <delivery_uuid>` header, and an HMAC-SHA256 signature header:
-
-```text
-X-Cetra-Signature: t=<unix_seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw_body>")>
-```
-
-Alert webhooks carry `"type"` set to `"alert.fired"`, `"alert.resolved"`, `"alert.no_data"`, `"alert.reminder"`, or `"alert.test"` (and `"issues.detected"` for issue-source digests) alongside `event_id`, `rule`, `project`, `value`, `count`, `threshold`, `comparator`, `window`, `window_from`, `window_to`, `occurred_at`, `url`, and `rule_url`.
+- **Slack:** paste an `https://` Incoming Webhook URL for Block Kit messages with direct links to the rule and traces.
+- **Webhooks:** `POST` JSON with `X-Cetra-Delivery` and HMAC-SHA256 signature `X-Cetra-Signature: t=<unix_seconds>,v1=<hex_hmac_sha256>` computed over `"<t>.<raw_body>"`. Event types: `alert.fired`, `alert.resolved`, `alert.no_data`, `alert.reminder`, `alert.test`, and `issues.detected`.
+- **Email:** up to 20 recipients per channel (self-hosted requires `CETRA_SMTP_URL` and `CETRA_EMAIL_FROM`; recipient policy `CETRA_ALERTS__EMAIL_RECIPIENTS=members|any`).
 
 <Aside>
-  **SSRF protection:** outbound Slack and webhook requests block private, loopback, link-local, and metadata IP ranges by default. Self-hosted instances delivering to an internal receiver can opt in with `CETRA_SECURITY__ALLOW_PRIVATE_NETWORK_EGRESS=true`.
+  **SSRF protection:** Slack and webhook deliveries block private, loopback, link-local, and metadata IPs by default. Self-hosted servers targeting an internal receiver can opt in via `CETRA_SECURITY__ALLOW_PRIVATE_NETWORK_EGRESS=true`.
 </Aside>
 
-### Email
+<details>
+<summary>Evaluation cadence, retries & permissions</summary>
 
-List 1 to 20 unique recipient addresses. Self-hosted servers require SMTP configuration (`CETRA_SMTP_URL` and `CETRA_EMAIL_FROM`); otherwise creating an email channel fails with `400` and existing channels mark unavailable.
+- **Cadence:** `1m`/`5m`/`15m` windows evaluate every 60 s; `1h`/`6h`/`24h` windows evaluate every 5 minutes.
+- **Retries:** transient delivery failures (`408`, `429`, `5xx`, timeouts, SMTP errors) retry up to 8 attempts with exponential backoff up to 1 hour.
+- **Permissions & limits:** Members and Admins (via browser session or read-write PAT) manage rules and channels; Viewers can read. Up to 100 rules and 20 channels per project (see [Plans & licence](/docs/platform/plans-and-licence/) for Cloud limits).
 
-- **Recipient policy (`CETRA_ALERTS__EMAIL_RECIPIENTS`):** set to `members` (restricts recipients to verified active org members, the default when open signup is enabled) or `any`.
-- **Daily quota:** up to **1,000 recipient messages per organization per UTC day** (including test sends).
-
-### Delivery retries and testing
-
-Use **Send test** in the channel settings to send a synchronous `alert.test` payload before attaching a channel to rules.
-
-Live deliveries retry transient failures (`408`, `429`, `5xx`, timeouts, SMTP connection/auth errors) up to **8 attempts** with exponential backoff up to 1 hour. Permanent `4xx` or SSRF rejections fail immediately; channels are never auto-disabled.
-
-## Permissions and limits
-
-- **Permissions:** **Viewers** (and `read` API keys) can read rules, channels, and alert history. Creating, editing, deleting, or testing rules and channels requires **Member** role or above via browser session or read-write personal access token (project API keys cannot manage alerts).
-- **Limits:** up to **100 alert rules** and **20 channels** per project (see [Plans & licence](/docs/platform/plans-and-licence/) for Cloud plan limits).
+</details>
 
 ## Next steps
 
 - [Online evaluation & issues](/docs/evaluation/online-evaluation-and-issues/) — connect issue sources to notification channels or create `issue_occurrences` alerts.
-- [Dashboards](/docs/tracing/dashboards/) — monitor the same error rate, latency, spend, and score curves visually.
-- [Plans & licence](/docs/platform/plans-and-licence/) — review Cloud plan limits and self-hosted licence features.
+- [Dashboards](/docs/tracing/dashboards/) — monitor the same error rate, latency, spend, and score metrics visually.

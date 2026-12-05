@@ -65,6 +65,11 @@ If the code has to deviate from the spec, update the spec **in the same change**
 
 **Privacy.** Logs and error messages never contain payload content (prompts, completions, attribute values), secrets, API keys or email addresses. Log IDs and sizes instead.
 
+**User documentation (`website/src/content/docs/`).** User docs are not `docs/spec/`. Write for someone trying to accomplish a task, not an implementer reading acceptance criteria:
+- Aim for ~300–600 words of visible prose per guide, 1–3 sentences per paragraph, leading with code, commands, tables, or screenshots.
+- Never document self-evident UI layout, ephemeral onboarding toasts, internal tie-breaking/retry mechanics, or API field validation bounds in guides (those belong in `docs/spec/` and `reference/api/`).
+- Keep genuinely useful debugging details or rare edge cases collapsed in `<details>` rather than bloating the main flow.
+
 **Tests.**
 - Every behaviour change comes with tests.
 - Normalization uses golden fixtures in `fixtures/otlp/`.
