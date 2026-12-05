@@ -2,9 +2,9 @@
 
 # Context (TypeScript)
 
-Attach sessions, users, tags and metadata to every span and send them downstream as baggage.
+Attach sessions, users, tags, metadata and prompts to every span and propagate them downstream as W3C baggage.
 
-Use `withContext` to group traces by session and user.
+Use `withContext` to attach trace-level attributes to every span started inside a synchronous or async callback.
 
 ## Context and baggage
 
@@ -19,6 +19,8 @@ withContext({ sessionId: "chat-42", userId: "u-17", tags: ["beta"] }, () =>
 );
 ```
 
-The values live in the OpenTelemetry context, so they follow `AsyncLocalStorage` into promises and concurrent flows; nested blocks merge (inner session and user win, tags union, metadata merges by key). They are stamped on every span of the SDK's provider: session and user ids, tags, metadata, `environment` and `release`. Metadata is recorded to be read back by the server: keep personal data out of it, or mask it (see [Masking](https://cetra.sh/docs/reference/typescript/opentelemetry/#masking-and-capturecontent)). `propagate: true` also sets the session and user ids as W3C baggage entries for downstream services.
-
-`prompt` links the spans to a prompt from `getPrompt()`: `withContext({ prompt }, fn)` stamps `cetra.prompt.name` and `cetra.prompt.version` on every span inside the block, and an inner prompt replaces an outer one. A fallback prompt has no version, so only its name is stamped. Any value that is not a `Prompt` is ignored. The [Prompts](https://cetra.sh/docs/evaluation/prompts-and-playground/) page shows the whole flow.
+- **Propagation:** Values live in OpenTelemetry context (`AsyncLocalStorage`), so they follow Promises and concurrent async flows automatically and apply to both SDK spans and auto-instrumented library spans.
+- **Merging:** Nested `withContext` calls merge — inner `sessionId`, `userId`, and `prompt` win when set; `tags` are unioned; `metadata` merges by key with inner values winning.
+- **Prompts:** Passing `prompt` (a `Prompt` from `getPrompt()`) stamps `cetra.prompt.name` and `cetra.prompt.version` on every span in the block (fallback prompts stamp only the name). See [Prompts & Playground](https://cetra.sh/docs/evaluation/prompts-and-playground/).
+- **W3C baggage (`propagate: true`):** Also writes `cetra.session.id` and `cetra.user.id` to W3C baggage so downstream services running the cetra SDK pick them up automatically. Opt-in because baggage is sent as HTTP headers on outgoing requests.
+- **Privacy:** Metadata values are stored for querying; keep personal data out of metadata or redact it with `mask` (see [Masking](https://cetra.sh/docs/reference/typescript/opentelemetry/#masking-and-capturecontent)).

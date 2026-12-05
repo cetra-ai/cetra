@@ -2,27 +2,28 @@
 
 # OTLP endpoint
 
-Where to send OpenTelemetry spans to cetra, the encodings it accepts, its limits and what each answer means.
+OTLP endpoints, supported encodings, request limits and status codes for sending OpenTelemetry spans to cetra.
 
-cetra ingests spans over OTLP, the OpenTelemetry protocol, from the cetra SDKs or from any OpenTelemetry exporter.
+cetra ingests spans over OTLP (OpenTelemetry Protocol) from the cetra SDKs or any standard OpenTelemetry exporter.
 
 ## Endpoints
 
 | Transport | Endpoint | Encodings |
 |---|---|---|
-| OTLP/HTTP | `POST /v1/traces` on the main port (default 8080) and on port 4318 | `application/x-protobuf`, `application/json`; `Content-Encoding` of `gzip`, `zstd`, `deflate` or none |
-| OTLP/gRPC | `opentelemetry.proto.collector.trace.v1.TraceService/Export` on port 4317 | protobuf; gzip |
+| OTLP/HTTP | `POST /v1/traces` on the main port (default `8080`, or `https://eu1.cetra.sh` on cetra Cloud) and on port `4318` | `application/x-protobuf`, `application/json`; `Content-Encoding`: `gzip`, `zstd`, `deflate`, or none |
+| OTLP/gRPC | `opentelemetry.proto.collector.trace.v1.TraceService/Export` on port `4317` | protobuf; `gzip` |
 
-Port 4318 serves only the OTLP routes and `/v1/agent-context`, for exporters that use the standard OpenTelemetry port.
+Port `4318` exposes only the OTLP routes and `/v1/agent-context`, for exporters configured with the standard OpenTelemetry HTTP port.
 
-OTLP/JSON follows the OpenTelemetry specification strictly: lowerCamelCase field names, hex trace and span IDs, enums as integers and 64-bit integers as decimal strings or numbers. A body with enum names or base64 IDs gets `400`.
+OTLP/JSON follows the OpenTelemetry specification strictly: `lowerCamelCase` field names, hex trace and span IDs, integer enum values, and 64-bit integers as decimal strings or numbers. Requests using enum names or base64 IDs return `400`.
 
 ## Authentication
 
-Send an API key that has the `ingest` scope as a bearer token. The key chooses the project; there is no project header.
+Pass a project API key with the `ingest` scope as a bearer token. The key identifies the project — no project header is needed.
 
 ```bash
-export OTEL_EXPORTER_OTLP_ENDPOINT="http://localhost:8080"
+# cetra Cloud: https://eu1.cetra.sh — self-hosted: http://localhost:8080
+export OTEL_EXPORTER_OTLP_ENDPOINT="<CETRA_URL>"
 export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer <API_KEY>"
 ```
 
@@ -30,43 +31,41 @@ export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer <API_KEY>"
 
 | Limit | Default | When exceeded |
 |---|---|---|
-| HTTP request body, before and after decompression (`ingest.max_request_bytes`) | 10 MiB | `413` |
+| HTTP request body, compressed and decompressed (`ingest.max_request_bytes`) | 10 MiB | `413` |
 | gRPC message (`ingest.max_grpc_message_bytes`) | 32 MiB | gRPC `OUT_OF_RANGE` |
-| Spans in one request (`ingest.max_spans_per_request`) | 50,000 | `413`, gRPC `INVALID_ARGUMENT` |
-| One attribute value (`ingest.max_attribute_bytes`) | 8 MiB | The value is cut and marked as truncated |
-| Request bytes held in memory at once (`ingest.max_inflight_bytes`) | 256 MiB | `503` with `Retry-After: 1` |
+| Spans per request (`ingest.max_spans_per_request`) | 50,000 | `413` / gRPC `INVALID_ARGUMENT` |
+| Single attribute value (`ingest.max_attribute_bytes`) | 8 MiB | Truncated and recorded in `truncated` |
+| Total in-flight request bytes (`ingest.max_inflight_bytes`) | 256 MiB | `503` with `Retry-After: 1` |
 
-The limits are set in the [server configuration](https://cetra.sh/docs/self-hosting/configure/).
+Configure these limits in [Configure](https://cetra.sh/docs/self-hosting/configure/).
 
-## Answers
+## Responses
 
 | Status | Meaning |
 |---|---|
-| `200` | Every accepted span is on disk. The body is an OTLP `ExportTraceServiceResponse` in the request's encoding. |
-| `400` | The body is malformed. |
-| `401` | No key, or an invalid one. |
-| `402` | The org's monthly units cap is reached. Do not retry; `Retry-After` is the seconds until the cap resets. |
-| `403` | The credential is not a key with the `ingest` scope. |
-| `413` | The request is over a limit above. |
-| `415` | Unknown `Content-Type` or `Content-Encoding`. |
-| `503` | The server is overloaded, out of disk space or shutting down; retry after `Retry-After`. |
+| `200` | Accepted spans are durable on disk. Body is an OTLP `ExportTraceServiceResponse` in the request's encoding. |
+| `400` | Malformed request body. |
+| `401` | Missing or invalid API key. |
+| `402` | Organization monthly units cap reached. Do not retry; `Retry-After` gives seconds until reset. |
+| `403` | Credential lacks the `ingest` scope. |
+| `413` | Request exceeds a limit above. |
+| `415` | Unsupported `Content-Type` or `Content-Encoding`. |
+| `503` | Server overloaded, out of disk space, or shutting down. Retry after `Retry-After`. |
 
-Error bodies are `application/problem+json` as described in the [REST API](https://cetra.sh/docs/reference/api/overview/#errors), not an OTLP status message. gRPC uses the matching status codes: `UNAUTHENTICATED`, `PERMISSION_DENIED`, `INVALID_ARGUMENT`, `RESOURCE_EXHAUSTED` for the units cap and `UNAVAILABLE` for overload.
-
-When the units cap is reached, the cetra SDKs stop sending until the reset time instead of retrying.
+HTTP error responses use `application/problem+json` (see [REST API errors](https://cetra.sh/docs/reference/api/overview/#errors)). gRPC maps errors to `UNAUTHENTICATED`, `PERMISSION_DENIED`, `INVALID_ARGUMENT`, `RESOURCE_EXHAUSTED` (units cap), and `UNAVAILABLE` (overload). When the units cap is reached, cetra SDKs pause exports until the reset time.
 
 ## Partial success
 
-cetra rejects a span, and accepts the others in the request, when:
+Individual spans are rejected while valid spans in the same batch are accepted when:
 
-- its trace ID or span ID is missing, has the wrong length or is all zeros;
-- a start or end time does not fit in a signed 64-bit integer of nanoseconds;
-- its start time is before 2000-01-01, older than the project's retention, or more than one day in the future.
+- `trace_id` or `span_id` is missing, wrong length, or all zeros;
+- start or end time overflows signed 64-bit nanoseconds;
+- start time is before `2000-01-01`, older than project retention, or more than 24 hours in the future.
 
-The response is `200` with `partial_success.rejected_spans` set and an `error_message` that lists the reasons and counts, for example `rejected 3 spans: invalid_span_id ×2, start_time_out_of_range ×1`. The message never contains a value from your request.
+The response is `200` with `partial_success.rejected_spans` and a summary `error_message` (for example `rejected 3 spans: invalid_span_id ×2, start_time_out_of_range ×1`) containing no request payload values.
 
-Some problems are fixed instead of rejected. A parent span ID of all zeros or of the wrong length counts as no parent. An end time before the start time is set equal to the start time, and a warning is recorded on the span.
+Recoverable defects are repaired instead of rejected: an invalid or all-zero `parent_span_id` becomes a root span, and an `end_time` earlier than `start_time` is clamped to `start_time` with a normalization warning.
 
 ## Logs and metrics
 
-`POST /v1/logs` and `POST /v1/metrics` (and the gRPC equivalents) are accepted on the same ports, with the same authentication and limits, and then dropped. cetra stores spans only. If your instrumentation sends prompts and completions as log events, set it to capture them on spans.
+`POST /v1/logs` and `POST /v1/metrics` (and their gRPC equivalents) are accepted with the same auth and limits and discarded. cetra stores spans only — configure OpenTelemetry GenAI instrumentations to emit prompt and completion content on spans rather than log events.

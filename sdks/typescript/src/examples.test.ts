@@ -20,6 +20,7 @@ import {
   instrumentObserve,
   integrationOpenai,
   metadataTags,
+  observeBasic,
   privacyExportFilter,
   privacyMask,
   quickStart,
@@ -28,6 +29,7 @@ import {
   sessionsContext,
   withContextExample,
   withLlmSpanExample,
+  withSpanExample,
 } from "./examples.test-helpers.js";
 import { init, resetForTests } from "./runtime.js";
 import { finished, type MemoryRuntime, startMemory } from "./testing.test-helpers.js";
@@ -210,6 +212,26 @@ const EXAMPLES_BY_NAME: Record<string, Example> = {
       expect(span?.attributes["cetra.output"]).toBe(
         "Run `cetra query --format parquet -o out.parquet ...`.",
       );
+    },
+  },
+  "observe-basic": {
+    run: observeBasic,
+    assert: async (memory) => {
+      const spans = await finished(memory.exporter);
+      expect(spans.map((s) => s.name)).toEqual(["search_docs", "answer_question"]);
+      expect(spans[0]?.attributes["cetra.span.kind"]).toBe("tool");
+      expect(spans[1]?.attributes["cetra.span.kind"]).toBe("agent");
+      expect(spans[1]?.attributes["cetra.output"]).toBe("Found 3 passages.");
+    },
+  },
+  "with-span": {
+    run: withSpanExample,
+    assert: async (memory) => {
+      const [span] = await finished(memory.exporter);
+      expect(span?.name).toBe("rerank");
+      expect(span?.attributes["cetra.span.kind"]).toBe("reranker");
+      expect(span?.attributes["cetra.output"]).toBe('["b","a"]');
+      expect(span?.attributes["cetra.metadata.model"]).toBe("bge");
     },
   },
 };

@@ -2,24 +2,56 @@
 
 # Tracing (TypeScript)
 
-Trace functions with observe, write spans by hand with withSpan and record LLM calls with withLlmSpan.
+Trace TypeScript functions with observe, write spans by hand with withSpan and record LLM calls with withLlmSpan.
 
-Use `observe`, `withSpan` and `withLlmSpan` to turn your TypeScript code into spans.
+Use `observe`, `withSpan`, and `withLlmSpan` to trace TypeScript code.
 
 ## Wrapper rules
 
-`observe(fn, options?)` wraps a function so that each call is one span.
+`observe(fn, options?)` wraps a sync function, async function, generator, or async generator so each call records one span.
 
-- **Input**: no arguments record none; one argument records that value; more record the JSON array of them. Destructuring defaults are invisible to `observe`: pass the fields you want recorded explicitly.
-- **Output**: the return value, or the resolved value of a returned promise. `undefined` records no output; return `null` to record a JSON `null`.
-- **Generators**: a generator or async generator function (detected at wrap time) is traced as a generator: the span starts at the first `next()`, the output is the yielded items, their concatenation when every item is a string, else the JSON array. An early `return()` ends the span with status ok, not an error.
-- **Errors**: a throw records one `exception` event and sets the status to error, then re-throws unchanged. Any other function shape, including one _returning_ a generator, is traced as a call, and a returned generator object is passed through untouched, never consumed.
-- `captureInput` / `captureOutput` (default `true`) turn each side off.
-- An invalid `kind` throws a `TypeError` at wrap time, before the function runs.
+```ts
+import { flush, observe } from "@cetra-ai/sdk";
+
+const searchDocs = observe(
+  (query: string, topK: number = 3) =>
+    Array.from({ length: topK }, (_, i) => `passage-${i} for ${query}`),
+  { kind: "tool", name: "search_docs" },
+);
+
+const answer = observe(
+  (question: string) => {
+    const hits = searchDocs(question);
+    return `Found ${hits.length} passages.`;
+  },
+  { kind: "agent", name: "answer_question" },
+);
+
+answer("How does caching work?");
+await flush();
+```
+
+- **Kind:** Defaults to `"chain"`. Valid values are `llm`, `embedding`, `tool`, `agent`, `chain`, `retriever`, `reranker`, `guardrail`, `evaluator`, and `span`. An invalid kind throws `TypeError` at wrap time.
+- **Input:** Zero arguments record no input; one argument records that value; multiple arguments record a JSON array. Destructured defaults are invisible to `observe` — pass fields explicitly if you want them recorded. Set `captureInput: false` to omit input.
+- **Output:** Records the return value (or resolved Promise value). Returning `undefined` records no output; return `null` to record JSON `null`. Set `captureOutput: false` to omit output.
+- **Generators:** Detected at wrap time. The span starts on the first `next()`. Output is the concatenation of yielded items if every item is a string, otherwise the JSON array (or `reduceOutput(items)` when provided). An early `return()` ends the span with status `ok`. A normal function that *returns* a generator object is traced as a plain call without consuming the generator.
+- **Errors:** Thrown errors record an `exception` event, set span status to `error`, and re-throw unchanged.
 
 ## Manual spans and `withLlmSpan`
 
-`withSpan(name, options?, fn)` runs `fn` inside a span; the body's return value is never recorded. Only `span.setInput`, `span.setOutput` and `span.setMetadata` write attributes.
+`withSpan(name, options?, fn)` runs `fn(span)` inside a span without capturing its return value — call `span.setInput`, `span.setOutput`, and `span.setMetadata` on the `SpanHandle` instead.
+
+```ts
+import { withSpan } from "@cetra-ai/sdk";
+
+withSpan("rerank", { kind: "reranker", input: ["a", "b"] }, (span) => {
+  const ranked = ["b", "a"];
+  span.setOutput(ranked);
+  span.setMetadata({ model: "bge" });
+});
+```
+
+`withLlmSpan(name, options, fn)` records GenAI attributes (`gen_ai.*`, `cetra.span.kind = "llm"`) for providers without an instrumentor. `provider` and `model` are required non-empty strings.
 
 ```ts
 import { withLlmSpan } from "@cetra-ai/sdk";
@@ -39,4 +71,14 @@ withLlmSpan(
 );
 ```
 
-`withLlmSpan` writes the GenAI attributes (`gen_ai.*`), `cetra.span.kind = "llm"` and, through the handle, the response model, usage, cost (`setCost(totalUsd)`) and time-to-first-token (`recordFirstToken()`). Messages may be the canonical `{ role, parts }` format or the short `{ role, content: "<text>" }` form, which becomes one text part.
+Messages accept either the canonical `{ role, parts }` shape or the shorthand `{ role, content: "<text>" }`. On `LlmSpanHandle`:
+
+| Method | Attribute written |
+|---|---|
+| `setInputMessages(messages)` | `gen_ai.input.messages` |
+| `setOutputMessages(messages)` | `gen_ai.output.messages` |
+| `setResponseModel(model)` | `gen_ai.response.model` |
+| `setUsage(usage)` | `gen_ai.usage.*` (`inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `reasoningTokens`; safe non-negative integers, `inputTokens` includes cached tokens) |
+| `setCost(totalUsd)` | `cetra.cost.total` (USD, finite, ≥ 0) |
+| `recordFirstToken()` | `cetra.ttft_ns` (first call wins) |
+| `setMetadata(values)` | `cetra.metadata.<key>` |

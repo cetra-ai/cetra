@@ -100,8 +100,6 @@ To search a single column with your own pattern, use `ILIKE` in the filter.
 
 ## Examples
 
-<!-- examples checked by hand on 2026-11-17 -->
-
 | Filter | Finds |
 |---|---|
 | `status = 'error' AND model LIKE 'gpt-5%'` | On the spans list: failed calls to a model whose name starts with `gpt-5`. |

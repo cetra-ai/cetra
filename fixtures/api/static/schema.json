@@ -2,7 +2,7 @@
   "views": [
     {
       "name": "traces",
-      "description": "One row per trace. Merge bookkeeping columns are not exposed.",
+      "description": "One row per trace.",
       "columns": [
         {
           "name": "trace_id",
@@ -722,13 +722,13 @@
           "name": "updated_at",
           "column_type": "timestamp",
           "nullable": false,
-          "description": "Last-writer-wins version."
+          "description": "Last update time."
         },
         {
           "name": "deleted",
           "column_type": "boolean",
           "nullable": false,
-          "description": "Tombstone."
+          "description": "Whether the score was deleted (always false in the live view)."
         },
         {
           "name": "ingest_time",

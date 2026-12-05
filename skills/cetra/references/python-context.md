@@ -2,15 +2,13 @@
 
 # Context (Python)
 
-Attach sessions, users, tags and metadata to every span, send them downstream as baggage and carry them across threads.
+Attach sessions, users, tags, metadata and prompts to spans, propagate them as W3C baggage and carry them across threads.
 
-Use `cetra.context` to group traces by session and user, and to carry that context across threads.
+Use `cetra.context` to attach trace-level attributes to every span started inside a block.
 
 ## Context and baggage
 
-`cetra.context(session_id=..., user_id=..., tags=[...], metadata={...})` is a sync and async context manager that applies those values to every span started inside it, ours and the instrumentors' alike. The values live in the OpenTelemetry context, so they follow `contextvars` (and `copy_context()`) across tasks.
-
-Nested blocks merge: the inner `session_id`/`user_id` win when given, tags are the union (outer first, no duplicates), metadata merges by key with the inner value winning. Metadata values are masked when the block is entered.
+`cetra.context(session_id=..., user_id=..., tags=[...], metadata={...}, prompt=..., propagate=...)` is a sync and async context manager. Values live in OpenTelemetry context (`contextvars`), so they propagate into async tasks automatically and apply to both `cetra` spans and auto-instrumented library spans.
 
 ```python
 import cetra
@@ -26,15 +24,14 @@ with cetra.context(session_id="chat-42", user_id="u-17", tags=["beta"], metadata
 cetra.flush()
 ```
 
-Every span of the block then carries `cetra.session.id`, `cetra.user.id`, `cetra.tags`, `cetra.metadata.plan`, and, when set at `init()`, `cetra.environment` and `cetra.release`. Metadata keys must match `[A-Za-z0-9_.-]+`; a key that does not is skipped (logged at debug level with its length only).
-
-`context(prompt=...)` takes a `Prompt` from `get_prompt` and stamps its name as `cetra.prompt.name` and its version as `cetra.prompt.version` on every span of the block; a fallback prompt has no version, so only the name is written. A nested block without a prompt keeps the outer one, and an inner prompt replaces it. Any other value is ignored and logged at debug level. The [Prompts](https://cetra.sh/docs/evaluation/prompts-and-playground/) page shows the whole flow.
-
-`context(..., propagate=True)` additionally writes the session and user ids to W3C **baggage** as `cetra.session.id` and `cetra.user.id`. It is opt-in because baggage is sent as an HTTP header on every outgoing request of the app, to third-party APIs included. Tags and metadata never go into baggage. A downstream service running this SDK picks the ids up from baggage without calling `context()` itself.
+- **Merging:** Nested blocks merge — inner `session_id`, `user_id`, and `prompt` win when set; `tags` are deduplicated in outer-first order; `metadata` merges by key with inner values winning.
+- **Metadata keys:** Must match `[A-Za-z0-9_.-]+` (invalid keys are skipped and logged at debug level). Values are passed through `mask` when the block is entered.
+- **Prompts:** Passing `prompt=` (a `Prompt` from `get_prompt`) stamps `cetra.prompt.name` and `cetra.prompt.version` on every span in the block (fallback prompts stamp only the name). See [Prompts & Playground](https://cetra.sh/docs/evaluation/prompts-and-playground/).
+- **W3C baggage (`propagate=True`):** Also writes `cetra.session.id` and `cetra.user.id` to W3C baggage so downstream services running the cetra SDK pick them up automatically. Opt-in because baggage travels as HTTP headers on every outgoing request, including third-party APIs. Tags and metadata are never put in baggage.
 
 ## Threads
 
-The SDK does not patch `threading` or executors. The OpenTelemetry context, including `context()` values and the current span, does not cross a thread boundary by itself, so a span started in a worker thread would be a detached root without them. Copy the context explicitly:
+The SDK does not monkey-patch `threading`. Copy the current context explicitly when spawning worker threads so child spans stay attached to the active trace and context:
 
 ```python
 import threading
@@ -60,4 +57,4 @@ worker.join()
 cetra.flush()
 ```
 
-For thread pools, `ThreadPoolExecutor(..., initializer=...)` cannot capture a per-task context this way; OpenTelemetry's [opentelemetry-instrumentation-threading](https://pypi.org/project/opentelemetry-instrumentation-threading/) instrumentor patches `threading` for you instead.
+For thread pools (`ThreadPoolExecutor`), install [opentelemetry-instrumentation-threading](https://pypi.org/project/opentelemetry-instrumentation-threading/) to propagate context across submitted tasks automatically.

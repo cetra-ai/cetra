@@ -269,3 +269,32 @@ export async function evalScore(): Promise<void> {
 
   await flush();
 }
+
+// example:observe-basic
+export async function observeBasic(): Promise<void> {
+  const searchDocs = observe(
+    (query: string, topK: number = 3) =>
+      Array.from({ length: topK }, (_, i) => `passage-${i} for ${query}`),
+    { kind: "tool", name: "search_docs" },
+  );
+
+  const answer = observe(
+    (question: string) => {
+      const hits = searchDocs(question);
+      return `Found ${hits.length} passages.`;
+    },
+    { kind: "agent", name: "answer_question" },
+  );
+
+  answer("How does caching work?");
+  await flush();
+}
+
+// example:with-span
+export function withSpanExample(): void {
+  withSpan("rerank", { kind: "reranker", input: ["a", "b"] }, (span) => {
+    const ranked = ["b", "a"];
+    span.setOutput(ranked);
+    span.setMetadata({ model: "bge" });
+  });
+}

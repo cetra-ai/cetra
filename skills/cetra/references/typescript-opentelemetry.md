@@ -2,13 +2,13 @@
 
 # OpenTelemetry (TypeScript)
 
-Enable instrumentation for OpenAI, Anthropic and LangChain, use the Vercel AI SDK, work next to an existing OpenTelemetry setup and mask payloads.
+Instrument OpenAI, Anthropic, LangChain and the Vercel AI SDK, integrate with existing OpenTelemetry setups and mask payloads.
 
-Use these helpers to capture spans from LLM libraries, to share a process with other OpenTelemetry code and to keep content out of your traces.
+Configure auto-instrumentation, integrate with existing OpenTelemetry pipelines, and redact sensitive payloads before spans leave your process.
 
 ## Instrumentation (OpenAI, Anthropic, LangChain)
 
-`init({ instrument: [...] })` takes instrumentation objects (anything with `setTracerProvider`, `enable` and `disable`). The subpath helpers build the OpenInference instrumentation and patch the module by hand, so ESM works without loader flags:
+`init({ instrument: [...] })` accepts any instrumentation implementing `{ setTracerProvider, enable, disable }`. Subpath helpers construct the OpenInference instrumentation and patch the imported module directly so ESM works without loader flags:
 
 ```ts
 import { init } from "@cetra-ai/sdk";
@@ -18,11 +18,11 @@ import OpenAI from "openai";
 init({ apiKey: process.env.CETRA_API_KEY, instrument: [openai(OpenAI)] });
 ```
 
-The same shape exists as `@cetra-ai/sdk/anthropic` (takes the `Anthropic` class from `@anthropic-ai/sdk`) and `@cetra-ai/sdk/langchain` (takes the LangChain global from `@langchain/core`). The OpenInference packages are optional peers. Pass the helpers' `captureContent` the same value as `init`'s.
+Use the same pattern for `@cetra-ai/sdk/anthropic` (pass `Anthropic` from `@anthropic-ai/sdk`) and `@cetra-ai/sdk/langchain` (pass the callback manager module from `@langchain/core/callbacks/manager`). Pass the same `captureContent` option to the helper as to `init()`.
 
 ## Vercel AI SDK
 
-The AI SDK sends spans to the tracer it is given; `aiTelemetry()` hands out one from the cetra provider (scope `ai`) plus your context values as telemetry metadata. Pass it as `experimental_telemetry` to AI SDK calls such as `generateText`:
+Pass `aiTelemetry()` as `experimental_telemetry` on AI SDK calls (`generateText`, `streamText`, etc.) to bind cetra's tracer (`ai` scope) and attach context values:
 
 ```ts
 import { aiTelemetry } from "@cetra-ai/sdk";
@@ -36,18 +36,18 @@ const result = await generateText({
 
 ## Existing OpenTelemetry setups
 
-By default the SDK keeps its own `TracerProvider` and never registers it globally, so it cannot hijack an app's OpenTelemetry setup. The OpenTelemetry _context_ is always the global one, so instrumentor spans nest under ours.
+By default, `init()` uses a private `TracerProvider` and never registers it globally, leaving your existing OpenTelemetry setup untouched. OpenTelemetry *context* is always global, so spans still nest across providers.
 
-- `useGlobalProvider: true` registers our provider as the global one when none is set; OpenTelemetry JS 2.x providers cannot take processors after construction, so with an app provider already registered the SDK logs one warning and stays private.
-- `spanProcessor()` returns our span processor, for apps that build their own OpenTelemetry pipeline and add it to their provider.
-- `exportFilter(span)` replaces the default export rule (which, in global mode, keeps spans whose scope is `cetra` or `ai` or that carry known LLM attribute prefixes).
-- `tracerProvider()` returns the provider in use.
+- `useGlobalProvider: true`: registers cetra's provider globally when none is set. OpenTelemetry JS 2.x providers cannot add processors after construction, so if a global provider already exists, cetra logs one warning and keeps its private provider.
+- `spanProcessor()`: returns cetra's span processor to pass into your own `NodeTracerProvider({ spanProcessors: [...] })`.
+- `exportFilter(span)`: replaces the default global-mode filter (which keeps spans with scope `cetra`/`ai` or known LLM attribute prefixes).
+- `tracerProvider()`: returns the active `TracerProvider`.
 
 ## Masking and `captureContent`
 
-`mask(value)` runs on every value the SDK records (inputs, outputs, metadata, LLM messages) before serialization, and at export time on payload keys of other spans (instrumentor spans included). It gets the decoded value and must return a new one; a string stays a string, anything else is serialized back. If it throws, the value becomes `"[cetra: mask failed]"` (fail closed).
+`mask(value)` runs before serialization on all SDK-captured values (inputs, outputs, metadata, LLM messages) and again at export time on payload keys of instrumentor spans. Return the redacted value; if `mask` throws, the value is replaced with `"[cetra: mask failed]"` (fail closed).
 
-`captureContent: false` records no payload attributes on our spans and deletes the payload keys from other spans; token counts, models and costs still flow.
+`captureContent: false` drops all payloads on SDK and instrumentor spans while preserving token counts, models, and costs.
 
 ```ts
 import { init } from "@cetra-ai/sdk";

@@ -52,7 +52,11 @@ export default defineConfig({
           {
             base: "docs/reference/api",
             schema: "./src/generated/openapi.json",
-            sidebar: { label: "Endpoints", collapsed: true },
+            sidebar: {
+              label: "Endpoints",
+              collapsed: true,
+              operations: { badges: true },
+            },
           },
         ]),
         starlightSidebarTopics(
