@@ -18,7 +18,7 @@ use tokio::runtime::RuntimeFlavor;
 use crate::objects::StorageIo;
 
 /// Maximum concurrent in-flight `get_range` requests on raw (uncached) object stores.
-const MAX_CONCURRENT_RAW_GETS: usize = 16;
+const MAX_CONCURRENT_RAW_GETS: usize = 64;
 
 /// Maximum byte span (2 MiB) per HTTP range GET on remote raw object stores.
 const MAX_REMOTE_RAW_RANGE_BYTES: u64 = 2 * 1024 * 1024;

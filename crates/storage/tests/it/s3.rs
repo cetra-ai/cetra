@@ -30,9 +30,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use cetra_storage::QueryOptions;
 use std::collections::BTreeMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytesize::ByteSize;
 use cetra_core::batch::spans_to_batch;
@@ -42,7 +41,9 @@ use cetra_core::span::Span;
 use cetra_storage::config::{
     FlushConfig, MemtableConfig, ObjectStoreUrl, QueryConfig, S3Config, StorageConfig, WalConfig,
 };
-use cetra_storage::{ProjectQuery, Storage};
+use cetra_storage::{
+    MetadataCacheStats, ProjectQuery, QueryContext, QueryOptions, SqlRequest, Storage,
+};
 use futures::TryStreamExt;
 use object_store::aws::AmazonS3Builder;
 use object_store::{ObjectStore, ObjectStoreExt};
@@ -106,17 +107,28 @@ fn config(
 }
 
 fn spans(rows: usize, payload: usize) -> cetra_column::Batch {
+    spans_with(0, rows, 1_000, |row| {
+        (payload > 0).then(|| filler(row, payload))
+    })
+}
+
+fn spans_with(
+    start_row: usize,
+    rows: usize,
+    base_start_ns: i64,
+    mut build_output: impl FnMut(usize) -> Option<String>,
+) -> cetra_column::Batch {
     let project_id = project();
     let trace_id = "4bf92f3577b34da6a3ce929d0e0e4736"
         .parse::<TraceId>()
         .unwrap();
-    let spans: Vec<Span> = (0..rows)
+    let spans: Vec<Span> = (start_row..start_row + rows)
         .map(|row| {
             let mut bytes = (u64::try_from(row).unwrap_or(0).saturating_add(1)).to_be_bytes();
             if bytes == [0; 8] {
                 bytes[7] = 1;
             }
-            let start = 1_000 + i64::try_from(row).unwrap_or(0);
+            let start = base_start_ns + i64::try_from(row).unwrap_or(0);
             Span {
                 project_id,
                 trace_id,
@@ -155,7 +167,7 @@ fn spans(rows: usize, payload: usize) -> cetra_column::Batch {
                 request_params: None,
                 input: None,
                 input_format: None,
-                output: (payload > 0).then(|| filler(row, payload)),
+                output: build_output(row),
                 output_format: None,
                 input_preview: None,
                 output_preview: None,
@@ -342,4 +354,212 @@ fn now_ms() -> u128 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_millis())
         .unwrap_or(0)
+}
+
+struct ColdVsWarmSummary {
+    compaction_jobs: u64,
+    compaction_output_files: u64,
+    matched_rows: usize,
+    cold_ms: f64,
+    warm_median_ms: f64,
+    cold_stats: MetadataCacheStats,
+    warm_stats: MetadataCacheStats,
+}
+
+fn prose_spans(start_row: usize, rows: usize, needle_every: usize) -> cetra_column::Batch {
+    // Same UTC partition day (`2023-11-14`) and >1 KiB low-entropy prose so L1 compaction
+    // produces an external `.ctpk` pack alongside the `.cetra` file.
+    const BASE_NS: i64 = 1_700_000_000_000_000_000;
+    const PROSE: &str =
+        "The quick brown fox jumps over the lazy dog while serving LLM observability queries. ";
+    spans_with(start_row, rows, BASE_NS, |row| {
+        let mut out = PROSE.repeat(24);
+        if row.is_multiple_of(needle_every) {
+            out.push_str("M7_META_CACHE_NEEDLE");
+        }
+        Some(out)
+    })
+}
+
+fn sorted_names(rows: &[serde_json::Map<String, serde_json::Value>]) -> Vec<String> {
+    let mut names: Vec<String> = rows
+        .iter()
+        .map(|row| {
+            row.get("name")
+                .and_then(|value| value.as_str())
+                .unwrap_or_default()
+                .to_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+async fn run_cold_vs_warm_benchmark(config: &StorageConfig) -> Result<ColdVsWarmSummary, String> {
+    let mut writer_config = config.clone();
+    writer_config.compaction.l0_files = 2;
+    writer_config.compaction.interval = Duration::from_secs(3_600);
+    let storage = Storage::open(writer_config)
+        .await
+        .map_err(|error| error.to_string())?;
+
+    storage
+        .append_spans(project(), prose_spans(0, 64, 16))
+        .await
+        .map_err(|error| error.to_string())?;
+    storage
+        .flush_now(Duration::from_secs(30))
+        .await
+        .map_err(|error| error.to_string())?;
+
+    storage
+        .append_spans(project(), prose_spans(64, 64, 16))
+        .await
+        .map_err(|error| error.to_string())?;
+    storage
+        .flush_now(Duration::from_secs(30))
+        .await
+        .map_err(|error| error.to_string())?;
+
+    let now = i64::try_from(now_ms())
+        .unwrap_or(0)
+        .saturating_mul(1_000_000);
+    let report = storage
+        .compact(now)
+        .await
+        .map_err(|error| error.to_string())?;
+    if report.jobs == 0 || report.output_files == 0 {
+        return Err(format!(
+            "expected compaction jobs and output_files > 0, got {report:?}"
+        ));
+    }
+    storage
+        .shutdown()
+        .await
+        .map_err(|error| error.to_string())?;
+    drop(storage);
+
+    let mut reader_config = config.clone();
+    reader_config.compaction.l0_files = 2;
+    reader_config.compaction.interval = Duration::from_secs(3_600);
+    reader_config.query.read_cache_bytes = Some(ByteSize::b(0));
+    let storage = Storage::open(reader_config)
+        .await
+        .map_err(|error| error.to_string())?;
+
+    let params = serde_json::Map::new();
+    let ctx = QueryContext::new(
+        storage
+            .query(project(), QueryOptions::new(None, None))
+            .await
+            .map_err(|error| error.to_string())?,
+        None,
+    )
+    .map_err(|error| error.to_string())?;
+
+    let run_query = || async {
+        ctx.sql_json(SqlRequest {
+            query: "SELECT name FROM spans WHERE output LIKE '%M7_META_CACHE_NEEDLE%'",
+            params: &params,
+            limit: 100,
+            timeout: Duration::from_secs(30),
+        })
+        .await
+        .map_err(|error| error.to_string())
+    };
+
+    let cold_start = Instant::now();
+    let cold_res = run_query().await?;
+    let cold_ms = cold_start.elapsed().as_secs_f64() * 1000.0;
+    let cold_stats = storage.metadata_cache_stats();
+    if cold_res.rows.is_empty() {
+        return Err("cold run matched 0 rows".to_owned());
+    }
+    if cold_stats.misses == 0 {
+        return Err(format!("expected cold misses > 0, got {cold_stats:?}"));
+    }
+    let expected_names = sorted_names(&cold_res.rows);
+
+    let mut warm_ms_samples = Vec::with_capacity(5);
+    for run in 0..5 {
+        let warm_start = Instant::now();
+        let warm_res = run_query().await?;
+        warm_ms_samples.push(warm_start.elapsed().as_secs_f64() * 1000.0);
+        let warm_names = sorted_names(&warm_res.rows);
+        if warm_names != expected_names {
+            return Err(format!(
+                "warm run {run} row parity mismatch: expected {expected_names:?}, got {warm_names:?}"
+            ));
+        }
+    }
+    warm_ms_samples.sort_by(f64::total_cmp);
+    let warm_median_ms = warm_ms_samples[warm_ms_samples.len() / 2];
+    let warm_stats = storage.metadata_cache_stats();
+    if warm_stats.hits == 0 {
+        return Err(format!("expected warm hits > 0, got {warm_stats:?}"));
+    }
+    storage
+        .shutdown()
+        .await
+        .map_err(|error| error.to_string())?;
+
+    Ok(ColdVsWarmSummary {
+        compaction_jobs: report.jobs,
+        compaction_output_files: report.output_files,
+        matched_rows: cold_res.rows.len(),
+        cold_ms,
+        warm_median_ms,
+        cold_stats,
+        warm_stats,
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore]
+async fn s3_cold_vs_warm_metadata_cache_benchmark() {
+    let Ok(endpoint) = std::env::var("CETRA_TEST_S3_ENDPOINT") else {
+        println!("skipped: CETRA_TEST_S3_ENDPOINT is not set");
+        return;
+    };
+    let bucket = std::env::var("CETRA_TEST_S3_BUCKET").expect("CETRA_TEST_S3_BUCKET");
+    let (region, path_style) = region_and_path_style();
+    let prefix = format!("m7-meta-bench-{}", now_ms());
+    let dir = tempfile::tempdir().unwrap();
+    let config = config(dir.path(), &bucket, &prefix, &endpoint, &region, path_style);
+    let outcome = run_cold_vs_warm_benchmark(&config).await;
+    let deleted = delete_prefix(&endpoint, &bucket, &prefix, &region, path_style).await;
+    let summary = outcome.unwrap();
+    deleted.unwrap();
+
+    println!("## M7 S3 Cold-vs-Warm MetadataCache Benchmark");
+    println!("| Metric | Value |");
+    println!("|---|---|");
+    println!(
+        "| Compaction jobs / output files | {} / {} |",
+        summary.compaction_jobs, summary.compaction_output_files
+    );
+    println!("| Matched rows | {} |", summary.matched_rows);
+    println!("| Cold latency (ms) | {:.2} |", summary.cold_ms);
+    println!(
+        "| Warm median latency (ms) | {:.2} |",
+        summary.warm_median_ms
+    );
+    println!(
+        "| Cold MetadataCacheStats | hits={}, misses={}, entries={}, bytes={}, max_bytes={}, evictions={} |",
+        summary.cold_stats.hits,
+        summary.cold_stats.misses,
+        summary.cold_stats.entries,
+        summary.cold_stats.bytes,
+        summary.cold_stats.max_bytes,
+        summary.cold_stats.evictions,
+    );
+    println!(
+        "| Warm MetadataCacheStats | hits={}, misses={}, entries={}, bytes={}, max_bytes={}, evictions={} |",
+        summary.warm_stats.hits,
+        summary.warm_stats.misses,
+        summary.warm_stats.entries,
+        summary.warm_stats.bytes,
+        summary.warm_stats.max_bytes,
+        summary.warm_stats.evictions,
+    );
 }

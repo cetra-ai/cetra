@@ -44,6 +44,7 @@ struct CacheState {
     order: BTreeMap<u64, MetaCacheKey>,
     next_tick: u64,
     bytes: usize,
+    evictions: u64,
 }
 
 impl CacheState {
@@ -59,6 +60,23 @@ impl CacheState {
             self.bytes = self.bytes.saturating_sub(old.bytes);
         }
     }
+}
+
+/// Counters of the in-memory metadata cache (Hot Tails and `.ctpk` Pack TOCs).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MetadataCacheStats {
+    /// Metadata lookups served from cache.
+    pub hits: u64,
+    /// Metadata lookups that missed the cache.
+    pub misses: u64,
+    /// Entries currently resident in the cache.
+    pub entries: u64,
+    /// Estimated heap bytes currently resident in the cache.
+    pub bytes: u64,
+    /// Configured cache capacity in bytes (`0` when disabled).
+    pub max_bytes: u64,
+    /// Entries evicted due to capacity pressure (LRU or weight-refresh overflow).
+    pub evictions: u64,
 }
 
 /// Bounded LRU cache of Statam file Hot Tails and `.ctpk` Pack TOCs, weighted by
@@ -125,6 +143,7 @@ impl MetadataCache {
             };
             if let Some(old) = state.entries.remove(&oldest_key) {
                 state.bytes = state.bytes.saturating_sub(old.bytes);
+                state.evictions = state.evictions.saturating_add(1);
             }
         }
         let tick = state.next_tick();
@@ -202,6 +221,7 @@ impl MetadataCache {
         }
         if new_weight > self.max_bytes {
             state.remove_entry(key);
+            state.evictions = state.evictions.saturating_add(1);
             return;
         }
         state.order.remove(&old_tick);
@@ -220,6 +240,7 @@ impl MetadataCache {
             }
             if let Some(old) = state.entries.remove(&oldest_key) {
                 state.bytes = state.bytes.saturating_sub(old.bytes);
+                state.evictions = state.evictions.saturating_add(1);
             }
         }
     }
@@ -249,6 +270,19 @@ impl MetadataCache {
             },
         );
         state.bytes = state.bytes.saturating_add(weight);
+    }
+
+    /// Snapshot of cache hit/miss, occupancy, capacity, and eviction counters.
+    pub(crate) fn stats(&self) -> MetadataCacheStats {
+        let state = self.lock();
+        MetadataCacheStats {
+            hits: self.hits.load(Ordering::Relaxed),
+            misses: self.misses.load(Ordering::Relaxed),
+            entries: state.entries.len() as u64,
+            bytes: state.bytes as u64,
+            max_bytes: self.max_bytes as u64,
+            evictions: state.evictions,
+        }
     }
 
     /// Currently cached metadata bytes.
@@ -571,5 +605,212 @@ mod tests {
         zero_cache.refresh_pack_weight(pack_id);
         zero_cache.refresh_cetra_weight(id(1));
         assert_eq!(zero_cache.bytes(), 0);
+    }
+
+    #[test]
+    fn metadata_cache_stats_evictions_distinguish_capacity_evictions_from_rejections_and_invalidations()
+     {
+        let m1 = sample_statam_meta(1);
+        let m2 = sample_statam_meta(2);
+        let m3 = sample_statam_meta(3);
+        let single_size = m1.memory_bytes();
+        let cap = single_size * 2;
+        let cache = MetadataCache::new(cap);
+
+        // (a) Initial oversized rejection does not count as an eviction.
+        let oversized = sample_statam_meta_with_col(1, &"x".repeat(cap + 1024));
+        assert!(oversized.memory_bytes() > cap);
+        cache.insert_cetra(id(100), oversized);
+        assert_eq!(
+            cache.stats(),
+            MetadataCacheStats {
+                hits: 0,
+                misses: 0,
+                entries: 0,
+                bytes: 0,
+                max_bytes: cap as u64,
+                evictions: 0,
+            }
+        );
+        assert!(cache.get_cetra(id(100)).is_none());
+
+        // (b) Explicit invalidations and (c) same-key overwrites do not count as evictions.
+        cache.insert_cetra(id(1), Arc::clone(&m1));
+        cache.insert_cetra(id(1), Arc::clone(&m2));
+        assert_eq!(
+            cache.stats(),
+            MetadataCacheStats {
+                hits: 0,
+                misses: 1,
+                entries: 1,
+                bytes: single_size as u64,
+                max_bytes: cap as u64,
+                evictions: 0,
+            }
+        );
+        cache.invalidate_file(id(1));
+        assert_eq!(
+            cache.stats(),
+            MetadataCacheStats {
+                hits: 0,
+                misses: 1,
+                entries: 0,
+                bytes: 0,
+                max_bytes: cap as u64,
+                evictions: 0,
+            }
+        );
+
+        let p1 = sample_pack_toc([1u8; 16]);
+        let p1_size = p1.memory_bytes();
+        let pack_cache = MetadataCache::new(p1_size);
+        pack_cache.insert_pack([1u8; 16], p1);
+        pack_cache.invalidate_pack([1u8; 16]);
+        assert_eq!(
+            pack_cache.stats(),
+            MetadataCacheStats {
+                hits: 0,
+                misses: 0,
+                entries: 0,
+                bytes: 0,
+                max_bytes: p1_size as u64,
+                evictions: 0,
+            }
+        );
+
+        // (d) LRU eviction increments `evictions`.
+        cache.insert_cetra(id(1), Arc::clone(&m1));
+        cache.insert_cetra(id(2), Arc::clone(&m2));
+        assert!(cache.get_cetra(id(1)).is_some());
+        cache.insert_cetra(id(3), Arc::clone(&m3));
+        assert!(cache.get_cetra(id(2)).is_none());
+        assert_eq!(
+            cache.stats(),
+            MetadataCacheStats {
+                hits: 1,
+                misses: 2,
+                entries: 2,
+                bytes: (single_size * 2) as u64,
+                max_bytes: cap as u64,
+                evictions: 1,
+            }
+        );
+
+        // (e) `refresh_entry_weight` LRU eviction and oversized-self removal increment `evictions`.
+        let sm_big = sample_statam_meta_with_col(10, &"s".repeat(2048));
+        let sm_weight = sm_big.memory_bytes();
+        assert!(sm_weight > single_size);
+
+        let refresh_lru = MetadataCache::new(sm_weight);
+        refresh_lru.insert_cetra(id(10), Arc::clone(&m1));
+        refresh_lru.insert_with_weight_for_test(
+            MetaCacheKey::File(id(11)),
+            MetaCacheValue::Statam(Arc::clone(&sm_big)),
+            1,
+        );
+        refresh_lru.refresh_cetra_weight(id(11));
+        assert_eq!(
+            refresh_lru.stats(),
+            MetadataCacheStats {
+                hits: 0,
+                misses: 0,
+                entries: 1,
+                bytes: sm_weight as u64,
+                max_bytes: sm_weight as u64,
+                evictions: 1,
+            }
+        );
+
+        let refresh_oversized = MetadataCache::new(sm_weight - 1);
+        refresh_oversized.insert_cetra(id(20), Arc::clone(&m1));
+        refresh_oversized.insert_with_weight_for_test(
+            MetaCacheKey::File(id(21)),
+            MetaCacheValue::Statam(Arc::clone(&sm_big)),
+            1,
+        );
+        refresh_oversized.refresh_cetra_weight(id(21));
+        assert_eq!(
+            refresh_oversized.stats(),
+            MetadataCacheStats {
+                hits: 0,
+                misses: 0,
+                entries: 1,
+                bytes: single_size as u64,
+                max_bytes: (sm_weight - 1) as u64,
+                evictions: 1,
+            }
+        );
+    }
+
+    #[test]
+    fn metadata_cache_concurrent_eviction_stress_maintains_bounds_and_stats() {
+        let metas: Vec<Arc<CetraFileMeta>> = (0..16)
+            .map(|i| {
+                if i % 4 == 0 {
+                    sample_statam_meta_with_col(i + 1, &"k".repeat(512))
+                } else {
+                    sample_statam_meta(i + 1)
+                }
+            })
+            .collect();
+        let packs: Vec<([u8; 16], Arc<PackToc>)> = (0..4_u8)
+            .map(|i| {
+                let pack_id = [i + 1; 16];
+                (pack_id, sample_pack_toc(pack_id))
+            })
+            .collect();
+        let single_size = metas[1].memory_bytes();
+        let cap = single_size.max(packs[0].1.memory_bytes()) * 3;
+        let cache = Arc::new(MetadataCache::new(cap));
+
+        let handles: Vec<_> = (0..8)
+            .map(|tid| {
+                let cache = Arc::clone(&cache);
+                let metas = metas.clone();
+                let packs = packs.clone();
+                std::thread::spawn(move || {
+                    for iter in 0..250_usize {
+                        let key_idx = ((tid * 37 + iter * 13) % metas.len()) as u128 + 1;
+                        let meta = Arc::clone(&metas[(tid + iter) % metas.len()]);
+                        let (pack_id, pack_toc) = &packs[(tid + iter) % packs.len()];
+                        match (tid + iter) % 6 {
+                            0 | 1 => cache.insert_cetra(id(key_idx), meta),
+                            2 => {
+                                let _ = cache.get_cetra(id(key_idx));
+                                cache.refresh_cetra_weight(id(key_idx));
+                            }
+                            3 => cache.insert_pack(*pack_id, Arc::clone(pack_toc)),
+                            4 => {
+                                let _ = cache.get_pack(*pack_id);
+                                cache.refresh_pack_weight(*pack_id);
+                            }
+                            _ => {
+                                cache.invalidate_file(id(key_idx));
+                                cache.invalidate_pack(*pack_id);
+                            }
+                        }
+                        let stats = cache.stats();
+                        assert!(
+                            stats.bytes <= stats.max_bytes,
+                            "cache bytes {} exceeded max_bytes {}",
+                            stats.bytes,
+                            stats.max_bytes
+                        );
+                    }
+                })
+            })
+            .collect();
+
+        for handle in handles {
+            handle.join().expect("worker thread panicked");
+        }
+
+        let final_stats = cache.stats();
+        let state = cache.lock();
+        assert!(final_stats.bytes <= final_stats.max_bytes);
+        assert_eq!(final_stats.entries, state.entries.len() as u64);
+        assert_eq!(final_stats.bytes, state.bytes as u64);
+        assert!(final_stats.evictions > 0);
+        assert!(final_stats.hits + final_stats.misses > 0);
     }
 }

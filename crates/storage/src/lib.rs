@@ -84,6 +84,7 @@ pub use crate::maintenance::Maintenance;
 /// the destination. An atomic flag alone would let a copy re-create a directory
 /// between the caller's removal and its check.
 pub type CopyCancel = Arc<Mutex<bool>>;
+pub use crate::engine::metadata_cache::MetadataCacheStats;
 pub use crate::media::{MediaBlob, MediaRead, MediaReport};
 pub use crate::read_cache::ReadCacheStats;
 pub use query_error::{InvalidQuery, Position, RunError};
@@ -1154,6 +1155,11 @@ impl Storage {
     #[doc(hidden)]
     pub fn read_cache_stats(&self) -> Option<ReadCacheStats> {
         self.objects.read_cache().map(|cache| cache.stats())
+    }
+
+    /// Snapshot of the in-memory metadata cache counters (Hot Tails and `.ctpk` Pack TOCs).
+    pub fn metadata_cache_stats(&self) -> MetadataCacheStats {
+        self.qe_runtime.metadata_cache.stats()
     }
 
     /// Writer flags, memtable accounting and free disk. Does not touch the disk: the
@@ -5158,6 +5164,71 @@ mod tests {
             .expect("small batch prepares");
         let drop_err = storage.append_prepared_spans(small).await.unwrap_err();
         assert_eq!(drop_err, AppendError::ProjectDropped);
+
+        storage.shutdown().await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn storage_exposes_metadata_cache_stats() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = quiet_config_in(dir.path());
+        let expected_max_bytes = config.query.metadata_cache_bytes.0;
+        let storage = Storage::open(config.clone()).await.unwrap();
+        storage
+            .append_spans(project(), spans_named(&[1, 2], "meta-cache-span"))
+            .await
+            .unwrap();
+        storage.flush_now(Duration::from_secs(10)).await.unwrap();
+        storage.shutdown().await.unwrap();
+        drop(storage);
+
+        let storage = Storage::open(config).await.unwrap();
+        assert_eq!(
+            storage.metadata_cache_stats(),
+            MetadataCacheStats {
+                hits: 0,
+                misses: 0,
+                entries: 0,
+                bytes: 0,
+                max_bytes: expected_max_bytes,
+                evictions: 0,
+            }
+        );
+
+        let params = serde_json::Map::new();
+        let query_names = || async {
+            let ctx = QueryContext::new(
+                storage
+                    .query(project(), QueryOptions::new(None, None))
+                    .await
+                    .unwrap(),
+                None,
+            )
+            .unwrap();
+            ctx.sql_json(SqlRequest {
+                query: "SELECT name FROM spans",
+                params: &params,
+                limit: 10,
+                timeout: Duration::from_secs(30),
+            })
+            .await
+            .unwrap()
+        };
+
+        let first = query_names().await;
+        assert_eq!(first.rows.len(), 2);
+        let after_cold = storage.metadata_cache_stats();
+        assert!(after_cold.misses > 0, "{after_cold:?}");
+        assert!(after_cold.entries > 0, "{after_cold:?}");
+        assert!(after_cold.bytes > 0, "{after_cold:?}");
+        assert_eq!(after_cold.max_bytes, expected_max_bytes);
+
+        let second = query_names().await;
+        assert_eq!(second.rows, first.rows);
+        let after_warm = storage.metadata_cache_stats();
+        assert!(after_warm.hits > 0, "{after_warm:?}");
+        assert_eq!(after_warm.entries, after_cold.entries);
+        assert_eq!(after_warm.bytes, after_cold.bytes);
 
         storage.shutdown().await.unwrap();
     }

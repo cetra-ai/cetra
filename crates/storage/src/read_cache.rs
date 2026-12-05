@@ -48,7 +48,7 @@ const BLOCK_LEN: usize = 1 << 20;
 const MAX_RUN_BLOCKS: u64 = 2;
 
 /// Maximum concurrent in-flight S3 range GETs issued by one `CacheStore::read` miss batch.
-const MAX_CONCURRENT_GETS: usize = 16;
+const MAX_CONCURRENT_GETS: usize = 64;
 
 /// Bytes after a block's data: its CRC-32C, little-endian.
 const CRC_LEN: usize = 4;
