@@ -4012,7 +4012,7 @@ fn scan_machine_caches_cr01_pack_plan_across_row_groups() {
                     let remaining_rgs: usize = dbg_after[rem_start..rem_start + rem_len]
                         .parse()
                         .expect("parse remaining_rgs");
-                    let cur_rg = total_rgs - 1 - remaining_rgs;
+                    let cur_rg = total_rgs.saturating_sub(1).saturating_sub(remaining_rgs);
                     let (_, before_pack) = src.gets();
                     c_answer(&mut machine, cetra.as_ref(), Some(&*src.resolver), other)
                         .expect("answer");
@@ -4032,8 +4032,67 @@ fn scan_machine_caches_cr01_pack_plan_across_row_groups() {
                 "RG {rg} must reuse cached Cr01PackPlan with 0 pack GETs (remote={remote})"
             );
         }
+        assert_eq!(
+            machine.cr01_plan_runs(),
+            1,
+            "Cr01PackPlanStepper must run once in RG 0 and hit cache in RGs 1..N (remote={remote})"
+        );
         assert_eq!(flatten_rows(&batches), vec![vec![ScalarValue::Int64(1)]]);
         assert_parity(&fx, remote, "cr01 cross-rg cache", &req, false);
+
+        // High-frequency >=3B needle exceeds CR01_MAX_PB02_SURVIVING_CIDS, so Cr01PackPlanStepper
+        // returns `None` in RG 0 and caches `None` so RGs 1..N fall back without re-running it.
+        let none_needle = "row_";
+        let none_req = || substring_req("input", none_needle, None, vec![0]);
+        let (pack_id, _) = fx.pack.as_ref().expect("external cr01 pack");
+        let src_none = Sources::new(&fx, remote, false);
+        let cetra_none = src_none.cetra.reader();
+        let OpenedCetraMeta {
+            meta: meta_none,
+            tail_start: tail_start_none,
+            tail: tail_none,
+        } = open_meta(cetra_none.as_ref());
+        src_none.reset();
+        let retained_none = remote.then_some((tail_start_none, tail_none));
+        let mut none_machine = ScanMachine::new(
+            Arc::new(meta_none),
+            remote,
+            retained_none,
+            none_req(),
+            false,
+        )
+        .expect("machine");
+        loop {
+            let dbg = format!("{none_machine:?}");
+            assert!(
+                !dbg.contains(none_needle),
+                "ScanMachine Debug must never leak search needle: {dbg}"
+            );
+            let step = none_machine.poll(None, None).expect("poll");
+            match step {
+                ScanStep::Done => break,
+                ScanStep::Batch { .. } => {}
+                other => {
+                    c_answer(
+                        &mut none_machine,
+                        cetra_none.as_ref(),
+                        Some(&*src_none.resolver),
+                        other,
+                    )
+                    .expect("answer");
+                }
+            }
+        }
+        assert!(
+            none_machine.cr01_cached_is_none(*pack_id, none_needle.as_bytes(), false),
+            "CR01 cache must record `None` for non-probeable/high-freq needle (remote={remote})"
+        );
+        assert_eq!(
+            none_machine.cr01_plan_runs(),
+            1,
+            "RGs 1..N must reuse cached `None` without re-running Cr01PackPlanStepper (remote={remote})"
+        );
+        assert_parity(&fx, remote, "cr01 cross-rg none cache", &none_req, false);
     }
 }
 
@@ -4079,8 +4138,8 @@ fn scan_machine_multi_pack_row_spanning_boundary_preserves_parity() {
     let packs = vec![(pack_a, bytes_a), (pack_b, bytes_b)];
 
     // Schema: `id`, `body` (phys_col 1), `messages: List<Struct<role, content>>` (phys_col 2 =
-    // list header, phys_col 3 = `messages.content` payload). Row 0 has 2 list items spanning
-    // `pack_a` (item 0) and `pack_b` (item 1).
+    // list header, phys_col 3 = `messages.role`, phys_col 4 = `messages.content` payload). Row 0
+    // has 2 list items spanning `pack_a` (item 0) and `pack_b` (item 1).
     let msg_fields = vec![
         FormatField::new("role", PhysicalType::Utf8, false),
         FormatField::new("content", PhysicalType::Utf8, true),

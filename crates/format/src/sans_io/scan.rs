@@ -550,9 +550,6 @@ struct SubstringBatch {
     /// External pack indexes, ascending (pruned in-place during `PacksInit` / `PacksTrigram`).
     pack_idxs: Vec<u16>,
     has_l0: bool,
-    pack_pos: usize,
-    /// Sequential-mode stepper (`BatchStage::Packs`, used only when a row spans multiple packs).
-    stepper: Option<PackRowSearchStepper>,
     /// Lockstep multi-pack steppers (`BatchStage::PacksLockstep`, disjoint rows per pack).
     steppers: Vec<([u8; 16], Option<PackRowSearchStepper>)>,
     stage: BatchStage,
@@ -560,15 +557,13 @@ struct SubstringBatch {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BatchStage {
-    /// Hint-prune `pack_idxs`, decide lockstep vs sequential, and batch-open packs if lockstep.
+    /// Hint-prune `pack_idxs` and batch-open surviving packs for lockstep evaluation.
     PacksInit,
     /// Lockstep: batch-stage TS03 for surviving packs, filter out short-circuited packs,
     /// and construct `steppers`.
     PacksTrigram,
     /// Lockstep: advance all surviving `PackRowSearchStepper`s in concurrent multi-target waves.
     PacksLockstep,
-    /// Sequential fallback when at least one active row spans multiple packs.
-    Packs,
     L0,
     Done,
 }
@@ -622,8 +617,6 @@ impl SubstringBatch {
             active_chunk_rows: Vec::new(),
             pack_idxs: Vec::new(),
             has_l0: false,
-            pack_pos: 0,
-            stepper: None,
             steppers: Vec::new(),
             stage: BatchStage::Done,
         };
@@ -665,37 +658,6 @@ impl SubstringBatch {
         };
         out
     }
-}
-
-fn any_row_spans_multiple_packs(
-    refs: &[Arc<FlatPayloadRefs>],
-    active_chunk_rows: &[Arc<Vec<usize>>],
-    surviving_packs: &[u16],
-) -> bool {
-    if surviving_packs.len() <= 1 {
-        return false;
-    }
-    for (m, rows) in active_chunk_rows.iter().enumerate() {
-        let Some(flat) = refs.get(m) else { continue };
-        for &r in rows.iter() {
-            if r >= flat.len() {
-                continue;
-            }
-            let (pidxs, _) = flat.chunk_refs(r);
-            let mut first: Option<u16> = None;
-            for &pidx in pidxs {
-                if pidx == L0_LOCAL_PACK_IDX || !surviving_packs.contains(&pidx) {
-                    continue;
-                }
-                match first {
-                    None => first = Some(pidx),
-                    Some(prev) if prev != pidx => return true,
-                    Some(_) => {}
-                }
-            }
-        }
-    }
-    false
 }
 
 /// The spans of `spans` that have at least one byte missing from `staged`.
@@ -777,6 +739,8 @@ pub struct ScanMachine {
     /// Caches `None` too so non-probeable needles fall back immediately on subsequent RGs.
     /// NEVER printed in `Debug` (keys contain search needle bytes).
     cr01_plan_cache: HashMap<Cr01PlanCacheKey, Option<Arc<Cr01PackPlan>>>,
+    #[cfg(all(test, feature = "write"))]
+    cr01_plan_runs: usize,
 }
 
 impl fmt::Debug for ScanMachine {
@@ -1155,7 +1119,28 @@ impl ScanMachine {
             map_projections: map_projections_req,
             rollback_budget_to: None,
             cr01_plan_cache: HashMap::new(),
+            #[cfg(all(test, feature = "write"))]
+            cr01_plan_runs: 0,
         })
+    }
+
+    #[cfg(all(test, feature = "write"))]
+    pub(super) fn cr01_plan_runs(&self) -> usize {
+        self.cr01_plan_runs
+    }
+
+    #[cfg(all(test, feature = "write"))]
+    pub(super) fn cr01_cached_is_none(
+        &self,
+        pack_id: [u8; 16],
+        needle: &[u8],
+        case_insensitive: bool,
+    ) -> bool {
+        matches!(
+            self.cr01_plan_cache
+                .get(&(pack_id, needle.to_vec(), case_insensitive)),
+            Some(None)
+        )
     }
 
     /// The projected schema of the batches this machine yields.
@@ -3595,6 +3580,10 @@ impl ScanMachine {
         let Some((_, pack)) = self.staged_packs.get_open(pack_id) else {
             return Err(FormatError::MissingPack { pack_id });
         };
+        #[cfg(all(test, feature = "write"))]
+        {
+            self.cr01_plan_runs += 1;
+        }
         let stepper = Cr01PackPlanStepper::new(
             key.1.clone(),
             key.2,
@@ -3992,11 +3981,9 @@ impl ScanMachine {
                         };
                         continue;
                     }
-                    if any_row_spans_multiple_packs(&b.refs, &b.active_chunk_rows, &b.pack_idxs) {
-                        b.pack_pos = 0;
-                        b.stage = BatchStage::Packs;
-                        continue;
-                    }
+                    // `decode_payload_refs` enforces single-`pack_idx`-per-row, so lockstep
+                    // multi-pack evaluation is always disjoint and strictly preserves
+                    // `machine_gets <= reference_gets`.
                     let surviving_ids: Vec<[u8; 16]> = b
                         .pack_idxs
                         .iter()
@@ -4157,137 +4144,6 @@ impl ScanMachine {
                             BatchStage::Done
                         };
                     }
-                }
-                BatchStage::Packs => {
-                    check_cancel(cancel)?;
-                    if b.pack_pos >= b.pack_idxs.len() {
-                        b.stage = if b.has_l0 {
-                            BatchStage::L0
-                        } else {
-                            BatchStage::Done
-                        };
-                        continue;
-                    }
-                    let pack_idx = b.pack_idxs[b.pack_pos];
-                    let pack_id = self.pack_id_of(pack_idx)?;
-                    if b.stepper.is_none() {
-                        if let Some(hint) = self.meta.schema_meta.pack_hints.get(pack_idx as usize)
-                            && pack_hint_short_circuits_all(hint, &b.needle, b.case_insensitive)
-                        {
-                            let pack_chunk_count = hint.chunk_count as usize;
-                            let no_edges = !hint.has_edges;
-                            for (m, refs) in b.refs.iter().enumerate() {
-                                let Some(rows) = b.active_chunk_rows.get(m) else {
-                                    continue;
-                                };
-                                validate_pack_refs_against_bounds(
-                                    refs,
-                                    rows,
-                                    pack_idx,
-                                    pack_chunk_count,
-                                    no_edges,
-                                )?;
-                            }
-                            b.pack_pos += 1;
-                            continue;
-                        }
-                        if self.ensure_pack_open(pack_id)? {
-                            return Ok(None);
-                        }
-                        // The reference `pack_short_circuits_all` pre-check (Q1, option B).
-                        let Some((_, pack)) = self.staged_packs.get_open(pack_id) else {
-                            return Err(FormatError::MissingPack { pack_id });
-                        };
-                        if postscript_can_short_circuit_needle(
-                            pack.postscript(),
-                            &b.needle,
-                            b.case_insensitive,
-                        ) && self.stage_trigram(pack_id)?
-                        {
-                            return Ok(None);
-                        }
-                        if pack_short_circuits_all(&pack, &b.needle, b.case_insensitive)? {
-                            let pack_chunk_count = pack.toc().chunks.len();
-                            let no_edges = pack.postscript().edge_table_len == 0;
-                            for (m, refs) in b.refs.iter().enumerate() {
-                                let Some(rows) = b.active_chunk_rows.get(m) else {
-                                    continue;
-                                };
-                                validate_pack_refs_against_bounds(
-                                    refs,
-                                    rows,
-                                    pack_idx,
-                                    pack_chunk_count,
-                                    no_edges,
-                                )?;
-                            }
-                            b.pack_pos += 1;
-                            continue;
-                        }
-                        let multi_pack = b.pack_idxs.len() > 1;
-                        let rows: Vec<Arc<Vec<usize>>> = if !multi_pack || b.pack_pos == 0 {
-                            b.active_chunk_rows.clone()
-                        } else {
-                            b.active_chunk_rows
-                                .iter()
-                                .enumerate()
-                                .map(|(m, rows)| {
-                                    let kept: Vec<usize> = rows
-                                        .iter()
-                                        .copied()
-                                        .filter(|&r| !b.results[m].get(r))
-                                        .collect();
-                                    Arc::new(kept)
-                                })
-                                .collect()
-                        };
-                        b.stepper = Some(PackRowSearchStepper::new(
-                            b.refs.clone(),
-                            rows,
-                            pack_idx,
-                            b.needle.clone(),
-                            b.case_insensitive,
-                            self.read_threads,
-                            self.is_remote,
-                            pack.retained_tail_start(),
-                        ));
-                    }
-                    let Some((staged, pack)) = self.staged_packs.get_open(pack_id) else {
-                        return Err(FormatError::MissingPack { pack_id });
-                    };
-                    let Some(stepper) = b.stepper.as_mut() else {
-                        return Err(FormatError::Corrupt {
-                            reason: "pack row search stepper missing",
-                        });
-                    };
-                    loop {
-                        let retain = b.retain.then_some((pack_id, ctx.retained));
-                        match stepper.step(&pack, retain, cancel)? {
-                            PackSearchWave::NeedRanges(spans) => {
-                                if let Some(p) = self.pack_spans_wave(pack_id, &spans)? {
-                                    self.pending = Some(p);
-                                    return Ok(None);
-                                }
-                                let bufs = staged.read_ranges(&spans)?;
-                                stepper.feed(bufs)?;
-                            }
-                            PackSearchWave::Done => break,
-                        }
-                    }
-                    let Some(done) = b.stepper.take() else {
-                        return Err(FormatError::Corrupt {
-                            reason: "pack row search stepper missing",
-                        });
-                    };
-                    for (m, bm) in done.into_bitmaps().into_iter().enumerate() {
-                        let Some(target) = b.results.get_mut(m) else {
-                            continue;
-                        };
-                        for bit in bm.iter_ones() {
-                            let _ = target.set(bit, true);
-                        }
-                    }
-                    b.pack_pos += 1;
                 }
             }
         }
