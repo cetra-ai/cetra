@@ -6,7 +6,18 @@ import Section from "../marketing/components/Section.astro";
 import SectionHeading from "../marketing/components/SectionHeading.astro";
 import { SELF_HOSTED } from "../marketing/data/pricing.mjs";
 import MarketingLayout from "../marketing/layouts/MarketingLayout.astro";
+import { breadcrumbSchema, webPageSchema } from "../marketing/lib/seo.mjs";
 import { CONTACT_EMAIL, INSTALL_COMMANDS } from "../marketing/site";
+
+const description =
+  "Run cetra on one machine: one binary, Docker or Helm. What it needs, how to upgrade and back up, and what a licence adds.";
+const jsonLd = [
+  webPageSchema({ name: "Self-hosting · cetra", description, path: "/self-hosting/" }),
+  breadcrumbSchema([
+    { name: "Home", path: "/" },
+    { name: "Self-hosting", path: "/self-hosting/" },
+  ]),
+];
 
 const needs = [
   {
@@ -21,8 +32,9 @@ const needs = [
 
 <MarketingLayout
   title="Self-hosting"
-  description="Run cetra on one machine: one binary, Docker or Helm. What it needs, how to upgrade and back up, and what a licence adds."
+  description={description}
   route="/self-hosting/"
+  jsonLd={jsonLd}
 >
   <Section tone="ink" labelledby="sh-hero-title">
     <SectionHeading

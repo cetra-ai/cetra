@@ -19,6 +19,7 @@ import {
 } from "../../marketing/data/benchmarks.mjs";
 import { formatDate } from "../../marketing/data/compare.mjs";
 import MarketingLayout from "../../marketing/layouts/MarketingLayout.astro";
+import { breadcrumbSchema, webPageSchema } from "../../marketing/lib/seo.mjs";
 
 const b = loadBenchmarks();
 const headline = b.headline.map((id) => findResult(b, id));
@@ -309,12 +310,22 @@ const tones = ["ink", "raised"] as const;
 const setupTone = tones[b.groups.length % 2];
 
 const heroProfilesJson = JSON.stringify(HERO_PROFILES);
+const description =
+  "cetra against Langfuse, Laminar and Phoenix on the same machine with the same traces: ingest, search, browsing, memory, disk and start-up.";
+const jsonLd = [
+  webPageSchema({ name: "Benchmarks · cetra", description, path: "/benchmarks/" }),
+  breadcrumbSchema([
+    { name: "Home", path: "/" },
+    { name: "Benchmarks", path: "/benchmarks/" },
+  ]),
+];
 ---
 
 <MarketingLayout
   title="Benchmarks"
-  description="cetra against Langfuse, Laminar and Phoenix on the same machine with the same traces: ingest, search, browsing, memory, disk and start-up."
+  description={description}
   route="/benchmarks/"
+  jsonLd={jsonLd}
 >
   <div class="bench-page" data-bench-page>
     <Section tone="teal" pad="md" labelledby="bench-hero-title">

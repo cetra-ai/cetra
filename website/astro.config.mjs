@@ -30,6 +30,8 @@ export default defineConfig({
       ],
       customCss: ["./src/styles/custom.css"],
       components: {
+        // Docs SEO titles, default OG image, and JSON-LD structured data.
+        Head: "./src/components/Head.astro",
         // "On this page" as wide as the left sidebar (Starlight's grows with the window).
         TwoColumnContent: "./src/components/TwoColumnContent.astro",
         // Title actions: copy or view the page as Markdown (D-AO-12).

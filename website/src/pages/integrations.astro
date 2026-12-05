@@ -12,6 +12,7 @@ import {
 import ClosingCta from "../marketing/home/ClosingCta.astro";
 import MarketingLayout from "../marketing/layouts/MarketingLayout.astro";
 import { LANGUAGE_FILTERS } from "../marketing/lib/integrations-filter.mjs";
+import { breadcrumbSchema, webPageSchema } from "../marketing/lib/seo.mjs";
 
 const allItems = loadIntegrations();
 const items = allItems.filter((item) => item.group !== MIGRATING_GROUP);
@@ -159,12 +160,22 @@ const migrationFilterData = JSON.stringify(
     languages,
   })),
 ).replaceAll("<", "\\u003c");
+const description =
+  "The frameworks, providers and instrumentation libraries cetra works with, over OpenTelemetry.";
+const jsonLd = [
+  webPageSchema({ name: "Integrations · cetra", description, path: "/integrations/" }),
+  breadcrumbSchema([
+    { name: "Home", path: "/" },
+    { name: "Integrations", path: "/integrations/" },
+  ]),
+];
 ---
 
 <MarketingLayout
   title="Integrations"
-  description="The frameworks, providers and instrumentation libraries cetra works with, over OpenTelemetry."
+  description={description}
   route="/integrations/"
+  jsonLd={jsonLd}
 >
   <div class="integrations-hero">
     <Section tone="ink" pad="md" labelledby="integrations-title">

@@ -3,22 +3,40 @@ import Button from "../marketing/components/Button.astro";
 import Section from "../marketing/components/Section.astro";
 import SectionHeading from "../marketing/components/SectionHeading.astro";
 import Tabs from "../marketing/components/Tabs.astro";
+import { PRICING_FAQ } from "../marketing/data/faq.mjs";
 import { CLOUD_COLUMNS, groupsFor, SELF_HOSTED_COLUMNS } from "../marketing/data/features.mjs";
-import { formatMoney, SELF_HOSTED, TEAMS_ADDON } from "../marketing/data/pricing.mjs";
+import { formatMoney, PLANS, SELF_HOSTED, TEAMS_ADDON } from "../marketing/data/pricing.mjs";
 import ClosingCta from "../marketing/home/ClosingCta.astro";
 import MarketingLayout from "../marketing/layouts/MarketingLayout.astro";
+import {
+  breadcrumbSchema,
+  faqPageSchema,
+  softwareApplicationSchema,
+} from "../marketing/lib/seo.mjs";
 import Calculator from "../marketing/pricing/Calculator.astro";
 import FeatureTable from "../marketing/pricing/FeatureTable.astro";
 import PlanCards from "../marketing/pricing/PlanCards.astro";
 import Price from "../marketing/pricing/Price.astro";
 import PricingFaq from "../marketing/pricing/PricingFaq.astro";
 import { CONTACT_EMAIL } from "../marketing/site";
+
+const description =
+  "cetra Cloud plans from free to Pro, and free self-hosting with no limits. Pay for spans and scores, with a spend cap.";
+const jsonLd = [
+  softwareApplicationSchema({ plans: PLANS }),
+  faqPageSchema(PRICING_FAQ),
+  breadcrumbSchema([
+    { name: "Home", path: "/" },
+    { name: "Pricing", path: "/pricing/" },
+  ]),
+];
 ---
 
 <MarketingLayout
   title="Pricing"
-  description="cetra Cloud plans from free to Pro, and free self-hosting with no limits. Pay for spans and scores, with a spend cap."
+  description={description}
   route="/pricing/"
+  jsonLd={jsonLd}
 >
   <div class="pricing-hero">
     <Section tone="ink" pad="md" labelledby="pricing-title">

@@ -4,7 +4,18 @@ import Card from "../marketing/components/Card.astro";
 import Section from "../marketing/components/Section.astro";
 import SectionHeading from "../marketing/components/SectionHeading.astro";
 import MarketingLayout from "../marketing/layouts/MarketingLayout.astro";
+import { breadcrumbSchema, webPageSchema } from "../marketing/lib/seo.mjs";
 import { CONTACT_EMAIL } from "../marketing/site";
+
+const description =
+  "Where cetra keeps your data, how it is protected, and how deletion and retention work, for self-hosted cetra and cetra Cloud.";
+const jsonLd = [
+  webPageSchema({ name: "Security · cetra", description, path: "/security/" }),
+  breadcrumbSchema([
+    { name: "Home", path: "/" },
+    { name: "Security", path: "/security/" },
+  ]),
+];
 
 const protections = [
   "Passwords hashed with Argon2id",
@@ -20,8 +31,9 @@ const protections = [
 
 <MarketingLayout
   title="Security"
-  description="Where cetra keeps your data, how it is protected, and how deletion and retention work, for self-hosted cetra and cetra Cloud."
+  description={description}
   route="/security/"
+  jsonLd={jsonLd}
 >
   <Section tone="ink" labelledby="sec-hero-title">
     <SectionHeading
