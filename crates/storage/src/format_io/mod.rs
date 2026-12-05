@@ -806,16 +806,22 @@ pub(crate) async fn read_time_column(
                     handle.clone(),
                     CancelToken::new(),
                 )?;
-                let meta = Arc::new(CetraFileMeta::read_from_with_hint(
+                let (meta, tail_start, tail) = CetraFileMeta::read_from_with_hint_and_tail(
                     rr.as_ref(),
                     Some(file.footer_size),
-                )?);
+                )?;
+                let meta = Arc::new(meta);
                 let col_idx = meta.schema_meta.schema.index_of(&column).ok_or(
                     FormatError::SchemaMismatch {
                         reason: "time column missing from statam file",
                     },
                 )?;
-                let reader = Arc::new(CetraReader::open_with_shared_meta(rr, meta, None)?);
+                let reader = Arc::new(CetraReader::open_with_shared_meta_and_tail(
+                    rr,
+                    meta,
+                    None,
+                    Some((tail_start, tail)),
+                )?);
                 let mut iter = reader.scan_iter(ScanRequest {
                     projection: Some(vec![col_idx]),
                     read_threads: 1,
@@ -879,10 +885,9 @@ pub(crate) async fn read_trace_anchors(
     run_blocking_io(handle.clone(), move || {
         let res: Result<Vec<Batch>, FormatError> = guard_sync(|| {
             let rr = open_range_reader(&io, &path, size, handle.clone(), CancelToken::new())?;
-            let meta = Arc::new(CetraFileMeta::read_from_with_hint(
-                rr.as_ref(),
-                Some(footer_size),
-            )?);
+            let (meta, tail_start, tail) =
+                CetraFileMeta::read_from_with_hint_and_tail(rr.as_ref(), Some(footer_size))?;
+            let meta = Arc::new(meta);
             let schema = &meta.schema_meta.schema;
             let mut proj = Vec::with_capacity(4);
             for name in [
@@ -896,7 +901,12 @@ pub(crate) async fn read_trace_anchors(
                 })?;
                 proj.push(idx);
             }
-            let reader = Arc::new(CetraReader::open_with_shared_meta(rr, meta, None)?);
+            let reader = Arc::new(CetraReader::open_with_shared_meta_and_tail(
+                rr,
+                meta,
+                None,
+                Some((tail_start, tail)),
+            )?);
             let mut iter = reader.scan_iter(ScanRequest {
                 projection: Some(proj),
                 predicates: vec![Predicate::new(

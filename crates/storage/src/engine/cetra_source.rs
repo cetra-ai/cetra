@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 
+use bytes::Bytes;
 use cetra_column::{
     Batch, CancelToken, Column, ColumnError, DataType, Field, FlatColumn, FlatData, Reservation,
     ScalarValue, Schema, Selection,
@@ -18,9 +19,9 @@ use cetra_format::format::BLOCK_FLAG_HAS_NAN;
 use cetra_format::simd::bloom::BloomIndex;
 use cetra_format::{
     BlockEntry, CetraFileMeta, CetraReader, CetraScanIter, ChunkPackReader, CoalesceMode,
-    FilterExpr, FormatError, IdLookup, LocalityGroup, MapReadMode, PackResolver, PackToc,
-    Predicate, RangeReader, ScanRequest, SubstringQuery, TaskExecutor, TimeRange, ZonePred,
-    ZoneValue, cetra_bloom_hash, zone_map_may_match,
+    ExternalPackHint, FilterExpr, FormatError, IdLookup, LocalityGroup, MapReadMode, PackResolver,
+    PackToc, Predicate, RangeReader, ScanRequest, SubstringQuery, TaskExecutor, TimeRange,
+    ZonePred, ZoneValue, cetra_bloom_hash, pack_open_tail_hint, zone_map_may_match,
 };
 use cetra_query::exec::source::collect_expr_map_projections;
 use cetra_query::exec::{
@@ -488,16 +489,16 @@ impl CetraSource {
         )
         .map_err(|e| map_statam_err(&self.suspects, file.id, e))?;
 
-        let meta = if let Some(cached) = self.metadata_cache.get_cetra(file.id) {
-            cached
+        let (meta, tail) = if let Some(cached) = self.metadata_cache.get_cetra(file.id) {
+            (cached, None)
         } else {
-            let loaded = guard_sync(|| {
-                CetraFileMeta::read_from_with_hint(rr.as_ref(), Some(file.footer_size))
+            let (loaded, tail_start, tail) = guard_sync(|| {
+                CetraFileMeta::read_from_with_hint_and_tail(rr.as_ref(), Some(file.footer_size))
             })
             .map_err(|e| map_statam_err(&self.suspects, file.id, e))?;
             let meta = Arc::new(loaded);
             self.metadata_cache.insert_cetra(file.id, Arc::clone(&meta));
-            meta
+            (meta, Some((tail_start, tail)))
         };
         let _refresh_guard = ActiveWeightsGuard {
             cache: &self.metadata_cache,
@@ -543,6 +544,7 @@ impl CetraSource {
         let packs: Option<Arc<dyn PackResolver>> = file.pack.as_ref().map(|pack| {
             Arc::new(SingleFilePackResolver {
                 pack: pack.clone(),
+                pack_hint: meta.pack_hint(pack.id).cloned(),
                 io: self.io.clone(),
                 metadata_cache: Arc::clone(&self.metadata_cache),
                 runtime: self.runtime.clone(),
@@ -550,9 +552,10 @@ impl CetraSource {
             }) as Arc<dyn PackResolver>
         });
 
-        let mut reader =
-            guard_sync(|| CetraReader::open_with_shared_meta(rr, Arc::clone(&meta), packs))
-                .map_err(|e| map_statam_err(&self.suspects, file.id, e))?;
+        let mut reader = guard_sync(|| {
+            CetraReader::open_with_shared_meta_and_tail(rr, Arc::clone(&meta), packs, tail)
+        })
+        .map_err(|e| map_statam_err(&self.suspects, file.id, e))?;
         if let Some(exec) = executor {
             reader = reader.with_executor(exec);
         }
@@ -1042,8 +1045,13 @@ pub(super) fn map_statam_err(suspects: &Suspects, file_id: FileId, err: FormatEr
     }
 }
 
-/// Cached Statam file metadata paired with an optional already-opened `RangeReader` on miss.
-pub(super) type LoadedStatamMeta = (Arc<CetraFileMeta>, Option<Arc<dyn RangeReader>>);
+/// Cached Statam file metadata paired with an optional already-opened `RangeReader` and
+/// cold-open tail suffix `(tail_start, tail)` on cache miss.
+pub(super) type LoadedStatamMeta = (
+    Arc<CetraFileMeta>,
+    Option<Arc<dyn RangeReader>>,
+    Option<(u64, Bytes)>,
+);
 
 /// Loads Statam footer metadata from `metadata_cache`, opening a `RangeReader` only on a cache
 /// miss and returning it so callers can reuse the reader without a second open.
@@ -1056,16 +1064,17 @@ pub(super) fn load_cached_statam_meta(
     cancel: &CancelToken,
 ) -> Result<LoadedStatamMeta, QueryError> {
     if let Some(cached) = metadata_cache.get_cetra(file.id) {
-        return Ok((cached, None));
+        return Ok((cached, None, None));
     }
     let rr = open_range_reader(io, &file.path, file.size, runtime.clone(), cancel.clone())
         .map_err(|e| map_statam_err(suspects, file.id, e))?;
-    let loaded =
-        guard_sync(|| CetraFileMeta::read_from_with_hint(rr.as_ref(), Some(file.footer_size)))
-            .map_err(|e| map_statam_err(suspects, file.id, e))?;
+    let (loaded, tail_start, tail) = guard_sync(|| {
+        CetraFileMeta::read_from_with_hint_and_tail(rr.as_ref(), Some(file.footer_size))
+    })
+    .map_err(|e| map_statam_err(suspects, file.id, e))?;
     let meta = Arc::new(loaded);
     metadata_cache.insert_cetra(file.id, Arc::clone(&meta));
-    Ok((meta, Some(rr)))
+    Ok((meta, Some(rr), Some((tail_start, tail))))
 }
 
 impl ScanSource for CetraSource {
@@ -2712,6 +2721,7 @@ fn time_expr_always_true_on_interval(
 /// caching its decoded [`PackToc`] in [`MetadataCache`].
 struct SingleFilePackResolver {
     pack: PackMeta,
+    pack_hint: Option<ExternalPackHint>,
     io: StorageIo,
     metadata_cache: Arc<MetadataCache>,
     runtime: tokio::runtime::Handle,
@@ -2730,15 +2740,26 @@ impl PackResolver for SingleFilePackResolver {
             self.runtime.clone(),
             self.cancel.clone(),
         )?;
-        let toc = if let Some(cached) = self.metadata_cache.get_pack(pack_id) {
-            cached
-        } else {
-            let (toc, _retained) =
-                PackToc::read_from_with_hint(rr.as_ref(), Some(self.pack.toc_size))?;
+        if let Some(cached) = self.metadata_cache.get_pack(pack_id) {
+            return Ok(Arc::new(ChunkPackReader::open_with_toc(rr, cached)?));
+        }
+        // Zero-GET hydration when `M6a` inline_toc is present in ExternalPackHint:
+        if let Some(ref hint) = self.pack_hint
+            && rr.file_len() == hint.file_len
+            && let Some(toc) = PackToc::from_external_hint(pack_id, hint)?
+        {
             self.metadata_cache.insert_pack(pack_id, Arc::clone(&toc));
-            toc
-        };
-        let reader = ChunkPackReader::open_with_toc(rr, toc)?;
+            return Ok(Arc::new(ChunkPackReader::open_with_toc(rr, toc)?));
+        }
+        let tail_hint = pack_open_tail_hint(
+            rr.file_len(),
+            rr.is_remote(),
+            self.pack_hint.as_ref(),
+            Some(self.pack.toc_size),
+        );
+        let reader = ChunkPackReader::open_with_tail_hint(rr, tail_hint)?;
+        self.metadata_cache
+            .insert_pack(pack_id, Arc::clone(reader.toc_arc()));
         Ok(Arc::new(reader))
     }
 
@@ -3034,7 +3055,7 @@ impl StatamPartitionStream {
                 }));
             }
 
-            let (meta, maybe_rr) = load_cached_statam_meta(
+            let (meta, maybe_rr, tail) = load_cached_statam_meta(
                 &self.io,
                 &file,
                 &self.metadata_cache,
@@ -3254,6 +3275,7 @@ impl StatamPartitionStream {
             let packs: Option<Arc<dyn PackResolver>> = file.pack.as_ref().map(|pack| {
                 Arc::new(SingleFilePackResolver {
                     pack: pack.clone(),
+                    pack_hint: meta.pack_hint(pack.id).cloned(),
                     io: self.io.clone(),
                     metadata_cache: Arc::clone(&self.metadata_cache),
                     runtime: self.runtime.clone(),
@@ -3262,8 +3284,10 @@ impl StatamPartitionStream {
             });
 
             let reader = Arc::new(
-                guard_sync(|| CetraReader::open_with_shared_meta(rr, Arc::clone(&meta), packs))
-                    .map_err(|e| map_statam_err(&self.suspects, file.id, e))?,
+                guard_sync(|| {
+                    CetraReader::open_with_shared_meta_and_tail(rr, Arc::clone(&meta), packs, tail)
+                })
+                .map_err(|e| map_statam_err(&self.suspects, file.id, e))?,
             );
 
             // M3.5.2: Exact `sort_desc_hint` and `req.limit` rules — now unlocked whenever
@@ -3599,10 +3623,10 @@ pub(crate) mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::io::Cursor;
     use std::path::PathBuf;
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use bytes::Bytes;
+    use async_trait::async_trait;
     use cetra_column::{Batch, CancelToken, DataType, GlobalPool, ScalarValue, Schema};
     use cetra_core::ids::ProjectId;
     use cetra_core::schema::{scores, spans, traces};
@@ -6790,5 +6814,329 @@ pub(crate) mod tests {
             got_names,
             vec!["mb1-row5", "mb1-row6", "mb1-row7", "mb1-row8", "mb1-row9"]
         );
+    }
+
+    #[derive(Debug)]
+    struct PathCountingStore {
+        inner: Arc<InMemory>,
+        get_ranges_by_path: Mutex<BTreeMap<String, Vec<Option<std::ops::Range<u64>>>>>,
+    }
+
+    impl PathCountingStore {
+        fn new(inner: Arc<InMemory>) -> Self {
+            Self {
+                inner,
+                get_ranges_by_path: Mutex::new(BTreeMap::new()),
+            }
+        }
+
+        fn count_for(&self, path: &str) -> usize {
+            self.get_ranges_by_path
+                .lock()
+                .unwrap()
+                .get(path)
+                .map_or(0, Vec::len)
+        }
+
+        fn ranges_for(&self, path: &str) -> Vec<Option<std::ops::Range<u64>>> {
+            self.get_ranges_by_path
+                .lock()
+                .unwrap()
+                .get(path)
+                .cloned()
+                .unwrap_or_default()
+        }
+
+        fn clear_counts(&self) {
+            self.get_ranges_by_path.lock().unwrap().clear();
+        }
+    }
+
+    impl fmt::Display for PathCountingStore {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "PathCountingStore")
+        }
+    }
+
+    #[async_trait]
+    impl ObjectStore for PathCountingStore {
+        async fn put_opts(
+            &self,
+            location: &ObjectPath,
+            payload: PutPayload,
+            opts: object_store::PutOptions,
+        ) -> object_store::Result<object_store::PutResult> {
+            self.inner.put_opts(location, payload, opts).await
+        }
+
+        async fn put_multipart_opts(
+            &self,
+            location: &ObjectPath,
+            opts: object_store::PutMultipartOptions,
+        ) -> object_store::Result<Box<dyn object_store::MultipartUpload>> {
+            self.inner.put_multipart_opts(location, opts).await
+        }
+
+        async fn get_opts(
+            &self,
+            location: &ObjectPath,
+            options: object_store::GetOptions,
+        ) -> object_store::Result<object_store::GetResult> {
+            if !options.head {
+                let bounded = match &options.range {
+                    Some(object_store::GetRange::Bounded(r)) => Some(r.clone()),
+                    _ => None,
+                };
+                self.get_ranges_by_path
+                    .lock()
+                    .unwrap()
+                    .entry(location.to_string())
+                    .or_default()
+                    .push(bounded);
+            }
+            self.inner.get_opts(location, options).await
+        }
+
+        async fn get_ranges(
+            &self,
+            location: &ObjectPath,
+            ranges: &[std::ops::Range<u64>],
+        ) -> object_store::Result<Vec<Bytes>> {
+            self.inner.get_ranges(location, ranges).await
+        }
+
+        fn delete_stream(
+            &self,
+            locations: futures::stream::BoxStream<'static, object_store::Result<ObjectPath>>,
+        ) -> futures::stream::BoxStream<'static, object_store::Result<ObjectPath>> {
+            self.inner.delete_stream(locations)
+        }
+
+        fn list(
+            &self,
+            prefix: Option<&ObjectPath>,
+        ) -> futures::stream::BoxStream<'static, object_store::Result<object_store::ObjectMeta>>
+        {
+            self.inner.list(prefix)
+        }
+
+        async fn list_with_delimiter(
+            &self,
+            prefix: Option<&ObjectPath>,
+        ) -> object_store::Result<object_store::ListResult> {
+            self.inner.list_with_delimiter(prefix).await
+        }
+
+        async fn copy_opts(
+            &self,
+            from: &ObjectPath,
+            to: &ObjectPath,
+            options: object_store::CopyOptions,
+        ) -> object_store::Result<()> {
+            self.inner.copy_opts(from, to, options).await
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn remote_cold_open_retains_cetra_and_pack_tails_eliminating_re_reads() {
+        let inner = Arc::new(InMemory::new());
+        let needle = "m7_unique_tail_needle";
+        let mut rows = Vec::with_capacity(24);
+        for i in 0..24_u16 {
+            let mut s = span_row(i + 1, 0, ns(5, 10 + i64::from(i)), ns(5, 11 + i64::from(i)));
+            s.name = format!("span-{i:02}");
+            let input_pad = format!("in-{i:02}-{}", "a".repeat(1200));
+            s.input = Some(input_pad);
+            if i == 3 || i == 17 {
+                s.output = Some(format!(
+                    "out-{i:02}-{}-{needle}-{}",
+                    "b".repeat(600),
+                    "c".repeat(600)
+                ));
+            } else {
+                s.output = Some(format!("out-{i:02}-{}", "d".repeat(1200)));
+            }
+            rows.push(s);
+        }
+        let batch = span_rows(&rows);
+        let write_store: Arc<dyn ObjectStore> = Arc::clone(&inner) as Arc<dyn ObjectStore>;
+        let file = put_l1_spans_with_pack(&write_store, day(5), &batch).await;
+        let pack = file.pack.as_ref().expect("L1 spans must emit sibling pack");
+        assert!(
+            file.size < 192 * 1024,
+            "expected small .cetra file (< 192 KiB), got {}",
+            file.size
+        );
+        assert!(
+            pack.size < 1024 * 1024,
+            "expected small .ctpk pack (< 1 MiB), got {}",
+            pack.size
+        );
+
+        let counting = Arc::new(PathCountingStore::new(Arc::clone(&inner)));
+        let io = StorageIo::from_remote_store(Arc::clone(&counting) as Arc<dyn ObjectStore>);
+        assert!(!io.has_read_cache());
+
+        let schema = FileTable::Spans.column_schema();
+        let name_idx = schema.index_of(spans::NAME).unwrap();
+        let out_idx = schema.index_of(spans::OUTPUT).unwrap();
+
+        let like_output = Expr::Like {
+            expr: Box::new(Expr::Column {
+                index: out_idx,
+                name: spans::OUTPUT.to_owned(),
+                data_type: DataType::Utf8,
+            }),
+            pattern: Box::new(Expr::Literal(ScalarValue::Utf8(format!("%{needle}%")))),
+            escape: Some('\\'),
+            case_insensitive: false,
+            negated: false,
+        };
+        let spec = ScanSpec {
+            projection: Some(vec![name_idx]),
+            filters: vec![like_output],
+            substrings: vec![vec![SubstringHint {
+                column: spans::OUTPUT.to_owned(),
+                needle: needle.to_owned(),
+                case_insensitive: false,
+            }]],
+            ..ScanSpec::default()
+        };
+
+        let collect_names = |batches: &[Batch]| -> Vec<String> {
+            let mut names = Vec::new();
+            for b in batches {
+                for r in b.selection().to_indices(b.raw_len()).unwrap() {
+                    let ScalarValue::Utf8(s) = b.column(0).unwrap().get_scalar(r as usize).unwrap()
+                    else {
+                        panic!("expected Utf8 span name");
+                    };
+                    names.push(s);
+                }
+            }
+            names.sort();
+            names
+        };
+
+        // 1. Cold substring scan on empty MetadataCache: 1 GET on .cetra, 1 GET on .ctpk.
+        let cache = Arc::new(MetadataCache::new(4 * 1024 * 1024));
+        let source = CetraSource::new(
+            io.clone(),
+            FileTable::Spans,
+            Arc::clone(&schema),
+            vec![Arc::clone(&file)],
+            Arc::from([]),
+            Arc::clone(&cache),
+            Suspects::new(Arc::new(VerifyQueue::default())),
+            tokio::runtime::Handle::current(),
+        );
+        let ctx = make_exec_ctx(64 * 1024 * 1024, CancelToken::new());
+
+        let cold_batches = drain_source(&source, &spec, &ctx).unwrap();
+        let cold_names = collect_names(&cold_batches);
+        assert_eq!(cold_names, vec!["span-03".to_owned(), "span-17".to_owned()]);
+
+        let cached_meta = cache
+            .get_cetra(file.id)
+            .expect("cold scan must populate MetadataCache for .cetra");
+        let hint = cached_meta
+            .pack_hint(pack.id)
+            .expect("pack_hint must be present on L1 spans meta");
+        assert!(hint.ts03_len > 0, "indexed pack must have ts03_len > 0");
+        assert!(
+            hint.inline_toc.is_none(),
+            "indexed pack must not carry inline_toc so ChunkPackReader::open_with_tail_hint runs"
+        );
+        assert!(
+            cache.get_pack(pack.id).is_some(),
+            "cold scan must populate MetadataCache for .ctpk"
+        );
+
+        assert_eq!(
+            counting.count_for(&file.path),
+            1,
+            "cold remote scan on <192 KiB .cetra must issue exactly 1 GET (0 data block re-reads)"
+        );
+        assert_eq!(
+            counting.count_for(&pack.path),
+            1,
+            "cold remote scan on <1 MiB .ctpk must issue exactly 1 GET (0 Dict/TS03/PB02/Frame re-reads)"
+        );
+
+        // 2. Cold take_rows projecting spans::OUTPUT on a fresh empty MetadataCache inside
+        //    spawn_blocking: 1 GET on .cetra, 1 GET on .ctpk.
+        counting.clear_counts();
+        let take_cache = Arc::new(MetadataCache::new(4 * 1024 * 1024));
+        let take_source = CetraSource::new(
+            io,
+            FileTable::Spans,
+            Arc::clone(&schema),
+            vec![Arc::clone(&file)],
+            Arc::from([]),
+            Arc::clone(&take_cache),
+            Suspects::new(Arc::new(VerifyQueue::default())),
+            tokio::runtime::Handle::current(),
+        );
+        let take_ctx = make_exec_ctx(64 * 1024 * 1024, CancelToken::new());
+        let take_batches = tokio::task::spawn_blocking(move || {
+            let mut take_res = take_ctx.pool.register("test_cold_take", false);
+            let out = take_source
+                .take_rows(&[(0, 3), (0, 17)], &[out_idx], &take_ctx, &mut take_res)
+                .unwrap();
+            drop(take_res);
+            out
+        })
+        .await
+        .unwrap();
+        let mut take_outputs = Vec::new();
+        for b in &take_batches {
+            for r in b.selection().to_indices(b.raw_len()).unwrap() {
+                let ScalarValue::Utf8(s) = b.column(0).unwrap().get_scalar(r as usize).unwrap()
+                else {
+                    panic!("expected Utf8 output column");
+                };
+                assert!(s.contains(needle));
+                take_outputs.push(s);
+            }
+        }
+        assert_eq!(take_outputs.len(), 2);
+        assert_eq!(
+            counting.count_for(&file.path),
+            1,
+            "cold remote take_rows on <192 KiB .cetra must issue exactly 1 GET"
+        );
+        assert_eq!(
+            counting.count_for(&pack.path),
+            1,
+            "cold remote take_rows on <1 MiB .ctpk must issue exactly 1 GET"
+        );
+
+        // 3. Second warm scan on the populated MetadataCache: hits cache, 0 .cetra tail re-open
+        //    GETs, and exact row parity.
+        counting.clear_counts();
+        let hits_before = cache.hits();
+        let misses_before = cache.misses();
+        let warm_batches = drain_source(&source, &spec, &ctx).unwrap();
+        let warm_names = collect_names(&warm_batches);
+        assert_eq!(warm_names, cold_names);
+        assert!(
+            cache.hits() >= hits_before + 2,
+            "warm scan must hit MetadataCache for both .cetra and .ctpk (before={hits_before}, after={})",
+            cache.hits()
+        );
+        assert_eq!(
+            cache.misses(),
+            misses_before,
+            "warm scan must not incur any MetadataCache misses"
+        );
+        for range in counting.ranges_for(&file.path) {
+            let r = range.expect("warm scan GETs on .cetra must be bounded ranges");
+            assert!(
+                r.end <= cached_meta.hot_tail_start,
+                "warm scan must not re-read .cetra Hot Tail [{}, {}): saw GET {r:?}",
+                cached_meta.hot_tail_start,
+                file.size
+            );
+        }
     }
 }
