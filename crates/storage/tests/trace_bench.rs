@@ -1337,6 +1337,7 @@ async fn run_benchmark(
             },
         ],
         breakdown: None,
+        bins: None,
     };
     let info = bench(|| async {
         let data = widget_query(

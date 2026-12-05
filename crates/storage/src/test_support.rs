@@ -591,6 +591,7 @@ pub(crate) async fn headline_kpis(
             },
         ],
         breakdown: None,
+        bins: None,
     };
     let data = widget_query(
         ctx,

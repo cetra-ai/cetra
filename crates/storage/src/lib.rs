@@ -89,17 +89,18 @@ pub use crate::read_cache::ReadCacheStats;
 pub use query_error::{InvalidQuery, Position, RunError};
 pub(crate) use reads::EngineContext;
 pub use reads::{
-    ACTIVITY_BUCKETS, Agg, AlertMeasure, AlertValue, AlertValueRequest, Breakdown, Bucket,
-    BucketWidth, DEFAULT_BREAKDOWN_LIMIT, ERROR_SPAN_COLUMNS, ERROR_TRACE_COUNT, ErrorSpansRequest,
-    ExperimentScore, ExperimentScoreMean, ExperimentTrace, FacetData, FacetField, FacetKind,
-    FacetValue, FacetView, FacetsRequest, FieldError, FilterDeletionRequest, FilteredTargets,
-    GroupBy, HISTOGRAM_BUCKETS, Histogram, HistogramBucket, LATEST_SCORE_COLUMNS, ListScope,
-    MAX_BREAKDOWN_LIMIT, MAX_COUNT_NAMES, MAX_ERROR_SPANS_PER_TRACE, MAX_EXPERIMENT_SCORES,
-    MAX_EXPERIMENT_TRACES, MAX_FACET_FIELDS, MAX_FACET_KEY, MAX_FACET_LIMIT, MAX_FACET_QUERY,
-    MAX_FILTER_DELETION_TRACES, MAX_MAP_KEY, MAX_MATCH_COUNT, MAX_MEAN_EXPERIMENTS, MAX_MEASURES,
-    MAX_PAGE, MAX_PROMPT_VERSIONS, MAX_REFRESH_IDS, MAX_REFRESH_SPANS_PER_TRACE, MAX_SESSION_TURNS,
-    MAX_TARGET_IDS, MAX_TRACE_SPANS, MAX_USER_METADATA_KEYS, MAX_USER_SESSIONS, MatchCountRequest,
-    Measure, Page, PromptMetricsRequest, PromptScoreMean, PromptVersionMetrics,
+    ACTIVITY_BUCKETS, Agg, AlertMeasure, AlertValue, AlertValueRequest, BinScale, Bins, Breakdown,
+    Bucket, BucketWidth, DEFAULT_BREAKDOWN_LIMIT, DEFAULT_HEATMAP_BINS, ERROR_SPAN_COLUMNS,
+    ERROR_TRACE_COUNT, ErrorSpansRequest, ExperimentScore, ExperimentScoreMean, ExperimentTrace,
+    FacetData, FacetField, FacetKind, FacetValue, FacetView, FacetsRequest, FieldError,
+    FilterDeletionRequest, FilteredTargets, GroupBy, HISTOGRAM_BUCKETS, HeatmapCell, Histogram,
+    HistogramBucket, LATEST_SCORE_COLUMNS, ListScope, MAX_BREAKDOWN_LIMIT, MAX_COUNT_NAMES,
+    MAX_ERROR_SPANS_PER_TRACE, MAX_EXPERIMENT_SCORES, MAX_EXPERIMENT_TRACES, MAX_FACET_FIELDS,
+    MAX_FACET_KEY, MAX_FACET_LIMIT, MAX_FACET_QUERY, MAX_FILTER_DELETION_TRACES, MAX_HEATMAP_BINS,
+    MAX_MAP_KEY, MAX_MATCH_COUNT, MAX_MEAN_EXPERIMENTS, MAX_MEASURES, MAX_PAGE,
+    MAX_PROMPT_VERSIONS, MAX_REFRESH_IDS, MAX_REFRESH_SPANS_PER_TRACE, MAX_SESSION_TURNS,
+    MAX_TARGET_IDS, MAX_TRACE_SPANS, MAX_USER_METADATA_KEYS, MAX_USER_SESSIONS, MIN_HEATMAP_BINS,
+    MatchCountRequest, Measure, Page, PromptMetricsRequest, PromptScoreMean, PromptVersionMetrics,
     SESSION_ERROR_TRACE_COUNT, SESSION_FIRST_INPUT_PREVIEW, SESSION_LAST_OUTPUT_PREVIEW,
     SPAN_LIST_COLUMNS, SPAN_REFRESH_COLUMNS, ScoreListRequest, ScoreNameCount,
     ScoreNameCountsRequest, ScoreTargets, SessionDetailData, SessionExtrasRequest,
@@ -115,8 +116,8 @@ pub use reads::{
     scores_by_id, session_detail, session_extras, session_ids_of_traces, session_list,
     session_targets, span_detail, span_list, span_refresh, span_targets, trace_detail, trace_list,
     trace_list_plan, trace_refresh, trace_spans, trace_targets, trace_totals, user_deletion_scope,
-    user_detail, user_extras, user_list, validate_expressions, validate_filter, validate_shape,
-    widget_query,
+    user_detail, user_extras, user_list, validate_expressions, validate_filter, validate_request,
+    validate_shape, widget_query,
 };
 pub use snapshot::CopyReport;
 pub use snapshot::{CatalogSnapshot, LiveObject};

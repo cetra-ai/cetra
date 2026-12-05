@@ -982,6 +982,7 @@ async fn run_query(
                     },
                 ],
                 breakdown: None,
+                bins: None,
             };
             widget_query(
                 &ctx,

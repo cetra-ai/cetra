@@ -1,5 +1,5 @@
-//! Native query engine implementation of `validate_shape`, `validate_expressions`,
-//! and `widget_query` (spec 05 § Dashboard queries).
+//! Native query engine implementation of `validate_shape`, `validate_request`,
+//! `validate_expressions`, and `widget_query` (spec 05 § Dashboard queries).
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
@@ -14,7 +14,9 @@ use cetra_query::exec::{
     PushOperator, ScanSource, ScanSpec, TimeRangeHint, collect_expr_map_projections,
     run_pipeline as exec_run_pipeline,
 };
-use cetra_query::{BinaryOp, CompiledFilter, Expr, FilterView, QueryError, UnaryOp};
+use cetra_query::{
+    BinaryOp, CastMode, CompiledFilter, Expr, FilterView, QueryError, ScalarFn, UnaryOp,
+};
 
 use crate::query_error::{InvalidQuery, RunError};
 use crate::reads::buckets::{BUCKET, Bucket, BucketWidth, bucket_expr, resolve as resolve_bucket};
@@ -44,6 +46,12 @@ pub const MAX_BREAKDOWN_LIMIT: usize = 20;
 pub const DEFAULT_BREAKDOWN_LIMIT: usize = 5;
 /// Longest map key of a `metadata['k']`-style field, in characters.
 pub const MAX_MAP_KEY: usize = 256;
+/// Minimum number of Y bins for a heatmap distribution query.
+pub const MIN_HEATMAP_BINS: usize = 4;
+/// Maximum number of Y bins for a heatmap distribution query.
+pub const MAX_HEATMAP_BINS: usize = 24;
+/// Default number of Y bins when omitted.
+pub const DEFAULT_HEATMAP_BINS: usize = 12;
 
 /// The view a widget query reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,7 +116,27 @@ pub struct Breakdown {
     pub other: bool,
 }
 
-/// A builder query: one source, its measures and an optional breakdown.
+/// Scale used to space heatmap Y-axis bins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinScale {
+    /// Logarithmic spacing (falls back to linear on non-positive ranges).
+    Log,
+    /// Linear spacing.
+    Linear,
+}
+
+/// Numeric Y-axis binning configuration for a distribution heatmap query.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bins {
+    /// Numeric field of `source` to bin on the Y axis.
+    pub field: String,
+    /// Number of Y bins (`4..=24`).
+    pub count: usize,
+    /// Bin spacing scale (`Log` or `Linear`).
+    pub scale: BinScale,
+}
+
+/// A builder query: one source, its measures and an optional breakdown or Y-axis bins.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WidgetQuery {
     /// The view the query reads.
@@ -119,6 +147,8 @@ pub struct WidgetQuery {
     pub measures: Vec<Measure>,
     /// The split, if any.
     pub breakdown: Option<Breakdown>,
+    /// Numeric Y-axis bins for a distribution heatmap (`None` for other shapes).
+    pub bins: Option<Bins>,
 }
 
 /// Column the rows of a series are split by, for the `group_by` request parameter.
@@ -168,6 +198,8 @@ pub enum Shape {
     Series,
     /// One value over `[from, to)`.
     Total,
+    /// Sparse 2D time × value-bin counts (`bins` required).
+    Heatmap,
 }
 
 /// A widget query to run over one window.
@@ -179,15 +211,15 @@ pub struct WidgetRequest<'a> {
     pub bucket: Bucket,
     /// The dashboard's filter, a traces expression. Blank means none.
     pub dashboard_filter: Option<&'a str>,
-    /// The dashboard's split. Ignored with a breakdown, and for scores.
+    /// The dashboard's split. Ignored with a breakdown, for scores, and for [`Shape::Heatmap`].
     pub group_by: Option<GroupBy>,
     /// Keep rows whose environment is the eval environment.
     pub include_eval: bool,
     /// Keep rows that belong to an experiment.
     pub include_experiments: bool,
-    /// The widget's source, filter, measures and breakdown.
+    /// The widget's source, filter, measures, breakdown and bins.
     pub query: &'a WidgetQuery,
-    /// One value per bucket, or one value over the window.
+    /// One value per bucket, one value over the window, or a sparse 2D distribution heatmap.
     pub shape: Shape,
     /// [`Shape::Total`] only: also compute the values over the previous range of the same
     /// length.
@@ -233,6 +265,17 @@ pub struct TotalRow {
     pub previous: Option<Vec<Option<f64>>>,
 }
 
+/// One non-empty cell of a distribution heatmap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeatmapCell {
+    /// Start of the time bucket, nanoseconds since Unix epoch UTC.
+    pub time: i64,
+    /// Zero-based Y-bin index (`0..y_edges.len() - 1`).
+    pub bin: usize,
+    /// Rows falling into this `(time, bin)` cell.
+    pub count: u64,
+}
+
 /// A widget answer.
 #[derive(Debug, Clone, PartialEq)]
 pub enum WidgetData {
@@ -250,6 +293,20 @@ pub enum WidgetData {
         /// The rows.
         rows: Vec<TotalRow>,
     },
+    /// Sparse 2D distribution heatmap answer.
+    Heatmap {
+        /// Width of each time bucket, in nanoseconds.
+        bucket_ns: i64,
+        /// Numeric field binned on the Y axis.
+        y_field: String,
+        /// Ascending bin boundaries (`B + 1` entries, strictly ascending for non-constant ranges,
+        /// `[v, v]` for constant distributions, or empty when no finite rows match).
+        y_edges: Vec<f64>,
+        /// True when outliers above `p99` are grouped into the final bin (`≥ y_edges[B - 1]`).
+        overflow: bool,
+        /// Non-zero `(time, bin, count)` cells sorted by `(time, bin)`.
+        cells: Vec<HeatmapCell>,
+    },
 }
 
 use crate::reads::ListScope;
@@ -259,9 +316,10 @@ const IDENTITY_FIELDS: [&str; 3] = [traces::TRACE_ID, traces::SESSION_ID, traces
 const GROUP_BY_LIMIT: usize = 20;
 const COST_FIELDS: [&str; 3] = [spans::COST_INPUT, spans::COST_OUTPUT, spans::COST_TOTAL];
 
-const ROWS: &str = "rows";
+pub(super) const ROWS: &str = "rows";
 const GROUP_INPUT: &str = "group_input";
 const GROUP_SLOT: &str = "group_slot";
+pub(super) const BIN_INPUT: &str = "bin_input";
 const DUMMY_ONE: &str = "_one";
 
 struct SourceFields {
@@ -391,15 +449,13 @@ fn field_error(path: impl Into<String>, message: &str) -> FieldError {
     }
 }
 
-/// Validates widget shape without touching storage, collecting all field errors in path order.
-pub fn validate_shape(query: &WidgetQuery) -> Result<(), WidgetError> {
+fn collect_shape_errors(query: &WidgetQuery, errors: &mut Vec<FieldError>) {
     let table = fields_of(query.source);
-    let mut errors = Vec::new();
     if !(1..=MAX_MEASURES).contains(&query.measures.len()) {
         errors.push(field_error("measures", "must have 1 to 6 measures"));
     }
     for (index, measure) in query.measures.iter().enumerate() {
-        check_measure(table, measure, index, &mut errors);
+        check_measure(table, measure, index, errors);
     }
     if let Some(breakdown) = &query.breakdown {
         if !is_breakdown(table, &breakdown.field) {
@@ -410,6 +466,79 @@ pub fn validate_shape(query: &WidgetQuery) -> Result<(), WidgetError> {
         }
         if !(1..=MAX_BREAKDOWN_LIMIT).contains(&breakdown.limit) {
             errors.push(field_error("breakdown.limit", "must be 1 to 20"));
+        }
+    }
+    if query.bins.is_some() && query.breakdown.is_some() {
+        errors.push(field_error("bins", "bins and breakdown cannot both be set"));
+    }
+    if let Some(bins) = &query.bins {
+        if !is_numeric(table, &bins.field) {
+            errors.push(field_error(
+                "bins.field",
+                "not a numeric field of this source",
+            ));
+        }
+        if !(MIN_HEATMAP_BINS..=MAX_HEATMAP_BINS).contains(&bins.count) {
+            errors.push(field_error("bins.count", "must be 4 to 24"));
+        }
+    }
+}
+
+/// Validates widget shape without touching storage, collecting all field errors in path order.
+pub fn validate_shape(query: &WidgetQuery) -> Result<(), WidgetError> {
+    let mut errors = Vec::new();
+    collect_shape_errors(query, &mut errors);
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(WidgetError::Fields(errors))
+    }
+}
+
+/// Validates widget query fields and cross-validates `shape` against `query`.
+/// Called before cache lookup in `cetra-server` and at the top of `widget_query`.
+pub fn validate_request(shape: Shape, query: &WidgetQuery) -> Result<(), WidgetError> {
+    let mut errors = Vec::new();
+    collect_shape_errors(query, &mut errors);
+    match shape {
+        Shape::Series | Shape::Total => {
+            if query.bins.is_some() && query.breakdown.is_none() {
+                errors.push(field_error(
+                    "bins",
+                    "bins is only valid for heatmap queries",
+                ));
+            }
+        }
+        Shape::Heatmap => {
+            if query.bins.is_none() {
+                errors.push(field_error("bins", "a heatmap query needs bins"));
+            }
+            if query.breakdown.is_some() {
+                errors.push(field_error(
+                    "breakdown",
+                    "a heatmap distribution query cannot have a breakdown",
+                ));
+            }
+            if query.measures.len() != 1 {
+                errors.push(field_error(
+                    "measures",
+                    "a heatmap distribution query has exactly one measure",
+                ));
+            }
+            if let Some(measure) = query.measures.first() {
+                if measure.agg != Agg::Count {
+                    errors.push(field_error(
+                        "measures[0].agg",
+                        "a heatmap distribution query must use count",
+                    ));
+                }
+                if present(measure.condition.as_deref()).is_some() {
+                    errors.push(field_error(
+                        "measures[0].where",
+                        "a heatmap distribution measure cannot have a condition",
+                    ));
+                }
+            }
         }
     }
     if errors.is_empty() {
@@ -523,12 +652,12 @@ pub async fn widget_query(
     ctx: &QueryContext,
     request: WidgetRequest<'_>,
 ) -> Result<WidgetData, WidgetError> {
-    validate_shape(request.query)?;
+    validate_request(request.shape, request.query)?;
     validate_expressions(ctx, request.query, request.dashboard_filter)?;
     let ctx = ctx.engine();
 
     let width = match request.shape {
-        Shape::Series => Some(resolve_bucket(request.window, request.bucket)?),
+        Shape::Series | Shape::Heatmap => Some(resolve_bucket(request.window, request.bucket)?),
         Shape::Total => None,
     };
 
@@ -536,6 +665,7 @@ pub async fn widget_query(
     let spec_plan = WidgetPlan::new(&request, width);
     let dashboard_text = present(request.dashboard_filter).map(str::to_owned);
     let window = request.window;
+    let shape = request.shape;
     let include_eval = request.include_eval;
     let include_experiments = request.include_experiments;
     let compare = request.compare;
@@ -550,7 +680,7 @@ pub async fn widget_query(
                 filters: &compiled,
                 plan: &spec_plan,
             };
-            run_widget(&ctx_c, exec_ctx, window, compare, width, &scope_cfg)
+            run_widget(&ctx_c, exec_ctx, window, shape, compare, width, &scope_cfg)
                 .map_err(run_err_to_query)
         })
         .await?;
@@ -609,10 +739,11 @@ struct MeasurePlan {
 }
 
 #[derive(Clone)]
-struct WidgetPlan {
+pub(super) struct WidgetPlan {
     source: WidgetSource,
     measures: Vec<MeasurePlan>,
     group: Option<GroupSpec>,
+    pub(super) bins: Option<Bins>,
 }
 
 impl WidgetPlan {
@@ -634,24 +765,29 @@ impl WidgetPlan {
             })
             .collect();
 
-        let split = match (&query.breakdown, request.group_by) {
-            (Some(b), _) => Some((b.field.clone(), b.limit, b.other)),
-            (None, Some(gb)) => {
-                group_by_field(query.source, gb).map(|f| (f.to_owned(), GROUP_BY_LIMIT, false))
-            }
-            (None, None) => None,
+        let group = if request.shape == Shape::Heatmap {
+            None
+        } else {
+            let split = match (&query.breakdown, request.group_by) {
+                (Some(b), _) => Some((b.field.clone(), b.limit, b.other)),
+                (None, Some(gb)) => {
+                    group_by_field(query.source, gb).map(|f| (f.to_owned(), GROUP_BY_LIMIT, false))
+                }
+                (None, None) => None,
+            };
+            split.map(|(field, limit, other)| GroupSpec {
+                list: LIST_FIELDS.contains(&field.as_str()),
+                field,
+                limit,
+                other,
+            })
         };
-        let group = split.map(|(field, limit, other)| GroupSpec {
-            list: LIST_FIELDS.contains(&field.as_str()),
-            field,
-            limit,
-            other,
-        });
 
         Self {
             source: query.source,
             measures,
             group,
+            bins: query.bins.clone(),
         }
     }
 }
@@ -676,12 +812,12 @@ fn time_column(source: WidgetSource) -> &'static str {
     }
 }
 
-struct WidgetScopeCfg<'a> {
+pub(super) struct WidgetScopeCfg<'a> {
     include_eval: bool,
     include_experiments: bool,
     dashboard_text: Option<&'a str>,
     filters: &'a CompiledWidgetFilters,
-    plan: &'a WidgetPlan,
+    pub(super) plan: &'a WidgetPlan,
 }
 
 struct SemiJoinScope<'a> {
@@ -696,22 +832,30 @@ fn run_widget(
     ctx: &EngineContext,
     exec_ctx: &ExecContext,
     window: TimeWindow,
+    shape: Shape,
     compare: bool,
     width: Option<i64>,
     cfg: &WidgetScopeCfg<'_>,
 ) -> Result<WidgetData, RunError> {
-    match width {
-        Some(bucket_ns) => run_series(ctx, exec_ctx, window, bucket_ns, cfg),
-        None => run_total(ctx, exec_ctx, window, compare, cfg),
+    match shape {
+        Shape::Series => {
+            let bucket_ns = width.ok_or_else(|| internal("series without bucket width"))?;
+            run_series(ctx, exec_ctx, window, bucket_ns, cfg)
+        }
+        Shape::Total => run_total(ctx, exec_ctx, window, compare, cfg),
+        Shape::Heatmap => {
+            let bucket_ns = width.ok_or_else(|| internal("heatmap without bucket width"))?;
+            super::widgets_heatmap::run_heatmap(ctx, exec_ctx, window, bucket_ns, cfg)
+        }
     }
 }
 
-struct PreparedStreams {
-    streams: Vec<Box<dyn PartitionStream>>,
-    schema: Arc<Schema>,
+pub(super) struct PreparedStreams {
+    pub(super) streams: Vec<Box<dyn PartitionStream>>,
+    pub(super) schema: Arc<Schema>,
 }
 
-fn prepare_widget_streams(
+pub(super) fn prepare_widget_streams(
     ctx: &EngineContext,
     exec_ctx: &ExecContext,
     window: TimeWindow,
@@ -1080,6 +1224,16 @@ fn prepare_widget_streams(
             }
         }
 
+        if plan.bins.is_some() {
+            let bin_col = col_expr(&proj_schema, BIN_INPUT)?;
+            let is_finite = Expr::Call {
+                func: ScalarFn::IsFinite,
+                args: vec![bin_col],
+                data_type: DataType::Bool,
+            };
+            ops.push(Box::new(FilterOp::new(is_finite, exec_ctx.clone())));
+        }
+
         out_streams
             .push(Box::new(OperatorStream::new(stream, ops, exec_ctx)) as Box<dyn PartitionStream>);
     }
@@ -1194,6 +1348,9 @@ fn collect_needed_raw_cols(
     }
     if let Some(g) = &plan.group {
         add_field_cols(&g.field, is_traces, &mut names, map_projections)?;
+    }
+    if let Some(b) = &plan.bins {
+        add_field_cols(&b.field, is_traces, &mut names, map_projections)?;
     }
     if names.is_empty() {
         names.insert(time_column(plan.source).to_owned());
@@ -1348,6 +1505,21 @@ fn build_pre_unnest_projection(
         let expr = widget_field_expr(base_schema, &g.field, is_raw && is_traces)?;
         let dt = expr.data_type();
         fields.push(Field::new(GROUP_INPUT, dt, true));
+        exprs.push(expr);
+    }
+
+    if let Some(b) = &plan.bins {
+        let raw_expr = widget_field_expr(base_schema, &b.field, is_raw && is_traces)?;
+        let expr = if raw_expr.data_type() == DataType::F64 {
+            raw_expr
+        } else {
+            Expr::Cast {
+                expr: Box::new(raw_expr),
+                target: DataType::F64,
+                mode: CastMode::Strict,
+            }
+        };
+        fields.push(Field::new(BIN_INPUT, DataType::F64, true));
         exprs.push(expr);
     }
 
@@ -2343,7 +2515,7 @@ fn col_index(schema: &Schema, name: &str) -> Result<usize, RunError> {
         .ok_or_else(|| internal(format!("missing column {name} in schema")))
 }
 
-fn col_expr(schema: &Schema, name: &str) -> Result<Expr, RunError> {
+pub(super) fn col_expr(schema: &Schema, name: &str) -> Result<Expr, RunError> {
     let idx = col_index(schema, name)?;
     Ok(Expr::Column {
         index: idx,
@@ -2437,6 +2609,7 @@ mod tests {
                 limit: 0,
                 other: true,
             }),
+            bins: None,
         };
         let err = validate_shape(&bad).expect_err("shape");
         match err {
@@ -2471,6 +2644,7 @@ mod tests {
             filter: Some("status = 'ok'".to_owned()),
             measures: vec![measure(Agg::Count, None, Some("score('quality') > 0.5"))],
             breakdown: None,
+            bins: None,
         };
         match validate_expressions(&ctx, &with_score_where, None) {
             Err(WidgetError::Expression { path, error }) => {
@@ -2584,6 +2758,7 @@ mod tests {
                 limit: 1,
                 other: true,
             }),
+            bins: None,
         };
         let req_total_cmp = WidgetRequest {
             window: window(),
@@ -2639,6 +2814,7 @@ mod tests {
                 limit: 2,
                 other: true,
             }),
+            bins: None,
         };
         let req_tags = WidgetRequest {
             query: &q_tags,
@@ -2663,6 +2839,7 @@ mod tests {
                 measure(Agg::Rate, None, Some("name = 'never-matches'")),
             ],
             breakdown: None,
+            bins: None,
         };
         let req_nonzero_unmatched = WidgetRequest {
             query: &q_zero,
@@ -2714,6 +2891,7 @@ mod tests {
                 measure(Agg::Avg, Some("value_num"), None),
             ],
             breakdown: None,
+            bins: None,
         };
         let req_scores = WidgetRequest {
             query: &q_scores,
@@ -2733,6 +2911,7 @@ mod tests {
             filter: Some("environment = 'cetra-eval'".to_owned()),
             measures: vec![measure(Agg::Count, None, None)],
             breakdown: None,
+            bins: None,
         };
         let req_eval = WidgetRequest {
             query: &q_eval,
@@ -2760,6 +2939,7 @@ mod tests {
                 measure(Agg::P90, Some("duration_ns"), None),
             ],
             breakdown: None,
+            bins: None,
         };
         let req_stats = WidgetRequest {
             query: &q_traces_stats,
@@ -2780,6 +2960,7 @@ mod tests {
             filter: None,
             measures: vec![measure(Agg::CountDistinct, Some("trace_id"), None)],
             breakdown: None,
+            bins: None,
         };
         let req_scores_cd = WidgetRequest {
             query: &q_scores_cd,
@@ -2937,6 +3118,7 @@ mod tests {
                 filter: None,
                 measures: vec![measure(Agg::Count, None, None)],
                 breakdown: None,
+                bins: None,
             },
             shape: Shape::Total,
             compare: false,
@@ -2953,6 +3135,7 @@ mod tests {
                 limit: 1,
                 other: true,
             }),
+            bins: None,
         };
         let WidgetData::Total { rows } = widget_query(
             &ctx,
@@ -3044,6 +3227,7 @@ mod tests {
                 limit: 5,
                 other: true,
             }),
+            bins: None,
         };
         let WidgetData::Total { rows } = widget_query(
             &ctx,
@@ -3114,6 +3298,7 @@ mod tests {
                 limit: 5,
                 other: true,
             }),
+            bins: None,
         };
         let WidgetData::Total { rows } = widget_query(
             &ctx,
@@ -3181,6 +3366,7 @@ mod tests {
                 limit: 1,
                 other: true,
             }),
+            bins: None,
         };
         let WidgetData::Total { rows } = widget_query(
             &ctx,
@@ -3225,6 +3411,7 @@ mod tests {
             filter: None,
             measures: vec![measure(Agg::Count, None, None)],
             breakdown: None,
+            bins: None,
         };
         let WidgetData::Total { rows } = widget_query(
             &ctx,
@@ -3270,6 +3457,7 @@ mod tests {
                         limit: 5,
                         other: false,
                     }),
+                    bins: None,
                 };
                 let cfg = WidgetScopeCfg {
                     include_eval: false,
@@ -3391,6 +3579,7 @@ mod tests {
                 filter: None,
                 measures: vec![measure(Agg::Count, None, None)],
                 breakdown: None,
+                bins: None,
             },
             shape: Shape::Total,
             compare: false,
@@ -3421,6 +3610,7 @@ mod tests {
                 limit: 2,
                 other: true,
             }),
+            bins: None,
         };
         let WidgetData::Total { rows } = widget_query(
             &ctx,
@@ -3460,6 +3650,7 @@ mod tests {
                 limit: 2,
                 other: true,
             }),
+            bins: None,
         };
         let WidgetData::Total { rows } = widget_query(
             &ctx,
@@ -3517,6 +3708,7 @@ mod tests {
                 limit: 2,
                 other: true,
             }),
+            bins: None,
         };
         let WidgetData::Total { rows } = widget_query(
             &ctx,
@@ -3560,6 +3752,7 @@ mod tests {
                 },
             ],
             group: None,
+            bins: None,
         };
         let mk_row = |v0: f64, v1: f64| RawGroupRow {
             row: AggRow {
