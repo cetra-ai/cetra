@@ -4681,8 +4681,8 @@ fn scan_machine_rg_wide_payload_batching_eliminates_per_mb_re_reads() {
     assert_eq!(flatten_rows(&stream_batches), scan_rows(&fx, true, &req()));
     let async_counters = async_pack_s3.counters();
     assert_eq!(
-        async_counters.waves, 2,
-        "expected 1 pack open wave + 1 RG payload wave"
+        async_counters.waves, 1,
+        "expected 0 pack open waves (inline TOC) + 1 RG payload wave"
     );
     assert!(
         async_counters.bytes_from_s3 <= pack_bytes.len() as u64,
