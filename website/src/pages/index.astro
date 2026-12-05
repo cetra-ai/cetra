@@ -1,4 +1,5 @@
 ---
+import { findResult, formatEntry, lead, loadBenchmarks } from "../marketing/data/benchmarks.mjs";
 import AgentEra from "../marketing/home/AgentEra.astro";
 import Chapters from "../marketing/home/Chapters.astro";
 import ClosingCta from "../marketing/home/ClosingCta.astro";
@@ -10,13 +11,15 @@ import ProofStrip from "../marketing/home/ProofStrip.astro";
 import Speed from "../marketing/home/Speed.astro";
 import Stack from "../marketing/home/Stack.astro";
 import MarketingLayout from "../marketing/layouts/MarketingLayout.astro";
+
+const b = loadBenchmarks();
+const ingestLead = lead(findResult(b, "ingest-rate"));
+if (!ingestLead) throw new Error("index: missing ingest lead");
+const idle = findResult(b, "idle-memory");
+const description = `Open-source LLM observability in one Rust binary. ${Math.floor(ingestLead.ratio)}× faster ingest, ${formatEntry(idle.values.cetra, idle.unit)} RAM, zero ClickHouse or Redis. Self-host free or use cetra Cloud.`;
 ---
 
-<MarketingLayout
-  title="cetra"
-  description="Open-source LLM observability in one Rust binary. 27× faster ingest, 100 MiB RAM, zero ClickHouse or Redis. Self-host free or use cetra Cloud."
-  route="/"
->
+<MarketingLayout title="cetra" description={description} route="/">
   <Hero />
   <ProofStrip />
   <Chapters />

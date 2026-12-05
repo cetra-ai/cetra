@@ -7,76 +7,197 @@ import SearchChart from "../../marketing/components/SearchChart.astro";
 import Section from "../../marketing/components/Section.astro";
 import SectionHeading from "../../marketing/components/SectionHeading.astro";
 import VisibilityCurve from "../../marketing/components/VisibilityCurve.astro";
-import { findResult, loadBenchmarks } from "../../marketing/data/benchmarks.mjs";
+import {
+  findResult,
+  formatRange,
+  formatRateLabel,
+  formatRatio,
+  formatSweepDuration,
+  formatValue,
+  lead,
+  loadBenchmarks,
+} from "../../marketing/data/benchmarks.mjs";
 import { formatDate } from "../../marketing/data/compare.mjs";
 import MarketingLayout from "../../marketing/layouts/MarketingLayout.astro";
 
 const b = loadBenchmarks();
 const headline = b.headline.map((id) => findResult(b, id));
 
+type BenchResult = ReturnType<typeof loadBenchmarks>["results"][number];
+
+function mustVal(result: BenchResult, id: string): number {
+  const v = result.values[id]?.value;
+  if (v === undefined) throw new Error(`benchmarks: missing ${result.id}.${id}.value`);
+  return v;
+}
+
+const defaultRate = b.visibilitySweep.defaultRate;
+
+function mustSweepMs(id: string): number {
+  const pt = b.visibilitySweep.series[id]?.find((p) => p.rate === defaultRate);
+  if (!pt || pt.ms === undefined) {
+    throw new Error(`benchmarks: missing visibilitySweep.${id} ms at ${defaultRate}`);
+  }
+  return pt.ms;
+}
+
+const ingest = findResult(b, "ingest-rate");
+const ingestLead = lead(ingest);
+if (!ingestLead) throw new Error("benchmarks: missing ingest lead");
+
+const search = findResult(b, "search-phrase");
+const disk = findResult(b, "disk");
+const conc = findResult(b, "concurrent-throughput");
+const restore = findResult(b, "restore");
+
+const ingestCetra = mustVal(ingest, "cetra");
+const ingestLangfuse = mustVal(ingest, "langfuse");
+const ingestLaminar = mustVal(ingest, "laminar");
+const ingestPhoenix = mustVal(ingest, "phoenix");
+const ingestMinRival = Math.min(ingestLangfuse, ingestLaminar, ingestPhoenix);
+const ingestMaxRival = Math.max(ingestLangfuse, ingestLaminar, ingestPhoenix);
+
+const visCetra = mustSweepMs("cetra");
+const visLangfuse = mustSweepMs("langfuse");
+const visLaminar = mustSweepMs("laminar");
+const visBestRival = Math.min(visLangfuse, visLaminar);
+
+const searchCetra = mustVal(search, "cetra");
+const searchLangfuse = mustVal(search, "langfuse");
+const searchLaminar = mustVal(search, "laminar");
+const searchMinRival = Math.min(searchLangfuse, searchLaminar);
+const searchMaxRival = Math.max(searchLangfuse, searchLaminar);
+const searchPhoenixTimeout = search.values.phoenix?.timeoutSecs;
+if (searchPhoenixTimeout === undefined) {
+  throw new Error("benchmarks: missing search-phrase.phoenix.timeoutSecs");
+}
+
+const diskCetra = mustVal(disk, "cetra");
+const diskLangfuse = mustVal(disk, "langfuse");
+const diskLaminar = mustVal(disk, "laminar");
+const diskPhoenix = mustVal(disk, "phoenix");
+const diskMinRival = Math.min(diskLangfuse, diskLaminar, diskPhoenix);
+const diskMaxRival = Math.max(diskLangfuse, diskLaminar, diskPhoenix);
+
+const concCetra = mustVal(conc, "cetra");
+const concPhoenix = mustVal(conc, "phoenix");
+
+const restoreCetra = mustVal(restore, "cetra");
+const restorePhoenix = mustVal(restore, "phoenix");
+
+function ratioRange(minRatio: number, maxRatio: number): string {
+  return `${Math.floor(minRatio)}× – ${Math.round(maxRatio)}×`;
+}
+
+const ingestRange = formatRange(ingestMinRival, ingestMaxRival, ingest.unit)?.replace(
+  ` ${ingest.unit}`,
+  "/s",
+);
+if (!ingestRange) throw new Error("benchmarks: missing ingest range");
+const searchRange = formatRange(searchMinRival, searchMaxRival, search.unit);
+if (!searchRange) throw new Error("benchmarks: missing search range");
+const diskRange = formatRange(diskMinRival, diskMaxRival, disk.unit);
+if (!diskRange) throw new Error("benchmarks: missing disk range");
+
 const HERO_PROFILES = {
   all: {
     label: "vs. All",
     stats: [
       {
-        num: "40× – 268×",
+        num: ratioRange(ingestCetra / ingestMaxRival, ingestCetra / ingestMinRival),
         label: "Sustained ingest",
-        detail: "40,281 spans/s vs. 150–1,000/s over 10 min",
+        detail: `${formatValue(ingestCetra, ingest.unit)} vs. ${ingestRange} over 10 min`,
       },
       {
-        num: "3,079×",
+        num: formatRatio(visBestRival / visCetra),
         label: "Faster live visibility",
-        detail: "13.6 ms vs. 41.9 s Langfuse & 1m 54s Laminar at 1,500/s",
+        detail: `${formatSweepDuration(visCetra)} vs. ${formatSweepDuration(visLangfuse)} Langfuse & ${formatSweepDuration(visLaminar)} Laminar at ${formatRateLabel(defaultRate)}`,
       },
       {
-        num: "26× – 40×",
+        num: ratioRange(searchMinRival / searchCetra, searchMaxRival / searchCetra),
         label: "Faster 1M-span search",
-        detail: "13.5 ms vs. 353–541 ms (Phoenix timed out > 120 s)",
+        detail: `${formatValue(searchCetra, search.unit)} vs. ${searchRange} (Phoenix timed out > ${searchPhoenixTimeout} s)`,
       },
       {
-        num: "10× – 28×",
+        num: ratioRange(diskMinRival / diskCetra, diskMaxRival / diskCetra),
         label: "Less disk on 1M spans",
-        detail: "870 MiB vs. 8.6–24.0 GiB settled on disk",
+        detail: `${formatValue(diskCetra, disk.unit)} vs. ${diskRange} settled on disk`,
       },
     ],
   },
   langfuse: {
     label: "vs. Langfuse",
     stats: [
-      { num: "40.3×", label: "Sustained ingest", detail: "40,281 spans/s vs. 1,000 spans/s" },
-      { num: "3,079×", label: "Faster visibility", detail: "13.6 ms vs. 41.9 s at 1,500 spans/s" },
       {
-        num: "40.2×",
-        label: "Faster 1M-span search",
-        detail: "13.5 ms vs. 541 ms (“machine learning”)",
+        num: formatRatio(ingestCetra / ingestLangfuse),
+        label: "Sustained ingest",
+        detail: `${formatValue(ingestCetra, ingest.unit)} vs. ${formatValue(ingestLangfuse, ingest.unit)}`,
       },
-      { num: "12.6×", label: "Less disk on 1M spans", detail: "870 MiB vs. 10.7 GiB settled" },
+      {
+        num: formatRatio(visLangfuse / visCetra),
+        label: "Faster visibility",
+        detail: `${formatSweepDuration(visCetra)} vs. ${formatSweepDuration(visLangfuse)} at ${formatValue(defaultRate, "spans/s")}`,
+      },
+      {
+        num: formatRatio(searchLangfuse / searchCetra),
+        label: "Faster 1M-span search",
+        detail: `${formatValue(searchCetra, search.unit)} vs. ${formatValue(searchLangfuse, search.unit)} (“machine learning”)`,
+      },
+      {
+        num: formatRatio(diskLangfuse / diskCetra),
+        label: "Less disk on 1M spans",
+        detail: `${formatValue(diskCetra, disk.unit)} vs. ${formatValue(diskLangfuse, disk.unit)} settled`,
+      },
     ],
   },
   laminar: {
     label: "vs. Laminar",
     stats: [
-      { num: "80.6×", label: "Sustained ingest", detail: "40,281 spans/s vs. 500 spans/s" },
-      { num: "8,410×", label: "Faster visibility", detail: "13.6 ms vs. 1m 54s at 1,500 spans/s" },
       {
-        num: "26.2×",
-        label: "Faster 1M-span search",
-        detail: "13.5 ms vs. 353 ms (“machine learning”)",
+        num: formatRatio(ingestCetra / ingestLaminar),
+        label: "Sustained ingest",
+        detail: `${formatValue(ingestCetra, ingest.unit)} vs. ${formatValue(ingestLaminar, ingest.unit)}`,
       },
-      { num: "28.2×", label: "Less disk on 1M spans", detail: "870 MiB vs. 24.0 GiB settled" },
+      {
+        num: formatRatio(visLaminar / visCetra),
+        label: "Faster visibility",
+        detail: `${formatSweepDuration(visCetra)} vs. ${formatSweepDuration(visLaminar)} at ${formatValue(defaultRate, "spans/s")}`,
+      },
+      {
+        num: formatRatio(searchLaminar / searchCetra),
+        label: "Faster 1M-span search",
+        detail: `${formatValue(searchCetra, search.unit)} vs. ${formatValue(searchLaminar, search.unit)} (“machine learning”)`,
+      },
+      {
+        num: formatRatio(diskLaminar / diskCetra),
+        label: "Less disk on 1M spans",
+        detail: `${formatValue(diskCetra, disk.unit)} vs. ${formatValue(diskLaminar, disk.unit)} settled`,
+      },
     ],
   },
   phoenix: {
     label: "vs. Phoenix",
     stats: [
-      { num: "268×", label: "Sustained ingest", detail: "40,281 spans/s vs. 150 spans/s" },
-      { num: "173×", label: "4-user throughput", detail: "179 req/s vs. 1.0 req/s on 1M spans" },
       {
-        num: "66.4×",
-        label: "Faster 1M-span restart",
-        detail: "0.5 s vs. 31.9 s (search timed out > 120 s)",
+        num: formatRatio(ingestCetra / ingestPhoenix),
+        label: "Sustained ingest",
+        detail: `${formatValue(ingestCetra, ingest.unit)} vs. ${formatValue(ingestPhoenix, ingest.unit)}`,
       },
-      { num: "10.2×", label: "Less disk on 1M spans", detail: "870 MiB vs. 8.6 GiB settled" },
+      {
+        num: formatRatio(concCetra / concPhoenix),
+        label: "4-user throughput",
+        detail: `${formatValue(concCetra, conc.unit)} vs. ${formatValue(concPhoenix, conc.unit)} on 1M spans`,
+      },
+      {
+        num: formatRatio(restorePhoenix / restoreCetra),
+        label: "Faster 1M-span restart",
+        detail: `${formatValue(restoreCetra, restore.unit)} vs. ${formatValue(restorePhoenix, restore.unit)} (search timed out > ${searchPhoenixTimeout} s)`,
+      },
+      {
+        num: formatRatio(diskPhoenix / diskCetra),
+        label: "Less disk on 1M spans",
+        detail: `${formatValue(diskCetra, disk.unit)} vs. ${formatValue(diskPhoenix, disk.unit)} settled`,
+      },
     ],
   },
 } as const;
@@ -201,7 +322,7 @@ const heroProfilesJson = JSON.stringify(HERO_PROFILES);
         <SectionHeading
           level={1}
           eyebrow="Benchmarks"
-          title="One binary, 40× the ingest of the usual stack."
+          title={`One binary, ${Math.floor(ingestLead.ratio)}× the ingest of the usual stack.`}
           id="bench-hero-title"
           lede="Most LLM observability tools need up to seven containers to store your traces. cetra needs one process: a Rust engine built from scratch, tested head-to-head against Langfuse, Laminar and Phoenix on the same 6-core machine and 1 million real traces."
         />

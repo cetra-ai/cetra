@@ -2,8 +2,12 @@
 import LiveEmbed from "../components/LiveEmbed.astro";
 import Section from "../components/Section.astro";
 import SectionHeading from "../components/SectionHeading.astro";
+import { findResult, formatEntry, loadBenchmarks } from "../data/benchmarks.mjs";
 import { SHOWCASE_EMBED_ROUTES } from "../data/embeds.mjs";
 import { EXPLORE_EXAMPLES, panelsOf, STORIES } from "../data/stories.mjs";
+
+const b = loadBenchmarks();
+const searchMs = formatEntry(findResult(b, "search-python").values.cetra, "ms");
 
 const PANELS = [
   {
@@ -20,7 +24,7 @@ const PANELS = [
     tab: "Explore & SQL",
     picture: "explore",
     wide: false,
-    title: "Search 1M spans in 19 ms, write SQL, or ask.",
+    title: `Search 1M spans in ${searchMs}, write SQL, or ask.`,
     lede: "Filter by any field, search prompt and output text, query traces with SQL, or ask the built-in assistant in plain words.",
     chips: ["Full-text search", "Built-in SQL console", "AI assistant on your own LLM"],
   },
@@ -81,7 +85,7 @@ if (!initialShowcase) throw new Error('Chapters: missing "coding" trace panel');
     eyebrow="The full platform"
     title="Inspect every call. Catch every regression."
     id="product-title"
-    lede="Traces, sub-30 ms search, automatic issues, LLM judges, versioned prompts and alerts—without bolting on another tool."
+    lede="Traces, sub-20 ms search, automatic issues, LLM judges, versioned prompts and alerts—without bolting on another tool."
   />
 
   <div class="showcase" data-showcase>
