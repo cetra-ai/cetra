@@ -2,9 +2,9 @@
 
 # Vercel AI SDK
 
-Trace the Vercel AI SDK with cetra: generateText, streamText, tool calls, structured output and embeddings, versions 4 to 7.
+Trace the Vercel AI SDK with cetra: generateText, streamText, generateObject, tool calls and embeddings, versions 4 to 7.
 
-cetra traces the Vercel AI SDK's generateText, streamText, generateObject, tool calls and embeddings, with sessions, users and metadata.
+cetra traces Vercel AI SDK `generateText`, `streamText`, `generateObject`, tool calls, and embeddings — including sessions, users, metadata, base64 images, and Anthropic cache tokens.
 
 ## Install
 
@@ -12,9 +12,11 @@ cetra traces the Vercel AI SDK's generateText, streamText, generateObject, tool 
 npm install @cetra-ai/sdk ai @ai-sdk/openai
 ```
 
+Set `CETRA_API_KEY` (and `CETRA_BASE_URL` on cetra Cloud, e.g. `https://eu1.cetra.sh`) plus your provider key.
+
 ## Set up (AI SDK 4 to 6)
 
-The AI SDK sends spans to the tracer you give it. `aiTelemetry()` hands out a tracer from cetra, and adds your session, user, tags and metadata to the telemetry metadata.
+Pass `aiTelemetry()` to `experimental_telemetry` to wire cetra's tracer and attach session, user, tags, and metadata:
 
 ```ts
 import { aiTelemetry, flush, init } from "@cetra-ai/sdk";
@@ -34,7 +36,7 @@ await flush();
 
 ## Set up (AI SDK 7)
 
-AI SDK 7 does not emit spans by itself. The spans come from the `@ai-sdk/otel` package, passed in `telemetry.integrations`, and go to the global OpenTelemetry tracer provider. The fixtures for version 7 were captured this way, with a global provider. To use it with cetra, register cetra's provider as the global one with `useGlobalProvider: true`.
+AI SDK 7 exports spans through `@ai-sdk/otel` on the global OpenTelemetry provider. Register cetra as the global provider with `useGlobalProvider: true`:
 
 ```ts
 import { init } from "@cetra-ai/sdk";
@@ -53,23 +55,15 @@ await generateText({
 
 ## What you get
 
-- The outer call (`ai.generateText`) is a `chain` span and each model call under it (`doGenerate` or `doStream`) is an `llm` span. Tokens and cost are on the `llm` spans only, so they are never counted twice.
-- A tool call is a `tool` span with its arguments and result.
-- Structured output (`generateObject`) is stored as JSON.
-- `streamText` records the time to first token.
-- Cache read and cache write tokens are recorded for Anthropic models. cetra adjusts the input count where the AI SDK reports it without the cache.
-- `embed` and `embedMany` are traced.
-- Session ID, user ID and metadata set through the telemetry metadata arrive as the span's session, user and metadata.
-- In version 7 the spans are named `invoke_agent …`, `step …` and `chat …`.
+- `chain` span for the outer call (`ai.generateText` / `invoke_agent`), `llm` spans for each model call (`doGenerate` / `doStream` / `chat`, with streaming `TTFT`, tokens, and cost), `tool` spans for tool calls, and `embedding` spans for `embed` / `embedMany`.
+- Structured output (`generateObject`) stored as JSON, base64 prompt images extracted as [media](https://cetra.sh/docs/tracing/media/), and Anthropic cache tokens normalized automatically.
 
-## Limits
+## Notes
 
-- Versions 5, 6 and 7 are covered by captured spans. Version 4 is covered by a hand-written case that checks the older `args` and `result` shapes.
-- Images in the prompt, passed as base64, are extracted as media.
-- With `useGlobalProvider`, cetra keeps only LLM-related spans from your other OpenTelemetry code. See [OpenTelemetry (TypeScript)](https://cetra.sh/docs/reference/typescript/opentelemetry/).
+- With `useGlobalProvider: true`, cetra's default export filter keeps only LLM/GenAI spans from your app's other OpenTelemetry instrumentation. See [OpenTelemetry (TypeScript)](https://cetra.sh/docs/reference/typescript/opentelemetry/).
 
 ## Next
 
-- [Traces](https://cetra.sh/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
-- [Cost and tokens](https://cetra.sh/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
-- [Online rules](https://cetra.sh/docs/evaluation/online-evaluation-and-issues/): score these traces automatically.
+- [Inspecting traces](https://cetra.sh/docs/tracing/inspecting-traces/) — explore trace trees, timelines, and transcripts.
+- [Cost & tokens](https://cetra.sh/docs/tracing/cost-and-tokens/) — built-in model prices and custom overrides.
+- [Online evaluation & issues](https://cetra.sh/docs/evaluation/online-evaluation-and-issues/) — score production traces automatically.

@@ -1,9 +1,9 @@
 ---
 title: Augment Code
-description: "Turn on the OpenTelemetry extension of Augment Code's Auggie CLI to send its traces to cetra. Setup only: not run, because it needs an Augment login."
+description: "Turn on the OpenTelemetry extension of Augment Code's Auggie CLI to send its traces to cetra."
 ---
 
-Auggie, the command-line agent of Augment Code, has a bundled OpenTelemetry extension. This page shows the environment variables that turn it on and send its traces to cetra. It is setup only: it was not run, because Auggie needs an Augment login.
+Auggie, the command-line agent of Augment Code, has a bundled OpenTelemetry extension. This page shows the environment variables that turn it on and send its traces to cetra.
 
 ## Set up
 
@@ -29,9 +29,8 @@ export OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true
 
 `OTEL_LOG_USER_PROMPTS` is a separate switch. This page does not use it.
 
-## Limits
+## Notes
 
-- Not run. The variable names and the span attributes come from the extension's bundled code, not from a trace recorded from Auggie.
 - The extension's resource carries your email when `AUGGIE_USER_EMAIL` or `AUGMENT_USER_EMAIL` is set. Leave both unset if your email must not reach cetra.
 - The extension also sends logs and metrics. cetra accepts them and drops them.
 

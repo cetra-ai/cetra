@@ -3,15 +3,11 @@ title: OpenLIT
 description: "Send OpenLIT's OpenAI, embedding and vector database spans to cetra over OpenTelemetry, with the content OpenLIT records and the cost priced by cetra."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 cetra reads the spans OpenLIT writes around your model and vector database calls: the messages, the token counts and the operation of each call, with the content OpenLIT records.
-
-<Backing fixtures={["genai/openlit-chat", "genai/openlit-vector"]} />
 
 ## Install
 
-Install OpenLIT next to the libraries it instruments. The fixture was captured with OpenLIT 1.45.0, which needs `openai` below 3.
+Install OpenLIT next to the libraries it instruments. Note that OpenLIT 1.45.0 requires `openai<3`.
 
 ```bash
 pip install "openlit>=1.37" "openai<3"
@@ -65,14 +61,12 @@ Each call is one span, and each span is a trace of its own:
 
 The cost comes from cetra's price table. OpenLIT writes `gen_ai.usage.cost = 0` when its price table has no row for the model, and cetra reads a reported cost of exactly 0 on a span that counts tokens as no report, then prices the span itself. See [Cost and tokens](/docs/tracing/cost-and-tokens/).
 
-## Limits
+## Notes
 
 - Pin `openlit>=1.37`. Older versions write the content as `gen_ai.content.*` events, which cetra does not read, so their spans have no input and no output.
-- OpenLIT 1.45.0 needs `openai` below 3. The fixture's environment pins the OpenAI client that OpenLIT supports.
+- OpenLIT 1.45.0 needs `openai` below 3.
 - With the HTTP instrumentors on, each model call gets a child `POST` span. Pass `disabled_instrumentors` as in the sample.
 - OpenLIT fetches its price table from GitHub when `pricing_json` is not set. Whatever the table holds, a model with no row gets a cost of 0 from OpenLIT, and cetra prices the span from its own table.
-- The fixture was captured with OpenLIT 1.45.0 and `openai` 2.54.0, in OpenLIT's own capture environment.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
 
 ## Next
 

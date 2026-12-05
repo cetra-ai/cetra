@@ -8,7 +8,7 @@ cetra reads spans from the OpenInference instrumentation libraries, so you can u
 
 ## Point the exporter at cetra
 
-The `cetra-sdk` `instrument` option already uses these libraries. To use them with your own OpenTelemetry setup, add an exporter that sends to cetra and pass its provider to the instrumentor. This is the setup the fixtures were captured with, with the endpoint and the key changed.
+The `cetra-sdk` `instrument` option already uses these libraries. To use them with your own OpenTelemetry setup, add an exporter that sends to cetra and pass its provider to the instrumentor.
 
 ```python
 from openinference.instrumentation.openai import OpenAIInstrumentor
@@ -20,7 +20,7 @@ provider = TracerProvider()
 provider.add_span_processor(
     BatchSpanProcessor(
         OTLPSpanExporter(
-            endpoint="http://localhost:8080/v1/traces",
+            endpoint="<CETRA_URL>/v1/traces",
             headers={"Authorization": "Bearer <SK_CETRA_KEY>"},
         )
     )
@@ -28,7 +28,7 @@ provider.add_span_processor(
 OpenAIInstrumentor().instrument(tracer_provider=provider)
 ```
 
-Replace `<SK_CETRA_KEY>` with your `sk-cetra-` API key. See [Send OpenTelemetry](https://cetra.sh/docs/get-started/instrument/) for the endpoint, the ports and the other languages.
+Replace `<CETRA_URL>` with your cetra server URL (e.g. `https://eu1.cetra.sh` on Cloud or `http://localhost:8080` self-hosted) and `<SK_CETRA_KEY>` with your `sk-cetra-…` API key. See [Send OpenTelemetry](https://cetra.sh/docs/get-started/instrument/) for the endpoint, the ports and the other languages.
 
 ## What carries over
 
@@ -38,11 +38,6 @@ cetra reads these OpenInference attributes: the span kind, the model and provide
 - Embedding vectors are dropped. Their texts are kept.
 - A value of `__REDACTED__`, which OpenInference writes for hidden content, is treated as content that was not captured.
 - A span of kind `LLM`, `EMBEDDING`, `TOOL`, `AGENT`, `CHAIN`, `RETRIEVER`, `RERANKER`, `GUARDRAIL` or `EVALUATOR` becomes the cetra span kind of the same name.
-
-## Limits
-
-- The captured fixtures are Python. The TypeScript helpers of `@cetra-ai/sdk` use the OpenInference libraries for OpenAI, Anthropic and LangChain, and are covered by SDK tests.
-- The versions covered are in each fixture's `case.json`.
 
 ## Next
 

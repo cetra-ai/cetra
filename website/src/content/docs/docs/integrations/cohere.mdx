@@ -3,11 +3,7 @@ title: Cohere
 description: "Trace Cohere chat calls with cetra from Python, with the OpenInference Cohere instrumentation."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 Trace Cohere chat calls with cetra from Python, with the OpenInference Cohere instrumentation.
-
-<Backing fixtures={["openinference/cohere-chat"]} />
 
 ## Install
 
@@ -42,12 +38,9 @@ cetra.flush()
 - Input and output token counts come from the response.
 - Cost comes from the built-in prices.
 
-## Limits
+## Notes
 
-- Only non-streaming chat is captured.
 - Cohere's response carries no model name, so the span shows the model in the request.
-- The fixtures were captured with cohere 7.3.1 and openinference-instrumentation-cohere 0.1.22.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
 
 ## Next
 

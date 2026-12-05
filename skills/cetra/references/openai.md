@@ -4,7 +4,7 @@
 
 Trace OpenAI calls with cetra: chat completions, the Responses API and embeddings, from Python and TypeScript.
 
-cetra traces OpenAI chat completions, Responses API calls and embeddings, with their messages, tool calls, token counts and cost.
+cetra traces OpenAI chat completions, Responses API calls, and embeddings — including messages, tool calls, streaming `TTFT`, cached tokens, and USD cost.
 
 ## Install
 
@@ -22,7 +22,7 @@ npm install @cetra-ai/sdk @arizeai/openinference-instrumentation-openai openai
 
 ## Set up
 
-Turn on the instrumentation when you start cetra, then call OpenAI as usual. The spans nest under your own spans and carry the session, user, tags and metadata of the current context.
+Set `CETRA_API_KEY` (and `CETRA_BASE_URL` on cetra Cloud, e.g. `https://eu1.cetra.sh`) plus `OPENAI_API_KEY`, then initialize cetra once at startup — all OpenAI calls are traced automatically:
 
 **Python**
 
@@ -57,22 +57,20 @@ await client.chat.completions.create({
 });
 ```
 
+Spans nest automatically under your own `@observe` / `span` blocks and inherit the active session, user, tags, and metadata.
+
 ## What you get
 
-- Each chat completion and each Responses API call is an `llm` span with the provider `openai`, the input and output as chat messages, and the tool definitions you passed.
-- A tool call in the answer shows as a tool call in the output messages. The tool result you send back shows in the next call's input.
-- Token counts include the cached input tokens when OpenAI reports them. cetra computes the cost from its price table.
-- Streamed answers record the time to first token with the OpenInference and OpenLLMetry instrumentations. The streamed fixture of the official OpenTelemetry instrumentation has no time to first token.
-- An embeddings call is an `embedding` span with the input token count and a cost.
+- **Chat & Responses API:** `llm` spans with provider `openai`, chat messages, tool definitions, tool calls/results, streaming `TTFT`, token counts (including cached input tokens), and computed USD cost.
+- **Embeddings:** `embedding` spans with input tokens and cost (raw embedding vectors are not stored).
 
-## Limits
+## Notes
 
-- The fixtures were captured with the OpenAI Python SDK 3.45.0 and these instrumentations: OpenInference 0.1.69, OpenLLMetry 0.62.4 and the official `opentelemetry-instrumentation-openai-v2` 2.4b0. Other versions are not covered.
-- Embedding vectors are not stored. Pass `capture_content=False` (Python) or `captureContent: false` to the helper and to `init` (TypeScript) to keep prompts and answers out of cetra.
-- If you use another instrumentation library, see [OpenInference](https://cetra.sh/docs/integrations/openinference/), [OpenLLMetry](https://cetra.sh/docs/integrations/openllmetry/) or [OpenTelemetry GenAI](https://cetra.sh/docs/integrations/opentelemetry-genai/).
+- Pass `capture_content=False` (Python) or `captureContent: false` to both `init()` and `openai()` (TypeScript) to omit prompts and responses.
+- Already using another OTel library? See [OpenInference](https://cetra.sh/docs/integrations/openinference/), [OpenLLMetry](https://cetra.sh/docs/integrations/openllmetry/), or [OpenTelemetry GenAI](https://cetra.sh/docs/integrations/opentelemetry-genai/).
 
 ## Next
 
-- [Traces](https://cetra.sh/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
-- [Cost and tokens](https://cetra.sh/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
-- [Online rules](https://cetra.sh/docs/evaluation/online-evaluation-and-issues/): score these traces automatically.
+- [Inspecting traces](https://cetra.sh/docs/tracing/inspecting-traces/) — explore trace trees, timelines, and transcripts.
+- [Cost & tokens](https://cetra.sh/docs/tracing/cost-and-tokens/) — built-in model prices and custom overrides.
+- [Online evaluation & issues](https://cetra.sh/docs/evaluation/online-evaluation-and-issues/) — score production traces automatically.

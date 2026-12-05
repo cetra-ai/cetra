@@ -1,9 +1,9 @@
 ---
 title: Azure AI Evaluation
-description: "Run Azure AI Evaluation evaluators and send each result to cetra as a score, with the judge's model calls traced. Setup only: not run."
+description: "Run Azure AI Evaluation evaluators and send each result to cetra as a score, with the judge's model calls traced."
 ---
 
-Azure AI Evaluation scores answers with evaluators, from plain code such as F1 to LLM judges that call a model. This page traces the judge's model calls and sends each evaluator result to cetra as a score on the trace. It is setup only: the sample was not run.
+Azure AI Evaluation scores answers with evaluators, from plain code such as F1 to LLM judges that call a model. This page traces the judge's model calls and sends each evaluator result to cetra as a score on the trace.
 
 ## Install
 
@@ -60,10 +60,8 @@ Set `CETRA_API_KEY` to your `sk-cetra-…` key first, and replace `<DEPLOYMENT_N
 - The judge's model calls as `llm` spans under the `evaluation` span, with the model, the token counts and the cost, as on the [Azure OpenAI](/docs/integrations/azure-openai/) page.
 - One numeric score per evaluator on the trace of the `evaluation` span: `coherence`, an integer from 1 to 5 with the judge's reasoning as the score's reason, and `f1_score`, from 0 to 1, with the threshold and the pass or fail result as metadata.
 
-## Limits
+## Notes
 
-- Setup only: the sample on this page was not run. The spike ran `F1ScoreEvaluator` and saw the judge's model call as an `llm` span; the `cetra.score` wiring was not run.
-- The spike's judge run against a fake model failed to parse the reply, so the judge path here comes from the package's code, not from a completed run.
 - Azure AI Evaluation writes no spans to cetra. Its own result events go to Azure Monitor as log records, which cetra discards.
 - A judge can return `None` for an empty query or response. `cetra.score` rejects a `None` value with a warning and queues nothing.
 

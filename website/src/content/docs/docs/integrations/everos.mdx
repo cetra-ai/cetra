@@ -3,11 +3,7 @@ title: EverOS
 description: "Send EverOS memory spans to cetra through its built-in OTLP export: one trace per add, flush and search call, with the pipeline's LLM and embedding calls."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 cetra reads the spans EverOS's memory server exports for each `add`, `flush` and `search` call, with the token counts of its LLM and embedding calls.
-
-<Backing fixtures={["genai/everos-memory"]} />
 
 ## Install
 
@@ -15,7 +11,7 @@ cetra reads the spans EverOS's memory server exports for each `add`, `flush` and
 pip install "everos[otel]"
 ```
 
-The `otel` extra installs the OTLP exporter. Without it EverOS stays silent: it logs `observability_enabled_but_otel_not_installed` and exports nothing, even with tracing enabled. The fixture was captured with everos 1.7.0.
+The `otel` extra installs the OTLP exporter. Without it EverOS stays silent: it logs `observability_enabled_but_otel_not_installed` and exports nothing, even with tracing enabled.
 
 ## Set up
 
@@ -49,13 +45,10 @@ Each API call is one trace:
 
 A model call that fails keeps its span, with an error status and an exception event, so a failed extraction shows in the trace.
 
-## Limits
+## Notes
 
 - Without the `otel` extra nothing is exported. See [Install](#install).
 - Content is off by default: set `EVEROS_OBSERVABILITY__CAPTURE_CONTENT=true` for input and output previews.
-- The fixture's mock model answers one fixed reply that only the boundary call accepts, so the extraction spans in it show the error path. A real model answers the extraction calls and they succeed.
-- The fixture was captured with `everos[otel]` 1.7.0, one user message and a hybrid search.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
 
 ## Next
 

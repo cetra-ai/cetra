@@ -4,11 +4,8 @@ description: "Trace OpenRouter calls with cetra through the OpenAI client, with 
 ---
 
 import { Tabs, TabItem } from "@astrojs/starlight/components";
-import Backing from "../../../../components/Backing.astro";
 
 Trace OpenRouter model calls with cetra through the OpenAI client.
-
-<Backing fixtures={["openinference/openrouter-chat", "openllmetry/openrouter-chat"]} />
 
 ## Install
 
@@ -81,11 +78,10 @@ await client.chat.completions.create({
 - Cost is the model publisher's price, as described under Limits.
 - With `cetra.init(instrument=["openai"])`, the endpoint host is in `server.address`, and cetra names the provider from it.
 
-## Limits
+## Notes
 
 - Cost is the model publisher's price for models named `vendor/model` from OpenAI, Anthropic, Google, Mistral, DeepSeek, Cohere or xAI; OpenRouter's fees are not included. Other models have no built-in price.
 - With plain OpenInference or the official OpenAI instrumentation in Python, the provider shows as `openai`: they do not record the endpoint. Use `cetra.init(instrument=["openai"])` or OpenLLMetry.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
 
 ## Next
 

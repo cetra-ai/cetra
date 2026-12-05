@@ -3,11 +3,7 @@ title: Groq
 description: "Trace Groq model calls with cetra from Python, through the Groq SDK or the OpenAI client."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 Trace Groq model calls with cetra from Python, through the Groq SDK or the OpenAI client.
-
-<Backing fixtures={["openinference/groq-chat"]} />
 
 ## Install
 
@@ -65,11 +61,6 @@ cetra.flush()
 - Input and output token counts come from the response.
 - Cost comes from the built-in prices.
 - Through the OpenAI client, the endpoint host is in `server.address`, and cetra names the provider from it.
-
-## Limits
-
-- The fixtures were captured with groq 1.7.0 and openinference-instrumentation-groq 0.1.40.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
 
 ## Next
 

@@ -3,11 +3,7 @@ title: Mirascope
 description: "Trace Mirascope calls and tool loops with cetra from Python: ops traces, sessions, model calls and tool calls."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 cetra traces Mirascope calls with its ops tracing: each traced function is a `chain` span, and each model call is an `llm` span.
-
-<Backing fixtures={["genai/mirascope-agent-tool"]} />
 
 ## Install
 
@@ -35,18 +31,15 @@ llm.register_provider(
 ops.configure(tracer_provider=cetra.tracer_provider())
 ops.instrument_llm()
 
-
 @llm.tool
 def get_weather(city: str) -> str:
     """Get the weather."""
     return f"sunny in {city}"
 
-
 @ops.trace
 @llm.call("openai:completions/gpt-4o-mini", tools=[get_weather])
 def ask(question: str) -> str:
     return question
-
 
 @ops.trace
 def run(question: str) -> str:
@@ -54,7 +47,6 @@ def run(question: str) -> str:
     while response.tool_calls:
         response = response.resume(response.execute_tools())
     return response.text()
-
 
 with ops.session(id="sess-1"):
     run("What is the weather in Paris?")
@@ -71,13 +63,10 @@ With one tool call inside one session, a run produces:
 
 The `ops.session` ID becomes the session of the `@ops.trace` spans.
 
-## Limits
+## Notes
 
 - The `openai:completions/` prefix is stripped from the model name on Mirascope spans, so the model reads `gpt-4o-mini`.
-- The `llm` spans in the fixture carry no session. The session is on the traced spans.
 - Each `@ops.trace` span is a `chain` span, so it adds no tokens or cost.
-- The fixture was captured with `mirascope` 2.8.2 and the OpenTelemetry SDK 1.45.2.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
 
 ## Next
 

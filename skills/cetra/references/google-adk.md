@@ -8,7 +8,7 @@ cetra reads the spans that Google's Agent Development Kit emits itself, and the 
 
 ## Point the exporter at cetra
 
-ADK emits OpenTelemetry spans through the global tracer provider. Install a provider that exports to cetra before you run the agent. This is the setup the fixtures were captured with, with the endpoint and the key changed.
+ADK emits OpenTelemetry spans through the global tracer provider. Install a provider that exports to cetra before you run the agent.
 
 ```python
 from opentelemetry import trace
@@ -20,7 +20,7 @@ provider = TracerProvider()
 provider.add_span_processor(
     BatchSpanProcessor(
         OTLPSpanExporter(
-            endpoint="http://localhost:8080/v1/traces",
+            endpoint="<CETRA_URL>/v1/traces",
             headers={"Authorization": "Bearer <SK_CETRA_KEY>"},
         )
     )
@@ -31,7 +31,7 @@ trace.set_tracer_provider(provider)
 provider.shutdown()
 ```
 
-Replace `<SK_CETRA_KEY>` with your `sk-cetra-` API key. See [Send OpenTelemetry](https://cetra.sh/docs/get-started/instrument/).
+Replace `<CETRA_URL>` with your cetra server URL (e.g. `https://eu1.cetra.sh` on Cloud or `http://localhost:8080` self-hosted) and `<SK_CETRA_KEY>` with your `sk-cetra-…` API key. See [Send OpenTelemetry](https://cetra.sh/docs/get-started/instrument/).
 
 ## What you get
 
@@ -48,9 +48,8 @@ The session ID of the ADK session is the cetra session. Streaming runs and runs 
 
 You can use `openinference-instrumentation-google-adk` instead. Its spans carry the session and the user, and the `call_llm` span is the `llm` span.
 
-## Limits
+## Notes
 
-- The fixtures were captured with `google-adk` 2.14.0 and `google-genai` 2.34.0, and with `openinference-instrumentation-google-adk` 1.1.0.
 - `cetra-sdk` has no `instrument` name for ADK.
 
 ## Next

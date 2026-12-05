@@ -3,11 +3,7 @@ title: Mastra
 description: "Trace Mastra agents with cetra from TypeScript: agent runs, steps, model calls and tool calls, exported by Mastra's OpenTelemetry exporter."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 cetra traces Mastra agent runs from TypeScript. Mastra's OpenTelemetry exporter sends the agent, step, model call and tool spans to cetra.
-
-<Backing fixtures={["genai/mastra-agent-tool"]} />
 
 ## Install
 
@@ -53,7 +49,7 @@ const mastra = new Mastra({
           new OtelExporter({
             provider: {
               custom: {
-                endpoint: "http://localhost:8080/v1/traces",
+                endpoint: "<CETRA_URL>/v1/traces",
                 protocol: "http/protobuf",
                 headers: { Authorization: `Bearer ${process.env.CETRA_API_KEY}` },
               },
@@ -71,6 +67,8 @@ await mastra.getAgent("agent").generate("What's the weather in Paris?", { maxSte
 await mastra.shutdown();
 ```
 
+Replace `<CETRA_URL>` with your cetra URL (e.g. `https://eu1.cetra.sh` on Cloud or `http://localhost:8080` self-hosted) and `<SK_CETRA_KEY>` with your `sk-cetra-…` API key.
+
 Keep `signals: { logs: false }`. The exporter then sends traces only, and cetra does not store logs.
 
 ## What you get
@@ -81,12 +79,6 @@ With one tool call, a run produces:
 - a `span` for Mastra's run span, and `chain` spans for the agent's steps and for the model generation;
 - an `llm` span named `chat gpt-4o-mini` for each model call, with the provider `openai`, the request model `gpt-4o-mini`, the response model, the token counts, the cost computed from the built-in prices, the messages, and the time to first token (TTFT);
 - a `tool` span for each tool call, with the arguments as its input and the result as its output.
-
-## Limits
-
-- The fixture was captured with `@mastra/core` 1.83.0, `@mastra/observability` 1.24.0 and `@mastra/otel-exporter` 1.5.2.
-- Processor and chunk spans appear as plain spans when a run has them. The captured fixture leaves them out.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
 
 ## Next
 

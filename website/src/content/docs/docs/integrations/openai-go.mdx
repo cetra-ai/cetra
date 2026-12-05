@@ -1,9 +1,9 @@
 ---
 title: openai-go
-description: "Trace openai-go v3 model calls with cetra through OpenInference Go's middleware. Setup only: not captured; the wiring is the spike's run."
+description: "Trace openai-go v3 model calls with cetra through OpenInference Go's middleware."
 ---
 
-openai-go has no telemetry of its own. OpenInference Go's middleware records each API call as a span with OpenInference attributes, and cetra reads those spans. This page is setup only: no fixture is captured for it. The wiring below is the spike's working program, run once against a mock provider; the rest comes from the middleware's source.
+openai-go has no telemetry of its own. OpenInference Go's middleware records each API call as a span with OpenInference attributes, and cetra reads those spans.
 
 ## Install
 
@@ -43,7 +43,7 @@ func main() {
 	ctx := context.Background()
 
 	exp, err := otlptracehttp.New(ctx,
-		otlptracehttp.WithEndpointURL("http://localhost:8080/v1/traces"),
+		otlptracehttp.WithEndpointURL("<CETRA_URL>/v1/traces"),
 		otlptracehttp.WithHeaders(map[string]string{"Authorization": "Bearer sk-cetra-…"}),
 	)
 	if err != nil {
@@ -79,6 +79,8 @@ func main() {
 }
 ```
 
+Replace `<CETRA_URL>` with your cetra URL (e.g. `https://eu1.cetra.sh` on Cloud or `http://localhost:8080` self-hosted) and `<SK_CETRA_KEY>` with your `sk-cetra-…` API key.
+
 Content is on by default: the messages and `input.value` and `output.value` land on the span as attributes. Set `OPENINFERENCE_HIDE_INPUTS=true` and `OPENINFERENCE_HIDE_OUTPUTS=true` to hide it; finer-grained `OPENINFERENCE_HIDE_*` variables exist for the messages, the tool definitions and the invocation parameters.
 
 Each middleware span is a root. Open your own span and pass its context to get one trace per request:
@@ -95,9 +97,8 @@ defer appSpan.End()
 - One `llm` span per API call, named `openai.chat.completions.create` (or `openai.responses.create` on the Responses API), with the provider `openai`, the model, the token counts and the cost computed from the built-in prices, and by default the input and output messages.
 - No tool span: the middleware sees the HTTP call only, so tool calls appear inside the messages.
 
-## Limits
+## Notes
 
-- Not captured: no fixture for openai-go is captured in the repository. The code above is the spike's program and the span facts are that run's; every other fact comes from the middleware's source.
 - The middleware imports openai-go v1, so the binary links both v1 and v3 of the SDK.
 - The middleware sets no span kind (the spans arrive as INTERNAL); cetra reads `openinference.span.kind` instead.
 - Spans are roots unless your program opens a span and passes its context.

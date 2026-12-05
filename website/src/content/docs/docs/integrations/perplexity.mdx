@@ -78,11 +78,9 @@ await client.chat.completions.create({
 - Cost comes from the built-in prices.
 - With `cetra.init(instrument=["openai"])`, the endpoint host is in `server.address`, and cetra names the provider from it.
 
-## Limits
+## Notes
 
 - Search results and citations stay in the raw response; cetra records the messages and token counts.
-- No spans of Perplexity are captured in the repository. cetra maps the host `api.perplexity.ai` to the provider `perplexity`.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
 
 ## Next
 

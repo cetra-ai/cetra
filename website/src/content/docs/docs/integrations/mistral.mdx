@@ -3,11 +3,7 @@ title: Mistral AI
 description: "Trace Mistral AI model calls with cetra from Python, with the OpenInference Mistral instrumentation."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 Trace Mistral AI model calls with cetra from Python, with the OpenInference Mistral instrumentation.
-
-<Backing fixtures={["openinference/mistral-chat"]} />
 
 ## Install
 
@@ -41,11 +37,6 @@ cetra.flush()
 - Each chat completion is an `llm` span with the provider `mistral_ai`.
 - Input and output token counts come from the response.
 - Cost comes from the built-in prices.
-
-## Limits
-
-- The fixtures were captured with mistralai 3.7.0 and openinference-instrumentation-mistralai 2.3.5.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
 
 ## Next
 

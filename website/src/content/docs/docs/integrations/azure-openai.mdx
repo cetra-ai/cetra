@@ -4,11 +4,8 @@ description: "Trace Azure OpenAI model calls with cetra through the OpenAI SDK's
 ---
 
 import { Tabs, TabItem } from "@astrojs/starlight/components";
-import Backing from "../../../../components/Backing.astro";
 
 Trace Azure OpenAI model calls with cetra through the OpenAI SDK's Azure client.
-
-<Backing fixtures={["openinference/azure-openai-chat"]} />
 
 ## Install
 
@@ -89,12 +86,9 @@ await client.chat.completions.create({
 - Cost comes from the built-in prices.
 - The endpoint host is in `server.address`, and cetra names the provider from it.
 
-## Limits
+## Notes
 
 - The span shows the deployment's base model, which prices it.
-- Calling Azure OpenAI needs an Azure subscription. The fixtures were captured against cetra's mock.
-- The fixtures were captured with openai 3.45.0 and openinference-instrumentation-openai 0.1.69.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
 
 ## Next
 

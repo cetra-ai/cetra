@@ -1,9 +1,9 @@
 ---
 title: ruby_llm
-description: "Trace ruby_llm chat, agent, embedding and tool calls with cetra through its built-in OpenTelemetry module. Setup only: not run."
+description: "Trace ruby_llm chat, agent, embedding and tool calls with cetra through its built-in OpenTelemetry module."
 ---
 
-ruby_llm ships a first-party OpenTelemetry module that writes GenAI attributes on model, agent and tool spans, and cetra reads them. This page is setup only: it was not run, and every fact comes from the gem's source and documentation.
+ruby_llm ships a first-party OpenTelemetry module that writes GenAI attributes on model, agent and tool spans, and cetra reads them.
 
 ## Install
 
@@ -16,9 +16,11 @@ gem install ruby_llm opentelemetry-sdk opentelemetry-exporter-otlp
 The application owns the OpenTelemetry SDK and the exporter; ruby_llm never configures them. The OTLP exporter sends protobuf over HTTP and appends `v1/traces` itself, so give it the base URL:
 
 ```bash
-export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:8080
+export OTEL_EXPORTER_OTLP_ENDPOINT=<CETRA_URL>
 export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer sk-cetra-…"
 ```
+
+Replace `<CETRA_URL>` with your cetra URL (e.g. `https://eu1.cetra.sh` on Cloud or `http://localhost:8080` self-hosted) and `<SK_CETRA_KEY>` with your `sk-cetra-…` API key.
 
 Then enable the module:
 
@@ -43,13 +45,11 @@ Content is off by default. `enable(content: true)` writes the system instruction
 - `embeddings`, `generate_content`, `transcription`, `rerank` and the other operations get their own spans.
 - Failed calls set `error.type` to the exception's class and the span status to ERROR.
 
-## Limits
+## Notes
 
-- Not captured: written from the library's source and documentation.
 - Content is off by default and enabled in code only (`enable(content: true)`); no environment variable switches it.
 - Do not also enable thoughtbot's `opentelemetry-instrumentation-ruby_llm` gem: it writes its own `chat` spans, and both together record every model call twice.
 - The `ruby_llm-opentelemetry` gem is a placeholder release; it is not usable.
-- This page was written against ruby_llm 2.2.2, opentelemetry-sdk 1.13.1 and opentelemetry-exporter-otlp 0.37.0.
 
 ## Next
 

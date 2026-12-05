@@ -3,15 +3,11 @@ title: Vector databases
 description: "Trace Chroma, Qdrant, Milvus, Pinecone and Weaviate calls through OpenLIT or OpenLLMetry: reads are retriever spans, writes are plain spans."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 cetra reads the spans of your Chroma, Qdrant and Milvus calls through OpenLIT or OpenLLMetry, and the same instrumentors cover Pinecone and Weaviate. A read is a `retriever` span; a write is a plain `span`.
-
-<Backing fixtures={["genai/openlit-vector", "openllmetry/vector-databases"]} />
 
 ## Install
 
-Install the client of your database and one of the two instrumentors. The fixtures were captured with `chromadb` 1.5.9, `qdrant-client` 1.20.0 and `pymilvus` 3.0.3.
+Install the client of your database and one of the two instrumentors.
 
 ```bash
 pip install openlit chromadb qdrant-client "pymilvus[milvus_lite]"
@@ -101,20 +97,15 @@ The spans carry the counts and summaries the instrumentors write, such as the nu
 
 ## Pinecone and Weaviate
 
-These two sections are setup only: the repository holds no capture of them.
-
 - Pinecone: OpenLLMetry's instrumentor supports `pinecone` below 9 only. With Pinecone 10 it logs one line and instruments nothing, and OpenLIT's Pinecone target fails to import on Pinecone 10. On a supported version, `pinecone.query` and `pinecone.fetch` are `retriever`s and the writes are `span`s, as for the other databases.
 - Weaviate: OpenLLMetry's instrumentor writes one span per operation, named after the method, such as `db.weaviate.collections.data.insert`. The query names, starting `db.weaviate.collections.query.` or `db.weaviate.gql.query.`, are `retriever`s; the writes are `span`s.
 
-## Limits
+## Notes
 
 - Reads are retrievers and writes are plain spans. An operation your app uses as a read keeps the kind its name gives it.
 - OpenLIT's Milvus `DELETE` span is an error span although the delete worked: OpenLIT's wrapper fails reading the response. The span keeps the error status.
 - OpenLIT reads the collection name from keyword arguments only. Chroma shows the collection's name; Qdrant and Milvus calls that pass it positionally show `unknown` in the span name and in `db.collection.name`.
 - No span carries documents, vectors or results in the fields cetra fills.
-- The fixtures were captured with `openlit` 1.45.0 and OpenLLMetry's `opentelemetry-instrumentation-chromadb` and `-qdrant` 0.63.1 and `-milvus` 0.60.0, on in-memory databases (Chroma and Qdrant) and a Milvus Lite file.
-- Pinecone and Weaviate were not captured. Their rules above are checked by unit tests only.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
 
 ## Next
 

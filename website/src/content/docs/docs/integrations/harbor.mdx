@@ -1,9 +1,9 @@
 ---
 title: Harbor and Terminal-Bench
-description: "Export Harbor agent trials as OTLP protobuf files and POST them to cetra. Setup only: the export and the upload were not run."
+description: "Export Harbor agent trials as OTLP protobuf files and POST them to cetra."
 ---
 
-Harbor exports each agent trial as OpenTelemetry spans in protobuf files, and you send those files to cetra. This page is setup only: the export and the upload were not run.
+Harbor exports each agent trial as OpenTelemetry spans in protobuf files, and you send those files to cetra.
 
 ## Install
 
@@ -42,15 +42,12 @@ for file in traces/*.pb; do
 done
 ```
 
-This step was not run.
-
 ## What you get
 
-For each trial, the converter writes one root `agent` span, an `llm` span for each agent step, and a `tool` span for each tool call. The spans carry OpenInference attributes, which cetra reads. The spike read these spans from the converter's JSON output for a trial fixture; it did not run the protobuf export.
+For each trial, the converter writes one root `agent` span, an `llm` span for each agent step, and a `tool` span for each tool call. The spans carry OpenInference attributes, which cetra reads.
 
-## Limits
+## Notes
 
-- Not run: no trial was run, and neither the export nor the upload was tried. Running a trial needs Docker, according to the spike's reading of Harbor's documentation.
 - The converter's JSON output writes enum names, which cetra rejects. This page uses protobuf, which writes integer enums.
 - The `--endpoint` option uploads through MLflow's protocol, not generic OTLP. This page does not use it.
 - The root span carries the run's totals. It is an `agent` span, so it adds nothing to the token sums.

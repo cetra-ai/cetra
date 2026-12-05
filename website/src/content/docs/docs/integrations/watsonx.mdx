@@ -25,7 +25,7 @@ provider = TracerProvider()
 provider.add_span_processor(
     BatchSpanProcessor(
         OTLPSpanExporter(
-            endpoint="http://localhost:8080/v1/traces",
+            endpoint="<CETRA_URL>/v1/traces",
             headers={"Authorization": "Bearer <SK_CETRA_KEY>"},
         )
     )
@@ -37,18 +37,16 @@ WatsonxInstrumentor().instrument(tracer_provider=provider)
 provider.shutdown()
 ```
 
-Replace `<SK_CETRA_KEY>` with your `sk-cetra-` API key. See [Send OpenTelemetry](/docs/get-started/instrument/).
+Replace `<CETRA_URL>` with your cetra server URL (e.g. `https://eu1.cetra.sh` on Cloud or `http://localhost:8080` self-hosted) and `<SK_CETRA_KEY>` with your `sk-cetra-…` API key. See [Send OpenTelemetry](/docs/get-started/instrument/).
 
 ## What you get
 
 - Model calls are recorded by the OpenLLMetry watsonx instrumentation.
 - No built-in price: add a custom model price in Settings → Model prices to get a cost.
 
-## Limits
+## Notes
 
-- Setup only: calling watsonx.ai needs an IBM Cloud account, and no spans of it are captured in the repository. The provider shown is whatever the OpenLLMetry instrumentation records; cetra's host table has no watsonx host.
 - The built-in prices have no IBM watsonx.ai rows, so cost is empty until you add a custom model price in Settings → Model prices.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
 
 ## Next
 

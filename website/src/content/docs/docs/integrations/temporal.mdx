@@ -3,11 +3,7 @@ title: Temporal
 description: "Trace OpenAI Agents SDK workflows on Temporal with cetra from Python, through Temporal's OpenAI Agents plugin."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 Trace OpenAI Agents SDK workflows on Temporal with cetra from Python, through Temporal's OpenAI Agents plugin.
-
-<Backing fixtures={["openinference/temporal-openai-agents"]} />
 
 ## Install
 
@@ -32,7 +28,6 @@ provider = create_tracer_provider()
 trace.set_tracer_provider(provider)
 cetra.init(use_global_provider=True)
 
-
 async def main() -> None:
     client = await Client.connect(
         "localhost:7233",
@@ -42,7 +37,6 @@ async def main() -> None:
         ],
     )
     # Run workers and workflows as usual.
-
 
 asyncio.run(main())
 ```
@@ -64,13 +58,11 @@ A workflow that runs an agent with one activity tool produces:
 
 The span shapes are those of the [OpenAI Agents](/docs/integrations/openai-agents/) page. With `OpenTelemetryPlugin(add_temporal_spans=True)`, Temporal's own `StartWorkflow`, `RunWorkflow`, `StartActivity` and `RunActivity` spans arrive too, as plain spans that carry no convention.
 
-## Limits
+## Notes
 
-- The fixture was captured with `temporalio` 1.36.1, `temporalio-openai-agents` 2.0.0, `openai-agents` 0.24.0, OpenInference 2.7.0 and the Temporal CLI 1.10.1.
 - `temporalio-openai-agents` 2.0.0 is the version for `openai-agents` 0.24.x; 1.1.0 needs 0.22.x.
 - Do not also pass `instrument=["openai-agents"]`: the plugin instruments the OpenAI Agents SDK itself, and the calls would be recorded twice.
 - With `use_global_provider=True`, cetra's default export filter keeps only spans of LLM instrumentations, so Temporal's own workflow and activity spans are not sent. The `export_filter` option keeps them; see [Python OpenTelemetry](/docs/reference/python/opentelemetry/).
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
 
 ## Next
 

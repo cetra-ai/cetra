@@ -8,19 +8,19 @@ cetra reads spans from OpenLLMetry's instrumentation packages and from the Trace
 
 ## Point the exporter at cetra
 
-With the Traceloop SDK, set the endpoint to cetra. The SDK adds `/v1/traces` to the endpoint. The fixtures were captured with a call like this, with the endpoint changed.
+With the Traceloop SDK, set the endpoint to cetra. The SDK adds `/v1/traces` to the endpoint.
 
 ```python
 from traceloop.sdk import Traceloop
 
 Traceloop.init(
     app_name="my-app",
-    api_endpoint="http://localhost:8080",
+    api_endpoint="<CETRA_URL>",
     api_key="<SK_CETRA_KEY>",
 )
 ```
 
-Replace `<SK_CETRA_KEY>` with your `sk-cetra-` API key. If you use the `opentelemetry-instrumentation-*` packages without the Traceloop SDK, add an exporter to your provider as shown on [OpenInference](https://cetra.sh/docs/integrations/openinference/).
+Replace `<CETRA_URL>` with your cetra server URL (e.g. `https://eu1.cetra.sh` on Cloud or `http://localhost:8080` self-hosted) and `<SK_CETRA_KEY>` with your `sk-cetra-…` API key. If you use the `opentelemetry-instrumentation-*` packages without the Traceloop SDK, add an exporter to your provider as shown on [OpenInference](https://cetra.sh/docs/integrations/openinference/).
 
 ## What carries over
 
@@ -30,9 +30,8 @@ Replace `<SK_CETRA_KEY>` with your `sk-cetra-` API key. If you use the `opentele
 - Token counts, cache tokens and streamed time to first token are read from the LLM spans.
 - If a span carries both OpenTelemetry GenAI messages and OpenLLMetry's flattened keys, cetra uses the GenAI ones.
 
-## Limits
+## Notes
 
-- The captured fixtures are Python, with OpenLLMetry 0.62.4. Other languages' packages are not captured here.
 - For Anthropic, OpenLLMetry's prompt token count can exclude the cache. cetra adds the cache back.
 
 ## Next

@@ -3,11 +3,7 @@ title: Together AI
 description: "Trace Together AI model calls with cetra from Python, through the Together SDK or the OpenAI client."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 Trace Together AI model calls with cetra from Python, through the Together SDK or the OpenAI client.
-
-<Backing fixtures={["openinference/together-chat"]} />
 
 ## Install
 
@@ -65,11 +61,6 @@ cetra.flush()
 - Input and output token counts come from the response.
 - Cost comes from the built-in prices.
 - Through the OpenAI client, the endpoint host is in `server.address`, and cetra names the provider from it.
-
-## Limits
-
-- The fixtures were captured with together 3.1.1 and openinference-instrumentation-together 0.1.20.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
 
 ## Next
 

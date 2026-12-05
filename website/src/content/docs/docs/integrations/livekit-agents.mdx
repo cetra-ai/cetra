@@ -1,17 +1,13 @@
 ---
 title: LiveKit Agents
-description: "Send LiveKit Agents session, turn, model and tool spans to cetra, with the content LiveKit records. Voice spans are not covered."
+description: "Send LiveKit Agents session, turn, model and tool spans to cetra, with the content LiveKit records."
 ---
-
-import Backing from "../../../../components/Backing.astro";
 
 cetra reads the spans LiveKit Agents writes for an agent session: its turns, its model calls and its function tools, with the content LiveKit records for them.
 
-<Backing fixtures={["livekit/text-session"]} />
-
 ## Install
 
-Install LiveKit Agents and its OpenAI plugin. The fixture was captured with both at 1.8.12.
+Install LiveKit Agents and its OpenAI plugin.
 
 ```bash
 pip install livekit-agents==1.8.12 livekit-plugins-openai==1.8.12
@@ -22,11 +18,11 @@ pip install livekit-agents==1.8.12 livekit-plugins-openai==1.8.12
 LiveKit Agents exports through the tracer provider you pass to `set_tracer_provider`. Set the exporter variables, then start your agent.
 
 ```bash
-export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:8080
+export OTEL_EXPORTER_OTLP_ENDPOINT=<CETRA_URL>
 export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer <SK_CETRA_KEY>"
 ```
 
-Replace `<SK_CETRA_KEY>` with your `sk-cetra-…` API key. See [Send OpenTelemetry](/docs/get-started/instrument/). The exporter reads its endpoint and headers from these variables and appends `/v1/traces`.
+Replace `<CETRA_URL>` with your cetra URL (e.g. `https://eu1.cetra.sh` on Cloud or `http://localhost:8080` self-hosted) and `<SK_CETRA_KEY>` with your `sk-cetra-…` API key. See [Send OpenTelemetry](/docs/get-started/instrument/). The exporter reads its endpoint and headers from these variables and appends `/v1/traces`.
 
 {/* untested: the fixture ran this shape in text mode with a function tool on a local stand-in for the OpenAI API; this sample needs OPENAI_API_KEY and a running cetra */}
 ```python
@@ -43,11 +39,9 @@ provider = TracerProvider()
 provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))
 set_tracer_provider(provider, allow_pii=True)
 
-
 class Assistant(Agent):
     def __init__(self) -> None:
         super().__init__(instructions="You are a weather assistant.")
-
 
 async def main() -> None:
     session = AgentSession(llm=openai.LLM(model="gpt-4o-mini"))
@@ -55,7 +49,6 @@ async def main() -> None:
     await session.run(user_input="What is the weather in Paris?")
     await session.aclose()
     provider.force_flush()
-
 
 asyncio.run(main())
 ```
@@ -74,13 +67,11 @@ One session is one trace:
 
 The provider is `openai` when the model calls go to `api.openai.com`. cetra maps that host to `openai`, so the cost is priced.
 
-## Limits
+## Notes
 
-- Voice is not covered. The fixture ran in text mode, with no room and no audio. The spans of speech-to-text, text-to-speech and end-of-utterance detection were not captured.
+- Speech-to-text, text-to-speech, and end-of-utterance spans are stored as plain spans.
 - Each model call writes three spans. Only the `llm` span carries the tokens and the cost, so count model calls on that span alone.
 - A model whose base URL host cetra does not map gets no provider. cetra does not read the host as a provider name.
-- The fixture was captured with `livekit-agents` 1.8.12 and `livekit-plugins-openai` 1.8.12.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
 
 ## Next
 

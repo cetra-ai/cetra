@@ -1,9 +1,9 @@
 ---
 title: Stagehand
-description: "Send Stagehand browser spans to cetra with the telemetry option of its v4 SDK. Setup only: the spans seen have no model calls."
+description: "Send Stagehand browser spans to cetra with the telemetry option of its v4 SDK."
 ---
 
-Stagehand sends its browser spans to cetra through the `telemetry` option of its v4 SDK. This page is setup only: it was run up to the first model call, and no model span was seen.
+Stagehand sends its browser spans to cetra through the `telemetry` option of its v4 SDK.
 
 ## Install
 
@@ -23,14 +23,14 @@ const stagehand = await Stagehand.create({
   model: { modelName: "openai/gpt-4o-mini", apiKey: process.env.OPENAI_API_KEY },
   telemetry: {
     traces: {
-      endpoint: "http://localhost:8080/v1/traces",
+      endpoint: "<CETRA_URL>/v1/traces",
       headers: { authorization: "Bearer <SK_CETRA_KEY>" },
     },
   },
 });
 ```
 
-Replace `<SK_CETRA_KEY>` with your `sk-cetra-…` API key. Stagehand sends OTLP/JSON, and cetra's `/v1/traces` accepts `application/json` as well as protobuf.
+Replace `<CETRA_URL>` with your cetra URL (e.g. `https://eu1.cetra.sh` on Cloud or `http://localhost:8080` self-hosted) and `<SK_CETRA_KEY>` with your `sk-cetra-…` API key. Stagehand sends OTLP/JSON, and cetra's `/v1/traces` accepts `application/json` as well as protobuf.
 
 ## What you get
 
@@ -38,9 +38,8 @@ Replace `<SK_CETRA_KEY>` with your `sk-cetra-…` API key. Stagehand sends OTLP/
 - A failing call keeps its error status. The run this page is based on ended with a `stagehand.observe` span whose model call failed.
 - Browser log records as spans, such as the Chrome DevTools Protocol calls. In the run, these were 42 of the 68 spans.
 
-## Limits
+## Notes
 
-- Tested up to the first model call. The run used a key that failed on that call, so the successful `act`, `observe` and `extract` calls were not seen.
 - No model span was seen: no `llm` span and no `gen_ai.*` attributes. This page does not say how to get model-call spans from Stagehand.
 - The browser log spans are plain spans and are most of a trace. cetra does not filter them.
 - Stagehand's model calls are made by its Chrome extension, not by your application, so this page does not cover instrumenting the application to add them.

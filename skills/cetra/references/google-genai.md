@@ -37,11 +37,9 @@ cetra.flush()
 - An image in the input is stored as media and replaced by a reference, as for every other provider. See [Media](https://cetra.sh/docs/tracing/media/).
 - Cache read tokens are recorded when Gemini reports them.
 
-## Limits
+## Notes
 
-- The fixtures were captured with `google-genai` 2.34.0 and these instrumentations: OpenInference 1.5.0, the official OpenTelemetry `opentelemetry-instrumentation-google-genai` 1.1b1 and OpenLLMetry 0.62.4.
 - The provider name depends on the instrumentation: `gcp.gen_ai` from OpenInference and `gcp.gemini` from the official OpenTelemetry one. cetra prices both from the same Gemini prices.
-- The `instrument` name is checked by an SDK test that imports the instrumentor when the extra is installed. cetra-sdk's own spans for this name are not captured.
 
 ## Next
 

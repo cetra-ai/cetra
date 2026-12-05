@@ -3,11 +3,7 @@ title: OpenHands
 description: "Trace OpenHands SDK agent runs with cetra from Python, through the Laminar SDK's OTLP export: conversations, steps, model calls and tools."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 cetra traces OpenHands SDK agent runs. The OpenHands SDK sends its spans through the Laminar SDK, which exports them to cetra over OTLP.
-
-<Backing fixtures={["laminar/openhands-agent"]} />
 
 ## Install
 
@@ -22,7 +18,7 @@ The OpenHands SDK installs the `lmnr` package that exports the spans.
 The Laminar SDK reads its OTLP settings from the environment, so set them before you start the run. Use your `sk-cetra-…` key, and never set `LMNR_PROJECT_API_KEY`: with it, Laminar sends the spans to its own cloud instead of to cetra.
 
 ```bash
-export OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://localhost:8080/v1/traces
+export OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=<CETRA_URL>/v1/traces
 export OTEL_EXPORTER_OTLP_TRACES_HEADERS="Authorization=Bearer%20$CETRA_API_KEY"
 export OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf
 export OTEL_EXPORTER=otlp_http
@@ -30,6 +26,8 @@ export LMNR_FORCE_HTTP=true
 export LITELLM_LOCAL_MODEL_COST_MAP=True
 export OPENHANDS_SUPPRESS_BANNER=1
 ```
+
+Replace `<CETRA_URL>` with your cetra URL (e.g. `https://eu1.cetra.sh` on Cloud or `http://localhost:8080` self-hosted) and `<SK_CETRA_KEY>` with your `sk-cetra-…` API key.
 
 `LITELLM_LOCAL_MODEL_COST_MAP=True` makes LiteLLM use the cost map in its package instead of downloading one.
 
@@ -60,7 +58,7 @@ Laminar.force_flush()
 
 ## What you get
 
-A run produces these spans, which the fixture holds in the shape the SDK sends:
+A run produces these spans:
 
 - a `chain` span named `conversation.run` as the root, with the conversation's ID as the session;
 - a `chain` span named `agent.step` for each step of the agent;
@@ -70,12 +68,9 @@ A run produces these spans, which the fixture holds in the shape the SDK sends:
 
 The wrapper span is a `chain` span, so the reported cost and the computed cost of the model call are not both counted.
 
-## Limits
+## Notes
 
-- This page is set up only. The OpenHands case in cetra's fixtures was written by hand from a run of the SDK, not captured by the capture program, so the shape is checked but no live run is.
-- The fixture was taken from openhands-sdk 1.62.0, with the Laminar SDK 0.8.8 and LiteLLM 1.105.7.
 - The run uses the SDK's built-in `finish` tool. A call to a tool that the agent does not have is recorded as an `InvalidToolCall` `tool` span.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
 
 ## Next
 

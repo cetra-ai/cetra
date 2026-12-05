@@ -3,11 +3,7 @@ title: Atomic Agents
 description: "Trace Atomic Agents agents with cetra from Python: agent runs, model calls and tool calls, from the framework's own instrumentor."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 cetra traces Atomic Agents agents from Python, with Atomic Agents' own instrumentor: the agent run, the model call and the tool calls.
-
-<Backing fixtures={["genai/atomic-agents-agent-tool"]} />
 
 ## Install
 
@@ -58,25 +54,21 @@ agent = AtomicAgent[BasicChatInputSchema, BasicChatOutputSchema](
     config=AgentConfig(client=client, model="gpt-4o-mini")
 )
 
-
 class ReadFileInput(BaseIOSchema):
     """Path of a file to read from the working directory."""
 
     path: str = Field(..., description="The path of the file to read.")
-
 
 class ReadFileOutput(BaseIOSchema):
     """Text the file contained."""
 
     result: str = Field(..., description="The text the file contained.")
 
-
 class ReadFileTool(BaseTool[ReadFileInput, ReadFileOutput]):
     def run(self, params: ReadFileInput) -> ReadFileOutput:
         """Read the file at `path` and return its text."""
         with open(params.path, encoding="utf-8") as file:
             return ReadFileOutput(result=file.read())
-
 
 tracer = provider.get_tracer("my-app")
 with tracer.start_as_current_span("turn"):
@@ -99,13 +91,11 @@ One `run` makes one model call, through instructor's forced tool call: the model
 
 The agent span repeats the model call's token counts; cetra counts tokens on model calls only, so nothing is counted twice.
 
-## Limits
+## Notes
 
 - The tool span is named after the tool's input schema class (`ReadFileInput`), not the tool class; the tool class stays in the `atomic_agents.tool.class` attribute.
 - With a provider instrumentor also on, such as OpenInference's `openai`, set `ATOMIC_AGENTS_TRACE_LLM_SPANS=false`, or each model call is recorded and counted twice.
 - Message capture is off by default: set `ATOMIC_AGENTS_TRACE_CAPTURE_MESSAGES=true` before the framework loads, or the model calls carry no messages.
-- The fixture was captured with atomic-agents 2.16.0 and instructor 1.17.0, without the `[phoenix]` extra (the spans keep the GenAI attributes without it).
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
 
 ## Next
 

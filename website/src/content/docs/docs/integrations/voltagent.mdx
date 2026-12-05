@@ -3,11 +3,7 @@ title: VoltAgent
 description: "Trace VoltAgent agents with cetra from TypeScript: agent runs, model calls and tool calls, with the user and the session."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 cetra traces VoltAgent agent runs from TypeScript. VoltAgent's own observability writes the agent, model call and tool spans, and cetra reads them with the `voltagent` convention.
-
-<Backing fixtures={["voltagent/agent-tool"]} />
 
 ## Install
 
@@ -63,12 +59,10 @@ With one tool call inside a conversation, a run produces:
 - an `llm` span named `llm:generateText` for the model call, with the provider `openai`, the model `gpt-4o-mini`, the token counts, the cost computed from the built-in prices and the input messages;
 - a `tool` span named `tool.execution:get_weather`, with the arguments as its input and the result as its output.
 
-## Limits
+## Notes
 
 - The `llm` span records only the last step's token counts. When the run calls tools, the cost of the earlier steps is not counted, so the cost is an undercount.
-- The fixture was captured with `@voltagent/core` 2.11.1 and `ai` 6.0.322.
 - cetra recognizes a VoltAgent trace from its `voltagent.*` attributes or from its instrumentation scope, which starts with `@voltagent/`. If you rename VoltAgent's instrumentation scope, only the agent span is recognized as VoltAgent.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
 
 ## Next
 
