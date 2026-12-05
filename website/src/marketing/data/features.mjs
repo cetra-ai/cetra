@@ -63,7 +63,7 @@ export const FEATURE_GROUPS = [
         doc: null,
         source: "D177",
         claim: "$4 per 100k",
-        cloud: ["Hard limit", "$4 per 100,000", "$4 per 100,000", "Custom"],
+        cloud: [false, "$4 per 100,000", "$4 per 100,000", "Custom"],
       },
       {
         label: "Spend cap",

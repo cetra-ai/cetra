@@ -1,6 +1,5 @@
 ---
 import Button from "../components/Button.astro";
-import Card from "../components/Card.astro";
 import {
   ENTERPRISE,
   formatMoney,
@@ -11,45 +10,97 @@ import {
 } from "../data/pricing.mjs";
 import { CLOUD, CONTACT_EMAIL } from "../site";
 import Price from "./Price.astro";
+
+const PLAN_EXTRAS: Record<string, { badge?: string; leadBullet: string; extraBullets: string[] }> =
+  {
+    free: {
+      leadBullet: "Full product: traces, SQL, LLM judges, prompts & MCP",
+      extraBullets: ["EU or US region"],
+    },
+    starter: {
+      leadBullet: "Everything in Free, plus:",
+      extraBullets: ["Hard spend cap — no surprise bills", "Unlimited projects", "EU or US region"],
+    },
+    pro: {
+      badge: "For production",
+      leadBullet: "Everything in Starter, plus:",
+      extraBullets: [
+        "Per-project retention controls",
+        "Hard spend cap — no surprise bills",
+        "Eligible for Teams add-on (OIDC SSO & project roles)",
+      ],
+    },
+  };
+
+const TRUST_POINTS = [
+  {
+    title: "No per-seat tax",
+    detail: "Unlimited seats on Starter and Pro; viewers are free on every plan.",
+  },
+  {
+    title: "Hard spend caps",
+    detail: "Set a monthly cap on paid plans so a traffic spike never brings a surprise bill.",
+  },
+  {
+    title: "Same MIT binary",
+    detail: "EU or US cloud hosting today, or move your data to your own server anytime.",
+  },
+] as const;
 ---
 
 <h2 class="visually-hidden" id="plans-title">Plans</h2>
 <div class="grid grid--plans">
   {
-    PLANS.map((plan) => (
-      <div class:list={["plan", plan.id === "pro" && "plan--pro"]}>
-        <Card title={plan.name}>
-          {plan.id === "pro" && <p class="eyebrow badge">Recommended</p>}
+    PLANS.map((plan) => {
+      const extra = PLAN_EXTRAS[plan.id];
+      const isPro = plan.id === "pro";
+      return (
+        <article class:list={["plan-card", isPro && "plan-card--pro"]}>
+          <div class="plan-head">
+            <h3>{plan.name}</h3>
+            {extra?.badge && <span class="plan-badge">{extra.badge}</span>}
+          </div>
           <Price amount={formatMoney(plan.priceMonthly)} suffix="/ month" />
-          <p>{plan.blurb}</p>
+          <p class="plan-blurb muted">{plan.blurb}</p>
           <div class="actions">
-            <Button href={`${CLOUD.signup}${plan.signupQuery}`} variant={plan.id === "pro" ? "primary" : "secondary"} external>
+            <Button
+              href={`${CLOUD.signup}${plan.signupQuery}`}
+              variant={isPro ? "primary" : "secondary"}
+              external
+            >
               {plan.cta}
             </Button>
           </div>
+          {extra?.leadBullet && <p class="lead-bullet">{extra.leadBullet}</p>}
           <ul class="points bullets">
             <li>{formatUnits(plan.includedUnits)} spans and scores a month</li>
             {plan.overage && (
               <li>
                 <span>
                   Then {formatMoney(OVERAGE_PER_100K)} per 100,000
-                  <a class="calc-link" href="#calc-title">Price calculator</a>
+                  <a class="calc-link" href="#calc-title">Estimate cost ↓</a>
                 </span>
               </li>
             )}
             <li>{plan.dataAccess} of history</li>
             <li>{plan.seats}</li>
             {plan.projects && <li>{plan.projects}</li>}
-            {plan.support && <li>{plan.support}</li>}
             <li>{plan.rules}</li>
+            {plan.support && <li>{plan.support}</li>}
+            {extra?.extraBullets.map((item) => <li>{item}</li>)}
           </ul>
-        </Card>
-      </div>
-    ))
+        </article>
+      );
+    })
   }
 </div>
+
 <div class="grid grid--wide">
-  <Card title={TEAMS_ADDON.name}>
+  <article class="plan-card plan-card--wide">
+    <div class="plan-head">
+      <h3>{TEAMS_ADDON.name}</h3>
+      <span class="plan-tag">Add-on for Pro</span>
+    </div>
     <Price
       amount={formatMoney(TEAMS_ADDON.priceMonthly)}
       suffix={`/ month on top of ${TEAMS_ADDON.requires}`}
@@ -57,25 +108,43 @@ import Price from "./Price.astro";
     <ul class="points bullets">
       {TEAMS_ADDON.features.map((feature) => <li>{feature}</li>)}
     </ul>
-    <div class="actions">
+    <div class="actions actions--bottom">
       <Button href={`${CLOUD.signup}${TEAMS_ADDON.signupQuery}`} variant="secondary" external>
         {TEAMS_ADDON.cta}
       </Button>
     </div>
-  </Card>
-  <Card title={ENTERPRISE.name}>
+  </article>
+  <article class="plan-card plan-card--wide">
+    <div class="plan-head">
+      <h3>{ENTERPRISE.name}</h3>
+      <span class="plan-tag">Cloud or self-hosted</span>
+    </div>
     <Price amount="Custom" />
     <ul class="points bullets">
       {ENTERPRISE.features.map((feature) => <li>{feature}</li>)}
     </ul>
-    <div class="actions">
+    <div class="actions actions--bottom">
       <Button href={`mailto:${CONTACT_EMAIL}`} variant="secondary">Talk to us</Button>
     </div>
-  </Card>
+  </article>
 </div>
+
+<div class="trust-strip" aria-label="Pricing guarantees">
+  {
+    TRUST_POINTS.map((point) => (
+      <div class="trust-item">
+        <p class="trust-title">
+          <span class="trust-dot" aria-hidden="true" />
+          {point.title}
+        </p>
+        <p class="trust-detail muted">{point.detail}</p>
+      </div>
+    ))
+  }
+</div>
+
 <p class="muted note">
   Prices in USD, excluding tax. A unit is one span or one score. Viewers are free on every plan.
-  cetra Cloud runs in the EU and the US: you pick the region when you create an org.
 </p>
 
 <style>
@@ -85,38 +154,97 @@ import Price from "./Price.astro";
   }
   .grid--plans {
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    margin-top: var(--space-7);
+    margin-top: var(--space-2);
   }
   .grid--wide {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     margin-top: var(--space-5);
   }
-  .plan {
+  .plan-card {
     display: flex;
     flex-direction: column;
+    padding: var(--space-6);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--line);
+    background: var(--surface);
   }
-  .plan :global(.card) {
-    flex: 1;
+  .plan-card--pro {
+    border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+    background:
+      radial-gradient(90% 45% at 50% 0%, rgb(45 212 191 / 0.08), transparent 75%),
+      var(--surface);
+    box-shadow: 0 1px 0 rgb(45 212 191 / 0.16) inset;
   }
-  .plan--pro :global(.card) {
-    border-color: var(--accent);
+  .plan-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    min-height: 1.75rem;
   }
-  .badge {
+  .plan-head h3 {
+    font-size: var(--text-lg);
+    color: var(--fg);
+  }
+  .plan-badge {
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--accent);
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    border-radius: 999px;
+    padding: 0.15rem 0.6rem;
+    white-space: nowrap;
+  }
+  .plan-tag {
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    letter-spacing: 0.03em;
+    color: var(--fg-muted);
+    border: 1px solid var(--line-strong);
+    border-radius: 999px;
+    padding: 0.15rem 0.6rem;
+    white-space: nowrap;
+  }
+  .plan-blurb {
+    font-size: var(--text-sm);
+    min-height: 3.3em;
     margin-top: var(--space-2);
   }
   .actions {
     margin-top: var(--space-5);
   }
-  .points {
-    margin: var(--space-5) 0 0;
+  .actions :global(.btn) {
+    width: 100%;
+    justify-content: center;
   }
-  /* A small pill under the overage price that jumps to the calculator. */
+  .actions--bottom {
+    margin-top: auto;
+    padding-top: var(--space-5);
+  }
+  .lead-bullet {
+    margin-top: var(--space-5);
+    padding-top: var(--space-4);
+    border-top: 1px solid var(--line);
+    font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .points {
+    margin: var(--space-3) 0 0;
+    font-size: var(--text-sm);
+    color: var(--fg-muted);
+  }
+  .plan-card--wide .points {
+    margin-top: var(--space-4);
+  }
   .calc-link {
-    display: block;
-    width: fit-content;
-    margin-top: var(--space-1);
-    padding: 0 var(--space-2);
-    border: 1px solid var(--line-strong);
+    display: inline-block;
+    margin-left: var(--space-2);
+    padding: 0.05rem var(--space-2);
+    border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line-strong));
     border-radius: 999px;
     font-size: var(--text-xs);
     color: var(--accent);
@@ -125,16 +253,55 @@ import Price from "./Price.astro";
   }
   .calc-link:hover {
     border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
+  }
+  .trust-strip {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--space-4);
+    margin-top: var(--space-6);
+    padding: var(--space-5) var(--space-6);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--line);
+    background: var(--surface);
+  }
+  .trust-item {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+  }
+  .trust-title {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .trust-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+    flex: none;
+  }
+  .trust-detail {
+    font-size: var(--text-xs);
+    line-height: 1.5;
   }
   .note {
-    font-size: var(--text-sm);
+    font-size: var(--text-xs);
     text-align: center;
-    margin-top: var(--space-6);
+    margin-top: var(--space-4);
   }
   @media (max-width: 960px) {
     .grid--plans,
-    .grid--wide {
+    .grid--wide,
+    .trust-strip {
       grid-template-columns: minmax(0, 1fr);
+    }
+    .plan-blurb {
+      min-height: 0;
     }
   }
 </style>
