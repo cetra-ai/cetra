@@ -1,6 +1,7 @@
 import { type HttpHandler, HttpResponse, http } from "msw";
 import type { Schema } from "@/api/types";
 import dashboardQueryHeatmap from "../../../fixtures/api/responses/dashboard-query-heatmap.json";
+import dashboardQuerySankey from "../../../fixtures/api/responses/dashboard-query-sankey.json";
 import dashboardQuerySeries from "../../../fixtures/api/responses/dashboard-query-series.json";
 import dashboardQueryTotal from "../../../fixtures/api/responses/dashboard-query-total.json";
 import facetsSessions from "../../../fixtures/api/responses/facets-sessions.json";
@@ -17,7 +18,8 @@ const NOT_FOUND = {
 
 /**
  * The widget query answers the fixture examples of spec 05: a series for `series`, a total for
- * `total`, a heatmap for `heatmap`. The manifest serves GET only, so this POST is answered here.
+ * `total`, a heatmap for `heatmap`, and a sankey flow for `sankey`. The manifest serves GET only,
+ * so this POST is answered here.
  */
 const widgetQueryFixture = http.post(
   "/api/v1/projects/:project/dashboards/query",
@@ -28,6 +30,9 @@ const widgetQueryFixture = http.post(
     }
     if (body.shape === "heatmap") {
       return HttpResponse.json(dashboardQueryHeatmap);
+    }
+    if (body.shape === "sankey") {
+      return HttpResponse.json(dashboardQuerySankey);
     }
     return HttpResponse.json(dashboardQuerySeries);
   },

@@ -2403,7 +2403,7 @@ export interface paths {
         put?: never;
         /**
          * Get one widget's data
-         * @description Answers one widget query over `[from, to)`: a series (one value per bucket), a total (one value over the range, with `compare` also the previous range), or a distribution heatmap (sparse time × value-bin counts). The dashboard's `filter` is a traces expression, and the default exclusions apply: evaluation, playground and assistant traces (`environment = cetra-eval`, `environment = cetra-playground` or `environment = cetra-assistant`) and experiment traces are left out unless `include_eval` or `include_experiments` is set. A read: a read-only personal access token and a `read` key may call it. Results are cached for 10 seconds per project and body.
+         * @description Answers one widget query over `[from, to)`: a series (one value per bucket), a total (one value over the range, with `compare` also the previous range), a distribution heatmap (sparse time × value-bin counts), or a sankey flow graph (stages and links across 2 or 3 scalar dimensions). The dashboard's `filter` is a traces expression, and the default exclusions apply: evaluation, playground and assistant traces (`environment = cetra-eval`, `environment = cetra-playground` or `environment = cetra-assistant`) and experiment traces are left out unless `include_eval` or `include_experiments` is set. A read: a read-only personal access token and a `read` key may call it. Results are cached for 10 seconds per project and body.
          */
         post: operations["query_widget"];
         delete?: never;
@@ -5580,7 +5580,7 @@ export interface components {
          * @description Type of a chart widget.
          * @enum {string}
          */
-        ChartType: "line" | "bar" | "area" | "bar_h" | "number" | "table" | "band" | "radar" | "treemap" | "donut" | "bubble" | "heatmap";
+        ChartType: "line" | "bar" | "area" | "bar_h" | "number" | "table" | "band" | "radar" | "treemap" | "donut" | "bubble" | "heatmap" | "sankey";
         /** @description One column of a logical view. */
         ColumnSchema: {
             /** @description Type the filter UI uses to pick operators. */
@@ -10441,6 +10441,39 @@ export interface components {
          * @enum {string}
          */
         SamlRefreshError: "fetch_failed" | "status" | "too_large" | "denied" | "unusable" | "entity_id_changed";
+        /** @description One directed flow link between adjacent Sankey stages. */
+        SankeyLink: {
+            /** @description Node index within `stages[stage].nodes`. */
+            source: number;
+            /** @description Source stage index (`0..stages.len() - 1`); target is `stage + 1`. */
+            stage: number;
+            /** @description Node index within `stages[stage + 1].nodes`. */
+            target: number;
+            /**
+             * Format: double
+             * @description Positive flow value along this hop.
+             */
+            value: number;
+        };
+        /** @description One node within a Sankey stage. */
+        SankeyNode: {
+            /** @description Node value label; omitted when `other` is true. */
+            label?: string;
+            /** @description True when this node groups remaining values outside the top `limit`. */
+            other: boolean;
+            /**
+             * Format: double
+             * @description Surviving flow total through this node.
+             */
+            total: number;
+        };
+        /** @description One ordered stage of a Sankey flow answer. */
+        SankeyStage: {
+            /** @description Scalar breakdown field of this stage. */
+            field: string;
+            /** @description Surviving nodes ordered by `total DESC, label ASC`, with `other` last. */
+            nodes: components["schemas"]["SankeyNode"][];
+        };
         /** @description The body of `PUT /api/v1/projects/{project}/dashboards/overview`. */
         SaveOverview: {
             /** @description The widgets. */
@@ -11574,6 +11607,15 @@ export interface components {
          * @enum {string}
          */
         SsoProtocol: "oidc" | "saml";
+        /** @description One column stage of a Sankey flow widget. */
+        StageBody: {
+            /** @description Scalar breakdown field (or map key) of `source`. */
+            field: string;
+            /** @description Top values kept in this stage, 1 to 12. Defaults to 6. */
+            limit?: number;
+            /** @description Whether remaining values roll up into an `Other` node. Defaults to true. */
+            other?: boolean;
+        };
         /** @description The window of the stats: the start of the UTC day six days ago, up to the request time. */
         StatsWindow: {
             /**
@@ -12450,9 +12492,9 @@ export interface components {
              */
             value?: number;
         };
-        /** @description A widget's query: one source, its measures and an optional breakdown or Y-axis bins. */
+        /** @description A widget's query: one source, its measures and an optional breakdown, Y-axis bins, or flow stages. */
         WidgetQueryBody: {
-            /** @description Numeric Y-axis bins (heatmap distribution mode only; mutually exclusive with `breakdown`). */
+            /** @description Numeric Y-axis bins (heatmap distribution mode only; mutually exclusive with `breakdown` and `stages`). */
             bins?: components["schemas"]["BinsBody"];
             /** @description The split, if any. */
             breakdown?: components["schemas"]["BreakdownBody"];
@@ -12462,10 +12504,12 @@ export interface components {
             measures: components["schemas"]["MeasureBody"][];
             /** @description The view the query reads. */
             source: components["schemas"]["WidgetSourceBody"];
+            /** @description Ordered stages for a Sankey flow widget (2 or 3 distinct scalar fields; mutually exclusive with `breakdown` and `bins`). */
+            stages?: components["schemas"]["StageBody"][];
         };
         /** @description Body of `POST /api/v1/projects/{project}/dashboards/query`. */
         WidgetQueryRequest: {
-            /** @description Bucket width. Defaults to `auto`. Ignored for `total`. */
+            /** @description Bucket width. Defaults to `auto`. Ignored for `total` and `sankey`. */
             bucket?: components["schemas"]["MetricsBucket"];
             /** @description `total` only: also the value over the previous range of the same length. Default false. */
             compare?: boolean;
@@ -12476,7 +12520,7 @@ export interface components {
              * @description Inclusive range start, RFC 3339.
              */
             from: string;
-            /** @description The dashboard's split. Ignored when the query has its own breakdown, for scores, and for `heatmap`. */
+            /** @description The dashboard's split. Ignored when the query has its own breakdown, for scores, for `heatmap`, and for `sankey`. */
             group_by?: components["schemas"]["MetricsGroupBy"];
             /** @description Include traces from the reserved environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`). Default false. */
             include_eval?: boolean;
@@ -12484,7 +12528,7 @@ export interface components {
             include_experiments?: boolean;
             /** @description The widget's query. */
             query: components["schemas"]["WidgetQueryBody"];
-            /** @description `series`, `total` or `heatmap`. */
+            /** @description `series`, `total`, `heatmap` or `sankey`. */
             shape: components["schemas"]["WidgetShape"];
             /**
              * Format: date-time
@@ -12502,7 +12546,17 @@ export interface components {
         }) | (components["schemas"]["WidgetHeatmapResponse"] & {
             /** @enum {string} */
             shape: "heatmap";
+        }) | (components["schemas"]["WidgetSankeyResponse"] & {
+            /** @enum {string} */
+            shape: "sankey";
         });
+        /** @description A Sankey flow answer (`shape: "sankey"`). */
+        WidgetSankeyResponse: {
+            /** @description Positive flow links sorted by `(stage, value DESC, source, target)`. */
+            links: components["schemas"]["SankeyLink"][];
+            /** @description Ordered stages (length 2 or 3). */
+            stages: components["schemas"]["SankeyStage"][];
+        };
         /** @description One measure of one group over the buckets. */
         WidgetSeries: {
             /** @description The breakdown value. Omitted without a breakdown, and for the other group. */
@@ -12525,10 +12579,10 @@ export interface components {
             series: components["schemas"]["WidgetSeries"][];
         };
         /**
-         * @description Whether a widget query answers one value per bucket, one value over the range, or a 2D distribution heatmap.
+         * @description Whether a widget query answers one value per bucket, one value over the range, a 2D distribution heatmap, or a multi-stage flow.
          * @enum {string}
          */
-        WidgetShape: "series" | "total" | "heatmap";
+        WidgetShape: "series" | "total" | "heatmap" | "sankey";
         /**
          * @description The view a widget query reads.
          * @enum {string}

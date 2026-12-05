@@ -22,8 +22,9 @@ use cetra_core::span::{Span, SpanEvent, SpanLink};
 use uuid::Uuid;
 
 use super::dashboards::{
-    HeatmapCell, TotalRow, WidgetHeatmapResponse, WidgetPoint, WidgetQueryResponse, WidgetSeries,
-    WidgetSeriesResponse, WidgetTotalResponse,
+    HeatmapCell, SankeyLink, SankeyNode, SankeyStage, TotalRow, WidgetHeatmapResponse, WidgetPoint,
+    WidgetQueryResponse, WidgetSankeyResponse, WidgetSeries, WidgetSeriesResponse,
+    WidgetTotalResponse,
 };
 use super::payload::Payload;
 use super::schema::{ColumnSchema, ColumnType, FunctionSchema, SchemaResponse, ViewSchema};
@@ -1458,6 +1459,34 @@ pub(crate) fn widget_response(data: cetra_storage::WidgetData) -> WidgetQueryRes
                 })
                 .collect(),
         }),
+        cetra_storage::WidgetData::Sankey { stages, links } => {
+            WidgetQueryResponse::Sankey(WidgetSankeyResponse {
+                stages: stages
+                    .into_iter()
+                    .map(|stage| SankeyStage {
+                        field: stage.field,
+                        nodes: stage
+                            .nodes
+                            .into_iter()
+                            .map(|node| SankeyNode {
+                                label: node.label,
+                                other: node.other,
+                                total: node.total,
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+                links: links
+                    .into_iter()
+                    .map(|link| SankeyLink {
+                        stage: link.stage,
+                        source: link.source,
+                        target: link.target,
+                        value: link.value,
+                    })
+                    .collect(),
+            })
+        }
     }
 }
 

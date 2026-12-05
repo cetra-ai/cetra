@@ -600,7 +600,7 @@ async fn generate() -> (BTreeMap<String, String>, Vec<Example>) {
     let sql: SqlQueryResult = post_json(&app, cookie, "/sql", &request).await;
     out.add("run_sql", &[], &[], "static/sql-result.json", &sql);
 
-    // Widget queries (spec 05 § Dashboard queries): a series and a total with `compare`.
+    // Widget queries (spec 05 § Dashboard queries): a series, a total with `compare`, and a sankey.
     let series_request: Value = read_json(&api_dir().join("requests/dashboard-query-series.json"));
     let series: WidgetQueryResponse =
         post_json(&app, cookie, "/dashboards/query", &series_request).await;
@@ -631,6 +631,16 @@ async fn generate() -> (BTreeMap<String, String>, Vec<Example>) {
         &[],
         "responses/dashboard-query-heatmap.json",
         &heatmap,
+    );
+    let sankey_request: Value = read_json(&api_dir().join("requests/dashboard-query-sankey.json"));
+    let sankey: WidgetQueryResponse =
+        post_json(&app, cookie, "/dashboards/query", &sankey_request).await;
+    out.add(
+        "query_widget",
+        &[],
+        &[],
+        "responses/dashboard-query-sankey.json",
+        &sankey,
     );
 
     // Checked against the static files, not written.

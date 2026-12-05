@@ -1,5 +1,12 @@
 import { uuidv7 } from "@/lib/uuid";
-import { breakdownFields, fieldsForAgg, isMapKeyField, mapColumns, numericFields } from "./fields";
+import {
+  breakdownFields,
+  fieldsForAgg,
+  isMapKeyField,
+  mapColumns,
+  numericFields,
+  scalarBreakdownFields,
+} from "./fields";
 import type {
   Agg,
   BinScale,
@@ -8,6 +15,7 @@ import type {
   Chart,
   ChartType,
   Measure,
+  Stage,
   Widget,
   WidgetQuery,
   WidgetSource,
@@ -29,6 +37,14 @@ export type MeasureForm = {
   label: string;
 };
 
+export type StageForm = {
+  id: string;
+  field: string;
+  mapKey: string;
+  limit: string;
+  other: boolean;
+};
+
 export type WidgetForm = {
   title: string;
   source: WidgetSource;
@@ -39,6 +55,7 @@ export type WidgetForm = {
   /** Text, so a half-typed number is shown as typed. */
   limit: string;
   other: boolean;
+  stages: StageForm[];
   filter: string;
   type: ChartType;
   stacked: boolean;
@@ -67,8 +84,16 @@ export const CHART_TYPES: readonly ChartType[] = [
   "donut",
   "bubble",
   "heatmap",
+  "sankey",
 ];
 export const MAX_MEASURES = 6;
+const DEFAULT_SANKEY_LIMIT = 6;
+
+const DEFAULT_SANKEY_FIELDS: Record<WidgetSource, readonly [string, string]> = {
+  traces: ["name", "status"],
+  spans: ["model", "status"],
+  scores: ["name", "source"],
+};
 
 export const SOURCE_LABELS: Record<WidgetSource, string> = {
   traces: "Traces",
@@ -104,6 +129,7 @@ export const CHART_LABELS: Record<ChartType, string> = {
   donut: "Donut",
   bubble: "Bubble",
   heatmap: "Heatmap",
+  sankey: "Sankey",
 };
 
 /** The aggregates in the order the editor lists them. */
@@ -149,6 +175,17 @@ export function defaultBinsField(source: WidgetSource): string {
   return numericFields(source)[0] ?? "";
 }
 
+/** Default two-stage Sankey flow fields for a widget source. */
+export function defaultStagesFor(source: WidgetSource): StageForm[] {
+  return DEFAULT_SANKEY_FIELDS[source].map((field) => ({
+    id: uuidv7(),
+    field,
+    mapKey: "",
+    limit: String(DEFAULT_SANKEY_LIMIT),
+    other: true,
+  }));
+}
+
 /** A new chart's form: traces, a count, a line. */
 export function blankForm(): WidgetForm {
   return {
@@ -160,6 +197,7 @@ export function blankForm(): WidgetForm {
     breakdownMapKey: "",
     limit: "5",
     other: true,
+    stages: defaultStagesFor("traces"),
     filter: "",
     type: "line",
     stacked: false,
@@ -183,6 +221,28 @@ export function formOf(widget: Widget): WidgetForm {
   const source = query.source;
   const breakdown = query.breakdown;
   const breakdownIsKey = breakdown !== undefined && isMapKeyField(source, breakdown.field);
+  const stages: StageForm[] =
+    query.stages && query.stages.length > 0
+      ? query.stages.map((stage) => {
+          if (isMapKeyField(source, stage.field)) {
+            const bracket = stage.field.indexOf("['");
+            return {
+              id: uuidv7(),
+              field: stage.field.slice(0, bracket),
+              mapKey: stage.field.slice(bracket + 2, -2),
+              limit: String(stage.limit ?? DEFAULT_SANKEY_LIMIT),
+              other: stage.other ?? true,
+            };
+          }
+          return {
+            id: uuidv7(),
+            field: stage.field,
+            mapKey: "",
+            limit: String(stage.limit ?? DEFAULT_SANKEY_LIMIT),
+            other: stage.other ?? true,
+          };
+        })
+      : defaultStagesFor(source);
   return {
     title: widget.title,
     source,
@@ -202,6 +262,7 @@ export function formOf(widget: Widget): WidgetForm {
     breakdownMapKey: breakdownIsKey ? breakdown.field : "",
     limit: String(breakdown?.limit ?? 5),
     other: breakdown?.other !== false,
+    stages,
     filter: query.filter ?? "",
     type: chart.type,
     stacked: chart.stacked ?? false,
@@ -234,12 +295,14 @@ export function widgetOf(form: WidgetForm, base: Widget): Widget {
     ...(options.compare && form.compare ? { compare: true } : {}),
   };
   const isHeatmapBins = form.type === "heatmap" && form.heatmapMode === "bins";
+  const isSankey = form.type === "sankey";
   const query: WidgetQuery = {
     source: form.source,
     measures: form.measures.map((measure) => measureOf(measure)),
     ...(form.filter.trim() !== "" ? { filter: form.filter.trim() } : {}),
-    ...(!isHeatmapBins && form.breakdown ? { breakdown: breakdownOf(form) } : {}),
+    ...(!isSankey && !isHeatmapBins && form.breakdown ? { breakdown: breakdownOf(form) } : {}),
     ...(isHeatmapBins ? { bins: binsOf(form) } : {}),
+    ...(isSankey ? { stages: form.stages.map((stage) => stageOf(stage, form.source)) } : {}),
   };
   return {
     id: base.id,
@@ -291,6 +354,19 @@ function binsOf(form: WidgetForm): Bins {
   };
 }
 
+function stageOf(stage: StageForm, source: WidgetSource): Stage {
+  const field = mapColumns(source).includes(stage.field)
+    ? stage.mapKey.trim() === ""
+      ? stage.field
+      : `${stage.field}['${stage.mapKey.trim()}']`
+    : stage.field;
+  return {
+    field,
+    limit: stage.limit.trim() === "" ? DEFAULT_SANKEY_LIMIT : numberOf(stage.limit),
+    ...(stage.other ? {} : { other: false }),
+  };
+}
+
 function numberOf(text: string): number {
   const value = Number(text);
   return Number.isNaN(value) ? 0 : value;
@@ -305,6 +381,20 @@ function numberOf(text: string): number {
 export function withSource(form: WidgetForm, source: WidgetSource): WidgetForm {
   const fields = breakdownFields(source);
   const numeric = numericFields(source);
+  const scalarFields = scalarBreakdownFields(source);
+  const used = new Set<string>();
+  const stages = form.stages.map((stage) => {
+    if (mapColumns(source).includes(stage.field)) {
+      return stage;
+    }
+    if (scalarFields.includes(stage.field) && !used.has(stage.field)) {
+      used.add(stage.field);
+      return { ...stage, mapKey: "" };
+    }
+    const next = scalarFields.find((candidate) => !used.has(candidate)) ?? scalarFields[0] ?? "";
+    used.add(next);
+    return { ...stage, field: next, mapKey: "" };
+  });
   return {
     ...form,
     source,
@@ -322,6 +412,7 @@ export function withSource(form: WidgetForm, source: WidgetSource): WidgetForm {
     breakdownField: fields.includes(form.breakdownField) ? form.breakdownField : "",
     breakdownMapKey: mapKeyOn(source, form.breakdownMapKey) ? form.breakdownMapKey : "",
     binsField: numeric.includes(form.binsField) ? form.binsField : defaultBinsField(source),
+    stages,
   };
 }
 

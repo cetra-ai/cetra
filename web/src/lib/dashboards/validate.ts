@@ -34,6 +34,10 @@ const MAX_BUBBLE_MEASURES = 3;
 export const MIN_HEATMAP_BINS = 4;
 export const MAX_HEATMAP_BINS = 24;
 export const DEFAULT_HEATMAP_BINS = 12;
+const MIN_SANKEY_STAGES = 2;
+const MAX_SANKEY_STAGES = 3;
+const MAX_SANKEY_LIMIT = 12;
+const DEFAULT_SANKEY_LIMIT = 6;
 const BAND_AGGS: ReadonlySet<Agg> = new Set(["min", "p50", "p75", "p90", "p95", "p99", "max"]);
 
 /** Characters, as Rust's `chars().count()` counts them. */
@@ -195,6 +199,14 @@ function validateQuery(query: WidgetQuery, widget: Widget, base: string): FieldI
   if (chart === undefined) {
     return issues;
   }
+  const stagesConflict =
+    (query.breakdown !== undefined || query.bins !== undefined) && (query.stages?.length ?? 0) > 0;
+  if (query.stages !== undefined && chart.type !== "sankey" && !stagesConflict) {
+    issues.push({
+      field: `${queryBase}.stages`,
+      message: "stages is only valid on sankey charts",
+    });
+  }
   if (chart.type === "line" && chart.split === true) {
     if (query.breakdown === undefined) {
       issues.push({ field: `${queryBase}.breakdown`, message: "a split chart needs a breakdown" });
@@ -242,6 +254,9 @@ function validateQuery(query: WidgetQuery, widget: Widget, base: string): FieldI
   }
   if (chart.type === "heatmap") {
     issues.push(...validateHeatmapQuery(query, queryBase));
+  }
+  if (chart.type === "sankey") {
+    issues.push(...validateSankeyQuery(query, queryBase));
   }
   return issues;
 }
@@ -451,6 +466,50 @@ function validateHeatmapQuery(query: WidgetQuery, queryBase: string): FieldIssue
   return issues;
 }
 
+function validateSankeyQuery(query: WidgetQuery, queryBase: string): FieldIssue[] {
+  const issues: FieldIssue[] = [];
+  if (query.stages === undefined || query.stages.length === 0) {
+    issues.push({
+      field: `${queryBase}.stages`,
+      message: "a sankey chart has 2 or 3 stages",
+    });
+  }
+  if (query.breakdown !== undefined) {
+    issues.push({
+      field: `${queryBase}.breakdown`,
+      message: "a sankey chart has no breakdown",
+    });
+  }
+  if (query.measures.length !== 1) {
+    issues.push({
+      field: `${queryBase}.measures`,
+      message: "a sankey chart has exactly one measure",
+    });
+  }
+  const first = query.measures[0];
+  if (first) {
+    if (first.agg !== "count" && first.agg !== "sum") {
+      issues.push({
+        field: `${queryBase}.measures[0].agg`,
+        message: "a sankey chart measure must be count or sum",
+      });
+    }
+    if (first.agg === "sum" && query.source === "scores") {
+      issues.push({
+        field: `${queryBase}.measures[0].field`,
+        message: "a sankey chart cannot sum signed score values",
+      });
+    }
+    if (first.where !== undefined && first.where.trim() !== "") {
+      issues.push({
+        field: `${queryBase}.measures[0].where`,
+        message: "a sankey measure cannot have a condition",
+      });
+    }
+  }
+  return issues;
+}
+
 /**
  * The fields of a query, as `validate_shape` checks them: 1 to 6 measures, each measure's field
  * and condition for its aggregate, and the breakdown's field and limit.
@@ -503,6 +562,50 @@ function validateShape(query: WidgetQuery, queryBase: string): FieldIssue[] {
         message: "must be 4 to 24",
       });
     }
+  }
+  if (query.stages !== undefined && query.stages.length > 0) {
+    if (query.bins !== undefined) {
+      issues.push({
+        field: `${queryBase}.stages`,
+        message: "stages cannot be combined with breakdown or bins",
+      });
+    } else if (query.breakdown !== undefined) {
+      issues.push({
+        field: `${queryBase}.stages`,
+        message: "stages and breakdown cannot both be set",
+      });
+    }
+    if (query.stages.length < MIN_SANKEY_STAGES || query.stages.length > MAX_SANKEY_STAGES) {
+      issues.push({
+        field: `${queryBase}.stages`,
+        message: "a sankey chart has 2 or 3 stages",
+      });
+    }
+    const seen = new Set<string>();
+    query.stages.forEach((stage, index) => {
+      if (!breakdownFields(source).includes(stage.field) && !isMapKeyField(source, stage.field)) {
+        issues.push({
+          field: `${queryBase}.stages[${index}].field`,
+          message: "not a breakdown field of this source",
+        });
+      } else if (isListField(stage.field)) {
+        issues.push({
+          field: `${queryBase}.stages[${index}].field`,
+          message: "a sankey stage cannot be a list field",
+        });
+      } else if (seen.has(stage.field)) {
+        issues.push({
+          field: `${queryBase}.stages[${index}].field`,
+          message: "sankey stages must use distinct fields",
+        });
+      } else {
+        seen.add(stage.field);
+      }
+      const limit = stage.limit === undefined ? DEFAULT_SANKEY_LIMIT : stage.limit;
+      if (!(Number.isInteger(limit) && limit >= 1 && limit <= MAX_SANKEY_LIMIT)) {
+        issues.push({ field: `${queryBase}.stages[${index}].limit`, message: "must be 1 to 12" });
+      }
+    });
   }
   return issues;
 }

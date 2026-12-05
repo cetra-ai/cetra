@@ -44,6 +44,14 @@ pub const MAX_MEASURES: usize = 6;
 pub const MAX_BREAKDOWN_LIMIT: usize = 20;
 /// Breakdown `limit` when the request leaves it out. The caller applies it.
 pub const DEFAULT_BREAKDOWN_LIMIT: usize = 5;
+/// Minimum number of stages for a Sankey flow query.
+pub const MIN_SANKEY_STAGES: usize = 2;
+/// Maximum number of stages for a Sankey flow query.
+pub const MAX_SANKEY_STAGES: usize = 3;
+/// Maximum number of top nodes kept per Sankey stage.
+pub const MAX_SANKEY_LIMIT: usize = 12;
+/// Default number of top nodes kept per Sankey stage.
+pub const DEFAULT_SANKEY_LIMIT: usize = 6;
 /// Longest map key of a `metadata['k']`-style field, in characters.
 pub const MAX_MAP_KEY: usize = 256;
 /// Minimum number of Y bins for a heatmap distribution query.
@@ -136,7 +144,18 @@ pub struct Bins {
     pub scale: BinScale,
 }
 
-/// A builder query: one source, its measures and an optional breakdown or Y-axis bins.
+/// One column stage of a Sankey flow query.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stage {
+    /// Scalar breakdown field (or map key) of `source`.
+    pub field: String,
+    /// Top values kept in this stage (`1..=12`).
+    pub limit: usize,
+    /// Whether remaining values roll up into an `Other` node.
+    pub other: bool,
+}
+
+/// A builder query: one source, its measures and an optional breakdown, Y-axis bins, or stages.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WidgetQuery {
     /// The view the query reads.
@@ -149,6 +168,8 @@ pub struct WidgetQuery {
     pub breakdown: Option<Breakdown>,
     /// Numeric Y-axis bins for a distribution heatmap (`None` for other shapes).
     pub bins: Option<Bins>,
+    /// Ordered stages for a Sankey flow query (empty for other shapes).
+    pub stages: Vec<Stage>,
 }
 
 /// Column the rows of a series are split by, for the `group_by` request parameter.
@@ -200,6 +221,8 @@ pub enum Shape {
     Total,
     /// Sparse 2D time × value-bin counts (`bins` required).
     Heatmap,
+    /// Multi-stage flow graph (`stages` required).
+    Sankey,
 }
 
 /// A widget query to run over one window.
@@ -207,19 +230,21 @@ pub enum Shape {
 pub struct WidgetRequest<'a> {
     /// `[from, to)`. The time column is `start_time`, or `created_at` for scores.
     pub window: TimeWindow,
-    /// Bucket width. Ignored for [`Shape::Total`].
+    /// Bucket width. Ignored for [`Shape::Total`] and [`Shape::Sankey`].
     pub bucket: Bucket,
     /// The dashboard's filter, a traces expression. Blank means none.
     pub dashboard_filter: Option<&'a str>,
-    /// The dashboard's split. Ignored with a breakdown, for scores, and for [`Shape::Heatmap`].
+    /// The dashboard's split. Ignored with a breakdown, for scores, for [`Shape::Heatmap`], and
+    /// for [`Shape::Sankey`].
     pub group_by: Option<GroupBy>,
     /// Keep rows whose environment is the eval environment.
     pub include_eval: bool,
     /// Keep rows that belong to an experiment.
     pub include_experiments: bool,
-    /// The widget's source, filter, measures, breakdown and bins.
+    /// The widget's source, filter, measures, breakdown, bins and stages.
     pub query: &'a WidgetQuery,
-    /// One value per bucket, one value over the window, or a sparse 2D distribution heatmap.
+    /// One value per bucket, one value over the window, a sparse 2D distribution heatmap, or a
+    /// multi-stage Sankey flow.
     pub shape: Shape,
     /// [`Shape::Total`] only: also compute the values over the previous range of the same
     /// length.
@@ -276,6 +301,39 @@ pub struct HeatmapCell {
     pub count: u64,
 }
 
+/// One node within a Sankey stage.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SankeyNode {
+    /// Node value label (`None` when `other` is true).
+    pub label: Option<String>,
+    /// True when this node groups remaining values outside the top `limit`.
+    pub other: bool,
+    /// Surviving flow total through this node.
+    pub total: f64,
+}
+
+/// One ordered stage of a Sankey flow answer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SankeyStage {
+    /// Scalar breakdown field of this stage.
+    pub field: String,
+    /// Surviving nodes ordered by `total DESC, label ASC`, with `other` last.
+    pub nodes: Vec<SankeyNode>,
+}
+
+/// One directed flow link between adjacent Sankey stages.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SankeyLink {
+    /// Source stage index (`0..stages.len() - 1`); target is `stage + 1`.
+    pub stage: usize,
+    /// Node index within `stages[stage].nodes`.
+    pub source: usize,
+    /// Node index within `stages[stage + 1].nodes`.
+    pub target: usize,
+    /// Positive flow value along this hop.
+    pub value: f64,
+}
+
 /// A widget answer.
 #[derive(Debug, Clone, PartialEq)]
 pub enum WidgetData {
@@ -293,7 +351,7 @@ pub enum WidgetData {
         /// The rows.
         rows: Vec<TotalRow>,
     },
-    /// Sparse 2D distribution heatmap answer.
+    /// [`Shape::Heatmap`]: sparse 2D distribution heatmap answer.
     Heatmap {
         /// Width of each time bucket, in nanoseconds.
         bucket_ns: i64,
@@ -306,6 +364,13 @@ pub enum WidgetData {
         overflow: bool,
         /// Non-zero `(time, bin, count)` cells sorted by `(time, bin)`.
         cells: Vec<HeatmapCell>,
+    },
+    /// [`Shape::Sankey`]: multi-stage flow graph answer.
+    Sankey {
+        /// Ordered stages (length 2 or 3).
+        stages: Vec<SankeyStage>,
+        /// Positive flow links sorted by `(stage, value DESC, source, target)`.
+        links: Vec<SankeyLink>,
     },
 }
 
@@ -482,6 +547,44 @@ fn collect_shape_errors(query: &WidgetQuery, errors: &mut Vec<FieldError>) {
             errors.push(field_error("bins.count", "must be 4 to 24"));
         }
     }
+    if !query.stages.is_empty() {
+        if query.bins.is_some() {
+            errors.push(field_error(
+                "stages",
+                "stages cannot be combined with breakdown or bins",
+            ));
+        } else if query.breakdown.is_some() {
+            errors.push(field_error(
+                "stages",
+                "stages and breakdown cannot both be set",
+            ));
+        }
+        if !(MIN_SANKEY_STAGES..=MAX_SANKEY_STAGES).contains(&query.stages.len()) {
+            errors.push(field_error("stages", "a sankey chart has 2 or 3 stages"));
+        }
+        let mut seen = BTreeSet::new();
+        for (i, stage) in query.stages.iter().enumerate() {
+            if !is_breakdown(table, &stage.field) {
+                errors.push(field_error(
+                    format!("stages[{i}].field"),
+                    "not a breakdown field of this source",
+                ));
+            } else if LIST_FIELDS.contains(&stage.field.as_str()) {
+                errors.push(field_error(
+                    format!("stages[{i}].field"),
+                    "a sankey stage cannot be a list field",
+                ));
+            } else if !seen.insert(stage.field.as_str()) {
+                errors.push(field_error(
+                    format!("stages[{i}].field"),
+                    "sankey stages must use distinct fields",
+                ));
+            }
+            if !(1..=MAX_SANKEY_LIMIT).contains(&stage.limit) {
+                errors.push(field_error(format!("stages[{i}].limit"), "must be 1 to 12"));
+            }
+        }
+    }
 }
 
 /// Validates widget shape without touching storage, collecting all field errors in path order.
@@ -508,6 +611,12 @@ pub fn validate_request(shape: Shape, query: &WidgetQuery) -> Result<(), WidgetE
                     "bins is only valid for heatmap queries",
                 ));
             }
+            if !query.stages.is_empty() && query.breakdown.is_none() && query.bins.is_none() {
+                errors.push(field_error(
+                    "stages",
+                    "stages is only valid for sankey queries",
+                ));
+            }
         }
         Shape::Heatmap => {
             if query.bins.is_none() {
@@ -517,6 +626,12 @@ pub fn validate_request(shape: Shape, query: &WidgetQuery) -> Result<(), WidgetE
                 errors.push(field_error(
                     "breakdown",
                     "a heatmap distribution query cannot have a breakdown",
+                ));
+            }
+            if !query.stages.is_empty() && query.bins.is_none() && query.breakdown.is_none() {
+                errors.push(field_error(
+                    "stages",
+                    "stages is only valid for sankey queries",
                 ));
             }
             if query.measures.len() != 1 {
@@ -536,6 +651,49 @@ pub fn validate_request(shape: Shape, query: &WidgetQuery) -> Result<(), WidgetE
                     errors.push(field_error(
                         "measures[0].where",
                         "a heatmap distribution measure cannot have a condition",
+                    ));
+                }
+            }
+        }
+        Shape::Sankey => {
+            if query.stages.is_empty() {
+                errors.push(field_error("stages", "a sankey query needs 2 or 3 stages"));
+            }
+            if query.breakdown.is_some() {
+                errors.push(field_error(
+                    "breakdown",
+                    "a sankey query cannot have a breakdown",
+                ));
+            }
+            if query.bins.is_some() && query.breakdown.is_none() {
+                errors.push(field_error(
+                    "bins",
+                    "bins is only valid for heatmap queries",
+                ));
+            }
+            if query.measures.len() != 1 {
+                errors.push(field_error(
+                    "measures",
+                    "a sankey query has exactly one measure",
+                ));
+            }
+            if let Some(m) = query.measures.first() {
+                if !matches!(m.agg, Agg::Count | Agg::Sum) {
+                    errors.push(field_error(
+                        "measures[0].agg",
+                        "a sankey query must use count or sum",
+                    ));
+                }
+                if m.agg == Agg::Sum && query.source == WidgetSource::Scores {
+                    errors.push(field_error(
+                        "measures[0].field",
+                        "a sankey query cannot sum signed score values",
+                    ));
+                }
+                if present(m.condition.as_deref()).is_some() {
+                    errors.push(field_error(
+                        "measures[0].where",
+                        "a sankey measure cannot have a condition",
                     ));
                 }
             }
@@ -658,7 +816,7 @@ pub async fn widget_query(
 
     let width = match request.shape {
         Shape::Series | Shape::Heatmap => Some(resolve_bucket(request.window, request.bucket)?),
-        Shape::Total => None,
+        Shape::Total | Shape::Sankey => None,
     };
 
     let compiled = CompiledWidgetFilters::compile(&request)?;
@@ -730,20 +888,21 @@ struct GroupSpec {
 }
 
 #[derive(Clone)]
-struct MeasurePlan {
-    agg: Agg,
+pub(super) struct MeasurePlan {
+    pub(super) agg: Agg,
     field: Option<String>,
     has_where: bool,
-    is_cost: bool,
-    col_name: String,
+    pub(super) is_cost: bool,
+    pub(super) col_name: String,
 }
 
 #[derive(Clone)]
 pub(super) struct WidgetPlan {
     source: WidgetSource,
-    measures: Vec<MeasurePlan>,
+    pub(super) measures: Vec<MeasurePlan>,
     group: Option<GroupSpec>,
     pub(super) bins: Option<Bins>,
+    pub(super) stages: Vec<Stage>,
 }
 
 impl WidgetPlan {
@@ -765,29 +924,32 @@ impl WidgetPlan {
             })
             .collect();
 
-        let group = if request.shape == Shape::Heatmap {
-            None
-        } else {
-            let split = match (&query.breakdown, request.group_by) {
-                (Some(b), _) => Some((b.field.clone(), b.limit, b.other)),
-                (None, Some(gb)) => {
-                    group_by_field(query.source, gb).map(|f| (f.to_owned(), GROUP_BY_LIMIT, false))
-                }
-                (None, None) => None,
-            };
-            split.map(|(field, limit, other)| GroupSpec {
-                list: LIST_FIELDS.contains(&field.as_str()),
-                field,
-                limit,
-                other,
-            })
+        let (group, bins, stages) = match request.shape {
+            Shape::Heatmap => (None, query.bins.clone(), Vec::new()),
+            Shape::Sankey => (None, None, query.stages.clone()),
+            Shape::Series | Shape::Total => {
+                let split = match (&query.breakdown, request.group_by) {
+                    (Some(b), _) => Some((b.field.clone(), b.limit, b.other)),
+                    (None, Some(gb)) => group_by_field(query.source, gb)
+                        .map(|f| (f.to_owned(), GROUP_BY_LIMIT, false)),
+                    (None, None) => None,
+                };
+                let group = split.map(|(field, limit, other)| GroupSpec {
+                    list: LIST_FIELDS.contains(&field.as_str()),
+                    field,
+                    limit,
+                    other,
+                });
+                (group, None, Vec::new())
+            }
         };
 
         Self {
             source: query.source,
             measures,
             group,
-            bins: query.bins.clone(),
+            bins,
+            stages,
         }
     }
 }
@@ -837,16 +999,14 @@ fn run_widget(
     width: Option<i64>,
     cfg: &WidgetScopeCfg<'_>,
 ) -> Result<WidgetData, RunError> {
-    match shape {
-        Shape::Series => {
-            let bucket_ns = width.ok_or_else(|| internal("series without bucket width"))?;
-            run_series(ctx, exec_ctx, window, bucket_ns, cfg)
-        }
-        Shape::Total => run_total(ctx, exec_ctx, window, compare, cfg),
-        Shape::Heatmap => {
-            let bucket_ns = width.ok_or_else(|| internal("heatmap without bucket width"))?;
+    match (shape, width) {
+        (Shape::Series, Some(bucket_ns)) => run_series(ctx, exec_ctx, window, bucket_ns, cfg),
+        (Shape::Total, None) => run_total(ctx, exec_ctx, window, compare, cfg),
+        (Shape::Heatmap, Some(bucket_ns)) => {
             super::widgets_heatmap::run_heatmap(ctx, exec_ctx, window, bucket_ns, cfg)
         }
+        (Shape::Sankey, None) => super::widgets_sankey::run_sankey(ctx, exec_ctx, window, cfg),
+        _ => Err(internal("invalid widget shape/width combination")),
     }
 }
 
@@ -1171,9 +1331,11 @@ pub(super) fn prepare_widget_streams(
         }
     };
 
-    // Build pre-unnest projection: [bucket?, field_i?, where_i?, group_input?] (or dummy `_one` if empty).
+    // Build pre-unnest projection: [bucket?, field_i?, where_i?, group_input?, stage_i?] (or dummy `_one` if empty).
     let (proj_exprs, proj_schema) =
         build_pre_unnest_projection(&base_schema, is_raw, width, plan, filters)?;
+
+    let sankey_filters = build_sankey_population_filters(&proj_schema, plan)?;
 
     if base_streams.is_empty() {
         let final_schema = post_unnest_schema(&proj_schema, plan)?;
@@ -1234,6 +1396,10 @@ pub(super) fn prepare_widget_streams(
             ops.push(Box::new(FilterOp::new(is_finite, exec_ctx.clone())));
         }
 
+        for pred in &sankey_filters {
+            ops.push(Box::new(FilterOp::new(pred.clone(), exec_ctx.clone())));
+        }
+
         out_streams
             .push(Box::new(OperatorStream::new(stream, ops, exec_ctx)) as Box<dyn PartitionStream>);
     }
@@ -1243,6 +1409,58 @@ pub(super) fn prepare_widget_streams(
         streams: out_streams,
         schema: final_schema,
     })
+}
+
+fn build_sankey_population_filters(
+    proj_schema: &Schema,
+    plan: &WidgetPlan,
+) -> Result<Vec<Expr>, RunError> {
+    if plan.stages.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut filters = Vec::with_capacity(plan.stages.len() + 1);
+    for i in 0..plan.stages.len() {
+        let stage_col = col_expr(proj_schema, &format!("stage_{i}"))?;
+        filters.push(Expr::Binary {
+            left: Box::new(stage_col),
+            op: BinaryOp::NotEq,
+            right: Box::new(Expr::Literal(ScalarValue::Utf8(String::new()))),
+            data_type: DataType::Bool,
+        });
+    }
+    if plan.measures.first().is_some_and(|m| m.agg == Agg::Sum) {
+        let field_col = col_expr(proj_schema, "field_0")?;
+        let pred = match field_col.data_type() {
+            DataType::I64 => Expr::Binary {
+                left: Box::new(field_col),
+                op: BinaryOp::Gt,
+                right: Box::new(Expr::Literal(ScalarValue::I64(0))),
+                data_type: DataType::Bool,
+            },
+            DataType::F64 => {
+                let is_finite = Expr::Call {
+                    func: ScalarFn::IsFinite,
+                    args: vec![field_col.clone()],
+                    data_type: DataType::Bool,
+                };
+                let gt_zero = Expr::Binary {
+                    left: Box::new(field_col),
+                    op: BinaryOp::Gt,
+                    right: Box::new(Expr::Literal(ScalarValue::F64(0.0))),
+                    data_type: DataType::Bool,
+                };
+                Expr::Binary {
+                    left: Box::new(is_finite),
+                    op: BinaryOp::And,
+                    right: Box::new(gt_zero),
+                    data_type: DataType::Bool,
+                }
+            }
+            _ => return Err(internal("sankey sum field must be numeric")),
+        };
+        filters.push(pred);
+    }
+    Ok(filters)
 }
 
 fn push_group_not_null_filter(
@@ -1351,6 +1569,9 @@ fn collect_needed_raw_cols(
     }
     if let Some(b) = &plan.bins {
         add_field_cols(&b.field, is_traces, &mut names, map_projections)?;
+    }
+    for s in &plan.stages {
+        add_field_cols(&s.field, is_traces, &mut names, map_projections)?;
     }
     if names.is_empty() {
         names.insert(time_column(plan.source).to_owned());
@@ -1523,6 +1744,13 @@ fn build_pre_unnest_projection(
         exprs.push(expr);
     }
 
+    for (i, s) in plan.stages.iter().enumerate() {
+        let expr = widget_field_expr(base_schema, &s.field, is_raw && is_traces)?;
+        let dt = expr.data_type();
+        fields.push(Field::new(format!("stage_{i}"), dt, true));
+        exprs.push(expr);
+    }
+
     if exprs.is_empty() {
         fields.push(Field::new(DUMMY_ONE, DataType::I64, false));
         exprs.push(Expr::Literal(ScalarValue::I64(1)));
@@ -1555,7 +1783,10 @@ fn parse_map_field(field: &str) -> Option<(&str, &str)> {
     rest.split_once("['")
 }
 
-fn build_measure_aggs(schema: &Schema, plan: &WidgetPlan) -> Result<Vec<AggExpr>, RunError> {
+pub(super) fn build_measure_aggs(
+    schema: &Schema,
+    plan: &WidgetPlan,
+) -> Result<Vec<AggExpr>, RunError> {
     let mut aggs = Vec::with_capacity(plan.measures.len() + 1);
     for (i, m) in plan.measures.iter().enumerate() {
         let filter = if m.has_where {
@@ -2056,7 +2287,7 @@ fn cmp_top_group(a: &AggRow, b: &AggRow) -> Ordering {
     ord.then_with(|| a.group.cmp(&b.group))
 }
 
-fn cmp_f64_desc(a: f64, b: f64) -> Ordering {
+pub(super) fn cmp_f64_desc(a: f64, b: f64) -> Ordering {
     let norm = |v: f64| if v == 0.0 { 0.0 } else { v };
     let (a, b) = (norm(a), norm(b));
     match (a.is_nan(), b.is_nan()) {
@@ -2610,6 +2841,7 @@ mod tests {
                 other: true,
             }),
             bins: None,
+            stages: Vec::new(),
         };
         let err = validate_shape(&bad).expect_err("shape");
         match err {
@@ -2645,6 +2877,7 @@ mod tests {
             measures: vec![measure(Agg::Count, None, Some("score('quality') > 0.5"))],
             breakdown: None,
             bins: None,
+            stages: Vec::new(),
         };
         match validate_expressions(&ctx, &with_score_where, None) {
             Err(WidgetError::Expression { path, error }) => {
@@ -2759,6 +2992,7 @@ mod tests {
                 other: true,
             }),
             bins: None,
+            stages: Vec::new(),
         };
         let req_total_cmp = WidgetRequest {
             window: window(),
@@ -2815,6 +3049,7 @@ mod tests {
                 other: true,
             }),
             bins: None,
+            stages: Vec::new(),
         };
         let req_tags = WidgetRequest {
             query: &q_tags,
@@ -2840,6 +3075,7 @@ mod tests {
             ],
             breakdown: None,
             bins: None,
+            stages: Vec::new(),
         };
         let req_nonzero_unmatched = WidgetRequest {
             query: &q_zero,
@@ -2892,6 +3128,7 @@ mod tests {
             ],
             breakdown: None,
             bins: None,
+            stages: Vec::new(),
         };
         let req_scores = WidgetRequest {
             query: &q_scores,
@@ -2912,6 +3149,7 @@ mod tests {
             measures: vec![measure(Agg::Count, None, None)],
             breakdown: None,
             bins: None,
+            stages: Vec::new(),
         };
         let req_eval = WidgetRequest {
             query: &q_eval,
@@ -2940,6 +3178,7 @@ mod tests {
             ],
             breakdown: None,
             bins: None,
+            stages: Vec::new(),
         };
         let req_stats = WidgetRequest {
             query: &q_traces_stats,
@@ -2961,6 +3200,7 @@ mod tests {
             measures: vec![measure(Agg::CountDistinct, Some("trace_id"), None)],
             breakdown: None,
             bins: None,
+            stages: Vec::new(),
         };
         let req_scores_cd = WidgetRequest {
             query: &q_scores_cd,
@@ -3119,6 +3359,7 @@ mod tests {
                 measures: vec![measure(Agg::Count, None, None)],
                 breakdown: None,
                 bins: None,
+                stages: Vec::new(),
             },
             shape: Shape::Total,
             compare: false,
@@ -3136,6 +3377,7 @@ mod tests {
                 other: true,
             }),
             bins: None,
+            stages: Vec::new(),
         };
         let WidgetData::Total { rows } = widget_query(
             &ctx,
@@ -3228,6 +3470,7 @@ mod tests {
                 other: true,
             }),
             bins: None,
+            stages: Vec::new(),
         };
         let WidgetData::Total { rows } = widget_query(
             &ctx,
@@ -3299,6 +3542,7 @@ mod tests {
                 other: true,
             }),
             bins: None,
+            stages: Vec::new(),
         };
         let WidgetData::Total { rows } = widget_query(
             &ctx,
@@ -3367,6 +3611,7 @@ mod tests {
                 other: true,
             }),
             bins: None,
+            stages: Vec::new(),
         };
         let WidgetData::Total { rows } = widget_query(
             &ctx,
@@ -3412,6 +3657,7 @@ mod tests {
             measures: vec![measure(Agg::Count, None, None)],
             breakdown: None,
             bins: None,
+            stages: Vec::new(),
         };
         let WidgetData::Total { rows } = widget_query(
             &ctx,
@@ -3458,6 +3704,7 @@ mod tests {
                         other: false,
                     }),
                     bins: None,
+                    stages: Vec::new(),
                 };
                 let cfg = WidgetScopeCfg {
                     include_eval: false,
@@ -3580,6 +3827,7 @@ mod tests {
                 measures: vec![measure(Agg::Count, None, None)],
                 breakdown: None,
                 bins: None,
+                stages: Vec::new(),
             },
             shape: Shape::Total,
             compare: false,
@@ -3611,6 +3859,7 @@ mod tests {
                 other: true,
             }),
             bins: None,
+            stages: Vec::new(),
         };
         let WidgetData::Total { rows } = widget_query(
             &ctx,
@@ -3651,6 +3900,7 @@ mod tests {
                 other: true,
             }),
             bins: None,
+            stages: Vec::new(),
         };
         let WidgetData::Total { rows } = widget_query(
             &ctx,
@@ -3709,6 +3959,7 @@ mod tests {
                 other: true,
             }),
             bins: None,
+            stages: Vec::new(),
         };
         let WidgetData::Total { rows } = widget_query(
             &ctx,
@@ -3753,6 +4004,7 @@ mod tests {
             ],
             group: None,
             bins: None,
+            stages: Vec::new(),
         };
         let mk_row = |v0: f64, v1: f64| RawGroupRow {
             row: AggRow {

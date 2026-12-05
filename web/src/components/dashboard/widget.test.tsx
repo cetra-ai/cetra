@@ -46,6 +46,13 @@ function totalAnswer(rows: Extract<Answer, { shape: "total" }>["rows"]): Answer 
   return { shape: "total", rows };
 }
 
+function sankeyAnswer(
+  stages: Extract<Answer, { shape: "sankey" }>["stages"],
+  links: Extract<Answer, { shape: "sankey" }>["links"],
+): Answer {
+  return { shape: "sankey", stages, links };
+}
+
 function widget(
   chart: NonNullable<WidgetModel["chart"]>,
   query: WidgetQuery,
@@ -1068,5 +1075,125 @@ describe("new chart types", () => {
     }
     expect(scoresOnBucket).not.toHaveBeenCalled();
     expect(scoresOnZoom).not.toHaveBeenCalled();
+  });
+
+  it("renders a sankey widget without bucket, compare, or group_by, drills down on nodes/links, and disables clicks on scores", async () => {
+    const bodies = answer((body) => {
+      if (body.query.source === "scores") {
+        return sankeyAnswer(
+          [
+            { field: "name", nodes: [{ label: "accuracy", other: false, total: 10 }] },
+            { field: "source", nodes: [{ label: "eval", other: false, total: 10 }] },
+          ],
+          [{ stage: 0, source: 0, target: 0, value: 10 }],
+        );
+      }
+      return sankeyAnswer(
+        [
+          {
+            field: "metadata['FeatureFlag']",
+            nodes: [
+              { label: "Alpha", other: false, total: 60 },
+              { other: true, total: 10 },
+            ],
+          },
+          {
+            field: "model",
+            nodes: [{ label: "gpt-4o", other: false, total: 70 }],
+          },
+        ],
+        [
+          { stage: 0, source: 0, target: 0, value: 60 },
+          { stage: 0, source: 1, target: 0, value: 10 },
+        ],
+      );
+    });
+    const onGroup = vi.fn();
+
+    const spansView = renderWidget(
+      widget(
+        { type: "sankey" },
+        {
+          source: "spans",
+          measures: [{ agg: "count" }],
+          stages: [
+            { field: "metadata['FeatureFlag']", limit: 6 },
+            { field: "model", limit: 6 },
+          ],
+        },
+      ),
+      { onGroup },
+      { ...CONTEXT, groupBy: "model", ranking: ["other-model", "gpt-4o"] },
+    );
+
+    expect(await screen.findByRole("figure", { name: "Test" })).toBeInTheDocument();
+    expect(bodies[0]).toMatchObject({ shape: "sankey" });
+    expect(bodies[0]?.bucket).toBeUndefined();
+    expect(bodies[0]?.compare).toBeUndefined();
+    expect(bodies[0]?.group_by).toBeUndefined();
+
+    // Model color follows context.ranking index (gpt-4o is index 1 -> --chart-2).
+    const modelRect = screen.getByRole("button", { name: /^model: gpt-4o,/ });
+    expect(modelRect).toHaveAttribute("fill", "var(--chart-2)");
+
+    // Clicking a regular node calls onGroup with groupClause (preserving mixed-case map keys).
+    fireEvent.click(screen.getByRole("button", { name: /^FeatureFlag: Alpha,/ }));
+    expect(onGroup).toHaveBeenLastCalledWith("metadata['FeatureFlag'] = 'Alpha'");
+
+    // Clicking a regular link calls onGroup with sankeyLinkClause.
+    fireEvent.click(screen.getByRole("button", { name: "Alpha → gpt-4o: 60" }));
+    expect(onGroup).toHaveBeenLastCalledWith(
+      "metadata['FeatureFlag'] = 'Alpha' AND model = 'gpt-4o'",
+    );
+
+    // Other node and link touching Other are not clickable buttons.
+    expect(screen.getByLabelText(/^FeatureFlag: Other,/)).toHaveAttribute("role", "img");
+    expect(screen.getByLabelText("Other → gpt-4o: 10")).not.toHaveAttribute("role", "button");
+    spansView.unmount();
+
+    // Scores widgets disable node and link clicks.
+    renderWidget(
+      widget(
+        { type: "sankey" },
+        {
+          source: "scores",
+          measures: [{ agg: "count" }],
+          stages: [
+            { field: "name", limit: 6 },
+            { field: "source", limit: 6 },
+          ],
+        },
+      ),
+      { onGroup },
+    );
+    await screen.findByRole("figure", { name: "Test" });
+    expect(screen.queryByRole("button", { name: /accuracy/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /accuracy → eval/ })).not.toBeInTheDocument();
+  });
+
+  it("shows empty reason when a sankey answer has no links", async () => {
+    answer(() =>
+      sankeyAnswer(
+        [
+          { field: "name", nodes: [] },
+          { field: "status", nodes: [] },
+        ],
+        [],
+      ),
+    );
+    renderWidget(
+      widget(
+        { type: "sankey" },
+        {
+          source: "traces",
+          measures: [{ agg: "count" }],
+          stages: [
+            { field: "name", limit: 6 },
+            { field: "status", limit: 6 },
+          ],
+        },
+      ),
+    );
+    expect(await screen.findByText("No traces in range.")).toBeInTheDocument();
   });
 });

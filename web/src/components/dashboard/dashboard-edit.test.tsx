@@ -321,6 +321,77 @@ it("offers the chart options of the chosen type only", async () => {
   expect(screen.getByRole("checkbox", { name: "Compare previous period" })).toBeInTheDocument();
   expect(screen.getByRole("checkbox", { name: "Break down by a field" })).toBeChecked();
   expect(screen.getByRole("checkbox", { name: "Group the rest as Other" })).not.toBeChecked();
+
+  await user.selectOptions(screen.getByRole("combobox", { name: "Chart type" }), "sankey");
+  expect(
+    screen.getByText(
+      "Sankey charts use a single count or non-negative sum measure with no condition.",
+    ),
+  ).toBeInTheDocument();
+  expect(screen.getByRole("group", { name: "Stages" })).toBeInTheDocument();
+  expect(screen.queryByRole("checkbox", { name: "Break down by a field" })).not.toBeInTheDocument();
+});
+
+it("configures a 2- to 3-stage sankey widget in the editor and saves stages without breakdown", async () => {
+  const requests = recordRequests();
+  try {
+    const { user } = await editing();
+    await user.click(screen.getByRole("button", { name: "Add widget" }));
+    await user.type(screen.getByLabelText("Title"), "Span flow");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Source" }), "spans");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Chart type" }), "sankey");
+
+    // 2 stages shown by default (name, status kept across traces -> spans); Breakdown is hidden.
+    expect(screen.getByRole("combobox", { name: "Stage 1 field" })).toHaveValue("name");
+    expect(screen.getByRole("combobox", { name: "Stage 2 field" })).toHaveValue("status");
+    expect(screen.queryByRole("button", { name: "Remove stage 1" })).not.toBeInTheDocument();
+
+    // Selecting a map column shows map key input, and changing back to scalar clears it.
+    await user.selectOptions(screen.getByRole("combobox", { name: "Stage 1 field" }), "metadata");
+    await user.type(screen.getByLabelText("Stage 1 map key"), "feature");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Stage 1 field" }), "name");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Stage 1 field" }), "metadata");
+    expect(screen.getByLabelText("Stage 1 map key")).toHaveValue("");
+    await user.type(screen.getByLabelText("Stage 1 map key"), "Feature");
+
+    // Add a 3rd stage (Add stage button hides at 3), then remove it and add again to verify toggle.
+    await user.click(screen.getByRole("button", { name: "Add stage" }));
+    expect(screen.getByRole("combobox", { name: "Stage 3 field" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add stage" })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Remove stage 3" }));
+    expect(screen.queryByRole("combobox", { name: "Stage 3 field" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add stage" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Add stage" }));
+    await user.selectOptions(screen.getByRole("combobox", { name: "Stage 2 field" }), "model");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Stage 3 field" }), "status");
+    await user.click(screen.getByRole("checkbox", { name: "Stage 3 group remaining as Other" }));
+
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    expect(screen.getByRole("region", { name: "Span flow" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    const body = (await savedBody(requests)) as { definition: Definition };
+    const saved = body.definition.widgets.at(-1);
+    expect(saved).toMatchObject({
+      title: "Span flow",
+      kind: "chart",
+      chart: { type: "sankey" },
+      query: {
+        source: "spans",
+        measures: [{ agg: "count" }],
+        stages: [
+          { field: "metadata['Feature']", limit: 6 },
+          { field: "model", limit: 6 },
+          { field: "status", limit: 6, other: false },
+        ],
+      },
+    });
+    expect(saved?.query?.breakdown).toBeUndefined();
+  } finally {
+    requests.stop();
+  }
 });
 
 it("saves a radar widget with Compare previous period and other: false", async () => {

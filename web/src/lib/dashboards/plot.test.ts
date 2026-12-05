@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Schema } from "@/api/types";
-import { binClause, groupClause, seriesPlot, totalTable } from "./plot";
+import { binClause, groupClause, sankeyLinkClause, seriesPlot, totalTable } from "./plot";
 import type { WidgetQuery } from "./types";
 
 type Series = Schema<"WidgetSeriesResponse">;
@@ -256,6 +256,17 @@ describe("binClause", () => {
     );
     expect(binClause("value_num", -1, -0, { isLast: true, overflow: false })).toBe(
       "value_num >= -1 AND value_num <= 0",
+    );
+  });
+});
+
+describe("sankeyLinkClause", () => {
+  it("joins two groupClause filters with AND, preserving map keys and escaping quotes", () => {
+    expect(
+      sankeyLinkClause("spans", "metadata['MyFeature']", "O'Brien", "model", "claude-sonnet-4-5"),
+    ).toBe("metadata['MyFeature'] = 'O''Brien' AND model = 'claude-sonnet-4-5'");
+    expect(sankeyLinkClause("traces", "name", "support-agent", "status", "ok")).toBe(
+      "name = 'support-agent' AND status = 'ok'",
     );
   });
 });

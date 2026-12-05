@@ -562,6 +562,7 @@ mod tests {
                 count: 12,
                 scale: BinScale::Log,
             }),
+            stages: Vec::new(),
         };
         let Err(WidgetError::Fields(errs)) = validate_shape(&both) else {
             panic!("expected Fields error");
@@ -587,6 +588,7 @@ mod tests {
                 count: 3,
                 scale: BinScale::Linear,
             }),
+            stages: Vec::new(),
         };
         let Err(WidgetError::Fields(errs)) = validate_request(Shape::Heatmap, &bad_bins) else {
             panic!("expected Fields error");
@@ -608,6 +610,7 @@ mod tests {
                 count: 24,
                 scale: BinScale::Log,
             }),
+            stages: Vec::new(),
         };
         assert!(validate_request(Shape::Heatmap, &valid_heatmap_q).is_ok());
         for shape in [Shape::Series, Shape::Total] {
@@ -637,6 +640,7 @@ mod tests {
                 other: false,
             }),
             bins: None,
+            stages: Vec::new(),
         };
         let Err(WidgetError::Fields(errs)) = validate_request(Shape::Heatmap, &bad_heatmap) else {
             panic!("expected Fields error");
@@ -710,6 +714,7 @@ mod tests {
                 count: 6,
                 scale: BinScale::Log,
             }),
+            stages: Vec::new(),
         };
         let data = widget_query(
             &ctx,
@@ -797,6 +802,7 @@ mod tests {
                 count: 8,
                 scale: BinScale::Log,
             }),
+            stages: Vec::new(),
         };
         let WidgetData::Heatmap {
             y_edges,
@@ -893,6 +899,7 @@ mod tests {
                 count: 4,
                 scale,
             }),
+            stages: Vec::new(),
         };
 
         // Log scale: bin 0 is [-2.0, 1.0) holding both -2.0 and 0.0; non-finite/categorical dropped.
@@ -995,6 +1002,7 @@ mod tests {
                 count: 12,
                 scale: BinScale::Log,
             }),
+            stages: Vec::new(),
         };
         let empty_win = TimeWindow::new(T0 + 500 * MIN, T0 + 560 * MIN).expect("empty win");
         let WidgetData::Heatmap {
@@ -1039,6 +1047,7 @@ mod tests {
                 count: 8,
                 scale: BinScale::Linear,
             }),
+            stages: Vec::new(),
         };
         let WidgetData::Heatmap {
             y_edges,
@@ -1133,6 +1142,7 @@ mod tests {
                 count: 4,
                 scale: BinScale::Linear,
             }),
+            stages: Vec::new(),
         };
         let WidgetData::Heatmap {
             y_edges,

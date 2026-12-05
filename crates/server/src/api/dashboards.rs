@@ -107,7 +107,21 @@ pub struct BinsBody {
     pub scale: Option<BinScaleBody>,
 }
 
-/// A widget's query: one source, its measures and an optional breakdown or Y-axis bins.
+/// One column stage of a Sankey flow widget.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StageBody {
+    /// Scalar breakdown field (or map key) of `source`.
+    pub field: String,
+    /// Top values kept in this stage, 1 to 12. Defaults to 6.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+    /// Whether remaining values roll up into an `Other` node. Defaults to true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other: Option<bool>,
+}
+
+/// A widget's query: one source, its measures and an optional breakdown, Y-axis bins, or flow stages.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WidgetQueryBody {
@@ -121,13 +135,16 @@ pub struct WidgetQueryBody {
     /// The split, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub breakdown: Option<BreakdownBody>,
-    /// Numeric Y-axis bins (heatmap distribution mode only; mutually exclusive with `breakdown`).
+    /// Numeric Y-axis bins (heatmap distribution mode only; mutually exclusive with `breakdown` and `stages`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bins: Option<BinsBody>,
+    /// Ordered stages for a Sankey flow widget (2 or 3 distinct scalar fields; mutually exclusive with `breakdown` and `bins`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stages: Option<Vec<StageBody>>,
 }
 
 impl WidgetQueryBody {
-    /// The query the storage layer checks and runs. Labels stay here; the default breakdown
+    /// The query the storage layer checks and runs. Labels stay here; the default breakdown/stage
     /// limit and `other` are applied.
     pub(crate) fn to_storage(&self) -> cetra_storage::WidgetQuery {
         cetra_storage::WidgetQuery {
@@ -177,11 +194,22 @@ impl WidgetQueryBody {
                     BinScaleBody::Linear => cetra_storage::BinScale::Linear,
                 },
             }),
+            stages: self
+                .stages
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .map(|stage| cetra_storage::Stage {
+                    field: stage.field.clone(),
+                    limit: stage.limit.unwrap_or(cetra_storage::DEFAULT_SANKEY_LIMIT),
+                    other: stage.other.unwrap_or(true),
+                })
+                .collect(),
         }
     }
 }
 
-/// Whether a widget query answers one value per bucket, one value over the range, or a 2D distribution heatmap.
+/// Whether a widget query answers one value per bucket, one value over the range, a 2D distribution heatmap, or a multi-stage flow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WidgetShape {
@@ -191,6 +219,8 @@ pub enum WidgetShape {
     Total,
     /// Sparse 2D time × value-bin counts (`bins` required).
     Heatmap,
+    /// Multi-stage flow graph (`stages` required).
+    Sankey,
 }
 
 /// Body of `POST /api/v1/projects/{project}/dashboards/query`. Spec 05 § Dashboard queries.
@@ -203,13 +233,13 @@ pub struct WidgetQueryRequest {
     /// Exclusive range end, RFC 3339.
     #[schema(value_type = String, format = DateTime)]
     pub to: String,
-    /// Bucket width. Defaults to `auto`. Ignored for `total`.
+    /// Bucket width. Defaults to `auto`. Ignored for `total` and `sankey`.
     #[serde(default)]
     pub bucket: MetricsBucket,
     /// The dashboard's filter, a traces expression.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filter: Option<String>,
-    /// The dashboard's split. Ignored when the query has its own breakdown, for scores, and for `heatmap`.
+    /// The dashboard's split. Ignored when the query has its own breakdown, for scores, for `heatmap`, and for `sankey`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_by: Option<MetricsGroupBy>,
     /// Include traces from the reserved environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`). Default false.
@@ -220,7 +250,7 @@ pub struct WidgetQueryRequest {
     pub include_experiments: bool,
     /// The widget's query.
     pub query: WidgetQueryBody,
-    /// `series`, `total` or `heatmap`.
+    /// `series`, `total`, `heatmap` or `sankey`.
     pub shape: WidgetShape,
     /// `total` only: also the value over the previous range of the same length. Default false.
     #[serde(default)]
@@ -315,6 +345,49 @@ pub struct WidgetHeatmapResponse {
     pub cells: Vec<HeatmapCell>,
 }
 
+/// One node within a Sankey stage.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct SankeyNode {
+    /// Node value label; omitted when `other` is true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// True when this node groups remaining values outside the top `limit`.
+    pub other: bool,
+    /// Surviving flow total through this node.
+    pub total: f64,
+}
+
+/// One ordered stage of a Sankey flow answer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct SankeyStage {
+    /// Scalar breakdown field of this stage.
+    pub field: String,
+    /// Surviving nodes ordered by `total DESC, label ASC`, with `other` last.
+    pub nodes: Vec<SankeyNode>,
+}
+
+/// One directed flow link between adjacent Sankey stages.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct SankeyLink {
+    /// Source stage index (`0..stages.len() - 1`); target is `stage + 1`.
+    pub stage: usize,
+    /// Node index within `stages[stage].nodes`.
+    pub source: usize,
+    /// Node index within `stages[stage + 1].nodes`.
+    pub target: usize,
+    /// Positive flow value along this hop.
+    pub value: f64,
+}
+
+/// A Sankey flow answer (`shape: "sankey"`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct WidgetSankeyResponse {
+    /// Ordered stages (length 2 or 3).
+    pub stages: Vec<SankeyStage>,
+    /// Positive flow links sorted by `(stage, value DESC, source, target)`.
+    pub links: Vec<SankeyLink>,
+}
+
 /// A widget answer, tagged by `shape`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "shape", rename_all = "snake_case")]
@@ -325,6 +398,8 @@ pub enum WidgetQueryResponse {
     Total(WidgetTotalResponse),
     /// `shape: heatmap`.
     Heatmap(WidgetHeatmapResponse),
+    /// `shape: sankey`.
+    Sankey(WidgetSankeyResponse),
 }
 
 /// Position and size of a widget on the 60-column grid (D-C-19).
@@ -369,6 +444,8 @@ pub enum ChartType {
     Bubble,
     /// 2D density grid over time (numeric distribution via `bins`, or category matrix via `breakdown`).
     Heatmap,
+    /// Multi-stage flow diagram tracing additive volume or spend across 2 or 3 scalar dimensions.
+    Sankey,
 }
 
 /// How a chart widget draws its data.

@@ -945,6 +945,14 @@ fn check_query(query: &WidgetQueryBody, widget: &Widget, base: &str, errors: &mu
     let Some(chart) = &widget.chart else {
         return;
     };
+    let stages_conflict = (query.breakdown.is_some() || query.bins.is_some())
+        && query.stages.as_ref().is_some_and(|s| !s.is_empty());
+    if query.stages.is_some() && chart.chart_type != ChartType::Sankey && !stages_conflict {
+        errors.push(field(
+            format!("{query_base}.stages"),
+            "stages is only valid on sankey charts",
+        ));
+    }
     // A split line chart draws one small chart per group, so it needs a breakdown of at most 6.
     if chart.chart_type == ChartType::Line && chart.split == Some(true) {
         match &query.breakdown {
@@ -966,7 +974,8 @@ fn check_query(query: &WidgetQueryBody, widget: &Widget, base: &str, errors: &mu
             Some(_) => {}
         }
     }
-    if chart.chart_type != ChartType::Heatmap && query.bins.is_some() && query.breakdown.is_none() {
+    let bins_conflict = query.breakdown.is_some();
+    if chart.chart_type != ChartType::Heatmap && query.bins.is_some() && !bins_conflict {
         errors.push(field(
             format!("{query_base}.bins"),
             "bins is only valid on heatmap charts",
@@ -997,6 +1006,7 @@ fn check_query(query: &WidgetQueryBody, widget: &Widget, base: &str, errors: &mu
         ChartType::Donut => check_donut_query(query, &query_base, errors),
         ChartType::Bubble => check_bubble_query(query, &query_base, errors),
         ChartType::Heatmap => check_heatmap_query(query, &query_base, errors),
+        ChartType::Sankey => check_sankey_query(query, &query_base, errors),
         _ => {}
     }
 }
@@ -1218,6 +1228,51 @@ fn check_heatmap_query(query: &WidgetQueryBody, query_base: &str, errors: &mut V
     }
 }
 
+fn check_sankey_query(query: &WidgetQueryBody, query_base: &str, errors: &mut Vec<FieldError>) {
+    if query.stages.as_ref().is_none_or(Vec::is_empty) {
+        errors.push(field(
+            format!("{query_base}.stages"),
+            "a sankey chart has 2 or 3 stages",
+        ));
+    }
+    if query.breakdown.is_some() {
+        errors.push(field(
+            format!("{query_base}.breakdown"),
+            "a sankey chart has no breakdown",
+        ));
+    }
+    if query.measures.len() != 1 {
+        errors.push(field(
+            format!("{query_base}.measures"),
+            "a sankey chart has exactly one measure",
+        ));
+    }
+    if let Some(first) = query.measures.first() {
+        if !matches!(first.agg, AggBody::Count | AggBody::Sum) {
+            errors.push(field(
+                format!("{query_base}.measures[0].agg"),
+                "a sankey chart measure must be count or sum",
+            ));
+        }
+        if first.agg == AggBody::Sum && query.source == WidgetSourceBody::Scores {
+            errors.push(field(
+                format!("{query_base}.measures[0].field"),
+                "a sankey chart cannot sum signed score values",
+            ));
+        }
+        if first
+            .condition
+            .as_deref()
+            .is_some_and(|where_clause| !where_clause.trim().is_empty())
+        {
+            errors.push(field(
+                format!("{query_base}.measures[0].where"),
+                "a sankey measure cannot have a condition",
+            ));
+        }
+    }
+}
+
 /// Parses every chart widget's expressions against their views (spec 05). Runs only when the
 /// shape checks passed. Stops at the first invalid expression.
 pub(crate) async fn check_expressions(
@@ -1294,6 +1349,12 @@ pub(crate) async fn widget_data(
     let (from, to) = query_range(&body).map_err(Arc::new)?;
     // The shape is checked before the cache, so a refused query never takes a cache slot.
     let query = body.query.to_storage();
+    if body.shape != WidgetShape::Sankey && body.query.stages.as_ref().is_some_and(Vec::is_empty) {
+        return Err(Arc::new(field_error(
+            "query.stages",
+            "stages is only valid for sankey queries",
+        )));
+    }
     let shape = storage_shape(body.shape);
     storage::validate_request(shape, &query).map_err(|error| Arc::new(widget_error(error)))?;
     let key = WidgetKey::new(
@@ -1382,6 +1443,7 @@ fn storage_shape(shape: WidgetShape) -> storage::Shape {
         WidgetShape::Series => storage::Shape::Series,
         WidgetShape::Total => storage::Shape::Total,
         WidgetShape::Heatmap => storage::Shape::Heatmap,
+        WidgetShape::Sankey => storage::Shape::Sankey,
     }
 }
 
@@ -2344,6 +2406,197 @@ mod tests {
         );
     }
 
+    #[test]
+    fn sankey_validates_stages_scalar_fields_distinct_measures_and_no_breakdown() {
+        let valid_two = chart(
+            json!({"type": "sankey"}),
+            json!({
+                "source": "traces",
+                "measures": [{"agg": "count"}],
+                "stages": [{"field": "name", "limit": 6}, {"field": "status", "other": false}]
+            }),
+        );
+        assert!(paths_of(one_widget(valid_two)).is_empty());
+
+        let valid_three_sum = chart(
+            json!({"type": "sankey"}),
+            json!({
+                "source": "spans",
+                "measures": [{"agg": "sum", "field": "cost_total"}],
+                "stages": [
+                    {"field": "metadata['feature']", "limit": 12},
+                    {"field": "model"},
+                    {"field": "status"}
+                ]
+            }),
+        );
+        assert!(paths_of(one_widget(valid_three_sum)).is_empty());
+
+        let empty_stages = chart(
+            json!({"type": "sankey"}),
+            json!({
+                "source": "traces",
+                "measures": [{"agg": "count"}],
+                "stages": []
+            }),
+        );
+        assert_eq!(
+            paths_of(one_widget(empty_stages)),
+            ["definition.widgets[0].query.stages"]
+        );
+
+        let one_and_four = chart(
+            json!({"type": "sankey"}),
+            json!({
+                "source": "traces",
+                "measures": [{"agg": "count"}],
+                "stages": [{"field": "name"}]
+            }),
+        );
+        assert_eq!(
+            paths_of(one_widget(one_and_four)),
+            ["definition.widgets[0].query.stages"]
+        );
+
+        let bad_stages = chart(
+            json!({"type": "sankey"}),
+            json!({
+                "source": "traces",
+                "measures": [{"agg": "count"}],
+                "stages": [
+                    {"field": "tags", "limit": 0},
+                    {"field": "name", "limit": 13},
+                    {"field": "name"}
+                ]
+            }),
+        );
+        assert_eq!(
+            paths_of(one_widget(bad_stages)),
+            [
+                "definition.widgets[0].query.stages[0].field",
+                "definition.widgets[0].query.stages[0].limit",
+                "definition.widgets[0].query.stages[1].limit",
+                "definition.widgets[0].query.stages[2].field",
+            ]
+        );
+
+        let two_measures_and_breakdown = chart(
+            json!({"type": "sankey"}),
+            json!({
+                "source": "traces",
+                "measures": [{"agg": "count"}, {"agg": "count"}],
+                "breakdown": {"field": "status"}
+            }),
+        );
+        assert_eq!(
+            paths_of(one_widget(two_measures_and_breakdown)),
+            [
+                "definition.widgets[0].query.stages",
+                "definition.widgets[0].query.breakdown",
+                "definition.widgets[0].query.measures",
+            ]
+        );
+
+        let bad_measure = chart(
+            json!({"type": "sankey"}),
+            json!({
+                "source": "traces",
+                "measures": [{"agg": "avg", "field": "duration_ns", "where": "status = 'error'"}],
+                "stages": [{"field": "name"}, {"field": "status"}]
+            }),
+        );
+        assert_eq!(
+            paths_of(one_widget(bad_measure)),
+            [
+                "definition.widgets[0].query.measures[0].agg",
+                "definition.widgets[0].query.measures[0].where",
+            ]
+        );
+
+        let scores_sum = chart(
+            json!({"type": "sankey"}),
+            json!({
+                "source": "scores",
+                "measures": [{"agg": "sum", "field": "value_num"}],
+                "stages": [{"field": "name"}, {"field": "source"}]
+            }),
+        );
+        assert_eq!(
+            paths_of(one_widget(scores_sum)),
+            ["definition.widgets[0].query.measures[0].field"]
+        );
+
+        let non_sankey_empty_stages_with_breakdown = chart(
+            json!({"type": "bar_h"}),
+            json!({
+                "source": "traces",
+                "measures": [{"agg": "count"}],
+                "breakdown": {"field": "name"},
+                "stages": []
+            }),
+        );
+        assert_eq!(
+            paths_of(one_widget(non_sankey_empty_stages_with_breakdown)),
+            ["definition.widgets[0].query.stages"]
+        );
+
+        let non_sankey_with_stages = chart(
+            json!({"type": "line"}),
+            json!({
+                "source": "traces",
+                "measures": [{"agg": "count"}],
+                "stages": [{"field": "name"}, {"field": "status"}]
+            }),
+        );
+        assert_eq!(
+            paths_of(one_widget(non_sankey_with_stages)),
+            ["definition.widgets[0].query.stages"]
+        );
+    }
+
+    #[test]
+    fn bins_and_stages_cannot_both_be_set() {
+        let heatmap_with_both = chart(
+            json!({"type": "heatmap"}),
+            json!({
+                "source": "traces",
+                "measures": [{"agg": "count"}],
+                "bins": {"field": "duration_ns"},
+                "stages": [{"field": "name"}, {"field": "status"}]
+            }),
+        );
+        assert_eq!(
+            errors_of(one_widget(heatmap_with_both)),
+            [(
+                "definition.widgets[0].query.stages".to_owned(),
+                "stages cannot be combined with breakdown or bins".to_owned(),
+            )]
+        );
+
+        let sankey_with_both = chart(
+            json!({"type": "sankey"}),
+            json!({
+                "source": "traces",
+                "measures": [{"agg": "count"}],
+                "bins": {"field": "duration_ns"},
+                "stages": [{"field": "name"}, {"field": "status"}]
+            }),
+        );
+        assert_eq!(
+            errors_of(one_widget(sankey_with_both)),
+            [
+                (
+                    "definition.widgets[0].query.stages".to_owned(),
+                    "stages cannot be combined with breakdown or bins".to_owned(),
+                ),
+                (
+                    "definition.widgets[0].query.bins".to_owned(),
+                    "bins is only valid on heatmap charts".to_owned(),
+                ),
+            ]
+        );
+    }
+
     // Route tests.
 
     fn base(seeded: &Seeded) -> String {
@@ -3108,6 +3361,115 @@ mod tests {
         let (status, answer) = post_query(&app, &seeded, &body).await;
         assert_eq!(status, StatusCode::OK, "{answer}");
         assert!(answer["rows"][0].get("previous").is_none(), "{answer}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn dashboards_query_sankey_round_trip_and_shape_cross_validation() {
+        let (app, seeded) = loaded().await;
+        let body = json!({
+            "from": FROM,
+            "to": TO,
+            "shape": "sankey",
+            "query": {
+                "source": "traces",
+                "measures": [{"agg": "count", "label": "Traces"}],
+                "stages": [
+                    {"field": "name", "limit": 5},
+                    {"field": "status", "limit": 5}
+                ]
+            }
+        });
+        let (status, answer) = post_query(&app, &seeded, &body).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["shape"], "sankey");
+        let stages = answer["stages"].as_array().expect("stages");
+        assert_eq!(stages.len(), 2, "{answer}");
+        assert_eq!(stages[0]["field"], "name");
+        assert_eq!(stages[1]["field"], "status");
+        let links = answer["links"].as_array().expect("links");
+        assert!(!links.is_empty(), "{answer}");
+        let left_sum: f64 = stages[0]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["total"].as_f64().unwrap())
+            .sum();
+        let right_sum: f64 = stages[1]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["total"].as_f64().unwrap())
+            .sum();
+        let link_sum: f64 = links.iter().map(|l| l["value"].as_f64().unwrap()).sum();
+        assert_eq!(left_sum, right_sum, "{answer}");
+        assert_eq!(left_sum, link_sum, "{answer}");
+
+        // Missing or empty stages on sankey is rejected before the cache.
+        let empty_sankey = json!({
+            "from": FROM,
+            "to": TO,
+            "shape": "sankey",
+            "query": {
+                "source": "traces",
+                "measures": [{"agg": "count"}],
+                "stages": []
+            }
+        });
+        assert!(computed(&app, key_of(&app, &seeded, &empty_sankey)).await);
+        let (status, err) = post_query(&app, &seeded, &empty_sankey).await;
+        assert_refused_at(status, &err, "bad_request", "query.stages");
+        assert!(
+            !computed(&app, key_of(&app, &seeded, &empty_sankey)).await,
+            "refused shape check ran before cache"
+        );
+
+        // Non-additive measure on sankey is rejected at query.measures[0].agg.
+        let bad_agg = json!({
+            "from": FROM,
+            "to": TO,
+            "shape": "sankey",
+            "query": {
+                "source": "traces",
+                "measures": [{"agg": "avg", "field": "duration_ns"}],
+                "stages": [{"field": "name"}, {"field": "status"}]
+            }
+        });
+        let (status, err) = post_query(&app, &seeded, &bad_agg).await;
+        assert_refused_at(status, &err, "bad_request", "query.measures[0].agg");
+
+        // Total shape with empty stages (even paired with breakdown) is rejected at query.stages before cache.
+        let total_with_empty_stages = json!({
+            "from": FROM,
+            "to": TO,
+            "shape": "total",
+            "query": {
+                "source": "traces",
+                "measures": [{"agg": "count"}],
+                "breakdown": {"field": "name"},
+                "stages": []
+            }
+        });
+        assert!(computed(&app, key_of(&app, &seeded, &total_with_empty_stages)).await);
+        let (status, err) = post_query(&app, &seeded, &total_with_empty_stages).await;
+        assert_refused_at(status, &err, "bad_request", "query.stages");
+        assert!(
+            !computed(&app, key_of(&app, &seeded, &total_with_empty_stages)).await,
+            "total with empty stages refused before cache"
+        );
+
+        // Series shape with stages is rejected at query.stages.
+        let series_with_stages = json!({
+            "from": FROM,
+            "to": TO,
+            "shape": "series",
+            "query": {
+                "source": "traces",
+                "measures": [{"agg": "count"}],
+                "stages": [{"field": "name"}, {"field": "status"}]
+            }
+        });
+        let (status, err) = post_query(&app, &seeded, &series_with_stages).await;
+        assert_refused_at(status, &err, "bad_request", "query.stages");
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -70,9 +70,10 @@ use super::connections::{
 use super::dashboards::{
     AggBody, BinScaleBody, BinsBody, BreakdownBody, Chart, ChartType, CreateDashboard, Dashboard,
     DashboardListParams, DashboardSummary, Definition, HeatmapCell, Layout, MeasureBody,
-    SaveOverview, TotalRow, UpdateDashboard, Widget, WidgetHeatmapResponse, WidgetKind,
-    WidgetPoint, WidgetQueryBody, WidgetQueryRequest, WidgetQueryResponse, WidgetSeries,
-    WidgetSeriesResponse, WidgetShape, WidgetSourceBody, WidgetTotalResponse,
+    SankeyLink, SankeyNode, SankeyStage, SaveOverview, StageBody, TotalRow, UpdateDashboard,
+    Widget, WidgetHeatmapResponse, WidgetKind, WidgetPoint, WidgetQueryBody, WidgetQueryRequest,
+    WidgetQueryResponse, WidgetSankeyResponse, WidgetSeries, WidgetSeriesResponse, WidgetShape,
+    WidgetSourceBody, WidgetTotalResponse,
 };
 use super::datasets::{
     AddItemsRequest, AddItemsResponse, ChangeLimit, CreateDatasetRequest, Dataset, DatasetItem,
@@ -438,6 +439,7 @@ pub(crate) fn collect_schemas() -> SchemaSet {
     set.insert::<BreakdownBody>();
     set.insert::<BinsBody>();
     set.insert::<BinScaleBody>();
+    set.insert::<StageBody>();
     set.insert::<WidgetQueryRequest>();
     set.insert::<WidgetShape>();
     set.insert::<WidgetQueryResponse>();
@@ -448,6 +450,10 @@ pub(crate) fn collect_schemas() -> SchemaSet {
     set.insert::<TotalRow>();
     set.insert::<WidgetHeatmapResponse>();
     set.insert::<HeatmapCell>();
+    set.insert::<WidgetSankeyResponse>();
+    set.insert::<SankeyStage>();
+    set.insert::<SankeyNode>();
+    set.insert::<SankeyLink>();
     set.insert::<FacetsRequest>();
     set.insert::<FacetFieldRequest>();
     set.insert::<FacetResult>();
@@ -5903,7 +5909,7 @@ fn dashboard_paths(paths: PathsBuilder) -> PathsBuilder {
         .build();
     let query = operation("query_widget", "dashboards", "Get one widget's data")
         .description(Some(
-            "Answers one widget query over `[from, to)`: a series (one value per bucket), a total (one value over the range, with `compare` also the previous range), or a distribution heatmap (sparse time × value-bin counts). Spec 05 § Dashboard queries. The dashboard's `filter` is a traces expression, and the default exclusions apply: evaluation, playground and assistant traces (`environment = cetra-eval`, `environment = cetra-playground` or `environment = cetra-assistant`) and experiment traces are left out unless `include_eval` or `include_experiments` is set. A read: a read-only personal access token and a `read` key may call it. Results are cached for 10 seconds per project and body.",
+            "Answers one widget query over `[from, to)`: a series (one value per bucket), a total (one value over the range, with `compare` also the previous range), a distribution heatmap (sparse time × value-bin counts), or a sankey flow graph (stages and links across 2 or 3 scalar dimensions). Spec 05 § Dashboard queries. The dashboard's `filter` is a traces expression, and the default exclusions apply: evaluation, playground and assistant traces (`environment = cetra-eval`, `environment = cetra-playground` or `environment = cetra-assistant`) and experiment traces are left out unless `include_eval` or `include_experiments` is set. A read: a read-only personal access token and a `read` key may call it. Results are cached for 10 seconds per project and body.",
         ))
         .parameters(Some(vec![project_param()]))
         .request_body(Some(json_body("WidgetQueryRequest")))

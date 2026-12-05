@@ -103,6 +103,7 @@ fn activity_query() -> storage::WidgetQuery {
         ],
         breakdown: None,
         bins: None,
+        stages: Vec::new(),
     }
 }
 

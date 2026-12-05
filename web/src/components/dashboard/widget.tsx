@@ -15,6 +15,7 @@ import {
   groupClause,
   isErrorMeasure,
   type PlotColumn,
+  sankeyLinkClause,
   seriesPlot,
   splitField,
   totalTable,
@@ -29,6 +30,7 @@ import { WidgetHeatmap } from "./widget-heatmap";
 import { WidgetNumber } from "./widget-number";
 import { WidgetPlot } from "./widget-plot";
 import { WidgetRadar } from "./widget-radar";
+import { WidgetSankey } from "./widget-sankey";
 import { WidgetTable } from "./widget-table";
 import { WidgetTreemap } from "./widget-treemap";
 
@@ -212,13 +214,16 @@ function ChartWidget({
     chart.type === "donut" ||
     chart.type === "bubble";
   const shape =
-    chart.type === "heatmap" && query.bins !== undefined
-      ? "heatmap"
-      : totalShape
-        ? "total"
-        : "series";
+    chart.type === "sankey"
+      ? "sankey"
+      : chart.type === "heatmap" && query.bins !== undefined
+        ? "heatmap"
+        : totalShape
+          ? "total"
+          : "series";
   const isNumber = chart.type === "number";
-  const suppressGroupBy = isNumber || chart.type === "band" || shape === "heatmap";
+  const suppressGroupBy =
+    isNumber || chart.type === "band" || shape === "heatmap" || shape === "sankey";
   const requestCompare = isNumber || (chart.type === "radar" && chart.compare === true);
   const answer = useQuery(
     widgetQuery(
@@ -315,6 +320,52 @@ function ChartWidget({
             : undefined
         }
         onZoom={clickable ? onZoom : undefined}
+      />,
+    );
+  }
+  if (data.shape === "sankey") {
+    if (data.links.length === 0) {
+      return card(empty);
+    }
+    const kind = query.measures[0] ? measureKind(query.measures[0]) : "count";
+    const clickable = query.source !== "scores" && Boolean(onGroup);
+    const modelColors = groupColorIndex(context.ranking ?? [], []);
+    const onNode =
+      clickable && onGroup
+        ? (target: { field: string; label: string }) =>
+            onGroup(groupClause(query.source, target.field, target.label))
+        : undefined;
+    const onLink =
+      clickable && onGroup
+        ? (target: {
+            sourceField: string;
+            sourceLabel: string;
+            targetField: string;
+            targetLabel: string;
+          }) =>
+            onGroup(
+              sankeyLinkClause(
+                query.source,
+                target.sourceField,
+                target.sourceLabel,
+                target.targetField,
+                target.targetLabel,
+              ),
+            )
+        : undefined;
+    const sankeyColor = (label: string | null | undefined, other: boolean, index: number) => {
+      if (other) return "var(--muted-foreground)";
+      const slot = label && modelColors.has(label) ? (modelColors.get(label) ?? index) : index;
+      return PALETTE[slot % PALETTE.length] ?? PALETTE[0];
+    };
+    return card(
+      <WidgetSankey
+        title={title}
+        answer={data}
+        kind={kind}
+        colorOf={sankeyColor}
+        onNode={onNode}
+        onLink={onLink}
       />,
     );
   }
@@ -565,11 +616,12 @@ function bucketOf(context: WidgetContext): ChartBucket {
 
 /**
  * The request of a widget. `suppressGroupBy` omits the dashboard's split (numbers, percentile
- * bands, and distribution heatmaps ignore `group_by`); `compare` requests the previous period on `total` queries.
+ * bands, distribution heatmaps, and sankey charts ignore `group_by`); `compare` requests the
+ * previous period on `total` queries.
  */
 function bodyOf(
   context: WidgetContext,
-  shape: "series" | "total" | "heatmap",
+  shape: "series" | "total" | "heatmap" | "sankey",
   query: WidgetQuery,
   options: { suppressGroupBy: boolean; compare: boolean },
 ): Schema<"WidgetQueryRequest"> {
@@ -586,7 +638,7 @@ function bodyOf(
   if (shape === "series" || shape === "heatmap") {
     return { ...base, bucket: bucketOf(context) };
   }
-  return options.compare ? { ...base, compare: true } : base;
+  return shape === "total" && options.compare ? { ...base, compare: true } : base;
 }
 
 /** A number's tone: a rise of an error rate, a duration or a cost is bad news. */

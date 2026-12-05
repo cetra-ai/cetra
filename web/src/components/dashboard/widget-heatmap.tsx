@@ -176,7 +176,8 @@ function buildDistributionGrid(
       !Number.isInteger(cell.bin) ||
       cell.bin < 0 ||
       cell.bin >= numBins ||
-      !Number.isFinite(cell.count)
+      !Number.isFinite(cell.count) ||
+      cell.count <= 0
     ) {
       continue;
     }
@@ -478,8 +479,11 @@ export function WidgetHeatmap(props: WidgetHeatmapProps) {
 
   const gapX = numCols > 1 && plotWidth > numCols * 3 ? CELL_GAP : 0;
   const gapY = numRows > 1 && plotHeight > numRows * 3 ? CELL_GAP : 0;
-  const cellW = Math.max(1, (plotWidth - gapX * Math.max(0, numCols - 1)) / numCols);
+  const cellW = (plotWidth - gapX * Math.max(0, numCols - 1)) / numCols;
   const cellH = Math.max(1, (plotHeight - gapY * Math.max(0, numRows - 1)) / numRows);
+  const rowPitch = cellH + gapY;
+  const labelStep =
+    mode === "distribution" && rowPitch < 14 ? Math.ceil(14 / Math.max(1, rowPitch)) : 1;
 
   const colX = (colIdx: number) => Y_AXIS_WIDTH + colIdx * (cellW + gapX);
   const rowY = (rowIdx: number) => TOP_MARGIN + rowIdx * (cellH + gapY);
@@ -762,20 +766,30 @@ export function WidgetHeatmap(props: WidgetHeatmapProps) {
             height={svgHeight}
             className="block"
           >
-            {yRows.map((yRow, rowIdx) => (
-              <text
-                key={yRow.key}
-                x={Y_AXIS_WIDTH - 8}
-                y={rowY(rowIdx) + cellH / 2}
-                textAnchor="end"
-                dominantBaseline="central"
-                fontSize={AXIS_TICK.fontSize}
-                fontFamily={AXIS_TICK.fontFamily}
-                fill={AXIS_TICK.fill}
-              >
-                {truncateYLabel(yRow.axisLabel)}
-              </text>
-            ))}
+            {yRows.map((yRow, rowIdx) => {
+              if (
+                labelStep > 1 &&
+                rowIdx !== 0 &&
+                rowIdx !== numRows - 1 &&
+                (rowIdx % labelStep !== 0 || numRows - 1 - rowIdx < labelStep)
+              ) {
+                return null;
+              }
+              return (
+                <text
+                  key={yRow.key}
+                  x={Y_AXIS_WIDTH - 8}
+                  y={rowY(rowIdx) + cellH / 2}
+                  textAnchor="end"
+                  dominantBaseline="central"
+                  fontSize={AXIS_TICK.fontSize}
+                  fontFamily={AXIS_TICK.fontFamily}
+                  fill={AXIS_TICK.fill}
+                >
+                  {truncateYLabel(yRow.axisLabel)}
+                </text>
+              );
+            })}
 
             {grid.map((rowValues, rowIdx) => {
               const rowKey = yRows[rowIdx]?.key ?? String(rowIdx);

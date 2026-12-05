@@ -535,7 +535,7 @@ pub(super) async fn query_metrics(
     let list = match args.shape {
         WidgetShape::Series => "series",
         WidgetShape::Total => "rows",
-        WidgetShape::Heatmap => {
+        WidgetShape::Heatmap | WidgetShape::Sankey => {
             return Err(
                 field_error("shape", "query_metrics only supports series and total").into(),
             );
@@ -1390,6 +1390,33 @@ mod tests {
                     "bins": {"field": "duration_ns"}
                 },
                 "shape": "heatmap"
+            }),
+        )
+        .await;
+        assert!(!result.ok, "{:?}", result.value);
+        assert_eq!(result.value["error"]["code"], "bad_request");
+        assert_eq!(
+            result.value["error"]["message"],
+            "query_metrics only supports series and total"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn query_metrics_rejects_sankey_shape() {
+        let (app, seeded) = seeded_app().await;
+        let result = call(
+            &app,
+            &scope_of(&seeded),
+            "query_metrics",
+            json!({
+                "from": FROM,
+                "to": TO,
+                "query": {
+                    "source": "traces",
+                    "measures": [{"agg": "count"}],
+                    "stages": [{"field": "name"}, {"field": "status"}]
+                },
+                "shape": "sankey"
             }),
         )
         .await;
