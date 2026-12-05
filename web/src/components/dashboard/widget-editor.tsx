@@ -19,17 +19,24 @@ import {
   CHART_LABELS,
   CHART_TYPES,
   defaultField,
+  defaultStagesFor,
   formOf,
   hasMapColumns,
   MAX_MEASURES,
   optionsOf,
   SOURCE_LABELS,
   SOURCES,
+  type StageForm,
   type WidgetForm,
   widgetOf,
   withSource,
 } from "@/lib/dashboards/editor";
-import { breakdownFields, fieldsForAgg, mapColumns } from "@/lib/dashboards/fields";
+import {
+  breakdownFields,
+  fieldsForAgg,
+  mapColumns,
+  scalarBreakdownFields,
+} from "@/lib/dashboards/fields";
 import type { Definition, Widget as WidgetModel } from "@/lib/dashboards/types";
 import { validateDefinition } from "@/lib/dashboards/validate";
 import { uuidv7 } from "@/lib/uuid";
@@ -214,68 +221,80 @@ function EditorForm({
           <p className="text-caption text-muted-foreground">
             Pick 2 to 5 distinct distribution stats on the same numeric field.
           </p>
+        ) : form.type === "sankey" ? (
+          <p className="text-caption text-muted-foreground">
+            Sankey charts use a single count or non-negative sum measure with no condition.
+          </p>
         ) : null}
       </fieldset>
 
-      <fieldset className="flex flex-col gap-3">
-        <legend className="text-body font-medium">Breakdown</legend>
-        <CheckField
-          id="widget-breakdown-on"
-          checked={form.breakdown}
-          onChange={(value) => update({ breakdown: value })}
-        >
-          Break down by a field
-        </CheckField>
-        {form.breakdown ? (
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="widget-breakdown-field">Breakdown field</Label>
-              <select
-                id="widget-breakdown-field"
-                className={selectClass}
-                value={form.breakdownField}
-                onChange={(event) => update({ breakdownField: event.target.value })}
-              >
-                <option value="">Choose a field</option>
-                {breakdownFields(source).map((field) => (
-                  <option key={field} value={field}>
-                    {field}
-                  </option>
-                ))}
-              </select>
-            </div>
-            {hasMapColumns(source) ? (
+      {form.type === "sankey" ? (
+        <StagesFieldset
+          source={source}
+          stages={form.stages}
+          onChange={(stages) => update({ stages })}
+        />
+      ) : (
+        <fieldset className="flex flex-col gap-3">
+          <legend className="text-body font-medium">Breakdown</legend>
+          <CheckField
+            id="widget-breakdown-on"
+            checked={form.breakdown}
+            onChange={(value) => update({ breakdown: value })}
+          >
+            Break down by a field
+          </CheckField>
+          {form.breakdown ? (
+            <div className="grid gap-3 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="widget-breakdown-key">Map key</Label>
+                <Label htmlFor="widget-breakdown-field">Breakdown field</Label>
+                <select
+                  id="widget-breakdown-field"
+                  className={selectClass}
+                  value={form.breakdownField}
+                  onChange={(event) => update({ breakdownField: event.target.value })}
+                >
+                  <option value="">Choose a field</option>
+                  {breakdownFields(source).map((field) => (
+                    <option key={field} value={field}>
+                      {field}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {hasMapColumns(source) ? (
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="widget-breakdown-key">Map key</Label>
+                  <Input
+                    id="widget-breakdown-key"
+                    placeholder={`${mapColumns(source)[0]}['key']`}
+                    value={form.breakdownMapKey}
+                    onChange={(event) => update({ breakdownMapKey: event.target.value })}
+                  />
+                </div>
+              ) : null}
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="widget-breakdown-limit">Groups (1 to 20)</Label>
                 <Input
-                  id="widget-breakdown-key"
-                  placeholder={`${mapColumns(source)[0]}['key']`}
-                  value={form.breakdownMapKey}
-                  onChange={(event) => update({ breakdownMapKey: event.target.value })}
+                  id="widget-breakdown-limit"
+                  type="number"
+                  min={1}
+                  max={20}
+                  value={form.limit}
+                  onChange={(event) => update({ limit: event.target.value })}
                 />
               </div>
-            ) : null}
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="widget-breakdown-limit">Groups (1 to 20)</Label>
-              <Input
-                id="widget-breakdown-limit"
-                type="number"
-                min={1}
-                max={20}
-                value={form.limit}
-                onChange={(event) => update({ limit: event.target.value })}
-              />
+              <CheckField
+                id="widget-breakdown-other"
+                checked={form.other}
+                onChange={(value) => update({ other: value })}
+              >
+                Group the rest as Other
+              </CheckField>
             </div>
-            <CheckField
-              id="widget-breakdown-other"
-              checked={form.other}
-              onChange={(value) => update({ other: value })}
-            >
-              Group the rest as Other
-            </CheckField>
-          </div>
-        ) : null}
-      </fieldset>
+          ) : null}
+        </fieldset>
+      )}
 
       <div className="flex flex-col gap-1.5">
         <span className="text-body font-medium">Widget filter</span>
@@ -303,9 +322,23 @@ function EditorForm({
             onChange={(event) => {
               const next = CHART_TYPES.find((item) => item === event.target.value);
               if (next) {
-                update(
-                  next === "radar" ? { type: next, other: false, breakdown: true } : { type: next },
-                );
+                setForm((current) => {
+                  if (next === "radar") {
+                    return { ...current, type: next, other: false, breakdown: true };
+                  }
+                  if (next === "sankey") {
+                    return {
+                      ...current,
+                      type: next,
+                      breakdown: false,
+                      stages:
+                        current.stages.length >= 2
+                          ? current.stages
+                          : defaultStagesFor(current.source),
+                    };
+                  }
+                  return { ...current, type: next };
+                });
               }
             }}
           >
@@ -378,6 +411,137 @@ function CheckField({
 
 const selectClass =
   "h-9 w-full min-w-0 rounded-md border border-input bg-transparent px-2.5 text-ui shadow-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30";
+
+/** Two-to-three stage flow builder for Sankey charts. */
+function StagesFieldset({
+  source,
+  stages,
+  onChange,
+}: {
+  source: WidgetForm["source"];
+  stages: StageForm[];
+  onChange: (stages: StageForm[]) => void;
+}) {
+  const maps = mapColumns(source);
+  const scalars = scalarBreakdownFields(source);
+  const fields = [...scalars, ...maps];
+
+  return (
+    <fieldset className="flex flex-col gap-3">
+      <legend className="text-body font-medium">Stages</legend>
+      {stages.map((stage, position) => {
+        const stageNum = position + 1;
+        const id = `stage-${position}`;
+        const isMap = maps.includes(stage.field);
+        const updateStage = (next: StageForm) =>
+          onChange(stages.map((item, at) => (at === position ? next : item)));
+
+        return (
+          <div key={stage.id} className="grid gap-3 rounded-md border p-3 sm:grid-cols-2">
+            <div className="flex items-center justify-between sm:col-span-2">
+              <span className="text-body font-medium">Stage {stageNum}</span>
+              {stages.length > 2 ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  aria-label={`Remove stage ${stageNum}`}
+                  onClick={() => onChange(stages.filter((_, at) => at !== position))}
+                >
+                  Remove
+                </Button>
+              ) : null}
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor={`${id}-field`}>Field</Label>
+              <select
+                id={`${id}-field`}
+                aria-label={`Stage ${stageNum} field`}
+                className={selectClass}
+                value={stage.field}
+                onChange={(event) => {
+                  const nextField = event.target.value;
+                  updateStage({
+                    ...stage,
+                    field: nextField,
+                    mapKey: maps.includes(nextField) ? stage.mapKey : "",
+                  });
+                }}
+              >
+                {fields.map((field) => (
+                  <option key={field} value={field}>
+                    {field}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {isMap ? (
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor={`${id}-key`}>Map key</Label>
+                <Input
+                  id={`${id}-key`}
+                  aria-label={`Stage ${stageNum} map key`}
+                  placeholder="key"
+                  value={stage.mapKey}
+                  onChange={(event) => updateStage({ ...stage, mapKey: event.target.value })}
+                />
+              </div>
+            ) : null}
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor={`${id}-limit`}>Limit (1 to 12)</Label>
+              <Input
+                id={`${id}-limit`}
+                type="number"
+                min={1}
+                max={12}
+                aria-label={`Stage ${stageNum} limit`}
+                value={stage.limit}
+                onChange={(event) => updateStage({ ...stage, limit: event.target.value })}
+              />
+            </div>
+            <div className="flex items-center gap-2 text-body sm:col-span-2">
+              <Checkbox
+                id={`${id}-other`}
+                aria-label={`Stage ${stageNum} group remaining as Other`}
+                checked={stage.other}
+                onCheckedChange={(next) => updateStage({ ...stage, other: next === true })}
+              />
+              <Label htmlFor={`${id}-other`} className="font-normal">
+                Group remaining as Other
+              </Label>
+            </div>
+          </div>
+        );
+      })}
+      {stages.length < 3 ? (
+        <div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              const used = new Set(stages.map((item) => item.field));
+              const nextField =
+                scalars.find((candidate) => !used.has(candidate)) ?? scalars[0] ?? "";
+              onChange([
+                ...stages,
+                {
+                  id: uuidv7(),
+                  field: nextField,
+                  mapKey: "",
+                  limit: "6",
+                  other: true,
+                },
+              ]);
+            }}
+          >
+            Add stage
+          </Button>
+        </div>
+      ) : null}
+    </fieldset>
+  );
+}
 
 /** One measure: its aggregate, field or map key, condition and label. */
 function MeasureRow({

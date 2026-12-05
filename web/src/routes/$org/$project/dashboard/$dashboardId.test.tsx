@@ -294,3 +294,112 @@ it("drills down from donut/treemap groups and span buckets while preserving rang
     exp: 1,
   });
 });
+
+it("drills down from sankey links on spans and sankey nodes on traces while preserving range and flags", async () => {
+  const custom: Dashboard = {
+    ...(dashboardDocument as unknown as Dashboard),
+    definition: {
+      widgets: [
+        {
+          id: "spans-sankey",
+          title: "Span feature flow",
+          kind: "chart",
+          chart: { type: "sankey" },
+          query: {
+            source: "spans",
+            filter: "span_kind = 'llm'",
+            measures: [{ agg: "count" }],
+            stages: [
+              { field: "metadata['Feature']", limit: 6 },
+              { field: "model", limit: 6 },
+            ],
+          },
+          layout: { x: 0, y: 0, w: 30, h: 7 },
+        },
+        {
+          id: "traces-sankey",
+          title: "Trace flow",
+          kind: "chart",
+          chart: { type: "sankey" },
+          query: {
+            source: "traces",
+            measures: [{ agg: "count" }],
+            stages: [
+              { field: "name", limit: 6 },
+              { field: "status", limit: 6 },
+            ],
+          },
+          layout: { x: 30, y: 0, w: 30, h: 7 },
+        },
+      ],
+    },
+  };
+
+  server.use(
+    ...dashboardHandlers([custom]),
+    http.post("/api/v1/projects/:project/dashboards/query", async ({ request }) => {
+      const body = (await request.json()) as Schema<"WidgetQueryRequest">;
+      if (body.shape === "sankey" && body.query.source === "spans") {
+        return HttpResponse.json({
+          shape: "sankey",
+          stages: [
+            {
+              field: "metadata['Feature']",
+              nodes: [{ label: "assistant", other: false, total: 45 }],
+            },
+            {
+              field: "model",
+              nodes: [{ label: "gpt-4o", other: false, total: 45 }],
+            },
+          ],
+          links: [{ stage: 0, source: 0, target: 0, value: 45 }],
+        });
+      }
+      if (body.shape === "sankey" && body.query.source === "traces") {
+        return HttpResponse.json({
+          shape: "sankey",
+          stages: [
+            {
+              field: "name",
+              nodes: [{ label: "chat", other: false, total: 80 }],
+            },
+            {
+              field: "status",
+              nodes: [{ label: "ok", other: false, total: 80 }],
+            },
+          ],
+          links: [{ stage: 0, source: 0, target: 0, value: 80 }],
+        });
+      }
+      return HttpResponse.json({ shape: "total", rows: [] });
+    }),
+  );
+
+  const url = `${CUSTOM}?range=7d&filter=environment%20%3D%20'prod'&eval=1&exp=1`;
+  const spansRun = await renderApp(url);
+  const spansCard = await screen.findByRole("region", { name: "Span feature flow" });
+  fireEvent.click(await within(spansCard).findByRole("button", { name: "assistant → gpt-4o: 45" }));
+  await waitFor(() =>
+    expect(spansRun.router.state.location.pathname).toBe("/acme/support-bot/spans"),
+  );
+  expect(spansRun.router.state.location.search).toEqual({
+    range: "7d",
+    filter: "span_kind = 'llm' AND metadata['Feature'] = 'assistant' AND model = 'gpt-4o'",
+    eval: 1,
+    exp: 1,
+  });
+  spansRun.unmount();
+
+  const tracesRun = await renderApp(url);
+  const tracesCard = await screen.findByRole("region", { name: "Trace flow" });
+  fireEvent.click(await within(tracesCard).findByRole("button", { name: /^name: chat,/ }));
+  await waitFor(() =>
+    expect(tracesRun.router.state.location.pathname).toBe("/acme/support-bot/traces"),
+  );
+  expect(tracesRun.router.state.location.search).toEqual({
+    range: "7d",
+    filter: "environment = 'prod' AND name = 'chat'",
+    eval: 1,
+    exp: 1,
+  });
+});
