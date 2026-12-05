@@ -67,13 +67,10 @@ With one tool call, a run produces:
 - an `llm` span for each model call, named `OpenAIChatCompletionClient.create`, with the provider `openai`, the model, the token counts, the cost computed from the built-in prices and the messages;
 - `tool` spans for the tool call, with its arguments and result.
 
-## Limits
+## Notes
 
 - Enable `instrument=["autogen-agentchat"]` only. Adding `openai` records each model call twice.
 - AutoGen's tool spans include a second, content-free `tool` span named `execute_tool get_weather`, next to the one with the arguments and result.
-- The `weather_agent.on_messages_stream` span in the fixture carries an `exception` event that AutoGen records. Its status stays `ok`.
-- The fixture was captured with `autogen-agentchat` 0.7.5, `autogen-ext` 0.7.5 and `openinference-instrumentation-autogen-agentchat` 0.1.29.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
 
 ## Next
 

@@ -63,13 +63,10 @@ With one tool call inside one session, a run produces:
 
 The `ops.session` ID becomes the session of the `@ops.trace` spans.
 
-## Limits
+## Notes
 
 - The `openai:completions/` prefix is stripped from the model name on Mirascope spans, so the model reads `gpt-4o-mini`.
-- The `llm` spans in the fixture carry no session. The session is on the traced spans.
 - Each `@ops.trace` span is a `chain` span, so it adds no tokens or cost.
-- The fixture was captured with `mirascope` 2.8.2 and the OpenTelemetry SDK 1.45.2.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
 
 ## Next
 

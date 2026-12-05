@@ -38,13 +38,10 @@ cetra.flush()
 - Input and output token counts come from the response.
 - Cost comes from the built-in Gemini or Vertex AI price for the model.
 
-## Limits
+## Notes
 
 - The provider is `gcp.gen_ai`, the same as for the Gemini API: the spans do not say which Google endpoint served the call.
 - Through Vertex AI's OpenAI-compatible endpoint on a regional host (`<REGION>-aiplatform.googleapis.com`), the provider shows as `openai`; only the global `aiplatform.googleapis.com` host is mapped.
-- Calling Vertex AI needs a Google Cloud project and credentials. The fixtures were captured against cetra's mock.
-- The fixtures were captured with google-genai 2.34.0 and openinference-instrumentation-google-genai 1.5.0.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
 
 ## Next
 

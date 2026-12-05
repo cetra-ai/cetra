@@ -84,12 +84,10 @@ With one tool call, a turn produces:
 
 The turn's conversation id (`gen_ai.conversation.id`) becomes the trace's session.
 
-## Limits
+## Notes
 
 - eve runs on Vercel's Workflow SDK, which emits its own spans: scope `workflow`, names starting `workflow.`, `step.` or `queue.`. cetra drops them, and a trace that holds only Workflow SDK spans does not appear.
 - The agent span sums the turn's token counts in its attributes; cetra counts tokens on model calls only, so nothing is counted twice.
-- The fixture was captured with eve 1.0.1 and `@vercel/otel` 2.3.0, run by `eve dev`.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
 
 ## Next
 

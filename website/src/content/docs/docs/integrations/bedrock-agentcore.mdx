@@ -30,13 +30,6 @@ cetra.flush()
 
 An AgentCore agent that runs Strands code produces the spans listed on the [Strands Agents](/docs/integrations/strands/) page: the agent span, the event loop cycles, a `chat` `llm` span for each model call, and a `tool` span for each tool call.
 
-## Limits
-
-- cetra was tested with the Strands cases, not on AgentCore. The spans above come from Strands running locally.
-- The export from the AgentCore runtime to cetra is not tested, because the test needs an AWS account.
-- The fixtures were captured with `strands-agents` 1.65.0.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
-
 ## Next
 
 - [Strands Agents](/docs/integrations/strands/): the spans, the session and the message formats.

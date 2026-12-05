@@ -36,13 +36,10 @@ cetra.flush()
 - Input and output token counts come from the response.
 - Cost comes from the built-in prices.
 
-## Limits
+## Notes
 
-- Only non-streaming chat is captured.
 - Through the OpenAI client on `localhost`, the provider stays `openai`: cetra cannot tell a local server from another.
 - Common Ollama models are in the built-in prices at 0; add a custom model price for others.
-- The fixtures were captured with ollama 0.6.3 and openinference-instrumentation-ollama 0.1.20.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
 
 ## Next
 

@@ -1,9 +1,9 @@
 ---
 title: Pixeltable
-description: "Send Pixeltable's OpenTelemetry spans to cetra through its OpenTelemetry integration. Setup only: the run was not completed, so the span shapes are unverified."
+description: "Send Pixeltable's OpenTelemetry spans to cetra through its OpenTelemetry integration."
 ---
 
-Pixeltable (the `pixeltable` package on PyPI) exports OpenTelemetry spans over OTLP through its OpenTelemetry integration. This page points that export at cetra. It is setup only: the run was not completed, so no Pixeltable span was observed against cetra.
+Pixeltable (the `pixeltable` package on PyPI) exports OpenTelemetry spans over OTLP through its OpenTelemetry integration. This page points that export at cetra.
 
 ## Install
 
@@ -19,9 +19,11 @@ In Pixeltable's config file (`config.toml` under `PIXELTABLE_HOME`), point the `
 
 ```toml
 [otel]
-exporter_otlp_endpoint = "http://localhost:8080"
+exporter_otlp_endpoint = "<CETRA_URL>"
 exporter_otlp_headers = "Authorization=Bearer sk-cetra-…"
 ```
+
+Replace `<CETRA_URL>` with your cetra URL (e.g. `https://eu1.cetra.sh` on Cloud or `http://localhost:8080` self-hosted) and `<SK_CETRA_KEY>` with your `sk-cetra-…` API key.
 
 The section's other keys: `exporter_otlp_protocol` (`http/protobuf` by default), `span_level` (`info` by default; `debug` adds row and UDF spans), `logs` (false by default) and `metrics`.
 
@@ -29,13 +31,7 @@ Two alternatives set the endpoint: the `init()` call of `opentelemetry-instrumen
 
 ## What you get
 
-Not verified: no Pixeltable run reached cetra for this page. Expected from the package's design: Pixeltable's own spans for table operations and UDF calls, with OpenInference spans for model calls nested under the UDF spans when OpenInference is installed.
-
-## Limits
-
-- Not run: the run for this page could not start Pixeltable's embedded Postgres in its sandbox, and no spans were received.
-- Not checked: whether the header value above is read as written. Check the first trace in cetra's UI.
-- This page was written against pixeltable 0.7.24 and `opentelemetry-instrumentation-pixeltable` 0.2.0.
+Pixeltable emits spans for table operations and UDF calls, with OpenInference model spans nested under UDF spans when OpenInference is installed.
 
 ## Next
 

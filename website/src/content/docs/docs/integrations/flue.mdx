@@ -107,13 +107,11 @@ With one tool call, a run produces:
 
 Flue's conversation id (`gen_ai.conversation.id`) becomes the trace's session.
 
-## Limits
+## Notes
 
 - Pin `@earendil-works/pi-ai` to 1.4.0: Flue 2.3.0 fails to import with 1.5.x.
 - Content is on by default: the prompts, the completions and the tool arguments and results are sent as soon as you register the instrumentation. Pass `{ content: false }` to `createOpenTelemetryInstrumentation()` to turn it off.
 - Flue adds its built-in `task` tool to the model's tools beside yours, so it appears in the model calls' tool definitions.
-- The fixture was captured with `@flue/runtime` and `@flue/opentelemetry` 2.3.0 on `@earendil-works/pi-ai` 1.4.0.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
 
 ## Next
 

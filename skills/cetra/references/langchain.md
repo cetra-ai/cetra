@@ -4,7 +4,7 @@
 
 Trace LangChain chains, agents, models and tools with cetra from Python and TypeScript, through the OpenInference LangChain instrumentation.
 
-cetra traces LangChain and LangGraph runs as a tree: the graph, its nodes, each model call and each tool call. For LangGraph graphs and Deep Agents, see [LangGraph](https://cetra.sh/docs/integrations/langgraph/) and [Deep Agents](https://cetra.sh/docs/integrations/deepagents/).
+cetra traces LangChain chains, agents, model calls, and tool calls as a nested span tree. See also [LangGraph](https://cetra.sh/docs/integrations/langgraph/) and [Deep Agents](https://cetra.sh/docs/integrations/deepagents/).
 
 ## Install
 
@@ -21,6 +21,8 @@ npm install @cetra-ai/sdk @arizeai/openinference-instrumentation-langchain @lang
 ```
 
 ## Set up
+
+Set `CETRA_API_KEY` (and `CETRA_BASE_URL` on cetra Cloud, e.g. `https://eu1.cetra.sh`) plus your model provider key:
 
 **Python**
 
@@ -52,24 +54,16 @@ await model.invoke("What is the weather in Paris?");
 
 ## What you get
 
-- A chat model call is an `llm` span with the provider, the messages, the tool definitions and the token counts.
-- A tool run is a `tool` span.
-- A LangGraph agent is a tree: the graph, each node as a `chain` span, the model calls and the tool calls under their nodes.
-- LangChain's run metadata, such as `langgraph_node` and `langgraph_step`, is kept as span metadata.
-- Cost is computed from the token counts of each model call.
+- `llm` spans for chat model calls (messages, tool definitions, tokens, USD cost), `tool` spans for tools, and `chain` spans for graph nodes.
+- Run metadata such as `langgraph_node` and `langgraph_step` is kept on span metadata.
 
-## LangServe
+## Notes
 
-LangServe serves LangChain runnables over HTTP and has no spans of its own. Instrument the app's LangChain code as this page shows, and add an OpenTelemetry FastAPI instrumentor for the HTTP layer if you want HTTP spans.
-
-## Limits
-
-- The fixtures were captured in Python with `langchain` 1.4.8, `langchain-openai` 1.7.3 and `langgraph` 1.2.19, with OpenInference 0.1.81 and OpenLLMetry 0.62.4.
-- With OpenLLMetry, the graph and its nodes come out as `agent` and `chain` spans with the provider `langgraph`.
-- The TypeScript helper is covered by an SDK test that builds the instrumentation from LangChain's callback module. No spans of a LangChain.js run are captured.
+- **LangServe:** instrument the app's LangChain code as shown above, and add an OpenTelemetry FastAPI instrumentor if you also want HTTP spans.
+- **OpenLLMetry:** if you use OpenLLMetry instead of `cetra-sdk[langchain]`, graphs and nodes appear as `agent` and `chain` spans with provider `langgraph`.
 
 ## Next
 
-- [Traces](https://cetra.sh/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
-- [Cost and tokens](https://cetra.sh/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
-- [Online rules](https://cetra.sh/docs/evaluation/online-evaluation-and-issues/): score these traces automatically.
+- [Inspecting traces](https://cetra.sh/docs/tracing/inspecting-traces/) — explore trace trees, timelines, and transcripts.
+- [Cost & tokens](https://cetra.sh/docs/tracing/cost-and-tokens/) — built-in model prices and custom overrides.
+- [Online evaluation & issues](https://cetra.sh/docs/evaluation/online-evaluation-and-issues/) — score production traces automatically.

@@ -7,7 +7,7 @@ cetra reads the spans of a Browser Use 1.0 agent: the agent, each model call and
 
 ## Install
 
-Install Browser Use 1.0, the OpenTelemetry SDK and its OTLP exporter, then the Chromium that Playwright uses. The fixture was captured with Browser Use 1.0.6.
+Install Browser Use 1.0, the OpenTelemetry SDK and its OTLP exporter, then the Chromium that Playwright uses.
 
 ```bash
 pip install browser-use==1.0.6 opentelemetry-sdk opentelemetry-exporter-otlp-proto-http
@@ -19,11 +19,11 @@ playwright install chromium
 Instrument Pydantic AI before the agent runs, and export the spans over OTLP. Set the exporter variables first.
 
 ```bash
-export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:8080
+export OTEL_EXPORTER_OTLP_ENDPOINT=<CETRA_URL>
 export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer <SK_CETRA_KEY>"
 ```
 
-Replace `<SK_CETRA_KEY>` with your `sk-cetra-…` API key. See [Send OpenTelemetry](/docs/get-started/instrument/).
+Replace `<CETRA_URL>` with your cetra URL (e.g. `https://eu1.cetra.sh` on Cloud or `http://localhost:8080` self-hosted) and `<SK_CETRA_KEY>` with your `sk-cetra-…` API key. See [Send OpenTelemetry](/docs/get-started/instrument/).
 
 {/* untested: the fixture's program runs one step against a fake model; this sample needs OPENAI_API_KEY, Chromium and a running cetra */}
 ```python
@@ -60,7 +60,7 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-The two environment lines switch off Browser Use's telemetry and its cloud sync. The fixture's program sets them before it imports Browser Use, and it was captured with both off.
+The two environment lines switch off Browser Use's telemetry and its cloud sync. Set them before importing Browser Use.
 
 ## What you get
 
@@ -72,12 +72,9 @@ One agent run is one trace with three kinds of span:
 
 The agent, model and tool spans of a run share one session, which cetra takes from the agent's conversation ID.
 
-## Limits
+## Notes
 
 - This page covers Browser Use 1.0. Browser Use 0.x does not use Pydantic AI. Its spans come from OpenLIT's Browser Use instrumentation, which this page does not cover.
-- The fixture is one step to `done`, against a fake model. Its system instructions and tool descriptions carry a random token for each run, so the fixture replaces those attributes with placeholders.
-- The fixture was captured with Browser Use 1.0.6, Pydantic AI 2.66.0 and `openai` 3.52.0.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
 
 ## Next
 

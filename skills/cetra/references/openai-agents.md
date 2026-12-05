@@ -43,9 +43,8 @@ With the OpenInference instrumentation, one run with a function tool produces:
 - an `llm` span for each model call, with the provider, token counts and cost;
 - a `tool` span for the function tool.
 
-## Limits
+## Notes
 
-- The fixtures were captured with `openai-agents` 0.24.0, OpenInference 2.7.0 and OpenLLMetry 0.62.4.
 - The SDK's own tracing to OpenAI is a separate feature. This page covers the OpenTelemetry instrumentation.
 
 ## Next

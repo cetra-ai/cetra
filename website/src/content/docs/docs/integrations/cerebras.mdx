@@ -78,11 +78,6 @@ await client.chat.completions.create({
 - Cost comes from the built-in prices.
 - With `cetra.init(instrument=["openai"])`, the endpoint host is in `server.address`, and cetra names the provider from it.
 
-## Limits
-
-- No spans of Cerebras are captured in the repository. cetra maps the host `api.cerebras.ai` to the provider `cerebras`.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
-
 ## Next
 
 - [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.

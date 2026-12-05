@@ -74,12 +74,9 @@ A turn started by the SDK is one trace, with the shape the [Claude Code](/docs/i
 - each model call as an `llm` span, with the model and its token counts;
 - each tool call as a `tool` span named after the tool.
 
-## Limits
+## Notes
 
-- The captured spans are Claude Code's, recorded from the Claude Code process that the SDK runs.
 - The application's own span (the parent of the Claude Code turn) is whatever your application's tracing produces.
-- Tested with Claude Code 2.1.323. Claude Code's span names and attributes are in beta, and they can change between versions.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
 
 ## Next
 

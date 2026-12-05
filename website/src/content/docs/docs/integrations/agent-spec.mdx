@@ -85,14 +85,12 @@ With one tool call, a run produces:
 
 The OpenInference `session.id` becomes the trace's session.
 
-## Limits
+## Notes
 
 - The LangGraph adapter reports no token counts: it writes the string `"null"` into every count it does not know, and cetra reads those as absent, so the model calls carry no tokens and no cost.
 - The adapter ignores `OpenAiConfig.url` and reads `OPENAI_BASE_URL` instead; set that variable to change the model endpoint.
 - The adapter does not export the agent span's parent, so the agent span has a missing parent.
 - The tool span's output is an empty object; the tool's return value is not exported.
-- The fixture was captured with pyagentspec 26.3.1 (with its `langgraph` extra) and openinference-instrumentation-agentspec 0.1.22.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
 
 ## Next
 

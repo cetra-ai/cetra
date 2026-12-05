@@ -44,12 +44,10 @@ cetra.flush()
 - Each model call is an `llm` span with the messages, the token counts and the cost, computed from the built-in prices.
 - Each tool run is a `tool` span named after the tool's class (`SimpleTool`, `FinalAnswerTool`); the tool's own name stays in the span's attributes.
 
-## Limits
+## Notes
 
 - Do not also enable `openai`: each model call would be recorded twice and counted twice.
 - The agent span repeats the run's total tokens; cetra counts tokens on model calls only, so nothing is counted twice.
-- The fixture was captured with smolagents 1.26.0 and openinference-instrumentation-smolagents 0.1.50.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
 
 ## Next
 

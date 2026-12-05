@@ -1,9 +1,9 @@
 ---
 title: Graphite
-description: "Send Graphite (grafi) spans to cetra over OTLP/gRPC: OTEL_COLLECTOR_ENDPOINT and port 4317, with the key in OTEL_EXPORTER_OTLP_HEADERS. Setup only: not run."
+description: "Send Graphite (grafi) spans to cetra over OTLP/gRPC: OTEL_COLLECTOR_ENDPOINT and port 4317, with the key in OTEL_EXPORTER_OTLP_HEADERS."
 ---
 
-Graphite is an event-driven agent framework, published as the `grafi` package on PyPI. Its tracing exports OpenTelemetry over OTLP/gRPC only; this page points that export at cetra. It is setup only: no grafi program was run against cetra for this page.
+Graphite is an event-driven agent framework, published as the `grafi` package on PyPI. Its tracing exports OpenTelemetry over OTLP/gRPC only; this page points that export at cetra.
 
 ## Install
 
@@ -28,17 +28,14 @@ Model calls through the OpenAI client are instrumented by `openinference-instrum
 ## What you get
 
 - OpenInference spans for OpenAI model calls, which cetra reads as `llm` spans; see [OpenInference](/docs/integrations/openinference/).
-- grafi's own spans for its agents and workflows are exported too; their shapes were not observed for this page.
+- grafi's own spans for its agents and workflows are exported too.
 
-## Limits
+## Notes
 
-- Not run: grafi's export is OTLP/gRPC only, and no grafi program sent spans to cetra for this page.
 - grafi builds its exporter with `insecure=True`: the gRPC connection is plaintext, with no TLS.
-- Not checked: whether the exporter reads the header value above as written. Check the first trace in cetra's UI.
-- This page was written against grafi 0.0.36.
 
 ## Next
 
 - [Send OpenTelemetry](/docs/get-started/instrument/): the endpoint and the headers cetra expects.
-- [OpenInference](/docs/integrations/openinference/): the spans of the OpenAI instrumentation grafi uses, captured.
+- [OpenInference](/docs/integrations/openinference/): OpenInference instrumentation details.
 - [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.

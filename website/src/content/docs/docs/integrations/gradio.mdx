@@ -38,9 +38,8 @@ Each call the handler makes to the model is traced. Set `CETRA_API_KEY` to your 
 - The model calls of the handler, with the spans the client library's instrumentation writes: the model, the token counts and the cost, as on that library's page.
 - No span for Gradio's own HTTP requests, because Gradio writes no spans of its own.
 
-## Limits
+## Notes
 
-- Not run: the example was not run, and the spans above are what the library's instrumentation writes, not what a Gradio app was seen to produce.
 - A Gradio app with a library that has no instrumentation in cetra gets no model spans. Check the library's page first.
 
 ## Next

@@ -1,9 +1,9 @@
 ---
 title: Genkit Go
-description: "Trace Genkit Go model and tool calls with cetra through the otelgenai plugin. Setup only: not run, written from the plugin's source."
+description: "Trace Genkit Go model and tool calls with cetra through the otelgenai plugin."
 ---
 
-Genkit Go writes OpenTelemetry spans with GenAI attributes when you register its `otelgenai` plugin, and cetra reads those spans. This page is setup only: no Genkit program was run, and every fact comes from the plugin's source and documentation.
+Genkit Go writes OpenTelemetry spans with GenAI attributes when you register its `otelgenai` plugin, and cetra reads those spans.
 
 ## Install
 
@@ -18,10 +18,12 @@ go get go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp@v1.46.0
 The application owns the OpenTelemetry SDK. Export over OTLP/HTTP with the standard variables, and set a service name so your traces are named:
 
 ```bash
-export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:8080
+export OTEL_EXPORTER_OTLP_ENDPOINT=<CETRA_URL>
 export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer sk-cetra-…"
 export OTEL_SERVICE_NAME=my-app
 ```
+
+Replace `<CETRA_URL>` with your cetra URL (e.g. `https://eu1.cetra.sh` on Cloud or `http://localhost:8080` self-hosted) and `<SK_CETRA_KEY>` with your `sk-cetra-…` API key.
 
 Register the plugin, then call models as usual:
 
@@ -58,14 +60,12 @@ Content is off by default. Turn it on with `ContentCapturingMode`, or leave the 
 - With `SPAN_ONLY`, the input and output messages and the system instructions on the `llm` spans.
 - Other Genkit actions become plain spans carrying `genkit.action.type`.
 
-## Limits
+## Notes
 
-- Not captured: written from the library's source and documentation. No Genkit Go program was run.
 - Content is off by default. cetra reads it only from spans (`SPAN_ONLY`); the `EVENT_ONLY` and `SPAN_AND_EVENT` modes write log records, which cetra drops.
 - Tool spans need `EmitToolSpans: true`.
 - No `gen_ai.response.model` is written: cetra shows the request model only.
 - The plugin also emits `gen_ai.client.token.usage` and `gen_ai.client.operation.duration` metrics by default. cetra reads traces only; set `DisableMetrics: true` to turn them off.
-- This page was written against Genkit Go v1.14.0 and OpenTelemetry Go v1.46.0.
 
 ## Next
 

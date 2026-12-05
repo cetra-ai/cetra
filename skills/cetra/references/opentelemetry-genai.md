@@ -8,7 +8,7 @@ cetra reads the OpenTelemetry GenAI semantic conventions, so the official `opent
 
 ## Point the exporter at cetra
 
-Add an OTLP exporter to your provider, then instrument the library. This is the setup the fixtures were captured with, with the endpoint and the key changed.
+Add an OTLP exporter to your provider, then instrument the library.
 
 ```python
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
@@ -20,7 +20,7 @@ provider = TracerProvider()
 provider.add_span_processor(
     BatchSpanProcessor(
         OTLPSpanExporter(
-            endpoint="http://localhost:8080/v1/traces",
+            endpoint="<CETRA_URL>/v1/traces",
             headers={"Authorization": "Bearer <SK_CETRA_KEY>"},
         )
     )
@@ -28,7 +28,7 @@ provider.add_span_processor(
 OpenAIInstrumentor().instrument(tracer_provider=provider)
 ```
 
-Replace `<SK_CETRA_KEY>` with your `sk-cetra-` API key. See [Send OpenTelemetry](https://cetra.sh/docs/get-started/instrument/) for the endpoint and the ports.
+Replace `<CETRA_URL>` with your cetra server URL (e.g. `https://eu1.cetra.sh` on Cloud or `http://localhost:8080` self-hosted) and `<SK_CETRA_KEY>` with your `sk-cetra-…` API key. See [Send OpenTelemetry](https://cetra.sh/docs/get-started/instrument/) for the endpoint and the ports.
 
 ## What carries over
 
@@ -37,9 +37,8 @@ Replace `<SK_CETRA_KEY>` with your `sk-cetra-` API key. See [Send OpenTelemetry]
 - System instructions, tool definitions, the token counts including cache and reasoning tokens, request parameters and finish reasons are read.
 - The time to first token is read from `gen_ai.response.time_to_first_chunk`.
 
-## Limits
+## Notes
 
-- The captured fixtures are two Python packages: `opentelemetry-instrumentation-openai-v2` 2.4b0 and `opentelemetry-instrumentation-google-genai` 1.1b1.
 - Some instrumentations send prompts and completions as log events instead of span attributes. cetra drops log events, so those prompts do not arrive. Turn on the instrumentation's option to record content on spans. See [OTLP endpoint](https://cetra.sh/docs/reference/otlp/).
 
 ## Next

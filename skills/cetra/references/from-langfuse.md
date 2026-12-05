@@ -21,18 +21,16 @@ langfuse = Langfuse()
 trace.get_tracer_provider().add_span_processor(
     BatchSpanProcessor(
         OTLPSpanExporter(
-            endpoint="http://localhost:8080/v1/traces",
+            endpoint="<CETRA_URL>/v1/traces",
             headers={"Authorization": "Bearer <SK_CETRA_KEY>"},
         )
     )
 )
 ```
 
-Replace `<SK_CETRA_KEY>` with your `sk-cetra-` API key.
+Replace `<CETRA_URL>` with your cetra server URL (e.g. `https://eu1.cetra.sh` on Cloud or `http://localhost:8080` self-hosted) and `<SK_CETRA_KEY>` with your `sk-cetra-…` API key.
 
 ## What carries over
-
-The fixtures show the Langfuse SDK 5.1.0 producing these, and cetra reading them:
 
 - `@observe` spans, with `as_type="tool"` becoming a `tool` span and generations becoming `llm` spans.
 - The input and output of decorated functions, and the messages of the OpenAI drop-in.
@@ -46,11 +44,6 @@ The fixtures show the Langfuse SDK 5.1.0 producing these, and cetra reading them
 
 - Scores and datasets are not spans, so they do not move with the exporter. Write scores with the cetra SDK or the API. See [Scores](https://cetra.sh/docs/evaluation/scores-and-annotation/).
 - Spans arrive in cetra under cetra's own names and fields. See [Span attributes](https://cetra.sh/docs/reference/attributes/) for the Langfuse attributes cetra reads.
-
-## Limits
-
-- The fixtures are Python only.
-- The exporter wiring above is not covered by a test. The fixtures cover the spans, not their delivery.
 
 ## Next
 

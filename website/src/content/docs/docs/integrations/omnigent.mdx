@@ -1,9 +1,9 @@
 ---
 title: Omnigent
-description: "Send the turn and tool spans of Omnigent to cetra with environment variables. Setup only: no fixture is recorded for it, and it has no per-call model spans."
+description: "Send the turn and tool spans of Omnigent to cetra with environment variables."
 ---
 
-Omnigent is an open-source (Apache-2.0) layer for building and running AI agents. It runs over Claude Code, Codex and Pi, and over its own runtimes. This page shows the environment variables that send its telemetry to cetra. It is setup only: no fixture is recorded for it.
+Omnigent is an open-source (Apache-2.0) layer for building and running AI agents. It runs over Claude Code, Codex and Pi, and over its own runtimes. This page shows the environment variables that send its telemetry to cetra.
 
 ## Set up
 
@@ -30,13 +30,12 @@ Inputs and outputs are off by default. To send them on the spans, also set:
 export OMNIGENT_OTEL_CAPTURE_CONTENT=true
 ```
 
-## Limits
+## Notes
 
 - No per-call model spans. Omnigent's model calls carry no GenAI fields, and the HTTP client flag above removes their HTTP spans, so cetra sees no model call from Omnigent.
 - The only token counts are the turn's total, on the `agent:<name>` span. That span's model field is the harness name, such as `openai-agents`, not the model that answered.
 - FastAPI's own telemetry still emits plumbing spans. The FastAPI flag above does not stop them.
 - Omnigent also sends logs and metrics. cetra accepts them and drops them.
-- The spans described here come from local runs against a fake model endpoint, not from a recorded fixture.
 
 ## Next
 

@@ -77,13 +77,10 @@ await client.chat.completions.create({
 - Input and output token counts come from the response.
 - No built-in price: add a custom model price in Settings → Model prices to get a cost.
 
-## Limits
+## Notes
 
-- cetra cannot tell a vLLM server from OpenAI by its host, so the provider shows as `openai` and the built-in prices do not apply. Add a custom model price for the model you serve.
-- No spans of vLLM are captured in the repository. The host `localhost` is not in cetra's host table, so the provider is `openai`.
-- The built-in prices have no vLLM rows, so cost is empty until you add a custom model price in Settings → Model prices.
+- Self-hosted vLLM endpoints show provider `openai` (cetra cannot distinguish a custom host by URL) and have no built-in pricing — add a [custom model price](/docs/tracing/cost-and-tokens/#custom-model-prices) for your served models.
 - With plain OpenInference or the official OpenAI instrumentation in Python, the provider shows as `openai`: they do not record the endpoint. Use `cetra.init(instrument=["openai"])` or OpenLLMetry.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
 
 ## Next
 

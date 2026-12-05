@@ -50,11 +50,9 @@ cetra.flush()
 - Deep Agents' built-in file and sub-agent tools are sent with every model call.
 - Nothing in the trace's columns identifies Deep Agents: `ls_integration=deepagents` stays in the root span's metadata.
 
-## Limits
+## Notes
 
 - Middleware steps appear as `agent` spans.
-- The fixture was captured with deepagents 0.7.32, langchain-openai 1.7.3 and openinference-instrumentation-langchain 0.1.81.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
 
 ## Next
 
