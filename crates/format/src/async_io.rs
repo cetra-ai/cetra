@@ -495,6 +495,81 @@ impl Drop for StreamStepGuard<'_, '_, '_> {
     }
 }
 
+/// Default upper bound on concurrent in-flight async I/O operations per multi-target step.
+pub(crate) const DEFAULT_ASYNC_IO_CONCURRENCY: usize = 16;
+
+/// Drives `tasks` with at most `max_concurrency` in-flight futures at once using pure `std`
+/// polling (zero runtime or `futures` dependency, `Send` on native and `!Send` on `wasm32`).
+/// Preserves exact input order in the returned `Vec<T>`. Checks `cancel` on every poll and
+/// fail-fast drops all remaining active futures on the first error.
+pub(crate) async fn run_bounded_concurrent<'a, T, F>(
+    tasks: Vec<F>,
+    max_concurrency: usize,
+    cancel: Option<&'a Arc<dyn CancelFlag>>,
+) -> Result<Vec<T>, FormatError>
+where
+    F: FnOnce() -> BoxFuture<'a, Result<T, FormatError>>,
+{
+    let total = tasks.len();
+    if total == 0 {
+        check_cancel(cancel)?;
+        return Ok(Vec::new());
+    }
+    let limit = max_concurrency.max(1).min(total);
+    let mut pending = tasks.into_iter().enumerate();
+    let mut active: Vec<(usize, BoxFuture<'a, Result<T, FormatError>>)> = Vec::with_capacity(limit);
+    let mut results: Vec<Option<T>> = (0..total).map(|_| None).collect();
+
+    std::future::poll_fn(move |cx| {
+        loop {
+            if cancel.is_some_and(|flag| flag.is_cancelled()) {
+                active.clear();
+                return Poll::Ready(Err(FormatError::Cancelled));
+            }
+            while active.len() < limit {
+                let Some((idx, make_fut)) = pending.next() else {
+                    break;
+                };
+                active.push((idx, make_fut()));
+            }
+            let mut made_progress = false;
+            let mut i = 0;
+            while i < active.len() {
+                match active[i].1.as_mut().poll(cx) {
+                    Poll::Ready(Ok(val)) => {
+                        let (idx, _) = active.swap_remove(i);
+                        results[idx] = Some(val);
+                        made_progress = true;
+                    }
+                    Poll::Ready(Err(err)) => {
+                        active.clear();
+                        return Poll::Ready(Err(err));
+                    }
+                    Poll::Pending => {
+                        i += 1;
+                    }
+                }
+            }
+            if active.is_empty() && pending.len() == 0 {
+                let mut out = Vec::with_capacity(total);
+                for slot in &mut results {
+                    let Some(val) = slot.take() else {
+                        return Poll::Ready(Err(FormatError::Corrupt {
+                            reason: "missing concurrent async I/O result",
+                        }));
+                    };
+                    out.push(val);
+                }
+                return Poll::Ready(Ok(out));
+            }
+            if !made_progress {
+                return Poll::Pending;
+            }
+        }
+    })
+    .await
+}
+
 /// Opens an external pack through `packs` and caches it. Returns `Ok(None)` when no resolver is
 /// configured or the pack is missing. Opens are only cached after their `pack_id` is verified,
 /// so a bad pack never poisons the cache.
@@ -581,21 +656,85 @@ async fn fetch_ranges_for_target(
     }
 }
 
+type PackOpenResult = ([u8; 16], Option<OpenedPackToc>);
+
+/// Opens every pack in `packs_to_open` (concurrently up to [`DEFAULT_ASYNC_IO_CONCURRENCY`] when
+/// `packs_to_open.len() > 1`), preserving exact input order. Missing packs map to `Ok(None)` and
+/// do not abort sibling opens; other errors fail fast.
+async fn open_packs_async<'a>(
+    packs_to_open: &'a [PackOpenRequest],
+    packs: Option<&'a dyn AsyncPackResolver>,
+    pack_cache: &'a AsyncPackCache,
+    meta: Option<&'a CetraFileMeta>,
+    cancel: Option<&'a Arc<dyn CancelFlag>>,
+) -> Result<Vec<PackOpenResult>, FormatError> {
+    check_cancel(cancel)?;
+    if packs_to_open.is_empty() {
+        return Ok(Vec::new());
+    }
+    if packs_to_open.len() == 1 {
+        let req = &packs_to_open[0];
+        let opened = open_pack_async(
+            req.pack_id,
+            &req.relative_path,
+            packs,
+            pack_cache,
+            meta,
+            cancel,
+        )
+        .await?;
+        return Ok(vec![(req.pack_id, opened)]);
+    }
+    let tasks: Vec<_> = packs_to_open
+        .iter()
+        .map(|req| {
+            move || -> BoxFuture<'a, Result<PackOpenResult, FormatError>> {
+                Box::pin(async move {
+                    let opened = open_pack_async(
+                        req.pack_id,
+                        &req.relative_path,
+                        packs,
+                        pack_cache,
+                        meta,
+                        cancel,
+                    )
+                    .await?;
+                    Ok((req.pack_id, opened))
+                })
+            }
+        })
+        .collect();
+    run_bounded_concurrent(tasks, DEFAULT_ASYNC_IO_CONCURRENCY, cancel).await
+}
+
 type TargetRangeResponses = Vec<(IoTarget, Vec<Bytes>)>;
 
-/// Fetches `requests` sequentially across targets (Phase `M4a.2` upgrades this to bounded
-/// concurrent execution).
-async fn fetch_all_targets(
-    reader: &dyn AsyncRangeReader,
-    pack_cache: &AsyncPackCache,
-    requests: &[TargetRangeRequest],
+/// Fetches `requests` concurrently across targets up to [`DEFAULT_ASYNC_IO_CONCURRENCY`],
+/// preserving exact input order. Single-target requests bypass `run_bounded_concurrent`.
+async fn fetch_all_targets<'a>(
+    reader: &'a dyn AsyncRangeReader,
+    pack_cache: &'a AsyncPackCache,
+    requests: &'a [TargetRangeRequest],
+    cancel: Option<&'a Arc<dyn CancelFlag>>,
 ) -> Result<TargetRangeResponses, FormatError> {
-    let mut responses = Vec::with_capacity(requests.len());
-    for req in requests {
+    if requests.len() == 1 {
+        let req = &requests[0];
         let bufs = fetch_ranges_for_target(reader, pack_cache, req.target, &req.ranges).await?;
-        responses.push((req.target, bufs));
+        return Ok(vec![(req.target, bufs)]);
     }
-    Ok(responses)
+    let tasks: Vec<_> = requests
+        .iter()
+        .map(|req| {
+            move || -> BoxFuture<'a, Result<(IoTarget, Vec<Bytes>), FormatError>> {
+                Box::pin(async move {
+                    let bufs = fetch_ranges_for_target(reader, pack_cache, req.target, &req.ranges)
+                        .await?;
+                    Ok((req.target, bufs))
+                })
+            }
+        })
+        .collect();
+    run_bounded_concurrent(tasks, DEFAULT_ASYNC_IO_CONCURRENCY, cancel).await
 }
 
 /// Runs the requested ranges together with speculative opens of `prefetch_packs`. A prefetch
@@ -613,7 +752,7 @@ async fn fetch_ranges_and_prefetch<'a>(
 ) -> Result<TargetRangeResponses, FormatError> {
     check_cancel(cancel)?;
     let Some(packs) = packs else {
-        return fetch_all_targets(reader, pack_cache, requests).await;
+        return fetch_all_targets(reader, pack_cache, requests, cancel).await;
     };
     let mut uncached: Vec<PackOpenRequest> = Vec::new();
     for req in prefetch_packs {
@@ -623,11 +762,11 @@ async fn fetch_ranges_and_prefetch<'a>(
         }
     }
     if uncached.is_empty() {
-        return fetch_all_targets(reader, pack_cache, requests).await;
+        return fetch_all_targets(reader, pack_cache, requests, cancel).await;
     }
 
     let mut range_fut: BoxFuture<'a, Result<TargetRangeResponses, FormatError>> =
-        Box::pin(fetch_all_targets(reader, pack_cache, requests));
+        Box::pin(fetch_all_targets(reader, pack_cache, requests, cancel));
     let mut prefetch_futs: Vec<BoxFuture<'a, ()>> = uncached
         .into_iter()
         .map(|req| -> BoxFuture<'a, ()> {
@@ -689,20 +828,8 @@ async fn fulfill(
     match step {
         ScanStep::NeedPackOpen { packs: to_open } => {
             check_cancel(cancel)?;
-            let mut opened = Vec::with_capacity(to_open.len());
-            for req in to_open {
-                let toc = open_pack_async(
-                    req.pack_id,
-                    &req.relative_path,
-                    packs,
-                    pack_cache,
-                    meta,
-                    cancel,
-                )
-                .await?;
-                check_cancel(cancel)?;
-                opened.push((req.pack_id, toc));
-            }
+            let opened = open_packs_async(&to_open, packs, pack_cache, meta, cancel).await?;
+            check_cancel(cancel)?;
             Ok(Fulfilled::PackOpens(opened))
         }
         ScanStep::NeedRanges {
@@ -2787,5 +2914,340 @@ mod tests {
 
         pack_cache.clear();
         assert!(pack_cache.is_empty());
+    }
+
+    #[cfg(feature = "write")]
+    struct ConcurrentPackResolver {
+        inner: AsyncInMemoryPackResolver,
+        in_flight: Arc<AtomicUsize>,
+        peak_in_flight: Arc<AtomicUsize>,
+        yields: usize,
+    }
+
+    #[cfg(feature = "write")]
+    impl AsyncPackResolver for ConcurrentPackResolver {
+        fn open_pack<'a>(
+            &'a self,
+            pack_id: [u8; 16],
+            relative_path: &'a str,
+        ) -> BoxFuture<'a, Result<Arc<dyn AsyncRangeReader>, FormatError>> {
+            Box::pin(async move {
+                let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                self.peak_in_flight.fetch_max(now, Ordering::SeqCst);
+                let res = async {
+                    YieldN(self.yields).await;
+                    self.inner.open_pack(pack_id, relative_path).await
+                }
+                .await;
+                self.in_flight.fetch_sub(1, Ordering::SeqCst);
+                res
+            })
+        }
+    }
+
+    #[cfg(feature = "write")]
+    struct ConcurrentRangeReader {
+        inner: AsyncSliceReader,
+        in_flight: Arc<AtomicUsize>,
+        peak_in_flight: Arc<AtomicUsize>,
+        yields: usize,
+    }
+
+    #[cfg(feature = "write")]
+    impl AsyncRangeReader for ConcurrentRangeReader {
+        fn file_len(&self) -> u64 {
+            self.inner.file_len()
+        }
+
+        fn read_range(&self, range: Range<u64>) -> BoxFuture<'_, Result<Bytes, FormatError>> {
+            self.inner.read_range(range)
+        }
+
+        fn read_ranges<'a>(
+            &'a self,
+            ranges: &'a [Range<u64>],
+        ) -> BoxFuture<'a, Result<Vec<Bytes>, FormatError>> {
+            Box::pin(async move {
+                let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                self.peak_in_flight.fetch_max(now, Ordering::SeqCst);
+                let res = async {
+                    YieldN(self.yields).await;
+                    self.inner.read_ranges(ranges).await
+                }
+                .await;
+                self.in_flight.fetch_sub(1, Ordering::SeqCst);
+                res
+            })
+        }
+
+        fn is_remote(&self) -> bool {
+            self.inner.is_remote()
+        }
+    }
+
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn multi_pack_open_runs_concurrently_and_respects_concurrency_bound() {
+        let pack_ids = [[0x10; 16], [0x11; 16], [0x12; 16], [0x13; 16]];
+        let mut inner = AsyncInMemoryPackResolver::new();
+        let mut requests = Vec::with_capacity(pack_ids.len());
+        for (i, &pack_id) in pack_ids.iter().enumerate() {
+            let fx = fixture(Some(pack_id));
+            inner.insert_bytes(pack_id, fx.pack.unwrap().1);
+            requests.push(PackOpenRequest {
+                pack_id,
+                relative_path: format!("pack_{i}.ctpk"),
+            });
+        }
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let peak_in_flight = Arc::new(AtomicUsize::new(0));
+        let resolver = ConcurrentPackResolver {
+            inner,
+            in_flight: Arc::clone(&in_flight),
+            peak_in_flight: Arc::clone(&peak_in_flight),
+            yields: 1,
+        };
+        let reader = AsyncSliceReader::new(Bytes::new());
+        let cache = AsyncPackCache::new();
+        let step = ScanStep::NeedPackOpen { packs: requests };
+        let fulfilled = fulfill(&reader, Some(&resolver), &cache, None, None, step)
+            .await
+            .unwrap();
+        let Fulfilled::PackOpens(opened) = fulfilled else {
+            panic!("expected Fulfilled::PackOpens");
+        };
+        assert_eq!(opened.len(), pack_ids.len());
+        for (i, (got_id, got_toc)) in opened.iter().enumerate() {
+            assert_eq!(*got_id, pack_ids[i]);
+            let toc = got_toc.as_ref().expect("pack must open");
+            assert_eq!(toc.toc.postscript.pack_id, pack_ids[i]);
+        }
+        let peak = peak_in_flight.load(Ordering::SeqCst);
+        assert!(peak >= 2, "expected concurrent pack opens, got peak={peak}");
+        assert!(
+            peak <= DEFAULT_ASYNC_IO_CONCURRENCY,
+            "peak={peak} exceeded DEFAULT_ASYNC_IO_CONCURRENCY={DEFAULT_ASYNC_IO_CONCURRENCY}"
+        );
+        assert_eq!(in_flight.load(Ordering::SeqCst), 0);
+
+        // Also verify `run_bounded_concurrent` enforces `max_concurrency` strictly.
+        let bounded_in_flight = Arc::new(AtomicUsize::new(0));
+        let bounded_peak = Arc::new(AtomicUsize::new(0));
+        let tasks: Vec<_> = (0..5usize)
+            .map(|idx| {
+                let in_flight = Arc::clone(&bounded_in_flight);
+                let peak = Arc::clone(&bounded_peak);
+                move || -> BoxFuture<'_, Result<usize, FormatError>> {
+                    Box::pin(async move {
+                        let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                        peak.fetch_max(now, Ordering::SeqCst);
+                        YieldN(1).await;
+                        in_flight.fetch_sub(1, Ordering::SeqCst);
+                        Ok(idx)
+                    })
+                }
+            })
+            .collect();
+        let out = run_bounded_concurrent(tasks, 2, None).await.unwrap();
+        assert_eq!(out, vec![0, 1, 2, 3, 4]);
+        assert_eq!(bounded_peak.load(Ordering::SeqCst), 2);
+        assert_eq!(bounded_in_flight.load(Ordering::SeqCst), 0);
+    }
+
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn multi_pack_open_missing_pack_does_not_abort_siblings() {
+        let p0 = [0x20; 16];
+        let p1 = [0x21; 16];
+        let p2 = [0x22; 16];
+        let mut packs = AsyncInMemoryPackResolver::new();
+        packs.insert_bytes(p0, fixture(Some(p0)).pack.unwrap().1);
+        packs.insert_bytes(p2, fixture(Some(p2)).pack.unwrap().1);
+
+        let reqs = vec![
+            PackOpenRequest {
+                pack_id: p0,
+                relative_path: "p0.ctpk".to_owned(),
+            },
+            PackOpenRequest {
+                pack_id: p1,
+                relative_path: "p1_missing.ctpk".to_owned(),
+            },
+            PackOpenRequest {
+                pack_id: p2,
+                relative_path: "p2.ctpk".to_owned(),
+            },
+        ];
+        let cache = AsyncPackCache::new();
+        let opened = open_packs_async(&reqs, Some(&packs), &cache, None, None)
+            .await
+            .unwrap();
+        assert_eq!(opened.len(), 3);
+        assert_eq!(opened[0].0, p0);
+        assert!(opened[0].1.is_some());
+        assert_eq!(opened[1].0, p1);
+        assert!(opened[1].1.is_none());
+        assert_eq!(opened[2].0, p2);
+        assert!(opened[2].1.is_some());
+        assert!(is_cached(&cache, p0));
+        assert!(!is_cached(&cache, p1));
+        assert!(is_cached(&cache, p2));
+    }
+
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn multi_target_range_fetch_runs_concurrently_across_packs() {
+        let p0 = [0x30; 16];
+        let p1 = [0x31; 16];
+        let fx0 = fixture(Some(p0));
+        let fx1 = fixture(Some(p1));
+        let p0_bytes = fx0.pack.unwrap().1;
+        let p1_bytes = fx1.pack.unwrap().1;
+
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let peak_in_flight = Arc::new(AtomicUsize::new(0));
+        let cetra_reader = ConcurrentRangeReader {
+            inner: AsyncSliceReader::new(fx0.bytes.clone()),
+            in_flight: Arc::clone(&in_flight),
+            peak_in_flight: Arc::clone(&peak_in_flight),
+            yields: 1,
+        };
+        let mut packs = AsyncInMemoryPackResolver::new();
+        packs.insert(
+            p0,
+            Arc::new(ConcurrentRangeReader {
+                inner: AsyncSliceReader::new(p0_bytes.clone()),
+                in_flight: Arc::clone(&in_flight),
+                peak_in_flight: Arc::clone(&peak_in_flight),
+                yields: 1,
+            }),
+        );
+        packs.insert(
+            p1,
+            Arc::new(ConcurrentRangeReader {
+                inner: AsyncSliceReader::new(p1_bytes.clone()),
+                in_flight: Arc::clone(&in_flight),
+                peak_in_flight: Arc::clone(&peak_in_flight),
+                yields: 1,
+            }),
+        );
+
+        let cache = AsyncPackCache::new();
+        let open_reqs = vec![
+            PackOpenRequest {
+                pack_id: p0,
+                relative_path: "p0.ctpk".to_owned(),
+            },
+            PackOpenRequest {
+                pack_id: p1,
+                relative_path: "p1.ctpk".to_owned(),
+            },
+        ];
+        open_packs_async(&open_reqs, Some(&packs), &cache, None, None)
+            .await
+            .unwrap();
+        peak_in_flight.store(0, Ordering::SeqCst);
+
+        let reqs = vec![
+            TargetRangeRequest {
+                target: IoTarget::Cetra,
+                ranges: vec![0..8, 16..24],
+            },
+            TargetRangeRequest {
+                target: IoTarget::Pack(p0),
+                ranges: std::slice::from_ref(&(0..12)).to_vec(),
+            },
+            TargetRangeRequest {
+                target: IoTarget::Pack(p1),
+                ranges: std::slice::from_ref(&(4..20)).to_vec(),
+            },
+        ];
+        let responses = fetch_ranges_and_prefetch(
+            &cetra_reader,
+            Some(&packs),
+            &cache,
+            None,
+            &reqs,
+            Vec::new(),
+            None,
+        )
+        .await
+        .unwrap();
+
+        let peak = peak_in_flight.load(Ordering::SeqCst);
+        assert!(
+            peak >= 2,
+            "expected concurrent target reads, got peak={peak}"
+        );
+        assert_eq!(in_flight.load(Ordering::SeqCst), 0);
+
+        assert_eq!(responses.len(), 3);
+        assert_eq!(responses[0].0, IoTarget::Cetra);
+        assert_eq!(&responses[0].1[0][..], &fx0.bytes[0..8]);
+        assert_eq!(&responses[0].1[1][..], &fx0.bytes[16..24]);
+        assert_eq!(responses[1].0, IoTarget::Pack(p0));
+        assert_eq!(&responses[1].1[0][..], &p0_bytes[0..12]);
+        assert_eq!(responses[2].0, IoTarget::Pack(p1));
+        assert_eq!(&responses[2].1[0][..], &p1_bytes[4..20]);
+    }
+
+    #[tokio::test]
+    async fn run_bounded_concurrent_respects_cancel_flag_mid_flight() {
+        struct PendingTrackedFuture {
+            polls: Arc<AtomicUsize>,
+            dropped: Arc<AtomicUsize>,
+        }
+
+        impl Future for PendingTrackedFuture {
+            type Output = Result<(), FormatError>;
+
+            fn poll(self: Pin<&mut Self>, _cx: &mut std::task::Context<'_>) -> Poll<Self::Output> {
+                self.polls.fetch_add(1, Ordering::SeqCst);
+                Poll::Pending
+            }
+        }
+
+        impl Drop for PendingTrackedFuture {
+            fn drop(&mut self) {
+                self.dropped.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let flag = Arc::new(AtomicCancelFlag::default());
+        let dyn_flag: Arc<dyn CancelFlag> = flag.clone();
+        let polls = Arc::new(AtomicUsize::new(0));
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let tasks: Vec<_> = (0..4)
+            .map(|_| {
+                let polls = Arc::clone(&polls);
+                let dropped = Arc::clone(&dropped);
+                move || -> BoxFuture<'_, Result<(), FormatError>> {
+                    Box::pin(PendingTrackedFuture { polls, dropped })
+                }
+            })
+            .collect();
+
+        let mut fut = std::pin::pin!(run_bounded_concurrent(tasks, 2, Some(&dyn_flag)));
+        let res = std::future::poll_fn(|cx| {
+            assert!(fut.as_mut().poll(cx).is_pending());
+            assert_eq!(polls.load(Ordering::SeqCst), 2);
+            assert_eq!(dropped.load(Ordering::SeqCst), 0);
+
+            flag.cancel();
+            Poll::Ready(fut.as_mut().poll(cx))
+        })
+        .await;
+
+        assert!(matches!(res, Poll::Ready(Err(FormatError::Cancelled))));
+        assert_eq!(
+            polls.load(Ordering::SeqCst),
+            2,
+            "remaining active futures must not be polled after cancel"
+        );
+        assert_eq!(
+            dropped.load(Ordering::SeqCst),
+            2,
+            "active futures must be dropped immediately on cancel"
+        );
     }
 }

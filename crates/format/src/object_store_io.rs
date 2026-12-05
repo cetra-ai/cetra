@@ -10,7 +10,6 @@
 use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
-use std::task::Poll;
 
 use bytes::{Bytes, BytesMut};
 use object_store::path::{Path, PathPart};
@@ -23,7 +22,8 @@ use crate::io::validate_range;
 use crate::payload::pack::PACK_DEFAULT_TAIL_HINT;
 
 /// Default maximum concurrent in-flight `get_range` requests per `read_ranges` / split call.
-pub const DEFAULT_OBJECT_STORE_MAX_CONCURRENCY: usize = 16;
+pub const DEFAULT_OBJECT_STORE_MAX_CONCURRENCY: usize =
+    crate::async_io::DEFAULT_ASYNC_IO_CONCURRENCY;
 /// Default maximum byte span (2 MiB) per HTTP range GET on remote object stores; larger spans
 /// are split into parallel sub-GETs to saturate WAN connections.
 pub const DEFAULT_REMOTE_MAX_RANGE_BYTES: u64 = 2 * 1024 * 1024;
@@ -317,68 +317,6 @@ fn push_split_ranges(range: Range<u64>, max_range_bytes: u64, out: &mut Vec<Rang
     }
 }
 
-async fn run_bounded_concurrent<'a, T, F>(
-    tasks: Vec<F>,
-    max_concurrency: usize,
-) -> Result<Vec<T>, FormatError>
-where
-    F: FnOnce() -> BoxFuture<'a, Result<T, FormatError>>,
-{
-    let total = tasks.len();
-    if total == 0 {
-        return Ok(Vec::new());
-    }
-    let limit = max_concurrency.max(1).min(total);
-    let mut pending = tasks.into_iter().enumerate();
-    let mut active: Vec<(usize, BoxFuture<'a, Result<T, FormatError>>)> = Vec::with_capacity(limit);
-    let mut results: Vec<Option<T>> = (0..total).map(|_| None).collect();
-
-    std::future::poll_fn(move |cx| {
-        loop {
-            while active.len() < limit {
-                let Some((idx, make_fut)) = pending.next() else {
-                    break;
-                };
-                active.push((idx, make_fut()));
-            }
-            let mut made_progress = false;
-            let mut i = 0;
-            while i < active.len() {
-                match active[i].1.as_mut().poll(cx) {
-                    Poll::Ready(Ok(val)) => {
-                        let (idx, _) = active.swap_remove(i);
-                        results[idx] = Some(val);
-                        made_progress = true;
-                    }
-                    Poll::Ready(Err(err)) => {
-                        active.clear();
-                        return Poll::Ready(Err(err));
-                    }
-                    Poll::Pending => {
-                        i += 1;
-                    }
-                }
-            }
-            if active.is_empty() && pending.len() == 0 {
-                let mut out = Vec::with_capacity(total);
-                for slot in &mut results {
-                    let Some(val) = slot.take() else {
-                        return Poll::Ready(Err(FormatError::Corrupt {
-                            reason: "missing concurrent object store result",
-                        }));
-                    };
-                    out.push(val);
-                }
-                return Poll::Ready(Ok(out));
-            }
-            if !made_progress {
-                return Poll::Pending;
-            }
-        }
-    })
-    .await
-}
-
 struct WireItem {
     slot: usize,
     range: Range<u64>,
@@ -409,7 +347,9 @@ impl AsyncRangeReader for ObjectStoreRangeReader {
                     .into_iter()
                     .map(|sub| move || self.fetch_one_checked(sub))
                     .collect();
-                let chunks = run_bounded_concurrent(tasks, self.max_concurrency).await?;
+                let chunks =
+                    crate::async_io::run_bounded_concurrent(tasks, self.max_concurrency, None)
+                        .await?;
                 concat_chunks(chunks, total_len, suffix.as_deref())
             } else {
                 let wire_buf = self.fetch_one_checked(wire_range).await?;
@@ -509,7 +449,8 @@ impl AsyncRangeReader for ObjectStoreRangeReader {
                         .into_iter()
                         .map(|sub| move || self.fetch_one_checked(sub))
                         .collect();
-                    run_bounded_concurrent(tasks, self.max_concurrency).await?
+                    crate::async_io::run_bounded_concurrent(tasks, self.max_concurrency, None)
+                        .await?
                 };
                 let mut sub_iter = sub_bufs.into_iter();
                 for (item, count) in wire_items.into_iter().zip(counts) {
