@@ -4849,3 +4849,447 @@ fn scan_machine_and_iter_multi_wave_rg_payload_parity() {
         assert_eq!(flatten_rows(&batches), scan_rows(&fx, remote, &req()));
     }
 }
+
+#[test]
+fn scan_machine_point_payload_unbounded_batches_pack_reads_rg_wide() {
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("trace_id", PhysicalType::fixed_bytes16(), false),
+        FormatField::new("input", PhysicalType::Utf8, true),
+    ])
+    .unwrap();
+    let n = 256usize;
+    let target_tid = [0xAAu8; 16];
+    let other_tid = [0xBBu8; 16];
+    let tids: Vec<[u8; 16]> = (0..n)
+        .map(|i| if i % 2 == 0 { target_tid } else { other_tid })
+        .collect();
+    let inputs: Vec<String> = (0..n).map(|i| noise(i + 1, 8_000)).collect();
+    let batch = DecodedBatch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::FixedSizeBinary(
+                        FixedBinaryBuffer::try_new(16, tids.into_flattened()).unwrap(),
+                    ),
+                    None,
+                )
+                .unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(
+                        Utf8Buffer::try_from_slices(inputs.iter().map(String::as_str)).unwrap(),
+                    ),
+                    None,
+                )
+                .unwrap(),
+            ),
+        ],
+        n,
+    )
+    .unwrap();
+
+    let pack_id = [0x91u8; 16];
+    let mut opts = test_spans_write_options(WriteProfile::L1Compact);
+    opts.row_group_size = n;
+    opts.mini_block_size = 64; // 4 mini-blocks in 1 RG
+    opts.pack_id = Some(pack_id);
+    let pb = ChunkPackBuilder::new_streaming(
+        pack_id,
+        PackWriteOptions {
+            target_frame_raw_bytes: 128 * 1024,
+            ..PackWriteOptions::default()
+        },
+        Cursor::new(Vec::new()),
+    )
+    .unwrap();
+    let mut writer =
+        CetraWriter::new_with_owned_pack(Cursor::new(Vec::new()), schema, opts, Some(pb)).unwrap();
+    writer.write_batch(&batch).unwrap();
+    let (statam_cursor, _, owned_pack) = writer.finish_into_inner().unwrap();
+    let (pack_cursor, _) = owned_pack.unwrap();
+    let pack_bytes = pack_cursor.into_inner();
+    assert!(
+        pack_bytes.len() > 1024 * 1024,
+        "pack must exceed S3_CACHE_BLOCK_BYTES (1 MiB), got {} B",
+        pack_bytes.len()
+    );
+
+    let fx = Fixture {
+        bytes: statam_cursor.into_inner(),
+        pack: Some((pack_id, pack_bytes.clone())),
+    };
+    let req = || ScanRequest {
+        id_lookups: vec![IdLookup::eq("trace_id", target_tid)],
+        coalesce_mode: CoalesceMode::Point,
+        projection: None,
+        limit: None,
+        ..ScanRequest::default()
+    };
+
+    for remote in [false, true] {
+        let gets = assert_parity(&fx, remote, "point payload unbounded RG-wide", &req, true);
+        assert!(gets.reference > 0);
+        assert!(gets.machine <= gets.reference);
+    }
+
+    let cetra_s3 = Arc::new(
+        SimulatedS3Reader::from_bytes(
+            fx.bytes.clone(),
+            SimulatedS3Config {
+                mode: SimulatedS3Mode::Direct {
+                    coalesce_gap_bytes: 0,
+                },
+                ..SimulatedS3Config::default()
+            },
+        )
+        .with_remote_hint(true),
+    );
+    let OpenedCetraMeta {
+        meta,
+        tail_start,
+        tail,
+    } = open_meta(cetra_s3.as_ref());
+    let meta = Arc::new(meta);
+
+    let pack_s3 = Arc::new(
+        SimulatedS3Reader::from_bytes(
+            pack_bytes.clone(),
+            SimulatedS3Config {
+                mode: SimulatedS3Mode::Direct {
+                    coalesce_gap_bytes: 0,
+                },
+                ..SimulatedS3Config::default()
+            },
+        )
+        .with_remote_hint(true),
+    );
+    let pack_reader =
+        Arc::new(ChunkPackReader::open(Arc::clone(&pack_s3) as Arc<dyn RangeReader>).unwrap());
+    let mut resolver = InMemoryPackResolver::new();
+    resolver.insert(pack_id, pack_reader);
+
+    pack_s3.reset_counters();
+    let mut machine = ScanMachine::new(
+        Arc::clone(&meta),
+        true,
+        Some((tail_start, tail.clone())),
+        req(),
+        true,
+    )
+    .unwrap();
+    let mut res = FixedMemoryBudget::new(64 * 1024 * 1024);
+    let mut pack_range_waves = 0usize;
+    let mut batches: Batches = Vec::new();
+    loop {
+        match machine.poll(None, Some(&mut res)).unwrap() {
+            ScanStep::Done => break,
+            ScanStep::Batch { batch, row_ids } => {
+                assert_eq!(res.size(), batch.memory_bytes());
+                res.shrink(batch.memory_bytes());
+                assert_eq!(res.size(), 0);
+                batches.push((batch, row_ids));
+            }
+            ScanStep::NeedPackOpen { packs: to_open } => {
+                let opened = to_open
+                    .into_iter()
+                    .map(|r| {
+                        let toc = resolver
+                            .resolve(r.pack_id)
+                            .ok()
+                            .map(|p| p.opened_pack_toc());
+                        (r.pack_id, toc)
+                    })
+                    .collect();
+                machine.feed_pack_opens(opened).unwrap();
+            }
+            ScanStep::NeedRanges { requests, .. } => {
+                if requests
+                    .iter()
+                    .any(|r| matches!(r.target, IoTarget::Pack(_)))
+                {
+                    pack_range_waves += 1;
+                }
+                let mut responses = Vec::with_capacity(requests.len());
+                for r in requests {
+                    let bufs = match r.target {
+                        IoTarget::Cetra => cetra_s3.read_ranges(&r.ranges).unwrap(),
+                        IoTarget::Pack(pid) => resolver
+                            .resolve(pid)
+                            .unwrap()
+                            .read_pack_ranges_raw(&r.ranges)
+                            .unwrap(),
+                    };
+                    responses.push((r.target, bufs));
+                }
+                machine.feed_ranges(responses).unwrap();
+            }
+        }
+    }
+    assert_eq!(res.size(), 0);
+    assert_eq!(batches.len(), 4);
+    assert_eq!(pack_range_waves, 1);
+    assert_eq!(flatten_rows(&batches), scan_rows(&fx, true, &req()));
+    let counters = pack_s3.counters();
+    assert!(
+        counters.gets >= 1 && counters.gets < 4,
+        "expected coalesced pack GET for entire RG (got {} GETs)",
+        counters.gets
+    );
+    assert!(
+        counters.bytes_from_s3 <= pack_bytes.len() as u64,
+        "shared frames must be fetched at most once ({} B > {} B)",
+        counters.bytes_from_s3,
+        pack_bytes.len()
+    );
+
+    // Mid-RG cancel after 2 batches stops immediately with Cancelled, 0 extra pack GETs, and
+    // exact budget rollback.
+    let cancel_flag = Arc::new(AtomicCancelFlag::new());
+    let cancel: Arc<dyn CancelFlag> = Arc::clone(&cancel_flag) as Arc<dyn CancelFlag>;
+    let mut machine_cancel =
+        ScanMachine::new(meta, true, Some((tail_start, tail)), req(), true).unwrap();
+    let mut yielded = 0usize;
+    while yielded < 2 {
+        match machine_cancel.poll(Some(&cancel), Some(&mut res)).unwrap() {
+            ScanStep::Batch { batch, .. } => {
+                assert_eq!(res.size(), batch.memory_bytes());
+                res.shrink(batch.memory_bytes());
+                yielded += 1;
+            }
+            ScanStep::NeedPackOpen { packs: to_open } => {
+                let opened = to_open
+                    .into_iter()
+                    .map(|r| {
+                        let toc = resolver
+                            .resolve(r.pack_id)
+                            .ok()
+                            .map(|p| p.opened_pack_toc());
+                        (r.pack_id, toc)
+                    })
+                    .collect();
+                machine_cancel.feed_pack_opens(opened).unwrap();
+            }
+            ScanStep::NeedRanges { requests, .. } => {
+                let mut responses = Vec::with_capacity(requests.len());
+                for r in requests {
+                    let bufs = match r.target {
+                        IoTarget::Cetra => cetra_s3.read_ranges(&r.ranges).unwrap(),
+                        IoTarget::Pack(pid) => resolver
+                            .resolve(pid)
+                            .unwrap()
+                            .read_pack_ranges_raw(&r.ranges)
+                            .unwrap(),
+                    };
+                    responses.push((r.target, bufs));
+                }
+                machine_cancel.feed_ranges(responses).unwrap();
+            }
+            ScanStep::Done => panic!("expected 4 batches before Done"),
+        }
+    }
+    assert_eq!(res.size(), 0);
+    cancel_flag.cancel();
+    let gets_before_cancel = pack_s3.counters().gets;
+    let err = machine_cancel
+        .poll(Some(&cancel), Some(&mut res))
+        .unwrap_err();
+    assert!(matches!(err, FormatError::Cancelled));
+    assert_eq!(res.size(), 0);
+    assert_eq!(pack_s3.counters().gets, gets_before_cancel);
+    assert!(matches!(
+        machine_cancel.poll(None, Some(&mut res)).unwrap_err(),
+        FormatError::Corrupt { .. }
+    ));
+}
+
+#[test]
+fn scan_machine_top_k_underfilled_and_dynamic_rebatch_and_staged_handoff() {
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("ts", PhysicalType::Int64, false),
+        FormatField::new("tag", PhysicalType::Int64, false),
+        FormatField::new("pad", PhysicalType::Binary, false),
+    ])
+    .unwrap();
+
+    // Part 1: 4-RG fixture with `k = 50` where RG 0 has only 20 surviving rows (`tag == 1` on
+    // MB 0 only, `tag == 0` on MB 1) and RGs 1..3 have 40 rows each (`tag == 1`), with
+    // non-overlapping descending `ts` bounds. `plan_shared_top_k_p1_wave` anchors across RG 0 +
+    // RG 1 in 1 shared wave, and `TopKTake` reuses staged `ts` + `tag` blocks with 0 extra
+    // `.cetra` GETs.
+    let mut bytes_underfilled = Vec::new();
+    {
+        let opts = WriteOptions {
+            profile: WriteProfile::L1Compact,
+            row_group_size: 40,
+            mini_block_size: 20,
+            ..WriteOptions::default()
+        };
+        let mut w = CetraWriter::new(
+            Cursor::new(&mut bytes_underfilled),
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        // Unique incompressible slice per row within an RG (> 1 MiB per RG) so every RG's
+        // `ts` + `tag` blocks sit strictly below `tail_start`.
+        let pool = noise(7, 40 * 32 * 1024).into_bytes();
+        for rg in 0..4usize {
+            let base_ts = (4 - rg as i64) * 1_000;
+            let ts_vals: Vec<i64> = (0..40).map(|i| base_ts + i as i64).collect();
+            let tags: Vec<i64> = (0..40)
+                .map(|i| if rg == 0 && i >= 20 { 0 } else { 1 })
+                .collect();
+            let pads: Vec<&[u8]> = (0..40)
+                .map(|i| {
+                    let off = i * 32 * 1024;
+                    &pool[off..off + 32 * 1024]
+                })
+                .collect();
+            let batch = DecodedBatch::try_new_all(
+                Arc::clone(&schema),
+                vec![
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(DecodedFlat::Int64(ts_vals), None).unwrap(),
+                    ),
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(DecodedFlat::Int64(tags), None).unwrap(),
+                    ),
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::Binary(
+                                crate::column::BinaryBuffer::try_from_slices(pads).unwrap(),
+                            ),
+                            None,
+                        )
+                        .unwrap(),
+                    ),
+                ],
+                40,
+            )
+            .unwrap();
+            w.write_batch(&batch).unwrap();
+        }
+        w.finish().unwrap();
+    }
+    let fx_underfilled = Fixture {
+        bytes: bytes_underfilled,
+        pack: None,
+    };
+    let req_underfilled = || ScanRequest {
+        projection: Some(vec![0, 1]),
+        predicates: vec![Predicate::new("tag", ZonePred::Eq(ZoneValue::I64(1)))],
+        top_k: Some(TopKSpec::desc(0, 50)),
+        ..ScanRequest::default()
+    };
+
+    for remote in [false, true] {
+        let g = assert_parity(
+            &fx_underfilled,
+            remote,
+            "top_k underfilled RG 0 + RG 1",
+            &req_underfilled,
+            true,
+        );
+        if remote {
+            assert!(g.reference > 0);
+        }
+        let steps = b_machine_steps(&fx_underfilled, remote, req_underfilled());
+        assert_eq!(steps.rows, 50);
+        assert_eq!(
+            steps.need_ranges, 1,
+            "remote={remote}: RG 0 + RG 1 Phase-1 shared wave + TopKTake reuse must be 1 NeedRanges total"
+        );
+    }
+
+    // Part 2: 4-RG fixture with `k = 50` (30 rows per RG, non-overlapping descending `ts`) where
+    // a selective filter (`tag == 1`) leaves `heap.len() == 10 < 50` after wave 0 (`in_shared`
+    // covers only RGs 0..1), triggering dynamic re-batching of RGs 2..3 on `remote = true`.
+    let mut bytes_rebatch = Vec::new();
+    {
+        let opts = WriteOptions {
+            profile: WriteProfile::L1Compact,
+            row_group_size: 30,
+            mini_block_size: 15,
+            ..WriteOptions::default()
+        };
+        let mut w = CetraWriter::new(
+            Cursor::new(&mut bytes_rebatch),
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        let pool = noise(19, 30 * 42 * 1024).into_bytes();
+        for rg in 0..4usize {
+            let base_ts = (4 - rg as i64) * 1_000;
+            let ts_vals: Vec<i64> = (0..30).map(|i| base_ts + i as i64).collect();
+            // Spread `tag == 1` across both MBs of each RG so zone-map pruning keeps all RGs/MBs,
+            // leaving 5 hits in RG 0, 5 in RG 1 (`heap.len() == 10 < 50`), and 20 each in RGs 2..3.
+            let hits_in_rg = if rg < 2 { 5 } else { 20 };
+            let tags: Vec<i64> = (0..30)
+                .map(|i| {
+                    let in_first = i < hits_in_rg / 2;
+                    let in_second = i >= 15 && i < 15 + (hits_in_rg - hits_in_rg / 2);
+                    i64::from(in_first || in_second)
+                })
+                .collect();
+            let pads: Vec<&[u8]> = (0..30)
+                .map(|i| {
+                    let off = i * 42 * 1024;
+                    &pool[off..off + 42 * 1024]
+                })
+                .collect();
+            let batch = DecodedBatch::try_new_all(
+                Arc::clone(&schema),
+                vec![
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(DecodedFlat::Int64(ts_vals), None).unwrap(),
+                    ),
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(DecodedFlat::Int64(tags), None).unwrap(),
+                    ),
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::Binary(
+                                crate::column::BinaryBuffer::try_from_slices(pads).unwrap(),
+                            ),
+                            None,
+                        )
+                        .unwrap(),
+                    ),
+                ],
+                30,
+            )
+            .unwrap();
+            w.write_batch(&batch).unwrap();
+        }
+        w.finish().unwrap();
+    }
+    let fx_rebatch = Fixture {
+        bytes: bytes_rebatch,
+        pack: None,
+    };
+    let req_rebatch = || ScanRequest {
+        projection: Some(vec![0, 1]),
+        predicates: vec![Predicate::new("tag", ZonePred::Eq(ZoneValue::I64(1)))],
+        top_k: Some(TopKSpec::desc(0, 50)),
+        ..ScanRequest::default()
+    };
+
+    let g = assert_parity(
+        &fx_rebatch,
+        true,
+        "top_k dynamic rebatch RGs 2..3",
+        &req_rebatch,
+        true,
+    );
+    assert!(g.reference > 0);
+    let steps_rebatch = b_machine_steps(&fx_rebatch, true, req_rebatch());
+    assert_eq!(steps_rebatch.rows, 50);
+    // Wave 1 (RGs 0..1) + Wave 2 (re-batched RGs 2..3) + TopKTake (only RGs 0..1 need re-fetch,
+    // since RGs 2..3 remain staged in `staged_cetra`): 3 NeedRanges total (vs 4 without rebatch).
+    assert_eq!(steps_rebatch.need_ranges, 3);
+}

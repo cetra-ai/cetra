@@ -867,8 +867,6 @@ impl TakeRowsMachine {
             if self.wave.is_none()
                 && let Some(next) = self.waves.pop_front()
             {
-                // Each wave stages its own bytes: evict the previous wave's transient ranges.
-                self.evict_staged();
                 self.wave = Some(next);
             }
             let Some(mut wave) = self.wave.take() else {

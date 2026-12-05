@@ -1148,8 +1148,9 @@ impl ScanMachine {
         &self.proj_schema
     }
 
-    /// Opened file metadata (used by async drivers to supply 1:1 pack trailer hints).
-    pub(crate) fn meta(&self) -> &CetraFileMeta {
+    /// Opened file metadata (used by async drivers for 1:1 pack trailer hints and `'static`
+    /// speculative pack-open futures).
+    pub(crate) fn meta(&self) -> &Arc<CetraFileMeta> {
         &self.meta
     }
 
@@ -1976,7 +1977,7 @@ impl ScanMachine {
         cancel: Option<&Arc<dyn CancelFlag>>,
     ) -> Result<(ScanState, Option<Emit>), FormatError> {
         if self.mode == CoalesceMode::Point {
-            self.step_point_wave(open)
+            self.step_point_wave(open, cancel)
         } else if !self.has_filters {
             self.step_unfiltered_wave(open)
         } else {
@@ -1988,6 +1989,7 @@ impl ScanMachine {
     fn step_point_wave(
         &mut self,
         open: Box<RgOpen>,
+        cancel: Option<&Arc<dyn CancelFlag>>,
     ) -> Result<(ScanState, Option<Emit>), FormatError> {
         let rg_idx = open.rg_idx;
         let plan = Arc::clone(&open.plan);
@@ -2025,6 +2027,62 @@ impl ScanMachine {
             surviving,
             plan,
         } = *open;
+        if self.has_payload_proj && !self.has_payload_sub && self.remaining_limit.is_none() {
+            let lookup_refs: Vec<(usize, &IdLookup)> = self
+                .resolved_lookups
+                .iter()
+                .map(|(c, lk)| (*c, lk))
+                .collect();
+            let pred_refs: Vec<(usize, &Predicate)> =
+                self.resolved_preds.iter().map(|(c, p)| (*c, p)).collect();
+            let subs = Arc::clone(&self.resolved_subs);
+            let retained = RetainedPackChunks::default();
+            let mut active: VecDeque<ActiveMiniBlock> = VecDeque::with_capacity(surviving.len());
+            for &mb_idx in &surviving {
+                check_cancel(cancel)?;
+                let (mask, decoded_p1) = self.inner.eval_phase1_mb(
+                    rg_idx,
+                    mb_idx,
+                    &plan,
+                    &self.proj_payload_cols,
+                    self.time_col_idx,
+                    &self.time_range,
+                    &lookup_refs,
+                    &pred_refs,
+                    &self.resolved_filter_exprs,
+                    &subs,
+                    &self.dict_sub_bitmaps,
+                    l0_parsed.as_deref(),
+                    &block_reader,
+                    self.read_threads,
+                    &retained,
+                    None,
+                    cancel,
+                )?;
+                if mask.count_ones() > 0 {
+                    active.push_back((mb_idx, mask, decoded_p1));
+                }
+            }
+            if active.is_empty() {
+                return Ok((ScanState::NextRg, None));
+            }
+            return Ok((
+                ScanState::Active(Box::new(ActiveRg {
+                    rg_idx,
+                    plan,
+                    block_reader,
+                    l0_parsed,
+                    phase: ActivePhase::Ready(active),
+                    current: None,
+                    multi: None,
+                    retained_chunks: retained.into_map(),
+                    current_retained: None,
+                    multi_retained: None,
+                    sub_eval: None,
+                })),
+                None,
+            ));
+        }
         Ok((
             ScanState::Active(Box::new(ActiveRg {
                 rg_idx,
@@ -5027,6 +5085,8 @@ impl ScanMachine {
             &plans,
             spec,
             self.has_payload_sub,
+            0,
+            self.effective_top_k,
         )?;
         let run = TopKRun {
             spec,
@@ -5122,26 +5182,29 @@ impl ScanMachine {
                 })?;
         let order_dt = &order_field.data_type;
 
-        // The shared wave covers overlapping candidates; it is fetched before the first one.
-        if run.shared_cache.is_none()
-            && let Some(shared) = &run.shared
-        {
-            let mut wanted: Vec<(u64, u64)> = shared.ranges.clone();
-            wanted.extend(self.lazy_wave_ranges(&[], &[], &shared.dict_cols)?);
-            if let Some(pending) = self.cetra_wave(&wanted, false)? {
-                self.pending = Some(pending);
-                return Ok((ScanState::TopKScanRg(run), Some(Emit::Need)));
-            }
-            let cache =
-                self.inner
-                    .fetch_blocks_and_lazy(&shared.ranges, &[], &[], &shared.dict_cols)?;
-            self.inner
-                .refresh_dict_sub_bitmaps(&self.resolved_subs, &mut self.dict_sub_bitmaps);
-            run.shared_cache = Some(Arc::new(cache));
-        }
-
         loop {
             check_cancel(cancel)?;
+            // The shared wave covers overlapping candidates; it is fetched before the first one
+            // (and again whenever a remote scan dynamically re-batches remaining candidates).
+            if run.shared_cache.is_none()
+                && let Some(shared) = &run.shared
+            {
+                let mut wanted: Vec<(u64, u64)> = shared.ranges.clone();
+                wanted.extend(self.lazy_wave_ranges(&[], &[], &shared.dict_cols)?);
+                if let Some(pending) = self.cetra_wave(&wanted, false)? {
+                    self.pending = Some(pending);
+                    return Ok((ScanState::TopKScanRg(run), Some(Emit::Need)));
+                }
+                let cache = self.inner.fetch_blocks_and_lazy(
+                    &shared.ranges,
+                    &[],
+                    &[],
+                    &shared.dict_cols,
+                )?;
+                self.inner
+                    .refresh_dict_sub_bitmaps(&self.resolved_subs, &mut self.dict_sub_bitmaps);
+                run.shared_cache = Some(Arc::new(cache));
+            }
             // Resume the State 5 search of the candidate in flight.
             if let Some(mut f) = run.followup.take() {
                 // Reference top_k.rs 1506 passes `&[]` as the projected payload columns.
@@ -5181,9 +5244,34 @@ impl ScanMachine {
                 if run.candidates[ci].surviving_mbs.is_empty() {
                     continue;
                 }
-                // Evict the previous candidate's transient bytes.
-                self.staged_cetra.clear_staged();
+                let in_shared = run
+                    .shared
+                    .as_ref()
+                    .is_some_and(|p| p.in_shared_p1.get(ci).copied().unwrap_or(false));
+                // Evict transient bytes when leaving a shared wave; keep `.cetra` blocks across
+                // candidates of the active shared wave.
                 self.staged_packs.clear_staged();
+                if !in_shared {
+                    self.staged_cetra.clear_staged();
+                }
+                if !in_shared
+                    && self.is_remote
+                    && run.heap.len() < run.effective_k
+                    && ci + 1 < run.candidates.len()
+                    && let Some(next_plan) = self.inner.plan_shared_top_k_p1_wave(
+                        &run.candidates,
+                        &run.plans,
+                        spec,
+                        self.has_payload_sub,
+                        ci,
+                        run.effective_k - run.heap.len(),
+                    )?
+                {
+                    run.shared = Some(next_plan);
+                    run.shared_cache = None;
+                    run.cur = true;
+                    continue;
+                }
                 run.cur = true;
                 ci
             };
@@ -5362,6 +5450,8 @@ impl ScanMachine {
             ordered_rows.extend(nulls.into_iter().take(take_nulls));
         }
         if ordered_rows.is_empty() {
+            self.staged_cetra.clear_staged();
+            self.staged_packs.clear_staged();
             return Ok((ScanState::Done, None));
         }
 
@@ -5369,7 +5459,6 @@ impl ScanMachine {
         let mut sorted_rows = ordered_rows.clone();
         sorted_rows.sort_unstable();
         let already_in_order = ordered_rows == sorted_rows;
-        self.staged_cetra.clear_staged();
         self.staged_packs.clear_staged();
         let take_req = ScanRequest {
             projection: Some(self.proj_indices.clone()),
