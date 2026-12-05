@@ -1,0 +1,69 @@
+---
+import Button from "../marketing/components/Button.astro";
+import CopyCommand from "../marketing/components/CopyCommand.astro";
+import Section from "../marketing/components/Section.astro";
+import SectionHeading from "../marketing/components/SectionHeading.astro";
+import MarketingLayout from "../marketing/layouts/MarketingLayout.astro";
+import { DOCS_URL, INSTALL_COMMANDS } from "../marketing/site";
+
+const quickLinks = [
+  { label: "Home", href: "/" },
+  { label: "Docs", href: DOCS_URL },
+  { label: "Benchmarks", href: "/benchmarks/" },
+  { label: "Pricing", href: "/pricing/" },
+  { label: "Integrations", href: "/integrations/" },
+];
+---
+
+<MarketingLayout
+  title="Page not found"
+  description="The page you asked for is not here. Browse the docs, benchmarks, pricing, or integrations."
+  route="/404/"
+  noindex
+  omitCanonical
+>
+  <Section tone="ink" labelledby="not-found-title">
+    <div class="not-found">
+      <SectionHeading
+        level={1}
+        eyebrow="404"
+        title="Page not found."
+        id="not-found-title"
+        lede="That page does not exist or has moved. Try one of these links, or install cetra locally."
+      />
+      <nav aria-label="Quick links" class="quick-links">
+        {
+          quickLinks.map((link, i) => (
+            <Button href={link.href} variant={i === 0 ? "primary" : "secondary"}>
+              {link.label}
+            </Button>
+          ))
+        }
+      </nav>
+      <div class="install">
+        <CopyCommand
+          id="not-found-install"
+          commands={INSTALL_COMMANDS}
+          note="Self-hosting install guide"
+          noteHref="/docs/self-hosting/deploy/"
+        />
+      </div>
+    </div>
+  </Section>
+</MarketingLayout>
+
+<style>
+  .not-found {
+    display: grid;
+    gap: var(--space-6);
+    max-width: 42rem;
+  }
+  .quick-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-3);
+  }
+  .install {
+    max-width: 42rem;
+  }
+</style>

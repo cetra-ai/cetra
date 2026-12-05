@@ -52,6 +52,7 @@ export const NAV: NavItem[] = [
   { label: "Product", href: "/", route: "/" },
   { label: "Pricing", href: "/pricing/", route: "/pricing/" },
   { label: "Integrations", href: "/integrations/", route: "/integrations/" },
+  { label: "Benchmarks", href: "/benchmarks/", route: "/benchmarks/" },
   { label: "Compare", href: "/compare/", route: "/compare/" },
   { label: "Docs", href: DOCS_URL },
 ];

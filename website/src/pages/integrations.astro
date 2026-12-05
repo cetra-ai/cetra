@@ -140,8 +140,6 @@ const groupedSections = [
   }))
   .filter((section) => section.entries.length > 0);
 
-const anyLanguageItems = indexedItems.filter(({ item }) => item.languages.length === 0);
-
 // The directory's data for the page script. "<" is escaped so no docs text can close the tag.
 const filterData = JSON.stringify(
   items.map(({ group, title, description, languages }) => ({
@@ -412,26 +410,11 @@ const jsonLd = [
       <div class="group-head">
         <div class="group-title-row">
           <h3 id="any-language-title">Works with any language</h3>
-          <span class="group-count" data-any-count>{anyLanguageItems.length}</span>
+          <span class="group-count" data-any-count>0</span>
         </div>
         <p class="group-blurb">Tools you configure rather than import.</p>
       </div>
-      <ul class="tiles" role="list" aria-labelledby="any-language-title">
-        {anyLanguageItems.map(({ item, index }) => (
-          <li class="tile" data-index={index}>
-            <a href={item.href} title={item.description}>
-              <span class="tile-top">
-                <span class="name">{item.title}</span>
-                <span class="arrow" aria-hidden="true">→</span>
-              </span>
-              <span class="desc">{item.description}</span>
-              <span class="langs">
-                <span class="lang lang--any">any language</span>
-              </span>
-            </a>
-          </li>
-        ))}
-      </ul>
+      <ul class="tiles" role="list" aria-labelledby="any-language-title" data-any-language-list></ul>
     </div>
 
     <p class="empty" data-directory-empty hidden>
@@ -1134,7 +1117,13 @@ const jsonLd = [
     const migrationTiles = Array.from(
       migrationBlock?.querySelectorAll<HTMLElement>("li[data-migration-index]") ?? [],
     );
-    const stripTiles = Array.from(strip.querySelectorAll<HTMLElement>("li[data-index]"));
+    const anyList = strip.querySelector<HTMLElement>("[data-any-language-list]");
+    const tileByIndex = new Map<number, HTMLElement>();
+    for (const entry of groupBlocks) {
+      for (const tile of entry.tiles) {
+        tileByIndex.set(Number(tile.dataset.index), tile);
+      }
+    }
     let group: string | null = null;
     let language = "any";
 
@@ -1146,7 +1135,6 @@ const jsonLd = [
 
       const { matched, anyLanguage } = filterIntegrations(items, { group, language, query });
       const shown = new Set(matched);
-      const shownAny = new Set(anyLanguage);
 
       for (const entry of groupBlocks) {
         let visible = 0;
@@ -1175,7 +1163,14 @@ const jsonLd = [
         migrationBlock.hidden = true;
       }
 
-      for (const tile of stripTiles) tile.hidden = !shownAny.has(Number(tile.dataset.index));
+      anyList?.replaceChildren();
+      for (const idx of anyLanguage) {
+        const src = tileByIndex.get(idx);
+        if (!src) continue;
+        const clone = src.cloneNode(true) as HTMLElement;
+        clone.hidden = false;
+        anyList?.append(clone);
+      }
       strip.hidden = anyLanguage.length === 0;
       if (anyCount) anyCount.textContent = String(anyLanguage.length);
 

@@ -22,11 +22,20 @@ export default defineConfig({
       description:
         "Open-source LLM observability and evaluation that runs as one binary on one machine.",
       favicon: "/favicon.svg",
+      disable404Route: true,
       // The docs have their own light and dark themes: Dark Reader turns itself off, and browsers'
       // automatic dark mode skips the pages before Starlight's theme script sets `color-scheme`.
       head: [
         { tag: "meta", attrs: { name: "darkreader-lock" } },
         { tag: "meta", attrs: { name: "color-scheme", content: "light dark" } },
+        {
+          tag: "link",
+          attrs: { rel: "icon", href: "/favicon-48x48.png", type: "image/png", sizes: "48x48" },
+        },
+        {
+          tag: "link",
+          attrs: { rel: "apple-touch-icon", href: "/apple-touch-icon.png", sizes: "180x180" },
+        },
       ],
       customCss: ["./src/styles/custom.css"],
       components: {

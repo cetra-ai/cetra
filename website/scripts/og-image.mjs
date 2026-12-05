@@ -1,5 +1,5 @@
-// Renders public/og.png and public/og/*.png, the Open Graph social cards (1200x630).
-// Usage: pnpm --dir website exec node scripts/og-image.mjs
+// Renders public/og.png, public/og/*.png (1200x630), public/favicon-48x48.png, and public/apple-touch-icon.png.
+// Usage: pnpm --dir website exec node scripts/og-image.mjs [--icons-only]
 // Needs Chromium: `pnpm --dir website exec playwright install chromium` once.
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -167,25 +167,60 @@ ${logo}
 }
 
 const browser = await chromium.launch();
+const iconsOnly = process.argv.includes("--icons-only");
+const faviconSvg = readFileSync(join(SITE, "public/favicon.svg"), "utf8");
+const faviconDataUri = `data:image/svg+xml;base64,${Buffer.from(faviconSvg).toString("base64")}`;
+
+const ICONS = [
+  { file: "public/favicon-48x48.png", size: 48, background: "transparent", omitBackground: true },
+  { file: "public/apple-touch-icon.png", size: 180, background: "#0f766e", omitBackground: false },
+];
+
+function renderIcon(size, background) {
+  return `<!doctype html>
+<html>
+<head><meta charset="utf-8" /><style>
+html, body { margin: 0; width: ${size}px; height: ${size}px; background: ${background}; }
+img { display: block; width: ${size}px; height: ${size}px; }
+</style></head>
+<body><img src="${faviconDataUri}" width="${size}" height="${size}" alt="" /></body>
+</html>`;
+}
+
 try {
-  const page = await browser.newPage({
-    viewport: { width: 1200, height: 630 },
-    deviceScaleFactor: 1,
-  });
-  for (const card of CARDS) {
-    const outPath = join(SITE, card.file);
-    mkdirSync(dirname(outPath), { recursive: true });
-    await page.setContent(renderCard(card));
-    const headingFaces = await page.evaluate(
-      async () => (await document.fonts.load('600 66px "Space Grotesk"')).length,
-    );
-    if (headingFaces === 0) throw Error("Space Grotesk font did not load");
-    const monoFaces = await page.evaluate(
-      async () => (await document.fonts.load('500 22px "JetBrains Mono"')).length,
-    );
-    if (monoFaces === 0) throw Error("JetBrains Mono font did not load");
-    await page.screenshot({ path: outPath, type: "png" });
-    console.log(`wrote ${card.file}`);
+  if (!iconsOnly) {
+    const page = await browser.newPage({
+      viewport: { width: 1200, height: 630 },
+      deviceScaleFactor: 1,
+    });
+    for (const card of CARDS) {
+      const outPath = join(SITE, card.file);
+      mkdirSync(dirname(outPath), { recursive: true });
+      await page.setContent(renderCard(card));
+      const headingFaces = await page.evaluate(
+        async () => (await document.fonts.load('600 66px "Space Grotesk"')).length,
+      );
+      if (headingFaces === 0) throw Error("Space Grotesk font did not load");
+      const monoFaces = await page.evaluate(
+        async () => (await document.fonts.load('500 22px "JetBrains Mono"')).length,
+      );
+      if (monoFaces === 0) throw Error("JetBrains Mono font did not load");
+      await page.screenshot({ path: outPath, type: "png" });
+      console.log(`wrote ${card.file}`);
+    }
+    await page.close();
+  }
+
+  for (const icon of ICONS) {
+    const page = await browser.newPage({
+      viewport: { width: icon.size, height: icon.size },
+      deviceScaleFactor: 1,
+    });
+    await page.setContent(renderIcon(icon.size, icon.background));
+    const outPath = join(SITE, icon.file);
+    await page.screenshot({ path: outPath, type: "png", omitBackground: icon.omitBackground });
+    await page.close();
+    console.log(`wrote ${icon.file}`);
   }
 } finally {
   await browser.close();
