@@ -103,6 +103,22 @@ export function storyDashboards(): Dashboard[] {
           measures: [{ agg: "p95", field: "duration_ns", label: "p95 latency" }],
           breakdown: { field: "release", limit: 5 },
         }),
+        {
+          id: "cost-by-feature",
+          title: "Cost by feature",
+          layout: { x: 0, y: 12, w: 30, h: 4 },
+          kind: "chart",
+          chart: { type: "table", share: true },
+          query: {
+            source: "traces",
+            filter: "metadata['feature'] IS NOT NULL",
+            measures: [
+              { agg: "sum", field: "cost_total", label: "Cost" },
+              { agg: "count", label: "Traces" },
+            ],
+            breakdown: { field: "metadata['feature']", limit: 5, other: false },
+          },
+        },
       ],
     ),
     dashboard(

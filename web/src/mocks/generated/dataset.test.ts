@@ -763,10 +763,10 @@ function digestOf(dataset: Dataset): string {
 /**
  * The digest of the support output before M16 (P1): the profile with every showcase keeps it (the default now
  * holds the support hero only). Retaken when the coding showcase gained its fixture `read_file` and the
- * costly "write patch" call, which it includes, and again when generated support traces were named after
- * their topic's agent.
+ * costly "write patch" call, which it includes, again when generated support traces were named after
+ * their topic's agent, and again when `SUPPORT_PROFILE` gained `metadata.feature` for Cost by feature.
  */
-const SUPPORT_DIGEST = "38c8436544b9c4105a3aa6a383a5610b0970098f7f64281657aef326d01847ab";
+const SUPPORT_DIGEST = "74589ed8f900ed1a42f02894c256445cf8f207bb400568cb0788b132ab600984";
 
 it("keeps the support output byte-identical", () => {
   const explicit = createDataset({

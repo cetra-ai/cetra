@@ -133,6 +133,7 @@ it("the story dashboards have the planned ids, names and widget titles", () => {
       "Answers by release",
       "Cost per answer by release",
       "p95 latency by release",
+      "Cost by feature",
     ],
     ["Failed runs per day", "Error rate", "Cost per run", "p95 duration"],
     ["p95 reply time", "Reply time by day", "Calls over 3 s", "Calls per day"],
@@ -170,7 +171,7 @@ it("storyDashboards returns fresh objects", () => {
   first[0] = { ...first[0], name: "changed" } as Dashboard;
   const second = storyDashboards();
   expect(second[0]?.name).toBe("Prompt quality by version");
-  expect(second[0]?.definition.widgets).toHaveLength(4);
+  expect(second[0]?.definition.widgets).toHaveLength(5);
 });
 
 it("seedDashboards still returns only the fixture dashboard", () => {
@@ -328,6 +329,33 @@ it("the coding agents dashboard's cost by repository sums each repository's cost
     const repository = trace.metadata?.repository;
     if (repository !== undefined) {
       expected.set(repository, (expected.get(repository) ?? 0) + (trace.cost_total ?? 0));
+    }
+  }
+  expect(body.rows.map((row) => row.group)).toEqual(
+    [...expected.entries()].sort((left, right) => right[1] - left[1]).map(([name]) => name),
+  );
+  for (const row of body.rows) {
+    expect(row.values[0]).toBeCloseTo(expected.get(row.group ?? "") ?? Number.NaN, 6);
+  }
+});
+
+it("the support dashboard's cost by feature sums each feature's cost from trace metadata", async () => {
+  const support = datasetOf("support", 5000);
+  server.use(...largeHandlers(support));
+  const byFeature = storyDashboard(STORY_DASHBOARD_IDS.answerQuality).definition.widgets.find(
+    (widget) => widget.id === "cost-by-feature",
+  );
+  if (byFeature === undefined) {
+    throw new Error("no cost-by-feature widget");
+  }
+  const answer = await ask(byFeature, "total");
+  expect(answer.status).toBe(200);
+  const body = answer.json as { rows: { group?: string; values: number[] }[] };
+  const expected = new Map<string, number>();
+  for (const trace of inRangeTraces(support)) {
+    const feature = trace.metadata?.feature;
+    if (feature !== undefined) {
+      expected.set(feature, (expected.get(feature) ?? 0) + (trace.cost_total ?? 0));
     }
   }
   expect(body.rows.map((row) => row.group)).toEqual(
