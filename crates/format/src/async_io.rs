@@ -1025,7 +1025,7 @@ async fn fulfill(
                 *lookahead = None;
                 return Err(FormatError::Cancelled);
             }
-            let opened = if lookahead.is_none() {
+            let open_res = if lookahead.is_none() {
                 open_packs_async(
                     &to_open,
                     packs.map(|p| p.as_ref()),
@@ -1034,7 +1034,7 @@ async fn fulfill(
                     pending_prefetches,
                     cancel,
                 )
-                .await?
+                .await
             } else {
                 let mut open_fut = Box::pin(open_packs_async(
                     &to_open,
@@ -1044,17 +1044,39 @@ async fn fulfill(
                     pending_prefetches,
                     cancel,
                 ));
-                let res = std::future::poll_fn(|cx| {
-                    if let Some(la) = lookahead.as_mut() {
-                        la.poll_nonblocking(cx);
+                std::future::poll_fn(|cx| {
+                    if cancel.is_some_and(|flag| flag.is_cancelled()) {
+                        *lookahead = None;
+                        return Poll::Ready(Err(FormatError::Cancelled));
                     }
-                    open_fut.as_mut().poll(cx)
+                    match open_fut.as_mut().poll(cx) {
+                        Poll::Ready(Ok(val)) => {
+                            if let Some(la) = lookahead.as_mut() {
+                                la.poll_nonblocking(cx);
+                            }
+                            Poll::Ready(Ok(val))
+                        }
+                        Poll::Ready(Err(err)) => {
+                            *lookahead = None;
+                            Poll::Ready(Err(err))
+                        }
+                        Poll::Pending => {
+                            if let Some(la) = lookahead.as_mut() {
+                                la.poll_nonblocking(cx);
+                            }
+                            Poll::Pending
+                        }
+                    }
                 })
-                .await;
-                if res.is_err() {
+                .await
+            };
+            let opened = match open_res {
+                Ok(opened) => opened,
+                Err(err) => {
+                    pending_prefetches.clear();
                     *lookahead = None;
+                    return Err(err);
                 }
-                res?
             };
             if check_cancel(cancel).is_err() {
                 pending_prefetches.clear();
@@ -4039,6 +4061,91 @@ mod tests {
         assert!(opened[0].1.is_some());
         assert_eq!(resolver.open_pack_calls.load(Ordering::SeqCst), 1);
         assert!(is_cached(&cache, PACK_ID));
+    }
+
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn multi_pack_open_adopts_in_flight_prefetch_and_opens_fresh_without_duplicate_open() {
+        let p0 = [0x41u8; 16];
+        let p1 = [0x42u8; 16];
+        let fx0 = fixture(Some(p0));
+        let fx1 = fixture(Some(p1));
+        let mut inner = AsyncInMemoryPackResolver::new();
+        inner.insert_bytes(p0, fx0.pack.as_ref().unwrap().1.clone());
+        inner.insert_bytes(p1, fx1.pack.as_ref().unwrap().1.clone());
+        let gate = PendingGate::new();
+        let resolver = Arc::new(GatedPackResolver {
+            inner,
+            gate: Arc::clone(&gate),
+            open_pack_calls: AtomicUsize::new(0),
+            fail_first_attempt: false,
+        });
+        let packs: Arc<dyn AsyncPackResolver> = Arc::clone(&resolver) as Arc<dyn AsyncPackResolver>;
+        let reader = AsyncSliceReader::new(fx0.bytes.clone());
+        let cache = Arc::new(AsyncPackCache::new());
+        let reqs = [TargetRangeRequest {
+            target: IoTarget::Cetra,
+            ranges: std::slice::from_ref(&(0..4)).to_vec(),
+        }];
+        let req_p0 = PackOpenRequest {
+            pack_id: p0,
+            relative_path: "p0.ctpk".to_owned(),
+        };
+        let req_p1 = PackOpenRequest {
+            pack_id: p1,
+            relative_path: "p1.ctpk".to_owned(),
+        };
+        let mut pending = PendingPrefetches::default();
+        let mut lookahead = None;
+        let _ = fetch_ranges_and_prefetch(
+            &reader,
+            Some(&packs),
+            &cache,
+            None,
+            &reqs,
+            vec![req_p0.clone()],
+            &mut pending,
+            &mut lookahead,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(pending.in_flight.len(), 1);
+        assert_eq!(resolver.open_pack_calls.load(Ordering::SeqCst), 1);
+
+        let open_reqs = [req_p0, req_p1];
+        let opened = {
+            let mut open_fut = std::pin::pin!(open_packs_async(
+                &open_reqs,
+                Some(packs.as_ref()),
+                &cache,
+                None,
+                &mut pending,
+                None,
+            ));
+            let mut released = false;
+            std::future::poll_fn(|cx| match open_fut.as_mut().poll(cx) {
+                Poll::Ready(res) => Poll::Ready(res),
+                Poll::Pending => {
+                    if !released {
+                        released = true;
+                        gate.release();
+                    }
+                    Poll::Pending
+                }
+            })
+            .await
+            .unwrap()
+        };
+        assert_eq!(opened.len(), 2);
+        assert_eq!(opened[0].0, p0);
+        assert!(opened[0].1.is_some());
+        assert_eq!(opened[1].0, p1);
+        assert!(opened[1].1.is_some());
+        assert_eq!(resolver.open_pack_calls.load(Ordering::SeqCst), 2);
+        assert!(is_cached(&cache, p0));
+        assert!(is_cached(&cache, p1));
+        assert!(pending.in_flight.is_empty());
     }
 
     #[cfg(feature = "write")]

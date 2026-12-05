@@ -1333,7 +1333,8 @@ impl ScanMachine {
     /// non-`top_k`, non-`Point`, non-`has_payload_sub`, currently in `ScanState::Active` with no
     /// `pending_p2_waves` and at least one RG remaining in `self.rg_order`, returns the exact
     /// coalesced `.cetra` ranges the next wave will request (when total `<= LOOKAHEAD_WAVE_MAX_BYTES`
-    /// and non-empty). Never mutates `ScanMachine` state or performs I/O.
+    /// and non-empty). Never mutates scan state or performs I/O; may hydrate 0-I/O inline lazy
+    /// dictionaries into the inner cache.
     pub(crate) fn peek_next_wave_ranges(&self) -> Option<Vec<Range<u64>>> {
         self.peek_next_wave_ranges_capped(LOOKAHEAD_WAVE_MAX_BYTES)
     }
