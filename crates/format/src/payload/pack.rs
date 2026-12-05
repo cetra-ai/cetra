@@ -199,28 +199,9 @@ const REMOTE_PACK_UNCONDITIONAL_GAP: u64 = 32 * 1024;
 /// Maximum gap (`64 KiB`) between `.ctpk` frames coalesced in [`PackCoalesceMode::Point`].
 const REMOTE_PACK_POINT_COALESCE_MAX_GAP: u64 = 64 * 1024;
 /// Maximum gap (`192 KiB`) between `.ctpk` frames coalesced in [`PackCoalesceMode::Scan`].
-const REMOTE_PACK_SCAN_COALESCE_MAX_GAP: u64 = 192 * 1024; // kept at 192 KiB until M5.6 locks R2 winner
+const REMOTE_PACK_SCAN_COALESCE_MAX_GAP: u64 = 192 * 1024;
 /// Maximum total span (`4 MiB`) of a single coalesced remote `.ctpk` range read.
 const REMOTE_PACK_COALESCE_MAX_SPAN: u64 = 4 * 1024 * 1024;
-
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn remote_pack_scan_coalesce_max_gap() -> u64 {
-    static GAP: OnceLock<u64> = OnceLock::new();
-    *GAP.get_or_init(|| {
-        std::env::var("CETRA_TEST_SCAN_COALESCE_GAP_KIB")
-            .ok()
-            .and_then(|s| s.parse::<u64>().ok())
-            .filter(|&kib| kib > 0)
-            .map_or(REMOTE_PACK_SCAN_COALESCE_MAX_GAP, |kib| {
-                kib.saturating_mul(1024)
-            })
-    })
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn remote_pack_scan_coalesce_max_gap() -> u64 {
-    REMOTE_PACK_SCAN_COALESCE_MAX_GAP
-}
 /// 1 MiB `ReadCache` boundary guard threshold: pad if `< 8 KiB` left in current 1 MiB block.
 #[cfg(feature = "write")]
 const BOUNDARY_GUARD_THRESHOLD: usize = 8_192;
@@ -3078,7 +3059,7 @@ pub(crate) fn plan_pack_coalesced_ranges(
 ) -> Result<PackCoalescedPlan, FormatError> {
     let max_gap = match mode {
         PackCoalesceMode::Point => REMOTE_PACK_POINT_COALESCE_MAX_GAP,
-        PackCoalesceMode::Scan => remote_pack_scan_coalesce_max_gap(),
+        PackCoalesceMode::Scan => REMOTE_PACK_SCAN_COALESCE_MAX_GAP,
     };
     for r in ranges {
         if r.start > r.end {

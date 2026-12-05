@@ -91,23 +91,6 @@ const SCAN_COALESCE_MAX_GAP: u64 = 64 * 1024;
 /// Maximum gap (192 KiB) between blocks coalesced on remote readers when wasted gap bytes do not
 /// exceed useful payload bytes (`new_wasted <= new_useful`).
 const REMOTE_SCAN_COALESCE_MAX_GAP: u64 = 192 * 1024;
-
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn remote_scan_coalesce_max_gap() -> u64 {
-    static GAP: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *GAP.get_or_init(|| {
-        std::env::var("CETRA_TEST_SCAN_COALESCE_GAP_KIB")
-            .ok()
-            .and_then(|s| s.parse::<u64>().ok())
-            .filter(|&kib| kib > 0)
-            .map_or(REMOTE_SCAN_COALESCE_MAX_GAP, |kib| kib.saturating_mul(1024))
-    })
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn remote_scan_coalesce_max_gap() -> u64 {
-    REMOTE_SCAN_COALESCE_MAX_GAP
-}
 /// Maximum total span (4 MiB) of a single coalesced `Scan` range read.
 const SCAN_COALESCE_MAX_SPAN: u64 = 4 * 1024 * 1024;
 /// Maximum gap (64 KiB) between blocks coalesced in `CoalesceMode::Point` on local readers.

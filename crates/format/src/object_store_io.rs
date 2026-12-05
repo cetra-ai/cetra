@@ -28,25 +28,6 @@ pub const DEFAULT_OBJECT_STORE_MAX_CONCURRENCY: usize =
 /// are split into parallel sub-GETs to saturate WAN connections.
 pub const DEFAULT_REMOTE_MAX_RANGE_BYTES: u64 = 2 * 1024 * 1024;
 
-#[cfg(not(target_arch = "wasm32"))]
-fn default_remote_max_range_bytes() -> u64 {
-    static MAX_RANGE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *MAX_RANGE.get_or_init(|| {
-        std::env::var("CETRA_TEST_S3_WAN_SPLIT_KIB")
-            .ok()
-            .and_then(|s| s.parse::<u64>().ok())
-            .filter(|&kib| kib > 0)
-            .map_or(DEFAULT_REMOTE_MAX_RANGE_BYTES, |kib| {
-                kib.saturating_mul(1024)
-            })
-    })
-}
-
-#[cfg(target_arch = "wasm32")]
-fn default_remote_max_range_bytes() -> u64 {
-    DEFAULT_REMOTE_MAX_RANGE_BYTES
-}
-
 /// [`AsyncRangeReader`] backed by one object in an [`ObjectStore`] (S3, R2, GCS, Azure, HTTP,
 /// local files or in-memory).
 /// Manual privacy-safe `fmt::Debug` (logs lengths, flags and tuning knobs only, never the location or bytes).
@@ -118,8 +99,8 @@ impl ObjectStoreRangeReader {
             file_len,
             is_remote,
             cached_tail: Some((tail_start, tail_bytes)),
-            max_concurrency: crate::async_io::default_async_io_concurrency(),
-            max_range_bytes: default_remote_max_range_bytes(),
+            max_concurrency: DEFAULT_OBJECT_STORE_MAX_CONCURRENCY,
+            max_range_bytes: DEFAULT_REMOTE_MAX_RANGE_BYTES,
             use_store_get_ranges: false,
         }
     }
@@ -137,8 +118,8 @@ impl ObjectStoreRangeReader {
             file_len,
             is_remote,
             cached_tail: None,
-            max_concurrency: crate::async_io::default_async_io_concurrency(),
-            max_range_bytes: default_remote_max_range_bytes(),
+            max_concurrency: DEFAULT_OBJECT_STORE_MAX_CONCURRENCY,
+            max_range_bytes: DEFAULT_REMOTE_MAX_RANGE_BYTES,
             use_store_get_ranges: false,
         }
     }
@@ -247,8 +228,8 @@ async fn open_with_suffix_or_head(
                         file_len,
                         is_remote,
                         cached_tail: Some((range.start, bytes)),
-                        max_concurrency: crate::async_io::default_async_io_concurrency(),
-                        max_range_bytes: default_remote_max_range_bytes(),
+                        max_concurrency: DEFAULT_OBJECT_STORE_MAX_CONCURRENCY,
+                        max_range_bytes: DEFAULT_REMOTE_MAX_RANGE_BYTES,
                         use_store_get_ranges: false,
                     });
                 }
@@ -547,8 +528,8 @@ impl ObjectStorePackResolver {
             store,
             parent,
             is_remote,
-            max_concurrency: crate::async_io::default_async_io_concurrency(),
-            max_range_bytes: default_remote_max_range_bytes(),
+            max_concurrency: DEFAULT_OBJECT_STORE_MAX_CONCURRENCY,
+            max_range_bytes: DEFAULT_REMOTE_MAX_RANGE_BYTES,
             use_store_get_ranges: false,
         }
     }
