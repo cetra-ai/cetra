@@ -14577,7 +14577,7 @@
           "dashboards"
         ],
         "summary": "Get one widget's data",
-        "description": "Answers one widget query over `[from, to)`: a series (one value per bucket) or a total (one value over the range, with `compare` also the previous range). The dashboard's `filter` is a traces expression, and the default exclusions apply: evaluation, playground and assistant traces (`environment = cetra-eval`, `environment = cetra-playground` or `environment = cetra-assistant`) and experiment traces are left out unless `include_eval` or `include_experiments` is set. A read: a read-only personal access token and a `read` key may call it. Results are cached for 10 seconds per project and body.",
+        "description": "Answers one widget query over `[from, to)`: a series (one value per bucket), a total (one value over the range, with `compare` also the previous range), or a sankey flow graph (stages and links across 2 or 3 scalar dimensions). The dashboard's `filter` is a traces expression, and the default exclusions apply: evaluation, playground and assistant traces (`environment = cetra-eval`, `environment = cetra-playground` or `environment = cetra-assistant`) and experiment traces are left out unless `include_eval` or `include_experiments` is set. A read: a read-only personal access token and a `read` key may call it. Results are cached for 10 seconds per project and body.",
         "operationId": "query_widget",
         "parameters": [
           {
@@ -31587,7 +31587,8 @@
           "radar",
           "treemap",
           "donut",
-          "bubble"
+          "bubble",
+          "sankey"
         ]
       },
       "ColumnSchema": {
@@ -40765,6 +40766,82 @@
           "entity_id_changed"
         ]
       },
+      "SankeyLink": {
+        "type": "object",
+        "description": "One directed flow link between adjacent Sankey stages.",
+        "required": [
+          "stage",
+          "source",
+          "target",
+          "value"
+        ],
+        "properties": {
+          "source": {
+            "type": "integer",
+            "description": "Node index within `stages[stage].nodes`.",
+            "minimum": 0
+          },
+          "stage": {
+            "type": "integer",
+            "description": "Source stage index (`0..stages.len() - 1`); target is `stage + 1`.",
+            "minimum": 0
+          },
+          "target": {
+            "type": "integer",
+            "description": "Node index within `stages[stage + 1].nodes`.",
+            "minimum": 0
+          },
+          "value": {
+            "type": "number",
+            "format": "double",
+            "description": "Positive flow value along this hop."
+          }
+        }
+      },
+      "SankeyNode": {
+        "type": "object",
+        "description": "One node within a Sankey stage.",
+        "required": [
+          "other",
+          "total"
+        ],
+        "properties": {
+          "label": {
+            "type": "string",
+            "description": "Node value label; omitted when `other` is true."
+          },
+          "other": {
+            "type": "boolean",
+            "description": "True when this node groups remaining values outside the top `limit`."
+          },
+          "total": {
+            "type": "number",
+            "format": "double",
+            "description": "Surviving flow total through this node."
+          }
+        }
+      },
+      "SankeyStage": {
+        "type": "object",
+        "description": "One ordered stage of a Sankey flow answer.",
+        "required": [
+          "field",
+          "nodes"
+        ],
+        "properties": {
+          "field": {
+            "type": "string",
+            "description": "Scalar breakdown field of this stage."
+          },
+          "nodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SankeyNode"
+            },
+            "description": "Surviving nodes ordered by `total DESC, label ASC`, with `other` last."
+          }
+        }
+      },
       "SaveOverview": {
         "type": "object",
         "description": "The body of `PUT /api/v1/projects/{project}/dashboards/overview`.",
@@ -42875,6 +42952,29 @@
           "saml"
         ]
       },
+      "StageBody": {
+        "type": "object",
+        "description": "One column stage of a Sankey flow widget.",
+        "required": [
+          "field"
+        ],
+        "properties": {
+          "field": {
+            "type": "string",
+            "description": "Scalar breakdown field (or map key) of `source`."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Top values kept in this stage, 1 to 12. Defaults to 6.",
+            "minimum": 0
+          },
+          "other": {
+            "type": "boolean",
+            "description": "Whether remaining values roll up into an `Other` node. Defaults to true."
+          }
+        },
+        "additionalProperties": false
+      },
       "StatsWindow": {
         "type": "object",
         "description": "The window of the stats: the start of the UTC day six days ago, up to the request time.",
@@ -44453,7 +44553,7 @@
       },
       "WidgetQueryBody": {
         "type": "object",
-        "description": "A widget's query: one source, its measures and an optional breakdown.",
+        "description": "A widget's query: one source, its measures and either a breakdown or flow stages.",
         "required": [
           "source",
           "measures"
@@ -44477,6 +44577,13 @@
           "source": {
             "$ref": "#/components/schemas/WidgetSourceBody",
             "description": "The view the query reads."
+          },
+          "stages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StageBody"
+            },
+            "description": "Ordered stages for a Sankey flow widget (2 or 3 distinct scalar fields)."
           }
         },
         "additionalProperties": false
@@ -44493,7 +44600,7 @@
         "properties": {
           "bucket": {
             "$ref": "#/components/schemas/MetricsBucket",
-            "description": "Bucket width. Defaults to `auto`. Ignored for `total`."
+            "description": "Bucket width. Defaults to `auto`. Ignored for `total` and `sankey`."
           },
           "compare": {
             "type": "boolean",
@@ -44510,7 +44617,7 @@
           },
           "group_by": {
             "$ref": "#/components/schemas/MetricsGroupBy",
-            "description": "The dashboard's split. Ignored when the query has its own breakdown, and for scores."
+            "description": "The dashboard's split. Ignored when the query has its own breakdown, for `sankey`, and for scores."
           },
           "include_eval": {
             "type": "boolean",
@@ -44526,7 +44633,7 @@
           },
           "shape": {
             "$ref": "#/components/schemas/WidgetShape",
-            "description": "`series` or `total`."
+            "description": "`series`, `total` or `sankey`."
           },
           "to": {
             "type": "string",
@@ -44583,9 +44690,56 @@
               }
             ],
             "description": "`shape: total`."
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WidgetSankeyResponse",
+                "description": "`shape: sankey`."
+              },
+              {
+                "type": "object",
+                "required": [
+                  "shape"
+                ],
+                "properties": {
+                  "shape": {
+                    "type": "string",
+                    "enum": [
+                      "sankey"
+                    ]
+                  }
+                }
+              }
+            ],
+            "description": "`shape: sankey`."
           }
         ],
         "description": "A widget answer, tagged by `shape`."
+      },
+      "WidgetSankeyResponse": {
+        "type": "object",
+        "description": "A Sankey flow answer (`shape: \"sankey\"`).",
+        "required": [
+          "stages",
+          "links"
+        ],
+        "properties": {
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SankeyLink"
+            },
+            "description": "Positive flow links sorted by `(stage, value DESC, source, target)`."
+          },
+          "stages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SankeyStage"
+            },
+            "description": "Ordered stages (length 2 or 3)."
+          }
+        }
       },
       "WidgetSeries": {
         "type": "object",
@@ -44642,10 +44796,11 @@
       },
       "WidgetShape": {
         "type": "string",
-        "description": "Whether a widget query answers one value per bucket or one value over the range.",
+        "description": "Whether a widget query answers one value per bucket, one value over the range, or a multi-stage flow.",
         "enum": [
           "series",
-          "total"
+          "total",
+          "sankey"
         ]
       },
       "WidgetSourceBody": {

@@ -139,23 +139,24 @@ Request body:
 | Field | Type | Notes |
 |---|---|---|
 | `from`, `to` | RFC 3339 | required, `from < to` |
-| `bucket` | `auto` or a width | as below; ignored for `shape: total` |
+| `bucket` | `auto` or a width | as below; ignored for `shape: total` and `shape: sankey` |
 | `filter` | traces DSL | the dashboard's filter, optional |
-| `group_by` | `model` \| `environment` \| `release` | the dashboard's split, optional |
+| `group_by` | `model` \| `environment` \| `release` | the dashboard's split, optional; ignored for `shape: sankey` |
 | `include_eval`, `include_experiments` | bool | default `false` (§ Default exclusions) |
 | `query` | WidgetQuery | below |
-| `shape` | `series` \| `total` | `series` = one value per bucket; `total` = one value over `[from, to)` |
-| `compare` | bool | `total` only (ignored for `series`): also the value over the previous range of the same length |
+| `shape` | `series` \| `total` \| `sankey` | `series` = one value per bucket; `total` = one value over `[from, to)`; `sankey` = 2- or 3-stage flow graph |
+| `compare` | bool | `total` only (ignored for `series` and `sankey`): also the value over the previous range of the same length |
 
-**WidgetQuery** `{source, filter?, measures, breakdown?}`:
+**WidgetQuery** `{source, filter?, measures, breakdown?, stages?}`:
 
 - `source`: `traces`, `spans` or `scores`. The rows are those of the view with that name (§ Logical views); scores are the live ones, and session-target scores are left out.
 - `filter`: a DSL expression on the source view.
-- `measures`: 1–6 items `{agg, field?, where?}`.
+- `measures`: 1–6 items `{agg, field?, where?}`. For `shape: sankey`, exactly 1 measure with `agg` in `{count, sum}` (not `scores` for `sum`) and no `where`.
   - `agg`: `count`, `count_distinct`, `sum`, `avg`, `min`, `max`, `p50`, `p75`, `p90`, `p95`, `p99` or `rate`.
   - `field`: none for `count` and `rate`; a numeric field for `sum`, `avg`, `min`, `max` and the percentiles; any breakdown field except the list fields `tags` and `models`, or `trace_id`, `session_id` or `user_id`, for `count_distinct`.
   - `where`: a DSL expression on the source view. For `rate` it is required and the value is the share of the rows that match it (0 to 1). For every other aggregate it is optional and keeps only the matching rows for that measure. A `where` cannot call the score functions (`score`, `score_label`, `has_score`); the widget filter can.
-- `breakdown`: `{field, limit?, other?}`. `limit` is 1–20 (default 5): the groups kept are the `limit` values with the largest first measure over `[from, to)`, nulls last, then by value ascending. With `other` (default `true`) the rows of every other value form one more group, `other: true`, whose measures are computed over those rows (not summed from the groups). A list field (`tags`, `models`) counts a row once under each of its values. Rows whose value is null are left out.
+- `breakdown`: `{field, limit?, other?}`. `limit` is 1–20 (default 5): the groups kept are the `limit` values with the largest first measure over `[from, to)`, nulls last, then by value ascending. With `other` (default `true`) the rows of every other value form one more group, `other: true`, whose measures are computed over those rows (not summed from the groups). A list field (`tags`, `models`) counts a row once under each of its values. Rows whose value is null are left out. Cannot be combined with `stages`.
+- `stages`: 2–3 items `{field, limit?, other?}` (only valid with `shape: sankey`, required for `shape: sankey`). Each `field` is a distinct scalar breakdown field of `source` (`tags` and `models` are refused); `limit` is 1–12 (default 6); `other` defaults to `true`. To conserve flow across stages (`sum(incoming) == sum(outgoing)` on every middle node), the query runs over the uniform population of rows where every stage field is non-null and non-empty (and for `sum`, where the summed numeric field is finite and `> 0`) before ranking or hop aggregation, and filters every hop scan by the conjunction of all stages with `other: false` keeping their top-`limit` values. Nodes with zero surviving flow are pruned, and node totals are derived from the surviving links.
 
 Fields by source:
 
@@ -169,14 +170,15 @@ A map key is 1–256 characters, written as in the DSL. Any other field, or a `f
 
 **Time and filters.** The time column is `start_time` for traces and spans and `created_at` for scores. The widget's `filter` and each measure's `where` apply to the source view. The dashboard's `filter` is a traces expression: it applies to traces directly, and to spans and scores through a semi-join on `trace_id` over traces with `start_time ∈ [from − 1 day, to)` and `end_time ≥ from`. The default exclusions apply as for the lists; "the filter explicitly constrains `environment`" looks at the dashboard filter, the widget filter and every `where`. Each expression follows the DSL limits; an invalid one is `400 invalid_filter` naming its path (`filter`, `query.filter`, `query.measures[i].where`) with a position.
 
-**Group by.** `group_by` acts as a breakdown with `limit: 20, other: false` on the traces field `models`, `environment` or `release` (spans: `model`, `environment`, `release`). It is ignored when the query has its own breakdown, and for scores. The UI omits `group_by` for `number` and `band` widgets.
+**Group by.** `group_by` acts as a breakdown with `limit: 20, other: false` on the traces field `models`, `environment` or `release` (spans: `model`, `environment`, `release`). It is ignored when the query has its own breakdown, for `shape: sankey`, and for scores. The UI omits `group_by` for `number`, `band` and `sankey` widgets.
 
 **Buckets** (`shape: series`). `bucket=auto` picks the smallest width in `1m, 5m, 10m, 15m, 30m, 1h, 6h, 12h, 1d` giving at most 120 buckets over `[from, to)`, else `1d`; past 2,000 daily buckets (aligned to midnight UTC, so a 2,000-day window that does not start at midnight already has 2,001) it is a 400, as for an explicit bucket (D-A2-3). Buckets are aligned to their width from the Unix epoch, UTC: a 10-minute bucket starts at :00, :10, …; a 1-day bucket at midnight UTC. The first bucket starts at `from` rounded down to the width, so it may cover part of its range only; the last one is the bucket containing `to − 1 ns`. An explicit bucket giving more than 2,000 buckets is a 400. Rows are bucketed with `date_bin` over the time column.
 
-**Answer.** The answer carries `shape` (`series` or `total`) next to the fields below.
+**Answer.** The answer carries `shape` (`series`, `total` or `sankey`) next to the fields below.
 
 - `series`: `{bucket_ns, series: [{measure, group, other, points: [{time, value, rows}]}]}`. `measure` is the measure's index; `group` is the breakdown value (null without a breakdown, and for the other group); `rows` is the number of source rows of the point's group in the bucket. A bucket with no rows for a series has no point; a point whose aggregate is null (e.g. a percentile over null values) has no `value`. Series come in breakdown order (largest first, other last), then measure order.
 - `total`: `{rows: [{group, other, values, previous?}]}`, one row per group in the same order (one row without a breakdown). `values[i]` is measure `i`, null when the group has no rows (a `count` whose `where` matches none of the group's rows is 0); `previous` is there with `compare`, over `[from − (to − from), from)`.
+- `sankey`: `{stages: [{field, nodes: [{label?, other, total}]}], links: [{stage, source, target, value}]}`. Each stage keeps its surviving nodes ordered by `total` descending then `label` ascending, with `other: true` (`label` omitted) last. Each link connects `stages[stage].nodes[source]` to `stages[stage + 1].nodes[target]` with positive flow `value`, sorted by `(stage, value DESC, source, target)`. When no rows survive, each stage has an empty `nodes` list and `links` is empty.
 
 Counts are integers; `rate` is 0 to 1; durations are nanoseconds; costs are summed as `Decimal128(38, 18)` and returned as numbers (D-A2-4). A non-finite or out-of-range trace cost fails the query with `query_failed`; it is not skipped.
 

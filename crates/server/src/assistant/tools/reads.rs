@@ -21,7 +21,7 @@ use crate::api::sessions::{SessionListParams, SessionSort};
 use crate::auth::roles::ProjectPerm;
 use crate::http::AppState;
 use crate::http::access::{ProjectAccess, user_project};
-use crate::http::error::ApiError;
+use crate::http::error::{ApiError, field_error};
 use crate::mcp::sql::required_window;
 use crate::mcp::tools as mcp_tools;
 use crate::routes::alert_rules::alert_rule_page;
@@ -535,6 +535,11 @@ pub(super) async fn query_metrics(
     let list = match args.shape {
         WidgetShape::Series => "series",
         WidgetShape::Total => "rows",
+        WidgetShape::Sankey => {
+            return Err(
+                field_error("shape", "query_metrics only supports series and total").into(),
+            );
+        }
     };
     let data = widget_data(state, &access, args)
         .await
@@ -1366,5 +1371,32 @@ mod tests {
         .await;
         assert!(!result.ok);
         assert_eq!(result.value["error"]["code"], "invalid_filter");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn query_metrics_rejects_sankey_shape() {
+        let (app, seeded) = seeded_app().await;
+        let result = call(
+            &app,
+            &scope_of(&seeded),
+            "query_metrics",
+            json!({
+                "from": FROM,
+                "to": TO,
+                "query": {
+                    "source": "traces",
+                    "measures": [{"agg": "count"}],
+                    "stages": [{"field": "name"}, {"field": "status"}]
+                },
+                "shape": "sankey"
+            }),
+        )
+        .await;
+        assert!(!result.ok, "{:?}", result.value);
+        assert_eq!(result.value["error"]["code"], "bad_request");
+        assert_eq!(
+            result.value["error"]["message"],
+            "query_metrics only supports series and total"
+        );
     }
 }
