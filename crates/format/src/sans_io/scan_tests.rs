@@ -4273,3 +4273,520 @@ fn scan_machine_multi_pack_row_spanning_boundary_preserves_parity() {
         assert_eq!(got_ids, vec![0, 1], "OR group (remote={remote})");
     }
 }
+
+#[test]
+fn scan_machine_rg_wide_payload_batching_eliminates_per_mb_re_reads() {
+    use crate::async_io::{
+        AsyncCetraReader, AsyncPackResolver, AsyncRangeReader, AsyncSliceReader, BoxFuture,
+    };
+
+    struct AsyncS3Reader(Arc<SimulatedS3Reader>);
+
+    impl AsyncRangeReader for AsyncS3Reader {
+        fn file_len(&self) -> u64 {
+            self.0.file_len()
+        }
+
+        fn read_range(&self, range: Range<u64>) -> BoxFuture<'_, Result<Bytes, FormatError>> {
+            Box::pin(std::future::ready(self.0.read_range(range)))
+        }
+
+        fn read_ranges<'a>(
+            &'a self,
+            ranges: &'a [Range<u64>],
+        ) -> BoxFuture<'a, Result<Vec<Bytes>, FormatError>> {
+            Box::pin(std::future::ready(self.0.read_ranges(ranges)))
+        }
+
+        fn is_remote(&self) -> bool {
+            self.0.is_remote()
+        }
+    }
+
+    struct SingleAsyncPackResolver {
+        pack_id: [u8; 16],
+        reader: Arc<dyn AsyncRangeReader>,
+    }
+
+    impl AsyncPackResolver for SingleAsyncPackResolver {
+        fn open_pack<'a>(
+            &'a self,
+            pack_id: [u8; 16],
+            _relative_path: &'a str,
+        ) -> BoxFuture<'a, Result<Arc<dyn AsyncRangeReader>, FormatError>> {
+            Box::pin(std::future::ready(if pack_id == self.pack_id {
+                Ok(Arc::clone(&self.reader))
+            } else {
+                Err(FormatError::MissingPack { pack_id })
+            }))
+        }
+    }
+
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("id", PhysicalType::Int64, false),
+        FormatField::new("input", PhysicalType::Utf8, true),
+    ])
+    .unwrap();
+    let n = 256usize;
+    let ids: Vec<i64> = (0..n as i64).collect();
+    let inputs: Vec<String> = (0..n).map(|i| noise(i + 1, 8_000)).collect();
+    let batch = DecodedBatch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            DecodedColumn::Flat(DecodedFlatColumn::try_new(DecodedFlat::Int64(ids), None).unwrap()),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(
+                        Utf8Buffer::try_from_slices(inputs.iter().map(String::as_str)).unwrap(),
+                    ),
+                    None,
+                )
+                .unwrap(),
+            ),
+        ],
+        n,
+    )
+    .unwrap();
+
+    let pack_id = [0x77u8; 16];
+    let mut opts = test_spans_write_options(WriteProfile::L1Compact);
+    opts.sort_cols = vec![0];
+    opts.row_group_size = n;
+    opts.mini_block_size = 64; // 4 mini-blocks in 1 RG
+    opts.pack_id = Some(pack_id);
+    let pb = ChunkPackBuilder::new_streaming(
+        pack_id,
+        PackWriteOptions {
+            target_frame_raw_bytes: 128 * 1024,
+            ..PackWriteOptions::default()
+        },
+        Cursor::new(Vec::new()),
+    )
+    .unwrap();
+    let mut writer =
+        CetraWriter::new_with_owned_pack(Cursor::new(Vec::new()), schema, opts, Some(pb)).unwrap();
+    writer.write_batch(&batch).unwrap();
+    let (statam_cursor, _, owned_pack) = writer.finish_into_inner().unwrap();
+    let (pack_cursor, _) = owned_pack.unwrap();
+    let statam_bytes = statam_cursor.into_inner();
+    let pack_bytes = pack_cursor.into_inner();
+    assert!(
+        pack_bytes.len() > 1024 * 1024,
+        "pack must exceed S3_CACHE_BLOCK_BYTES (1 MiB) so remote open does not retain the whole pack (got {} B)",
+        pack_bytes.len()
+    );
+
+    let fx = Fixture {
+        bytes: statam_bytes,
+        pack: Some((pack_id, pack_bytes.clone())),
+    };
+    let req = || ScanRequest {
+        projection: Some(vec![0, 1]),
+        ..ScanRequest::default()
+    };
+
+    // 1. Sync parity (`machine_gets <= reference_gets`) on both local and remote readers.
+    let _local_gets = assert_parity(&fx, false, "rg-wide payload batching", &req, true);
+    let remote_gets = assert_parity(&fx, true, "rg-wide payload batching", &req, true);
+    assert!(remote_gets.reference > 0);
+    assert!(remote_gets.machine <= remote_gets.reference);
+
+    // 2. Explicit ScanMachine verification: 1 NeedRanges pack wave, 0 duplicate frame GETs,
+    //    exact MemoryBudget tracking, and mid-RG CancelFlag stops immediately.
+    let cetra_s3 = Arc::new(
+        SimulatedS3Reader::from_bytes(
+            fx.bytes.clone(),
+            SimulatedS3Config {
+                mode: SimulatedS3Mode::Direct {
+                    coalesce_gap_bytes: 0,
+                },
+                ..SimulatedS3Config::default()
+            },
+        )
+        .with_remote_hint(true),
+    );
+    let OpenedCetraMeta {
+        meta,
+        tail_start,
+        tail,
+    } = open_meta(cetra_s3.as_ref());
+    let meta = Arc::new(meta);
+
+    let pack_s3 = Arc::new(
+        SimulatedS3Reader::from_bytes(
+            pack_bytes.clone(),
+            SimulatedS3Config {
+                mode: SimulatedS3Mode::Direct {
+                    coalesce_gap_bytes: 0,
+                },
+                ..SimulatedS3Config::default()
+            },
+        )
+        .with_remote_hint(true),
+    );
+    let pack_reader =
+        Arc::new(ChunkPackReader::open(Arc::clone(&pack_s3) as Arc<dyn RangeReader>).unwrap());
+    let mut resolver = InMemoryPackResolver::new();
+    resolver.insert(pack_id, pack_reader);
+
+    pack_s3.reset_counters();
+    let mut machine = ScanMachine::new(
+        Arc::clone(&meta),
+        true,
+        Some((tail_start, tail.clone())),
+        req(),
+        true,
+    )
+    .unwrap();
+    let mut res = FixedMemoryBudget::new(64 * 1024 * 1024);
+    let mut pack_range_waves = 0usize;
+    let mut batches: Batches = Vec::new();
+    loop {
+        match machine.poll(None, Some(&mut res)).unwrap() {
+            ScanStep::Done => break,
+            ScanStep::Batch { batch, row_ids } => {
+                assert_eq!(res.size(), batch.memory_bytes());
+                res.shrink(batch.memory_bytes());
+                assert_eq!(res.size(), 0);
+                batches.push((batch, row_ids));
+            }
+            ScanStep::NeedPackOpen { packs: to_open } => {
+                let opened = to_open
+                    .into_iter()
+                    .map(|r| {
+                        let toc = resolver
+                            .resolve(r.pack_id)
+                            .ok()
+                            .map(|p| p.opened_pack_toc());
+                        (r.pack_id, toc)
+                    })
+                    .collect();
+                machine.feed_pack_opens(opened).unwrap();
+            }
+            ScanStep::NeedRanges { requests, .. } => {
+                if requests
+                    .iter()
+                    .any(|r| matches!(r.target, IoTarget::Pack(_)))
+                {
+                    pack_range_waves += 1;
+                }
+                let mut responses = Vec::with_capacity(requests.len());
+                for r in requests {
+                    let bufs = match r.target {
+                        IoTarget::Cetra => cetra_s3.read_ranges(&r.ranges).unwrap(),
+                        IoTarget::Pack(pid) => resolver
+                            .resolve(pid)
+                            .unwrap()
+                            .read_pack_ranges_raw(&r.ranges)
+                            .unwrap(),
+                    };
+                    responses.push((r.target, bufs));
+                }
+                machine.feed_ranges(responses).unwrap();
+            }
+        }
+    }
+    assert_eq!(res.size(), 0);
+    assert_eq!(batches.len(), 4);
+    assert_eq!(pack_range_waves, 1);
+    assert_eq!(flatten_rows(&batches), scan_rows(&fx, true, &req()));
+    let counters = pack_s3.counters();
+    assert!(
+        counters.gets >= 1 && counters.gets < 4,
+        "expected coalesced pack GET for entire RG (got {} GETs)",
+        counters.gets
+    );
+    assert!(
+        counters.bytes_from_s3 <= pack_bytes.len() as u64,
+        "shared frames must be fetched at most once ({} B > {} B)",
+        counters.bytes_from_s3,
+        pack_bytes.len()
+    );
+
+    // Mid-RG cancel after 2 batches stops immediately with Cancelled and 0 extra pack GETs.
+    let cancel_flag = Arc::new(AtomicCancelFlag::new());
+    let cancel: Arc<dyn CancelFlag> = Arc::clone(&cancel_flag) as Arc<dyn CancelFlag>;
+    let mut machine_cancel = ScanMachine::new(
+        Arc::clone(&meta),
+        true,
+        Some((tail_start, tail)),
+        req(),
+        true,
+    )
+    .unwrap();
+    let mut yielded = 0usize;
+    while yielded < 2 {
+        match machine_cancel.poll(Some(&cancel), Some(&mut res)).unwrap() {
+            ScanStep::Batch { batch, .. } => {
+                assert_eq!(res.size(), batch.memory_bytes());
+                res.shrink(batch.memory_bytes());
+                yielded += 1;
+            }
+            ScanStep::NeedPackOpen { packs: to_open } => {
+                let opened = to_open
+                    .into_iter()
+                    .map(|r| {
+                        let toc = resolver
+                            .resolve(r.pack_id)
+                            .ok()
+                            .map(|p| p.opened_pack_toc());
+                        (r.pack_id, toc)
+                    })
+                    .collect();
+                machine_cancel.feed_pack_opens(opened).unwrap();
+            }
+            ScanStep::NeedRanges { requests, .. } => {
+                let mut responses = Vec::with_capacity(requests.len());
+                for r in requests {
+                    let bufs = match r.target {
+                        IoTarget::Cetra => cetra_s3.read_ranges(&r.ranges).unwrap(),
+                        IoTarget::Pack(pid) => resolver
+                            .resolve(pid)
+                            .unwrap()
+                            .read_pack_ranges_raw(&r.ranges)
+                            .unwrap(),
+                    };
+                    responses.push((r.target, bufs));
+                }
+                machine_cancel.feed_ranges(responses).unwrap();
+            }
+            ScanStep::Done => panic!("expected 4 batches before Done"),
+        }
+    }
+    assert_eq!(res.size(), 0);
+    cancel_flag.cancel();
+    let gets_before_cancel = pack_s3.counters().gets;
+    let err = machine_cancel
+        .poll(Some(&cancel), Some(&mut res))
+        .unwrap_err();
+    assert!(matches!(err, FormatError::Cancelled));
+    assert_eq!(res.size(), 0);
+    assert_eq!(pack_s3.counters().gets, gets_before_cancel);
+    assert!(matches!(
+        machine_cancel.poll(None, Some(&mut res)).unwrap_err(),
+        FormatError::Corrupt { .. }
+    ));
+
+    // 3. AsyncCetraReader::scan_stream (remote = true) parity, wave count, budget, and cancel.
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let async_pack_s3 = Arc::new(
+        SimulatedS3Reader::from_bytes(
+            pack_bytes.clone(),
+            SimulatedS3Config {
+                mode: SimulatedS3Mode::Direct {
+                    coalesce_gap_bytes: 0,
+                },
+                ..SimulatedS3Config::default()
+            },
+        )
+        .with_remote_hint(true),
+    );
+    let async_resolver: Arc<dyn AsyncPackResolver> = Arc::new(SingleAsyncPackResolver {
+        pack_id,
+        reader: Arc::new(AsyncS3Reader(Arc::clone(&async_pack_s3))),
+    });
+    let async_reader = rt
+        .block_on(AsyncCetraReader::open(
+            Arc::new(AsyncSliceReader::new(fx.bytes.clone()).with_remote_hint(true)),
+            Some(async_resolver),
+        ))
+        .unwrap();
+
+    async_pack_s3.reset_counters();
+    let stream_batches = rt.block_on(async {
+        let mut stream = async_reader.scan_stream(req()).unwrap();
+        let mut out = Vec::new();
+        while let Some((b, ids)) = stream
+            .next_batch_with_row_ids(None, Some(&mut res))
+            .await
+            .unwrap()
+        {
+            assert_eq!(res.size(), b.memory_bytes());
+            res.shrink(b.memory_bytes());
+            assert_eq!(res.size(), 0);
+            out.push((b, Some(ids)));
+        }
+        assert!(
+            stream
+                .next_batch_with_row_ids(None, Some(&mut res))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        out
+    });
+    assert_eq!(res.size(), 0);
+    assert_eq!(stream_batches.len(), 4);
+    assert_eq!(flatten_rows(&stream_batches), scan_rows(&fx, true, &req()));
+    let async_counters = async_pack_s3.counters();
+    assert_eq!(
+        async_counters.waves, 2,
+        "expected 1 pack open wave + 1 RG payload wave"
+    );
+    assert!(
+        async_counters.bytes_from_s3 <= pack_bytes.len() as u64,
+        "async stream must fetch shared frames at most once ({} B > {} B)",
+        async_counters.bytes_from_s3,
+        pack_bytes.len()
+    );
+
+    let async_cancel_flag = Arc::new(AtomicCancelFlag::new());
+    let async_cancel: Arc<dyn CancelFlag> = Arc::clone(&async_cancel_flag) as Arc<dyn CancelFlag>;
+    rt.block_on(async {
+        let mut stream = async_reader.scan_stream(req()).unwrap();
+        let (b0, _) = stream
+            .next_batch_with_row_ids(Some(&async_cancel), Some(&mut res))
+            .await
+            .unwrap()
+            .unwrap();
+        res.shrink(b0.memory_bytes());
+        let (b1, _) = stream
+            .next_batch_with_row_ids(Some(&async_cancel), Some(&mut res))
+            .await
+            .unwrap()
+            .unwrap();
+        res.shrink(b1.memory_bytes());
+        assert_eq!(res.size(), 0);
+
+        async_cancel_flag.cancel();
+        let gets_before = async_pack_s3.counters().gets;
+        let err = stream
+            .next_batch_with_row_ids(Some(&async_cancel), Some(&mut res))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, FormatError::Cancelled));
+        assert_eq!(res.size(), 0);
+        assert_eq!(async_pack_s3.counters().gets, gets_before);
+    });
+}
+
+#[test]
+fn scan_machine_and_iter_multi_wave_rg_payload_parity() {
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("id", PhysicalType::Int64, false),
+        FormatField::new("input", PhysicalType::Utf8, true),
+    ])
+    .unwrap();
+    let n = 144usize; // 3 mini-blocks * 48 rows
+    let ids: Vec<i64> = (0..n as i64).collect();
+    let one_mib = "m".repeat(1_048_576);
+    let inputs: Vec<&str> = vec![one_mib.as_str(); n];
+    let batch = DecodedBatch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            DecodedColumn::Flat(DecodedFlatColumn::try_new(DecodedFlat::Int64(ids), None).unwrap()),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(Utf8Buffer::try_from_slices(inputs).unwrap()),
+                    None,
+                )
+                .unwrap(),
+            ),
+        ],
+        n,
+    )
+    .unwrap();
+
+    let pack_id = [0x88u8; 16];
+    let mut opts = test_spans_write_options(WriteProfile::L1Compact);
+    opts.sort_cols = vec![0];
+    opts.row_group_size = n;
+    opts.mini_block_size = 48; // 3 mini-blocks in 1 RG
+    opts.pack_id = Some(pack_id);
+    let pb = ChunkPackBuilder::new_streaming(
+        pack_id,
+        PackWriteOptions::default(),
+        Cursor::new(Vec::new()),
+    )
+    .unwrap();
+    let mut writer =
+        CetraWriter::new_with_owned_pack(Cursor::new(Vec::new()), schema, opts, Some(pb)).unwrap();
+    writer.write_batch(&batch).unwrap();
+    let (statam_cursor, _, owned_pack) = writer.finish_into_inner().unwrap();
+    let (pack_cursor, _) = owned_pack.unwrap();
+
+    let fx = Fixture {
+        bytes: statam_cursor.into_inner(),
+        pack: Some((pack_id, pack_cursor.into_inner())),
+    };
+    let req = || ScanRequest {
+        projection: Some(vec![0, 1]),
+        ..ScanRequest::default()
+    };
+
+    for remote in [false, true] {
+        let gets = assert_parity(&fx, remote, "multi-wave RG payload parity", &req, true);
+        assert!(
+            gets.machine <= gets.reference,
+            "remote={remote}: machine_gets {} > reference_gets {}",
+            gets.machine,
+            gets.reference
+        );
+
+        let src = Sources::new(&fx, remote, false);
+        let cetra = src.cetra.reader();
+        let OpenedCetraMeta {
+            meta,
+            tail_start,
+            tail,
+        } = open_meta(cetra.as_ref());
+        let retained = remote.then_some((tail_start, tail));
+        let mut machine = ScanMachine::new(Arc::new(meta), remote, retained, req(), true).unwrap();
+        let mut res = FixedMemoryBudget::new(256 * 1024 * 1024);
+        let mut batches = Vec::new();
+        let mut row_ids = Vec::new();
+        loop {
+            match machine.poll(None, Some(&mut res)).unwrap() {
+                ScanStep::Done => break,
+                ScanStep::Batch {
+                    batch,
+                    row_ids: ids,
+                } => {
+                    assert_eq!(res.size(), batch.memory_bytes());
+                    res.shrink(batch.memory_bytes());
+                    assert_eq!(res.size(), 0);
+                    let ids = ids.unwrap();
+                    assert_eq!(ids.len(), batch.num_rows());
+                    row_ids.extend_from_slice(&ids);
+                    batches.push((batch, None));
+                }
+                ScanStep::NeedPackOpen { packs: to_open } => {
+                    let opened = to_open
+                        .into_iter()
+                        .map(|r| {
+                            let toc = src
+                                .resolver
+                                .resolve(r.pack_id)
+                                .ok()
+                                .map(|p| p.opened_pack_toc());
+                            (r.pack_id, toc)
+                        })
+                        .collect();
+                    machine.feed_pack_opens(opened).unwrap();
+                }
+                ScanStep::NeedRanges { requests, .. } => {
+                    let mut responses = Vec::with_capacity(requests.len());
+                    for r in requests {
+                        let bufs = match r.target {
+                            IoTarget::Cetra => cetra.read_ranges(&r.ranges).unwrap(),
+                            IoTarget::Pack(pid) => src
+                                .resolver
+                                .resolve(pid)
+                                .unwrap()
+                                .read_pack_ranges_raw(&r.ranges)
+                                .unwrap(),
+                        };
+                        responses.push((r.target, bufs));
+                    }
+                    machine.feed_ranges(responses).unwrap();
+                }
+            }
+        }
+        assert_eq!(res.size(), 0);
+        assert_eq!(batches.len(), 4);
+        assert_eq!(row_ids, (0..n as u64).collect::<Vec<_>>());
+        assert_eq!(flatten_rows(&batches), scan_rows(&fx, remote, &req()));
+    }
+}

@@ -208,11 +208,49 @@ struct PointEval {
     retained: RetainedPackChunks,
 }
 
+struct ScanRgMultiWaves {
+    slots: Vec<Option<ActiveMiniBlock>>,
+    last_wave_for_pos: Vec<usize>,
+    next_wave_idx: usize,
+    waves: VecDeque<Vec<(usize, Bitmap)>>,
+}
+
+enum ReadyPayloadStage {
+    /// Refs not yet decoded / packs not yet opened / RG wave plan not yet computed.
+    Unplanned {
+        mbs: Vec<ActiveMiniBlock>,
+        refs_decoded: bool,
+    },
+    /// Staging frames for a SingleWave or one MultiWave sub-wave (re-entrant across `NeedRanges`).
+    StagingWave {
+        wave_mbs: Vec<ActiveMiniBlock>,
+        by_pack: Vec<(u16, Vec<u32>)>,
+        more: Option<ScanRgMultiWaves>,
+    },
+    /// Resolved chunks ready; pops and materializes 1 MB per `step_active` call.
+    Yielding {
+        resolved: ResolvedChunks,
+        mbs: VecDeque<ActiveMiniBlock>,
+        more: Option<ScanRgMultiWaves>,
+    },
+    /// Ready to assemble and stage the next sub-wave from `ScanRgMultiWaves`.
+    NextMultiWave(ScanRgMultiWaves),
+    Done,
+}
+
 enum ActivePhase {
     /// Point mode: evaluate one mini-block at a time.
     Point(VecDeque<usize>),
-    /// Unfiltered and filtered scans: the mini-blocks are already evaluated.
+    /// Unfiltered and filtered scans (non-payload projection, or before lazy payload transition).
     Ready(VecDeque<ActiveMiniBlock>),
+    /// Unfiltered and filtered scans with `self.has_payload_proj == true`: RG-wide payload batching.
+    ReadyPayload(ReadyPayloadStage),
+}
+
+enum ReadyPayloadOut {
+    Need,
+    Batch { batch: DecodedBatch, first_row: u64 },
+    Done,
 }
 
 /// An active row group: it yields mini-block batches until exhausted.
@@ -2533,6 +2571,28 @@ impl ScanMachine {
         mut cur: Box<ActiveRg>,
         cancel: Option<&Arc<dyn CancelFlag>>,
     ) -> Result<(ScanState, Option<Emit>), FormatError> {
+        if self.has_payload_proj
+            && matches!(cur.phase, ActivePhase::Ready(_))
+            && let ActivePhase::Ready(queue) = std::mem::replace(
+                &mut cur.phase,
+                ActivePhase::ReadyPayload(ReadyPayloadStage::Done),
+            )
+        {
+            cur.phase = ActivePhase::ReadyPayload(ReadyPayloadStage::Unplanned {
+                mbs: queue.into(),
+                refs_decoded: false,
+            });
+        }
+        if matches!(cur.phase, ActivePhase::ReadyPayload(_)) {
+            return match self.step_ready_payload(&mut cur, cancel)? {
+                ReadyPayloadOut::Need => Ok((ScanState::Active(cur), Some(Emit::Need))),
+                ReadyPayloadOut::Batch { batch, first_row } => Ok((
+                    ScanState::Active(cur),
+                    Some(Emit::Batch { batch, first_row }),
+                )),
+                ReadyPayloadOut::Done => Ok((ScanState::NextRg, None)),
+            };
+        }
         loop {
             check_cancel(cancel)?;
             if cur.current.is_none() {
@@ -2603,6 +2663,7 @@ impl ScanMachine {
                         None => NextMb::None,
                     });
                 }
+                ActivePhase::ReadyPayload(_) => return Ok(NextMb::None),
                 ActivePhase::Point(queue) => {
                     if cur.sub_eval.is_none() {
                         let Some(mb_idx) = queue.pop_front() else {
@@ -4671,6 +4732,196 @@ impl ScanMachine {
         match batches.pop() {
             Some(batch) => Ok(PayloadOut::Batch { batch, first_row }),
             None => Ok(PayloadOut::Empty),
+        }
+    }
+
+    /// RG-wide payload wave planning, staging, and resolution for `ActivePhase::ReadyPayload`,
+    /// yielding 1 mini-block batch per pull (`next_mb_from_ready_state` in `reader/stream.rs`).
+    fn step_ready_payload(
+        &mut self,
+        cur: &mut ActiveRg,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+    ) -> Result<ReadyPayloadOut, FormatError> {
+        let rg_idx = cur.rg_idx;
+        let threads = self.read_threads;
+        loop {
+            check_cancel(cancel)?;
+            let ActivePhase::ReadyPayload(stage) = &mut cur.phase else {
+                return Err(FormatError::Corrupt {
+                    reason: "ready payload step called outside ReadyPayload phase",
+                });
+            };
+            match std::mem::replace(stage, ReadyPayloadStage::Done) {
+                ReadyPayloadStage::Done => return Ok(ReadyPayloadOut::Done),
+                ReadyPayloadStage::Unplanned {
+                    mut mbs,
+                    mut refs_decoded,
+                } => {
+                    if mbs.is_empty() {
+                        return Ok(ReadyPayloadOut::Done);
+                    }
+                    if !refs_decoded {
+                        self.inner.ensure_rg_payload_refs_decoded(
+                            rg_idx,
+                            &mut mbs,
+                            &self.proj_payload_cols,
+                            &cur.block_reader,
+                            threads,
+                        )?;
+                        refs_decoded = true;
+                    }
+                    let (ext, _) = self.inner.collect_chunk_refs_for_mbs(
+                        rg_idx,
+                        &mbs,
+                        &self.proj_payload_cols,
+                        &cur.block_reader,
+                    )?;
+                    if self.open_packs(ext.keys().copied())? {
+                        cur.phase = ActivePhase::ReadyPayload(ReadyPayloadStage::Unplanned {
+                            mbs,
+                            refs_decoded,
+                        });
+                        return Ok(ReadyPayloadOut::Need);
+                    }
+                    match self.inner.plan_payload_waves(
+                        rg_idx,
+                        &mbs,
+                        &self.proj_payload_cols,
+                        cur.l0_parsed.as_deref(),
+                        &cur.block_reader,
+                    )? {
+                        PayloadWavePlan::SingleWave { by_pack, .. } => {
+                            cur.phase = ActivePhase::ReadyPayload(ReadyPayloadStage::StagingWave {
+                                wave_mbs: mbs,
+                                by_pack,
+                                more: None,
+                            });
+                        }
+                        PayloadWavePlan::MultiWave(waves) => {
+                            if waves.is_empty() {
+                                return Ok(ReadyPayloadOut::Done);
+                            }
+                            let mut last_wave_for_pos = vec![0usize; mbs.len()];
+                            for (wave_idx, wave) in waves.iter().enumerate() {
+                                for &(pos, _) in wave {
+                                    last_wave_for_pos[pos] = wave_idx;
+                                }
+                            }
+                            let slots: Vec<Option<ActiveMiniBlock>> =
+                                mbs.into_iter().map(Some).collect();
+                            cur.phase = ActivePhase::ReadyPayload(
+                                ReadyPayloadStage::NextMultiWave(ScanRgMultiWaves {
+                                    slots,
+                                    last_wave_for_pos,
+                                    next_wave_idx: 0,
+                                    waves: waves.into(),
+                                }),
+                            );
+                        }
+                    }
+                }
+                ReadyPayloadStage::NextMultiWave(mut plan) => {
+                    let Some(wave) = plan.waves.pop_front() else {
+                        return Ok(ReadyPayloadOut::Done);
+                    };
+                    let wave_idx = plan.next_wave_idx;
+                    plan.next_wave_idx += 1;
+                    let mut wave_mbs = Vec::with_capacity(wave.len());
+                    for (pos, sub_mask) in wave {
+                        if plan.last_wave_for_pos[pos] == wave_idx {
+                            if let Some((mb_idx, _, decoded_p1)) = plan.slots[pos].take() {
+                                wave_mbs.push((mb_idx, sub_mask, decoded_p1));
+                            }
+                        } else if let Some((mb_idx, _, decoded_p1)) = plan.slots[pos].as_ref() {
+                            wave_mbs.push((
+                                *mb_idx,
+                                sub_mask,
+                                clone_decoded_p1_for_wave(decoded_p1),
+                            ));
+                        }
+                    }
+                    let (ext, l0) = self.inner.collect_chunk_refs_for_mbs(
+                        rg_idx,
+                        &wave_mbs,
+                        &self.proj_payload_cols,
+                        &cur.block_reader,
+                    )?;
+                    let by_pack = by_pack_of(ext, l0);
+                    cur.phase = ActivePhase::ReadyPayload(ReadyPayloadStage::StagingWave {
+                        wave_mbs,
+                        by_pack,
+                        more: (!plan.waves.is_empty()).then_some(plan),
+                    });
+                }
+                ReadyPayloadStage::StagingWave {
+                    wave_mbs,
+                    by_pack,
+                    more,
+                } => {
+                    self.check_wave_chunks_budget(cur, &by_pack)?;
+                    if let Some(pending) = self.pack_wire_need(&by_pack, &cur.retained_chunks)? {
+                        cur.phase = ActivePhase::ReadyPayload(ReadyPayloadStage::StagingWave {
+                            wave_mbs,
+                            by_pack,
+                            more,
+                        });
+                        self.pending = Some(pending);
+                        return Ok(ReadyPayloadOut::Need);
+                    }
+                    let resolved = self.inner.resolve_rg_payload_chunks_from_by_pack(
+                        by_pack,
+                        cur.l0_parsed.as_deref().map(L0PayloadSource::Full),
+                        &cur.retained_chunks,
+                        threads,
+                    )?;
+                    self.staged_packs.clear_staged();
+                    cur.phase = ActivePhase::ReadyPayload(ReadyPayloadStage::Yielding {
+                        resolved,
+                        mbs: wave_mbs.into(),
+                        more,
+                    });
+                }
+                ReadyPayloadStage::Yielding {
+                    resolved,
+                    mut mbs,
+                    more,
+                } => {
+                    let Some(mb) = mbs.pop_front() else {
+                        cur.phase = ActivePhase::ReadyPayload(
+                            more.map_or(ReadyPayloadStage::Done, ReadyPayloadStage::NextMultiWave),
+                        );
+                        continue;
+                    };
+                    let first_row = self.first_row(rg_idx, mb.0)?;
+                    let mut batches = self.inner.materialize_phase2_mbs(
+                        rg_idx,
+                        vec![mb],
+                        &cur.plan,
+                        &self.proj_indices,
+                        &self.proj_schema,
+                        &self.map_proj_by_col,
+                        &self.projected_structs,
+                        &resolved,
+                        &cur.block_reader,
+                        threads,
+                    )?;
+                    if mbs.is_empty() {
+                        cur.phase = ActivePhase::ReadyPayload(
+                            more.map_or(ReadyPayloadStage::Done, ReadyPayloadStage::NextMultiWave),
+                        );
+                        drop(resolved);
+                    } else {
+                        cur.phase = ActivePhase::ReadyPayload(ReadyPayloadStage::Yielding {
+                            resolved,
+                            mbs,
+                            more,
+                        });
+                    }
+                    if let Some(batch) = batches.pop() {
+                        return Ok(ReadyPayloadOut::Batch { batch, first_row });
+                    }
+                }
+            }
         }
     }
 }
