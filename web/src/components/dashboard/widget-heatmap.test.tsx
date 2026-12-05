@@ -162,9 +162,11 @@ describe("WidgetHeatmap", () => {
     expect(nullRect?.getAttribute("fill")).not.toBe(zeroRect?.getAttribute("fill"));
     expect(zeroRect?.getAttribute("fill")).not.toBe(maxRect?.getAttribute("fill"));
 
-    // Long label (> 14 chars) is truncated on Y axis.
+    // Long label (> 14 chars) is truncated on Y axis, with a wider matrix Y-axis margin so 14-char model names do not clip.
     expect(svg.textContent).toContain("claude-sonnet…");
     expect(svg.textContent).not.toContain("claude-sonnet-4-very-long-name");
+    expect(maxRect?.getAttribute("x")).toBe("116");
+    expect(svg.querySelector('text[text-anchor="end"]')?.getAttribute("x")).toBe("108");
     // Null legend swatch appears when matrix contains null.
     expect(screen.getByText("Null")).toBeInTheDocument();
 

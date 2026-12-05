@@ -63,7 +63,8 @@ const NS_PER_MS = 1_000_000;
 const MAX_BUCKETS = 10_000;
 const DEFAULT_WIDTH = 520;
 const DEFAULT_HEIGHT = 220;
-const Y_AXIS_WIDTH = 76;
+const Y_AXIS_WIDTH_DISTRIBUTION = 76;
+const Y_AXIS_WIDTH_MATRIX = 116;
 const RIGHT_MARGIN = 24;
 const TOP_MARGIN = 8;
 const X_AXIS_HEIGHT = 24;
@@ -350,6 +351,7 @@ function resolveColFromPointer(
   clientX: number,
   svgEl: SVGSVGElement | null,
   groupEl: HTMLDivElement | null,
+  yAxisWidth: number,
   plotWidth: number,
   numCols: number,
 ): number | undefined {
@@ -367,7 +369,7 @@ function resolveColFromPointer(
       ? svgEl.getBoundingClientRect()
       : groupEl?.getBoundingClientRect();
   if (rect && rect.width > 0 && plotWidth > 0 && numCols > 0) {
-    const ratio = (clientX - rect.left - Y_AXIS_WIDTH) / plotWidth;
+    const ratio = (clientX - rect.left - yAxisWidth) / plotWidth;
     const idx = Math.floor(ratio * numCols);
     return Math.max(0, Math.min(numCols - 1, idx));
   }
@@ -474,7 +476,8 @@ export function WidgetHeatmap(props: WidgetHeatmapProps) {
 
   const svgWidth = size?.width ?? DEFAULT_WIDTH;
   const svgHeight = size?.height ?? DEFAULT_HEIGHT;
-  const plotWidth = Math.max(40, svgWidth - Y_AXIS_WIDTH - RIGHT_MARGIN);
+  const yAxisWidth = mode === "matrix" ? Y_AXIS_WIDTH_MATRIX : Y_AXIS_WIDTH_DISTRIBUTION;
+  const plotWidth = Math.max(40, svgWidth - yAxisWidth - RIGHT_MARGIN);
   const plotHeight = Math.max(40, svgHeight - TOP_MARGIN - X_AXIS_HEIGHT);
 
   const gapX = numCols > 1 && plotWidth > numCols * 3 ? CELL_GAP : 0;
@@ -485,7 +488,7 @@ export function WidgetHeatmap(props: WidgetHeatmapProps) {
   const labelStep =
     mode === "distribution" && rowPitch < 14 ? Math.ceil(14 / Math.max(1, rowPitch)) : 1;
 
-  const colX = (colIdx: number) => Y_AXIS_WIDTH + colIdx * (cellW + gapX);
+  const colX = (colIdx: number) => yAxisWidth + colIdx * (cellW + gapX);
   const rowY = (rowIdx: number) => TOP_MARGIN + rowIdx * (cellH + gapY);
 
   const timeIndex = new Map<number, number>();
@@ -548,6 +551,7 @@ export function WidgetHeatmap(props: WidgetHeatmapProps) {
       event.clientX,
       svgRef.current,
       groupRef.current,
+      yAxisWidth,
       plotWidth,
       numCols,
     );
@@ -571,6 +575,7 @@ export function WidgetHeatmap(props: WidgetHeatmapProps) {
         event.clientX,
         svgRef.current,
         groupRef.current,
+        yAxisWidth,
         plotWidth,
         numCols,
       );
@@ -605,6 +610,7 @@ export function WidgetHeatmap(props: WidgetHeatmapProps) {
       event.clientX,
       svgRef.current,
       groupRef.current,
+      yAxisWidth,
       plotWidth,
       numCols,
     );
@@ -778,7 +784,7 @@ export function WidgetHeatmap(props: WidgetHeatmapProps) {
               return (
                 <text
                   key={yRow.key}
-                  x={Y_AXIS_WIDTH - 8}
+                  x={yAxisWidth - 8}
                   y={rowY(rowIdx) + cellH / 2}
                   textAnchor="end"
                   dominantBaseline="central"
