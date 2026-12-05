@@ -13,7 +13,7 @@ use std::fmt;
 use std::ops::Range;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::task::Poll;
+use std::task::{Context, Poll};
 
 use bytes::Bytes;
 
@@ -657,15 +657,128 @@ async fn fetch_ranges_for_target(
 }
 
 type PackOpenResult = ([u8; 16], Option<OpenedPackToc>);
+type OwnedPackOpenFuture = BoxFuture<'static, Result<Option<OpenedPackToc>, FormatError>>;
+
+/// In-flight speculative external pack opens owned by an async scan or take driver.
+/// Manual privacy-safe `fmt::Debug` (logs only `in_flight_len`).
+#[derive(Default)]
+struct PendingPrefetches {
+    in_flight: Vec<([u8; 16], OwnedPackOpenFuture)>,
+}
+
+impl fmt::Debug for PendingPrefetches {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PendingPrefetches")
+            .field("in_flight_len", &self.in_flight.len())
+            .finish()
+    }
+}
+
+impl PendingPrefetches {
+    fn contains(&self, pack_id: [u8; 16]) -> bool {
+        self.in_flight.iter().any(|(id, _)| *id == pack_id)
+    }
+
+    fn take(&mut self, pack_id: [u8; 16]) -> Option<OwnedPackOpenFuture> {
+        let pos = self.in_flight.iter().position(|(id, _)| *id == pack_id)?;
+        Some(self.in_flight.swap_remove(pos).1)
+    }
+
+    /// Polls every in-flight speculative open once without blocking. Completed (or failed)
+    /// futures are dropped; successful opens have already inserted into `AsyncPackCache`.
+    fn poll_nonblocking(&mut self, cx: &mut Context<'_>) {
+        self.in_flight
+            .retain_mut(|(_, fut)| fut.as_mut().poll(cx).is_pending());
+    }
+
+    fn clear(&mut self) {
+        self.in_flight.clear();
+    }
+}
+
+fn spawn_open_pack_owned(
+    pack_id: [u8; 16],
+    relative_path: String,
+    packs: Arc<dyn AsyncPackResolver>,
+    pack_cache: Arc<AsyncPackCache>,
+    meta: Option<Arc<CetraFileMeta>>,
+) -> OwnedPackOpenFuture {
+    Box::pin(async move {
+        open_pack_async(
+            pack_id,
+            &relative_path,
+            Some(packs.as_ref()),
+            pack_cache.as_ref(),
+            meta.as_deref(),
+            None,
+        )
+        .await
+    })
+}
+
+/// Awaits an adopted speculative pack-open future while checking `cancel` on every poll.
+/// Returns `Err(FormatError::Cancelled)` if cancelled (never retried), `Ok(Ok(opened))` on
+/// success, or `Ok(Err(speculative_err))` so the caller can fall back to a fresh open.
+async fn await_cancellable_pack_open(
+    mut fut: OwnedPackOpenFuture,
+    cancel: Option<&Arc<dyn CancelFlag>>,
+) -> Result<Result<Option<OpenedPackToc>, FormatError>, FormatError> {
+    std::future::poll_fn(move |cx| {
+        if cancel.is_some_and(|flag| flag.is_cancelled()) {
+            return Poll::Ready(Err(FormatError::Cancelled));
+        }
+        match fut.as_mut().poll(cx) {
+            Poll::Ready(res) => {
+                if cancel.is_some_and(|flag| flag.is_cancelled()) {
+                    return Poll::Ready(Err(FormatError::Cancelled));
+                }
+                Poll::Ready(Ok(res))
+            }
+            Poll::Pending => Poll::Pending,
+        }
+    })
+    .await
+}
+
+/// Returns a cached pack TOC if available, adopts any matching in-flight speculative open (falling
+/// back to a fresh open on speculative non-cancellation errors), or opens the pack directly.
+async fn open_or_adopt_pack_async(
+    req: &PackOpenRequest,
+    adopted: Option<OwnedPackOpenFuture>,
+    packs: Option<&dyn AsyncPackResolver>,
+    pack_cache: &AsyncPackCache,
+    meta: Option<&CetraFileMeta>,
+    cancel: Option<&Arc<dyn CancelFlag>>,
+) -> Result<Option<OpenedPackToc>, FormatError> {
+    if let Some(opened) = cached_opened(pack_cache, req.pack_id) {
+        return Ok(Some(opened));
+    }
+    if let Some(fut) = adopted {
+        match await_cancellable_pack_open(fut, cancel).await? {
+            Ok(opened) => return Ok(opened),
+            Err(_speculative_err) => {}
+        }
+    }
+    open_pack_async(
+        req.pack_id,
+        &req.relative_path,
+        packs,
+        pack_cache,
+        meta,
+        cancel,
+    )
+    .await
+}
 
 /// Opens every pack in `packs_to_open` (concurrently up to [`DEFAULT_ASYNC_IO_CONCURRENCY`] when
-/// `packs_to_open.len() > 1`), preserving exact input order. Missing packs map to `Ok(None)` and
-/// do not abort sibling opens; other errors fail fast.
+/// `packs_to_open.len() > 1`), adopting matching in-flight prefetches and preserving exact input
+/// order. Missing packs map to `Ok(None)` and do not abort sibling opens; other errors fail fast.
 async fn open_packs_async<'a>(
     packs_to_open: &'a [PackOpenRequest],
     packs: Option<&'a dyn AsyncPackResolver>,
     pack_cache: &'a AsyncPackCache,
     meta: Option<&'a CetraFileMeta>,
+    pending_prefetches: &mut PendingPrefetches,
     cancel: Option<&'a Arc<dyn CancelFlag>>,
 ) -> Result<Vec<PackOpenResult>, FormatError> {
     check_cancel(cancel)?;
@@ -674,31 +787,23 @@ async fn open_packs_async<'a>(
     }
     if packs_to_open.len() == 1 {
         let req = &packs_to_open[0];
-        let opened = open_pack_async(
-            req.pack_id,
-            &req.relative_path,
-            packs,
-            pack_cache,
-            meta,
-            cancel,
-        )
-        .await?;
+        let adopted = pending_prefetches.take(req.pack_id);
+        let opened =
+            open_or_adopt_pack_async(req, adopted, packs, pack_cache, meta, cancel).await?;
         return Ok(vec![(req.pack_id, opened)]);
     }
-    let tasks: Vec<_> = packs_to_open
+    let items: Vec<(&'a PackOpenRequest, Option<OwnedPackOpenFuture>)> = packs_to_open
         .iter()
-        .map(|req| {
+        .map(|req| (req, pending_prefetches.take(req.pack_id)))
+        .collect();
+    let tasks: Vec<_> = items
+        .into_iter()
+        .map(|(req, adopted)| {
             move || -> BoxFuture<'a, Result<PackOpenResult, FormatError>> {
                 Box::pin(async move {
-                    let opened = open_pack_async(
-                        req.pack_id,
-                        &req.relative_path,
-                        packs,
-                        pack_cache,
-                        meta,
-                        cancel,
-                    )
-                    .await?;
+                    let opened =
+                        open_or_adopt_pack_async(req, adopted, packs, pack_cache, meta, cancel)
+                            .await?;
                     Ok((req.pack_id, opened))
                 })
             }
@@ -737,73 +842,67 @@ async fn fetch_all_targets<'a>(
     run_bounded_concurrent(tasks, DEFAULT_ASYNC_IO_CONCURRENCY, cancel).await
 }
 
-/// Runs the requested ranges together with speculative opens of `prefetch_packs`. A prefetch
-/// failure is ignored (it is only a hint). The request's own failure is returned, and it drops
-/// the remaining prefetches. A successful request waits for the prefetches to finish, so every
-/// verified pack is cached before the next step.
+/// Runs the requested ranges while driving speculative opens of `prefetch_packs` non-blockingly.
+/// When the range request completes, still-pending prefetches remain in `pending_prefetches` so
+/// they never stall `.cetra` completion and can be adopted on a subsequent `NeedPackOpen`.
+/// Cancellation or range failure clears `pending_prefetches`.
+#[allow(clippy::too_many_arguments)]
 async fn fetch_ranges_and_prefetch<'a>(
     reader: &'a dyn AsyncRangeReader,
-    packs: Option<&'a dyn AsyncPackResolver>,
-    pack_cache: &'a AsyncPackCache,
-    meta: Option<&'a CetraFileMeta>,
+    packs: Option<&'a Arc<dyn AsyncPackResolver>>,
+    pack_cache: &'a Arc<AsyncPackCache>,
+    meta: Option<&'a Arc<CetraFileMeta>>,
     requests: &'a [TargetRangeRequest],
     prefetch_packs: Vec<PackOpenRequest>,
+    pending_prefetches: &mut PendingPrefetches,
     cancel: Option<&'a Arc<dyn CancelFlag>>,
 ) -> Result<TargetRangeResponses, FormatError> {
-    check_cancel(cancel)?;
-    let Some(packs) = packs else {
-        return fetch_all_targets(reader, pack_cache, requests, cancel).await;
-    };
-    let mut uncached: Vec<PackOpenRequest> = Vec::new();
-    for req in prefetch_packs {
-        if !is_cached(pack_cache, req.pack_id) && !uncached.iter().any(|r| r.pack_id == req.pack_id)
-        {
-            uncached.push(req);
+    if check_cancel(cancel).is_err() {
+        pending_prefetches.clear();
+        return Err(FormatError::Cancelled);
+    }
+    if let Some(packs) = packs {
+        for req in prefetch_packs {
+            if !is_cached(pack_cache, req.pack_id) && !pending_prefetches.contains(req.pack_id) {
+                pending_prefetches.in_flight.push((
+                    req.pack_id,
+                    spawn_open_pack_owned(
+                        req.pack_id,
+                        req.relative_path,
+                        Arc::clone(packs),
+                        Arc::clone(pack_cache),
+                        meta.map(Arc::clone),
+                    ),
+                ));
+            }
         }
     }
-    if uncached.is_empty() {
+    if pending_prefetches.in_flight.is_empty() {
         return fetch_all_targets(reader, pack_cache, requests, cancel).await;
     }
 
     let mut range_fut: BoxFuture<'a, Result<TargetRangeResponses, FormatError>> =
         Box::pin(fetch_all_targets(reader, pack_cache, requests, cancel));
-    let mut prefetch_futs: Vec<BoxFuture<'a, ()>> = uncached
-        .into_iter()
-        .map(|req| -> BoxFuture<'a, ()> {
-            Box::pin(async move {
-                // Prefetch errors are ignored: the machine asks for the pack again if it needs it.
-                let _ = open_pack_async(
-                    req.pack_id,
-                    &req.relative_path,
-                    Some(packs),
-                    pack_cache,
-                    meta,
-                    cancel,
-                )
-                .await;
-            })
-        })
-        .collect();
 
-    let mut range_out: Option<Vec<(IoTarget, Vec<Bytes>)>> = None;
     std::future::poll_fn(move |cx| {
         if cancel.is_some_and(|flag| flag.is_cancelled()) {
+            pending_prefetches.clear();
             return Poll::Ready(Err(FormatError::Cancelled));
         }
-        if range_out.is_none() {
-            match range_fut.as_mut().poll(cx) {
-                Poll::Ready(Ok(responses)) => range_out = Some(responses),
-                Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
-                Poll::Pending => {}
+        match range_fut.as_mut().poll(cx) {
+            Poll::Ready(Ok(responses)) => {
+                pending_prefetches.poll_nonblocking(cx);
+                Poll::Ready(Ok(responses))
+            }
+            Poll::Ready(Err(err)) => {
+                pending_prefetches.clear();
+                Poll::Ready(Err(err))
+            }
+            Poll::Pending => {
+                pending_prefetches.poll_nonblocking(cx);
+                Poll::Pending
             }
         }
-        prefetch_futs.retain_mut(|fut| fut.as_mut().poll(cx).is_pending());
-        if prefetch_futs.is_empty()
-            && let Some(responses) = range_out.take()
-        {
-            return Poll::Ready(Ok(responses));
-        }
-        Poll::Pending
     })
     .await
 }
@@ -819,16 +918,25 @@ enum Fulfilled {
 /// machine.
 async fn fulfill(
     reader: &dyn AsyncRangeReader,
-    packs: Option<&dyn AsyncPackResolver>,
-    pack_cache: &AsyncPackCache,
-    meta: Option<&CetraFileMeta>,
+    packs: Option<&Arc<dyn AsyncPackResolver>>,
+    pack_cache: &Arc<AsyncPackCache>,
+    meta: Option<&Arc<CetraFileMeta>>,
+    pending_prefetches: &mut PendingPrefetches,
     cancel: Option<&Arc<dyn CancelFlag>>,
     step: ScanStep,
 ) -> Result<Fulfilled, FormatError> {
     match step {
         ScanStep::NeedPackOpen { packs: to_open } => {
             check_cancel(cancel)?;
-            let opened = open_packs_async(&to_open, packs, pack_cache, meta, cancel).await?;
+            let opened = open_packs_async(
+                &to_open,
+                packs.map(|p| p.as_ref()),
+                pack_cache,
+                meta.map(|m| m.as_ref()),
+                pending_prefetches,
+                cancel,
+            )
+            .await?;
             check_cancel(cancel)?;
             Ok(Fulfilled::PackOpens(opened))
         }
@@ -844,6 +952,7 @@ async fn fulfill(
                 meta,
                 &requests,
                 prefetch_packs,
+                pending_prefetches,
                 cancel,
             )
             .await?;
@@ -997,6 +1106,7 @@ impl AsyncCetraReader {
             reader: Arc::clone(&self.reader),
             packs: self.packs.clone(),
             pack_cache: Arc::clone(&self.pack_cache),
+            pending_prefetches: PendingPrefetches::default(),
             failed: false,
         })
     }
@@ -1041,6 +1151,7 @@ impl AsyncCetraReader {
             row_ids,
             req,
         )?);
+        let mut pending_prefetches = PendingPrefetches::default();
         let mut out = Vec::new();
         loop {
             match machine.poll(cancel, budget.as_deref_mut().map(as_sync_budget))? {
@@ -1049,9 +1160,10 @@ impl AsyncCetraReader {
                 step => {
                     let fulfilled = fulfill(
                         self.reader.as_ref(),
-                        self.packs.as_deref(),
+                        self.packs.as_ref(),
                         &self.pack_cache,
                         Some(&self.meta),
+                        &mut pending_prefetches,
                         cancel,
                         step,
                     )
@@ -1068,12 +1180,13 @@ impl AsyncCetraReader {
 
 /// Streaming asynchronous scan cursor yielding one materialized [`DecodedBatch`] at a time.
 /// Sticky-failed on any error (subsequent polls return `FormatError::Corrupt { reason: "async scan stream polled after failure" }`).
-/// Manual privacy-safe `fmt::Debug` (logs `machine`, `has_pack_resolver`, and `failed` only).
+/// Manual privacy-safe `fmt::Debug` (logs `machine`, `has_pack_resolver`, `pending_prefetches`, and `failed` only).
 pub struct AsyncCetraScanStream {
     machine: Box<ScanMachine>,
     reader: Arc<dyn AsyncRangeReader>,
     packs: Option<Arc<dyn AsyncPackResolver>>,
     pack_cache: Arc<AsyncPackCache>,
+    pending_prefetches: PendingPrefetches,
     failed: bool,
 }
 
@@ -1082,6 +1195,7 @@ impl fmt::Debug for AsyncCetraScanStream {
         f.debug_struct("AsyncCetraScanStream")
             .field("machine", &self.machine)
             .field("has_pack_resolver", &self.packs.is_some())
+            .field("pending_prefetches", &self.pending_prefetches)
             .field("failed", &self.failed)
             .finish()
     }
@@ -1120,18 +1234,25 @@ impl AsyncCetraScanStream {
         let step = advance(
             &mut self.machine,
             self.reader.as_ref(),
-            self.packs.as_deref(),
+            self.packs.as_ref(),
             &self.pack_cache,
+            &mut self.pending_prefetches,
             cancel,
             guard.budget(),
         )
         .await;
         match step {
-            Ok(next) => {
+            Ok(Some(next)) => {
                 guard.disarm();
-                Ok(next)
+                Ok(Some(next))
+            }
+            Ok(None) => {
+                self.pending_prefetches.clear();
+                guard.disarm();
+                Ok(None)
             }
             Err(err) => {
+                self.pending_prefetches.clear();
                 guard.poison();
                 Err(err)
             }
@@ -1144,8 +1265,9 @@ impl AsyncCetraScanStream {
 async fn advance(
     machine: &mut ScanMachine,
     reader: &dyn AsyncRangeReader,
-    packs: Option<&dyn AsyncPackResolver>,
-    pack_cache: &AsyncPackCache,
+    packs: Option<&Arc<dyn AsyncPackResolver>>,
+    pack_cache: &Arc<AsyncPackCache>,
+    pending_prefetches: &mut PendingPrefetches,
     cancel: Option<&Arc<dyn CancelFlag>>,
     mut budget: Option<&mut AsyncMemoryBudget<'_>>,
 ) -> Result<Option<(DecodedBatch, Vec<u64>)>, FormatError> {
@@ -1161,6 +1283,7 @@ async fn advance(
                     packs,
                     pack_cache,
                     Some(machine.meta()),
+                    pending_prefetches,
                     cancel,
                     step,
                 )
@@ -1275,7 +1398,8 @@ mod tests {
         let mut packs = AsyncInMemoryPackResolver::new();
         // An unparseable pack: its bytes are not a `.ctpk` at all, so `PackOpenMachine` fails.
         packs.insert_bytes([3; 16], Bytes::from_static(b"not a pack"));
-        let cache = AsyncPackCache::new();
+        let packs: Arc<dyn AsyncPackResolver> = Arc::new(packs);
+        let cache = Arc::new(AsyncPackCache::new());
         let prefetch = vec![
             PackOpenRequest {
                 pack_id: [4; 16],
@@ -1290,10 +1414,19 @@ mod tests {
             target: IoTarget::Cetra,
             ranges: std::slice::from_ref(&(1..3)).to_vec(),
         }];
-        let responses =
-            fetch_ranges_and_prefetch(&reader, Some(&packs), &cache, None, &reqs, prefetch, None)
-                .await
-                .unwrap();
+        let mut pending = PendingPrefetches::default();
+        let responses = fetch_ranges_and_prefetch(
+            &reader,
+            Some(&packs),
+            &cache,
+            None,
+            &reqs,
+            prefetch,
+            &mut pending,
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(responses.len(), 1);
         assert_eq!(responses[0].0, IoTarget::Cetra);
         assert_eq!(&responses[0].1[0][..], b"12");
@@ -1306,8 +1439,8 @@ mod tests {
             inner: AsyncSliceReader::new(Bytes::from_static(b"0123456789")),
             reads: AtomicUsize::new(0),
         };
-        let packs = AsyncInMemoryPackResolver::new();
-        let cache = AsyncPackCache::new();
+        let packs: Arc<dyn AsyncPackResolver> = Arc::new(AsyncInMemoryPackResolver::new());
+        let cache = Arc::new(AsyncPackCache::new());
         let flag = Arc::new(AtomicCancelFlag::default());
         flag.cancel();
         let dyn_flag: Arc<dyn CancelFlag> = flag;
@@ -1319,6 +1452,7 @@ mod tests {
             target: IoTarget::Cetra,
             ranges: std::slice::from_ref(&(1..3)).to_vec(),
         }];
+        let mut pending = PendingPrefetches::default();
         let err = fetch_ranges_and_prefetch(
             &reader,
             Some(&packs),
@@ -1326,6 +1460,7 @@ mod tests {
             None,
             &reqs,
             prefetch,
+            &mut pending,
             Some(&dyn_flag),
         )
         .await
@@ -1348,7 +1483,7 @@ mod tests {
     impl Future for YieldN {
         type Output = ();
 
-        fn poll(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<()> {
+        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
             if self.0 == 0 {
                 Poll::Ready(())
             } else {
@@ -1393,11 +1528,13 @@ mod tests {
                 yields: 1,
             }),
         );
-        let cache = AsyncPackCache::new();
+        let packs: Arc<dyn AsyncPackResolver> = Arc::new(packs);
+        let cache = Arc::new(AsyncPackCache::new());
         let reqs = [TargetRangeRequest {
             target: IoTarget::Cetra,
             ranges: std::slice::from_ref(&(1..3)).to_vec(),
         }];
+        let mut pending = PendingPrefetches::default();
         let responses = fetch_ranges_and_prefetch(
             &reader,
             Some(&packs),
@@ -1408,6 +1545,7 @@ mod tests {
                 pack_id: [3; 16],
                 relative_path: "bad.ctpk".to_owned(),
             }],
+            &mut pending,
             None,
         )
         .await
@@ -1438,11 +1576,24 @@ mod tests {
         }
 
         pub(super) fn fixture(external_pack: Option<[u8; 16]>) -> Fixture {
-            fixture_with(external_pack, false)
+            fixture_with_blooms(external_pack, false, true)
         }
 
         /// [`fixture`]; with `mixed`, every 16th row holds a short (inline) input.
         pub(super) fn fixture_with(external_pack: Option<[u8; 16]>, mixed: bool) -> Fixture {
+            fixture_with_blooms(external_pack, mixed, true)
+        }
+
+        /// [`fixture`] without bloom filters so `IdLookup` enters `Point` wave without bloom pruning.
+        pub(super) fn fixture_no_bloom(external_pack: [u8; 16]) -> Fixture {
+            fixture_with_blooms(Some(external_pack), false, false)
+        }
+
+        fn fixture_with_blooms(
+            external_pack: Option<[u8; 16]>,
+            mixed: bool,
+            blooms: bool,
+        ) -> Fixture {
             let n = 300usize;
             let schema = FormatSchema::try_new_arc(vec![
                 FormatField::new("start_time", PhysicalType::timestamp_utc(), false),
@@ -1532,6 +1683,10 @@ mod tests {
             opts.sort_cols = vec![0];
             opts.row_group_size = 96;
             opts.mini_block_size = 32;
+            if !blooms {
+                opts.bloom_cols.clear();
+                opts.hot_bloom_col = None;
+            }
             match external_pack {
                 None => {
                     opts.pack_mode = PackMode::Embedded(EmbeddedPackOptions::default());
@@ -1624,7 +1779,8 @@ mod tests {
 
     #[cfg(feature = "write")]
     use write_fixtures::{
-        PACK_ID, async_file, async_packs, fixture, fixture_with, rows, sync_reader,
+        PACK_ID, async_file, async_packs, fixture, fixture_no_bloom, fixture_with, rows,
+        sync_reader,
     };
 
     #[cfg(feature = "write")]
@@ -1872,12 +2028,14 @@ mod tests {
         let fx = fixture(Some(PACK_ID));
         let mut packs = AsyncInMemoryPackResolver::new();
         packs.insert_bytes(PACK_ID, fx.pack.as_ref().unwrap().1.clone());
-        let cache = AsyncPackCache::new();
+        let packs: Arc<dyn AsyncPackResolver> = Arc::new(packs);
+        let cache = Arc::new(AsyncPackCache::new());
         let reader = AsyncSliceReader::new(fx.bytes.clone());
         let reqs = [TargetRangeRequest {
             target: IoTarget::Cetra,
             ranges: std::slice::from_ref(&(0..4)).to_vec(),
         }];
+        let mut pending = PendingPrefetches::default();
         let responses = fetch_ranges_and_prefetch(
             &reader,
             Some(&packs),
@@ -1888,6 +2046,7 @@ mod tests {
                 pack_id: PACK_ID,
                 relative_path: "x.ctpk".to_owned(),
             }],
+            &mut pending,
             None,
         )
         .await
@@ -2049,12 +2208,14 @@ mod tests {
         let wrong_id = [9; 16];
         let mut packs = AsyncInMemoryPackResolver::new();
         packs.insert_bytes(wrong_id, pack_bytes);
+        let packs: Arc<dyn AsyncPackResolver> = Arc::new(packs);
         let reader = AsyncSliceReader::new(fx.bytes.clone());
-        let cache = AsyncPackCache::new();
+        let cache = Arc::new(AsyncPackCache::new());
         let reqs = [TargetRangeRequest {
             target: IoTarget::Cetra,
             ranges: std::slice::from_ref(&(1..3)).to_vec(),
         }];
+        let mut pending = PendingPrefetches::default();
         let responses = fetch_ranges_and_prefetch(
             &reader,
             Some(&packs),
@@ -2065,6 +2226,7 @@ mod tests {
                 pack_id: wrong_id,
                 relative_path: "wrong.ctpk".to_owned(),
             }],
+            &mut pending,
             None,
         )
         .await
@@ -2073,8 +2235,9 @@ mod tests {
         assert!(cache.is_empty());
     }
 
-    /// The prefetch and the range read both return `Pending` before completing. The call must not
-    /// return until the prefetched pack is cached, and the range bytes must be correct.
+    /// The prefetch and the range read both yield `Pending` before completing; while the range read
+    /// yields more times than the prefetch, both make progress across shared polls without blocking
+    /// on slower prefetches, so the pack is cached when the range read finishes.
     #[cfg(feature = "write")]
     #[tokio::test]
     async fn range_read_and_prefetch_that_yield_are_both_awaited() {
@@ -2088,15 +2251,17 @@ mod tests {
                 yields: 1,
             }),
         );
+        let packs: Arc<dyn AsyncPackResolver> = Arc::new(packs);
         let reader = YieldingReader {
             inner: AsyncSliceReader::new(fx.bytes.clone()),
             yields: 3,
         };
-        let cache = AsyncPackCache::new();
+        let cache = Arc::new(AsyncPackCache::new());
         let reqs = [TargetRangeRequest {
             target: IoTarget::Cetra,
             ranges: vec![1..3, 10..12],
         }];
+        let mut pending = PendingPrefetches::default();
         let responses = fetch_ranges_and_prefetch(
             &reader,
             Some(&packs),
@@ -2107,6 +2272,7 @@ mod tests {
                 pack_id: PACK_ID,
                 relative_path: "p.ctpk".to_owned(),
             }],
+            &mut pending,
             None,
         )
         .await
@@ -3001,18 +3167,27 @@ mod tests {
         }
         let in_flight = Arc::new(AtomicUsize::new(0));
         let peak_in_flight = Arc::new(AtomicUsize::new(0));
-        let resolver = ConcurrentPackResolver {
+        let resolver: Arc<dyn AsyncPackResolver> = Arc::new(ConcurrentPackResolver {
             inner,
             in_flight: Arc::clone(&in_flight),
             peak_in_flight: Arc::clone(&peak_in_flight),
             yields: 1,
-        };
+        });
         let reader = AsyncSliceReader::new(Bytes::new());
-        let cache = AsyncPackCache::new();
+        let cache = Arc::new(AsyncPackCache::new());
+        let mut pending = PendingPrefetches::default();
         let step = ScanStep::NeedPackOpen { packs: requests };
-        let fulfilled = fulfill(&reader, Some(&resolver), &cache, None, None, step)
-            .await
-            .unwrap();
+        let fulfilled = fulfill(
+            &reader,
+            Some(&resolver),
+            &cache,
+            None,
+            &mut pending,
+            None,
+            step,
+        )
+        .await
+        .unwrap();
         let Fulfilled::PackOpens(opened) = fulfilled else {
             panic!("expected Fulfilled::PackOpens");
         };
@@ -3079,7 +3254,8 @@ mod tests {
             },
         ];
         let cache = AsyncPackCache::new();
-        let opened = open_packs_async(&reqs, Some(&packs), &cache, None, None)
+        let mut pending = PendingPrefetches::default();
+        let opened = open_packs_async(&reqs, Some(&packs), &cache, None, &mut pending, None)
             .await
             .unwrap();
         assert_eq!(opened.len(), 3);
@@ -3132,7 +3308,9 @@ mod tests {
             }),
         );
 
-        let cache = AsyncPackCache::new();
+        let packs: Arc<dyn AsyncPackResolver> = Arc::new(packs);
+        let cache = Arc::new(AsyncPackCache::new());
+        let mut pending = PendingPrefetches::default();
         let open_reqs = vec![
             PackOpenRequest {
                 pack_id: p0,
@@ -3143,9 +3321,16 @@ mod tests {
                 relative_path: "p1.ctpk".to_owned(),
             },
         ];
-        open_packs_async(&open_reqs, Some(&packs), &cache, None, None)
-            .await
-            .unwrap();
+        open_packs_async(
+            &open_reqs,
+            Some(packs.as_ref()),
+            &cache,
+            None,
+            &mut pending,
+            None,
+        )
+        .await
+        .unwrap();
         peak_in_flight.store(0, Ordering::SeqCst);
 
         let reqs = vec![
@@ -3169,6 +3354,7 @@ mod tests {
             None,
             &reqs,
             Vec::new(),
+            &mut pending,
             None,
         )
         .await
@@ -3201,7 +3387,7 @@ mod tests {
         impl Future for PendingTrackedFuture {
             type Output = Result<(), FormatError>;
 
-            fn poll(self: Pin<&mut Self>, _cx: &mut std::task::Context<'_>) -> Poll<Self::Output> {
+            fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
                 self.polls.fetch_add(1, Ordering::SeqCst);
                 Poll::Pending
             }
@@ -3249,5 +3435,420 @@ mod tests {
             2,
             "active futures must be dropped immediately on cancel"
         );
+    }
+
+    #[cfg(feature = "write")]
+    struct PendingGate {
+        released: AtomicBool,
+        waker: Mutex<Option<std::task::Waker>>,
+    }
+
+    #[cfg(feature = "write")]
+    impl PendingGate {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                released: AtomicBool::new(false),
+                waker: Mutex::new(None),
+            })
+        }
+
+        fn release(&self) {
+            self.released.store(true, Ordering::SeqCst);
+            if let Some(waker) = self.waker.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                waker.wake();
+            }
+        }
+
+        async fn wait(&self) {
+            std::future::poll_fn(|cx| {
+                if self.released.load(Ordering::SeqCst) {
+                    Poll::Ready(())
+                } else {
+                    *self.waker.lock().unwrap_or_else(|p| p.into_inner()) =
+                        Some(cx.waker().clone());
+                    if self.released.load(Ordering::SeqCst) {
+                        Poll::Ready(())
+                    } else {
+                        Poll::Pending
+                    }
+                }
+            })
+            .await;
+        }
+    }
+
+    #[cfg(feature = "write")]
+    struct GatedPackResolver {
+        inner: AsyncInMemoryPackResolver,
+        gate: Arc<PendingGate>,
+        open_pack_calls: AtomicUsize,
+        fail_first_attempt: bool,
+    }
+
+    #[cfg(feature = "write")]
+    impl AsyncPackResolver for GatedPackResolver {
+        fn open_pack<'a>(
+            &'a self,
+            pack_id: [u8; 16],
+            relative_path: &'a str,
+        ) -> BoxFuture<'a, Result<Arc<dyn AsyncRangeReader>, FormatError>> {
+            let attempt = self.open_pack_calls.fetch_add(1, Ordering::SeqCst) + 1;
+            Box::pin(async move {
+                if attempt == 1 || !self.fail_first_attempt {
+                    self.gate.wait().await;
+                }
+                if self.fail_first_attempt && attempt == 1 {
+                    return Err(FormatError::Store {
+                        reason: "transient speculative pack open error",
+                    });
+                }
+                self.inner.open_pack(pack_id, relative_path).await
+            })
+        }
+    }
+
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn slow_speculative_prefetch_does_not_block_range_read_return() {
+        let fx = fixture(Some(PACK_ID));
+        let mut inner = AsyncInMemoryPackResolver::new();
+        inner.insert_bytes(PACK_ID, fx.pack.as_ref().unwrap().1.clone());
+        let gate = PendingGate::new();
+        let packs: Arc<dyn AsyncPackResolver> = Arc::new(GatedPackResolver {
+            inner,
+            gate,
+            open_pack_calls: AtomicUsize::new(0),
+            fail_first_attempt: false,
+        });
+        let reader = AsyncSliceReader::new(fx.bytes.clone());
+        let cache = Arc::new(AsyncPackCache::new());
+        let reqs = [TargetRangeRequest {
+            target: IoTarget::Cetra,
+            ranges: std::slice::from_ref(&(0..4)).to_vec(),
+        }];
+        let mut pending = PendingPrefetches::default();
+        let fut = fetch_ranges_and_prefetch(
+            &reader,
+            Some(&packs),
+            &cache,
+            None,
+            &reqs,
+            vec![PackOpenRequest {
+                pack_id: PACK_ID,
+                relative_path: "x.ctpk".to_owned(),
+            }],
+            &mut pending,
+            None,
+        );
+        #[cfg(not(target_arch = "wasm32"))]
+        assert_send(fut);
+
+        let mut pending = PendingPrefetches::default();
+        let responses = fetch_ranges_and_prefetch(
+            &reader,
+            Some(&packs),
+            &cache,
+            None,
+            &reqs,
+            vec![PackOpenRequest {
+                pack_id: PACK_ID,
+                relative_path: "x.ctpk".to_owned(),
+            }],
+            &mut pending,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(responses.len(), 1);
+        assert_eq!(&responses[0].1[0][..], &fx.bytes[0..4]);
+        assert_eq!(pending.in_flight.len(), 1);
+        assert!(cache.is_empty());
+    }
+
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn need_pack_open_adopts_in_flight_prefetch_without_duplicate_open() {
+        let fx = fixture(Some(PACK_ID));
+        let mut inner = AsyncInMemoryPackResolver::new();
+        inner.insert_bytes(PACK_ID, fx.pack.as_ref().unwrap().1.clone());
+        let gate = PendingGate::new();
+        let resolver = Arc::new(GatedPackResolver {
+            inner,
+            gate: Arc::clone(&gate),
+            open_pack_calls: AtomicUsize::new(0),
+            fail_first_attempt: false,
+        });
+        let packs: Arc<dyn AsyncPackResolver> = Arc::clone(&resolver) as Arc<dyn AsyncPackResolver>;
+        let reader = AsyncSliceReader::new(fx.bytes.clone());
+        let cache = Arc::new(AsyncPackCache::new());
+        let reqs = [TargetRangeRequest {
+            target: IoTarget::Cetra,
+            ranges: std::slice::from_ref(&(0..4)).to_vec(),
+        }];
+        let pack_req = PackOpenRequest {
+            pack_id: PACK_ID,
+            relative_path: "x.ctpk".to_owned(),
+        };
+        let mut pending = PendingPrefetches::default();
+        let _ = fetch_ranges_and_prefetch(
+            &reader,
+            Some(&packs),
+            &cache,
+            None,
+            &reqs,
+            vec![pack_req.clone()],
+            &mut pending,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(pending.in_flight.len(), 1);
+        assert_eq!(resolver.open_pack_calls.load(Ordering::SeqCst), 1);
+
+        let open_reqs = [pack_req];
+        let mut open_fut = std::pin::pin!(open_packs_async(
+            &open_reqs,
+            Some(packs.as_ref()),
+            &cache,
+            None,
+            &mut pending,
+            None,
+        ));
+        let mut released = false;
+        let opened = std::future::poll_fn(|cx| match open_fut.as_mut().poll(cx) {
+            Poll::Ready(res) => Poll::Ready(res),
+            Poll::Pending => {
+                if !released {
+                    released = true;
+                    gate.release();
+                }
+                Poll::Pending
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(opened.len(), 1);
+        assert_eq!(opened[0].0, PACK_ID);
+        assert!(opened[0].1.is_some());
+        assert_eq!(resolver.open_pack_calls.load(Ordering::SeqCst), 1);
+        assert!(is_cached(&cache, PACK_ID));
+    }
+
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn adopted_prefetch_failure_falls_back_cleanly_to_fresh_open() {
+        let fx = fixture(Some(PACK_ID));
+        let mut inner = AsyncInMemoryPackResolver::new();
+        inner.insert_bytes(PACK_ID, fx.pack.as_ref().unwrap().1.clone());
+        let gate = PendingGate::new();
+        let resolver = Arc::new(GatedPackResolver {
+            inner,
+            gate: Arc::clone(&gate),
+            open_pack_calls: AtomicUsize::new(0),
+            fail_first_attempt: true,
+        });
+        let packs: Arc<dyn AsyncPackResolver> = Arc::clone(&resolver) as Arc<dyn AsyncPackResolver>;
+        let reader = AsyncSliceReader::new(fx.bytes.clone());
+        let cache = Arc::new(AsyncPackCache::new());
+        let reqs = [TargetRangeRequest {
+            target: IoTarget::Cetra,
+            ranges: std::slice::from_ref(&(0..4)).to_vec(),
+        }];
+        let pack_req = PackOpenRequest {
+            pack_id: PACK_ID,
+            relative_path: "x.ctpk".to_owned(),
+        };
+        let mut pending = PendingPrefetches::default();
+        let _ = fetch_ranges_and_prefetch(
+            &reader,
+            Some(&packs),
+            &cache,
+            None,
+            &reqs,
+            vec![pack_req.clone()],
+            &mut pending,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(pending.in_flight.len(), 1);
+        assert_eq!(resolver.open_pack_calls.load(Ordering::SeqCst), 1);
+
+        let open_reqs = [pack_req];
+        let mut open_fut = std::pin::pin!(open_packs_async(
+            &open_reqs,
+            Some(packs.as_ref()),
+            &cache,
+            None,
+            &mut pending,
+            None,
+        ));
+        let mut released = false;
+        let opened = std::future::poll_fn(|cx| match open_fut.as_mut().poll(cx) {
+            Poll::Ready(res) => Poll::Ready(res),
+            Poll::Pending => {
+                if !released {
+                    released = true;
+                    gate.release();
+                }
+                Poll::Pending
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(opened.len(), 1);
+        assert_eq!(opened[0].0, PACK_ID);
+        assert!(opened[0].1.is_some());
+        assert_eq!(resolver.open_pack_calls.load(Ordering::SeqCst), 2);
+        assert!(is_cached(&cache, PACK_ID));
+    }
+
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn adopted_prefetch_respects_cancel_flag_without_retrying() {
+        for fail_first_attempt in [false, true] {
+            let fx = fixture(Some(PACK_ID));
+            let mut inner = AsyncInMemoryPackResolver::new();
+            inner.insert_bytes(PACK_ID, fx.pack.as_ref().unwrap().1.clone());
+            let gate = PendingGate::new();
+            let resolver = Arc::new(GatedPackResolver {
+                inner,
+                gate: Arc::clone(&gate),
+                open_pack_calls: AtomicUsize::new(0),
+                fail_first_attempt,
+            });
+            let packs: Arc<dyn AsyncPackResolver> =
+                Arc::clone(&resolver) as Arc<dyn AsyncPackResolver>;
+            let reader = AsyncSliceReader::new(fx.bytes.clone());
+            let cache = Arc::new(AsyncPackCache::new());
+            let reqs = [TargetRangeRequest {
+                target: IoTarget::Cetra,
+                ranges: std::slice::from_ref(&(0..4)).to_vec(),
+            }];
+            let pack_req = PackOpenRequest {
+                pack_id: PACK_ID,
+                relative_path: "x.ctpk".to_owned(),
+            };
+            let mut pending = PendingPrefetches::default();
+            let _ = fetch_ranges_and_prefetch(
+                &reader,
+                Some(&packs),
+                &cache,
+                None,
+                &reqs,
+                vec![pack_req.clone()],
+                &mut pending,
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(pending.in_flight.len(), 1);
+
+            let flag = Arc::new(AtomicCancelFlag::default());
+            let dyn_flag: Arc<dyn CancelFlag> = flag.clone();
+            let open_reqs = [pack_req];
+            let mut open_fut = std::pin::pin!(open_packs_async(
+                &open_reqs,
+                Some(packs.as_ref()),
+                &cache,
+                None,
+                &mut pending,
+                Some(&dyn_flag),
+            ));
+            let mut cancelled = false;
+            let err = std::future::poll_fn(|cx| match open_fut.as_mut().poll(cx) {
+                Poll::Ready(res) => Poll::Ready(res),
+                Poll::Pending => {
+                    if !cancelled {
+                        cancelled = true;
+                        flag.cancel();
+                        gate.release();
+                    }
+                    Poll::Pending
+                }
+            })
+            .await
+            .unwrap_err();
+            assert!(matches!(err, FormatError::Cancelled));
+            assert_eq!(resolver.open_pack_calls.load(Ordering::SeqCst), 1);
+            assert!(cache.is_empty());
+        }
+    }
+
+    #[cfg(feature = "write")]
+    #[tokio::test]
+    async fn zero_row_scan_or_cancel_drops_stalling_prefetch_immediately() {
+        // 1. 0-row Point scan: speculative pack open stalls forever, `.cetra` finishes with 0 rows
+        //    and returns `Ok(None)` immediately, dropping the stalling prefetch.
+        let fx = fixture_no_bloom(PACK_ID);
+        let mut inner = AsyncInMemoryPackResolver::new();
+        inner.insert_bytes(PACK_ID, fx.pack.as_ref().unwrap().1.clone());
+        let gate = PendingGate::new();
+        let resolver = Arc::new(GatedPackResolver {
+            inner,
+            gate,
+            open_pack_calls: AtomicUsize::new(0),
+            fail_first_attempt: false,
+        });
+        let packs: Arc<dyn AsyncPackResolver> = Arc::clone(&resolver) as Arc<dyn AsyncPackResolver>;
+        let reader =
+            AsyncCetraReader::open_with_tail_hint(async_file(&fx, true), Some(packs), Some(64))
+                .await
+                .unwrap();
+        let mut missing_trace_id = [0u8; 16];
+        missing_trace_id[8] = 1;
+        let req = ScanRequest {
+            projection: None,
+            id_lookups: vec![IdLookup {
+                column: "trace_id".to_owned(),
+                values: vec![missing_trace_id.to_vec()],
+            }],
+            ..ScanRequest::default()
+        };
+        let mut stream = reader.scan_stream(req).unwrap();
+        assert!(stream.next_batch(None, None).await.unwrap().is_none());
+        assert!(stream.pending_prefetches.in_flight.is_empty());
+        assert_eq!(resolver.open_pack_calls.load(Ordering::SeqCst), 1);
+
+        // 2. CancelFlag flips while speculative pack open is pending: cancels immediately and
+        //    clears `pending_prefetches`.
+        let fx = fixture(Some(PACK_ID));
+        let mut inner = AsyncInMemoryPackResolver::new();
+        inner.insert_bytes(PACK_ID, fx.pack.as_ref().unwrap().1.clone());
+        let gate = PendingGate::new();
+        let resolver = Arc::new(GatedPackResolver {
+            inner,
+            gate,
+            open_pack_calls: AtomicUsize::new(0),
+            fail_first_attempt: false,
+        });
+        let packs: Arc<dyn AsyncPackResolver> = Arc::clone(&resolver) as Arc<dyn AsyncPackResolver>;
+        let reader =
+            AsyncCetraReader::open_with_tail_hint(async_file(&fx, true), Some(packs), Some(64))
+                .await
+                .unwrap();
+        let mut stream = reader.scan_stream(ScanRequest::default()).unwrap();
+        let flag = Arc::new(AtomicCancelFlag::default());
+        let dyn_flag: Arc<dyn CancelFlag> = flag.clone();
+        let err = {
+            let mut next_fut = std::pin::pin!(stream.next_batch(Some(&dyn_flag), None));
+            let mut cancelled = false;
+            std::future::poll_fn(|cx| match next_fut.as_mut().poll(cx) {
+                Poll::Ready(res) => Poll::Ready(res),
+                Poll::Pending => {
+                    if !cancelled {
+                        cancelled = true;
+                        flag.cancel();
+                        cx.waker().wake_by_ref();
+                    }
+                    Poll::Pending
+                }
+            })
+            .await
+            .unwrap_err()
+        };
+        assert!(matches!(err, FormatError::Cancelled));
+        assert!(stream.pending_prefetches.in_flight.is_empty());
+        assert_eq!(resolver.open_pack_calls.load(Ordering::SeqCst), 1);
     }
 }
