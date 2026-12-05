@@ -28,9 +28,9 @@ use crate::analytics::record;
 use crate::api::common::{FieldError, Page};
 use crate::api::convert;
 use crate::api::dashboards::{
-    ChartType, CreateDashboard, Dashboard, DashboardListParams, DashboardSummary, Definition,
-    SaveOverview, UpdateDashboard, Widget, WidgetKind, WidgetQueryBody, WidgetQueryRequest,
-    WidgetQueryResponse, WidgetShape,
+    AggBody, ChartType, CreateDashboard, Dashboard, DashboardListParams, DashboardSummary,
+    Definition, SaveOverview, UpdateDashboard, Widget, WidgetKind, WidgetQueryBody,
+    WidgetQueryRequest, WidgetQueryResponse, WidgetShape, WidgetSourceBody,
 };
 use crate::api::metrics::{MetricsBucket, MetricsGroupBy};
 use crate::audit::catalog::DashboardAction;
@@ -73,6 +73,22 @@ const MAX_TITLE_CHARS: usize = 100;
 const MAX_LABEL_CHARS: usize = 60;
 /// Most groups a split chart draws (spec 04).
 const MAX_SPLIT_GROUPS: usize = 6;
+/// Measures a percentile band chart takes (spec 04).
+const MIN_BAND_MEASURES: usize = 2;
+const MAX_BAND_MEASURES: usize = 5;
+/// Groups a radar chart takes (spec 04).
+const MIN_RADAR_GROUPS: usize = 3;
+const MAX_RADAR_GROUPS: usize = 8;
+/// Most groups a donut chart draws (spec 04).
+const MAX_DONUT_GROUPS: usize = 12;
+/// Measures a treemap chart takes (spec 04).
+const MIN_TREEMAP_MEASURES: usize = 1;
+const MAX_TREEMAP_MEASURES: usize = 2;
+/// Measures a bubble chart takes (spec 04).
+const MIN_BUBBLE_MEASURES: usize = 2;
+const MAX_BUBBLE_MEASURES: usize = 3;
+/// Breakdown fields that represent lists (`tags`, `models`).
+const LIST_BREAKDOWN_FIELDS: [&str; 2] = ["tags", "models"];
 
 /// Dashboard routes (spec 09).
 pub(crate) fn routes() -> Vec<RouteDef> {
@@ -878,6 +894,29 @@ fn check_chart_type(
             "only table charts show a share",
         ));
     }
+    if chart.compare.is_some() && chart_type != ChartType::Radar {
+        errors.push(field(
+            format!("{base}.chart.compare"),
+            "only radar charts compare periods",
+        ));
+    }
+}
+
+fn is_band_agg(agg: AggBody) -> bool {
+    matches!(
+        agg,
+        AggBody::Min
+            | AggBody::P50
+            | AggBody::P75
+            | AggBody::P90
+            | AggBody::P95
+            | AggBody::P99
+            | AggBody::Max
+    )
+}
+
+fn is_list_breakdown(field: &str) -> bool {
+    LIST_BREAKDOWN_FIELDS.contains(&field)
 }
 
 /// The query's shape, its labels, and the chart-type rules that read the query.
@@ -946,7 +985,194 @@ fn check_query(query: &WidgetQueryBody, widget: &Widget, base: &str, errors: &mu
                 ));
             }
         }
+        ChartType::Band => check_band_query(query, &query_base, errors),
+        ChartType::Radar => check_radar_query(query, &query_base, errors),
+        ChartType::Treemap => check_treemap_query(query, &query_base, errors),
+        ChartType::Donut => check_donut_query(query, &query_base, errors),
+        ChartType::Bubble => check_bubble_query(query, &query_base, errors),
         _ => {}
+    }
+}
+
+fn check_band_query(query: &WidgetQueryBody, query_base: &str, errors: &mut Vec<FieldError>) {
+    if !(MIN_BAND_MEASURES..=MAX_BAND_MEASURES).contains(&query.measures.len()) {
+        errors.push(field(
+            format!("{query_base}.measures"),
+            "a percentile band chart has 2 to 5 measures",
+        ));
+    }
+    if query.breakdown.is_some() {
+        errors.push(field(
+            format!("{query_base}.breakdown"),
+            "a percentile band chart has no breakdown",
+        ));
+    }
+    let mut seen_aggs = Vec::new();
+    let first_field = query
+        .measures
+        .first()
+        .and_then(|measure| measure.field.as_deref());
+    for (index, measure) in query.measures.iter().enumerate() {
+        if !is_band_agg(measure.agg) {
+            errors.push(field(
+                format!("{query_base}.measures[{index}].agg"),
+                "a percentile band measure must be min, max or a percentile",
+            ));
+        } else if seen_aggs.contains(&measure.agg) {
+            errors.push(field(
+                format!("{query_base}.measures[{index}].agg"),
+                "percentile band measures must use distinct statistics",
+            ));
+        } else {
+            seen_aggs.push(measure.agg);
+        }
+        if measure
+            .condition
+            .as_deref()
+            .is_some_and(|where_clause| !where_clause.trim().is_empty())
+        {
+            errors.push(field(
+                format!("{query_base}.measures[{index}].where"),
+                "a percentile band measure cannot have a condition",
+            ));
+        }
+        if index > 0
+            && let (Some(expected), Some(actual)) = (first_field, measure.field.as_deref())
+            && actual != expected
+        {
+            errors.push(field(
+                format!("{query_base}.measures[{index}].field"),
+                "all percentile band measures must use the same field",
+            ));
+        }
+    }
+}
+
+fn check_radar_query(query: &WidgetQueryBody, query_base: &str, errors: &mut Vec<FieldError>) {
+    if query.measures.len() != 1 {
+        errors.push(field(
+            format!("{query_base}.measures"),
+            "a radar chart has exactly one measure",
+        ));
+    }
+    match &query.breakdown {
+        None => errors.push(field(
+            format!("{query_base}.breakdown"),
+            "a radar chart needs a breakdown",
+        )),
+        Some(breakdown) => {
+            let limit = breakdown
+                .limit
+                .unwrap_or(cetra_storage::DEFAULT_BREAKDOWN_LIMIT);
+            if !(MIN_RADAR_GROUPS..=MAX_RADAR_GROUPS).contains(&limit) {
+                errors.push(field(
+                    format!("{query_base}.breakdown.limit"),
+                    "a radar chart has 3 to 8 groups",
+                ));
+            }
+            if breakdown.other != Some(false) {
+                errors.push(field(
+                    format!("{query_base}.breakdown.other"),
+                    "a radar chart does not group remaining values into other",
+                ));
+            }
+        }
+    }
+}
+
+fn check_treemap_query(query: &WidgetQueryBody, query_base: &str, errors: &mut Vec<FieldError>) {
+    if !(MIN_TREEMAP_MEASURES..=MAX_TREEMAP_MEASURES).contains(&query.measures.len()) {
+        errors.push(field(
+            format!("{query_base}.measures"),
+            "a treemap chart has 1 or 2 measures",
+        ));
+    }
+    if let Some(first) = query.measures.first() {
+        if !matches!(first.agg, AggBody::Count | AggBody::Sum) {
+            errors.push(field(
+                format!("{query_base}.measures[0].agg"),
+                "a treemap's primary measure must be count or sum",
+            ));
+        }
+        if first.agg == AggBody::Sum && query.source == WidgetSourceBody::Scores {
+            errors.push(field(
+                format!("{query_base}.measures[0].field"),
+                "a treemap cannot sum signed score values",
+            ));
+        }
+    }
+    match &query.breakdown {
+        None => errors.push(field(
+            format!("{query_base}.breakdown"),
+            "a treemap chart needs a breakdown",
+        )),
+        Some(breakdown) if is_list_breakdown(&breakdown.field) => errors.push(field(
+            format!("{query_base}.breakdown.field"),
+            "a treemap chart cannot break down by a list field",
+        )),
+        Some(_) => {}
+    }
+}
+
+fn check_donut_query(query: &WidgetQueryBody, query_base: &str, errors: &mut Vec<FieldError>) {
+    if query.measures.len() != 1 {
+        errors.push(field(
+            format!("{query_base}.measures"),
+            "a donut chart has exactly one measure",
+        ));
+    }
+    if let Some(first) = query.measures.first() {
+        if !matches!(first.agg, AggBody::Count | AggBody::Sum) {
+            errors.push(field(
+                format!("{query_base}.measures[0].agg"),
+                "a donut chart measure must be count or sum",
+            ));
+        }
+        if first.agg == AggBody::Sum && query.source == WidgetSourceBody::Scores {
+            errors.push(field(
+                format!("{query_base}.measures[0].field"),
+                "a donut chart cannot sum signed score values",
+            ));
+        }
+    }
+    match &query.breakdown {
+        None => errors.push(field(
+            format!("{query_base}.breakdown"),
+            "a donut chart needs a breakdown",
+        )),
+        Some(breakdown) => {
+            if is_list_breakdown(&breakdown.field) {
+                errors.push(field(
+                    format!("{query_base}.breakdown.field"),
+                    "a donut chart cannot break down by a list field",
+                ));
+            }
+            if breakdown
+                .limit
+                .unwrap_or(cetra_storage::DEFAULT_BREAKDOWN_LIMIT)
+                > MAX_DONUT_GROUPS
+            {
+                errors.push(field(
+                    format!("{query_base}.breakdown.limit"),
+                    "a donut chart has at most 12 groups",
+                ));
+            }
+        }
+    }
+}
+
+fn check_bubble_query(query: &WidgetQueryBody, query_base: &str, errors: &mut Vec<FieldError>) {
+    if !(MIN_BUBBLE_MEASURES..=MAX_BUBBLE_MEASURES).contains(&query.measures.len()) {
+        errors.push(field(
+            format!("{query_base}.measures"),
+            "a bubble chart has 2 or 3 measures",
+        ));
+    }
+    if query.breakdown.is_none() {
+        errors.push(field(
+            format!("{query_base}.breakdown"),
+            "a bubble chart needs a breakdown",
+        ));
     }
 }
 
@@ -1515,6 +1741,399 @@ mod tests {
             Some(String::new())
         );
         assert!(errors.is_empty());
+    }
+
+    #[test]
+    fn compare_option_only_on_radar() {
+        let radar_query = json!({
+            "source": "traces",
+            "measures": [{"agg": "count"}],
+            "breakdown": {"field": "name", "limit": 5, "other": false}
+        });
+        assert!(
+            paths_of(one_widget(chart(
+                json!({"type": "radar", "compare": true}),
+                radar_query
+            )))
+            .is_empty()
+        );
+        assert_eq!(
+            paths_of(one_widget(chart(
+                json!({"type": "line", "compare": true}),
+                query(json!([{"agg": "count"}]))
+            ))),
+            ["definition.widgets[0].chart.compare"]
+        );
+    }
+
+    #[test]
+    fn band_validates_measures_field_aggs_where_and_no_breakdown() {
+        let valid_band = chart(
+            json!({"type": "band"}),
+            query(json!([
+                {"agg": "p50", "field": "duration_ns"},
+                {"agg": "p95", "field": "duration_ns"}
+            ])),
+        );
+        assert!(paths_of(one_widget(valid_band)).is_empty());
+
+        let too_few = chart(
+            json!({"type": "band"}),
+            query(json!([{"agg": "p50", "field": "duration_ns"}])),
+        );
+        assert_eq!(
+            paths_of(one_widget(too_few)),
+            ["definition.widgets[0].query.measures"]
+        );
+
+        let too_many = chart(
+            json!({"type": "band"}),
+            query(json!([
+                {"agg": "min", "field": "duration_ns"},
+                {"agg": "p50", "field": "duration_ns"},
+                {"agg": "p75", "field": "duration_ns"},
+                {"agg": "p90", "field": "duration_ns"},
+                {"agg": "p95", "field": "duration_ns"},
+                {"agg": "max", "field": "duration_ns"}
+            ])),
+        );
+        assert_eq!(
+            paths_of(one_widget(too_many)),
+            ["definition.widgets[0].query.measures"]
+        );
+
+        let with_breakdown = chart(
+            json!({"type": "band"}),
+            json!({
+                "source": "traces",
+                "measures": [
+                    {"agg": "p50", "field": "duration_ns"},
+                    {"agg": "p95", "field": "duration_ns"}
+                ],
+                "breakdown": {"field": "name"}
+            }),
+        );
+        assert_eq!(
+            paths_of(one_widget(with_breakdown)),
+            ["definition.widgets[0].query.breakdown"]
+        );
+
+        let bad_agg = chart(
+            json!({"type": "band"}),
+            query(json!([
+                {"agg": "avg", "field": "duration_ns"},
+                {"agg": "p95", "field": "duration_ns"}
+            ])),
+        );
+        assert_eq!(
+            paths_of(one_widget(bad_agg)),
+            ["definition.widgets[0].query.measures[0].agg"]
+        );
+
+        let dup_agg = chart(
+            json!({"type": "band"}),
+            query(json!([
+                {"agg": "p95", "field": "duration_ns"},
+                {"agg": "p95", "field": "duration_ns"}
+            ])),
+        );
+        assert_eq!(
+            paths_of(one_widget(dup_agg)),
+            ["definition.widgets[0].query.measures[1].agg"]
+        );
+
+        let with_where = chart(
+            json!({"type": "band"}),
+            query(json!([
+                {"agg": "p50", "field": "duration_ns", "where": "status = 'ok'"},
+                {"agg": "p95", "field": "duration_ns"}
+            ])),
+        );
+        assert_eq!(
+            paths_of(one_widget(with_where)),
+            ["definition.widgets[0].query.measures[0].where"]
+        );
+
+        let diff_field = chart(
+            json!({"type": "band"}),
+            query(json!([
+                {"agg": "p50", "field": "duration_ns"},
+                {"agg": "p95", "field": "cost_total"}
+            ])),
+        );
+        assert_eq!(
+            paths_of(one_widget(diff_field)),
+            ["definition.widgets[0].query.measures[1].field"]
+        );
+    }
+
+    #[test]
+    fn radar_validates_measure_breakdown_limit_and_other_false() {
+        let valid_radar = chart(
+            json!({"type": "radar"}),
+            json!({
+                "source": "scores",
+                "measures": [{"agg": "avg", "field": "value_num"}],
+                "breakdown": {"field": "name", "limit": 5, "other": false}
+            }),
+        );
+        assert!(paths_of(one_widget(valid_radar)).is_empty());
+
+        let two_measures = chart(
+            json!({"type": "radar"}),
+            json!({
+                "source": "traces",
+                "measures": [{"agg": "count"}, {"agg": "sum", "field": "cost_total"}],
+                "breakdown": {"field": "name", "limit": 3, "other": false}
+            }),
+        );
+        assert_eq!(
+            paths_of(one_widget(two_measures)),
+            ["definition.widgets[0].query.measures"]
+        );
+
+        let no_breakdown = chart(json!({"type": "radar"}), query(json!([{"agg": "count"}])));
+        assert_eq!(
+            paths_of(one_widget(no_breakdown)),
+            ["definition.widgets[0].query.breakdown"]
+        );
+
+        let too_few_groups = chart(
+            json!({"type": "radar"}),
+            json!({
+                "source": "traces",
+                "measures": [{"agg": "count"}],
+                "breakdown": {"field": "name", "limit": 2, "other": false}
+            }),
+        );
+        assert_eq!(
+            paths_of(one_widget(too_few_groups)),
+            ["definition.widgets[0].query.breakdown.limit"]
+        );
+
+        let too_many_and_other = chart(
+            json!({"type": "radar"}),
+            json!({
+                "source": "traces",
+                "measures": [{"agg": "count"}],
+                "breakdown": {"field": "name", "limit": 9}
+            }),
+        );
+        assert_eq!(
+            paths_of(one_widget(too_many_and_other)),
+            [
+                "definition.widgets[0].query.breakdown.limit",
+                "definition.widgets[0].query.breakdown.other",
+            ]
+        );
+    }
+
+    #[test]
+    fn treemap_validates_measures_additive_non_negative_and_scalar_breakdown() {
+        let valid_treemap = chart(
+            json!({"type": "treemap"}),
+            json!({
+                "source": "spans",
+                "measures": [
+                    {"agg": "sum", "field": "cost_total"},
+                    {"agg": "avg", "field": "duration_ns"}
+                ],
+                "breakdown": {"field": "model", "limit": 10}
+            }),
+        );
+        assert!(paths_of(one_widget(valid_treemap)).is_empty());
+
+        let three_measures = chart(
+            json!({"type": "treemap"}),
+            json!({
+                "source": "traces",
+                "measures": [{"agg": "count"}, {"agg": "count"}, {"agg": "count"}],
+                "breakdown": {"field": "name"}
+            }),
+        );
+        assert_eq!(
+            paths_of(one_widget(three_measures)),
+            ["definition.widgets[0].query.measures"]
+        );
+
+        let non_additive = chart(
+            json!({"type": "treemap"}),
+            json!({
+                "source": "traces",
+                "measures": [{"agg": "avg", "field": "duration_ns"}],
+                "breakdown": {"field": "name"}
+            }),
+        );
+        assert_eq!(
+            paths_of(one_widget(non_additive)),
+            ["definition.widgets[0].query.measures[0].agg"]
+        );
+
+        let scores_sum = chart(
+            json!({"type": "treemap"}),
+            json!({
+                "source": "scores",
+                "measures": [{"agg": "sum", "field": "value_num"}],
+                "breakdown": {"field": "name"}
+            }),
+        );
+        assert_eq!(
+            paths_of(one_widget(scores_sum)),
+            ["definition.widgets[0].query.measures[0].field"]
+        );
+
+        let no_breakdown = chart(json!({"type": "treemap"}), query(json!([{"agg": "count"}])));
+        assert_eq!(
+            paths_of(one_widget(no_breakdown)),
+            ["definition.widgets[0].query.breakdown"]
+        );
+
+        let list_breakdown = chart(
+            json!({"type": "treemap"}),
+            json!({
+                "source": "traces",
+                "measures": [{"agg": "count"}],
+                "breakdown": {"field": "models"}
+            }),
+        );
+        assert_eq!(
+            paths_of(one_widget(list_breakdown)),
+            ["definition.widgets[0].query.breakdown.field"]
+        );
+    }
+
+    #[test]
+    fn donut_validates_measure_additive_non_negative_scalar_breakdown_and_limit() {
+        let valid_donut = chart(
+            json!({"type": "donut"}),
+            json!({
+                "source": "traces",
+                "measures": [{"agg": "count"}],
+                "breakdown": {"field": "status", "limit": 12}
+            }),
+        );
+        assert!(paths_of(one_widget(valid_donut)).is_empty());
+
+        let two_measures = chart(
+            json!({"type": "donut"}),
+            json!({
+                "source": "traces",
+                "measures": [{"agg": "count"}, {"agg": "count"}],
+                "breakdown": {"field": "status"}
+            }),
+        );
+        assert_eq!(
+            paths_of(one_widget(two_measures)),
+            ["definition.widgets[0].query.measures"]
+        );
+
+        let bad_agg = chart(
+            json!({"type": "donut"}),
+            json!({
+                "source": "traces",
+                "measures": [{"agg": "count_distinct", "field": "user_id"}],
+                "breakdown": {"field": "status"}
+            }),
+        );
+        assert_eq!(
+            paths_of(one_widget(bad_agg)),
+            ["definition.widgets[0].query.measures[0].agg"]
+        );
+
+        let scores_sum = chart(
+            json!({"type": "donut"}),
+            json!({
+                "source": "scores",
+                "measures": [{"agg": "sum", "field": "value_num"}],
+                "breakdown": {"field": "name"}
+            }),
+        );
+        assert_eq!(
+            paths_of(one_widget(scores_sum)),
+            ["definition.widgets[0].query.measures[0].field"]
+        );
+
+        let no_breakdown = chart(json!({"type": "donut"}), query(json!([{"agg": "count"}])));
+        assert_eq!(
+            paths_of(one_widget(no_breakdown)),
+            ["definition.widgets[0].query.breakdown"]
+        );
+
+        let list_and_limit = chart(
+            json!({"type": "donut"}),
+            json!({
+                "source": "traces",
+                "measures": [{"agg": "count"}],
+                "breakdown": {"field": "tags", "limit": 13}
+            }),
+        );
+        assert_eq!(
+            paths_of(one_widget(list_and_limit)),
+            [
+                "definition.widgets[0].query.breakdown.field",
+                "definition.widgets[0].query.breakdown.limit",
+            ]
+        );
+    }
+
+    #[test]
+    fn bubble_validates_measure_count_and_breakdown() {
+        let valid_bubble = chart(
+            json!({"type": "bubble"}),
+            json!({
+                "source": "spans",
+                "measures": [
+                    {"agg": "avg", "field": "cost_total"},
+                    {"agg": "p95", "field": "duration_ns"},
+                    {"agg": "count"}
+                ],
+                "breakdown": {"field": "model"}
+            }),
+        );
+        assert!(paths_of(one_widget(valid_bubble)).is_empty());
+
+        let one_measure = chart(
+            json!({"type": "bubble"}),
+            json!({
+                "source": "traces",
+                "measures": [{"agg": "count"}],
+                "breakdown": {"field": "name"}
+            }),
+        );
+        assert_eq!(
+            paths_of(one_widget(one_measure)),
+            ["definition.widgets[0].query.measures"]
+        );
+
+        let four_measures = chart(
+            json!({"type": "bubble"}),
+            json!({
+                "source": "traces",
+                "measures": [
+                    {"agg": "count"},
+                    {"agg": "count"},
+                    {"agg": "count"},
+                    {"agg": "count"}
+                ],
+                "breakdown": {"field": "name"}
+            }),
+        );
+        assert_eq!(
+            paths_of(one_widget(four_measures)),
+            ["definition.widgets[0].query.measures"]
+        );
+
+        let no_breakdown = chart(
+            json!({"type": "bubble"}),
+            query(json!([
+                {"agg": "avg", "field": "cost_total"},
+                {"agg": "p95", "field": "duration_ns"}
+            ])),
+        );
+        assert_eq!(
+            paths_of(one_widget(no_breakdown)),
+            ["definition.widgets[0].query.breakdown"]
+        );
     }
 
     // Route tests.

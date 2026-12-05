@@ -212,5 +212,21 @@ describe("groupClause", () => {
     expect(groupClause("traces", "model", "gpt-4o")).toBe("models @> ['gpt-4o']");
     expect(groupClause("spans", "model", "gpt-4o")).toBe("model = 'gpt-4o'");
     expect(groupClause("traces", "environment", "prod")).toBe("environment = 'prod'");
+    expect(groupClause("traces", "tags", "vip")).toBe("tags @> ['vip']");
+  });
+
+  it("preserves mixed-case map keys and escapes single quotes in group values", () => {
+    expect(groupClause("traces", "metadata['MyFeature']", "on")).toBe(
+      "metadata['MyFeature'] = 'on'",
+    );
+    expect(groupClause("traces", "metadata['FeatureFlag']", "O'Brien")).toBe(
+      "metadata['FeatureFlag'] = 'O''Brien'",
+    );
+    expect(groupClause("spans", "attributes['http.Method']", "POST")).toBe(
+      "attributes['http.Method'] = 'POST'",
+    );
+    expect(groupClause("spans", "resource_attributes['Service.Tier']", "gold")).toBe(
+      "resource_attributes['Service.Tier'] = 'gold'",
+    );
   });
 });

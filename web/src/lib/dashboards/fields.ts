@@ -27,6 +27,11 @@ const IDENTITY_FIELDS = ["trace_id", "session_id", "user_id"];
 /** List fields: `count_distinct` refuses them. */
 const LIST_FIELDS = ["tags", "models"];
 
+/** Whether `field` is a list field (`tags` or `models`). */
+export function isListField(field: string): boolean {
+  return LIST_FIELDS.includes(field);
+}
+
 type SourceFields = {
   numeric: readonly string[];
   breakdown: readonly string[];

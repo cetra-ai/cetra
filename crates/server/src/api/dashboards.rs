@@ -289,6 +289,16 @@ pub enum ChartType {
     Number,
     /// A table of groups.
     Table,
+    /// Median/primary curve inside translucent percentile ribbons over time.
+    Band,
+    /// Multi-spoke polygon across breakdown groups with optional previous-period overlay.
+    Radar,
+    /// Proportional rectangles sized by an additive measure.
+    Treemap,
+    /// Ring breakdown with a centered KPI total.
+    Donut,
+    /// 2D/3D scatter plotting one group per bubble.
+    Bubble,
 }
 
 /// How a chart widget draws its data.
@@ -310,6 +320,9 @@ pub struct Chart {
     /// Shows each row's share of the first measure's total. Table only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share: Option<bool>,
+    /// Overlays the previous time window. Radar only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compare: Option<bool>,
 }
 
 /// Kind of a widget.

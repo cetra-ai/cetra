@@ -42,6 +42,7 @@ export type WidgetForm = {
   /** Text: empty means no fading. */
   fadeBelow: string;
   share: boolean;
+  compare: boolean;
 };
 
 export const SOURCES: readonly WidgetSource[] = ["traces", "spans", "scores"];
@@ -49,9 +50,14 @@ export const CHART_TYPES: readonly ChartType[] = [
   "line",
   "bar",
   "area",
+  "band",
   "bar_h",
   "number",
   "table",
+  "radar",
+  "treemap",
+  "donut",
+  "bubble",
 ];
 export const MAX_MEASURES = 6;
 
@@ -80,9 +86,14 @@ export const CHART_LABELS: Record<ChartType, string> = {
   line: "Line",
   bar: "Bar",
   area: "Area",
+  band: "Percentile band",
   bar_h: "Horizontal bar",
   number: "Number",
   table: "Table",
+  radar: "Radar",
+  treemap: "Treemap",
+  donut: "Donut",
+  bubble: "Bubble",
 };
 
 /** The aggregates in the order the editor lists them. */
@@ -107,12 +118,14 @@ export function optionsOf(type: ChartType): {
   split: boolean;
   fadeBelow: boolean;
   share: boolean;
+  compare: boolean;
 } {
   return {
     stacked: type === "bar" || type === "area",
     split: type === "line",
     fadeBelow: type === "bar",
     share: type === "table",
+    compare: type === "radar",
   };
 }
 
@@ -138,6 +151,7 @@ export function blankForm(): WidgetForm {
     split: false,
     fadeBelow: "",
     share: false,
+    compare: false,
   };
 }
 
@@ -175,6 +189,7 @@ export function formOf(widget: Widget): WidgetForm {
     split: chart.split ?? false,
     fadeBelow: chart.fade_below === undefined ? "" : String(chart.fade_below),
     share: chart.share ?? false,
+    compare: chart.compare ?? false,
   };
 }
 
@@ -193,6 +208,7 @@ export function widgetOf(form: WidgetForm, base: Widget): Widget {
       ? { fade_below: numberOf(form.fadeBelow) }
       : {}),
     ...(options.share && form.share ? { share: true } : {}),
+    ...(options.compare && form.compare ? { compare: true } : {}),
   };
   const query: WidgetQuery = {
     source: form.source,

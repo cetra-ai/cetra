@@ -5546,6 +5546,8 @@ export interface components {
         };
         /** @description How a chart widget draws its data. */
         Chart: {
+            /** @description Overlays the previous time window. Radar only. */
+            compare?: boolean;
             /**
              * Format: int64
              * @description Fades the buckets with fewer rows than this, 1 to 1000. Bar only.
@@ -5564,7 +5566,7 @@ export interface components {
          * @description Type of a chart widget.
          * @enum {string}
          */
-        ChartType: "line" | "bar" | "area" | "bar_h" | "number" | "table";
+        ChartType: "line" | "bar" | "area" | "bar_h" | "number" | "table" | "band" | "radar" | "treemap" | "donut" | "bubble";
         /** @description One column of a logical view. */
         ColumnSchema: {
             /** @description Type the filter UI uses to pick operators. */

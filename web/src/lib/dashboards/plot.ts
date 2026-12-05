@@ -144,11 +144,24 @@ export function totalTable(query: WidgetQuery, answer: TotalAnswer, share: boole
   return { columns, rows };
 }
 
+const MAP_FIELD = /^(metadata|attributes|resource_attributes)\['([^']+)'\]$/;
+
 /**
  * The filter clause that keeps the rows of one group: `contains` for a list field, `=` otherwise.
  * On traces, a `model` split is the `models` list (a trace counts under each of its models).
  */
 export function groupClause(source: WidgetSource, field: string, value: string): string {
+  const mapMatch = MAP_FIELD.exec(field);
+  if (mapMatch) {
+    const column = mapMatch[1] as "metadata" | "attributes" | "resource_attributes";
+    const key = mapMatch[2] ?? "";
+    return serializeChip({
+      kind: "compare",
+      field: { column, key },
+      op: "=",
+      value: { kind: "string", value },
+    });
+  }
   const column = field === "model" && source === "traces" ? "models" : field;
   if (LIST_FIELDS.includes(column)) {
     return serializeChip({ kind: "contains", field: { column }, values: [value] });

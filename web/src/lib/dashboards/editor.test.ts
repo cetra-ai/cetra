@@ -35,6 +35,27 @@ describe("formOf and widgetOf", () => {
     expect(bar.chart).toEqual({ type: "bar", stacked: true, fade_below: 4 });
   });
 
+  it("round-trips radar compare and strips compare when switching away from radar", () => {
+    const radarWidget: Widget = {
+      id: "w-radar",
+      title: "Quality",
+      kind: "chart",
+      layout: { x: 0, y: 0, w: 20, h: 8 },
+      chart: { type: "radar", compare: true },
+      query: {
+        source: "scores",
+        measures: [{ agg: "avg", field: "value_num" }],
+        breakdown: { field: "name", limit: 5, other: false },
+      },
+    };
+    const form = formOf(radarWidget);
+    expect(form.compare).toBe(true);
+    expect(widgetOf(form, radarWidget)).toEqual(radarWidget);
+
+    const switched = widgetOf({ ...form, type: "bar_h" }, radarWidget);
+    expect(switched.chart).toEqual({ type: "bar_h" });
+  });
+
   it("writes a map key typed for count_distinct as the field", () => {
     const base: Widget = {
       id: "w-1",

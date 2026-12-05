@@ -31545,6 +31545,10 @@
           "type"
         ],
         "properties": {
+          "compare": {
+            "type": "boolean",
+            "description": "Overlays the previous time window. Radar only."
+          },
           "fade_below": {
             "type": "integer",
             "format": "int64",
@@ -31578,7 +31582,12 @@
           "area",
           "bar_h",
           "number",
-          "table"
+          "table",
+          "band",
+          "radar",
+          "treemap",
+          "donut",
+          "bubble"
         ]
       },
       "ColumnSchema": {
