@@ -1,14 +1,6 @@
-import { getResponse, type HttpHandler } from "msw";
-import { createBaseBrowserHandlers } from "./browser-handlers";
-import { createDataset } from "./generated/dataset";
-import { largeHandlers } from "./generated/handlers";
-import {
-  createProjectHandlers,
-  projectOfRef,
-  STORY_PROFILES,
-  STORY_TRACE_COUNTS,
-  type StoryId,
-} from "./projects";
+import { createEmbedDispatcherCore, type EmbedDispatch } from "./embed-fetch-core";
+
+export type { EmbedDispatch };
 
 export type EmbedFetchOptions = {
   /** Base timestamp (ms since epoch) passed to `createDataset`. Defaults to `Date.now()`. */
@@ -17,152 +9,23 @@ export type EmbedFetchOptions = {
   baseFetch?: typeof fetch;
 };
 
-const PROJECT_API_PREFIX = "/api/v1/projects/";
-
-function projectRefFromPath(pathname: string): string | undefined {
-  if (!pathname.startsWith(PROJECT_API_PREFIX)) {
-    return undefined;
-  }
-  const rest = pathname.slice(PROJECT_API_PREFIX.length);
-  const slashIndex = rest.indexOf("/");
-  const segment = slashIndex === -1 ? rest : rest.slice(0, slashIndex);
-  if (segment.length === 0) {
-    return undefined;
-  }
-  try {
-    return decodeURIComponent(segment);
-  } catch {
-    return undefined;
-  }
-}
-
-function abortError(signal: AbortSignal): unknown {
-  return signal.reason ?? new DOMException("The operation was aborted.", "AbortError");
-}
-
-function withAbortableBody(response: Response, signal: AbortSignal | undefined): Response {
-  if (!signal || response.body === null) {
-    return response;
-  }
-  const reader = response.body.getReader();
-  let settled = false;
-  let onAbort = () => {};
-
-  const stream = new ReadableStream<Uint8Array>({
-    start(controller) {
-      onAbort = () => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        signal.removeEventListener("abort", onAbort);
-        void reader.cancel().catch(() => {});
-        controller.error(abortError(signal));
-      };
-
-      if (signal.aborted) {
-        onAbort();
-        return;
-      }
-      signal.addEventListener("abort", onAbort, { once: true });
-
-      void (async () => {
-        try {
-          for (;;) {
-            const { done, value } = await reader.read();
-            if (settled) {
-              return;
-            }
-            if (done) {
-              settled = true;
-              signal.removeEventListener("abort", onAbort);
-              controller.close();
-              return;
-            }
-            controller.enqueue(value);
-          }
-        } catch (error) {
-          if (!settled) {
-            settled = true;
-            signal.removeEventListener("abort", onAbort);
-            controller.error(error);
-          }
-        }
-      })();
-    },
-    cancel() {
-      settled = true;
-      signal.removeEventListener("abort", onAbort);
-      return reader.cancel().catch(() => {});
-    },
-  });
-
-  return new Response(stream, {
-    status: response.status,
-    statusText: response.statusText,
-    headers: response.headers,
-  });
-}
-
-/** Answers one request from the mocks, or `undefined` when no handler matches it. */
-export type EmbedDispatch = (request: Request) => Promise<Response | undefined>;
-
 /**
- * The demo.cetra.sh mock layer as one function: the story projects' large datasets (built on
- * each project's first request, anchored at `now`), the project handlers and the base browser
- * handlers. Throws the signal's reason when `request.signal` is already aborted or aborts before
- * the answer; the answer's body follows the signal.
+ * The demo.cetra.sh mock layer as one function:
+ * - Fast-path for standalone showcase traces (`/api/auth/me`, project metadata, score definitions,
+ *   showcase trace/span detail and scores) with zero background-trace generation and without
+ *   eagerly importing the full MSW/fixture handler chunk.
+ * - Lazy full-mock fallback (code-split into `embed-fetch-full`) for aggregate/list/dashboard/SSE routes.
  */
 export function createEmbedDispatcher(now: number): EmbedDispatch {
-  const baseHandlers = [...createProjectHandlers(now), ...createBaseBrowserHandlers()];
-  const projectCache = new Map<StoryId, HttpHandler[]>();
-
-  const handlersFor = (pathname: string): HttpHandler[] => {
-    const ref = projectRefFromPath(pathname);
-    const storyProject = projectOfRef(ref);
-    if (!storyProject) {
-      return baseHandlers;
-    }
-    let cached = projectCache.get(storyProject.story);
-    if (cached === undefined) {
-      const dataset = createDataset({
-        seed: 1,
-        now,
-        traces: STORY_TRACE_COUNTS[storyProject.story],
-        profile: STORY_PROFILES[storyProject.story],
-      });
-      cached = largeHandlers(dataset, {
-        project: storyProject.ref,
-        datasets: storyProject.story === "support",
-      });
-      projectCache.set(storyProject.story, cached);
-    }
-    return [...cached, ...baseHandlers];
-  };
-
-  return async (request) => {
-    if (request.signal.aborted) {
-      throw abortError(request.signal);
-    }
-    const response = await getResponse(handlersFor(new URL(request.url).pathname), request, {
-      baseUrl: window.location.origin,
-      quiet: true,
-    });
-    if (response === undefined) {
-      return undefined;
-    }
-    if (request.signal.aborted) {
-      void response.body?.cancel().catch(() => {});
-      throw abortError(request.signal);
-    }
-    return withAbortableBody(response, request.signal);
-  };
+  return createEmbedDispatcherCore(now, () =>
+    import("./embed-fetch-full").then(({ createFullMockModules }) => createFullMockModules(now)),
+  );
 }
 
 /**
- * Replaces `globalThis.fetch` with an in-memory MSW dispatcher for same-origin `/api/` requests,
- * lazily building each story project's large dataset on its first request. Returns a cleanup
- * function that restores the original `globalThis.fetch`.
+ * Replaces `globalThis.fetch` with an in-memory mock dispatcher for same-origin `/api/` requests,
+ * answering showcase trace views directly and lazily loading/building each story project's large
+ * dataset only when an aggregate/list route needs it. Returns a cleanup function that restores `fetch`.
  */
 export function installEmbedFetch(options?: EmbedFetchOptions): () => void {
   const originalFetch = options?.baseFetch ?? globalThis.fetch.bind(globalThis);

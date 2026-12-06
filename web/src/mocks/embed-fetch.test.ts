@@ -53,7 +53,7 @@ describe("installEmbedFetch", () => {
     expect(datasetSpies.calls).toEqual([]);
   });
 
-  it("lazily serves support hero trace a0000000000000000000000000000003 and caches the project handlers", async () => {
+  it("fast-paths showcase traces, spans and scores without building the 5,000-trace dataset", async () => {
     const baseFetch = vi.fn<typeof fetch>();
     restoreFetch = installEmbedFetch({ now: FIXED_NOW, baseFetch });
 
@@ -63,16 +63,7 @@ describe("installEmbedFetch", () => {
     expect(first.status).toBe(200);
     const firstBody = (await first.json()) as { trace: { trace_id: string } };
     expect(firstBody.trace.trace_id).toBe("a0000000000000000000000000000003");
-    expect(datasetSpies.calls).toHaveLength(1);
-
-    const second = await fetch(
-      "/api/v1/projects/acme%2Fsupport-bot/traces/a0000000000000000000000000000003",
-    );
-    expect(second.status).toBe(200);
-    const secondBody = (await second.json()) as { trace: { trace_id: string } };
-    expect(secondBody.trace.trace_id).toBe("a0000000000000000000000000000003");
-    expect(datasetSpies.calls).toHaveLength(1);
-    expect(baseFetch).not.toHaveBeenCalled();
+    expect(datasetSpies.calls).toEqual([]);
 
     const scoresRes = await fetch(
       "/api/v1/projects/acme%2Fsupport-bot/scores?trace_id=a0000000000000000000000000000003&target=trace&limit=1000",
@@ -104,6 +95,13 @@ describe("installEmbedFetch", () => {
       heroErrorBody.spans.find((row) => row.span.span_id === "0000000b0000000a")?.span,
     ).toMatchObject({ name: "draft answer (fallback, gpt-4.1)", status: "ok" });
 
+    const spanRes = await fetch(
+      "/api/v1/projects/acme%2Fsupport-bot/traces/a000000000000000000000000000000b/spans/0000000b00000009",
+    );
+    expect(spanRes.status).toBe(200);
+    const spanBody = (await spanRes.json()) as { span_id: string; status: string };
+    expect(spanBody).toMatchObject({ span_id: "0000000b00000009", status: "error" });
+
     const heroErrorScoresRes = await fetch(
       "/api/v1/projects/acme%2Fsupport-bot/scores?trace_id=a000000000000000000000000000000b&target=trace&limit=1000",
     );
@@ -117,6 +115,21 @@ describe("installEmbedFetch", () => {
     };
     expect(heroErrorScoresBody.data[0]?.value).toEqual({ data_type: "numeric", value: 0.9 });
     expect(heroErrorScoresBody.data[0]?.reason).toContain("gpt-4.1 fallback");
+
+    const defsRes = await fetch("/api/v1/projects/acme%2Fsupport-bot/score-definitions");
+    expect(defsRes.status).toBe(200);
+
+    expect(datasetSpies.calls).toEqual([]);
+    expect(baseFetch).not.toHaveBeenCalled();
+
+    // Non-showcase aggregate requests lazily build and cache the full project dataset once.
+    const listFirst = await fetch("/api/v1/projects/acme%2Fsupport-bot/traces?limit=5");
+    expect(listFirst.status).toBe(200);
+    expect(datasetSpies.calls).toHaveLength(1);
+
+    const listSecond = await fetch("/api/v1/projects/acme%2Fsupport-bot/traces?limit=5");
+    expect(listSecond.status).toBe(200);
+    expect(datasetSpies.calls).toHaveLength(1);
   });
 
   it("serves extraction experiment compare and voice audio trace on demand", async () => {

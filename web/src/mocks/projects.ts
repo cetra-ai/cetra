@@ -172,6 +172,17 @@ const projectsHandler = http.get("/api/v1/orgs/:org/projects", ({ params }) => {
   });
 });
 
+/** The JSON payload returned for `GET /api/v1/projects/:project` on a story project. */
+export function storyProjectPayload(project: StoryProject, now: number) {
+  return {
+    ...projectFixture,
+    id: project.id,
+    slug: project.slug,
+    name: project.name,
+    last_ingest_at: new Date(now - YOUNGEST_TRACE_MS).toISOString(),
+  };
+}
+
 /**
  * The story projects' handlers, anchored at `now`. Each answers only what it adds and returns
  * nothing otherwise, so the fixtures answer the rest. Not registered here: the large mock and the
@@ -183,13 +194,7 @@ export function createProjectHandlers(now: number): HttpHandler[] {
     if (!project) {
       return undefined;
     }
-    return HttpResponse.json({
-      ...projectFixture,
-      id: project.id,
-      slug: project.slug,
-      name: project.name,
-      last_ingest_at: new Date(now - YOUNGEST_TRACE_MS).toISOString(),
-    });
+    return HttpResponse.json(storyProjectPayload(project, now));
   });
 
   const activityHandler = http.get("/api/v1/orgs/:org/projects/activity", ({ params }) => {
