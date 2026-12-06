@@ -14,6 +14,60 @@ const POSTER_FALLBACK_MS = 6000;
 const BOOT_RATIO_PHONE = 0.4;
 /** Preload margin for below-the-fold embeds on desktop so they don't compete with the hero. */
 const BOOT_ROOT_MARGIN_DESKTOP = "400px 0px";
+/** Breather before sequentially preloading the next below-the-fold embed once the hero is ready. */
+const PRELOAD_IDLE_MS = 250;
+const PRELOAD_IDLE_TIMEOUT_MS = 1000;
+
+interface QueuedEmbed {
+  boot: () => void;
+  isStarted: () => boolean;
+}
+
+let activeBoots = 0;
+let preloadTimer: number | null = null;
+const preloadQueue: QueuedEmbed[] = [];
+
+function saveDataEnabled(): boolean {
+  const conn = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+  return conn?.saveData === true;
+}
+
+function hasPendingEagerEmbed(): boolean {
+  return (
+    document.querySelector(
+      '[data-live-embed][data-embed-eager="true"]:not([data-embed-ready="true"]):not([data-embed-fallback="true"])',
+    ) !== null
+  );
+}
+
+function scheduleNextPreload(): void {
+  if (
+    activeBoots > 0 ||
+    hasPendingEagerEmbed() ||
+    preloadTimer !== null ||
+    preloadQueue.length === 0
+  ) {
+    return;
+  }
+  const run = () => {
+    preloadTimer = null;
+    if (activeBoots > 0 || hasPendingEagerEmbed()) return;
+    while (preloadQueue.length > 0) {
+      const next = preloadQueue.shift();
+      if (next && !next.isStarted()) {
+        next.boot();
+        return;
+      }
+    }
+  };
+  preloadTimer = window.setTimeout(() => {
+    if ("requestIdleCallback" in window) {
+      window.requestIdleCallback(run, { timeout: PRELOAD_IDLE_TIMEOUT_MS });
+    } else {
+      run();
+    }
+  }, PRELOAD_IDLE_MS);
+}
 
 export interface EmbedTarget {
   key: string;
@@ -87,6 +141,7 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
   let current = initial;
   let started = false;
   let ready = false;
+  let settled = false;
   let inView = !("IntersectionObserver" in window);
   let visibleSent = false;
   let pendingPath: string | null = null;
@@ -94,6 +149,14 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
   let toastPaused = false;
   let switchTimer: number | null = null;
   let fallbackTimer: number | null = null;
+  let bootObserver: IntersectionObserver | null = null;
+
+  const markSettled = () => {
+    if (settled || !started) return;
+    settled = true;
+    activeBoots = Math.max(0, activeBoots - 1);
+    scheduleNextPreload();
+  };
 
   const clearFallbackTimer = () => {
     if (fallbackTimer !== null) {
@@ -190,12 +253,16 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
   const bootIframe = () => {
     if (started || !iframe) return;
     started = true;
+    bootObserver?.disconnect();
+    bootObserver = null;
+    activeBoots += 1;
     iframe.src = buildEmbedSrc(origin, current.path);
-    if (posterImg) {
-      fallbackTimer = window.setTimeout(() => {
-        if (!ready) root.dataset.embedFallback = "true";
-      }, POSTER_FALLBACK_MS);
-    }
+    fallbackTimer = window.setTimeout(() => {
+      if (!ready) {
+        if (posterImg) root.dataset.embedFallback = "true";
+        markSettled();
+      }
+    }, POSTER_FALLBACK_MS);
   };
 
   const stripEmbedParam = (href: unknown): string => {
@@ -240,6 +307,7 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
     root.dataset.embedReady = "true";
     clearSwitching();
     notifyVisible();
+    markSettled();
   });
 
   if ("IntersectionObserver" in window) {
@@ -256,11 +324,11 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
     viewObserver.observe(root);
   }
 
-  // Eager hero embeds boot immediately on desktop; below-the-fold embeds wait until they near the
-  // viewport so they never compete with the hero for CPU/network. Phones wait until 40% is visible.
+  // Eager hero embeds boot immediately on desktop; below-the-fold embeds queue 1-by-1 after the
+  // hero is ready (with scroll/click promotion so fast scrollers never wait). Phones and Save-Data
+  // stay strictly scroll-triggered.
   const eager = root.dataset.embedEager === "true";
   const isPhone = window.matchMedia("(width < 768px)").matches;
-  let bootObserver: IntersectionObserver | null = null;
   if ("IntersectionObserver" in window && (isPhone || !eager)) {
     bootObserver = new IntersectionObserver(
       (entries) => {
@@ -268,8 +336,6 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
           ? entries.some((entry) => entry.intersectionRatio >= BOOT_RATIO_PHONE)
           : entries.some((entry) => entry.isIntersecting);
         if (shouldBoot) {
-          bootObserver?.disconnect();
-          bootObserver = null;
           bootIframe();
         }
       },
@@ -278,6 +344,10 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
         : { rootMargin: BOOT_ROOT_MARGIN_DESKTOP, threshold: 0.01 },
     );
     bootObserver.observe(root);
+    if (!isPhone && !eager && !saveDataEnabled()) {
+      preloadQueue.push({ boot: bootIframe, isStarted: () => started });
+      scheduleNextPreload();
+    }
   } else {
     bootIframe();
   }
@@ -295,8 +365,6 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
       } else if (started) {
         pendingPath = target.path;
       } else {
-        bootObserver?.disconnect();
-        bootObserver = null;
         bootIframe();
       }
     },
