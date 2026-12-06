@@ -103,23 +103,23 @@ const jsonLd = [
           lede="The same single binary on your own server: every core feature, no usage limits, and your data stays with you."
         />
         <div class="cards">
-          <article class="self-card self-card--free">
+          <article class="self-card">
             <div class="self-head">
               <h3>{SELF_HOSTED.name}</h3>
-              <span class="self-badge">MIT core</span>
+              <span class="self-tag">MIT core</span>
             </div>
             <Price amount={formatMoney(SELF_HOSTED.priceYearly)} suffix="forever" />
             <ul class="points bullets">
               {SELF_HOSTED.features.map((feature) => <li>{feature}</li>)}
             </ul>
             <div class="actions">
-              <Button href="/self-hosting/">How to self-host</Button>
+              <Button href="/self-hosting/" variant="secondary">How to self-host</Button>
             </div>
           </article>
-          <article class="self-card">
+          <article class="self-card self-card--free">
             <div class="self-head">
               <h3>{SELF_HOSTED.licence.name}</h3>
-              <span class="self-tag">Offline key</span>
+              <span class="self-badge">Offline key</span>
             </div>
             <Price amount="Custom" suffix="billed yearly" />
             <ul class="points bullets">
@@ -128,7 +128,7 @@ const jsonLd = [
             </ul>
             <p class="muted licence-note">Priced for your company.</p>
             <div class="actions">
-              <Button href="/contact/?topic=self-hosted-licence" variant="secondary">Talk to us</Button>
+              <Button href="/contact/?topic=self-hosted-licence">Talk to us</Button>
             </div>
           </article>
         </div>

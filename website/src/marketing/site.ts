@@ -65,8 +65,50 @@ export interface NavItem {
   route?: string;
 }
 
+export interface SolutionNavItem extends NavItem {
+  desc: string;
+}
+
+export const SOLUTIONS_NAV: SolutionNavItem[] = [
+  {
+    label: "AI agents",
+    desc: "Traces, sessions & cost for production agents",
+    href: "/ai-agents/",
+    route: "/ai-agents/",
+  },
+  {
+    label: "Coding agents",
+    desc: "Spend, MCP tools & audit across 14 agents",
+    href: "/coding-agents/",
+    route: "/coding-agents/",
+  },
+  {
+    label: "LLM evaluation",
+    desc: "Budgeted judges, issues & CI gates",
+    href: "/llm-evaluation/",
+    route: "/llm-evaluation/",
+  },
+  {
+    label: "OpenTelemetry",
+    desc: "Zero-rewrite OTLP HTTP & gRPC backend",
+    href: "/opentelemetry/",
+    route: "/opentelemetry/",
+  },
+  {
+    label: "MCP server",
+    desc: "Let Claude Code & Cursor debug prod",
+    href: "/mcp-server/",
+    route: "/mcp-server/",
+  },
+  {
+    label: "Self-hosting",
+    desc: "One MIT Rust binary on one machine",
+    href: "/self-hosting/",
+    route: "/self-hosting/",
+  },
+];
+
 export const NAV: NavItem[] = [
-  { label: "Product", href: "/", route: "/" },
   { label: "Pricing", href: "/pricing/", route: "/pricing/" },
   { label: "Integrations", href: "/integrations/", route: "/integrations/" },
   { label: "Benchmarks", href: "/benchmarks/", route: "/benchmarks/" },

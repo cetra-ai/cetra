@@ -10,15 +10,51 @@ import ThemeSelect from "@astrojs/starlight/components/ThemeSelect.astro";
 import Button from "../marketing/components/Button.astro";
 import Logo from "../marketing/components/Logo.astro";
 import { MARKETING_ROUTES } from "../marketing/routes.mjs";
-import { CLOUD, DOCS_URL, GITHUB_URL, NAV, signupUrl } from "../marketing/site";
+import { CLOUD, DOCS_URL, GITHUB_URL, NAV, SOLUTIONS_NAV, signupUrl } from "../marketing/site";
 
 const items = NAV.filter((item) => !item.route || MARKETING_ROUTES.includes(item.route));
+const solutions = SOLUTIONS_NAV.filter(
+  (item) => !item.route || MARKETING_ROUTES.includes(item.route),
+);
 ---
 
 <div class="site-bar">
   <Logo height={24} />
   <nav aria-label="Main" class="links">
     <ul>
+      <li class="docs-nav-dd-item">
+        <details class="docs-nav-dd" data-nav-dropdown>
+          <summary class="docs-nav-dd-trigger">
+            <span>Solutions</span>
+            <svg
+              class="docs-nav-chevron"
+              width="12"
+              height="12"
+              viewBox="0 0 12 12"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.6"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M2.5 4.5 6 8l3.5-3.5" />
+            </svg>
+          </summary>
+          <ul class="docs-nav-dd-panel" role="list">
+            {
+              solutions.map((s) => (
+                <li>
+                  <a href={s.href} class="docs-sol-link">
+                    <span class="docs-sol-title">{s.label}</span>
+                    <span class="docs-sol-desc">{s.desc}</span>
+                  </a>
+                </li>
+              ))
+            }
+          </ul>
+        </details>
+      </li>
       {
         items.map((item) => (
           <li>
@@ -69,10 +105,81 @@ const items = NAV.filter((item) => !item.route || MARKETING_ROUTES.includes(item
   }
   .links ul {
     display: flex;
+    align-items: center;
     gap: var(--space-5);
     list-style: none;
     margin: 0;
     padding: 0;
+  }
+  .docs-nav-dd-item {
+    position: relative;
+  }
+  .docs-nav-dd-trigger {
+    list-style: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    color: var(--fg-muted);
+    font-size: var(--text-sm);
+    font-family: var(--font-body);
+    cursor: pointer;
+    white-space: nowrap;
+    user-select: none;
+  }
+  .docs-nav-dd-trigger::-webkit-details-marker {
+    display: none;
+  }
+  .docs-nav-dd-trigger:hover,
+  .docs-nav-dd[open] > .docs-nav-dd-trigger {
+    color: var(--fg);
+  }
+  .docs-nav-chevron {
+    transition: transform 0.15s ease;
+  }
+  .docs-nav-dd[open] .docs-nav-chevron {
+    transform: rotate(180deg);
+  }
+  .docs-nav-dd-panel {
+    position: absolute;
+    left: -0.75rem;
+    top: calc(100% + 0.85rem);
+    width: 480px;
+    padding: 0.75rem;
+    border-radius: 14px;
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
+    box-shadow: 0 24px 48px -24px rgb(0 0 0 / 0.7);
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.3rem;
+    z-index: 50;
+  }
+  .docs-sol-link {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    padding: 0.55rem 0.7rem;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    text-decoration: none;
+    white-space: normal !important;
+  }
+  .docs-sol-link:hover {
+    background: color-mix(in srgb, var(--accent) 9%, var(--c-ink));
+    border-color: color-mix(in srgb, var(--accent) 32%, var(--line));
+  }
+  .docs-sol-title {
+    font-size: 0.88rem;
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .docs-sol-link:hover .docs-sol-title {
+    color: var(--accent);
+  }
+  .docs-sol-desc {
+    font-size: 0.75rem;
+    line-height: 1.35;
+    color: var(--fg-muted);
   }
   .links a,
   .quiet {
@@ -114,3 +221,18 @@ const items = NAV.filter((item) => !item.route || MARKETING_ROUTES.includes(item
     }
   }
 </style>
+<script>
+  document.querySelectorAll<HTMLDetailsElement>("details[data-nav-dropdown]").forEach((menu) => {
+    const close = () => menu.removeAttribute("open");
+    menu.querySelectorAll("a").forEach((link) => link.addEventListener("click", close));
+    document.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") return;
+      const focusWasInside = menu.contains(document.activeElement);
+      close();
+      if (focusWasInside) menu.querySelector<HTMLElement>("summary")?.focus();
+    });
+    document.addEventListener("click", (event) => {
+      if (!menu.contains(event.target as Node)) close();
+    });
+  });
+</script>
