@@ -9,7 +9,7 @@ Move traces from Opik to cetra either by redirecting an existing OpenTelemetry e
 
 ## Option A: Redirect existing OpenTelemetry spans
 
-If you export OpenTelemetry spans to Opik's `` `/api/v1/private/otel` `` endpoint, point your exporter at cetra's base URL (HTTP on `8080`/`4318`, or gRPC on `4317`) and replace `Comet-Api-Key` and `projectName` headers with your cetra bearer token:
+If you export OpenTelemetry spans to Opik's `/api/v1/private/otel` endpoint, point your exporter at cetra's base URL (HTTP on `8080`/`4318`, or gRPC on `4317`) and replace `Comet-Api-Key` and `projectName` headers with your cetra bearer token:
 
 ```bash
 # HTTP — OTLP/HTTP SDKs append /v1/traces automatically
@@ -79,11 +79,10 @@ const answerQuestion = observe(
   { kind: "agent", name: "answer_question" },
 );
 
-withSpan("request", { input: "How do I export Parquet?" }, (span) => {
+await withSpan("request", { input: "How do I export Parquet?" }, async (span) => {
   span.setMetadata({ route: "/ask" });
+  return answerQuestion("How do I export Parquet?");
 });
-
-await answerQuestion("How do I export Parquet?");
 await flush();
 ```
 

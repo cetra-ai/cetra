@@ -9,7 +9,7 @@ Move traces from Braintrust to cetra either by redirecting an existing OpenTelem
 
 ## Option A: Redirect existing OpenTelemetry spans
 
-If you already export OpenTelemetry spans to Braintrust's `` `/otel/v1/traces` `` endpoint, point your exporter at cetra's base URL and replace Braintrust headers (`Authorization`, `x-bt-parent`) with your cetra project key:
+If you already export OpenTelemetry spans to Braintrust's `/otel/v1/traces` endpoint, point your exporter at cetra's base URL and replace Braintrust headers (`Authorization`, `x-bt-parent`) with your cetra project key:
 
 ```bash
 # cetra Cloud: https://eu1.cetra.sh — self-hosted: http://localhost:8080
@@ -79,11 +79,10 @@ const answerQuestion = observe(
   { kind: "agent", name: "answer_question" },
 );
 
-withSpan("request", { input: "How do I export Parquet?" }, (span) => {
+await withSpan("request", { input: "How do I export Parquet?" }, async (span) => {
   span.setMetadata({ route: "/ask" });
+  return answerQuestion("How do I export Parquet?");
 });
-
-await answerQuestion("How do I export Parquet?");
 await flush();
 ```
 

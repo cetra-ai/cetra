@@ -190,7 +190,7 @@ const jsonLd = [
       <Card title="Spend-window alerts" href="/docs/platform/alerts/">
         <p>
           Send Slack, signed webhook or email alerts when rolling 1m to 24h <code>cost</code> or{" "}
-          <code>error_rate</code> thresholds breach on <code>metadata['coding_agent'] != ''</code>.
+          <code>error_rate</code> thresholds breach on <code>metadata['coding_agent'] IS NOT NULL</code>.
         </p>
       </Card>
     </div>

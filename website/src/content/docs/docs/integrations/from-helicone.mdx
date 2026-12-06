@@ -73,7 +73,7 @@ export OTEL_EXPORTER_OTLP_ENDPOINT="<CETRA_URL>"
 export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer <SK_CETRA_KEY>"
 ```
 
-If you configure `OTLPSpanExporter` or `Traceloop.init` in code, set `endpoint="<CETRA_URL>/v1/traces"` on `OTLPSpanExporter` (or `api_endpoint="<CETRA_URL>"` on `Traceloop.init`) with `Authorization: Bearer <SK_CETRA_KEY>`. See [OpenLLMetry](/docs/integrations/openllmetry/) for details.
+If you configure `OTLPSpanExporter` or `Traceloop.init` in code, set `endpoint="<CETRA_URL>/v1/traces"` and `headers={"Authorization": "Bearer <SK_CETRA_KEY>"}` on `OTLPSpanExporter` (or `api_endpoint="<CETRA_URL>"` and `api_key="<SK_CETRA_KEY>"` on `Traceloop.init`). See [OpenLLMetry](/docs/integrations/openllmetry/) for details.
 
 ## What carries over
 

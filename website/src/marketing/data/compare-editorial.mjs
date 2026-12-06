@@ -595,7 +595,7 @@ function buildEditorials() {
       ogTagline: `MIT full self-hosting vs vendor control plane, ${starterBase}/mo vs $249/mo Pro, and OTLP gRPC.`,
       measuredInBenchmarks: false,
       verdict: {
-        headline: "Full MIT self-hosting and an 8.3× lower Cloud entry price",
+        headline: `Full MIT self-hosting and an ${formatRatio(braintrustProBase / starterBaseNum)} lower Cloud entry price`,
         summary: `Braintrust combines evals, SQL (BTQL) and an AI assistant, but its platform is closed source, starts paid Cloud at $249/month, and keeps the UI, auth and metadata control plane hosted by Braintrust even when you run a self-hosted data plane. cetra gives you the complete platform—UI, storage, auth, SQL, online judges and alerts—in one $0 MIT binary, and starts Cloud at ${starterBase}/month.`,
         wedges: [
           {
@@ -815,7 +815,7 @@ function buildEditorials() {
       verdict: {
         headline: "One binary with real self-hosted auth instead of eight services",
         summary:
-          "Opik packs Apache-2.0 evaluation and agent optimization features, but self-hosting it means running eight services—Java backend, Python backend, frontend, ClickHouse, MySQL, Redis, MinIO and ZooKeeper—with zero user management. cetra gives self-hosted teams built-in users, roles and OIDC out of the box in one Rust binary, plus full SQL and OTLP gRPC.",
+          "Opik packs Apache-2.0 evaluation and agent optimization features, but self-hosting it means running eight services—Java backend, Python backend, frontend, ClickHouse, MySQL, Redis, MinIO and ZooKeeper—with zero user management. cetra gives self-hosted teams built-in users, roles and instance-level OIDC out of the box in one Rust binary, plus full SQL and OTLP gRPC.",
         wedges: [
           {
             label: "Self-hosted stack",
@@ -824,7 +824,8 @@ function buildEditorials() {
           },
           {
             label: "Self-hosted access control",
-            cetra: "Built-in user management, orgs, projects, API keys & OIDC in MIT core",
+            cetra:
+              "Built-in user management, orgs, projects, API keys & instance-level OIDC in MIT core",
             them: "Opik docs explicitly state self-hosted has no user management features",
           },
           {
@@ -840,7 +841,7 @@ function buildEditorials() {
           "Opik mixes Java and Python application backends with four stateful infrastructure systems. cetra eliminates every external coordinator and database while adding multi-user access control to self-hosted deployments.",
         cetraPoints: [
           "Single static Rust executable handles ingestion, query execution, UI, MCP, online evals and alerting.",
-          "Self-hosted deployments include built-in user accounts, OIDC login and project separation in the MIT core (with SAML, project-level roles, audit logs and SCIM via the commercial licence).",
+          "Self-hosted deployments include built-in user accounts, instance-level OIDC login and project separation in the MIT core (with SAML, project-level roles, audit logs and SCIM via the commercial licence).",
           "Full SQL analytics across UI, API and MCP, plus OTLP over both HTTP and gRPC.",
           "Automatic error fingerprinting and topic clustering documented and built in.",
         ],

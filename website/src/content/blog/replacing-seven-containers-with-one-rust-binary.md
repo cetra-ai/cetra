@@ -18,7 +18,7 @@ Here is how the storage and query engine works, and why getting there meant buil
 An observability store has to serve three conflicting access patterns at once:
 
 1. **Append-heavy OTLP bursts with immediate read-after-write.** Developers debugging an agent loop expect to see a trace seconds after a request finishes, not minutes later after a message broker drains.
-2. **Narrow analytical scans.** Dashboards and SQL aggregations (`sum(cost_total)`, `p95(duration_ms)`, group by `model`) touch a handful of numeric and dictionary-encoded columns across millions of spans.
+2. **Narrow analytical scans.** Dashboards and SQL aggregations (`sum(cost_total)`, `approx_percentile_cont(duration_ms, 0.95)`, group by `model`) touch a handful of numeric and dictionary-encoded columns across millions of spans.
 3. **Full-text search over huge, repetitive JSON payloads.** A single agentic trace often repeats the same `10 KiB` system prompt and `20` tool definitions across `30` turns, bloating both disk footprint and inverted indexes unless payloads are deduplicated.
 
 Row stores like PostgreSQL choke on full-text search without specialized indexes and bloat rapidly on multi-kilobyte JSON columns. Conversely, gluing ClickHouse, Quickwit, RabbitMQ, Redis, and MinIO together solves each piece with a separate daemon, adding serialization hops, eventual-consistency visibility lag, and gigabytes of baseline memory.
@@ -76,9 +76,9 @@ Everything in `<data_dir>` stays self-contained:
 | Path | Role |
 |---|---|
 | `LOCK` | Exclusive `flock` ensuring one writer process per data directory |
-| `wal/` | Per-table `LWAL` segments (`CBM1` frames) replayed at startup in `< 0.5 s` |
+| `wal/` | Per-table `LWAL` segments (`CBM1` frames) replayed at startup for crash recovery |
 | `objects/` | `.statam` and `.stpk` files + `media/` blobs (or mirrored to `s3://bucket/prefix` with local 1 MiB CRC-checked `cache/`) |
-| `catalog.db` | Storage catalog (`synchronous=FULL`, SQLite WAL): `data_files`, `file_sources`, `staged_objects`, `flushed_seq`, `deletions`, `retention_watermarks` |
+| `catalog.db` | Storage catalog (`synchronous=FULL`, SQLite WAL): `data_files`, `file_sources`, `staged_objects`, `table_state` (`flushed_seq`), `deletions`, `retention_watermarks` |
 | `meta.db` | Server metadata (SQLite): organizations, users, API keys, prompt versions, datasets, evaluators, alert rules |
 
 On top of this sits `cetra-query`, a pure-Rust vectorized SQL and Filter DSL engine. Every read clones one `ReadState` `Arc` snapshot and scans live memtables and flushed `.statam`/`.stpk` files together — so rows are never read twice or missed during a flush. Memory per query is bounded by a `GlobalPool` and `ScopedPool` admission controller (`query.max_memory`, default `2 GiB`), with `FairSpill` spilling `CBM1` frames to `tmp/query/` if an `ExternalSort` or `HashAgg` exceeds RAM.

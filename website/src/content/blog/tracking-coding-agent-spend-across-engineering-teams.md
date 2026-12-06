@@ -108,7 +108,7 @@ Be deliberate about what `cost_total` represents. When an engineer runs Claude C
 
 ## Spend and error-rate alerts
 
-Once traces are flowing, configure project [alerts](/docs/platform/alerts/) over rolling windows (`1m` to `24h`) scoped with a Filter DSL expression such as `metadata['coding_agent'] != ''`:
+Once traces are flowing, configure project [alerts](/docs/platform/alerts/) over rolling windows (`1m` to `24h`) scoped with a Filter DSL expression such as `metadata['coding_agent'] IS NOT NULL`:
 
 - **`cost` alerts** notify Slack, email, or an HMAC-SHA256 signed webhook (`X-Cetra-Signature`) when rolling 1-hour or 24-hour API-equivalent spend crosses a threshold.
 - **`error_rate` alerts** catch broken MCP servers, misconfigured linters, or tool sandboxes causing agents to retry endlessly (`min_count = 20` prevents low-traffic noise).
