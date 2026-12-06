@@ -1,4 +1,4 @@
-import { HALF, LLM, query } from "@/lib/dashboards/preset";
+import { CHART_HEIGHT, FULL, HALF, LLM, query } from "@/lib/dashboards/preset";
 import type { Dashboard, Widget, WidgetQuery } from "@/lib/dashboards/types";
 import type { StoryId } from "./projects";
 
@@ -191,45 +191,67 @@ export function storyDashboards(): Dashboard[] {
       "Coding agents",
       "What the coding agents cost, by repository and by agent.",
       [
-        // Two rows taller than a slot: its legend of five long repository names takes three lines.
         {
-          ...chart(
-            0,
-            "cost-by-repository",
-            "Cost by repository",
-            "area",
-            {
-              source: "traces",
-              filter: REPOSITORY,
-              measures: [{ agg: "sum", field: "cost_total", label: "Cost" }],
-              breakdown: { field: "metadata['repository']", limit: 5, other: false },
-            },
-            true,
-          ),
-          layout: { x: 0, y: 0, w: 30, h: 8 },
-        },
-        chart(1, "cost-by-coding-agent", "Cost by coding agent", "bar_h", {
-          source: "traces",
-          filter: REPOSITORY,
-          measures: [{ agg: "sum", field: "cost_total", label: "Cost" }],
-          breakdown: { field: "metadata['coding_agent']", limit: 5, other: false },
-        }),
-        // Under the chart: each repository's cost over the range, with its share of the total.
-        {
-          id: "cost-per-repository",
-          title: "Cost per repository",
-          layout: { x: 0, y: 8, w: 30, h: 4 },
+          id: "cost-by-repository",
+          title: "Cost by repository",
+          layout: { x: 0, y: 0, w: 36, h: CHART_HEIGHT },
           kind: "chart",
-          chart: { type: "table", share: true },
-          query: {
-            source: "traces",
-            filter: REPOSITORY,
-            measures: [
+          chart: { type: "treemap" },
+          query: query(
+            "traces",
+            [
               { agg: "sum", field: "cost_total", label: "Cost" },
               { agg: "count", label: "Traces" },
             ],
-            breakdown: { field: "metadata['repository']", limit: 5, other: false },
-          },
+            {
+              filter: REPOSITORY,
+              breakdown: { field: "metadata['repository']", limit: 5, other: false },
+            },
+          ),
+        },
+        {
+          id: "cost-by-coding-agent",
+          title: "Cost by coding agent",
+          layout: { x: 36, y: 0, w: 24, h: CHART_HEIGHT },
+          kind: "chart",
+          chart: { type: "donut" },
+          query: query("traces", [{ agg: "sum", field: "cost_total", label: "Cost" }], {
+            filter: REPOSITORY,
+            breakdown: { field: "metadata['coding_agent']", limit: 5, other: false },
+          }),
+        },
+        {
+          id: "spend-flow",
+          title: "Spend flow (agent → repository → status)",
+          layout: { x: 0, y: CHART_HEIGHT, w: FULL, h: 8 },
+          kind: "chart",
+          chart: { type: "sankey" },
+          query: query("traces", [{ agg: "sum", field: "cost_total", label: "Cost" }], {
+            filter: REPOSITORY,
+            stages: [
+              { field: "metadata['coding_agent']", limit: 5 },
+              { field: "metadata['repository']", limit: 5 },
+              { field: "status", limit: 4 },
+            ],
+          }),
+        },
+        {
+          id: "cost-per-repository",
+          title: "Cost per repository",
+          layout: { x: 0, y: CHART_HEIGHT + 8, w: FULL, h: 5 },
+          kind: "chart",
+          chart: { type: "table", share: true },
+          query: query(
+            "traces",
+            [
+              { agg: "sum", field: "cost_total", label: "Cost" },
+              { agg: "count", label: "Traces" },
+            ],
+            {
+              filter: REPOSITORY,
+              breakdown: { field: "metadata['repository']", limit: 5, other: false },
+            },
+          ),
         },
       ],
     ),

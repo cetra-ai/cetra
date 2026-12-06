@@ -2,6 +2,7 @@
 import { getImage } from "astro:assets";
 import { Code } from "astro:components";
 import codingDashboardPoster from "../assets/screenshots/embed-coding-dashboard.png";
+import codingSankeyPoster from "../assets/screenshots/embed-coding-sankey.png";
 import codingTracePoster from "../assets/screenshots/embed-showcase-trace-coding.png";
 import CompareFaq from "../marketing/compare/CompareFaq.astro";
 import Button from "../marketing/components/Button.astro";
@@ -70,10 +71,17 @@ const allCodingAgents = [...featuredAgents, ...extraAgents].map((agent) => ({
 
 const CODING_DASHBOARD_PATH =
   "/acme/code-agent/dashboard/01900000-0000-7000-8000-000000570405?range=7d";
+const CODING_SANKEY_PATH =
+  "/acme/code-agent/dashboard/01900000-0000-7000-8000-000000570405?range=7d&widget=spend-flow";
 const CODING_TRACE_PATH = SHOWCASE_EMBED_ROUTES.trace.coding.path;
 
 const optimizedDashboard = await getImage({
   src: codingDashboardPoster,
+  width: 1200,
+  format: "webp",
+});
+const optimizedSankey = await getImage({
+  src: codingSankeyPoster,
   width: 1200,
   format: "webp",
 });
@@ -87,7 +95,16 @@ const PREVIEW_TABS = [
     caption:
       "Compare API-equivalent spend across Claude Code, Codex and Gemini CLI broken down by Git repository.",
     path: CODING_DASHBOARD_PATH,
-    alt: "cetra Coding agents dashboard showing 7-day cost by repository and cost by coding agent across Claude Code, Codex and Gemini CLI.",
+    alt: "cetra Coding agents dashboard showing a 7-day treemap of cost by repository and donut chart of cost by coding agent across Claude Code, Codex and Gemini CLI.",
+  },
+  {
+    key: "sankey",
+    tab: "Spend flow",
+    label: "Coding agents · Spend flow (agent → repository → status)",
+    caption:
+      "Trace every dollar from coding agent through Git repository to ok vs. error status—spotting wasted spend on failed runs at a glance.",
+    path: CODING_SANKEY_PATH,
+    alt: "cetra Sankey flow chart tracing 7-day coding agent spend from Claude Code, Codex and Gemini CLI through five Git repositories to ok and error outcomes.",
   },
   {
     key: "trace",
@@ -102,7 +119,8 @@ const PREVIEW_TABS = [
 
 const previewPosterMap: Record<string, { src: string; alt: string }> = {
   dashboard: { src: optimizedDashboard.src, alt: PREVIEW_TABS[0].alt },
-  trace: { src: optimizedTrace.src, alt: PREVIEW_TABS[1].alt },
+  sankey: { src: optimizedSankey.src, alt: PREVIEW_TABS[1].alt },
+  trace: { src: optimizedTrace.src, alt: PREVIEW_TABS[2].alt },
 };
 
 const PAIN_POINTS = [

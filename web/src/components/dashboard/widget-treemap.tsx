@@ -1,4 +1,4 @@
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { LayoutKey } from "@/components/charts/layout-key";
 import { formatValue } from "@/lib/dashboards/format";
 import type { TablePlot, TableRow } from "@/lib/dashboards/plot";
@@ -206,6 +206,22 @@ function tooltipPosition(
  * Squarified proportional treemap sized by the first measure, with optional secondary measure,
  * hover/focus tooltips, and click-to-drill-down on non-`other` groups.
  */
+function renderTileLabel(label: string) {
+  if (!label.includes("/")) return label;
+  const parts = label.split("/");
+  return parts.map((part, i) => (
+    // biome-ignore lint/suspicious/noArrayIndexKey: path segments are positional
+    <Fragment key={i}>
+      {i > 0 ? (
+        <>
+          /<wbr />
+        </>
+      ) : null}
+      {part}
+    </Fragment>
+  ));
+}
+
 export function WidgetTreemap({ title, plot, colorOf, onGroup }: WidgetTreemapProps) {
   const root = useRef<HTMLElement>(null);
   const [size, setSize] = useState<{ width: number; height: number } | undefined>(undefined);
@@ -331,8 +347,14 @@ export function WidgetTreemap({ title, plot, colorOf, onGroup }: WidgetTreemapPr
               style={{ backgroundColor: color }}
             />
             {showLabel ? (
-              <span className="block w-full truncate text-caption font-semibold text-foreground">
-                {label}
+              <span
+                className={
+                  innerH >= 96
+                    ? "line-clamp-3 w-full break-words leading-snug text-caption font-semibold text-foreground"
+                    : "block w-full truncate text-caption font-semibold text-foreground"
+                }
+              >
+                {innerH >= 96 ? renderTileLabel(label) : label}
               </span>
             ) : null}
             {showPrimary ? (

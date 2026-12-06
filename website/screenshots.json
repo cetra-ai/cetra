@@ -750,5 +750,16 @@
       "width": 1152,
       "height": 540
     }
+  },
+  {
+    "name": "embed-coding-sankey",
+    "path": "/acme/code-agent/dashboard/01900000-0000-7000-8000-000000570405?range=7d&widget=spend-flow&embed=1",
+    "waitFor": "Spend flow",
+    "waitAfter": "claude-code",
+    "theme": "dark",
+    "viewport": {
+      "width": 1152,
+      "height": 540
+    }
   }
 ]
