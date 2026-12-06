@@ -1,5 +1,5 @@
 //! Process-wide `TrackingAllocator` Peak Memory Benchmark for:
-//! `pq_cetra`, `vortex`, `strata`, `statam_l0 (1T & 8T)`, `statam_l1 (1T & 8T)`
+//! `pq_cetra`, `vortex`, `statam_l0 (1T & 8T)`, `statam_l1 (1T & 8T)`
 //! across Write (`W3_spans`, plus `W1_agents` if `STATAM_SWE_DIR` is set)
 //! and Read (`full_scan`, `point_lookup`, `substring_search`).
 
@@ -12,7 +12,7 @@
 
 use std::alloc::{GlobalAlloc, Layout};
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
@@ -28,27 +28,24 @@ use parquet::arrow::arrow_reader::{
     ArrowReaderMetadata, ArrowReaderOptions, ParquetRecordBatchReaderBuilder,
 };
 use parquet::file::metadata::PageIndexPolicy;
-use strata::ScanKind;
+use serde_json::{Value, json};
 use vortex::expr::{root, select};
 use vortex::session::VortexSession;
 
-use statam_bench7::queries::{
+use cetra_format_bench::queries::{
     ALL_FORMATS, PACK_ID, bench_write_options, run_pq_query_local, run_statam_query,
     write_parquet_files, write_statam_files,
 };
-use statam_bench7::report::format_kib;
-use statam_bench7::schema::{
+use cetra_format_bench::report::{format_kib, resolve_json_out, write_json_value_atomic};
+use cetra_format_bench::schema::{
     BenchResult, ParquetVariant, SpanRow, TableKindBench, arrow_spans_schema, sort_spans,
     spans_to_arrow, spans_to_cetra_batch,
 };
-use statam_bench7::strata_bench::{
-    make_scan_req, open_strata_local, run_strata_query, write_strata_files,
-};
-use statam_bench7::vortex_bench::{
+use cetra_format_bench::vortex_bench::{
     chunk_to_record_batch, new_vortex_session, open_vortex_local, prepare_vortex_batches,
     run_vortex_query, write_vortex_prepared,
 };
-use statam_bench7::workloads::{
+use cetra_format_bench::workloads::{
     BenchScale, generate_w3_narrow_spans, load_swe_trajectories, plant_rare_needle,
 };
 
@@ -172,10 +169,16 @@ struct ReadMemRow {
     mem: MemSnapshot,
 }
 
-const DEFAULT_PEAK_FORMATS: [&str; 5] = ["pq_cetra", "vortex", "strata", "statam_l0", "statam_l1"];
+const DEFAULT_PEAK_FORMATS: [&str; 4] = ["pq_cetra", "vortex", "statam_l0", "statam_l1"];
 
-fn parse_cli_formats() -> BenchResult<Vec<&'static str>> {
+struct CliConfig {
+    formats: Vec<&'static str>,
+    json_out: Option<PathBuf>,
+}
+
+fn parse_cli_args() -> BenchResult<CliConfig> {
     let mut override_csv: Option<String> = None;
+    let mut json_out: Option<PathBuf> = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if let Some(val) = arg.strip_prefix("--formats=") {
@@ -183,8 +186,16 @@ fn parse_cli_formats() -> BenchResult<Vec<&'static str>> {
         } else if arg == "--formats" {
             let val = args.next().ok_or("--formats requires a csv list")?;
             override_csv = Some(val);
+        } else if let Some(val) = arg.strip_prefix("--json=") {
+            json_out = Some(PathBuf::from(val));
+        } else if arg == "--json" {
+            let val = args.next().ok_or("--json requires a path")?;
+            json_out = Some(PathBuf::from(val));
         } else {
-            return Err(format!("unknown argument '{arg}' (supported: --formats <csv>)").into());
+            return Err(format!(
+                "unknown argument '{arg}' (supported: --formats <csv>, --json <path>)"
+            )
+            .into());
         }
     }
 
@@ -192,7 +203,12 @@ fn parse_cli_formats() -> BenchResult<Vec<&'static str>> {
         Some(v) => v,
         None => match std::env::var("BENCH_FORMATS") {
             Ok(v) if !v.trim().is_empty() => v,
-            _ => return Ok(DEFAULT_PEAK_FORMATS.to_vec()),
+            _ => {
+                return Ok(CliConfig {
+                    formats: DEFAULT_PEAK_FORMATS.to_vec(),
+                    json_out: resolve_json_out(json_out),
+                });
+            }
         },
     };
     let requested: Vec<&str> = raw
@@ -201,7 +217,10 @@ fn parse_cli_formats() -> BenchResult<Vec<&'static str>> {
         .filter(|s| !s.is_empty())
         .collect();
     if requested.is_empty() {
-        return Ok(DEFAULT_PEAK_FORMATS.to_vec());
+        return Ok(CliConfig {
+            formats: DEFAULT_PEAK_FORMATS.to_vec(),
+            json_out: resolve_json_out(json_out),
+        });
     }
     for r in &requested {
         if !ALL_FORMATS.contains(r) {
@@ -212,11 +231,15 @@ fn parse_cli_formats() -> BenchResult<Vec<&'static str>> {
             .into());
         }
     }
-    Ok(ALL_FORMATS
+    let formats = ALL_FORMATS
         .iter()
         .copied()
         .filter(|f| requested.contains(f))
-        .collect())
+        .collect();
+    Ok(CliConfig {
+        formats,
+        json_out: resolve_json_out(json_out),
+    })
 }
 
 fn machine_summary() -> String {
@@ -282,7 +305,6 @@ async fn bench_workload_peak_mem(
     vortex_session: &VortexSession,
     write_rows: &mut Vec<WriteMemRow>,
     read_rows: &mut Vec<ReadMemRow>,
-    notes: &mut Vec<String>,
 ) -> BenchResult<()> {
     let sample_tid = rows.get(rows.len() / 2).map_or([1u8; 16], |r| r.trace_id);
     let arrow_schema = arrow_spans_schema();
@@ -469,74 +491,7 @@ async fn bench_workload_peak_mem(
         }
     }
 
-    // 3. Strata
-    if enabled.contains(&"strata") {
-        let base = reset_peak();
-        let (files, w_ms) =
-            write_strata_files(TableKindBench::Spans, std::slice::from_ref(&arrow_batch))?;
-        let w_mem = snapshot(base);
-        write_rows.push(WriteMemRow {
-            workload: wl_name.to_owned(),
-            format: "strata".to_owned(),
-            threads: 20,
-            stored_bytes: files.iter().map(|b| b.len() as u64).sum(),
-            elapsed_ms: w_ms,
-            mem: w_mem,
-        });
-
-        let st_files = open_strata_local(&files).await?;
-
-        // full_scan
-        {
-            let base = reset_peak();
-            let t0 = Instant::now();
-            let req = make_scan_req(full_scan_cols.clone(), None, ScanKind::Scan);
-            let mut matched = 0usize;
-            for f in &st_files {
-                let batches = f.scan(&req).await?;
-                for b in &batches {
-                    matched += b.num_rows();
-                }
-            }
-            let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
-            let mem = snapshot(base);
-            read_rows.push(ReadMemRow {
-                workload: wl_name.to_owned(),
-                query: "full_scan".to_owned(),
-                format: "strata".to_owned(),
-                matched,
-                elapsed_ms,
-                mem,
-            });
-        }
-
-        for (qname, qkey) in [
-            ("point_lookup", "point_lookup_full"),
-            ("substring_search", "substring_rare"),
-        ] {
-            let base = reset_peak();
-            let t0 = Instant::now();
-            match run_strata_query(&st_files, TableKindBench::Spans, qkey, sample_tid).await {
-                Ok(matched) => {
-                    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
-                    let mem = snapshot(base);
-                    read_rows.push(ReadMemRow {
-                        workload: wl_name.to_owned(),
-                        query: qname.to_owned(),
-                        format: "strata".to_owned(),
-                        matched,
-                        elapsed_ms,
-                        mem,
-                    });
-                }
-                Err(e) => {
-                    notes.push(format!("{wl_name} `strata` `{qname}` = N/A ({e})"));
-                }
-            }
-        }
-    }
-
-    // 4..=5. Statam L0Fast & L1Compact (1T & 8T write, 1T read)
+    // 3..=4. Statam L0Fast & L1Compact (1T & 8T write, 1T read)
     for (fmt, profile, use_pack) in [
         ("statam_l0", WriteProfile::L0Fast, false),
         ("statam_l1", WriteProfile::L1Compact, use_pack_for_l1),
@@ -672,7 +627,7 @@ fn render_peak_mem_report(
     let _ = writeln!(out, "- **Formats:** `{}`", enabled.join("`, `"));
     let _ = writeln!(
         out,
-        "- **Allocator:** Process-wide `AtomicUsize` `TrackingAllocator` (captures multi-threaded peak heap across Strata 20T and Statam 8T)"
+        "- **Allocator:** Process-wide `AtomicUsize` `TrackingAllocator` (captures multi-threaded peak heap across Statam 8T)"
     );
     for n in notes {
         let _ = writeln!(out, "- **Note:** {n}");
@@ -724,7 +679,8 @@ fn render_peak_mem_report(
 }
 
 async fn run() -> BenchResult<()> {
-    let enabled = parse_cli_formats()?;
+    let cli = parse_cli_args()?;
+    let enabled = &cli.formats;
     let scale = BenchScale::from_env();
     let vortex_session = new_vortex_session();
 
@@ -745,11 +701,10 @@ async fn run() -> BenchResult<()> {
             "W3_spans",
             &w3_spans,
             false,
-            &enabled,
+            enabled,
             &vortex_session,
             &mut write_rows,
             &mut read_rows,
-            &mut notes,
         )
         .await?;
     }
@@ -765,18 +720,58 @@ async fn run() -> BenchResult<()> {
             "W1_agents",
             &w1_spans,
             true,
-            &enabled,
+            enabled,
             &vortex_session,
             &mut write_rows,
             &mut read_rows,
-            &mut notes,
         )
         .await?;
     } else {
         notes.push("`W1_agents` skipped (`STATAM_SWE_DIR` not set)".to_owned());
     }
 
-    let md = render_peak_mem_report(scale, &enabled, &write_rows, &read_rows, &notes);
+    if let Some(json_path) = &cli.json_out {
+        let writes: Vec<Value> = write_rows
+            .iter()
+            .map(|r| {
+                json!({
+                    "workload": r.workload,
+                    "format": r.format,
+                    "threads": r.threads,
+                    "stored_bytes": r.stored_bytes,
+                    "elapsed_ms": r.elapsed_ms,
+                    "peak_live_bytes": r.mem.peak_live_bytes,
+                    "peak_delta_bytes": r.mem.peak_delta_bytes,
+                    "allocated_bytes": r.mem.allocated_bytes,
+                })
+            })
+            .collect();
+        let reads: Vec<Value> = read_rows
+            .iter()
+            .map(|r| {
+                json!({
+                    "workload": r.workload,
+                    "query": r.query,
+                    "format": r.format,
+                    "matched": r.matched,
+                    "elapsed_ms": r.elapsed_ms,
+                    "peak_live_bytes": r.mem.peak_live_bytes,
+                    "peak_delta_bytes": r.mem.peak_delta_bytes,
+                    "allocated_bytes": r.mem.allocated_bytes,
+                })
+            })
+            .collect();
+        let payload = json!({
+            "schema_version": 1,
+            "suite": "peak_mem",
+            "scale": scale.label(),
+            "writes": writes,
+            "reads": reads,
+        });
+        write_json_value_atomic(json_path, &payload)?;
+    }
+
+    let md = render_peak_mem_report(scale, enabled, &write_rows, &read_rows, &notes);
     println!("{md}");
     Ok(())
 }

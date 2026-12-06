@@ -1,26 +1,22 @@
-# Statam Benchmarking Guide & Reproduction Runbook
+# Cetra Format Benchmarking Guide & Reproduction Runbook
 
-This directory (`docs/research/statam/bench/`) contains **`statam-bench7`**, the standalone cross-format benchmark suite for **Statam** (`crates/statam`), plus the reproduction methodology and regression-gating protocol used across Statam milestones.
+This directory (`tools/bench/format/`) contains **`cetra-format-bench`**, the standalone cross-format benchmark suite for **`cetra-format`** (`crates/format`), plus the reproduction methodology and regression-gating protocol.
 
-- **Latest benchmark results & optimization history:** [`stage2-benchmark-report.md`](../stage2-benchmark-report.md)
-- **Interactive visual summary:** [`bench-summary.html`](../bench-summary.html)
-- **Format specification & design:** [`spec-v0.md`](../spec-v0.md)
-- **Prior-art analysis:** [`prior-art.md`](../prior-art.md)
+- **Latest benchmark results & optimization history:** [`docs/research/statam/stage2-benchmark-report.md`](../../../docs/research/statam/stage2-benchmark-report.md)
+- **Format specification & design:** [`docs/research/statam/spec-v0.md`](../../../docs/research/statam/spec-v0.md)
+- **Prior-art analysis:** [`docs/research/statam/prior-art.md`](../../../docs/research/statam/prior-art.md)
 
 ---
 
 ## 1. Why This Suite Exists & Harness Architecture
 
-Statam targets a single-binary columnar engine that beats Apache Parquet, Vortex, and Lance across LLM observability payloads, wide sparse tables, semi-structured maps, binary blobs, and cloud object-store (S3) range reads. Measuring those trade-offs fairly requires running every format in the same process over identical data and an identical S3 I/O layer.
-
-The repository ships **two complementary benchmark harnesses**:
+`cetra-format` targets a single-binary columnar engine that beats Apache Parquet, Vortex, and Lance across LLM observability payloads, wide sparse tables, semi-structured maps, binary blobs, and cloud object-store (S3) range reads. Measuring those trade-offs fairly requires running every format in the same process over identical data and an identical S3 I/O layer.
 
 | Harness | Location | Formats Compared | Dependencies | Purpose |
 |---|---|---|---|---|
-| **Standalone cross-format suite** (`statam-bench7`) | `docs/research/statam/bench/` | `pq_default`, `pq_tuned`, `pq_cetra`, `vortex`, `lance`, `strata`, `statam_l0`, `statam_l1` | Isolated `[workspace]` (Arrow `58`/`59`/`60`, Parquet `59.3`, Vortex `0.95.0`, Lance `14.0.3`, `object_store` `0.13`/`0.14.2`, sibling `strata-src`) | Full competitive benchmarking across 17 workloads (observability `W1`–`W4`, external Parquet/Vortex/JSONBench/LLM suites `A`–`F`, Lance/Vortex/F3 suites `G`–`L`, and process-wide peak memory), both local CPU and simulated/real S3. |
-| **In-workspace regression test** (`statam_bench`) | `crates/statam/tests/statam_bench.rs` + `crates/statam/tests/statam_bench/` | `pq_default`, `pq_tuned`, `pq_cetra`, `statam_l0`, `statam_l1` | Root workspace crates only (no Vortex, Lance, or `strata-src`) | Self-contained 4-workload (`W1`–`W4`) Go/No-Go gate check (`[[test]] name = "statam_bench" test = false`, skipped by default `cargo test` unless explicitly selected). |
+| **Standalone cross-format suite** (`cetra-format-bench`) | `tools/bench/format/` | `pq_default`, `pq_tuned`, `pq_cetra`, `vortex`, `lance`, `statam_l0`, `statam_l1` | Isolated `[workspace]` (Arrow `58`/`59`/`60`, Parquet `59.3`, Vortex `0.95.0`, Lance `14.0.3`, `object_store 0.14.2`) | Full competitive benchmarking across 17 workloads (observability `W1`–`W4`, external Parquet/Vortex/JSONBench/LLM suites `A`–`F`, Lance/Vortex/F3 suites `G`–`L`, and process-wide peak memory), both local CPU and simulated/real S3. |
 
-**Why `statam-bench7` is its own Cargo workspace:** Vortex `0.95.0` pins Arrow `60.1.0`, Lance `14.0.3` pins Arrow `58.0.0` and `object_store 0.14.2`, while Cetra/Parquet uses Arrow `59.3` and `object_store 0.13`. Isolating `docs/research/statam/bench/` with an empty `[workspace]` table prevents three Arrow majors and competitor dependencies from leaking into `crates/statam` or the root `Cargo.lock` (and keeps `just deny-policy` clean).
+**Why `cetra-format-bench` is its own Cargo workspace:** Vortex `0.95.0` pins Arrow `60.1.0`, Lance `14.0.3` pins Arrow `58.0.0` and `object_store 0.14.2`, while Cetra/Parquet uses Arrow `59.3`. Isolating `tools/bench/format/` with an empty `[workspace]` table prevents three Arrow majors and competitor dependencies from leaking into `crates/format` or the root `Cargo.lock` (and keeps `just deny-policy` clean).
 
 ---
 
@@ -46,8 +42,7 @@ Every benchmark in this suite follows strict apples-to-apples rules:
    - **Parquet read path:** Uses full RG min/max pruning, SBBF Bloom pruning, Page Index (`ColumnIndex` + `OffsetIndex`) `RowSelection` pruning, `RowFilter` predicate pushdown, and true async `AsyncFileReader::get_byte_ranges` on S3.
    - **`vortex`** (`vortex 0.95.0` / `vortex-io 0.95.0`): `BtrBlocksCompressorBuilder::with_compact()`, expression filter and column projection pushdown, `VortexReadAt` with concurrency `16`, and a cancel-safe `SimAsyncBatcher` so concurrent async range reads schedule into a single simulated S3 wave.
    - **`lance`** (`lance-file 14.0.3`): Lance V2.2 (`ConcreteFileVersion::V2_2`), native zero-IPC Arrow 58 query evaluation, two-phase `ReadBatchParams::Indices` random-access `take` for point lookups and Top-K, `CachedFileSize::new(file_len)` to avoid an extra `HEAD` round-trip on open, and `SchedulerConfig::max_bandwidth` on remote S3.
-   - **`strata`** (PR #158 reference prototype via sibling `strata-src`): `Zstd(3)`, `point_gap = 256 KiB`, `key_filter_columns += ["trace_id"]` on Scores. Note that Strata's writer uses Rayon across all host CPUs by default, whereas Parquet and Statam default to 1 thread — use `--statam-write-threads` / `--statam-read-threads` for multi-core comparisons and `taskset -c 0` + `STATAM_BENCH_THREADS=1` + `RAYON_NUM_THREADS=1` for strict 1-core head-to-head runs.
-   - **`statam_l0` / `statam_l1`**: `WriteProfile::L0Fast` (single self-contained `.statam` file with `L0P2` LZ4 local payload frames and per-frame trigram blooms) and `WriteProfile::L1Compact` (`.statam` + `.stpk` dedup chunk pack on payload workloads, honest `Zstd(3)`, defaulting to V11 `frame16` — 16 KiB Zstd frames with `TS03`/`PB02` postings, `EB01` lazy boundary edge postings, and `CR01` 1-RTT chunk-to-row index; configurable via `STATAM_PACK_POSTING_MODE`).
+   - **`statam_l0` / `statam_l1`**: `WriteProfile::L0Fast` (single self-contained `.statam` file with `L0P2` LZ4 local payload frames and per-frame trigram blooms) and `WriteProfile::L1Compact` (`.statam` + `.stpk` dedup chunk pack on payload workloads, honest `Zstd(3)`, defaulting to V11 `frame16` — 16 KiB Zstd frames with `TS03`/`PB02` postings, `EB01` lazy boundary edge postings, and `CR01` 1-RTT chunk-to-row index; configurable via `CETRA_PACK_POSTING_MODE`). Note that `statam_l0`/`statam_l1` retain their historical internal format labels so saved outputs stay comparable. Use `--statam-write-threads` / `--statam-read-threads` for multi-core comparisons and `taskset -c 0` + `STATAM_BENCH_THREADS=1` for strict 1-core head-to-head runs.
 
 4. **Warm CPU vs. Cold S3 Separation:**
    - **Local warm CPU:** Files/metadata are opened once, 1 unmeasured warmup execution is run, followed by `N` timed executions reporting **median** and **p95** (`N = 10` at full scale, `5` at quick scale, `5` / `3` in `lance_suites_bench`, overridable via `STATAM_WARM_RUNS`).
@@ -59,24 +54,9 @@ Every benchmark in this suite follows strict apples-to-apples rules:
 
 ### Toolchain, System Tools & Build Profile
 
-- **Rust toolchain:** Pinned in [`../../../../rust-toolchain.toml`](../../../../rust-toolchain.toml) (`1.99.1`, Rust edition `2024`).
-- **Protobuf compiler (`protoc`):** Building `statam-bench7` requires `protoc` on `PATH` (for `lance-encoding` / `prost-build`), e.g. `sudo apt-get install -y protobuf-compiler` on Debian/Ubuntu or `brew install protobuf` on macOS.
-- **Always benchmark in `--release`:** `docs/research/statam/bench/Cargo.toml` configures `[profile.release]` with `lto = "thin"`, `codegen-units = 16`, and `debug = 1` (preserving line tables for `perf record` / flamegraphs without sacrificing runtime speed).
-
-### Sibling `strata-src` Path (Main Checkout vs. Git Worktree)
-
-`docs/research/statam/bench/Cargo.toml` references the internal PR #158 Strata prototype checkout via a relative path:
-
-```toml
-strata = { path = "../../../../../strata-src" }
-```
-
-Pay attention to where `../../../../../strata-src` resolves depending on where you build:
-
-- **In a git worktree** (`<repo>/.claude/worktrees/<worktree>/docs/research/statam/bench/`): resolves to **`<repo>/.claude/worktrees/strata-src`**.
-- **In the main repo checkout** (`<repo>/docs/research/statam/bench/`): resolves to **`<parent-of-repo>/strata-src`** (a sibling directory next to `cetra/`).
-
-Ensure `strata-src` exists (or is symlinked) at that resolved path before building `statam-bench7`. External contributors without the internal `strata-src` checkout (or anyone comparing Statam vs. Parquet only) can run the self-contained in-workspace `statam_bench` harness instead (see [Section 4.6](#46-in-workspace-statam_bench-statam-vs-parquet-only)).
+- **Rust toolchain:** Pinned in [`../../../rust-toolchain.toml`](../../../rust-toolchain.toml) (Rust edition `2024`).
+- **Protobuf compiler (`protoc`):** Building `cetra-format-bench` requires `protoc` on `PATH` (for `lance-encoding` / `prost-build`), e.g. `sudo apt-get install -y protobuf-compiler` on Debian/Ubuntu or `brew install protobuf` on macOS.
+- **Always benchmark in `--release`:** `tools/bench/format/Cargo.toml` configures `[profile.release]` with `lto = "thin"`, `codegen-units = 16`, and `debug = 1` (preserving line tables for `perf record` / flamegraphs without sacrificing runtime speed).
 
 ### Unsetting `kache` Runner & Compiler Shims
 
@@ -87,11 +67,11 @@ On developer machines using `kache`, `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNN
 env -u CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER \
     -u CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER \
     -u RUSTC_WRAPPER \
-    cargo run --release --bin statam-bench7
+    cargo run --release --bin core_bench
 
 # Option B: build once, then run the release binary directly (recommended for A/B & perf)
 env -u RUSTC_WRAPPER cargo build --release
-./target/release/statam-bench7
+./target/release/core_bench
 ```
 
 ### External Corpora vs. Purely Synthetic Suites
@@ -99,18 +79,17 @@ env -u RUSTC_WRAPPER cargo build --release
 You can run a large portion of the benchmark suite **with zero downloads**:
 
 - **100% synthetic (no external files required):**
-  - `statam-bench7` (`W3_spans`, `W3_scores`, `W4_adversarial`, `W4_1row_avg` are always synthetic; `W1_agents` and `W2_chat_4files` automatically fall back to deterministic synthetic generators when `STATAM_SWE_DIR` / `STATAM_OASST2` are unset).
+  - `core_bench` (`W3_spans`, `W3_scores`, `W4_adversarial`, `W4_1row_avg` are always synthetic; `W1_agents` and `W2_chat_4files` automatically fall back to deterministic synthetic generators when `STATAM_SWE_DIR` / `STATAM_OASST2` are unset).
   - `external_bench --suite row-filter` and `--suite random-access`.
   - `lance_suites_bench --suite blobs`, `--suite wide-1000`, `--suite nested`, and `--suite dataloader`.
   - `peak_mem_bench` (`W3_spans` always runs synthetically; `W1_agents` runs when `STATAM_SWE_DIR` is set).
-  - In-workspace `statam_bench` (same synthetic fallback as `W1`–`W4`).
 
 - **Real public corpora** (by default looked up under `~/statam-corpora/`; in `external_bench` and `lance_suites_bench`, any missing file causes only that suite to be cleanly skipped with a note in the report):
 
 | Suite / Workload | Default Path | Env Var Override | CLI Flag Override | Source Dataset |
 |---|---|---|---|---|
-| `W1_agents` (`statam-bench7`, `peak_mem_bench`, `statam_bench`) | *(synthetic fallback if unset)* | `STATAM_SWE_DIR` (directory of `*.parquet`, e.g. `~/statam-corpora/swe`) | — | `nebius/SWE-agent-trajectories` (`train-00000-of-00012.parquet`, `train-00001-of-00012.parquet`) |
-| `W2_chat_4files` (`statam-bench7`, `statam_bench`) | *(synthetic fallback if unset)* | `STATAM_OASST2` (e.g. `~/statam-corpora/oasst2-ready-messages.jsonl.gz`) | — | OpenAssistant `oasst2-ready-messages.jsonl.gz` (also accepts uncompressed `.jsonl`) |
+| `W1_agents` (`core_bench`, `peak_mem_bench`) | *(synthetic fallback if unset)* | `STATAM_SWE_DIR` (directory of `*.parquet`, e.g. `~/statam-corpora/swe`) | — | `nebius/SWE-agent-trajectories` (`train-00000-of-00012.parquet`, `train-00001-of-00012.parquet`) |
+| `W2_chat_4files` (`core_bench`) | *(synthetic fallback if unset)* | `STATAM_OASST2` (e.g. `~/statam-corpora/oasst2-ready-messages.jsonl.gz`) | — | OpenAssistant `oasst2-ready-messages.jsonl.gz` (also accepts uncompressed `.jsonl`) |
 | Suite A `clickbench` (`external_bench`) | `~/statam-corpora/hits_1.parquet` | `STATAM_HITS_PARQUET` | `--hits-parquet <path>` | ClickBench `hits_1.parquet` (first 100k rows × 105 cols) |
 | Suite D `jsonbench` (`external_bench`) | `~/statam-corpora/bluesky_0001.json.gz` | `STATAM_BLUESKY_JSON` | `--bluesky-json <path>` | ClickHouse JSONBench Bluesky Jetstream (`bluesky_0001.json.gz`, 100k events) |
 | Suite E `wildchat` (`external_bench`) | `~/statam-corpora/wildchat_00000.parquet` | `STATAM_WILDCHAT_PARQUET` | `--wildchat-parquet <path>` | `allenai/WildChat-1M` (`wildchat_00000.parquet`, 15k multilingual turns) |
@@ -120,7 +99,7 @@ You can run a large portion of the benchmark suite **with zero downloads**:
 
 #### Fetching Public Corpora
 
-- **OpenAssistant `oasst2` (`W2_chat_4files`):** Fetch and SHA-256-verify the pinned corpus (`a9f240c4c77aa1378364f70d37e753c07ba284e247b019d700e1947a0e5da751`) via the root [`justfile`](../../../../justfile#L142-L146):
+- **OpenAssistant `oasst2` (`W2_chat_4files`):** Fetch and SHA-256-verify the pinned corpus (`a9f240c4c77aa1378364f70d37e753c07ba284e247b019d700e1947a0e5da751`) via the root [`justfile`](../../../justfile#L142-L146):
   ```bash
   # From repository root (downloads into target/bench-corpus/oasst2-ready-messages.jsonl.gz)
   just fetch-corpus
@@ -133,21 +112,24 @@ You can run a large portion of the benchmark suite **with zero downloads**:
 
 ## 4. Running the Benchmarks
 
-All commands below assume you are inside `docs/research/statam/bench/` (unless running the in-workspace harness in Section 4.6). First build all release binaries (4 benchmark suites + 2 offline repacking utilities) once:
+All commands below assume you are inside `tools/bench/format/`. First build all 4 release binaries once:
 
 ```bash
-cd docs/research/statam/bench
+cd tools/bench/format
 cargo build --release
 ```
 
-### 4.1 `statam-bench7` (`W1`–`W4` Observability & Go/No-Go Scorecard)
+Every binary also accepts `--json <path>` (or `--json=<path>`, or `CETRA_BENCH_JSON=<path>`) to write structured `schema_version: 1` JSON output atomically alongside the Markdown stdout report.
 
-Binary: `./target/release/statam-bench7` (`src/main.rs`)
+### 4.1 `core_bench` (`W1`–`W4` Observability & Go/No-Go Scorecard)
+
+Binary: `./target/release/core_bench` (`src/main.rs`)
 
 **CLI flags & format selection:**
 - `--statam-write-threads <N>` (default: `1`)
 - `--statam-read-threads <N>` (default: `1`)
-- Format subset is controlled via `BENCH_FORMATS` (comma-separated subset of `pq_default,pq_tuned,pq_cetra,vortex,lance,strata,statam_l0,statam_l1`; default: all 8 formats).
+- `--formats <csv>` — subset of `pq_default,pq_tuned,pq_cetra,vortex,lance,statam_l0,statam_l1` (overrides `BENCH_FORMATS`; default: all 7 formats)
+- `--json <path>` — write `schema_version: 1` JSON report atomically (overrides `CETRA_BENCH_JSON`)
 
 **Workloads (`W1`–`W4`):**
 - `W1_agents`: 20k full / 1.8k quick multi-turn agent spans (56 cols, heavy deduplicatable JSON payloads)
@@ -164,9 +146,10 @@ Binary: `./target/release/external_bench` (`src/bin/external_bench.rs`)
 
 **CLI flags:**
 - `--suite <all|clickbench|row-filter|random-access|jsonbench|wildchat|hermes>` (default: `all`)
-- `--formats <csv>` — subset of `pq_default,pq_tuned,pq_cetra,vortex,lance,strata,statam_l0,statam_l1` (default: all except `pq_cetra`)
+- `--formats <csv>` — subset of `pq_default,pq_tuned,pq_cetra,vortex,lance,statam_l0,statam_l1` (default: all except `pq_cetra`)
 - `--statam-write-threads <N>` (default: `1`), `--statam-read-threads <N>` (default: `1`)
 - `--hits-parquet <path>`, `--bluesky-json <path>`, `--wildchat-parquet <path>`, `--hermes-parquet <path>`
+- `--json <path>` — write `schema_version: 1` JSON report atomically (overrides `CETRA_BENCH_JSON`)
 
 **Suites & Queries:**
 - **Suite A (`clickbench`):** `hits_1.parquet` (100k × 105 cols) — `CB_Q1`, `CB_Q10`, `CB_Q12`, `CB_Q20`, `CB_Q23_like`, `CB_Q24`, `CB_Q39_range`, `CB_wide_point`.
@@ -182,9 +165,10 @@ Binary: `./target/release/lance_suites_bench` (`src/bin/lance_suites_bench.rs`)
 
 **CLI flags:**
 - `--suite <all|blobs|wide-1000|fineweb|nested|tpch-bi|dataloader>` (default: `all`)
-- `--formats <csv>` — subset of `pq_default,pq_tuned,pq_cetra,vortex,lance,strata,statam_l0,statam_l1` (default: all except `pq_cetra`)
+- `--formats <csv>` — subset of `pq_default,pq_tuned,pq_cetra,vortex,lance,statam_l0,statam_l1` (default: all except `pq_cetra`)
 - `--statam-write-threads <N>` (default: `1`), `--statam-read-threads <N>` (default: `1`)
 - `--fineweb-parquet <path>`, `--lineitem-parquet <path>`
+- `--json <path>` — write `schema_version: 1` JSON report atomically (overrides `CETRA_BENCH_JSON`)
 
 **Suites & Queries:**
 - **Suite G (`blobs`):** 2,000 rows × 6 cols (~362 MiB binary blobs, 50% incompressible / 50% compressible) — `BL_meta_scan`, `BL_take_1`, `BL_take_10`, `BL_take_50`.
@@ -201,74 +185,46 @@ Binary: `./target/release/peak_mem_bench` (`src/bin/peak_mem_bench.rs`)
 Installs a process-wide atomic `TrackingAllocator` (`#[global_allocator]`) over `std::alloc::System` to accurately capture multi-threaded heap spikes (Peak Delta MiB, Peak Live MiB, Total Alloc MiB) across `W3_spans` (always) and `W1_agents` (when `STATAM_SWE_DIR` is set), covering Write (`1T` and `8T` for Statam) and Read (`full_scan`, `point_lookup`, `substring_search`).
 
 **CLI flags:**
-- `--formats <csv>` (default: `pq_cetra,vortex,strata,statam_l0,statam_l1`)
+- `--formats <csv>` (default: `pq_cetra,vortex,statam_l0,statam_l1`)
+- `--json <path>` — write `schema_version: 1` JSON report atomically (overrides `CETRA_BENCH_JSON`)
 
-### 4.5 Offline Repacking Utilities (`stpk_repack` & `statam_repack`)
-
-Two helper binaries repack existing benchmark snapshots in place without re-ingesting from OTLP (useful for A/B testing `.stpk` posting modes or upgrading legacy `L0P1`/L1 `.statam` snapshots):
-
-- **`./target/release/stpk_repack`** (`src/bin/stpk_repack.rs`): Offline `.stpk` chunk-pack repacker (`TS02`/`TS03` → `TS03` + `PI01`/`PB02` + `EB01`). Reads `STATAM_PACK_POSTING_MODE` via `PackWriteOptions::default()`, walks `--in-dir` recursively for `*.stpk`, preserves `pack_id`, `chunk_count`, `0..chunk_count` chunk IDs, `EdgeTable` boundary markers, `ChunkHashTable`, and bypass/unindexed frames, and writes repacked `.stpk` files atomically to `--out-dir` (emitting one JSON stats line per pack on stdout).
-- **`./target/release/statam_repack`** (`src/bin/statam_repack.rs`): Offline `.statam` repacker for benchmark datasets. Walks `--in-dir` recursively for `*.statam` and writes atomically to `--out-dir`: L1 files use `repack_l1_statam_preserving_packs` (preserving `.stpk` `pack_ids` and chunk refs verbatim), while legacy `L0P1` and current `L0P2` L0 files are rewritten to current `L0P2`.
-
-**CLI flags (both binaries):**
-- `--in-dir <dir>` (required)
-- `--out-dir <dir>` (required)
-- `--threads <N>` (optional, default: `8`)
-
-```bash
-# Example: repack a 1M-span snapshot's .stpk packs into frame16 (default) and compare with 64 KiB frame mode
-STATAM_PACK_POSTING_MODE=frame16 ./target/release/stpk_repack --in-dir /data/orig --out-dir /data/frame16 --threads 8
-STATAM_PACK_POSTING_MODE=frame   ./target/release/stpk_repack --in-dir /data/orig --out-dir /data/frame64k --threads 8
-```
-
-### 4.6 In-Workspace `statam_bench` (Statam vs. Parquet Only)
-
-From the repository root (does not require `strata-src`, Vortex, or Lance):
-
-```bash
-env -u CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER \
-    STATAM_BENCH_SCALE=quick \
-    cargo test --release -p cetra-statam --test statam_bench -- --nocapture
-```
-
-Set `STATAM_BENCH_SCALE=full` (or unset it) plus `STATAM_SWE_DIR` and `STATAM_OASST2` to run the full real-corpus 4-workload gate check.
-
-### 4.7 Complete Environment Variable Reference
+### 4.5 Complete Environment Variable Reference
 
 | Variable | Applies To | Default | Effect |
 |---|---|---|---|
-| `STATAM_PACK_POSTING_MODE` | `statam-bench7`, `external_bench`, `lance_suites_bench`, `peak_mem_bench`, `stpk_repack`, `statam_bench` | `frame16` | Selects `.stpk` posting granularity and frame cap (`frame16`, `frame64`, `frame`, `block16`, `block16_16`, `hybrid`, `chunk`, `chunk16`; invalid/unset falls back to `frame16`). Printed as `Statam Pack Posting Mode` in every report. |
-| `STATAM_BENCH_SCALE` | `statam-bench7`, `external_bench`, `peak_mem_bench`, `statam_bench` | `full` | `quick` scales down row counts and warm iterations for fast smoke checks; anything else runs full scale. |
-| `BENCH_FORMATS` | The 4 benchmark binaries (`statam-bench7`, `external_bench`, `lance_suites_bench`, `peak_mem_bench`) | per-binary default | CSV list of enabled formats (overridden by `--formats` on `external_bench`, `lance_suites_bench`, and `peak_mem_bench`). |
+| `CETRA_PACK_POSTING_MODE` | `core_bench`, `external_bench`, `lance_suites_bench`, `peak_mem_bench` | `frame16` | Selects `.stpk` posting granularity and frame cap (`frame16`, `frame64`, `frame`, `block16`, `block16_16`, `hybrid`, `chunk`, `chunk16`; invalid/unset falls back to `frame16`). Printed as `Statam Pack Posting Mode` in every report. |
+| `STATAM_BENCH_SCALE` | `core_bench`, `external_bench`, `peak_mem_bench` | `full` | `quick` scales down row counts and warm iterations for fast smoke checks; anything else runs full scale. |
+| `BENCH_FORMATS` | The 4 benchmark binaries (`core_bench`, `external_bench`, `lance_suites_bench`, `peak_mem_bench`) | per-binary default | CSV list of enabled formats (overridden by `--formats`). |
+| `CETRA_BENCH_JSON` | All 4 benchmark binaries | *(unset)* | Output path for `schema_version: 1` JSON report (overridden by `--json`). |
 | `STATAM_WARM_RUNS` | `external_bench`, `lance_suites_bench` | `10`/`5` (`external`), `5`/`3` (`lance`) | Override number of timed warm local CPU iterations. |
 | `STATAM_ONLY_QUERY` | `external_bench` | *(unset)* | Run only the named query inside `clickbench`, `row-filter`, or `random-access` (useful for `perf` or A/B isolation). |
-| `STATAM_DUMP_STATS` | `statam-bench7`, `external_bench` | *(unset)* | When set (any value), prints per-column/encoding/codec/`.stpk` layout breakdowns (including `posting=` KiB) to `stderr` for `statam_l1`. |
+| `STATAM_DUMP_STATS` | `core_bench`, `external_bench` | *(unset)* | When set (any value), prints per-column/encoding/codec/`.stpk` layout breakdowns (including `posting=` KiB) to `stderr` for `statam_l1`. |
 | `STATAM_BENCH_THREADS` | `lance_suites_bench` | Tokio default | Sets `tokio::runtime::Builder::worker_threads(N)` (set `1` with `taskset -c 0` for strict 1-core runs). |
-| `STATAM_REAL_S3` | `statam-bench7`, `external_bench`, `lance_suites_bench` | *(unset → `sim`)* | `sim-direct`, `direct` (`raw`), or `readcache` (`read_cache`/`cache`/`1mib`). See [Section 5](#5-simulated-s3-vs-real-s3-benchmarking). |
-| `STATAM_S3_PROFILE` | `statam-bench7`, `external_bench`, `lance_suites_bench` | `default` | `wan-garage` (`garage`) switches simulated S3 to the Garage WAN latency/bandwidth profile. |
-| `STATAM_S3_ONLY` | `statam-bench7`, `external_bench`, `lance_suites_bench` | `0` | `1`/`true`/`yes` skips warm local CPU timing loops (reports `0.0` local ms) and runs only S3 queries. |
+| `STATAM_REAL_S3` | `core_bench`, `external_bench`, `lance_suites_bench` | *(unset → `sim`)* | `sim-direct`, `direct` (`raw`), or `readcache` (`read_cache`/`cache`/`1mib`). See [Section 5](#5-simulated-s3-vs-real-s3-benchmarking). |
+| `STATAM_S3_PROFILE` | `core_bench`, `external_bench`, `lance_suites_bench` | `default` | `wan-garage` (`garage`) switches simulated S3 to the Garage WAN latency/bandwidth profile. |
+| `STATAM_S3_ONLY` | `core_bench`, `external_bench`, `lance_suites_bench` | `0` | `1`/`true`/`yes` skips warm local CPU timing loops (reports `0.0` local ms) and runs only S3 queries. |
 | `STATAM_S3_RUNS` | Real S3 mode | `3` | Max cold repetitions per real-S3 query (auto-capped to `1` when first run `>= 4,000 ms`). |
 | `STATAM_S3_TRACE` | Real S3 mode | `0` | `1`/`true`/`yes` prints privacy-safe per-GET byte range & elapsed ms traces to `stderr`. |
 
-### 4.8 Quick Smoke vs. Full-Scale & 1-Core Recipes
+### 4.6 Quick Smoke vs. Full-Scale & 1-Core Recipes
 
 ```bash
 # 1. Quick synthetic smoke run (no external corpora required, ~10-20s)
-STATAM_BENCH_SCALE=quick BENCH_FORMATS=pq_cetra,statam_l0,statam_l1 ./target/release/statam-bench7
+STATAM_BENCH_SCALE=quick ./target/release/core_bench --formats pq_cetra,statam_l0,statam_l1 --json /tmp/core.json
 STATAM_BENCH_SCALE=quick ./target/release/external_bench --suite row-filter --formats pq_tuned,statam_l1
 ./target/release/lance_suites_bench --suite wide-1000 --formats pq_default,lance,statam_l1
 
 # 2. Full-scale real-corpora run (8W/8R for Statam)
 STATAM_SWE_DIR=~/statam-corpora/swe \
 STATAM_OASST2=~/statam-corpora/oasst2-ready-messages.jsonl.gz \
-    ./target/release/statam-bench7 --statam-write-threads 8 --statam-read-threads 8
+    ./target/release/core_bench --statam-write-threads 8 --statam-read-threads 8
 
 ./target/release/external_bench --suite all --statam-write-threads 8 --statam-read-threads 8
 ./target/release/lance_suites_bench --suite all --statam-write-threads 8 --statam-read-threads 8
 STATAM_SWE_DIR=~/statam-corpora/swe ./target/release/peak_mem_bench
 
 # 3. Strict 1-core head-to-head (eliminates Tokio/Rayon thread-pool asymmetry across formats)
-taskset -c 0 env STATAM_BENCH_THREADS=1 RAYON_NUM_THREADS=1 \
+taskset -c 0 env STATAM_BENCH_THREADS=1 \
     ./target/release/lance_suites_bench --suite all --statam-write-threads 1 --statam-read-threads 1
 ```
 
@@ -276,11 +232,11 @@ taskset -c 0 env STATAM_BENCH_THREADS=1 RAYON_NUM_THREADS=1 \
 
 ## 5. Simulated S3 vs. Real S3 Benchmarking
 
-Every format's S3 reads go through a single shared [`BenchS3Reader`](src/real_s3.rs) (adapted via `RangeReader` for Statam, `AsyncFileReader`/`ChunkReader` for Parquet, `VortexReadAt` for Vortex, `object_store 0.14` for Lance, and `object_store 0.13` for Strata).
+Every format's S3 reads go through a single shared [`BenchS3Reader`](src/real_s3.rs) (adapted via `RangeReader` for Statam, `AsyncFileReader`/`ChunkReader` for Parquet, `VortexReadAt` for Vortex, and `object_store 0.14` for Lance).
 
 ### 5.1 Simulated S3 (`SimulatedS3Reader`)
 
-Implemented in `crates/statam/src/io.rs`, `SimulatedS3Reader` models remote object storage deterministically in memory:
+Implemented in `crates/format/src/io.rs`, `SimulatedS3Reader` models remote object storage deterministically in memory:
 
 - **Modes:**
   - **1 MiB `ReadCache` (default, `STATAM_REAL_S3` unset):** Mirrors Cetra's production `ReadCache` — aligns every range to `1 MiB` (`S3_CACHE_BLOCK_BYTES = 1 << 20`) blocks in a 256-block LRU cache and coalesces contiguous missing blocks into single range GETs. Concurrent async callers (Vortex/Lance) are micro-batched via `SimAsyncBatcher` so parallel futures land in one wave.
@@ -341,7 +297,7 @@ Every Statam milestone and optimization pass is gated on two tiers of checks: **
 |---|---|
 | **Cold-open S3 GETs & Hot Tail** | **1 GET per file** on cold open, with Hot Tail `<= 192 KiB` (`DEFAULT_TAIL_HINT = 192 * 1024`; `.stpk` tail hint `256 KiB` `PACK_DEFAULT_TAIL_HINT`, or `384 KiB` `PACK_REMOTE_SMALL_TAIL_HINT` on remote packs `<= 4 MiB`) and cold-open tail `<= 1 MiB` (Gate 4). |
 | **S3 GETs & S3 Bytes** | Zero unapproved GET or byte regressions across all workloads (`<= 2` point-lookup GETs/file and fewer S3 bytes than `pq_tuned`/`pq_cetra` in Gate 4). |
-| **Stored File Sizes** | Gate 1: `statam_l1` strictly smaller than all 3 Parquet baselines on structured workloads (`W3_spans`, `W3_scores`, `W4_1row_avg`) and `<= +5%` on `W4_adversarial` (note that V11 `frame16` embeds `PB02`+`EB01`+`CR01` inverted search indexes inside `.stpk` on text-heavy workloads; compare `STATAM_PACK_POSTING_MODE=frame` vs `frame16` when measuring raw compression). For zero-wire-change optimization passes, stored bytes must remain **bit-identical (`+0.00%`)** across all workloads. |
+| **Stored File Sizes** | Gate 1: `statam_l1` strictly smaller than all 3 Parquet baselines on structured workloads (`W3_spans`, `W3_scores`, `W4_1row_avg`) and `<= +5%` on `W4_adversarial` (note that V11 `frame16` embeds `PB02`+`EB01`+`CR01` inverted search indexes inside `.stpk` on text-heavy workloads; compare `CETRA_PACK_POSTING_MODE=frame` vs `frame16` when measuring raw compression). For zero-wire-change optimization passes, stored bytes must remain **bit-identical (`+0.00%`)** across all workloads. |
 | **Write Speed & Read Competitiveness** | Gate 2: `statam_l0` strictly faster than `pq_cetra` on `W1`–`W4`. Gate 3: `statam_l1` faster than Parquet baselines across `W1`–`W3`. |
 | **Cross-Format Parity** | Gate 5: 100% row-count parity across every enabled format and between local and S3 runs (zero mismatches). |
 
@@ -351,24 +307,24 @@ Comparing candidate wall-clock milliseconds against numbers recorded in an earli
 
 Whenever a milestone or optimization pass touches hot paths, follow this protocol:
 
-1. **Archive the baseline release binaries before or alongside your branch** (built from the base commit on the same machine). Tip: export a shared `CARGO_TARGET_DIR` (e.g., `/tmp/statam-bench-target`) across baseline and candidate worktrees so heavy dependencies (Arrow `58`/`59`/`60`, Parquet, Vortex, and Lance) are only compiled once:
+1. **Archive the baseline release binaries before or alongside your branch** (built from the base commit on the same machine). Tip: export a shared `CARGO_TARGET_DIR` (e.g., `/tmp/cetra-format-bench-target`) across baseline and candidate worktrees so heavy dependencies (Arrow `58`/`59`/`60`, Parquet, Vortex, and Lance) are only compiled once:
    ```bash
-   export CARGO_TARGET_DIR=/tmp/statam-bench-target
+   export CARGO_TARGET_DIR=/tmp/cetra-format-bench-target
    BASE_SHA=$(git rev-parse --short HEAD)
-   mkdir -p "/tmp/statam-bench-base-${BASE_SHA}"
-   (cd docs/research/statam/bench && env -u RUSTC_WRAPPER cargo build --release)
-   cp "${CARGO_TARGET_DIR}/release/"{statam-bench7,external_bench,lance_suites_bench,peak_mem_bench} \
-      "/tmp/statam-bench-base-${BASE_SHA}/"
+   mkdir -p "/tmp/cetra-format-bench-base-${BASE_SHA}"
+   (cd tools/bench/format && env -u RUSTC_WRAPPER cargo build --release)
+   cp "${CARGO_TARGET_DIR}/release/"{core_bench,external_bench,lance_suites_bench,peak_mem_bench} \
+      "/tmp/cetra-format-bench-base-${BASE_SHA}/"
    ```
 
-2. **Build and run the candidate release binaries** (reusing the same `CARGO_TARGET_DIR` so only `cetra-statam` and the benchmark binary recompile), checking all deterministic hard gates first (parity, file sizes, S3 GETs, S3 bytes, 1-GET cold open `<= 192 KiB`).
+2. **Build and run the candidate release binaries** (reusing the same `CARGO_TARGET_DIR` so only `cetra-format` and the benchmark binary recompile), checking all deterministic hard gates first (parity, file sizes, S3 GETs, S3 bytes, 1-GET cold open `<= 192 KiB`).
 
 3. **Trigger interleaved A/B whenever any latency delta exceeds `+5%`:**
    If **any** read or write latency on any workload appears slower than the baseline by **`> +5%`**, do **not** dismiss it as host noise and do **not** chase a phantom regression before confirming it. Run the archived baseline binary (`A`) and the candidate binary (`B`) **interleaved back-to-back (`A, B, A, B, A, B`)** on the same quiet host, isolating the suite/query and pinning cores for 1-core queries:
 
    ```bash
-   BASE_BIN="/tmp/statam-bench-base-${BASE_SHA}/external_bench"
-   CAND_BIN="${CARGO_TARGET_DIR:-docs/research/statam/bench/target}/release/external_bench"
+   BASE_BIN="/tmp/cetra-format-bench-base-${BASE_SHA}/external_bench"
+   CAND_BIN="${CARGO_TARGET_DIR:-tools/bench/format/target}/release/external_bench"
 
    for round in 1 2 3; do
      echo "=== Round ${round}: BASE (A) ==="
