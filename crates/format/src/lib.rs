@@ -44,7 +44,7 @@ pub use arrow::{
 pub use arrow::{ArrowCetraWriter, ArrowWriteOptions, PayloadColumnPolicy, PayloadHeuristicConfig};
 pub use async_io::{
     AsyncCetraReader, AsyncCetraScanStream, AsyncInMemoryPackResolver, AsyncMemoryBudget,
-    AsyncPackResolver, AsyncRangeReader, AsyncSliceReader, BoxFuture,
+    AsyncPackCache, AsyncPackResolver, AsyncRangeReader, AsyncSliceReader, BoxFuture,
 };
 pub use bitmap::Bitmap;
 pub use codec::{
@@ -66,21 +66,24 @@ pub use column::{
 pub use error::FormatError;
 pub use format::{
     BLOB_DEDICATED_FRAME_BYTES, BLOB_MAX_CHUNK_BYTES, BLOB_SMALL_FRAME_TARGET_BYTES,
-    BLOCK_ENTRY_LEN, BLOCK_FLAG_FSST_SUBCHUNKED, BLOCK_FRAME_HEADER_LEN, BLOCK_MAGIC, BLOOM_MAGIC,
-    BLOOM_RG_MAGIC, BlockEntry, CHECKSUM_ALG_CRC32C, CHUNK_LOC_LEN, COL_FLAG_IS_VARLEN_CHILD,
-    COLUMN_DIR_ENTRY_LEN, ChunkLoc, Codec, ColumnDirEntry, DEFAULT_TAIL_HINT, DICT_MAGIC, Encoding,
-    FILE_HEADER_LEN, FILE_MAGIC, FLAG_EMBEDDED_PACK, FLAG_HAS_ARROW_SCHEMA, FLAG_HAS_PACK_PATHS,
-    FLAG_HAS_SHREDDED_STRUCTS, FORMAT_VERSION, FRAME_ENTRY_LEN, FileHeader, FileSchemaMeta,
-    FrameEntry, LAZY_INDEX_ENTRY_LEN, LazyIndexEntry, LazyIndexKind, LocalityGroup,
+    BLOCK_FLAG_FSST_SUBCHUNKED, BLOCK_FRAME_HEADER_LEN, BLOCK_MAGIC, BLOOM_MAGIC, BLOOM_RG_MAGIC,
+    BlockEntry, CHECKSUM_ALG_CRC32C, CHUNK_LOC_LEN, COL_FLAG_IS_VARLEN_CHILD, COLUMN_DIR_ENTRY_LEN,
+    ChunkLoc, Codec, ColumnDirEntry, DEFAULT_TAIL_HINT, DICT_MAGIC, Encoding, ExternalPackHint,
+    FILE_HEADER_LEN, FILE_MAGIC, FLAG_EMBEDDED_PACK, FLAG_HAS_ARROW_SCHEMA, FLAG_HAS_PACK_HINTS,
+    FLAG_HAS_PACK_PATHS, FLAG_HAS_SHREDDED_STRUCTS, FLAG_HOT_TAIL_ZSTD, FORMAT_VERSION, FileHeader,
+    FileSchemaMeta, FrameEntry, LAZY_INDEX_ENTRY_LEN, LazyIndexEntry, LazyIndexKind, LocalityGroup,
     MAX_ARROW_SCHEMA_BYTES, MAX_BATCH_DECODED_BYTES, MAX_BLOCK_RAW_BYTES, MAX_BLOOM_BYTES,
     MAX_CHUNKS_PER_ROW, MAX_DECOMPRESS_RATIO, MAX_DECOMPRESS_SLACK, MAX_DICT_BYTES,
     MAX_FRAME_RAW_BYTES, MAX_HOT_TAIL_BYTES, MAX_LOGICAL_COLUMNS, MAX_NESTING_DEPTH,
-    MAX_PACK_PATH_BYTES, MAX_PHYSICAL_COLUMNS, MAX_REF_CHAIN_DEPTH, MAX_ROW_GROUPS,
-    MAX_ROW_PAYLOAD_BYTES, MAX_ROWS_PER_FILE, MAX_SHREDDED_KEYS, MAX_TOTAL_BLOCKS, MINI_BLOCK_SIZE,
-    PACK_FRAME_HEADER_LEN, PACK_FRAME_MAGIC, PACK_HEADER_LEN, PACK_MAGIC, PACK_POSTSCRIPT_LEN,
-    PACK_POSTSCRIPT_MAGIC, POSTSCRIPT_LEN, POSTSCRIPT_MAGIC, PackHeader, PackPostscript,
-    Postscript, ROW_GROUP_ENTRY_LEN, ROW_GROUP_SIZE, RowGroupEntry, ShreddedMapDir,
-    ShreddedMapKeyEntry, ShreddedStructDir, ShreddedStructField, validate_relative_pack_path,
+    MAX_PACK_HINT_BLOOM_BYTES, MAX_PACK_HINT_INLINE_TOC_BYTES, MAX_PACK_PATH_BYTES,
+    MAX_PHYSICAL_COLUMNS, MAX_REF_CHAIN_DEPTH, MAX_ROW_GROUPS, MAX_ROW_PAYLOAD_BYTES,
+    MAX_ROWS_PER_FILE, MAX_SHREDDED_KEYS, MAX_TOTAL_BLOCKS, MINI_BLOCK_SIZE, PACK_FRAME_HEADER_LEN,
+    PACK_FRAME_MAGIC, PACK_HEADER_LEN, PACK_MAGIC, PACK_POSTSCRIPT_LEN, PACK_POSTSCRIPT_MAGIC,
+    POSTSCRIPT_LEN, POSTSCRIPT_MAGIC, PackHeader, PackPostscript, Postscript, ROW_GROUP_SIZE,
+    RowGroupEntry, SOA_CHUNK_LOC_MIN_BYTES, SOA_FRAME_ENTRY_MIN_BYTES, ShreddedMapDir,
+    ShreddedMapKeyEntry, ShreddedStructDir, ShreddedStructField, decode_block_dir_soa,
+    decode_pack_toc_soa, decode_rg_dir_soa, encode_block_dir_soa, encode_pack_toc_soa,
+    encode_rg_dir_soa, validate_relative_pack_path,
 };
 pub use format::{L0_LOCAL_PACK_IDX, PackDecoderDict};
 #[cfg(feature = "write")]
@@ -108,7 +111,7 @@ pub use object_store_io::{
 pub use parallel::{ExecutorScopeGuard, TaskExecutor, enter_executor_scope};
 pub use payload::{
     PayloadRefRow, decode_payload_refs,
-    pack::{ChunkPackReader, PackToc},
+    pack::{ChunkPackReader, PackToc, pack_open_tail_hint},
     posting::PackPostingGranularity,
     search::{search_pack_chunks, search_pack_rows},
 };
@@ -127,7 +130,8 @@ pub use reader::{
     TimeRange, TopKSpec,
 };
 pub use sans_io::{
-    IoTarget, ScanMachine, ScanStep, TakeRowsMachine, drive_scan_sync, drive_take_sync,
+    IoTarget, PackOpenRequest, ScanMachine, ScanStep, TakeRowsMachine, TargetRangeRequest,
+    drive_scan_sync, drive_take_sync,
 };
 pub use sans_io::{
     OpenMachine, OpenStep, OpenedCetraMeta, OpenedPackToc, PackFetchMachine, PackFetchStep,

@@ -22,14 +22,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use cetra_statam::format::{
+use cetra_format::format::{
     PACK_FLAG_HAS_TRIGRAM, PACK_HEADER_LEN, PACK_POSTSCRIPT_LEN, PACK_POSTSCRIPT_MAGIC, PackHeader,
     PackPostscript,
 };
-use cetra_statam::payload::pack::FlatEdgeTable;
-use cetra_statam::{
-    ChunkPackBuilder, ChunkPackReader, FileReader, PackPostingGranularity, PackWriteOptions,
-    RangeReader, StatamError,
+use cetra_format::payload::pack::FlatEdgeTable;
+use cetra_format::{
+    ChunkPackBuilder, ChunkPackReader, FileReader, FormatError, PackPostingGranularity,
+    PackWriteOptions, RangeReader,
 };
 
 type DynResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -94,33 +94,33 @@ fn parse_cli_args() -> DynResult<CliArgs> {
 }
 
 #[inline]
-fn read_u16_le(buf: &[u8], off: usize) -> Result<u16, StatamError> {
-    let slice = buf.get(off..off + 2).ok_or(StatamError::Corrupt {
+fn read_u16_le(buf: &[u8], off: usize) -> Result<u16, FormatError> {
+    let slice = buf.get(off..off + 2).ok_or(FormatError::Corrupt {
         reason: "truncated u16 in pack postscript",
     })?;
-    let arr: [u8; 2] = slice.try_into().map_err(|_| StatamError::Corrupt {
+    let arr: [u8; 2] = slice.try_into().map_err(|_| FormatError::Corrupt {
         reason: "invalid u16 slice in pack postscript",
     })?;
     Ok(u16::from_le_bytes(arr))
 }
 
 #[inline]
-fn read_u32_le(buf: &[u8], off: usize) -> Result<u32, StatamError> {
-    let slice = buf.get(off..off + 4).ok_or(StatamError::Corrupt {
+fn read_u32_le(buf: &[u8], off: usize) -> Result<u32, FormatError> {
+    let slice = buf.get(off..off + 4).ok_or(FormatError::Corrupt {
         reason: "truncated u32 in pack postscript",
     })?;
-    let arr: [u8; 4] = slice.try_into().map_err(|_| StatamError::Corrupt {
+    let arr: [u8; 4] = slice.try_into().map_err(|_| FormatError::Corrupt {
         reason: "invalid u32 slice in pack postscript",
     })?;
     Ok(u32::from_le_bytes(arr))
 }
 
 #[inline]
-fn read_u64_le(buf: &[u8], off: usize) -> Result<u64, StatamError> {
-    let slice = buf.get(off..off + 8).ok_or(StatamError::Corrupt {
+fn read_u64_le(buf: &[u8], off: usize) -> Result<u64, FormatError> {
+    let slice = buf.get(off..off + 8).ok_or(FormatError::Corrupt {
         reason: "truncated u64 in pack postscript",
     })?;
-    let arr: [u8; 8] = slice.try_into().map_err(|_| StatamError::Corrupt {
+    let arr: [u8; 8] = slice.try_into().map_err(|_| FormatError::Corrupt {
         reason: "invalid u64 slice in pack postscript",
     })?;
     Ok(u64::from_le_bytes(arr))
@@ -142,21 +142,21 @@ impl Ts02MaskedReader {
         inner: Arc<dyn RangeReader>,
         raw_hdr: &[u8],
         raw_ps: &[u8],
-    ) -> Result<Self, StatamError> {
+    ) -> Result<Self, FormatError> {
         let file_len = inner.file_len();
         let min_len = (PACK_HEADER_LEN + PACK_POSTSCRIPT_LEN) as u64;
         if file_len < min_len {
-            return Err(StatamError::Corrupt {
+            return Err(FormatError::Corrupt {
                 reason: "TS02 pack file smaller than header + postscript",
             });
         }
         if raw_hdr.len() != PACK_HEADER_LEN || raw_ps.len() != PACK_POSTSCRIPT_LEN {
-            return Err(StatamError::Corrupt {
+            return Err(FormatError::Corrupt {
                 reason: "invalid TS02 header or postscript slice length",
             });
         }
         if raw_ps[108..112] != PACK_POSTSCRIPT_MAGIC {
-            return Err(StatamError::Corrupt {
+            return Err(FormatError::Corrupt {
                 reason: "invalid TS02 pack postscript magic",
             });
         }
@@ -214,7 +214,7 @@ impl RangeReader for Ts02MaskedReader {
         self.inner.supports_parallel_local_reads()
     }
 
-    fn read_range(&self, range: Range<u64>) -> Result<Bytes, StatamError> {
+    fn read_range(&self, range: Range<u64>) -> Result<Bytes, FormatError> {
         let bytes = self.inner.read_range(range.clone())?;
         if range.is_empty() {
             return Ok(bytes);
@@ -228,11 +228,11 @@ impl RangeReader for Ts02MaskedReader {
         }
 
         let expected_len =
-            usize::try_from(range.end - range.start).map_err(|_| StatamError::BoundsExceeded {
+            usize::try_from(range.end - range.start).map_err(|_| FormatError::BoundsExceeded {
                 reason: "masked read range exceeds usize",
             })?;
         if bytes.len() != expected_len {
-            return Err(StatamError::Corrupt {
+            return Err(FormatError::Corrupt {
                 reason: "short read in Ts02MaskedReader",
             });
         }
@@ -272,7 +272,12 @@ fn collect_stpk_files_recursive(
         let path = entry.path();
         if path.is_dir() {
             collect_stpk_files_recursive(root, &path, out)?;
-        } else if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("stpk") {
+        } else if path.is_file()
+            && matches!(
+                path.extension().and_then(|e| e.to_str()),
+                Some("stpk" | "ctpk")
+            )
+        {
             let rel_path = path.strip_prefix(root)?.to_path_buf();
             out.push((rel_path, path));
         }
@@ -375,7 +380,7 @@ fn repack_one_file(
 
     if reader.toc().frames_contiguous() {
         for (fid, entry) in reader.toc().frames.iter().enumerate() {
-            let fid_u32 = u32::try_from(fid).map_err(|_| StatamError::BoundsExceeded {
+            let fid_u32 = u32::try_from(fid).map_err(|_| FormatError::BoundsExceeded {
                 reason: "frame_id overflows u32",
             })?;
             let t_dec = Instant::now();
@@ -385,7 +390,7 @@ fn repack_one_file(
             let t_enc = Instant::now();
             for local_idx in 0..entry.chunk_count {
                 let cid = entry.first_chunk_id.checked_add(local_idx).ok_or(
-                    StatamError::BoundsExceeded {
+                    FormatError::BoundsExceeded {
                         reason: "chunk_id overflows u32",
                     },
                 )?;
@@ -393,17 +398,17 @@ fn repack_one_file(
                     .toc()
                     .chunks
                     .get(cid as usize)
-                    .ok_or(StatamError::Corrupt {
+                    .ok_or(FormatError::Corrupt {
                         reason: "contiguous frame chunk_id out of bounds",
                     })?;
                 let start = loc.offset_in_frame as usize;
                 let end =
                     start
                         .checked_add(loc.raw_len as usize)
-                        .ok_or(StatamError::BoundsExceeded {
+                        .ok_or(FormatError::BoundsExceeded {
                             reason: "chunk end offset overflows usize",
                         })?;
-                let chunk_bytes = frame_raw.get(start..end).ok_or(StatamError::Corrupt {
+                let chunk_bytes = frame_raw.get(start..end).ok_or(FormatError::Corrupt {
                     reason: "chunk slice out of decoded frame bounds",
                 })?;
                 replay_chunk(
@@ -426,7 +431,7 @@ fn repack_one_file(
             let mut cum_frame_bytes = 0usize;
             let mut seen_frames = HashSet::new();
             while start_cid < total_chunks {
-                let cid = u32::try_from(start_cid).map_err(|_| StatamError::BoundsExceeded {
+                let cid = u32::try_from(start_cid).map_err(|_| FormatError::BoundsExceeded {
                     reason: "chunk_id overflows u32",
                 })?;
                 let loc = reader.toc().chunks[start_cid];
@@ -438,7 +443,7 @@ fn repack_one_file(
                         .toc()
                         .frames
                         .get(loc.frame_id as usize)
-                        .ok_or(StatamError::Corrupt {
+                        .ok_or(FormatError::Corrupt {
                             reason: "chunk frame_id out of bounds",
                         })?
                         .raw_len as usize

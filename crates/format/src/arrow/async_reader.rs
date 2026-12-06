@@ -18,8 +18,8 @@ use object_store::path::Path;
 use super::decoded_batch_to_record_batch;
 use super::schema::{resolve_file_arrow_schema, validate_and_project_arrow_schema};
 use crate::async_io::{
-    AsyncCetraReader, AsyncCetraScanStream, AsyncMemoryBudget, AsyncPackResolver, AsyncRangeReader,
-    BudgetRollbackGuard, StreamStepGuard,
+    AsyncCetraReader, AsyncCetraScanStream, AsyncMemoryBudget, AsyncPackCache, AsyncPackResolver,
+    AsyncRangeReader, BudgetRollbackGuard, StreamStepGuard,
 };
 use crate::error::FormatError;
 use crate::hooks::CancelFlag;
@@ -71,8 +71,21 @@ impl AsyncArrowCetraReader {
         Self::from_reader(inner)
     }
 
-    /// Opens a `.cetra` object from any [`ObjectStore`], issuing one `head` for its length and
-    /// attaching [`ObjectStorePackResolver::for_cetra_location`] for external `.ctpk` packs
+    /// Like [`Self::open_with_tail_hint`], sharing an [`AsyncPackCache`] across readers.
+    pub async fn open_with_pack_cache(
+        reader: Arc<dyn AsyncRangeReader>,
+        packs: Option<Arc<dyn AsyncPackResolver>>,
+        tail_hint: Option<u32>,
+        pack_cache: Arc<AsyncPackCache>,
+    ) -> Result<Self, FormatError> {
+        let inner =
+            AsyncCetraReader::open_with_pack_cache(reader, packs, tail_hint, pack_cache).await?;
+        Self::from_reader(inner)
+    }
+
+    /// Opens a `.cetra` object from any [`ObjectStore`] in 1 RTT via a suffix-range tail read
+    /// (with automatic `HEAD` fallback when suffix range is unsupported) and attaches
+    /// [`ObjectStorePackResolver::for_cetra_location`] for external `.ctpk` packs
     /// (embedded packs never reach the resolver).
     #[cfg(feature = "object_store")]
     pub async fn open_object_store(

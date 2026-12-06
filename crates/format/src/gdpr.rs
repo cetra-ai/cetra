@@ -12,9 +12,9 @@ use crate::codec::WriteProfile;
 use crate::column::{DecodedBatch, DecodedColumn};
 use crate::format::{
     COL_FLAG_IS_PAYLOAD_REFS, COL_FLAG_IS_SHREDDED_SUBCOL, COL_FLAG_IS_VARLEN_CHILD, ChunkLoc,
-    Codec, Encoding, FLAG_L1_COMPACT, LocalityGroup, MAX_BATCH_DECODED_BYTES, PACK_FLAG_HAS_DICT,
-    PACK_FLAG_HAS_POSTING, PACK_FLAG_HAS_TRIGRAM, PACK_FLAG_TOC_LZ4, PACK_FLAG_TOC_ZSTD,
-    PACK_FRAME_FLAG_USES_DICT,
+    Codec, Encoding, ExternalPackHint, FLAG_L1_COMPACT, LocalityGroup, MAX_BATCH_DECODED_BYTES,
+    PACK_FLAG_HAS_DICT, PACK_FLAG_HAS_POSTING, PACK_FLAG_HAS_TRIGRAM, PACK_FLAG_TOC_LZ4,
+    PACK_FLAG_TOC_ZSTD, PACK_FRAME_FLAG_USES_DICT,
 };
 use crate::hooks::CancelFlag;
 use crate::io::{RangeReader, SubRangeReader};
@@ -475,6 +475,9 @@ where
         }
     } else {
         writer.set_pack_ids(written_pack_id.into_iter().collect());
+        if let Some(ref stats) = pack_stats {
+            writer.set_pack_hints(vec![ExternalPackHint::from_pack_stats(stats)]);
+        }
     }
 
     for (rg_idx, (surviving_mask, surv_cnt)) in rg_surviving_masks
@@ -751,6 +754,9 @@ pub fn repack_l1_cetra_preserving_packs<W: Write>(
             None::<ChunkPackBuilder>,
         )?;
         w.set_pack_ids(meta.schema_meta.pack_ids.clone());
+        if !meta.schema_meta.pack_hints.is_empty() {
+            w.set_pack_hints(meta.schema_meta.pack_hints.clone());
+        }
         w
     };
 
@@ -2003,8 +2009,8 @@ mod tests {
         let erased_secret_0b = format!("ERASED_PII_MARKER_GAMMA_{}", "w".repeat(8_168));
         let erased_secret_1 = format!("ERASED_PII_MARKER_BETA_{}", "y".repeat(8_000));
         let shared_keep = format!("SHARED_SURVIVING_SYSTEM_PROMPT_{}", "s".repeat(8_160));
-        let live_frame2_a = format!("LIVE_VERBATIM_FRAME_A_{}", "z".repeat(8_000));
-        let live_frame2_b = format!("LIVE_VERBATIM_FRAME_B_{}", "q".repeat(8_160));
+        let live_frame2_a = format!("LIVE_VERBATIM_FRAME_A_{}", "z".repeat(4_000));
+        let live_frame2_b = format!("LIVE_VERBATIM_FRAME_B_{}", "q".repeat(400));
         let inline_erased = "ERASED_INLINE_SECRET_999";
 
         let mut opts = test_spans_write_options(WriteProfile::L1Compact);
@@ -2036,13 +2042,20 @@ mod tests {
         }
 
         // File B (100% surviving rows, referencing pack Frame 2 -> untouched rows, BUT references rewritten pack!)
-        let batch_b = build_gdpr_batch(
-            &schema,
-            &[
-                ("user_keep_2", "span_4", &live_frame2_a),
-                ("user_keep_2", "span_4b", &live_frame2_b),
-            ],
-        );
+        // Use enough >256 B external chunks inside Frame 2 (< 16 KiB total) so the SoA Pack TOC
+        // exceeds `compress_guarded`'s 16-byte savings floor in both source and rewritten packs.
+        let live_frame2_extras: Vec<String> = (0..18)
+            .map(|k| format!("LIVE_VERBATIM_FRAME_X_{k:02}_{}", "q".repeat(400)))
+            .collect();
+        let mut b_rows: Vec<(&str, &str, &str)> = vec![
+            ("user_keep_2", "span_4", &live_frame2_a),
+            ("user_keep_2", "span_4b", &live_frame2_b),
+        ];
+        let b_names: Vec<String> = (0..18).map(|k| format!("span_4x_{k:02}")).collect();
+        for (name, val) in b_names.iter().zip(live_frame2_extras.iter()) {
+            b_rows.push(("user_keep_2", name, val));
+        }
+        let batch_b = build_gdpr_batch(&schema, &b_rows);
         let mut file_b_bytes = Vec::new();
         {
             let mut wb = CetraWriter::new(
@@ -2210,7 +2223,7 @@ mod tests {
                     crate::types::ScalarValue::Utf8(shared_keep.clone())
                 );
             } else if rw.file_id == "file_b" {
-                assert_eq!(batches[0].num_rows(), 2);
+                assert_eq!(batches[0].num_rows(), 20);
                 assert_eq!(
                     batches[0].column(2).unwrap().get_scalar(0).unwrap(),
                     crate::types::ScalarValue::Utf8(live_frame2_a.clone())
@@ -2219,6 +2232,12 @@ mod tests {
                     batches[0].column(2).unwrap().get_scalar(1).unwrap(),
                     crate::types::ScalarValue::Utf8(live_frame2_b.clone())
                 );
+                for (k, extra) in live_frame2_extras.iter().enumerate() {
+                    assert_eq!(
+                        batches[0].column(2).unwrap().get_scalar(2 + k).unwrap(),
+                        crate::types::ScalarValue::Utf8(extra.clone())
+                    );
+                }
             }
         }
 
@@ -2761,7 +2780,7 @@ mod tests {
     ) -> Vec<u8> {
         use crate::format::{
             FORMAT_VERSION, FrameEntry, PACK_HEADER_LEN, PACK_POSTSCRIPT_LEN, PackHeader,
-            PackPostscript, write_framed_pack_frame,
+            PackPostscript, encode_pack_toc_soa, write_framed_pack_frame,
         };
 
         let mut buf = vec![0u8; PACK_HEADER_LEN];
@@ -2799,13 +2818,7 @@ mod tests {
             off
         };
 
-        let mut toc_raw = Vec::new();
-        for f in &frame_entries {
-            toc_raw.extend_from_slice(&f.encode());
-        }
-        for c in chunks {
-            toc_raw.extend_from_slice(&c.encode());
-        }
+        let toc_raw = encode_pack_toc_soa(&frame_entries, chunks).unwrap();
         let toc_crc32c = crc32c::crc32c(&toc_raw);
         let toc_stored_len = (toc_raw.len() + PACK_POSTSCRIPT_LEN) as u32;
         buf.extend_from_slice(&toc_raw);
@@ -3425,7 +3438,7 @@ mod tests {
         .unwrap();
         writer.write_batch(&batch).unwrap();
         let (old_statam_cursor, _, owned_pack) = writer.finish_into_inner().unwrap();
-        let (old_pack_cursor, _) = owned_pack.unwrap().finish_into_inner().unwrap();
+        let (old_pack_cursor, _) = owned_pack.unwrap();
         let old_statam_bytes = old_statam_cursor.into_inner();
         let old_pack_bytes = old_pack_cursor.into_inner();
 
@@ -3629,7 +3642,7 @@ mod tests {
         .unwrap();
         writer.write_batch(&batch).unwrap();
         let (old_statam_c, _, owned_pack) = writer.finish_into_inner().unwrap();
-        let (old_pack_c, _) = owned_pack.unwrap().finish_into_inner().unwrap();
+        let (old_pack_c, _) = owned_pack.unwrap();
 
         let (new_statam_c, _pack_out, stats) = gdpr_rewrite_single_file_streaming(
             Arc::new(SliceReader::new(old_statam_c.into_inner())),

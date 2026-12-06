@@ -598,12 +598,44 @@ fn median_ms<F: FnMut() -> BenchResult<usize>>(mut f: F, runs: usize) -> BenchRe
     Ok((expected, times[times.len() / 2]))
 }
 
+pub(crate) fn simulated_s3_summary() -> &'static str {
+    match std::env::var("CETRA_BENCH_S3_MODE")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "direct" | "sim-direct" | "sim_direct" => {
+            "`sim-direct` (`wan_garage`, 64 KiB direct coalescing, `is_remote=true`)"
+        }
+        "wan" | "garage" | "wan-garage" => "`wan-garage` (`1 MiB` `ReadCache`, `is_remote=true`)",
+        _ => {
+            "`1 MiB` `ReadCache` block rounding + run coalescing, `25.0 ms / GET`, `100 MiB/s`, `is_remote=true`"
+        }
+    }
+}
+
+fn simulated_s3_config() -> SimulatedS3Config {
+    match std::env::var("CETRA_BENCH_S3_MODE")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "direct" | "sim-direct" | "sim_direct" => {
+            SimulatedS3Config::wan_garage().with_direct_mode(64 * 1024)
+        }
+        "wan" | "garage" | "wan-garage" => SimulatedS3Config::wan_garage(),
+        _ => SimulatedS3Config::default(),
+    }
+}
+
 fn run_query_across_formats(
     wl: &EncodedWorkload,
     qname: &str,
     is_cold_open: bool,
 ) -> BenchResult<Vec<QueryBenchRow>> {
-    let s3_cfg = SimulatedS3Config::default();
+    let s3_cfg = simulated_s3_config();
     let warm_runs = 5usize;
     let mut results = Vec::with_capacity(5);
     let mut expected_matches: Option<usize> = None;
@@ -713,10 +745,13 @@ fn run_query_across_formats(
         // Cold S3 simulation
         let s3_files: Vec<Arc<SimulatedS3Reader>> = files
             .iter()
-            .map(|b| Arc::new(SimulatedS3Reader::from_bytes(b.clone(), s3_cfg)))
+            .map(|b| {
+                Arc::new(SimulatedS3Reader::from_bytes(b.clone(), s3_cfg).with_remote_hint(true))
+            })
             .collect();
-        let s3_pack =
-            pack_opt.map(|pb| Arc::new(SimulatedS3Reader::from_bytes(pb.clone(), s3_cfg)));
+        let s3_pack = pack_opt.map(|pb| {
+            Arc::new(SimulatedS3Reader::from_bytes(pb.clone(), s3_cfg).with_remote_hint(true))
+        });
         let s3_resolver = s3_pack
             .as_ref()
             .map(|ps3| Arc::new(SimS3PackResolver::new(PACK_ID, Arc::clone(ps3))));

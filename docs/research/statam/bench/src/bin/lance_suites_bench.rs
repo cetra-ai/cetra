@@ -41,11 +41,11 @@ use arrow_array_60::{
 };
 use arrow_schema_60::{DataType as DataType60, Field as Field60};
 use bytes::Bytes;
-use cetra_column::{Batch, FlatData};
-use cetra_statam::{
-    ChunkPackBuilder, CoalesceMode, IdLookup, InMemoryPackResolver, PackResolver, PackWriteOptions,
-    Predicate as StatamPred, RangeReader, ScanRequest, SimulatedS3Config, SliceReader,
-    StatamReader, StatamWriter, SubstringQuery, TableKind, WriteOptions, WriteProfile, ZonePred,
+use cetra_format::{
+    AsyncCetraReader, AsyncPackResolver, AsyncRangeReader, CetraReader, CetraWriter,
+    ChunkPackBuilder, CoalesceMode, DecodedBatch, DecodedFlat, IdLookup, InMemoryPackResolver,
+    PackResolver, PackWriteOptions, Predicate as StatamPred, RangeReader, ScanRequest,
+    SimulatedS3Config, SliceReader, SubstringQuery, WriteOptions, WriteProfile, ZonePred,
     ZoneValue,
 };
 use futures::stream::TryStreamExt;
@@ -88,8 +88,8 @@ use statam_bench7::queries::{
     summarize_timings,
 };
 use statam_bench7::real_s3::{
-    BenchS3ParquetAsyncReader, BenchS3Reader, RealS3Mode, run_s3_adaptive, s3_only_mode,
-    sim_s3_header_summary,
+    BenchS3ParquetAsyncReader, BenchS3Reader, RealS3Mode, async_reader_mode, run_s3_adaptive,
+    s3_only_mode, sim_s3_header_summary,
 };
 use statam_bench7::report::{QueryBenchRow, WriteBenchRow, format_kib};
 use statam_bench7::s3_parquet::{find_leaf_idx, open_parquet_async_builder};
@@ -432,7 +432,7 @@ fn write_generic_strata(
 
 #[allow(clippy::too_many_arguments)]
 fn write_generic_statam(
-    batch: &Batch,
+    batch: &DecodedBatch,
     profile: WriteProfile,
     sort_cols: &[u16],
     bloom_cols: &[&str],
@@ -447,9 +447,9 @@ fn write_generic_statam(
     if write_threads > 1 {
         pack_opts.write_threads = write_threads;
     }
-    let mut pb = use_pack.then(|| ChunkPackBuilder::new(PACK_ID, pack_opts));
+    let pb = use_pack.then(|| ChunkPackBuilder::new(PACK_ID, pack_opts));
 
-    let mut opts = WriteOptions::for_table(TableKind::Generic, profile);
+    let mut opts = WriteOptions::new(profile);
     opts.sort_cols = sort_cols.to_vec();
     opts.bloom_cols = bloom_cols.iter().map(|&s| s.to_owned()).collect();
     opts.hot_bloom_col = hot_bloom_col.map(str::to_owned);
@@ -467,21 +467,15 @@ fn write_generic_statam(
     }
 
     let mut buf = Vec::new();
-    let mut w = StatamWriter::new(
+    let mut w = CetraWriter::new_with_owned_pack(
         std::io::Cursor::new(&mut buf),
         Arc::clone(batch.schema()),
         opts,
-        pb.as_mut(),
+        pb,
     )?;
     w.write_batch(batch)?;
-    w.finish()?;
-    let pack_bytes = if let Some(builder) = pb {
-        let mut pbuf = Vec::new();
-        builder.finish(&mut pbuf)?;
-        Some(Bytes::from(pbuf))
-    } else {
-        None
-    };
+    let (_, _, pack_opt) = w.finish_into_inner()?;
+    let pack_bytes = pack_opt.map(|(cur, _)| Bytes::from(cur.into_inner()));
     Ok((
         Bytes::from(buf),
         pack_bytes,
@@ -491,7 +485,7 @@ fn write_generic_statam(
 
 async fn encode_all_formats(
     arrow_batch: &RecordBatch,
-    cetra_batch_res: Result<&Batch, &str>,
+    cetra_batch_res: Result<&DecodedBatch, &str>,
     raw_bytes: u64,
     enabled: &[&str],
     vortex_session: &VortexSession,
@@ -763,7 +757,7 @@ async fn open_single_strata_from_bench_s3(s3: Arc<BenchS3Reader>) -> BenchResult
     Ok(Arc::new(f))
 }
 
-fn open_statam_local(bytes: &Bytes, pack_opt: Option<&Bytes>) -> BenchResult<StatamReader> {
+fn open_statam_local(bytes: &Bytes, pack_opt: Option<&Bytes>) -> BenchResult<CetraReader> {
     let warm_pack: Option<Arc<dyn PackResolver>> = if let Some(pb) = pack_opt {
         let mut res = InMemoryPackResolver::new();
         res.insert_bytes(PACK_ID, pb.clone())?;
@@ -771,7 +765,7 @@ fn open_statam_local(bytes: &Bytes, pack_opt: Option<&Bytes>) -> BenchResult<Sta
     } else {
         None
     };
-    Ok(StatamReader::open(
+    Ok(CetraReader::open(
         Arc::new(SliceReader::new(bytes.clone())),
         warm_pack,
     )?)
@@ -798,7 +792,7 @@ fn open_statam_from_bench_s3(
     s3_file: &Arc<BenchS3Reader>,
     s3_pack: Option<&Arc<BenchS3Reader>>,
     s3_resolver: Option<&Arc<SimS3PackResolver>>,
-) -> BenchResult<StatamReader> {
+) -> BenchResult<CetraReader> {
     s3_file.evict_all();
     s3_file.reset_counters();
     if let Some(ps3) = s3_pack {
@@ -809,10 +803,28 @@ fn open_statam_from_bench_s3(
         res.reset_opened();
     }
     let pack_dyn = s3_resolver.map(|r| Arc::clone(r) as Arc<dyn PackResolver>);
-    Ok(StatamReader::open(
+    Ok(CetraReader::open(
         Arc::clone(s3_file) as Arc<dyn RangeReader>,
         pack_dyn,
     )?)
+}
+
+async fn open_async_statam_from_bench_s3(
+    s3_file: &Arc<BenchS3Reader>,
+    s3_pack: Option<&Arc<BenchS3Reader>>,
+    s3_resolver: Option<&Arc<SimS3PackResolver>>,
+) -> BenchResult<AsyncCetraReader> {
+    s3_file.evict_all();
+    s3_file.reset_counters();
+    if let Some(ps3) = s3_pack {
+        ps3.evict_all();
+        ps3.reset_counters();
+    }
+    if let Some(res) = s3_resolver {
+        res.reset_opened();
+    }
+    let pack_dyn = s3_resolver.map(|r| Arc::clone(r) as Arc<dyn AsyncPackResolver>);
+    Ok(AsyncCetraReader::open(Arc::clone(s3_file) as Arc<dyn AsyncRangeReader>, pack_dyn).await?)
 }
 
 fn statam_s3_totals(
@@ -1931,22 +1943,22 @@ fn sum_arrow60_binary_bytes(batch: &RecordBatch60, col_name: &str) -> BenchResul
     Ok(bytes)
 }
 
-fn sum_cetra_binary_bytes(batches: &[Batch], col_idx: usize) -> BenchResult<(usize, usize)> {
+fn sum_cetra_binary_bytes(batches: &[DecodedBatch], col_idx: usize) -> BenchResult<(usize, usize)> {
     let mut rows = 0usize;
     let mut bytes = 0usize;
     for b in batches {
         let compacted = if b.selection().is_all(b.raw_len()) {
             None
         } else {
-            Some(b.compact(None)?)
+            Some(b.compact()?)
         };
         let b_ref = compacted.as_ref().unwrap_or(b);
         rows += b_ref.num_rows();
         let flat = b_ref
             .column(col_idx)
             .ok_or("missing binary column in batch")?
-            .materialize(None)?;
-        if let FlatData::Binary(bin) = flat.data() {
+            .materialize()?;
+        if let DecodedFlat::Binary(bin) = flat.data() {
             let nulls = flat.nulls();
             for i in 0..bin.len() {
                 if nulls.is_none_or(|bm| bm.get(i))
@@ -1956,7 +1968,7 @@ fn sum_cetra_binary_bytes(batches: &[Batch], col_idx: usize) -> BenchResult<(usi
                 }
             }
         } else {
-            return Err(format!("expected FlatData::Binary at col {col_idx}").into());
+            return Err(format!("expected DecodedFlat::Binary at col {col_idx}").into());
         }
     }
     Ok((rows, bytes))
@@ -2185,9 +2197,17 @@ fn scattered_row_indices(total_rows: usize, count: usize, seed: u64) -> Vec<u64>
     set.into_iter().collect()
 }
 
-fn execute_statam_scan(reader: &StatamReader, req: &ScanRequest) -> BenchResult<usize> {
+fn execute_statam_scan(reader: &CetraReader, req: &ScanRequest) -> BenchResult<usize> {
     let batches = reader.scan(req)?;
-    Ok(batches.iter().map(Batch::num_rows).sum())
+    Ok(batches.iter().map(DecodedBatch::num_rows).sum())
+}
+
+async fn execute_statam_scan_async(
+    reader: &AsyncCetraReader,
+    req: &ScanRequest,
+) -> BenchResult<usize> {
+    let batches = reader.scan(req.clone()).await?;
+    Ok(batches.iter().map(DecodedBatch::num_rows).sum())
 }
 
 // ============================================================================
@@ -2564,17 +2584,28 @@ async fn run_statam_scan_query(
             };
 
             let (s3_file, s3_pack, s3_resolver) = create_statam_s3_readers(bytes, pack_opt, s3_cfg);
+            let use_async = async_reader_mode();
             let (s3_matched, s3_gets, s3_bytes, s3_ms) = run_s3_adaptive(|| {
                 let s3_file = Arc::clone(&s3_file);
                 let s3_pack = s3_pack.clone();
                 let s3_resolver = s3_resolver.clone();
                 async move {
-                    let s3_reader = open_statam_from_bench_s3(
-                        &s3_file,
-                        s3_pack.as_ref(),
-                        s3_resolver.as_ref(),
-                    )?;
-                    let m = execute_statam_scan(&s3_reader, req)?;
+                    let m = if use_async {
+                        let s3_reader = open_async_statam_from_bench_s3(
+                            &s3_file,
+                            s3_pack.as_ref(),
+                            s3_resolver.as_ref(),
+                        )
+                        .await?;
+                        execute_statam_scan_async(&s3_reader, req).await?
+                    } else {
+                        let s3_reader = open_statam_from_bench_s3(
+                            &s3_file,
+                            s3_pack.as_ref(),
+                            s3_resolver.as_ref(),
+                        )?;
+                        execute_statam_scan(&s3_reader, req)?
+                    };
                     let (ms, gets, bytes) = statam_s3_totals(&s3_file, s3_pack.as_ref());
                     Ok((m, gets, bytes, ms))
                 }
@@ -2807,7 +2838,7 @@ async fn run_take_query_all_formats(
                 let (m, med, p95) = measure_local_ms(
                     || {
                         let batches = local_reader.take_rows(indices, None, read_threads)?;
-                        Ok(batches.iter().map(Batch::num_rows).sum())
+                        Ok(batches.iter().map(DecodedBatch::num_rows).sum())
                     },
                     warm_runs,
                 )?;
@@ -2815,18 +2846,33 @@ async fn run_take_query_all_formats(
             };
 
             let (s3_file, s3_pack, s3_resolver) = create_statam_s3_readers(bytes, pack_opt, s3_cfg);
+            let use_async = async_reader_mode();
             let (s3_matched, s3_gets, s3_bytes, s3_ms) = run_s3_adaptive(|| {
                 let s3_file = Arc::clone(&s3_file);
                 let s3_pack = s3_pack.clone();
                 let s3_resolver = s3_resolver.clone();
                 async move {
-                    let s3_reader = open_statam_from_bench_s3(
-                        &s3_file,
-                        s3_pack.as_ref(),
-                        s3_resolver.as_ref(),
-                    )?;
-                    let s3_batches = s3_reader.take_rows(indices, None, read_threads)?;
-                    let m: usize = s3_batches.iter().map(Batch::num_rows).sum();
+                    let s3_batches = if use_async {
+                        let s3_reader = open_async_statam_from_bench_s3(
+                            &s3_file,
+                            s3_pack.as_ref(),
+                            s3_resolver.as_ref(),
+                        )
+                        .await?;
+                        let take_req = ScanRequest {
+                            read_threads,
+                            ..ScanRequest::default()
+                        };
+                        s3_reader.take_rows(indices, take_req).await?
+                    } else {
+                        let s3_reader = open_statam_from_bench_s3(
+                            &s3_file,
+                            s3_pack.as_ref(),
+                            s3_resolver.as_ref(),
+                        )?;
+                        s3_reader.take_rows(indices, None, read_threads)?
+                    };
+                    let m: usize = s3_batches.iter().map(DecodedBatch::num_rows).sum();
                     let (ms, gets, bytes) = statam_s3_totals(&s3_file, s3_pack.as_ref());
                     Ok((m, gets, bytes, ms))
                 }
@@ -3528,17 +3574,32 @@ async fn run_blobs_suite(
 
                 let (s3_file, s3_pack, s3_resolver) =
                     create_statam_s3_readers(bytes, pack_opt, s3_cfg);
+                let use_async = async_reader_mode();
                 let (s3_r, s3_gets, s3_bytes, s3_ms) = run_s3_adaptive(|| {
                     let s3_file = Arc::clone(&s3_file);
                     let s3_pack = s3_pack.clone();
                     let s3_resolver = s3_resolver.clone();
                     async move {
-                        let s3_reader = open_statam_from_bench_s3(
-                            &s3_file,
-                            s3_pack.as_ref(),
-                            s3_resolver.as_ref(),
-                        )?;
-                        let s3_batches = s3_reader.take_rows(indices, None, read_threads)?;
+                        let s3_batches = if use_async {
+                            let s3_reader = open_async_statam_from_bench_s3(
+                                &s3_file,
+                                s3_pack.as_ref(),
+                                s3_resolver.as_ref(),
+                            )
+                            .await?;
+                            let take_req = ScanRequest {
+                                read_threads,
+                                ..ScanRequest::default()
+                            };
+                            s3_reader.take_rows(indices, take_req).await?
+                        } else {
+                            let s3_reader = open_statam_from_bench_s3(
+                                &s3_file,
+                                s3_pack.as_ref(),
+                                s3_resolver.as_ref(),
+                            )?;
+                            s3_reader.take_rows(indices, None, read_threads)?
+                        };
                         let (r, s3_b) = sum_cetra_binary_bytes(&s3_batches, 5)?;
                         if s3_b != expected_blob_bytes {
                             return Err(format!(
@@ -4085,10 +4146,8 @@ async fn run_wide_1000_suite(
                 } else {
                     let (m, med, p95) = measure_local_ms(
                         || {
-                            let r = StatamReader::open(
-                                Arc::new(SliceReader::new(bytes.clone())),
-                                None,
-                            )?;
+                            let r =
+                                CetraReader::open(Arc::new(SliceReader::new(bytes.clone())), None)?;
                             execute_statam_scan(&r, &statam_cold_req)
                         },
                         warm_runs,
@@ -4097,18 +4156,29 @@ async fn run_wide_1000_suite(
                 };
 
                 let (s3_file, s3_pack, s3_resolver) = create_statam_s3_readers(bytes, None, s3_cfg);
+                let use_async = async_reader_mode();
                 let (s3_matched, s3_gets, s3_bytes, s3_ms) = run_s3_adaptive(|| {
                     let s3_file = Arc::clone(&s3_file);
                     let s3_pack = s3_pack.clone();
                     let s3_resolver = s3_resolver.clone();
                     let statam_cold_req = &statam_cold_req;
                     async move {
-                        let s3_r = open_statam_from_bench_s3(
-                            &s3_file,
-                            s3_pack.as_ref(),
-                            s3_resolver.as_ref(),
-                        )?;
-                        let m = execute_statam_scan(&s3_r, statam_cold_req)?;
+                        let m = if use_async {
+                            let s3_r = open_async_statam_from_bench_s3(
+                                &s3_file,
+                                s3_pack.as_ref(),
+                                s3_resolver.as_ref(),
+                            )
+                            .await?;
+                            execute_statam_scan_async(&s3_r, statam_cold_req).await?
+                        } else {
+                            let s3_r = open_statam_from_bench_s3(
+                                &s3_file,
+                                s3_pack.as_ref(),
+                                s3_resolver.as_ref(),
+                            )?;
+                            execute_statam_scan(&s3_r, statam_cold_req)?
+                        };
                         let (ms, gets, bytes) = statam_s3_totals(&s3_file, None);
                         Ok((m, gets, bytes, ms))
                     }
@@ -4469,7 +4539,7 @@ enum FineWebScoreFilter {
 
 struct FineWebData {
     arrow_batch: RecordBatch,
-    cetra_batch: Batch,
+    cetra_batch: DecodedBatch,
     text_idx: usize,
     id_idx: usize,
     id_col_name: String,
@@ -5770,7 +5840,7 @@ fn decimal_from_hundredths(hundredths: i128, scale: i8) -> i128 {
 
 struct TpchLineitemData {
     arrow_batch: RecordBatch,
-    cetra_batch: Batch,
+    cetra_batch: DecodedBatch,
     shipdate_idx: usize,
     shipdate_name: String,
     shipdate_is_date32: bool,
@@ -7401,7 +7471,7 @@ async fn run_dataloader_suite(
                         let mut sum = 0usize;
                         for idxs in &mini_batches {
                             let batches = local_reader.take_rows(idxs, None, read_threads)?;
-                            sum += batches.iter().map(Batch::num_rows).sum::<usize>();
+                            sum += batches.iter().map(DecodedBatch::num_rows).sum::<usize>();
                         }
                         Ok(sum)
                     },
@@ -7623,6 +7693,7 @@ async fn run_dataloader_suite(
             let Some(bytes) = bytes_opt else { continue };
             let res: BenchResult<QueryBenchRow> = async {
                 let (s3_file, s3_pack, s3_resolver) = create_statam_s3_readers(bytes, None, s3_cfg);
+                let use_async = async_reader_mode();
                 let t0 = Instant::now();
                 let (sum, s3_gets, s3_bytes, s3_ms) = run_s3_adaptive(|| {
                     let s3_file = Arc::clone(&s3_file);
@@ -7630,15 +7701,32 @@ async fn run_dataloader_suite(
                     let s3_resolver = s3_resolver.clone();
                     let mini_batches = &mini_batches;
                     async move {
-                        let s3_reader = open_statam_from_bench_s3(
-                            &s3_file,
-                            s3_pack.as_ref(),
-                            s3_resolver.as_ref(),
-                        )?;
                         let mut sum = 0usize;
-                        for idxs in mini_batches {
-                            let batches = s3_reader.take_rows(idxs, None, read_threads)?;
-                            sum += batches.iter().map(Batch::num_rows).sum::<usize>();
+                        if use_async {
+                            let s3_reader = open_async_statam_from_bench_s3(
+                                &s3_file,
+                                s3_pack.as_ref(),
+                                s3_resolver.as_ref(),
+                            )
+                            .await?;
+                            let take_req = ScanRequest {
+                                read_threads,
+                                ..ScanRequest::default()
+                            };
+                            for idxs in mini_batches {
+                                let batches = s3_reader.take_rows(idxs, take_req.clone()).await?;
+                                sum += batches.iter().map(DecodedBatch::num_rows).sum::<usize>();
+                            }
+                        } else {
+                            let s3_reader = open_statam_from_bench_s3(
+                                &s3_file,
+                                s3_pack.as_ref(),
+                                s3_resolver.as_ref(),
+                            )?;
+                            for idxs in mini_batches {
+                                let batches = s3_reader.take_rows(idxs, None, read_threads)?;
+                                sum += batches.iter().map(DecodedBatch::num_rows).sum::<usize>();
+                            }
                         }
                         let (ms, gets, bytes) = statam_s3_totals(&s3_file, None);
                         Ok((sum, gets, bytes, ms))
@@ -7707,8 +7795,14 @@ fn render_report(
     let _ = writeln!(
         out,
         "- **Statam Pack Posting Mode:** `{}`",
-        cetra_statam::PackPostingGranularity::env_mode_label()
+        cetra_format::PackPostingGranularity::env_mode_label()
     );
+    if async_reader_mode() {
+        let _ = writeln!(
+            out,
+            "- **Cetra Async Reader:** `true` (`CETRA_ASYNC_READER=1`)"
+        );
+    }
     let _ = writeln!(out, "- **Formats:** `{}`", cli.formats.join("`, `"));
     let s3_mode = RealS3Mode::from_env();
     if s3_mode.is_real() {

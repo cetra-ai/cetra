@@ -22,7 +22,7 @@ use crate::codec::nested::{
     decode_shredded_residual_block, decode_shredded_struct_header, decode_shredded_subcol,
     decode_single_map_key,
 };
-use crate::codec::numeric::{PlainSubchunkedView, read_optional_nulls};
+use crate::codec::numeric::{PlainSubchunkedView, parse_sparse_header, read_optional_nulls};
 use crate::codec::{
     FastUtf8Ref, ZonePred, ZoneValue, decode_mini_block, decode_varlen_child_block, utf8_bytes_at,
     zone_map_always_matches, zone_map_may_match,
@@ -38,14 +38,15 @@ use crate::hooks::CancelFlag;
 use crate::parallel::{MAX_PARALLEL_THREADS, in_parallel_scope, parallel_map_in_order_static};
 use crate::payload::PayloadRefRow;
 use crate::payload::pack::{
-    ChunkPackReader, FlatEdgeTable, PackCoalescedPlan,
+    ChunkPackReader, FlatEdgeTable, PackCoalesceMode, PackCoalescedPlan,
     decompress_fetched_frame_groups_as_bytes_with_toc, plan_pack_coalesced_ranges,
     unpack_pack_coalesced_ranges,
 };
 use crate::payload::search::{
     BoundaryPairFilter, Cr01BoundaryPlan, Cr01PackPlan, FastPairHasher, NeedleMatcher,
     RetainedPackChunks, extract_needle_trigram_probes, match_edge_pairs_with_table,
-    match_long_needle_chunk_iter, pack_short_circuits_all, prepare_cr01_pack_plan,
+    match_long_needle_chunk_iter, pack_hint_short_circuits_all, pack_short_circuits_all,
+    prepare_cr01_pack_plan,
 };
 use crate::payload::{
     FLAT_REF_NULL, FlatPayloadRefs, decode_payload_refs_flat, decode_payload_refs_selected,
@@ -676,7 +677,7 @@ impl CetraReader {
                         })
                 });
                 let fast_meta = if needs_fast_path_meta {
-                    self.compute_inline_fast_path_meta(subs, ci, &group, l0_local)?
+                    self.compute_inline_fast_path_meta(subs, ci, &group, l0_local, rg_idx)?
                 } else {
                     InlineFastPathMeta::default()
                 };
@@ -762,21 +763,27 @@ impl CetraReader {
                         }
                     });
                     if any_cr01_col {
-                        let pack_opt = match self.resolve_pack(self.meta.schema_meta.pack_ids[0]) {
-                            Ok(pack) => Some(pack),
-                            Err(FormatError::MissingPack { .. }) => None,
-                            Err(e) => return Err(e),
-                        };
-                        if let Some(pack) = pack_opt
-                            && let Some(cr01_plan) = prepare_cr01_pack_plan(
-                                &pack,
-                                group.needle,
-                                group.case_insensitive,
-                                threads,
-                                cancel,
-                            )?
-                        {
-                            cr01_pack_and_plan = Some((pack, Arc::new(cr01_plan)));
+                        let pack_id = self.meta.schema_meta.pack_ids[0];
+                        let hint_short_circuits = self.meta.pack_hint(pack_id).is_some_and(|h| {
+                            pack_hint_short_circuits_all(h, group.needle, group.case_insensitive)
+                        });
+                        if !hint_short_circuits {
+                            let pack_opt = match self.resolve_pack(pack_id) {
+                                Ok(pack) => Some(pack),
+                                Err(FormatError::MissingPack { .. }) => None,
+                                Err(e) => return Err(e),
+                            };
+                            if let Some(pack) = pack_opt
+                                && let Some(cr01_plan) = prepare_cr01_pack_plan(
+                                    &pack,
+                                    group.needle,
+                                    group.case_insensitive,
+                                    threads,
+                                    cancel,
+                                )?
+                            {
+                                cr01_pack_and_plan = Some((pack, Arc::new(cr01_plan)));
+                            }
                         }
                     }
                 }
@@ -1112,7 +1119,7 @@ impl CetraReader {
                         !decoded_p1.contains_key(&cidx) && !is_payload_blk_all_null(blk)
                     });
                 let fast_meta = if needs_fast_path_meta {
-                    self.compute_inline_fast_path_meta(subs, ci, &group, l0_local)?
+                    self.compute_inline_fast_path_meta(subs, ci, &group, l0_local, rg_idx)?
                 } else {
                     InlineFastPathMeta::default()
                 };
@@ -1368,18 +1375,38 @@ impl CetraReader {
         ci: usize,
         group: &PayloadOrGroup<'_>,
         l0_local: Option<&ParsedL0Payload>,
+        rg_idx: usize,
     ) -> Result<InlineFastPathMeta, FormatError> {
+        enum ShortCircuitPack {
+            Hint(usize),
+            Resolved(Arc<ChunkPackReader>),
+        }
+
         let mut pack_chunk_counts = Vec::new();
         let mut pack_has_edges = Vec::new();
-        let mut resolved_packs = Vec::new();
+        let mut checked_packs: Vec<ShortCircuitPack> = Vec::new();
         let mut all_short_circuit = false;
 
         if l0_local.is_none() && !self.meta.schema_meta.pack_ids.is_empty() {
             all_short_circuit = true;
             pack_chunk_counts.reserve(self.meta.schema_meta.pack_ids.len());
             pack_has_edges.reserve(self.meta.schema_meta.pack_ids.len());
-            resolved_packs.reserve(self.meta.schema_meta.pack_ids.len());
-            for &pack_id in &self.meta.schema_meta.pack_ids {
+            checked_packs.reserve(self.meta.schema_meta.pack_ids.len());
+            let rg = &self.meta.rg_dir[rg_idx];
+            for (pack_idx, &pack_id) in self.meta.schema_meta.pack_ids.iter().enumerate() {
+                if !rg.may_ref_pack(pack_idx) {
+                    pack_chunk_counts.push(0);
+                    pack_has_edges.push(false);
+                    continue;
+                }
+                if let Some(hint) = self.meta.schema_meta.pack_hints.get(pack_idx)
+                    && pack_hint_short_circuits_all(hint, group.needle, group.case_insensitive)
+                {
+                    pack_chunk_counts.push(hint.chunk_count as usize);
+                    pack_has_edges.push(hint.has_edges);
+                    checked_packs.push(ShortCircuitPack::Hint(pack_idx));
+                    continue;
+                }
                 let pack = match self.resolve_pack(pack_id) {
                     Ok(p) => p,
                     Err(FormatError::MissingPack { .. }) => {
@@ -1394,7 +1421,7 @@ impl CetraReader {
                 }
                 pack_chunk_counts.push(pack.toc().chunks.len());
                 pack_has_edges.push(pack.postscript().edge_table_len > 0);
-                resolved_packs.push(pack);
+                checked_packs.push(ShortCircuitPack::Resolved(pack));
             }
         }
 
@@ -1412,12 +1439,26 @@ impl CetraReader {
                                 != (group.needle, group.case_insensitive))
                             && oc == cidx
                         {
-                            for pack in &resolved_packs {
-                                if !pack_short_circuits_all(
-                                    pack,
-                                    &osq.needle,
-                                    osq.case_insensitive,
-                                )? {
+                            for checked in &checked_packs {
+                                let sc = match checked {
+                                    ShortCircuitPack::Hint(pidx) => {
+                                        self.meta.schema_meta.pack_hints.get(*pidx).is_some_and(
+                                            |hint| {
+                                                pack_hint_short_circuits_all(
+                                                    hint,
+                                                    &osq.needle,
+                                                    osq.case_insensitive,
+                                                )
+                                            },
+                                        )
+                                    }
+                                    ShortCircuitPack::Resolved(pack) => pack_short_circuits_all(
+                                        pack,
+                                        &osq.needle,
+                                        osq.case_insensitive,
+                                    )?,
+                                };
+                                if !sc {
                                     needed_by_other = true;
                                     break 'other;
                                 }
@@ -1755,26 +1796,30 @@ impl CetraFetch {
 /// The stage the inline fast path runs next.
 #[derive(Clone, Copy, Debug)]
 enum InlineStage {
-    /// Sub-wave 1a: the missing full blocks.
-    Full,
-    /// Sub-wave 1b: the exact split-inline prefixes.
-    Partial,
+    /// Single fused wave: any missing full blocks AND any split-inline prefixes together.
+    Fetch,
     /// Evaluates every surviving item.
     Finish,
+}
+
+/// Planned fused wave for missing full blocks and split-inline prefixes.
+struct FusedInlineFetch {
+    full: Option<CetraFetch>,
+    partial_ranges: Vec<Range<u64>>,
+    wire_ranges: Vec<Range<u64>>,
 }
 
 /// Where the inline fast path stands between its waves.
 enum InlineState {
     /// The next `step` runs this stage.
     Working(InlineStage),
-    /// Awaiting `feed` for the full-block wave.
-    AwaitFull(Box<CetraFetch>),
-    /// The full-block bytes are ready, resumed by the next `step`.
-    FedFull(HashMap<(u64, u64), Bytes>),
-    /// Awaiting `feed` for the exact split-inline prefix wave (`partial_ranges`).
-    AwaitPartial,
-    /// The prefix bytes are ready, resumed by the next `step`.
-    FedPartial(HashMap<(u64, u64), Bytes>),
+    /// Awaiting `feed` for the fused full + split-inline prefix wave.
+    AwaitFetch(Box<FusedInlineFetch>),
+    /// The fused bytes are ready, resumed by the next `step`.
+    FedFetch {
+        fetched_full: Option<HashMap<(u64, u64), Bytes>>,
+        partial_map: HashMap<(u64, u64), Bytes>,
+    },
     /// Finished: `hits` and `read_block` are final.
     Done,
     /// Sticky after any error or misuse.
@@ -1808,8 +1853,8 @@ impl fmt::Debug for InlineFastPathStepper {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let state = match &self.state {
             InlineState::Working(_) => "working",
-            InlineState::AwaitFull(_) | InlineState::AwaitPartial => "awaiting",
-            InlineState::FedFull(_) | InlineState::FedPartial(_) => "fed",
+            InlineState::AwaitFetch(_) => "awaiting",
+            InlineState::FedFetch { .. } => "fed",
             InlineState::Done => "done",
             InlineState::Failed => "failed",
         };
@@ -1878,7 +1923,7 @@ impl InlineFastPathStepper {
         stepper.missing_full = plan.missing_full_ranges;
         stepper.carried_full = plan.carried_full_from_primary;
         stepper.partial_ranges = plan.partial_ranges;
-        stepper.state = InlineState::Working(InlineStage::Full);
+        stepper.state = InlineState::Working(InlineStage::Fetch);
         Ok(stepper)
     }
 
@@ -1900,23 +1945,21 @@ impl InlineFastPathStepper {
                         reason: "inline fast path stepper already failed",
                     });
                 }
-                InlineState::AwaitFull(fetch) => {
-                    let ranges = fetch.ranges().to_vec();
-                    self.state = InlineState::AwaitFull(fetch);
+                InlineState::AwaitFetch(fetch) => {
+                    let ranges = fetch.wire_ranges.clone();
+                    self.state = InlineState::AwaitFetch(fetch);
                     return Ok(CetraRangesWave::NeedCetraRanges(ranges));
                 }
-                InlineState::AwaitPartial => {
-                    let ranges = self.partial_ranges.clone();
-                    self.state = InlineState::AwaitPartial;
-                    return Ok(CetraRangesWave::NeedCetraRanges(ranges));
-                }
-                InlineState::FedFull(fetched) => {
-                    let carried = std::mem::take(&mut self.carried_full);
-                    self.read_block = install_blocks_on_demand(&self.read_block, carried, fetched);
-                    self.state = InlineState::Working(InlineStage::Partial);
-                }
-                InlineState::FedPartial(map) => {
-                    self.partial_map = map;
+                InlineState::FedFetch {
+                    fetched_full,
+                    partial_map,
+                } => {
+                    if let Some(fetched) = fetched_full {
+                        let carried = std::mem::take(&mut self.carried_full);
+                        self.read_block =
+                            install_blocks_on_demand(&self.read_block, carried, fetched);
+                    }
+                    self.partial_map = partial_map;
                     self.state = InlineState::Working(InlineStage::Finish);
                 }
                 InlineState::Working(stage) => {
@@ -1924,29 +1967,33 @@ impl InlineFastPathStepper {
                         return Err(FormatError::Cancelled);
                     }
                     match stage {
-                        InlineStage::Full => {
-                            if self.missing_full.is_empty() {
-                                self.state = InlineState::Working(InlineStage::Partial);
+                        InlineStage::Fetch => {
+                            let full = if self.missing_full.is_empty() {
+                                None
                             } else {
                                 let missing = std::mem::take(&mut self.missing_full);
-                                let fetch = CetraFetch::plan(
+                                Some(CetraFetch::plan(
                                     &missing,
                                     self.exact_cetra_reads,
                                     self.coalesce_remote,
                                     self.cetra_retained_tail_start,
-                                )?;
-                                let ranges = fetch.ranges().to_vec();
-                                self.state = InlineState::AwaitFull(Box::new(fetch));
-                                return Ok(CetraRangesWave::NeedCetraRanges(ranges));
-                            }
-                        }
-                        InlineStage::Partial => {
-                            if self.partial_ranges.is_empty() {
+                                )?)
+                            };
+                            let partial_ranges = std::mem::take(&mut self.partial_ranges);
+                            if full.is_none() && partial_ranges.is_empty() {
                                 self.state = InlineState::Working(InlineStage::Finish);
                             } else {
-                                let ranges = self.partial_ranges.clone();
-                                self.state = InlineState::AwaitPartial;
-                                return Ok(CetraRangesWave::NeedCetraRanges(ranges));
+                                let full_ranges = full.as_ref().map_or(&[][..], CetraFetch::ranges);
+                                let mut wire_ranges =
+                                    Vec::with_capacity(full_ranges.len() + partial_ranges.len());
+                                wire_ranges.extend_from_slice(full_ranges);
+                                wire_ranges.extend_from_slice(&partial_ranges);
+                                self.state = InlineState::AwaitFetch(Box::new(FusedInlineFetch {
+                                    full,
+                                    partial_ranges,
+                                    wire_ranges: wire_ranges.clone(),
+                                }));
+                                return Ok(CetraRangesWave::NeedCetraRanges(wire_ranges));
                             }
                         }
                         InlineStage::Finish => {
@@ -1976,14 +2023,29 @@ impl InlineFastPathStepper {
     /// state and returns `Corrupt`; wrong buffers make the stepper `Failed`.
     pub(crate) fn feed(&mut self, bufs: Vec<Bytes>) -> Result<(), FormatError> {
         match std::mem::replace(&mut self.state, InlineState::Failed) {
-            InlineState::AwaitFull(fetch) => {
-                let fetched = fetch.unpack(bufs)?;
-                self.state = InlineState::FedFull(fetched);
-                Ok(())
-            }
-            InlineState::AwaitPartial => {
-                let fetched = unpack_split_inline_prefixes(&self.partial_ranges, bufs)?;
-                self.state = InlineState::FedPartial(fetched);
+            InlineState::AwaitFetch(fetch) => {
+                let full_count = fetch.full.as_ref().map_or(0, |f| f.ranges().len());
+                let expected_total = full_count + fetch.partial_ranges.len();
+                if bufs.len() != expected_total {
+                    return Err(FormatError::Corrupt {
+                        reason: "inline fast path range count mismatch",
+                    });
+                }
+                let mut full_bufs = bufs;
+                let partial_bufs = full_bufs.split_off(full_count);
+                let fetched_full = match fetch.full {
+                    Some(f) => Some(f.unpack(full_bufs)?),
+                    None => None,
+                };
+                let partial_map = if fetch.partial_ranges.is_empty() {
+                    HashMap::new()
+                } else {
+                    unpack_split_inline_prefixes(&fetch.partial_ranges, partial_bufs)?
+                };
+                self.state = InlineState::FedFetch {
+                    fetched_full,
+                    partial_map,
+                };
                 Ok(())
             }
             other => {
@@ -2939,7 +3001,11 @@ impl Cr01ColEvalStepper {
             }));
             return Ok(Some(Cr01ColEvalWave::NeedPackRanges(yielded)));
         }
-        let plan = plan_pack_coalesced_ranges(&ranges, self.pack_retained_tail_start)?;
+        let plan = plan_pack_coalesced_ranges(
+            &ranges,
+            self.pack_retained_tail_start,
+            PackCoalesceMode::Scan,
+        )?;
         if plan.spans.is_empty() {
             let bufs = unpack_pack_coalesced_ranges(&ranges, &plan, Vec::new())?;
             self.resume_frames(frames, bufs, pack, cancel)?;
@@ -3775,7 +3841,12 @@ pub(crate) fn eval_narrow_sub_disjunct(
         && !decoded_p1.contains_key(&cidx)
         && matches!(
             blk.encoding,
-            Encoding::Const | Encoding::Rle | Encoding::Plain | Encoding::Fsst | Encoding::Dict
+            Encoding::Const
+                | Encoding::Rle
+                | Encoding::Sparse
+                | Encoding::Plain
+                | Encoding::Fsst
+                | Encoding::Dict
         )
     {
         let dict = if blk.encoding == Encoding::Dict {
@@ -6011,6 +6082,51 @@ pub(super) fn eval_utf8_block_substring_raw(
                 _ => {
                     return Err(FormatError::Corrupt {
                         reason: "incompatible Rle inner encoding for Utf8",
+                    });
+                }
+            }
+            Ok(Bitmap::from_words(out_words, mb_row_count)?)
+        }
+        Encoding::Sparse => {
+            let hdr = parse_sparse_header(raw, mb_row_count, blk.block_flags, &PhysicalType::Utf8)?;
+            let mut out_words = vec![0u64; mb_row_count.div_ceil(64)];
+            let mut matcher = NeedleMatcher::new(needle, case_insensitive);
+            match hdr.inner_enc {
+                Encoding::Plain => {
+                    let (off_raw, data) =
+                        parse_plain_varlen_slices(hdr.inner_body, hdr.indices.len())?;
+                    for (dense_idx, &row_u32) in hdr.indices.iter().enumerate() {
+                        let row = row_u32 as usize;
+                        if active_mask.get(row) {
+                            let start = read_u32_le_at(off_raw, dense_idx);
+                            let end = read_u32_le_at(off_raw, dense_idx + 1);
+                            if needle.is_empty() || matcher.matches(&data[start..end]) {
+                                out_words[row >> 6] |= 1u64 << (row & 63);
+                            }
+                        }
+                    }
+                }
+                Encoding::Fsst => {
+                    let view = FsstBlockView::parse(hdr.inner_body, hdr.indices.len())?;
+                    let mut scratch = Vec::new();
+                    for (dense_idx, &row_u32) in hdr.indices.iter().enumerate() {
+                        let row = row_u32 as usize;
+                        if active_mask.get(row) {
+                            let hit = if needle.is_empty() {
+                                true
+                            } else {
+                                let slice = view.decode_row_into(dense_idx, &mut scratch)?;
+                                matcher.matches(slice)
+                            };
+                            if hit {
+                                out_words[row >> 6] |= 1u64 << (row & 63);
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    return Err(FormatError::Corrupt {
+                        reason: "incompatible Sparse inner encoding for Utf8",
                     });
                 }
             }
@@ -10396,6 +10512,210 @@ mod tests {
         );
     }
 
+    #[test]
+    fn inline_fast_path_stepper_fuses_full_and_partial_into_single_wave() {
+        use crate::FormatError;
+        use crate::WriteProfile;
+        use crate::bitmap::Bitmap;
+        use crate::column::{
+            DecodedBatch, DecodedColumn, DecodedFlat, DecodedFlatColumn, Utf8Buffer,
+        };
+        use crate::io::RangeReader;
+        use crate::payload::pack::ChunkPackBuilder;
+        use crate::reader::CetraReader;
+        use crate::reader::eval::{BlockCacheReader, CetraRangesWave, InlineFastPathStepper};
+        use crate::types::{FormatField, FormatSchema, PhysicalType};
+        use crate::writer::CetraWriter;
+        use std::collections::HashMap;
+        use std::sync::Arc;
+
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("id", PhysicalType::Int64, false),
+            FormatField::new("input", PhysicalType::Utf8, true),
+        ])
+        .unwrap();
+        let n = 128usize;
+        let ids: Vec<i64> = (0..n as i64).collect();
+        let pad_10k = "external_chunk_pad_".repeat(600);
+        let mut inputs = Vec::with_capacity(n);
+        for i in 0..n {
+            if i == 1 {
+                inputs.push(format!("EXT_CHUNK_{pad_10k}"));
+            } else if i == 5 || i == 64 {
+                inputs.push("$inline~prefix@hit#marker!".to_owned());
+            } else {
+                inputs.push(format!("short_inline_row_{i:03}"));
+            }
+        }
+        let batch = DecodedBatch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Int64(ids), None).unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(inputs.iter().map(String::as_str)).unwrap(),
+                        ),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+            ],
+            n,
+        )
+        .unwrap();
+
+        let pack_id = [0xA5u8; 16];
+        let mut pb = ChunkPackBuilder::new(pack_id, make_opt_test_pack_opts());
+        let mut opts = crate::writer::test_spans_write_options(WriteProfile::L1Compact);
+        opts.pack_id = Some(pack_id);
+        opts.mini_block_size = 64;
+        opts.row_group_size = 128;
+        opts.payload_cols = vec!["input".to_owned()];
+        let mut file_bytes = Vec::new();
+        {
+            let mut w = CetraWriter::new(
+                std::io::Cursor::new(&mut file_bytes),
+                Arc::clone(&schema),
+                opts,
+                Some(&mut pb),
+            )
+            .unwrap();
+            w.write_batch(&batch).unwrap();
+            w.finish().unwrap();
+        }
+        let mut pack_bytes = Vec::new();
+        pb.finish(&mut pack_bytes).unwrap();
+        let pack = standalone_pack(bytes::Bytes::from(pack_bytes.clone()));
+        let mut resolver = crate::reader::InMemoryPackResolver::new();
+        resolver.insert_bytes(pack_id, pack_bytes).unwrap();
+        let resolver: Arc<dyn crate::reader::PackResolver> = Arc::new(resolver);
+
+        let tap = WaveTapReader::new(bytes::Bytes::from(file_bytes), true);
+        let opened = CetraReader::open(
+            Arc::clone(&tap) as Arc<dyn RangeReader>,
+            Some(Arc::clone(&resolver)),
+        )
+        .unwrap();
+        let reader = CetraReader::open_with_shared_meta_staged(
+            Arc::clone(&tap) as Arc<dyn RangeReader>,
+            Arc::clone(&opened.meta),
+            Some(resolver),
+            None,
+            true,
+        )
+        .unwrap();
+        reader.ensure_lazy_indexes_loaded(&[], &[1], &[]).unwrap();
+        tap.log.lock().unwrap().clear();
+
+        let rg0 = reader.meta().rg_blocks(0, 0);
+        let rg1 = reader.meta().rg_blocks(1, 0);
+        // MB 0 has both external (row 1) and inline rows -> split-inline (`partial_ranges`).
+        // MB 1 has only short inline rows (no external chunks) -> non-split-inline (`missing_full`).
+        assert!(
+            rg1[0].payload_split_inline_prefix_len().unwrap().is_some(),
+            "MB 0 must be split-inline"
+        );
+        assert!(
+            rg1[1].payload_split_inline_prefix_len().unwrap().is_none(),
+            "MB 1 must be a full non-split-inline block"
+        );
+
+        let tasks = vec![0usize, 1]
+            .into_iter()
+            .enumerate()
+            .map(|(pos, mb)| {
+                let rows = rg0[mb].row_count as usize;
+                (pos, 1, mb, rows, rg1[mb], Bitmap::new_ones(rows))
+            })
+            .collect::<Vec<_>>();
+
+        let empty_cache = BlockCacheReader::Map {
+            primary: Arc::new(HashMap::new()),
+            fallback: None,
+            missing_reason: "test: block not loaded",
+            overflow_reason: "test: block range overflow",
+        };
+        let make_stepper = || {
+            InlineFastPathStepper::new(
+                &reader,
+                0,
+                b"$inline~prefix@hit#marker!".to_vec(),
+                false,
+                vec![pack.toc().chunks.len()],
+                vec![pack.postscript().edge_table_len > 0],
+                empty_cache.clone(),
+                1,
+                tasks.clone(),
+                true,
+                true,
+                None,
+            )
+            .unwrap()
+        };
+
+        let mut stepper = make_stepper();
+        let expected_partial = split_prefix_range_at(&reader, 1, 0, 0);
+        let expected_full = full_block_range_at(&reader, 1, 0, 1);
+
+        // Wave 1 must fuse BOTH the missing full block and the split-inline prefix into a single wave.
+        let ranges = match stepper.step(&reader, None).unwrap() {
+            CetraRangesWave::NeedCetraRanges(r) => r,
+            CetraRangesWave::Done => panic!("expected fused NeedCetraRanges wave"),
+        };
+        assert_eq!(
+            ranges,
+            vec![
+                expected_full.0..expected_full.1,
+                expected_partial.0..expected_partial.1,
+            ],
+            "fused wave must contain both full block and split-inline prefix in one wave"
+        );
+
+        // Idempotent re-poll returns the exact same fused wave.
+        let ranges_again = match stepper.step(&reader, None).unwrap() {
+            CetraRangesWave::NeedCetraRanges(r) => r,
+            CetraRangesWave::Done => panic!("expected idempotent NeedCetraRanges wave"),
+        };
+        assert_eq!(ranges_again, ranges);
+
+        let bufs = tap.read_ranges(&ranges).unwrap();
+        stepper.feed(bufs).unwrap();
+
+        // Next step must immediately reach Done with exact hits across both MBs.
+        assert!(
+            matches!(stepper.step(&reader, None).unwrap(), CetraRangesWave::Done),
+            "expected Done immediately after feeding single fused wave"
+        );
+        let (hits, _) = stepper.into_result();
+        assert_eq!(hit_rows(&hits), vec![(0, vec![5]), (1, vec![0])]);
+        assert_eq!(
+            *tap.log.lock().unwrap(),
+            ranges,
+            "only the 2 fused ranges must be read"
+        );
+
+        // Error path: wrong bufs.len() fails and sticks in Failed.
+        let mut bad_stepper = make_stepper();
+        let CetraRangesWave::NeedCetraRanges(_) = bad_stepper.step(&reader, None).unwrap() else {
+            panic!("expected NeedCetraRanges");
+        };
+        assert!(matches!(
+            bad_stepper.feed(Vec::new()),
+            Err(FormatError::Corrupt {
+                reason: "inline fast path range count mismatch"
+            })
+        ));
+        assert!(matches!(
+            bad_stepper.step(&reader, None),
+            Err(FormatError::Corrupt {
+                reason: "inline fast path stepper already failed"
+            })
+        ));
+    }
+
     /// Waves of the CR01 stepper parity and wave-shape test (plan `2b-c.3`, Tests 1-6).
     #[test]
     fn cr01_col_eval_stepper_waves_split_inline_and_multi_target_parity() {
@@ -10603,6 +10923,371 @@ mod tests {
             hit_rows(&stepper.into_hits()),
             vec![(0, vec![1])],
             "test 4: long hit"
+        );
+    }
+
+    #[test]
+    fn sparse_utf8_raw_substring_pushdown_case_sensitive_and_ilike() {
+        use crate::bitmap::Bitmap;
+        use crate::codec::{ZonePred, ZoneValue, zone_map_always_matches};
+        use crate::column::{DecodedBatch, DecodedColumn, DecodedFlat, DecodedFlatColumn};
+        use crate::format::{
+            BLOCK_FLAG_HAS_NULLS, BLOCK_FRAME_HEADER_LEN, Encoding, MAX_BLOCK_RAW_BYTES,
+            read_framed_block,
+        };
+        use crate::io::{RangeReader, SliceReader};
+        use crate::reader::{CetraReader, ScanRequest, SubstringQuery};
+        use crate::sans_io::{IoTarget, ScanMachine, ScanStep};
+        use crate::types::{FormatField, FormatSchema, PhysicalType};
+        use crate::{AsyncCetraReader, AsyncSliceReader, WriteProfile};
+        use std::io::Cursor;
+        use std::sync::Arc;
+
+        let n = 512usize;
+        let mb_size = 128usize;
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("id", PhysicalType::Int64, false),
+            FormatField::new("ts", PhysicalType::timestamp_utc(), false),
+            FormatField::new("fsst_msg", PhysicalType::Utf8, true),
+            FormatField::new("plain_msg", PhysicalType::Utf8, true),
+            FormatField::new("same_prefix", PhysicalType::Utf8, true),
+        ])
+        .unwrap();
+
+        let ids: Vec<i64> = (0..n as i64).collect();
+        let ts_vals: Vec<i64> = (0..n as i64)
+            .map(|i| 1_700_000_000_000 + i * 1_000)
+            .collect();
+
+        let mut fsst_vals: Vec<Option<String>> = vec![None; n];
+        let mut plain_vals: Vec<Option<String>> = vec![None; n];
+        let mut prefix_vals: Vec<Option<String>> = vec![None; n];
+
+        let mut expected_non_null_ids = Vec::new();
+        let mut expected_fsst_like = Vec::new();
+        let mut expected_fsst_ilike = Vec::new();
+        let mut expected_plain_like_cafe = Vec::new();
+        let mut expected_plain_ilike_cafe = Vec::new();
+
+        for r in (0..n).step_by(20) {
+            expected_non_null_ids.push(r as i64);
+            let fsst_s = if r % 40 == 0 {
+                expected_fsst_like.push(r as i64);
+                expected_fsst_ilike.push(r as i64);
+                format!(
+                    "https://api.example.com/v1/traces/AlphaNeedle/{r:04}/completion_payload_shared"
+                )
+            } else if r == 20 || r == 180 {
+                expected_fsst_ilike.push(r as i64);
+                format!(
+                    "https://api.example.com/v1/traces/alphaneedle/{r:04}/completion_payload_shared"
+                )
+            } else {
+                format!(
+                    "https://api.example.com/v1/traces/BetaOther/{r:04}/completion_payload_shared"
+                )
+            };
+            fsst_vals[r] = Some(fsst_s);
+
+            // > 2.8 KiB per non-null row -> > 16 KiB per 128-row mini-block so encode_rle_inner uses Plain.
+            let filler = "x".repeat(2_800);
+            let plain_s = if r == 20 || r == 260 {
+                expected_plain_like_cafe.push(r as i64);
+                expected_plain_ilike_cafe.push(r as i64);
+                format!("row_{r:04}_CAFÉ_marker_{filler}")
+            } else if r == 60 || r == 300 {
+                expected_plain_ilike_cafe.push(r as i64);
+                format!("row_{r:04}_café_marker_{filler}")
+            } else {
+                format!("row_{r:04}_plain_marker_{filler}")
+            };
+            plain_vals[r] = Some(plain_s);
+
+            prefix_vals[r] = Some(format!("SHARED_PREFIX_ONLY_{r:04}"));
+        }
+
+        let batch = DecodedBatch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Int64(ids), None).unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Timestamp {
+                            values: ts_vals,
+                            unit: crate::types::TimeUnit::Nanosecond,
+                            tz: Some("UTC".to_owned()),
+                        },
+                        None,
+                    )
+                    .unwrap(),
+                ),
+                opt_utf8_col(&fsst_vals),
+                opt_utf8_col(&plain_vals),
+                opt_utf8_col(&prefix_vals),
+            ],
+            n,
+        )
+        .unwrap();
+
+        let mut opts = crate::writer::WriteOptions::new(WriteProfile::L1Compact);
+        opts.mini_block_size = mb_size;
+        let mut cetra_bytes = Vec::new();
+        let mut writer = crate::writer::CetraWriter::new(
+            Cursor::new(&mut cetra_bytes),
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        writer.write_batch(&batch).unwrap();
+        writer.finish().unwrap();
+
+        let slice_reader = Arc::new(SliceReader::new(cetra_bytes.clone()));
+        let reader = Arc::new(CetraReader::open(slice_reader.clone(), None).unwrap());
+
+        // Verify fsst_msg uses Sparse(Fsst), plain_msg uses Sparse(Plain), and zone_map_always_matches is false.
+        let fsst_col_idx = schema.index_of("fsst_msg").unwrap();
+        let plain_col_idx = schema.index_of("plain_msg").unwrap();
+        let prefix_col_idx = schema.index_of("same_prefix").unwrap();
+        for (col_idx, expected_inner) in [
+            (fsst_col_idx, Encoding::Fsst),
+            (plain_col_idx, Encoding::Plain),
+        ] {
+            let blocks = reader.meta().rg_blocks(col_idx, 0);
+            assert_eq!(blocks.len(), 4);
+            for blk in blocks {
+                assert_eq!(blk.encoding, Encoding::Sparse);
+                assert_ne!(blk.block_flags & BLOCK_FLAG_HAS_NULLS, 0);
+                assert!(!zone_map_always_matches(
+                    blk,
+                    &PhysicalType::Utf8,
+                    &ZonePred::Prefix(b"".to_vec())
+                ));
+                assert!(!zone_map_always_matches(
+                    blk,
+                    &PhysicalType::Utf8,
+                    &ZonePred::Eq(ZoneValue::Bytes(b"https://".to_vec()))
+                ));
+                let framed = slice_reader
+                    .read_range(
+                        blk.offset
+                            ..blk.offset
+                                + BLOCK_FRAME_HEADER_LEN as u64
+                                + u64::from(blk.stored_len),
+                    )
+                    .unwrap();
+                let (_, _, raw_body) = read_framed_block(&framed, MAX_BLOCK_RAW_BYTES).unwrap();
+                let hdr = super::parse_sparse_header(
+                    &raw_body,
+                    blk.row_count as usize,
+                    blk.block_flags,
+                    &PhysicalType::Utf8,
+                )
+                .unwrap();
+                assert_eq!(hdr.inner_enc, expected_inner);
+            }
+        }
+        for blk in reader.meta().rg_blocks(prefix_col_idx, 0) {
+            assert_eq!(blk.encoding, Encoding::Sparse);
+            assert!(!zone_map_always_matches(
+                blk,
+                &PhysicalType::Utf8,
+                &ZonePred::Prefix(b"SHARED_PREFIX".to_vec())
+            ));
+            assert!(!zone_map_always_matches(
+                blk,
+                &PhysicalType::Utf8,
+                &ZonePred::Eq(ZoneValue::Bytes(b"SHARED_PREFIX_ONLY".to_vec()))
+            ));
+        }
+
+        let run_scan_machine = |req: ScanRequest| -> Vec<DecodedBatch> {
+            let mut machine =
+                ScanMachine::new(Arc::new(reader.meta().clone()), false, None, req, false).unwrap();
+            let mut out = Vec::new();
+            loop {
+                match machine.poll(None, None).unwrap() {
+                    ScanStep::Done => return out,
+                    ScanStep::Batch { batch, .. } => out.push(batch),
+                    ScanStep::NeedRanges { requests, .. } => {
+                        let responses = requests
+                            .into_iter()
+                            .map(|req| {
+                                assert_eq!(req.target, IoTarget::Cetra);
+                                let bufs = slice_reader.read_ranges(&req.ranges).unwrap();
+                                (req.target, bufs)
+                            })
+                            .collect();
+                        machine.feed_ranges(responses).unwrap();
+                    }
+                    ScanStep::NeedPackOpen { .. } => panic!("unexpected external pack"),
+                }
+            }
+        };
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let async_reader = rt
+            .block_on(AsyncCetraReader::open(
+                Arc::new(AsyncSliceReader::new(cetra_bytes.clone())),
+                None,
+            ))
+            .unwrap();
+
+        let queries = [
+            (
+                SubstringQuery::like("fsst_msg", "AlphaNeedle"),
+                &expected_fsst_like,
+            ),
+            (
+                SubstringQuery::ilike("fsst_msg", "alphaneedle"),
+                &expected_fsst_ilike,
+            ),
+            (SubstringQuery::like("fsst_msg", ""), &expected_non_null_ids),
+            (
+                SubstringQuery::like("plain_msg", "CAFÉ"),
+                &expected_plain_like_cafe,
+            ),
+            (
+                SubstringQuery::ilike("plain_msg", "café"),
+                &expected_plain_ilike_cafe,
+            ),
+            (
+                SubstringQuery::like("plain_msg", ""),
+                &expected_non_null_ids,
+            ),
+        ];
+
+        for (sq, expected) in queries {
+            let req = ScanRequest {
+                projection: Some(vec![0, fsst_col_idx, plain_col_idx]),
+                substrings: vec![vec![sq]],
+                ..ScanRequest::default()
+            };
+
+            let got_scan = collect_i64_ids(&reader.scan(&req).unwrap());
+            assert_eq!(&got_scan, expected);
+
+            let mut iter = reader.scan_iter(req.clone()).unwrap();
+            let mut iter_batches = Vec::new();
+            while let Some(b) = iter.next_batch(None, None).unwrap() {
+                iter_batches.push(b);
+            }
+            assert_eq!(&collect_i64_ids(&iter_batches), expected);
+
+            let machine_batches = run_scan_machine(req.clone());
+            assert_eq!(&collect_i64_ids(&machine_batches), expected);
+
+            let stream_batches = rt.block_on(async {
+                let mut stream = async_reader.scan_stream(req.clone()).unwrap();
+                let mut out = Vec::new();
+                while let Some(b) = stream.next_batch(None, None).await.unwrap() {
+                    out.push(b);
+                }
+                out
+            });
+            assert_eq!(&collect_i64_ids(&stream_batches), expected);
+        }
+
+        // 0-hit query and take_rows parity.
+        let zero_req = ScanRequest {
+            projection: Some(vec![0]),
+            substrings: vec![vec![SubstringQuery::like(
+                "fsst_msg",
+                "NON_EXISTENT_NEEDLE",
+            )]],
+            ..ScanRequest::default()
+        };
+        assert!(collect_i64_ids(&reader.scan(&zero_req).unwrap()).is_empty());
+        assert!(collect_i64_ids(&run_scan_machine(zero_req)).is_empty());
+
+        let take_rows = [511u64, 0, 1, 20, 60, 140, 20];
+        let taken = reader.take_rows(&take_rows, None, 1).unwrap();
+        assert_eq!(taken.len(), 1);
+        for (pos, &orig_r) in [0usize, 1, 20, 60, 140, 511].iter().enumerate() {
+            assert_eq!(
+                taken[0].columns()[fsst_col_idx].get_scalar(pos).unwrap(),
+                batch.columns()[fsst_col_idx].get_scalar(orig_r).unwrap()
+            );
+            assert_eq!(
+                taken[0].columns()[plain_col_idx].get_scalar(pos).unwrap(),
+                batch.columns()[plain_col_idx].get_scalar(orig_r).unwrap()
+            );
+        }
+
+        // Direct eval_utf8_block_substring_raw edge cases: partial active_mask, disjoint active_mask,
+        // all-zero active_mask, and corrupt inner_enc validation.
+        let blk0 = &reader.meta().rg_blocks(fsst_col_idx, 0)[0];
+        let framed0 = slice_reader
+            .read_range(
+                blk0.offset
+                    ..blk0.offset + BLOCK_FRAME_HEADER_LEN as u64 + u64::from(blk0.stored_len),
+            )
+            .unwrap();
+        let (_, _, raw0) = read_framed_block(&framed0, MAX_BLOCK_RAW_BYTES).unwrap();
+        let mb_len = blk0.row_count as usize;
+        let mut null_only_mask = Bitmap::new_zeroed(mb_len);
+        let _ = null_only_mask.set(1, true);
+        let bm_null_only = super::eval_utf8_block_substring_raw(
+            &raw0,
+            blk0,
+            mb_len,
+            &null_only_mask,
+            b"",
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(bm_null_only.all_zeros());
+
+        let zero_mask = Bitmap::new_zeroed(mb_len);
+        assert!(
+            super::eval_utf8_block_substring_raw(
+                &raw0, blk0, mb_len, &zero_mask, b"Alpha", false, None, None,
+            )
+            .unwrap()
+            .all_zeros()
+        );
+
+        let mut partial_mask = Bitmap::new_zeroed(mb_len);
+        let _ = partial_mask.set(0, true);
+        let _ = partial_mask.set(20, true);
+        let bm_partial = super::eval_utf8_block_substring_raw(
+            &raw0,
+            blk0,
+            mb_len,
+            &partial_mask,
+            b"AlphaNeedle",
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(bm_partial.get(0));
+        assert!(!bm_partial.get(20));
+
+        // Corrupt inner_enc (`ForBitpack`) on Sparse Utf8 block is rejected even when active_mask misses all rows.
+        let mut corrupt_sparse = raw0.clone();
+        let hdr0 = super::parse_sparse_header(&raw0, mb_len, blk0.block_flags, &PhysicalType::Utf8)
+            .unwrap();
+        let enc_offset = raw0.len() - hdr0.inner_body.len() - 1;
+        corrupt_sparse[enc_offset] = Encoding::ForBitpack as u8;
+        assert!(
+            super::eval_utf8_block_substring_raw(
+                &corrupt_sparse,
+                blk0,
+                mb_len,
+                &null_only_mask,
+                b"Alpha",
+                false,
+                None,
+                None,
+            )
+            .is_err()
         );
     }
 }

@@ -6,9 +6,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use bytes::{Bytes, BytesMut};
-use cetra_statam::{
-    IoCounters, RangeReader, S3_CACHE_BLOCK_BYTES, SimulatedS3Config, SimulatedS3Reader,
-    StatamError,
+use cetra_format::{
+    AsyncRangeReader, FormatError, IoCounters, RangeReader, S3_CACHE_BLOCK_BYTES,
+    SimulatedS3Config, SimulatedS3Reader,
 };
 use futures::future::BoxFuture;
 use futures::stream::{self, StreamExt, TryStreamExt};
@@ -29,8 +29,12 @@ use crate::schema::BenchResult;
 /// across Parquet (`AsyncFileReader::get_byte_ranges`), Lance (`ObjectStore::get_ranges`),
 /// and Statam (`RangeReader::read_ranges`).
 const DIRECT_COALESCE_GAP_BYTES: u64 = 64 * 1024;
+/// Maximum byte span (2 MiB) per HTTP range GET on remote S3 (matching `ObjectStoreRangeReader`).
+const MAX_WAN_RANGE_BYTES: u64 = 2 * 1024 * 1024;
+/// Maximum contiguous 1 MiB blocks fetched in one ReadCache miss run (16 MiB, matching `CacheStore::read`).
+const MAX_READCACHE_RUN_BLOCKS: u64 = 16;
 /// Maximum concurrent in-flight HTTP range GETs per `read_ranges` batch.
-const MAX_CONCURRENT_GETS: usize = 16;
+const MAX_CONCURRENT_GETS: usize = 64;
 /// Multipart upload threshold and part size (8 MiB).
 const MULTIPART_THRESHOLD_BYTES: usize = 16 * 1024 * 1024;
 const MULTIPART_PART_BYTES: usize = 8 * 1024 * 1024;
@@ -141,6 +145,14 @@ pub fn s3_only_mode() -> bool {
     )
 }
 
+/// Returns `true` when `CETRA_ASYNC_READER=1` is set (use `cetra_format::AsyncCetraReader` on S3).
+pub fn async_reader_mode() -> bool {
+    matches!(
+        std::env::var("CETRA_ASYNC_READER").as_deref(),
+        Ok("1" | "true" | "yes" | "TRUE")
+    )
+}
+
 /// Returns `true` when `STATAM_S3_TRACE=1` is set (opt-in privacy-safe per-GET stderr trace).
 fn s3_trace_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
@@ -183,7 +195,7 @@ impl RealS3Client {
         let client_opts = ClientOptions::new()
             .with_timeout(Duration::from_secs(180))
             .with_connect_timeout(Duration::from_secs(15))
-            .with_pool_max_idle_per_host(32);
+            .with_pool_max_idle_per_host(MAX_CONCURRENT_GETS.max(32));
 
         let s3 = AmazonS3Builder::new()
             .with_endpoint(&endpoint)
@@ -286,7 +298,7 @@ type InflightRx = tokio::sync::watch::Receiver<InflightResult>;
 
 type SimBatchItem = (
     Range<u64>,
-    tokio::sync::oneshot::Sender<Result<Bytes, StatamError>>,
+    tokio::sync::oneshot::Sender<Result<Bytes, FormatError>>,
 );
 
 struct SimBatchQueue {
@@ -333,7 +345,7 @@ impl SimAsyncBatcher {
         &self,
         sim: &SimulatedS3Reader,
         range: Range<u64>,
-    ) -> Result<Bytes, StatamError> {
+    ) -> Result<Bytes, FormatError> {
         loop {
             let (tx, rx) = tokio::sync::oneshot::channel();
             let is_leader = {
@@ -371,7 +383,7 @@ impl SimAsyncBatcher {
                     }
                     Ok(_) => {
                         for (_, sender) in batch {
-                            let _ = sender.send(Err(StatamError::Corrupt {
+                            let _ = sender.send(Err(FormatError::Corrupt {
                                 reason: "sim batcher range count mismatch",
                             }));
                         }
@@ -384,7 +396,7 @@ impl SimAsyncBatcher {
                         }
                         for (_, sender) in iter {
                             let _ = sender
-                                .send(Err(StatamError::Io(std::io::Error::other(msg.clone()))));
+                                .send(Err(FormatError::Io(std::io::Error::other(msg.clone()))));
                         }
                     }
                 }
@@ -476,6 +488,20 @@ impl BenchS3Reader {
         matches!(self.inner, BenchS3Inner::Real { .. })
     }
 
+    pub fn file_len(&self) -> u64 {
+        match &self.inner {
+            BenchS3Inner::Sim { sim, .. } => sim.file_len(),
+            BenchS3Inner::Real { file_len, .. } => *file_len,
+        }
+    }
+
+    pub fn is_remote(&self) -> bool {
+        match &self.inner {
+            BenchS3Inner::Sim { sim, .. } => sim.is_remote(),
+            BenchS3Inner::Real { .. } => true,
+        }
+    }
+
     pub fn mode(&self) -> RealS3Mode {
         match &self.inner {
             BenchS3Inner::Sim { mode, .. } => *mode,
@@ -539,6 +565,32 @@ impl BenchS3Reader {
         }
     }
 
+    fn push_wan_chunks(range: &Range<u64>, out: &mut Vec<Range<u64>>) -> usize {
+        let mut off = range.start;
+        let mut count = 0usize;
+        while off < range.end {
+            let end = off.saturating_add(MAX_WAN_RANGE_BYTES).min(range.end);
+            out.push(off..end);
+            off = end;
+            count += 1;
+        }
+        count
+    }
+
+    fn reassemble_chunks(
+        total_len: u64,
+        chunks: impl Iterator<Item = Bytes>,
+    ) -> Result<Bytes, FormatError> {
+        let cap = usize::try_from(total_len).map_err(|_| FormatError::BoundsExceeded {
+            reason: "real s3 range exceeds usize",
+        })?;
+        let mut buf = BytesMut::with_capacity(cap);
+        for chunk in chunks {
+            buf.extend_from_slice(&chunk);
+        }
+        Ok(buf.freeze())
+    }
+
     async fn fetch_raw_range(
         client: &RealS3Client,
         path: &ObjectPath14,
@@ -546,7 +598,7 @@ impl BenchS3Reader {
         gets: &AtomicU64,
         bytes: &AtomicU64,
         range: Range<u64>,
-    ) -> Result<Bytes, StatamError> {
+    ) -> Result<Bytes, FormatError> {
         if range.is_empty() {
             return Ok(Bytes::new());
         }
@@ -558,7 +610,7 @@ impl BenchS3Reader {
             .store
             .get_range(path, range)
             .await
-            .map_err(|e| StatamError::Io(std::io::Error::other(e.to_string())))?;
+            .map_err(|e| FormatError::Io(std::io::Error::other(e.to_string())))?;
         if let Some(t0) = t0 {
             eprintln!(
                 "[s3-trace] mode={} start={} end={} len={} elapsed_ms={:.2}",
@@ -574,7 +626,7 @@ impl BenchS3Reader {
         Ok(data)
     }
 
-    pub async fn read_range_async(&self, range: Range<u64>) -> Result<Bytes, StatamError> {
+    pub async fn read_range_async(&self, range: Range<u64>) -> Result<Bytes, FormatError> {
         match &self.inner {
             BenchS3Inner::Sim { sim, batcher, .. } => batcher.read_range(sim, range).await,
             BenchS3Inner::Real {
@@ -588,7 +640,7 @@ impl BenchS3Reader {
                 ..
             } => {
                 if range.start > range.end || range.end > *file_len {
-                    return Err(StatamError::BoundsExceeded {
+                    return Err(FormatError::BoundsExceeded {
                         reason: "real s3 range out of bounds",
                     });
                 }
@@ -596,7 +648,21 @@ impl BenchS3Reader {
                     return Ok(Bytes::new());
                 }
                 if *mode == RealS3Mode::Direct {
-                    return Self::fetch_raw_range(client, path, *mode, gets, bytes, range).await;
+                    if range.end - range.start <= MAX_WAN_RANGE_BYTES {
+                        return Self::fetch_raw_range(client, path, *mode, gets, bytes, range)
+                            .await;
+                    }
+                    let mut chunks = Vec::new();
+                    Self::push_wan_chunks(&range, &mut chunks);
+                    let parts: Vec<Bytes> = stream::iter(
+                        chunks
+                            .into_iter()
+                            .map(|r| Self::fetch_raw_range(client, path, *mode, gets, bytes, r)),
+                    )
+                    .buffered(MAX_CONCURRENT_GETS)
+                    .try_collect()
+                    .await?;
+                    return Self::reassemble_chunks(range.end - range.start, parts.into_iter());
                 }
                 // ReadCache1MiB mode: 1 MiB aligned blocks + contiguous run coalescing
                 let _ = cache;
@@ -610,7 +676,7 @@ impl BenchS3Reader {
     async fn read_ranges_readcache_async(
         &self,
         ranges: &[Range<u64>],
-    ) -> Result<Vec<Bytes>, StatamError> {
+    ) -> Result<Vec<Bytes>, FormatError> {
         let BenchS3Inner::Real {
             client,
             path,
@@ -628,7 +694,7 @@ impl BenchS3Reader {
         let mut needed_blocks: Vec<u64> = Vec::new();
         for r in ranges {
             if r.start > r.end || r.end > *file_len {
-                return Err(StatamError::BoundsExceeded {
+                return Err(FormatError::BoundsExceeded {
                     reason: "real s3 readcache range out of bounds",
                 });
             }
@@ -665,12 +731,12 @@ impl BenchS3Reader {
         }
 
         if !to_fetch.is_empty() {
-            // Coalesce contiguous missing 1 MiB blocks into runs, then fetch runs concurrently.
+            // Coalesce contiguous missing 1 MiB blocks into runs (capped at 16 MiB), then fetch runs concurrently.
             let mut runs: Vec<(u64, u64)> = Vec::new();
             let mut run_start = to_fetch[0].0;
             let mut run_end = to_fetch[0].0;
             for &(b, _) in &to_fetch[1..] {
-                if b == run_end + 1 {
+                if b == run_end + 1 && (run_end - run_start + 1) < MAX_READCACHE_RUN_BLOCKS {
                     run_end = b;
                 } else {
                     runs.push((run_start, run_end));
@@ -680,7 +746,7 @@ impl BenchS3Reader {
             }
             runs.push((run_start, run_end));
 
-            let fetch_res: Result<Vec<(u64, u64, Bytes)>, StatamError> =
+            let fetch_res: Result<Vec<(u64, u64, Bytes)>, FormatError> =
                 stream::iter(runs.into_iter().map(|(rs, re)| {
                     let byte_start = rs * S3_CACHE_BLOCK_BYTES;
                     let byte_end = ((re + 1) * S3_CACHE_BLOCK_BYTES).min(*file_len);
@@ -694,7 +760,7 @@ impl BenchS3Reader {
                             byte_start..byte_end,
                         )
                         .await?;
-                        Ok::<_, StatamError>((rs, re, data))
+                        Ok::<_, FormatError>((rs, re, data))
                     }
                 }))
                 .buffer_unordered(MAX_CONCURRENT_GETS)
@@ -735,9 +801,9 @@ impl BenchS3Reader {
             let res = rx
                 .wait_for(|v| v.is_some())
                 .await
-                .map_err(|_| StatamError::Io(std::io::Error::other("inflight fetch dropped")))?;
+                .map_err(|_| FormatError::Io(std::io::Error::other("inflight fetch dropped")))?;
             if let Some(Err(msg)) = res.as_ref() {
-                return Err(StatamError::Io(std::io::Error::other(msg.clone())));
+                return Err(FormatError::Io(std::io::Error::other(msg.clone())));
             }
         }
 
@@ -751,7 +817,7 @@ impl BenchS3Reader {
             let first = r.start / S3_CACHE_BLOCK_BYTES;
             let last = (r.end - 1) / S3_CACHE_BLOCK_BYTES;
             if first == last {
-                let blk = guard.get(&first).ok_or(StatamError::BoundsExceeded {
+                let blk = guard.get(&first).ok_or(FormatError::BoundsExceeded {
                     reason: "missing cached block",
                 })?;
                 let s = (r.start - first * S3_CACHE_BLOCK_BYTES) as usize;
@@ -760,7 +826,7 @@ impl BenchS3Reader {
             } else {
                 let mut buf = BytesMut::with_capacity((r.end - r.start) as usize);
                 for b in first..=last {
-                    let blk = guard.get(&b).ok_or(StatamError::BoundsExceeded {
+                    let blk = guard.get(&b).ok_or(FormatError::BoundsExceeded {
                         reason: "missing cached block",
                     })?;
                     let b_start = b * S3_CACHE_BLOCK_BYTES;
@@ -777,7 +843,7 @@ impl BenchS3Reader {
     pub async fn read_ranges_async(
         &self,
         ranges: &[Range<u64>],
-    ) -> Result<Vec<Bytes>, StatamError> {
+    ) -> Result<Vec<Bytes>, FormatError> {
         match &self.inner {
             BenchS3Inner::Sim { sim, .. } => sim.read_ranges(ranges),
             BenchS3Inner::Real {
@@ -796,12 +862,13 @@ impl BenchS3Reader {
                     return self.read_ranges_readcache_async(ranges).await;
                 }
                 // Direct mode: coalesce nearby ranges within DIRECT_COALESCE_GAP_BYTES up to
-                // `DIRECT_COALESCE_MAX_SPAN_BYTES` (4 MiB, symmetric with `SCAN_COALESCE_MAX_SPAN`)
-                // and fetch disjoint spans concurrently (max 16 in-flight).
-                const DIRECT_COALESCE_MAX_SPAN_BYTES: u64 = 4 * 1024 * 1024;
+                // `DIRECT_COALESCE_MAX_SPAN_BYTES` (2 MiB, matching `ObjectStoreRangeReader`),
+                // split any individual span > 2 MiB into <= 2 MiB sub-ranges, and dispatch one
+                // flat stream of concurrent GETs (max 64 in-flight).
+                const DIRECT_COALESCE_MAX_SPAN_BYTES: u64 = MAX_WAN_RANGE_BYTES;
                 for r in ranges {
                     if r.start > r.end || r.end > *file_len {
-                        return Err(StatamError::BoundsExceeded {
+                        return Err(FormatError::BoundsExceeded {
                             reason: "real s3 direct range out of bounds",
                         });
                     }
@@ -826,19 +893,32 @@ impl BenchS3Reader {
                     }
                 }
 
-                let fetched: Vec<(Range<u64>, Vec<usize>, Bytes)> =
-                    stream::iter(spans.into_iter().map(|(span, members)| async move {
-                        let data =
-                            Self::fetch_raw_range(client, path, *mode, gets, bytes, span.clone())
-                                .await?;
-                        Ok::<_, StatamError>((span, members, data))
-                    }))
-                    .buffer_unordered(MAX_CONCURRENT_GETS)
-                    .try_collect()
-                    .await?;
+                let mut sub_ranges: Vec<Range<u64>> = Vec::with_capacity(spans.len());
+                let mut span_sub_counts: Vec<usize> = Vec::with_capacity(spans.len());
+                for (span, _) in &spans {
+                    span_sub_counts.push(Self::push_wan_chunks(span, &mut sub_ranges));
+                }
+
+                let sub_bufs: Vec<Bytes> = stream::iter(
+                    sub_ranges
+                        .into_iter()
+                        .map(|r| Self::fetch_raw_range(client, path, *mode, gets, bytes, r)),
+                )
+                .buffered(MAX_CONCURRENT_GETS)
+                .try_collect()
+                .await?;
 
                 let mut out = vec![Bytes::new(); ranges.len()];
-                for (span, members, data) in fetched {
+                let mut sub_iter = sub_bufs.into_iter();
+                for ((span, members), sub_count) in spans.into_iter().zip(span_sub_counts) {
+                    let data = if sub_count == 1 {
+                        sub_iter.next().unwrap_or_default()
+                    } else {
+                        Self::reassemble_chunks(
+                            span.end - span.start,
+                            sub_iter.by_ref().take(sub_count),
+                        )?
+                    };
                     for idx in members {
                         let r = &ranges[idx];
                         let s = (r.start - span.start) as usize;
@@ -854,20 +934,14 @@ impl BenchS3Reader {
 
 impl RangeReader for BenchS3Reader {
     fn file_len(&self) -> u64 {
-        match &self.inner {
-            BenchS3Inner::Sim { sim, .. } => sim.file_len(),
-            BenchS3Inner::Real { file_len, .. } => *file_len,
-        }
+        BenchS3Reader::file_len(self)
     }
 
     fn is_remote(&self) -> bool {
-        match &self.inner {
-            BenchS3Inner::Sim { sim, .. } => sim.is_remote(),
-            BenchS3Inner::Real { .. } => true,
-        }
+        BenchS3Reader::is_remote(self)
     }
 
-    fn read_range(&self, range: Range<u64>) -> Result<Bytes, StatamError> {
+    fn read_range(&self, range: Range<u64>) -> Result<Bytes, FormatError> {
         match &self.inner {
             BenchS3Inner::Sim { sim, .. } => sim.read_range(range),
             BenchS3Inner::Real { handle, .. } => {
@@ -876,13 +950,37 @@ impl RangeReader for BenchS3Reader {
         }
     }
 
-    fn read_ranges(&self, ranges: &[Range<u64>]) -> Result<Vec<Bytes>, StatamError> {
+    fn read_ranges(&self, ranges: &[Range<u64>]) -> Result<Vec<Bytes>, FormatError> {
         match &self.inner {
             BenchS3Inner::Sim { sim, .. } => sim.read_ranges(ranges),
             BenchS3Inner::Real { handle, .. } => {
                 run_blocking_on(handle, self.read_ranges_async(ranges))
             }
         }
+    }
+}
+
+impl AsyncRangeReader for BenchS3Reader {
+    fn file_len(&self) -> u64 {
+        BenchS3Reader::file_len(self)
+    }
+
+    fn is_remote(&self) -> bool {
+        BenchS3Reader::is_remote(self)
+    }
+
+    fn read_range(
+        &self,
+        range: Range<u64>,
+    ) -> cetra_format::BoxFuture<'_, Result<Bytes, FormatError>> {
+        Box::pin(self.read_range_async(range))
+    }
+
+    fn read_ranges<'a>(
+        &'a self,
+        ranges: &'a [Range<u64>],
+    ) -> cetra_format::BoxFuture<'a, Result<Vec<Bytes>, FormatError>> {
+        Box::pin(self.read_ranges_async(ranges))
     }
 }
 

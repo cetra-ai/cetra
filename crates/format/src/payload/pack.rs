@@ -1,5 +1,6 @@
 //! Immutable content-addressed `.ctpk` chunk pack builder and reader.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 #[cfg(feature = "write")]
@@ -29,29 +30,28 @@ use crate::format::MAX_PACK_FRAMES;
 #[cfg(feature = "write")]
 use crate::format::MAX_ROW_PAYLOAD_BYTES;
 #[cfg(feature = "write")]
-use crate::format::PACK_FLAG_HAS_POSTING;
-#[cfg(feature = "write")]
-use crate::format::PACK_FLAG_HAS_TRIGRAM;
-#[cfg(feature = "write")]
 use crate::format::PACK_FRAME_MAGIC;
+#[cfg(any(feature = "write", test))]
+use crate::format::encode_pack_toc_soa;
 #[cfg(feature = "write")]
 use crate::format::pack_frame_crc;
 use crate::format::{
-    CHUNK_LOC_LEN, ChunkLoc, Codec, FRAME_ENTRY_LEN, FrameEntry, MAX_BATCH_DECODED_BYTES,
-    MAX_BLOCK_RAW_BYTES, MAX_BLOOM_BYTES, MAX_EDGE_ENTRY_RAW_BYTES, MAX_FRAME_RAW_BYTES,
-    MAX_HOT_TAIL_BYTES, MAX_PACK_DICT_BYTES, MAX_POSTING_BUCKET_STORED_BYTES, MAX_POSTING_BUCKETS,
-    MAX_POSTING_INDEX_BYTES, PACK_EDGE_LEN, PACK_FLAG_HAS_DICT, PACK_FLAG_TOC_LZ4,
-    PACK_FLAG_TOC_ZSTD, PACK_FRAME_FLAG_USES_DICT, PACK_FRAME_HEADER_LEN, PACK_HEADER_LEN,
-    PACK_POSTSCRIPT_LEN, PACK_TRIGRAM_V3_MAGIC, PackDecoderDict, PackFrameDecompressor, PackHeader,
-    PackPostscript, STATIC_PACK_FLAGS, decompress_checked,
-    decompress_verified_pack_frame_with_decompressor, max_edge_table_frames,
-    max_edge_table_stored_bytes, read_framed_pack_frame, verify_pack_frame_matches_entry,
+    ChunkLoc, Codec, ExternalPackHint, FrameEntry, MAX_BATCH_DECODED_BYTES, MAX_BLOCK_RAW_BYTES,
+    MAX_BLOOM_BYTES, MAX_EDGE_ENTRY_RAW_BYTES, MAX_FRAME_RAW_BYTES, MAX_HOT_TAIL_BYTES,
+    MAX_PACK_DICT_BYTES, MAX_POSTING_BUCKET_STORED_BYTES, MAX_POSTING_BUCKETS,
+    MAX_POSTING_INDEX_BYTES, PACK_EDGE_LEN, PACK_FLAG_HAS_DICT, PACK_FLAG_HAS_POSTING,
+    PACK_FLAG_HAS_TRIGRAM, PACK_FLAG_TOC_LZ4, PACK_FLAG_TOC_ZSTD, PACK_FRAME_FLAG_USES_DICT,
+    PACK_FRAME_HEADER_LEN, PACK_HEADER_LEN, PACK_POSTSCRIPT_LEN, PACK_TRIGRAM_V3_MAGIC,
+    PackDecoderDict, PackFrameDecompressor, PackHeader, PackPostscript, STATIC_PACK_FLAGS,
+    decode_pack_toc_soa, decompress_checked, decompress_verified_pack_frame_with_decompressor,
+    max_edge_table_frames, max_edge_table_stored_bytes, read_framed_pack_frame,
+    validate_external_pack_hint, verify_pack_frame_matches_entry,
 };
 #[cfg(feature = "write")]
 use crate::format::{
-    FramedWriteInfo, PackDictCompressor, PackEncoderDict, compress_guarded,
-    write_framed_pack_frame, write_framed_pack_frame_with_compressor_min_savings,
-    write_framed_pack_frame_with_limit,
+    FramedWriteInfo, MAX_PACK_HINT_BLOOM_BYTES, MAX_PACK_HINT_INLINE_TOC_BYTES, PackDictCompressor,
+    PackEncoderDict, compress_guarded, write_framed_pack_frame,
+    write_framed_pack_frame_with_compressor_min_savings, write_framed_pack_frame_with_limit,
 };
 #[cfg(test)]
 use crate::format::{read_framed_pack_frame_with_decompressor, read_framed_pack_frame_with_dict};
@@ -61,11 +61,15 @@ use crate::parallel::{
     MAX_PARALLEL_THREADS, parallel_map_in_order_static_with_ctx, parallel_map_in_order_with_init,
 };
 #[cfg(feature = "write")]
+use crate::payload::posting::FRAME32_CAP_BYTES;
+#[cfg(feature = "write")]
 use crate::payload::posting::FramePostingInput;
 #[cfg(feature = "write")]
 use crate::payload::posting::HIGH_DENSITY_FRAME_TRIGRAMS;
 #[cfg(feature = "write")]
 use crate::payload::posting::PostingBuilder;
+#[cfg(feature = "write")]
+use crate::payload::posting::PostingFinishOptions;
 #[cfg(feature = "write")]
 use crate::payload::posting::extract_frame_trigram_keys;
 use crate::payload::posting::{PackPostingGranularity, PostingBucket, PostingIndexMeta};
@@ -165,13 +169,34 @@ const MIN_FRAME_FOR_TRIGRAM: usize = 1;
 /// Adapted target raw bytes per `.ctpk` frame for unique high-entropy prose streams (16 KiB).
 #[cfg(feature = "write")]
 const ADAPTIVE_PROSE_FRAME_RAW_BYTES: usize = 16 * 1024;
+/// Initial small-pack target raw bytes per `.ctpk` frame in adaptive `16–64 KiB` mode (16 KiB).
+#[cfg(feature = "write")]
+const ADAPTIVE_SMALL_FRAME_RAW_BYTES: usize = 16 * 1024;
+/// Non-bypass raw bytes threshold at which adaptive `16–64 KiB` mode ramps to the large target (8 MiB).
+#[cfg(feature = "write")]
+const ADAPTIVE_LARGE_PACK_RAW_THRESHOLD: u64 = 8 * 1024 * 1024;
+/// Default large-pack target raw bytes per `.ctpk` frame in adaptive `16–64 KiB` mode (64 KiB).
+#[cfg(feature = "write")]
+const ADAPTIVE_LARGE_FRAME_RAW_BYTES: usize = 64 * 1024;
 /// Minimum compression savings required for binary blob frames before falling back to `Codec::None`.
 #[cfg(feature = "write")]
 const BLOB_MIN_SAVINGS_PCT: u8 = 12;
+/// Coalescing mode for remote `.ctpk` byte-range waves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PackCoalesceMode {
+    /// Sparse random frame takes (`take_rows`, `CoalesceMode::Point`, `PackFetchMachine`):
+    /// tight gap (`32 KiB` unconditional, `64 KiB` waste-guarded) to avoid pulling dead frames.
+    Point,
+    /// Bulk scan / substring search / `PB02` / `EB01` waves: wider waste-guarded gap.
+    Scan,
+}
+
 /// Unconditional remote `.ctpk` coalescing gap (`32 KiB`) bridged regardless of waste ratio.
 const REMOTE_PACK_UNCONDITIONAL_GAP: u64 = 32 * 1024;
-/// Maximum gap (`192 KiB`) between `.ctpk` frames coalesced into one remote range read.
-const REMOTE_PACK_COALESCE_MAX_GAP: u64 = 192 * 1024;
+/// Maximum gap (`64 KiB`) between `.ctpk` frames coalesced in [`PackCoalesceMode::Point`].
+const REMOTE_PACK_POINT_COALESCE_MAX_GAP: u64 = 64 * 1024;
+/// Maximum gap (`192 KiB`) between `.ctpk` frames coalesced in [`PackCoalesceMode::Scan`].
+const REMOTE_PACK_SCAN_COALESCE_MAX_GAP: u64 = 192 * 1024;
 /// Maximum total span (`4 MiB`) of a single coalesced remote `.ctpk` range read.
 const REMOTE_PACK_COALESCE_MAX_SPAN: u64 = 4 * 1024 * 1024;
 /// 1 MiB `ReadCache` boundary guard threshold: pad if `< 8 KiB` left in current 1 MiB block.
@@ -199,7 +224,7 @@ const DICT_MAX_SAMPLE_SLICE: usize = 2_048;
 #[cfg(feature = "write")]
 const MAX_PENDING_RAW_BYTES: usize = 32 * 1024 * 1024;
 /// Default tail prefetch size for `.ctpk` chunk packs (256 KiB), capturing TOC + dict + edge table + trigram section in 1 GET.
-const PACK_DEFAULT_TAIL_HINT: u32 = 256 * 1024;
+pub(crate) const PACK_DEFAULT_TAIL_HINT: u32 = 256 * 1024;
 /// Maximum `.ctpk` file length (`4 MiB`) eligible for the adaptive remote `384 KiB` tail prefetch.
 const PACK_REMOTE_ADAPTIVE_TAIL_MAX_FILE_LEN: u64 = 4 * 1024 * 1024;
 /// Adaptive tail prefetch size (`384 KiB`) used on remote readers for small `.ctpk` packs (`<= 4 MiB`).
@@ -252,7 +277,7 @@ impl Default for PackWriteOptions {
 }
 
 /// Summary statistics emitted by [`ChunkPackBuilder::finish`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 #[cfg(feature = "write")]
 pub struct PackWriteStats {
     /// 128-bit pack identifier.
@@ -269,12 +294,55 @@ pub struct PackWriteStats {
     pub raw_chunk_bytes: u64,
     /// Total stored frame bytes (including `PF` headers, excluding padding).
     pub stored_frame_bytes: u64,
+    /// Byte offset of `TrigramSkipSection` (`0` when absent).
+    pub trigram_section_off: u64,
     /// Byte length of `TrigramSkipSection`.
     pub trigram_section_bytes: u32,
+    /// Byte offset of `DictSection` (`0` when absent).
+    pub dict_section_off: u64,
+    /// Byte length of `DictSection` (`0` when absent).
+    pub dict_section_bytes: u32,
     /// Byte length of `EdgeTable`.
     pub edge_table_bytes: u32,
     /// Stored byte length of Pack TOC + 112-byte Postscript.
     pub toc_stored_bytes: u32,
+    /// Compact folded pack trigram bloom filter (`<= 4 KiB`) when `TS03` pack bloom is present.
+    pub compact_trigram_bloom: Option<TrigramBloom>,
+    /// Inlined `.ctpk` trailer (`toc_stored || postscript`) when `trigram_section_bytes == 0`,
+    /// `dict_section_bytes == 0`, and `toc_stored_bytes <= MAX_PACK_HINT_INLINE_TOC_BYTES`.
+    pub inline_toc: Option<Bytes>,
+}
+
+#[cfg(feature = "write")]
+impl fmt::Debug for PackWriteStats {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PackWriteStats")
+            .field("pack_id", &self.pack_id)
+            .field("total_bytes", &self.total_bytes)
+            .field("frame_count", &self.frame_count)
+            .field("chunk_count", &self.chunk_count)
+            .field("dedup_hits", &self.dedup_hits)
+            .field("raw_chunk_bytes", &self.raw_chunk_bytes)
+            .field("stored_frame_bytes", &self.stored_frame_bytes)
+            .field("trigram_section_off", &self.trigram_section_off)
+            .field("trigram_section_bytes", &self.trigram_section_bytes)
+            .field("dict_section_off", &self.dict_section_off)
+            .field("dict_section_bytes", &self.dict_section_bytes)
+            .field("edge_table_bytes", &self.edge_table_bytes)
+            .field("toc_stored_bytes", &self.toc_stored_bytes)
+            .field(
+                "compact_trigram_bloom_bytes",
+                &self
+                    .compact_trigram_bloom
+                    .as_ref()
+                    .map(|b| b.as_bytes().len()),
+            )
+            .field(
+                "inline_toc_bytes",
+                &self.inline_toc.as_ref().map(Bytes::len),
+            )
+            .finish()
+    }
 }
 
 #[derive(Default)]
@@ -416,6 +484,7 @@ pub struct ChunkPackBuilder<W: Write = Cursor<Vec<u8>>> {
     cur_is_bypass: bool,
     cur_min_savings_pct: u8,
     effective_target_frame_raw_bytes: usize,
+    adaptive_large_target: Option<usize>,
     adaptive_prose_active: bool,
     frame_size_decided: bool,
     observed_non_bypass_raw: u64,
@@ -436,6 +505,9 @@ pub struct ChunkPackBuilder<W: Write = Cursor<Vec<u8>>> {
     used_dict_in_any_frame: bool,
     dedup_hits: u64,
     raw_chunk_bytes: u64,
+    /// Cumulative raw payload bytes written via high-entropy `DedupBypassDetector`
+    /// (`append_raw_bypass_with_edge`, distinct from both `append_blob` and GDPR `append_raw_frame`).
+    bypass_raw_bytes: u64,
     stored_frame_bytes: u64,
     prefix_cache: Vec<Option<PackPrefixEntry>>,
     track_boundary_chunks: bool,
@@ -453,6 +525,7 @@ impl<W: Write> fmt::Debug for ChunkPackBuilder<W> {
             .field("chunk_count", &self.chunk_locs.len())
             .field("has_posting_builder", &self.posting_builder.is_some())
             .field("unindexed_frames", &self.unindexed_frames.len())
+            .field("adaptive_large_target", &self.adaptive_large_target)
             .field("adaptive_prose_active", &self.adaptive_prose_active)
             .field("cur_raw_len", &self.cur_raw.len())
             .field("cur_chunk_count", &self.cur_chunks.len())
@@ -466,6 +539,7 @@ impl<W: Write> fmt::Debug for ChunkPackBuilder<W> {
             .field("used_dict_in_any_frame", &self.used_dict_in_any_frame)
             .field("dedup_hits", &self.dedup_hits)
             .field("raw_chunk_bytes", &self.raw_chunk_bytes)
+            .field("bypass_raw_bytes", &self.bypass_raw_bytes)
             .field("stored_frame_bytes", &self.stored_frame_bytes)
             .field("track_boundary_chunks", &self.track_boundary_chunks)
             .field("has_any_boundary", &self.has_any_boundary)
@@ -520,15 +594,32 @@ impl<W: Write> ChunkPackBuilder<W> {
     ) -> Self {
         options.target_frame_raw_bytes =
             options.target_frame_raw_bytes.clamp(1, MAX_FRAME_RAW_BYTES);
-        let enable_dict = enable_dict
-            || (options
-                .max_frame_raw_bytes_cap
-                .is_some_and(|c| c <= 32 * 1024)
-                && default_dict_enabled(options.codec));
-        let initial_effective = match options.max_frame_raw_bytes_cap {
-            Some(cap) => options.target_frame_raw_bytes.min(cap.max(1)),
-            None => options.target_frame_raw_bytes,
+        let adaptive_large_target = if options.target_frame_raw_bytes
+            == DEFAULT_TARGET_FRAME_RAW_BYTES
+            && options.posting_granularity == PackPostingGranularity::Frame
+        {
+            match options.max_frame_raw_bytes_cap {
+                None => Some(ADAPTIVE_LARGE_FRAME_RAW_BYTES),
+                Some(cap) if cap == FRAME32_CAP_BYTES => Some(FRAME32_CAP_BYTES),
+                Some(_) => None,
+            }
+        } else {
+            None
         };
+        let initial_effective = if adaptive_large_target.is_some() {
+            ADAPTIVE_SMALL_FRAME_RAW_BYTES
+        } else {
+            let base = options.target_frame_raw_bytes.max(1);
+            options
+                .max_frame_raw_bytes_cap
+                .map_or(base, |cap| base.min(cap.max(1)))
+        };
+        let enable_dict = enable_dict
+            || (default_dict_enabled(options.codec)
+                && (adaptive_large_target.is_some()
+                    || options
+                        .max_frame_raw_bytes_cap
+                        .is_some_and(|c| c <= 32 * 1024)));
         let posting_builder = options
             .enable_trigram_skip
             .then(|| PostingBuilder::new(options.posting_granularity));
@@ -549,6 +640,7 @@ impl<W: Write> ChunkPackBuilder<W> {
             cur_is_bypass: false,
             cur_min_savings_pct: 0,
             effective_target_frame_raw_bytes: initial_effective,
+            adaptive_large_target,
             adaptive_prose_active: false,
             frame_size_decided: false,
             observed_non_bypass_raw: 0,
@@ -569,6 +661,7 @@ impl<W: Write> ChunkPackBuilder<W> {
             used_dict_in_any_frame: false,
             dedup_hits: 0,
             raw_chunk_bytes: 0,
+            bypass_raw_bytes: 0,
             stored_frame_bytes: 0,
             prefix_cache: Vec::new(),
             track_boundary_chunks: false,
@@ -924,6 +1017,7 @@ impl<W: Write> ChunkPackBuilder<W> {
             tail,
         });
         self.raw_chunk_bytes = self.raw_chunk_bytes.saturating_add(bytes.len() as u64);
+        self.bypass_raw_bytes = self.bypass_raw_bytes.saturating_add(bytes.len() as u64);
 
         if self.cur_raw.len() >= target {
             self.flush_current_frame()?;
@@ -1306,245 +1400,7 @@ impl<W: Write> ChunkPackBuilder<W> {
                 (0u64, Vec::new())
             };
 
-        // 2. PostingIndex (`PB02` buckets) + TrigramSkipSection (`TS03`: 28 B header + optional Zstd body + 4 B CRC32C)
-        let unit_count = match self.options.posting_granularity {
-            PackPostingGranularity::Frame => frame_count,
-            PackPostingGranularity::Chunk | PackPostingGranularity::Hybrid => chunk_count,
-            PackPostingGranularity::Block16 => chunk_count.div_ceil(16),
-        };
-        let mut posting_bytes = Vec::new();
-        let mut trigram_section = Vec::new();
-        let (trigram_off, trigram_len, posting_len) = if let Some(builder) =
-            self.posting_builder.take()
-        {
-            let chunk_to_frame: Vec<u32> =
-                if self.options.posting_granularity == PackPostingGranularity::Hybrid {
-                    self.chunk_locs.iter().map(|c| c.frame_id).collect()
-                } else {
-                    Vec::new()
-                };
-            let pack_bloom_bytes = if !self.unindexed_frames.is_empty() {
-                0
-            } else if self.stored_frame_bytes >= 2 * 1024 * 1024 {
-                32_768
-            } else if self.stored_frame_bytes >= 512 * 1024 {
-                16_384
-            } else if self.stored_frame_bytes >= 64 * 1024 {
-                4_096
-            } else {
-                1_024
-            };
-            let (mut p_bytes, posting_meta, pack_bloom) = builder.finish(
-                unit_count,
-                frame_count,
-                &chunk_to_frame,
-                pack_bloom_bytes,
-                self.options.write_threads,
-            )?;
-            if p_bytes.is_empty() || p_bytes.len() > MAX_POSTING_INDEX_BYTES {
-                (0u64, 0u32, 0u32)
-            } else {
-                let edge_bytes: usize = if self.track_boundary_chunks && !self.has_any_boundary {
-                    0
-                } else if self.stored_frame_bytes >= 2 * 1024 * 1024 {
-                    8_192
-                } else {
-                    4_096
-                };
-                let actual_pack_bloom_bytes = pack_bloom.as_ref().map_or(0, |b| b.as_bytes().len());
-                let offsets_bytes = posting_meta.bucket_offsets.len().saturating_mul(4);
-                let unindexed_bytes =
-                    4usize.saturating_add(self.unindexed_frames.len().saturating_mul(4));
-                let raw_body_cap = edge_bytes
-                    .saturating_mul(2)
-                    .saturating_add(actual_pack_bloom_bytes)
-                    .saturating_add(offsets_bytes)
-                    .saturating_add(unindexed_bytes);
-                struct BuiltEdgePosting {
-                    min_middle_chunk_raw_len: u32,
-                    tail_p_bytes: Vec<u8>,
-                    tail_meta: PostingIndexMeta,
-                    head_p_bytes: Vec<u8>,
-                    head_meta: PostingIndexMeta,
-                }
-                let mut raw_body = Vec::with_capacity(raw_body_cap);
-                let mut eb01_built: Option<BuiltEdgePosting> = None;
-                if edge_bytes > 0 {
-                    let mut edge_tail_bloom = TrigramBloom::new(edge_bytes);
-                    let mut edge_head_bloom = TrigramBloom::new(edge_bytes);
-                    let mut tail_pb = PostingBuilder::new(PackPostingGranularity::Chunk);
-                    let mut head_pb = PostingBuilder::new(PackPostingGranularity::Chunk);
-                    let mut min_middle_chunk_raw_len = u32::MAX;
-                    for (cid, (head, tail)) in self.edges.iter().enumerate() {
-                        let flags = self.boundary_edges.get(cid).copied().unwrap_or(0);
-                        let is_tail = !self.track_boundary_chunks || (flags & EDGE_TAIL) != 0;
-                        let is_head = !self.track_boundary_chunks || (flags & EDGE_HEAD) != 0;
-                        if is_tail {
-                            edge_tail_bloom.insert_bytes_ilike_folded(tail.as_slice());
-                            tail_pb.push_bytes_ilike_folded(cid as u32, tail.as_slice());
-                        }
-                        if is_head {
-                            edge_head_bloom.insert_bytes_ilike_folded(head.as_slice());
-                            head_pb.push_bytes_ilike_folded(cid as u32, head.as_slice());
-                        }
-                        if is_tail && is_head {
-                            min_middle_chunk_raw_len =
-                                min_middle_chunk_raw_len.min(self.chunk_locs[cid].raw_len);
-                        }
-                    }
-                    raw_body.extend_from_slice(edge_tail_bloom.as_bytes());
-                    raw_body.extend_from_slice(edge_head_bloom.as_bytes());
-
-                    let (tail_p_bytes, tail_meta, _) = tail_pb.finish_with_buckets(
-                        chunk_count,
-                        frame_count,
-                        &chunk_to_frame,
-                        0,
-                        self.options.write_threads,
-                        Some(EB01_NUM_BUCKETS),
-                    )?;
-                    let (head_p_bytes, head_meta, _) = head_pb.finish_with_buckets(
-                        chunk_count,
-                        frame_count,
-                        &chunk_to_frame,
-                        0,
-                        self.options.write_threads,
-                        Some(EB01_NUM_BUCKETS),
-                    )?;
-                    eb01_built = Some(BuiltEdgePosting {
-                        min_middle_chunk_raw_len,
-                        tail_p_bytes,
-                        tail_meta,
-                        head_p_bytes,
-                        head_meta,
-                    });
-                }
-                if let Some(ref bloom) = pack_bloom {
-                    raw_body.extend_from_slice(bloom.as_bytes());
-                }
-                for &off in &posting_meta.bucket_offsets {
-                    raw_body.extend_from_slice(&off.to_le_bytes());
-                }
-                let unindexed_count = u32::try_from(self.unindexed_frames.len()).map_err(|_| {
-                    FormatError::BoundsExceeded {
-                        reason: "TS03 unindexed_count overflows u32",
-                    }
-                })?;
-                raw_body.extend_from_slice(&unindexed_count.to_le_bytes());
-                for &fid in &self.unindexed_frames {
-                    raw_body.extend_from_slice(&fid.to_le_bytes());
-                }
-
-                let mut has_edge_posting = false;
-                if let Some(BuiltEdgePosting {
-                    min_middle_chunk_raw_len,
-                    tail_p_bytes,
-                    tail_meta,
-                    head_p_bytes,
-                    head_meta,
-                }) = eb01_built
-                {
-                    let eb01_dir_len = 16 + (usize::from(EB01_NUM_BUCKETS) + 1) * 8;
-                    if tail_meta.num_buckets == EB01_NUM_BUCKETS
-                        && head_meta.num_buckets == EB01_NUM_BUCKETS
-                        && p_bytes
-                            .len()
-                            .saturating_add(tail_p_bytes.len())
-                            .saturating_add(head_p_bytes.len())
-                            <= MAX_POSTING_INDEX_BYTES
-                        && raw_body.len().saturating_add(eb01_dir_len) <= MAX_BLOOM_BYTES
-                    {
-                        let edge_tail_base_rel = p_bytes.len() as u32;
-                        p_bytes.extend_from_slice(&tail_p_bytes);
-                        let edge_head_base_rel = p_bytes.len() as u32;
-                        p_bytes.extend_from_slice(&head_p_bytes);
-                        raw_body.extend_from_slice(&min_middle_chunk_raw_len.to_le_bytes());
-                        raw_body.extend_from_slice(&edge_tail_base_rel.to_le_bytes());
-                        raw_body.extend_from_slice(&tail_meta.num_buckets.to_le_bytes());
-                        raw_body.extend_from_slice(&head_meta.num_buckets.to_le_bytes());
-                        raw_body.extend_from_slice(&edge_head_base_rel.to_le_bytes());
-                        for &off in &tail_meta.bucket_offsets {
-                            raw_body.extend_from_slice(&off.to_le_bytes());
-                        }
-                        for &off in &head_meta.bucket_offsets {
-                            raw_body.extend_from_slice(&off.to_le_bytes());
-                        }
-                        has_edge_posting = true;
-                    }
-                }
-
-                if raw_body.len() > MAX_BLOOM_BYTES {
-                    (0u64, 0u32, 0u32)
-                } else {
-                    let uncompressed_body_len =
-                        u32::try_from(raw_body.len()).map_err(|_| FormatError::BoundsExceeded {
-                            reason: "TS03 uncompressed body length overflows u32",
-                        })?;
-                    let eb01_flag = if has_edge_posting {
-                        TS03_FLAG_HAS_EDGE_POSTING
-                    } else {
-                        0u16
-                    };
-                    #[cfg(not(miri))]
-                    let (ts_flags, stored_body) = {
-                        let (c, s) =
-                            compress_guarded(&raw_body, Codec::Zstd, self.options.zstd_level)?;
-                        if c == Codec::Zstd {
-                            (TS03_FLAG_ZSTD | eb01_flag, s)
-                        } else {
-                            (eb01_flag, raw_body)
-                        }
-                    };
-                    #[cfg(miri)]
-                    let (ts_flags, stored_body) = (eb01_flag, raw_body);
-
-                    let total_len = TS03_HEADER_LEN
-                        .checked_add(stored_body.len())
-                        .and_then(|n| n.checked_add(4))
-                        .ok_or(FormatError::BoundsExceeded {
-                            reason: "TS03 trigram section size overflow",
-                        })?;
-                    if total_len > MAX_BLOOM_BYTES {
-                        (0u64, 0u32, 0u32)
-                    } else {
-                        let tri_len =
-                            u32::try_from(total_len).map_err(|_| FormatError::BoundsExceeded {
-                                reason: "TS03 trigram section exceeds u32",
-                            })?;
-                        let post_len = u32::try_from(p_bytes.len()).map_err(|_| {
-                            FormatError::BoundsExceeded {
-                                reason: "PB02 posting index exceeds u32",
-                            }
-                        })?;
-                        trigram_section.reserve(total_len);
-                        trigram_section.extend_from_slice(&PACK_TRIGRAM_V3_MAGIC);
-                        trigram_section.extend_from_slice(&ts_flags.to_le_bytes());
-                        trigram_section.push(posting_meta.granularity as u8);
-                        trigram_section.push(0u8); // reserved
-                        trigram_section.extend_from_slice(&(edge_bytes as u32).to_le_bytes());
-                        trigram_section
-                            .extend_from_slice(&(actual_pack_bloom_bytes as u32).to_le_bytes());
-                        trigram_section.extend_from_slice(&posting_meta.unit_count.to_le_bytes());
-                        trigram_section.extend_from_slice(&posting_meta.num_buckets.to_le_bytes());
-                        trigram_section.extend_from_slice(&0u16.to_le_bytes()); // reserved2
-                        trigram_section.extend_from_slice(&uncompressed_body_len.to_le_bytes());
-                        trigram_section.extend_from_slice(&stored_body);
-                        let ts_crc = crc32c::crc32c(&trigram_section);
-                        trigram_section.extend_from_slice(&ts_crc.to_le_bytes());
-
-                        posting_bytes = p_bytes;
-                        cur_off = cur_off.saturating_add(u64::from(post_len));
-                        let tri_off = cur_off;
-                        cur_off = cur_off.saturating_add(u64::from(tri_len));
-                        (tri_off, tri_len, post_len)
-                    }
-                }
-            }
-        } else {
-            (0u64, 0u32, 0u32)
-        };
-
-        // 3. EdgeTable (one or more back-to-back Zstd-3 compressed `PF` frames, <= 64 MiB raw each)
+        // 2. EdgeTable (one or more back-to-back Zstd-3 compressed `PF` frames, <= 64 MiB raw each)
         let mut edge_framed = Vec::new();
         let emit_edge_table =
             !self.edges.is_empty() && (!self.track_boundary_chunks || self.has_any_boundary);
@@ -1611,6 +1467,271 @@ impl<W: Write> ChunkPackBuilder<W> {
             (0u64, 0u32)
         };
 
+        // 3. PostingIndex (`PB02` buckets) + TrigramSkipSection (`TS03`: 28 B header + optional Zstd body + 4 B CRC32C)
+        let unit_count = match self.options.posting_granularity {
+            PackPostingGranularity::Frame => frame_count,
+            PackPostingGranularity::Chunk | PackPostingGranularity::Hybrid => chunk_count,
+            PackPostingGranularity::Block16 => chunk_count.div_ceil(16),
+        };
+        // High-entropy / bypass-dominated pack: omit TS03/PB02/EB01 cleanly using existing
+        // PACK_FLAG_HAS_TRIGRAM == 0 && PACK_FLAG_HAS_POSTING == 0 so readers stream frames
+        // in 1 parallel wave instead of running 3 useless index RTTs.
+        // Gated strictly on byte majority so mixed packs with tiny bypass payloads retain TS03.
+        let omit_high_entropy_index = self.bypass_raw_bytes > 0
+            && self.bypass_raw_bytes.saturating_mul(2) >= self.raw_chunk_bytes;
+        if omit_high_entropy_index {
+            self.posting_builder = None;
+        }
+        let mut posting_bytes = Vec::new();
+        let mut trigram_section = Vec::new();
+        let (trigram_off, trigram_len, posting_len, compact_trigram_bloom) = if let Some(builder) =
+            self.posting_builder.take()
+        {
+            let chunk_to_frame: Vec<u32> =
+                if self.options.posting_granularity == PackPostingGranularity::Hybrid {
+                    self.chunk_locs.iter().map(|c| c.frame_id).collect()
+                } else {
+                    Vec::new()
+                };
+            let pack_bloom_bytes = if !self.unindexed_frames.is_empty() {
+                0
+            } else if self.stored_frame_bytes >= 2 * 1024 * 1024 {
+                32_768
+            } else if self.stored_frame_bytes >= 512 * 1024 {
+                16_384
+            } else if self.stored_frame_bytes >= 64 * 1024 {
+                4_096
+            } else {
+                1_024
+            };
+            let (mut p_bytes, posting_meta, pack_bloom) = builder.finish(
+                unit_count,
+                frame_count,
+                &chunk_to_frame,
+                pack_bloom_bytes,
+                self.options.write_threads,
+            )?;
+            if p_bytes.is_empty() || p_bytes.len() > MAX_POSTING_INDEX_BYTES {
+                (0u64, 0u32, 0u32, None)
+            } else {
+                let edge_bytes: usize = if self.track_boundary_chunks && !self.has_any_boundary {
+                    0
+                } else if self.stored_frame_bytes >= 2 * 1024 * 1024 {
+                    8_192
+                } else {
+                    4_096
+                };
+                let actual_pack_bloom_bytes = pack_bloom.as_ref().map_or(0, |b| b.as_bytes().len());
+                let offsets_bytes = posting_meta.bucket_offsets.len().saturating_mul(4);
+                let unindexed_bytes =
+                    4usize.saturating_add(self.unindexed_frames.len().saturating_mul(4));
+                let raw_body_cap = edge_bytes
+                    .saturating_mul(2)
+                    .saturating_add(actual_pack_bloom_bytes)
+                    .saturating_add(offsets_bytes)
+                    .saturating_add(unindexed_bytes);
+                struct BuiltEdgePosting {
+                    min_middle_chunk_raw_len: u32,
+                    tail_p_bytes: Vec<u8>,
+                    tail_meta: PostingIndexMeta,
+                    head_p_bytes: Vec<u8>,
+                    head_meta: PostingIndexMeta,
+                }
+                let mut raw_body = Vec::with_capacity(raw_body_cap);
+                let mut eb01_built: Option<BuiltEdgePosting> = None;
+                if edge_bytes > 0 {
+                    let mut edge_tail_bloom = TrigramBloom::new(edge_bytes);
+                    let mut edge_head_bloom = TrigramBloom::new(edge_bytes);
+                    let mut tail_pb = PostingBuilder::new(PackPostingGranularity::Chunk);
+                    let mut head_pb = PostingBuilder::new(PackPostingGranularity::Chunk);
+                    let mut min_middle_chunk_raw_len = u32::MAX;
+                    let mut boundary_tail_count = 0usize;
+                    let mut boundary_head_count = 0usize;
+                    for (cid, (head, tail)) in self.edges.iter().enumerate() {
+                        let flags = self.boundary_edges.get(cid).copied().unwrap_or(0);
+                        let is_tail = !self.track_boundary_chunks || (flags & EDGE_TAIL) != 0;
+                        let is_head = !self.track_boundary_chunks || (flags & EDGE_HEAD) != 0;
+                        if is_tail {
+                            boundary_tail_count += 1;
+                            edge_tail_bloom.insert_bytes_ilike_folded(tail.as_slice());
+                            tail_pb.push_bytes_ilike_folded(cid as u32, tail.as_slice());
+                        }
+                        if is_head {
+                            boundary_head_count += 1;
+                            edge_head_bloom.insert_bytes_ilike_folded(head.as_slice());
+                            head_pb.push_bytes_ilike_folded(cid as u32, head.as_slice());
+                        }
+                        if is_tail && is_head {
+                            min_middle_chunk_raw_len =
+                                min_middle_chunk_raw_len.min(self.chunk_locs[cid].raw_len);
+                        }
+                    }
+                    raw_body.extend_from_slice(edge_tail_bloom.as_bytes());
+                    raw_body.extend_from_slice(edge_head_bloom.as_bytes());
+
+                    let eb01_opts = |boundary_count: usize| -> PostingFinishOptions {
+                        let dense = (boundary_count * 35 / 100).max(16).min(boundary_count);
+                        let allow_bitset = boundary_count.saturating_mul(4) >= chunk_count as usize;
+                        PostingFinishOptions {
+                            forced_buckets: Some(EB01_NUM_BUCKETS),
+                            dense_threshold_override: Some(dense),
+                            allow_unit_bitset: allow_bitset,
+                        }
+                    };
+                    let (tail_p_bytes, tail_meta, _) = tail_pb.finish_with_options(
+                        chunk_count,
+                        frame_count,
+                        &chunk_to_frame,
+                        0,
+                        self.options.write_threads,
+                        eb01_opts(boundary_tail_count),
+                    )?;
+                    let (head_p_bytes, head_meta, _) = head_pb.finish_with_options(
+                        chunk_count,
+                        frame_count,
+                        &chunk_to_frame,
+                        0,
+                        self.options.write_threads,
+                        eb01_opts(boundary_head_count),
+                    )?;
+                    eb01_built = Some(BuiltEdgePosting {
+                        min_middle_chunk_raw_len,
+                        tail_p_bytes,
+                        tail_meta,
+                        head_p_bytes,
+                        head_meta,
+                    });
+                }
+                if let Some(ref bloom) = pack_bloom {
+                    raw_body.extend_from_slice(bloom.as_bytes());
+                }
+                for &off in &posting_meta.bucket_offsets {
+                    raw_body.extend_from_slice(&off.to_le_bytes());
+                }
+                let unindexed_count = u32::try_from(self.unindexed_frames.len()).map_err(|_| {
+                    FormatError::BoundsExceeded {
+                        reason: "TS03 unindexed_count overflows u32",
+                    }
+                })?;
+                raw_body.extend_from_slice(&unindexed_count.to_le_bytes());
+                for &fid in &self.unindexed_frames {
+                    raw_body.extend_from_slice(&fid.to_le_bytes());
+                }
+
+                let mut has_edge_posting = false;
+                if let Some(BuiltEdgePosting {
+                    min_middle_chunk_raw_len,
+                    tail_p_bytes,
+                    tail_meta,
+                    head_p_bytes,
+                    head_meta,
+                }) = eb01_built
+                {
+                    let eb01_dir_len = 16 + (usize::from(EB01_NUM_BUCKETS) + 1) * 8;
+                    if tail_meta.num_buckets == EB01_NUM_BUCKETS
+                        && head_meta.num_buckets == EB01_NUM_BUCKETS
+                        && p_bytes
+                            .len()
+                            .saturating_add(tail_p_bytes.len())
+                            .saturating_add(head_p_bytes.len())
+                            <= MAX_POSTING_INDEX_BYTES
+                        && raw_body.len().saturating_add(eb01_dir_len) <= MAX_BLOOM_BYTES
+                    {
+                        let edge_tail_base_rel = p_bytes.len() as u32;
+                        p_bytes.extend_from_slice(&tail_p_bytes);
+                        let edge_head_base_rel = p_bytes.len() as u32;
+                        p_bytes.extend_from_slice(&head_p_bytes);
+                        raw_body.extend_from_slice(&min_middle_chunk_raw_len.to_le_bytes());
+                        raw_body.extend_from_slice(&edge_tail_base_rel.to_le_bytes());
+                        raw_body.extend_from_slice(&tail_meta.num_buckets.to_le_bytes());
+                        raw_body.extend_from_slice(&head_meta.num_buckets.to_le_bytes());
+                        raw_body.extend_from_slice(&edge_head_base_rel.to_le_bytes());
+                        for &off in &tail_meta.bucket_offsets {
+                            raw_body.extend_from_slice(&off.to_le_bytes());
+                        }
+                        for &off in &head_meta.bucket_offsets {
+                            raw_body.extend_from_slice(&off.to_le_bytes());
+                        }
+                        has_edge_posting = true;
+                    }
+                }
+
+                if raw_body.len() > MAX_BLOOM_BYTES {
+                    (0u64, 0u32, 0u32, None)
+                } else {
+                    let uncompressed_body_len =
+                        u32::try_from(raw_body.len()).map_err(|_| FormatError::BoundsExceeded {
+                            reason: "TS03 uncompressed body length overflows u32",
+                        })?;
+                    let eb01_flag = if has_edge_posting {
+                        TS03_FLAG_HAS_EDGE_POSTING
+                    } else {
+                        0u16
+                    };
+                    #[cfg(not(miri))]
+                    let (ts_flags, stored_body) = {
+                        let (c, s) =
+                            compress_guarded(&raw_body, Codec::Zstd, self.options.zstd_level)?;
+                        if c == Codec::Zstd {
+                            (TS03_FLAG_ZSTD | eb01_flag, s)
+                        } else {
+                            (eb01_flag, raw_body)
+                        }
+                    };
+                    #[cfg(miri)]
+                    let (ts_flags, stored_body) = (eb01_flag, raw_body);
+
+                    let total_len = TS03_HEADER_LEN
+                        .checked_add(stored_body.len())
+                        .and_then(|n| n.checked_add(4))
+                        .ok_or(FormatError::BoundsExceeded {
+                            reason: "TS03 trigram section size overflow",
+                        })?;
+                    if total_len > MAX_BLOOM_BYTES {
+                        (0u64, 0u32, 0u32, None)
+                    } else {
+                        let tri_len =
+                            u32::try_from(total_len).map_err(|_| FormatError::BoundsExceeded {
+                                reason: "TS03 trigram section exceeds u32",
+                            })?;
+                        let post_len = u32::try_from(p_bytes.len()).map_err(|_| {
+                            FormatError::BoundsExceeded {
+                                reason: "PB02 posting index exceeds u32",
+                            }
+                        })?;
+                        let compact_bloom = if let Some(ref bloom) = pack_bloom {
+                            Some(bloom.fold_to(MAX_PACK_HINT_BLOOM_BYTES)?)
+                        } else {
+                            None
+                        };
+                        trigram_section.reserve(total_len);
+                        trigram_section.extend_from_slice(&PACK_TRIGRAM_V3_MAGIC);
+                        trigram_section.extend_from_slice(&ts_flags.to_le_bytes());
+                        trigram_section.push(posting_meta.granularity as u8);
+                        trigram_section.push(0u8); // reserved
+                        trigram_section.extend_from_slice(&(edge_bytes as u32).to_le_bytes());
+                        trigram_section
+                            .extend_from_slice(&(actual_pack_bloom_bytes as u32).to_le_bytes());
+                        trigram_section.extend_from_slice(&posting_meta.unit_count.to_le_bytes());
+                        trigram_section.extend_from_slice(&posting_meta.num_buckets.to_le_bytes());
+                        trigram_section.extend_from_slice(&0u16.to_le_bytes()); // reserved2
+                        trigram_section.extend_from_slice(&uncompressed_body_len.to_le_bytes());
+                        trigram_section.extend_from_slice(&stored_body);
+                        let ts_crc = crc32c::crc32c(&trigram_section);
+                        trigram_section.extend_from_slice(&ts_crc.to_le_bytes());
+
+                        posting_bytes = p_bytes;
+                        cur_off = cur_off.saturating_add(u64::from(post_len));
+                        let tri_off = cur_off;
+                        cur_off = cur_off.saturating_add(u64::from(tri_len));
+                        (tri_off, tri_len, post_len, compact_bloom)
+                    }
+                }
+            }
+        } else {
+            (0u64, 0u32, 0u32, None)
+        };
+
         // 4. DictSection (optional `PF`-framed Zstd dictionary)
         let mut dict_framed = Vec::new();
         let (dict_off, dict_len) = if self.used_dict_in_any_frame
@@ -1634,20 +1755,12 @@ impl<W: Write> ChunkPackBuilder<W> {
             (0u64, 0u32)
         };
 
-        // 5. Pack TOC Body ([FrameEntry; F] || [ChunkLoc; C])
-        let toc_raw_len_usize =
-            self.frames.len() * FRAME_ENTRY_LEN + self.chunk_locs.len() * CHUNK_LOC_LEN;
-        if toc_raw_len_usize > MAX_HOT_TAIL_BYTES {
+        // 5. Pack TOC Body (SoA delta/varint encoded)
+        let toc_raw = encode_pack_toc_soa(&self.frames, &self.chunk_locs)?;
+        if toc_raw.len() > MAX_HOT_TAIL_BYTES {
             return Err(FormatError::BoundsExceeded {
                 reason: "pack TOC raw size exceeds MAX_HOT_TAIL_BYTES",
             });
-        }
-        let mut toc_raw = Vec::with_capacity(toc_raw_len_usize);
-        for f in &self.frames {
-            toc_raw.extend_from_slice(&f.encode());
-        }
-        for c in &self.chunk_locs {
-            toc_raw.extend_from_slice(&c.encode());
         }
         let toc_raw_len =
             u32::try_from(toc_raw.len()).map_err(|_| FormatError::BoundsExceeded {
@@ -1661,30 +1774,7 @@ impl<W: Write> ChunkPackBuilder<W> {
             let try_zstd = false;
 
             if try_zstd {
-                let mut toc_delta = Vec::with_capacity(toc_raw_len_usize);
-                for f in &self.frames {
-                    toc_delta.extend_from_slice(&f.encode());
-                }
-                let mut prev_frame = u32::MAX;
-                let mut prev_end = 0u32;
-                for c in &self.chunk_locs {
-                    let off_delta = if c.frame_id == prev_frame {
-                        c.offset_in_frame.wrapping_sub(prev_end)
-                    } else {
-                        c.offset_in_frame
-                    };
-                    prev_frame = c.frame_id;
-                    prev_end = c.offset_in_frame.wrapping_add(c.raw_len);
-                    toc_delta.extend_from_slice(
-                        &ChunkLoc {
-                            frame_id: c.frame_id,
-                            offset_in_frame: off_delta,
-                            raw_len: c.raw_len,
-                        }
-                        .encode(),
-                    );
-                }
-                let (c, s) = compress_guarded(&toc_delta, Codec::Zstd, self.options.zstd_level)?;
+                let (c, s) = compress_guarded(&toc_raw, Codec::Zstd, self.options.zstd_level)?;
                 if c == Codec::Zstd {
                     (PACK_FLAG_TOC_ZSTD, s)
                 } else {
@@ -1753,20 +1843,32 @@ impl<W: Write> ChunkPackBuilder<W> {
         if !hash_table_bytes.is_empty() {
             self.out.write_all(&hash_table_bytes)?;
         }
+        if !edge_framed.is_empty() {
+            self.out.write_all(&edge_framed)?;
+        }
         if !posting_bytes.is_empty() {
             self.out.write_all(&posting_bytes)?;
         }
         if !trigram_section.is_empty() {
             self.out.write_all(&trigram_section)?;
         }
-        if !edge_framed.is_empty() {
-            self.out.write_all(&edge_framed)?;
-        }
         if !dict_framed.is_empty() {
             self.out.write_all(&dict_framed)?;
         }
         self.out.write_all(&toc_stored)?;
         self.out.write_all(&ps_bytes)?;
+
+        let inline_toc = if trigram_len == 0
+            && dict_len == 0
+            && (toc_stored_len as usize) <= MAX_PACK_HINT_INLINE_TOC_BYTES
+        {
+            let mut buf = bytes::BytesMut::with_capacity(toc_stored_len as usize);
+            buf.extend_from_slice(&toc_stored);
+            buf.extend_from_slice(&ps_bytes);
+            Some(buf.freeze())
+        } else {
+            None
+        };
 
         let total_bytes = cur_off.saturating_add(u64::from(toc_stored_len));
         self.out.flush()?;
@@ -1781,9 +1883,14 @@ impl<W: Write> ChunkPackBuilder<W> {
                 dedup_hits: self.dedup_hits,
                 raw_chunk_bytes: self.raw_chunk_bytes,
                 stored_frame_bytes: self.stored_frame_bytes,
+                trigram_section_off: trigram_off,
                 trigram_section_bytes: trigram_len,
+                dict_section_off: dict_off,
+                dict_section_bytes: dict_len,
                 edge_table_bytes: edge_table_len,
                 toc_stored_bytes: toc_stored_len,
+                compact_trigram_bloom,
+                inline_toc,
             },
         ))
     }
@@ -1886,15 +1993,35 @@ impl<W: Write> ChunkPackBuilder<W> {
         Ok(())
     }
 
-    /// Deterministically decides once after `DICT_TRAIN_MIN_RAW` (`2 MiB`) of non-bypass frames
-    /// whether to adapt `effective_target_frame_raw_bytes` from `256 KiB` to:
-    /// - `16 KiB` (+ auto-dict) for unique high-entropy prose streams (FineWeb),
-    /// - `512 KiB` for high-dedup streams (`2 * dedup_hits >= unique_chunks`, `>= 33%` dedup ratio, e.g. `W1_agents`),
-    /// - `128 KiB` for low-dedup non-prose streams (e.g. `W2` / `JSONBench`).
+    /// Deterministically adapts `effective_target_frame_raw_bytes` at most once per pack:
+    /// - In opt-in `Frame`-granularity adaptive `16–64 KiB` (`adaptive`) or `16–32 KiB`
+    ///   (`adaptive32` / `frame32` cap) mode (`adaptive_large_target.is_some()`), starts at `16 KiB`
+    ///   (`ADAPTIVE_SMALL_FRAME_RAW_BYTES`) and ramps once after `ADAPTIVE_LARGE_PACK_RAW_THRESHOLD`
+    ///   (`8 MiB`) of non-bypass frames to `64 KiB` (`ADAPTIVE_LARGE_FRAME_RAW_BYTES`) or `32 KiB`
+    ///   (`FRAME32_CAP_BYTES`). The default `frame16` mode keeps a `16 KiB` cap throughout.
+    /// - Otherwise (legacy `2 MiB` heuristic when `target_frame_raw_bytes == DEFAULT_TARGET_FRAME_RAW_BYTES`),
+    ///   decides once after `DICT_TRAIN_MIN_RAW` (`2 MiB`) of non-bypass frames whether to adapt
+    ///   `effective_target_frame_raw_bytes` from `256 KiB` to:
+    ///   - `16 KiB` (+ auto-dict) for unique high-entropy prose streams (FineWeb),
+    ///   - `512 KiB` for high-dedup streams (`2 * dedup_hits >= unique_chunks`, `>= 33%` dedup ratio, e.g. `W1_agents`),
+    ///   - `128 KiB` for low-dedup non-prose streams (e.g. `W2` / `JSONBench`).
     ///
     /// Flushes `pending_frames` synchronously at this exact boundary so `1T` and `8T` inspect
     /// the identical committed frame set.
     fn maybe_decide_adaptive_frame_size(&mut self) -> Result<(), FormatError> {
+        if let Some(large_target) = self.adaptive_large_target {
+            if self.frame_size_decided
+                || self.observed_non_bypass_raw < ADAPTIVE_LARGE_PACK_RAW_THRESHOLD
+            {
+                return Ok(());
+            }
+            if !self.pending_frames.is_empty() {
+                self.flush_pending_frames()?;
+            }
+            self.frame_size_decided = true;
+            self.effective_target_frame_raw_bytes = large_target;
+            return Ok(());
+        }
         if self.frame_size_decided
             || self.options.target_frame_raw_bytes != DEFAULT_TARGET_FRAME_RAW_BYTES
             || self.observed_non_bypass_raw < DICT_TRAIN_MIN_RAW as u64
@@ -2041,6 +2168,7 @@ impl<W: Write> ChunkPackBuilder<W> {
         // because `maybe_decide_adaptive_frame_size` flushes `pending_frames` synchronously before
         // setting `frame_size_decided = true`.
         let need_frame_distinct = !self.frame_size_decided
+            && self.adaptive_large_target.is_none()
             && self.options.target_frame_raw_bytes == DEFAULT_TARGET_FRAME_RAW_BYTES;
         let encoded = parallel_map_in_order_static_with_ctx(
             (options, encoder_dict, need_frame_distinct),
@@ -2179,6 +2307,7 @@ impl<W: Write> ChunkPackBuilder<W> {
             self.options,
             is_bypass,
             !self.frame_size_decided
+                && self.adaptive_large_target.is_none()
                 && self.options.target_frame_raw_bytes == DEFAULT_TARGET_FRAME_RAW_BYTES,
         );
         self.commit_encoded_frame(
@@ -2458,6 +2587,15 @@ impl PartialEq for PackToc {
 impl Eq for PackToc {}
 
 impl PackToc {
+    /// Hydrates a validated [`Arc<PackToc>`] from `hint.inline_toc` without reading the `.ctpk`
+    /// file. Returns `Ok(None)` when `hint.inline_toc` is `None`.
+    pub fn from_external_hint(
+        pack_id: [u8; 16],
+        hint: &ExternalPackHint,
+    ) -> Result<Option<Arc<Self>>, FormatError> {
+        Ok(opened_pack_toc_from_external_hint(pack_id, hint)?.map(|o| o.toc))
+    }
+
     /// Returns `true` iff `frames` partition `0..chunks.len()` contiguously.
     pub fn frames_contiguous(&self) -> bool {
         self.frames_contiguous
@@ -2467,38 +2605,26 @@ impl PackToc {
     pub(crate) fn cached_trigram_section(&self) -> Option<&TrigramSectionData> {
         self.trigram_cache.get()
     }
-    /// Reads and validates a `.ctpk` [`PackToc`] using an optional catalog-stored TOC size hint.
+    /// Reads and validates a `.ctpk` [`PackToc`] using an optional catalog-stored TOC size hint
+    /// (`Some(0)` is treated as `None`).
     ///
-    /// On remote readers, expands the tail fetch ONLY upward from the default pack tail hint
-    /// (`PACK_REMOTE_SMALL_TAIL_HINT` for packs `<= 4 MiB`, else `PACK_DEFAULT_TAIL_HINT`),
-    /// clamped to `MAX_HOT_TAIL_BYTES`, and returns the retained `(tail_start, tail_bytes)` slice
-    /// when eligible. On local readers, uses `stored_toc_bytes` directly (clamped to
-    /// `MAX_HOT_TAIL_BYTES`).
+    /// On remote readers, uses [`pack_open_tail_hint`] (fetching the full pack in 1 GET when
+    /// `file_len <= 1 MiB`, else expanding the tail fetch ONLY upward from the adaptive remote
+    /// default `PACK_REMOTE_SMALL_TAIL_HINT` for packs `<= 4 MiB` / `PACK_DEFAULT_TAIL_HINT`
+    /// otherwise, clamped to `MAX_HOT_TAIL_BYTES`), and returns the retained
+    /// `(tail_start, tail_bytes)` slice when eligible. On local readers, uses `stored_toc_bytes`
+    /// directly (ignoring `Some(0)`, clamped to `MAX_HOT_TAIL_BYTES`).
     #[allow(clippy::type_complexity)]
     pub fn read_from_with_hint(
         reader: &dyn RangeReader,
         stored_toc_bytes: Option<u64>,
     ) -> Result<(Arc<Self>, Option<(u64, Bytes)>), FormatError> {
-        let file_len = reader.file_len();
-        let default_hint = if reader.is_remote() {
-            if file_len <= S3_CACHE_BLOCK_BYTES {
-                file_len as u32
-            } else if file_len <= PACK_REMOTE_ADAPTIVE_TAIL_MAX_FILE_LEN {
-                PACK_REMOTE_SMALL_TAIL_HINT
-            } else {
-                PACK_DEFAULT_TAIL_HINT
-            }
-        } else {
-            PACK_DEFAULT_TAIL_HINT
-        };
-        let tail_hint = stored_toc_bytes.map(|h| {
-            let bytes = if reader.is_remote() {
-                h.max(u64::from(default_hint))
-            } else {
-                h
-            };
-            bytes.min(MAX_HOT_TAIL_BYTES as u64) as u32
-        });
+        let tail_hint = pack_open_tail_hint(
+            reader.file_len(),
+            reader.is_remote(),
+            None,
+            stored_toc_bytes,
+        );
         let opened = drive_pack_open(reader, tail_hint)?;
         Ok((opened.toc, opened.retained_tail))
     }
@@ -2543,6 +2669,54 @@ impl PackToc {
     }
 }
 
+/// Computes the optimal suffix read hint for opening a `.ctpk` pack.
+///
+/// Precedence on remote readers (`is_remote == true`):
+/// 1. Small packs (`file_len <= S3_CACHE_BLOCK_BYTES`, 1 MiB): `Some(file_len as u32)` so the
+///    entire pack is fetched and cached in 1 GET.
+/// 2. Matching [`ExternalPackHint`] (`hint.file_len == file_len`) with a valid hinted tail
+///    start (`TOC + Dict + TS03 <= 1 MiB`): exact `Some((file_len - start) as u32)` without
+///    upward-clamping to `PACK_DEFAULT_TAIL_HINT`.
+/// 3. Fallback: `catalog_toc_size` (ignoring `Some(0)`) upward-clamped against the adaptive
+///    remote default (`384 KiB` for `<= 4 MiB`, else `256 KiB`) and capped at `MAX_HOT_TAIL_BYTES`.
+///
+/// On local readers (`is_remote == false`), returns `catalog_toc_size` (ignoring `Some(0)`)
+/// capped at `MAX_HOT_TAIL_BYTES`, or `None` to use `PACK_DEFAULT_TAIL_HINT`.
+pub fn pack_open_tail_hint(
+    file_len: u64,
+    is_remote: bool,
+    hint: Option<&ExternalPackHint>,
+    catalog_toc_size: Option<u64>,
+) -> Option<u32> {
+    if is_remote {
+        if file_len <= S3_CACHE_BLOCK_BYTES {
+            return Some(file_len as u32);
+        }
+        if let Some(h) = hint
+            && h.file_len == file_len
+            && let Some(start) = crate::async_io::hinted_pack_tail_start(h)
+            && let Ok(len) = u32::try_from(file_len - start)
+        {
+            return Some(len);
+        }
+        let default_hint = if file_len <= PACK_REMOTE_ADAPTIVE_TAIL_MAX_FILE_LEN {
+            PACK_REMOTE_SMALL_TAIL_HINT
+        } else {
+            PACK_DEFAULT_TAIL_HINT
+        };
+        return catalog_toc_size
+            .filter(|&h| h > 0)
+            .map(|h| {
+                h.max(u64::from(default_hint))
+                    .min(MAX_HOT_TAIL_BYTES as u64) as u32
+            })
+            .or(Some(default_hint));
+    }
+    catalog_toc_size
+        .filter(|&h| h > 0)
+        .map(|h| h.min(MAX_HOT_TAIL_BYTES as u64) as u32)
+}
+
 /// Validates `file_len >= PACK_HEADER_LEN + PACK_POSTSCRIPT_LEN` ("pack file smaller than header +
 /// postscript"), computes the default tail hint for `is_remote`, and returns the initial tail range.
 pub(crate) fn pack_open_tail_range(
@@ -2579,7 +2753,8 @@ pub(crate) struct PackOpenPrefix {
     pub(crate) data_end: u64,
     /// The `Vec<(u64, u64)>` returned by `validate_trailer_sections(&ps, data_end)`.
     pub(crate) trailer_sections: Vec<(u64, u64)>,
-    /// `Some(data_end..data_end + toc_stored_len - PACK_POSTSCRIPT_LEN)` iff `tail.len() < ps.toc_stored_len`.
+    /// `Some(data_end..tail_start)` iff `tail.len() < ps.toc_stored_len as usize`
+    /// (the missing prefix of the stored TOC body not already captured in `tail`).
     pub(crate) body_range: Option<Range<u64>>,
 }
 
@@ -2634,9 +2809,8 @@ pub(crate) fn pack_open_prefix(
     }
 
     let trailer_sections = validate_trailer_sections(&ps, data_end)?;
-    let toc_body_stored_len = (ps.toc_stored_len as usize) - PACK_POSTSCRIPT_LEN;
     let body_range = if tail.len() < ps.toc_stored_len as usize {
-        Some(data_end..data_end + toc_body_stored_len as u64)
+        Some(data_end..tail_start)
     } else {
         None
     };
@@ -2648,10 +2822,11 @@ pub(crate) fn pack_open_prefix(
     })
 }
 
-/// Selects the TOC body (from `tail`, or from `body` when `prefix.body_range` is set), runs the CRC,
-/// decompression and directory parse in order, then builds the [`OpenedPackToc`]: the inline
-/// sections are zero-copy slices of `tail`, and `tail` is retained iff
-/// `is_remote && tail_start < data_end && tail.len() <= MAX_RETAINED_TAIL_BYTES`.
+/// Selects the TOC body (from `tail`, or by stitching `body` — the missing prefix
+/// `[data_end..tail_start)` — with the non-postscript prefix of `tail` when `prefix.body_range` is
+/// set), runs the CRC, decompression and directory parse in order, then builds the
+/// [`OpenedPackToc`]: the inline sections are zero-copy slices of `tail`, and `tail` is retained
+/// iff `is_remote && tail_start < data_end && tail.len() <= MAX_RETAINED_TAIL_BYTES`.
 ///
 /// A `body` that does not match `prefix.body_range` is an open-machine misuse and returns
 /// `Corrupt { reason: "open machine misuse" }`.
@@ -2666,39 +2841,63 @@ pub(crate) fn pack_open_finish(
     let ps = prefix.ps;
     let data_end = prefix.data_end;
     let toc_body_stored_len = (ps.toc_stored_len as usize) - PACK_POSTSCRIPT_LEN;
-    let toc_body: &[u8] = match (&prefix.body_range, body) {
-        (None, None) => {
-            let start =
-                tail.len()
-                    .checked_sub(ps.toc_stored_len as usize)
-                    .ok_or(FormatError::Corrupt {
+    let toc_body: Cow<'_, [u8]> =
+        match (&prefix.body_range, body) {
+            (None, None) => {
+                let start = tail.len().checked_sub(ps.toc_stored_len as usize).ok_or(
+                    FormatError::Corrupt {
                         reason: "open machine misuse",
+                    },
+                )?;
+                Cow::Borrowed(&tail[start..start + toc_body_stored_len])
+            }
+            (Some(body_range), Some(missing_prefix)) => {
+                if body_range.start != data_end
+                    || body_range.end != tail_start
+                    || tail.len() < PACK_POSTSCRIPT_LEN
+                {
+                    return Err(FormatError::Corrupt {
+                        reason: "open machine misuse",
+                    });
+                }
+                let expected_missing = usize::try_from(tail_start.saturating_sub(data_end))
+                    .map_err(|_| FormatError::BoundsExceeded {
+                        reason: "pack TOC prefix exceeds usize",
                     })?;
-            &tail[start..start + toc_body_stored_len]
-        }
-        (Some(_), Some(owned)) => {
-            if owned.len() != toc_body_stored_len {
+                if missing_prefix.len() != expected_missing {
+                    return Err(FormatError::Corrupt {
+                        reason: "short read on pack TOC body",
+                    });
+                }
+                let tail_body = &tail[..tail.len() - PACK_POSTSCRIPT_LEN];
+                if missing_prefix.len().checked_add(tail_body.len()) != Some(toc_body_stored_len) {
+                    return Err(FormatError::Corrupt {
+                        reason: "open machine misuse",
+                    });
+                }
+                if tail_body.is_empty() {
+                    Cow::Borrowed(missing_prefix)
+                } else {
+                    let mut stitched = Vec::with_capacity(toc_body_stored_len);
+                    stitched.extend_from_slice(missing_prefix);
+                    stitched.extend_from_slice(tail_body);
+                    Cow::Owned(stitched)
+                }
+            }
+            _ => {
                 return Err(FormatError::Corrupt {
-                    reason: "short read on pack TOC body",
+                    reason: "open machine misuse",
                 });
             }
-            owned
-        }
-        _ => {
-            return Err(FormatError::Corrupt {
-                reason: "open machine misuse",
-            });
-        }
-    };
+        };
 
-    if crc32c::crc32c(toc_body) != ps.toc_crc32c {
+    if crc32c::crc32c(toc_body.as_ref()) != ps.toc_crc32c {
         return Err(FormatError::ChecksumMismatch {
             context: "pack TOC",
         });
     }
 
-    let is_zstd_toc = (ps.flags & PACK_FLAG_TOC_ZSTD) != 0;
-    let toc_codec = if is_zstd_toc {
+    let toc_codec = if (ps.flags & PACK_FLAG_TOC_ZSTD) != 0 {
         Codec::Zstd
     } else if ps.flags & PACK_FLAG_TOC_LZ4 != 0 {
         Codec::Lz4
@@ -2706,45 +2905,21 @@ pub(crate) fn pack_open_finish(
         Codec::None
     };
     let toc_raw = decompress_checked(
-        toc_body,
+        toc_body.as_ref(),
         toc_codec,
         ps.toc_raw_len as usize,
         MAX_HOT_TAIL_BYTES,
     )?;
+    drop(toc_body);
 
     let frame_count = ps.frame_count as usize;
     let chunk_count = ps.chunk_count as usize;
-    let frames_bytes =
-        frame_count
-            .checked_mul(FRAME_ENTRY_LEN)
-            .ok_or(FormatError::BoundsExceeded {
-                reason: "pack frame directory byte size overflow",
-            })?;
-    let chunks_bytes =
-        chunk_count
-            .checked_mul(CHUNK_LOC_LEN)
-            .ok_or(FormatError::BoundsExceeded {
-                reason: "pack chunk directory byte size overflow",
-            })?;
-    let expected_len =
-        frames_bytes
-            .checked_add(chunks_bytes)
-            .ok_or(FormatError::BoundsExceeded {
-                reason: "pack TOC byte size overflow",
-            })?;
-    if toc_raw.len() != expected_len {
-        return Err(FormatError::Corrupt {
-            reason: "decompressed pack TOC length mismatch",
-        });
-    }
+    let (frames, chunks) = decode_pack_toc_soa(&toc_raw, frame_count, chunk_count)?;
 
-    let mut frames = Vec::with_capacity(frame_count);
     let mut expected_cid = 0u32;
     let mut frames_contiguous = frame_count > 0;
-    for idx in 0..frame_count {
-        let off = idx * FRAME_ENTRY_LEN;
-        let entry = FrameEntry::decode(&toc_raw[off..off + FRAME_ENTRY_LEN])?;
-        validate_frame_entry(&entry, &ps, data_end, &prefix.trailer_sections)?;
+    for entry in &frames {
+        validate_frame_entry(entry, &ps, data_end, &prefix.trailer_sections)?;
         if frames_contiguous {
             if entry.first_chunk_id != expected_cid {
                 frames_contiguous = false;
@@ -2754,23 +2929,14 @@ pub(crate) fn pack_open_finish(
                 frames_contiguous = false;
             }
         }
-        frames.push(entry);
     }
     if expected_cid as usize != chunk_count {
         frames_contiguous = false;
     }
 
-    let mut chunks = Vec::with_capacity(chunk_count);
-    let mut prev_frame = u32::MAX;
-    let mut prev_end = 0u32;
     let mut expected_fid = 0usize;
     let mut min_chunk_raw_len = u32::MAX;
-    for idx in 0..chunk_count {
-        let off = frames_bytes + idx * CHUNK_LOC_LEN;
-        let mut loc = ChunkLoc::decode(&toc_raw[off..off + CHUNK_LOC_LEN])?;
-        if is_zstd_toc && loc.frame_id == prev_frame {
-            loc.offset_in_frame = prev_end.wrapping_add(loc.offset_in_frame);
-        }
+    for (idx, loc) in chunks.iter().enumerate() {
         min_chunk_raw_len = min_chunk_raw_len.min(loc.raw_len);
         let frame = frames
             .get(loc.frame_id as usize)
@@ -2800,9 +2966,6 @@ pub(crate) fn pack_open_finish(
                 frames_contiguous = false;
             }
         }
-        prev_frame = loc.frame_id;
-        prev_end = end;
-        chunks.push(loc);
     }
 
     let toc = Arc::new(PackToc {
@@ -2863,6 +3026,51 @@ pub(crate) fn pack_open_finish(
         inline_trigram,
         inline_edge_table,
     })
+}
+
+/// Hydrates an [`OpenedPackToc`] directly from `hint.inline_toc` with zero `.ctpk` I/O.
+/// Returns `Ok(None)` when `hint.inline_toc` is `None`.
+/// Validates `hint`, TOC CRC-32C, frame/chunk bounds, and every postscript cross-field
+/// against `pack_id` and `hint`.
+pub(crate) fn opened_pack_toc_from_external_hint(
+    pack_id: [u8; 16],
+    hint: &ExternalPackHint,
+) -> Result<Option<OpenedPackToc>, FormatError> {
+    let Some(ref inline_toc) = hint.inline_toc else {
+        return Ok(None);
+    };
+    validate_external_pack_hint(hint)?;
+    let tail_start = hint.file_len - u64::from(hint.toc_stored_len);
+    let prefix = pack_open_prefix(hint.file_len, tail_start, inline_toc)?;
+    if prefix.body_range.is_some() {
+        return Err(FormatError::Corrupt {
+            reason: "inline pack TOC unexpectedly requires extra body range",
+        });
+    }
+    let ps = &prefix.ps;
+    if ps.pack_id != pack_id
+        || ps.toc_stored_len != hint.toc_stored_len
+        || ps.chunk_count != hint.chunk_count
+        || ps.trigram_off != hint.ts03_off
+        || ps.trigram_len != hint.ts03_len
+        || ps.dict_off != hint.dict_off
+        || ps.dict_len != hint.dict_len
+        || (ps.flags & (PACK_FLAG_HAS_DICT | PACK_FLAG_HAS_TRIGRAM | PACK_FLAG_HAS_POSTING)) != 0
+        || (ps.edge_table_len > 0) != hint.has_edges
+    {
+        return Err(FormatError::Corrupt {
+            reason: "inline pack TOC postscript disagrees with ExternalPackHint",
+        });
+    }
+    let opened = pack_open_finish(
+        &prefix,
+        hint.file_len,
+        false,
+        tail_start,
+        inline_toc.clone(),
+        None,
+    )?;
+    Ok(Some(opened))
 }
 
 /// The one sync driver of [`PackOpenMachine`] over a [`RangeReader`].
@@ -2949,12 +3157,17 @@ pub(crate) struct PackCoalescedPlan {
 
 /// Plans the coalesced spans for `ranges` (the pure part of `read_ranges_remote_coalesced`):
 /// rejects inverted ranges, skips empty ones, sorts by `(start, end)`, and merges under the
-/// `REMOTE_PACK_UNCONDITIONAL_GAP` / `REMOTE_PACK_COALESCE_MAX_GAP` / `REMOTE_PACK_COALESCE_MAX_SPAN`
+/// `REMOTE_PACK_UNCONDITIONAL_GAP` / mode-aware max gap / `REMOTE_PACK_COALESCE_MAX_SPAN`
 /// rules, never merging across `retained_tail_start`.
 pub(crate) fn plan_pack_coalesced_ranges(
     ranges: &[Range<u64>],
     retained_tail_start: Option<u64>,
+    mode: PackCoalesceMode,
 ) -> Result<PackCoalescedPlan, FormatError> {
+    let max_gap = match mode {
+        PackCoalesceMode::Point => REMOTE_PACK_POINT_COALESCE_MAX_GAP,
+        PackCoalesceMode::Scan => REMOTE_PACK_SCAN_COALESCE_MAX_GAP,
+    };
     for r in ranges {
         if r.start > r.end {
             return Err(FormatError::Corrupt {
@@ -2982,9 +3195,7 @@ pub(crate) fn plan_pack_coalesced_ranges(
             let within_span =
                 r.end <= last_span.end || new_span_len <= REMOTE_PACK_COALESCE_MAX_SPAN;
             let within_gap = gap <= REMOTE_PACK_UNCONDITIONAL_GAP
-                || (gap <= REMOTE_PACK_COALESCE_MAX_GAP
-                    && added_useful > 0
-                    && new_wasted <= new_useful);
+                || (gap <= max_gap && added_useful > 0 && new_wasted <= new_useful);
             !crosses_tail && within_span && within_gap
         } else {
             false
@@ -3756,8 +3967,9 @@ impl ChunkPackReader {
     fn read_ranges_remote_coalesced(
         &self,
         ranges: &[Range<u64>],
+        mode: PackCoalesceMode,
     ) -> Result<Vec<Bytes>, FormatError> {
-        let plan = plan_pack_coalesced_ranges(ranges, self.retained_tail_start())?;
+        let plan = plan_pack_coalesced_ranges(ranges, self.retained_tail_start(), mode)?;
         if plan.spans.is_empty() {
             return Ok(vec![Bytes::new(); ranges.len()]);
         }
@@ -3771,6 +3983,7 @@ impl ChunkPackReader {
         expected_frames: usize,
         dict: Option<Arc<PackDecoderDict>>,
         has_trailing_dict: bool,
+        mode: PackCoalesceMode,
     ) -> Result<(Vec<Bytes>, Option<Arc<PackDecoderDict>>), FormatError> {
         let expected_total = expected_frames + usize::from(has_trailing_dict);
         if ranges.len() != expected_total {
@@ -3787,7 +4000,7 @@ impl ChunkPackReader {
             }
             parts
         } else {
-            self.read_ranges_remote_coalesced(ranges)?
+            self.read_ranges_remote_coalesced(ranges, mode)?
         };
         let dict = if has_trailing_dict {
             let Some(dict_framed) = fetched.pop() else {
@@ -3911,6 +4124,16 @@ impl ChunkPackReader {
         &self,
         chunk_ids: &[u32],
     ) -> Result<HashMap<u32, Bytes>, FormatError> {
+        self.read_chunks_as_bytes_with_mode(chunk_ids, PackCoalesceMode::Point)
+    }
+
+    /// Like [`Self::read_chunks_as_bytes`], using the given [`PackCoalesceMode`] for remote
+    /// range coalescing.
+    pub(crate) fn read_chunks_as_bytes_with_mode(
+        &self,
+        chunk_ids: &[u32],
+        mode: PackCoalesceMode,
+    ) -> Result<HashMap<u32, Bytes>, FormatError> {
         if chunk_ids.is_empty() {
             return Ok(HashMap::new());
         }
@@ -3921,7 +4144,7 @@ impl ChunkPackReader {
         let (frame_groups, ranges, dict, has_trailing_dict) =
             self.prepare_frame_chunk_groups(chunk_ids)?;
         let (frame_bytes_list, dict) =
-            self.fetch_frames_and_dict(&ranges, frame_groups.len(), dict, has_trailing_dict)?;
+            self.fetch_frames_and_dict(&ranges, frame_groups.len(), dict, has_trailing_dict, mode)?;
         decompress_fetched_frame_groups_as_bytes_with_toc(
             &self.toc,
             &frame_groups,
@@ -3972,17 +4195,27 @@ impl ChunkPackReader {
         &self,
         chunk_ids: &[u32],
     ) -> Result<FetchedFrameGroups, FormatError> {
-        self.fetch_frame_chunk_groups(chunk_ids)
+        self.prepare_and_fetch_frames_with_mode(chunk_ids, PackCoalesceMode::Scan)
+    }
+
+    /// Like [`Self::prepare_and_fetch_frames`], using the specified remote coalescing mode.
+    pub(crate) fn prepare_and_fetch_frames_with_mode(
+        &self,
+        chunk_ids: &[u32],
+        mode: PackCoalesceMode,
+    ) -> Result<FetchedFrameGroups, FormatError> {
+        self.fetch_frame_chunk_groups(chunk_ids, mode)
     }
 
     fn fetch_frame_chunk_groups(
         &self,
         chunk_ids: &[u32],
+        mode: PackCoalesceMode,
     ) -> Result<FetchedFrameGroups, FormatError> {
         let (frame_groups, ranges, dict, has_trailing_dict) =
             self.prepare_frame_chunk_groups(chunk_ids)?;
         let (frame_bytes_list, dict) =
-            self.fetch_frames_and_dict(&ranges, frame_groups.len(), dict, has_trailing_dict)?;
+            self.fetch_frames_and_dict(&ranges, frame_groups.len(), dict, has_trailing_dict, mode)?;
         Ok((frame_groups, frame_bytes_list, dict))
     }
 
@@ -4006,12 +4239,14 @@ impl ChunkPackReader {
         &self,
         chunk_ids: &[u32],
         read_threads: usize,
+        mode: PackCoalesceMode,
     ) -> Result<Vec<(u32, Bytes)>, FormatError> {
         if chunk_ids.is_empty() {
             return Ok(Vec::new());
         }
 
-        let (frame_groups, frame_bytes_list, dict) = self.fetch_frame_chunk_groups(chunk_ids)?;
+        let (frame_groups, frame_bytes_list, dict) =
+            self.fetch_frame_chunk_groups(chunk_ids, mode)?;
         let threads = read_threads.clamp(1, MAX_PARALLEL_THREADS);
         let mut compressed_frames = 0usize;
         let mut compressed_raw_bytes = 0usize;
@@ -4093,7 +4328,8 @@ impl ChunkPackReader {
         Ok(out)
     }
 
-    pub(crate) fn toc_arc(&self) -> &Arc<PackToc> {
+    /// Returns the shared decoded [`PackToc`] for external metadata caching.
+    pub fn toc_arc(&self) -> &Arc<PackToc> {
         &self.toc
     }
 
@@ -4205,7 +4441,8 @@ impl ChunkPackReader {
             return Ok(());
         }
 
-        let (frame_groups, frame_bytes_list, dict) = self.fetch_frame_chunk_groups(chunk_ids)?;
+        let (frame_groups, frame_bytes_list, dict) =
+            self.fetch_frame_chunk_groups(chunk_ids, PackCoalesceMode::Scan)?;
         let mut dict_decomp = PackFrameDecompressor::new();
 
         for ((fid, cids), raw) in frame_groups.iter().zip(frame_bytes_list.iter()) {
@@ -4263,7 +4500,8 @@ impl ChunkPackReader {
             return Ok(Vec::new());
         }
 
-        let (frame_groups, frame_bytes_list, dict) = self.fetch_frame_chunk_groups(chunk_ids)?;
+        let (frame_groups, frame_bytes_list, dict) =
+            self.fetch_frame_chunk_groups(chunk_ids, PackCoalesceMode::Scan)?;
 
         let threads = read_threads.clamp(1, MAX_PARALLEL_THREADS);
         let mut compressed_frames = 0usize;
@@ -4402,7 +4640,8 @@ impl ChunkPackReader {
             return Ok(Vec::new());
         }
 
-        let (frame_groups, frame_bytes_list, dict) = self.fetch_frame_chunk_groups(chunk_ids)?;
+        let (frame_groups, frame_bytes_list, dict) =
+            self.fetch_frame_chunk_groups(chunk_ids, PackCoalesceMode::Scan)?;
 
         let threads = read_threads.clamp(1, MAX_PARALLEL_THREADS);
         let mut compressed_frames = 0usize;
@@ -4566,8 +4805,13 @@ impl ChunkPackReader {
                 },
             )?
         } else {
-            let (frame_bytes_list, dict) =
-                self.fetch_frames_and_dict(&ranges, frame_groups.len(), dict, has_trailing_dict)?;
+            let (frame_bytes_list, dict) = self.fetch_frames_and_dict(
+                &ranges,
+                frame_groups.len(),
+                dict,
+                has_trailing_dict,
+                PackCoalesceMode::Scan,
+            )?;
             let Some(workers) = workers_opt else {
                 let mut state = init()?;
                 let mut dict_decomp = PackFrameDecompressor::new();
@@ -4705,8 +4949,13 @@ impl ChunkPackReader {
                 },
             )?
         } else {
-            let (frame_bytes_list, dict) =
-                self.fetch_frames_and_dict(&ranges, frame_groups.len(), dict, has_trailing_dict)?;
+            let (frame_bytes_list, dict) = self.fetch_frames_and_dict(
+                &ranges,
+                frame_groups.len(),
+                dict,
+                has_trailing_dict,
+                PackCoalesceMode::Scan,
+            )?;
             return self.scan_fetched_frames_parallel_static_cancellable(
                 frame_groups,
                 frame_bytes_list,
@@ -4881,7 +5130,7 @@ impl ChunkPackReader {
             slices
         } else if self.reader.is_remote() && plan.missing.len() > 1 {
             let ranges: Vec<Range<u64>> = plan.missing.iter().map(|m| m.range.clone()).collect();
-            self.read_ranges_remote_coalesced(&ranges)?
+            self.read_ranges_remote_coalesced(&ranges, PackCoalesceMode::Scan)?
         } else {
             let mut raws = Vec::with_capacity(plan.missing.len());
             for m in &plan.missing {
@@ -5138,7 +5387,7 @@ impl ChunkPackReader {
         } else {
             let ranges: Vec<Range<u64>> = plan.missing.iter().map(|m| m.range.clone()).collect();
             if self.reader.is_remote() && plan.missing.len() > 1 {
-                self.read_ranges_remote_coalesced(&ranges)?
+                self.read_ranges_remote_coalesced(&ranges, PackCoalesceMode::Scan)?
             } else {
                 self.reader.read_ranges(&ranges)?
             }
@@ -6743,7 +6992,7 @@ pub(crate) mod tests {
             [12u8; 16],
             PackWriteOptions {
                 posting_granularity: PackPostingGranularity::Frame,
-                max_frame_raw_bytes_cap: None,
+                max_frame_raw_bytes_cap: Some(DEFAULT_TARGET_FRAME_RAW_BYTES),
                 ..PackWriteOptions::default()
             },
         );
@@ -6774,7 +7023,6 @@ pub(crate) mod tests {
         assert_eq!(head_b.as_bytes().len(), 4_096);
 
         // Verify TS03 decoder also handles 8 KiB edge blooms dynamically (as emitted for >= 2 MiB packs).
-        let mut toc_body = Vec::new();
         let fe = r.toc().frames[0];
         let old_pack_bloom = r.read_pack_trigram_bloom().unwrap().unwrap();
         let meta = r.read_posting_meta().unwrap().unwrap();
@@ -6804,10 +7052,7 @@ pub(crate) mod tests {
         let ts_crc = crc32c::crc32c(&ts_8k);
         ts_8k.extend_from_slice(&ts_crc.to_le_bytes());
 
-        toc_body.extend_from_slice(&fe.encode());
-        for c in &r.toc().chunks {
-            toc_body.extend_from_slice(&c.encode());
-        }
+        let toc_body = encode_pack_toc_soa(&[fe], &r.toc().chunks).unwrap();
         let mut ps = r.toc().postscript;
         let frame_total = PACK_FRAME_HEADER_LEN + fe.stored_len as usize;
         let frame_off = fe.offset as usize;
@@ -7021,11 +7266,7 @@ pub(crate) mod tests {
         let base_chunks = r_ok.toc().chunks.clone();
         let data_end = bytes.len() - base_ps.toc_stored_len as usize;
         let rebuild_with_fe = |fe: FrameEntry, extra_flags: u16, dict_off: u64, dict_len: u32| {
-            let mut toc_body = Vec::new();
-            toc_body.extend_from_slice(&fe.encode());
-            for c in &base_chunks {
-                toc_body.extend_from_slice(&c.encode());
-            }
+            let toc_body = encode_pack_toc_soa(&[fe], &base_chunks).unwrap();
             let mut out = bytes[..data_end].to_vec();
             let mut ps = PackPostscript {
                 flags: (base_ps.flags & !(PACK_FLAG_TOC_LZ4 | PACK_FLAG_TOC_ZSTD)) | extra_flags,
@@ -7087,11 +7328,7 @@ pub(crate) mod tests {
         let dummy_dict_len = dummy_dict_framed.len() as u32;
         dict_prefix.extend_from_slice(&dummy_dict_framed);
         let rebuild_with_dict_prefix = |fe: FrameEntry| {
-            let mut toc_body = Vec::new();
-            toc_body.extend_from_slice(&fe.encode());
-            for c in &base_chunks {
-                toc_body.extend_from_slice(&c.encode());
-            }
+            let toc_body = encode_pack_toc_soa(&[fe], &base_chunks).unwrap();
             let mut out = dict_prefix.clone();
             let ps = PackPostscript {
                 flags: (base_ps.flags & !(PACK_FLAG_TOC_LZ4 | PACK_FLAG_TOC_ZSTD))
@@ -7195,18 +7432,15 @@ pub(crate) mod tests {
         );
         bad_dict_flags[dict_start + 12..dict_start + 16]
             .copy_from_slice(&bad_dict_crc.to_le_bytes());
-        let mut toc_body = Vec::new();
-        toc_body.extend_from_slice(
-            &FrameEntry {
+        let toc_body = encode_pack_toc_soa(
+            &[FrameEntry {
                 flags: PACK_FRAME_FLAG_USES_DICT,
                 codec: Codec::Zstd,
                 ..base_fe
-            }
-            .encode(),
-        );
-        for c in &base_chunks {
-            toc_body.extend_from_slice(&c.encode());
-        }
+            }],
+            &base_chunks,
+        )
+        .unwrap();
         let ps_bad_dict = PackPostscript {
             flags: (base_ps.flags & !(PACK_FLAG_TOC_LZ4 | PACK_FLAG_TOC_ZSTD)) | PACK_FLAG_HAS_DICT,
             dict_off: dummy_dict_off,
@@ -7633,7 +7867,13 @@ pub(crate) mod tests {
         let (frame_groups, ranges, dict, has_trailing_dict) =
             reader.prepare_frame_chunk_groups(&wanted).unwrap();
         let (fetched, dict) = reader
-            .fetch_frames_and_dict(&ranges, frame_groups.len(), dict, has_trailing_dict)
+            .fetch_frames_and_dict(
+                &ranges,
+                frame_groups.len(),
+                dict,
+                has_trailing_dict,
+                PackCoalesceMode::Scan,
+            )
             .unwrap();
         assert!(
             fetched.len() >= 2,
@@ -7969,18 +8209,15 @@ pub(crate) mod tests {
             filter_len: 0,
             crc32c: info.crc32c,
         };
-        let mut toc_raw = Vec::new();
-        toc_raw.extend_from_slice(&f_entry.encode());
-        for _ in 0..chunk_count {
-            toc_raw.extend_from_slice(
-                &ChunkLoc {
-                    frame_id: 0,
-                    offset_in_frame: 0,
-                    raw_len: raw_len as u32,
-                }
-                .encode(),
-            );
-        }
+        let aliased_chunks = vec![
+            ChunkLoc {
+                frame_id: 0,
+                offset_in_frame: 0,
+                raw_len: raw_len as u32,
+            };
+            chunk_count as usize
+        ];
+        let toc_raw = encode_pack_toc_soa(&[f_entry], &aliased_chunks).unwrap();
         let toc_crc = crc32c::crc32c(&toc_raw);
         let toc_stored_len = (toc_raw.len() + PACK_POSTSCRIPT_LEN) as u32;
         buf.extend_from_slice(&toc_raw);
@@ -8224,7 +8461,7 @@ pub(crate) mod tests {
                 codec: test_codec(),
                 zstd_level: 1,
                 posting_granularity: PackPostingGranularity::Frame,
-                max_frame_raw_bytes_cap: None,
+                max_frame_raw_bytes_cap: Some(DEFAULT_TARGET_FRAME_RAW_BYTES),
                 write_threads: threads,
                 ..PackWriteOptions::default()
             };
@@ -8312,6 +8549,7 @@ pub(crate) mod tests {
         let opts = PackWriteOptions {
             codec: test_codec(),
             zstd_level: 1,
+            posting_granularity: PackPostingGranularity::Chunk,
             max_frame_raw_bytes_cap: None,
             ..PackWriteOptions::default()
         };
@@ -8446,8 +8684,12 @@ pub(crate) mod tests {
         let r_a = 1_000u64..2_000;
         let r_b = 2_000 + 16 * 1024..2_000 + 16 * 1024 + 1_000;
         let r_c = 10 * mib..10 * mib + 4096;
-        let plan =
-            plan_pack_coalesced_ranges(&[r_c.clone(), r_a.clone(), r_b.clone()], None).unwrap();
+        let plan = plan_pack_coalesced_ranges(
+            &[r_c.clone(), r_a.clone(), r_b.clone()],
+            None,
+            PackCoalesceMode::Scan,
+        )
+        .unwrap();
         assert_eq!(plan.spans, vec![r_a.start..r_b.end, r_c]);
         assert_eq!(plan.members, vec![vec![1, 2], vec![0]]);
 
@@ -8455,7 +8697,7 @@ pub(crate) mod tests {
         let a = 0..3 * mib;
         let b = 3 * mib..6 * mib;
         let c = 6 * mib..7 * mib;
-        let plan = plan_pack_coalesced_ranges(&[a, b, c], None).unwrap();
+        let plan = plan_pack_coalesced_ranges(&[a, b, c], None, PackCoalesceMode::Scan).unwrap();
         assert_eq!(plan.spans, vec![0..3 * mib, 3 * mib..7 * mib]);
         assert_eq!(plan.members, vec![vec![0], vec![1, 2]]);
         assert!(plan.spans.iter().all(|s| s.end - s.start <= cap));
@@ -8463,7 +8705,9 @@ pub(crate) mod tests {
         // Case 3: a range larger than the cap followed by a tiny one stays in two spans.
         let huge = 64..(64 + cap + 64 * 1024);
         let tiny = huge.end + 100..huge.end + 200;
-        let plan = plan_pack_coalesced_ranges(&[tiny.clone(), huge.clone()], None).unwrap();
+        let plan =
+            plan_pack_coalesced_ranges(&[tiny.clone(), huge.clone()], None, PackCoalesceMode::Scan)
+                .unwrap();
         assert_eq!(plan.spans, vec![huge, tiny]);
         assert_eq!(plan.members, vec![vec![1], vec![0]]);
 
@@ -8471,22 +8715,30 @@ pub(crate) mod tests {
         // without a retained tail the same 100-byte gap merges.
         let pre_tail = 1_000u64..2_000;
         let in_tail = 2_100u64..2_200;
-        let plan =
-            plan_pack_coalesced_ranges(&[pre_tail.clone(), in_tail.clone()], Some(2_000)).unwrap();
+        let plan = plan_pack_coalesced_ranges(
+            &[pre_tail.clone(), in_tail.clone()],
+            Some(2_000),
+            PackCoalesceMode::Scan,
+        )
+        .unwrap();
         assert_eq!(plan.spans, vec![pre_tail.clone(), in_tail.clone()]);
-        let plan = plan_pack_coalesced_ranges(&[pre_tail.clone(), in_tail], None).unwrap();
+        let plan =
+            plan_pack_coalesced_ranges(&[pre_tail.clone(), in_tail], None, PackCoalesceMode::Scan)
+                .unwrap();
         assert_eq!(plan.spans, vec![1_000..2_200]);
         assert_eq!(plan.members, vec![vec![0, 1]]);
 
         // Empty ranges are skipped but keep their input index out of every member list.
-        let plan = plan_pack_coalesced_ranges(&[5..5, pre_tail.clone()], None).unwrap();
+        let plan =
+            plan_pack_coalesced_ranges(&[5..5, pre_tail.clone()], None, PackCoalesceMode::Scan)
+                .unwrap();
         assert_eq!(plan.spans, vec![pre_tail]);
         assert_eq!(plan.members, vec![vec![1]]);
 
         // Unpacking fetched spans returns each input range in input order, equal to a direct slice.
         let buf: Vec<u8> = (0..400_000u32).map(|i| (i % 251) as u8).collect();
         let ranges = [0u64..100, 300_000..300_100, 50..50, 150..200];
-        let plan = plan_pack_coalesced_ranges(&ranges, None).unwrap();
+        let plan = plan_pack_coalesced_ranges(&ranges, None, PackCoalesceMode::Scan).unwrap();
         assert_eq!(plan.spans, vec![0..200, 300_000..300_100]);
         let fetched: Vec<Bytes> = plan
             .spans
@@ -8506,7 +8758,11 @@ pub(crate) mod tests {
             end: 4u64,
         };
         assert!(matches!(
-            plan_pack_coalesced_ranges(std::slice::from_ref(&inverted), None),
+            plan_pack_coalesced_ranges(
+                std::slice::from_ref(&inverted),
+                None,
+                PackCoalesceMode::Scan,
+            ),
             Err(FormatError::Corrupt {
                 reason: "inverted pack read range"
             })
@@ -8527,7 +8783,8 @@ pub(crate) mod tests {
                 reason: "short read on coalesced pack frame span"
             })
         ));
-        let empty_only = plan_pack_coalesced_ranges(&[3..3, 7..7], None).unwrap();
+        let empty_only =
+            plan_pack_coalesced_ranges(&[3..3, 7..7], None, PackCoalesceMode::Scan).unwrap();
         assert!(empty_only.spans.is_empty());
         let out = unpack_pack_coalesced_ranges(&[3..3, 7..7], &empty_only, vec![]).unwrap();
         assert_eq!(out, vec![Bytes::new(), Bytes::new()]);
@@ -8559,6 +8816,48 @@ pub(crate) mod tests {
                 reason: "coalesced pack member index out of range"
             })
         ));
+    }
+
+    #[test]
+    fn plan_pack_coalesced_ranges_point_vs_scan_gap() {
+        let kib = 1024u64;
+        // Two 100 KiB frames separated by a 96 KiB gap: <= 192 KiB Scan (and 96K <= 200K useful),
+        // but > 64 KiB Point.
+        let r0 = 0..(100 * kib);
+        let r1 = (196 * kib)..(296 * kib);
+        let point_plan =
+            plan_pack_coalesced_ranges(&[r0.clone(), r1.clone()], None, PackCoalesceMode::Point)
+                .unwrap();
+        assert_eq!(point_plan.spans, vec![r0.clone(), r1.clone()]);
+        let scan_plan =
+            plan_pack_coalesced_ranges(&[r0.clone(), r1.clone()], None, PackCoalesceMode::Scan)
+                .unwrap();
+        assert_eq!(scan_plan.spans, vec![r0.start..r1.end]);
+
+        // Two 100 KiB frames separated by a 48 KiB gap (<= 64 KiB Point, 48K <= 200K useful):
+        // both Point and Scan merge into 1 span.
+        let r2 = (148 * kib)..(248 * kib);
+        let point_merged =
+            plan_pack_coalesced_ranges(&[r0.clone(), r2.clone()], None, PackCoalesceMode::Point)
+                .unwrap();
+        assert_eq!(point_merged.spans, vec![r0.start..r2.end]);
+        let scan_merged =
+            plan_pack_coalesced_ranges(&[r0.clone(), r2.clone()], None, PackCoalesceMode::Scan)
+                .unwrap();
+        assert_eq!(scan_merged.spans, vec![r0.start..r2.end]);
+    }
+
+    #[test]
+    fn plan_pack_coalesced_ranges_point_respects_waste_ratio() {
+        let kib = 1024u64;
+        // Two 8 KiB frames separated by a 48 KiB gap (> 32 KiB unconditional, 48K > 16K useful):
+        // Point must refuse to merge (2 spans).
+        let r0 = 0..(8 * kib);
+        let r1 = (56 * kib)..(64 * kib);
+        let plan =
+            plan_pack_coalesced_ranges(&[r0.clone(), r1.clone()], None, PackCoalesceMode::Point)
+                .unwrap();
+        assert_eq!(plan.spans, vec![r0, r1]);
     }
 
     #[test]
@@ -9115,12 +9414,15 @@ pub(crate) mod tests {
 
         // 1. Gap <= 32 KiB merges unconditionally; gap in (32 KiB..=192 KiB] merges iff
         //    `new_wasted <= new_useful`; gap > 192 KiB splits.
-        let gap = REMOTE_PACK_COALESCE_MAX_GAP;
+        let gap = REMOTE_PACK_SCAN_COALESCE_MAX_GAP;
         let r_a = 1_000..101_000u64; // 100 KiB useful
         let r_b = (r_a.end + gap)..(r_a.end + gap + 100_000); // exact 192 KiB gap, 200 KiB useful -> merges with r_a!
         let r_c = (r_b.end + gap + 1)..(r_b.end + gap + 1 + 100_000); // 192 KiB + 1 -> splits
         let out = remote_pack
-            .read_ranges_remote_coalesced(&[r_c.clone(), r_a.clone(), r_b.clone()])
+            .read_ranges_remote_coalesced(
+                &[r_c.clone(), r_a.clone(), r_b.clone()],
+                PackCoalesceMode::Scan,
+            )
             .unwrap();
         assert_eq!(
             out[0].as_ref(),
@@ -9148,7 +9450,7 @@ pub(crate) mod tests {
             off += 32 * 1024 + 128 * 1024; // 160 KiB stride (128 KiB gap <= 192 KiB), 30 * 160 KiB > 4 MiB
         }
         let cap_out = remote_pack
-            .read_ranges_remote_coalesced(&cap_ranges)
+            .read_ranges_remote_coalesced(&cap_ranges, PackCoalesceMode::Scan)
             .unwrap();
         for (r, got) in cap_ranges.iter().zip(cap_out.iter()) {
             assert_eq!(got.as_ref(), &pack_bytes[r.start as usize..r.end as usize]);
@@ -9171,7 +9473,7 @@ pub(crate) mod tests {
         let huge = 64..(64 + REMOTE_PACK_COALESCE_MAX_SPAN + 64 * 1024);
         let tiny = (huge.end + 1024)..(huge.end + 2048);
         let huge_out = remote_pack
-            .read_ranges_remote_coalesced(&[huge.clone(), tiny.clone()])
+            .read_ranges_remote_coalesced(&[huge.clone(), tiny.clone()], PackCoalesceMode::Scan)
             .unwrap();
         assert_eq!(huge_out[0].len() as u64, huge.end - huge.start);
         assert_eq!(
@@ -9188,9 +9490,12 @@ pub(crate) mod tests {
         //    across `retained_tail_start`, so the in-tail range stays a 0-I/O TailCachedReader hit!
         let pre_tail = (tail_start - 16 * 1024)..(tail_start - 8 * 1024);
         let in_tail = (tail_start + 1024)..(tail_start + 5 * 1024);
-        assert!(in_tail.start - pre_tail.end <= REMOTE_PACK_COALESCE_MAX_GAP);
+        assert!(in_tail.start - pre_tail.end <= REMOTE_PACK_SCAN_COALESCE_MAX_GAP);
         let tail_out = remote_pack
-            .read_ranges_remote_coalesced(&[pre_tail.clone(), in_tail.clone()])
+            .read_ranges_remote_coalesced(
+                &[pre_tail.clone(), in_tail.clone()],
+                PackCoalesceMode::Scan,
+            )
             .unwrap();
         assert_eq!(
             tail_out[0].as_ref(),
@@ -9209,7 +9514,8 @@ pub(crate) mod tests {
         // 5. Short-read on coalesced span returns Err(FormatError::Corrupt).
         rec_remote.short_next.store(true, Ordering::SeqCst);
         assert!(matches!(
-            remote_pack.read_ranges_remote_coalesced(&[r_a.clone(), r_b.clone()]),
+            remote_pack
+                .read_ranges_remote_coalesced(&[r_a.clone(), r_b.clone()], PackCoalesceMode::Scan,),
             Err(FormatError::Corrupt {
                 reason: "short read on coalesced pack frame span"
             })
@@ -9223,7 +9529,13 @@ pub(crate) mod tests {
         assert!(local_pack.retained_tail_start().is_none());
         rec_local.take_calls();
         let (local_out, _) = local_pack
-            .fetch_frames_and_dict(&[r_a.clone(), r_b.clone()], 2, None, false)
+            .fetch_frames_and_dict(
+                &[r_a.clone(), r_b.clone()],
+                2,
+                None,
+                false,
+                PackCoalesceMode::Scan,
+            )
             .unwrap();
         assert_eq!(local_out.len(), 2);
         assert_eq!(
@@ -9640,7 +9952,7 @@ pub(crate) mod tests {
 
         for threads in [1usize, 8] {
             let dense_got: HashMap<u32, Bytes> = reader
-                .scan_chunks_as_bytes_parallel(&all_cids, threads)
+                .scan_chunks_as_bytes_parallel(&all_cids, threads, PackCoalesceMode::Scan)
                 .unwrap()
                 .into_iter()
                 .collect();
@@ -9650,7 +9962,7 @@ pub(crate) mod tests {
             }
 
             let sparse_got: HashMap<u32, Bytes> = reader
-                .scan_chunks_as_bytes_parallel(&sparse_cids, threads)
+                .scan_chunks_as_bytes_parallel(&sparse_cids, threads, PackCoalesceMode::Scan)
                 .unwrap()
                 .into_iter()
                 .collect();
@@ -9969,10 +10281,10 @@ pub(crate) mod tests {
                 ps_bad.posting_len = *meta1.bucket_offsets.last().unwrap_or(&0);
                 ps_bad.trigram_off = new_off;
                 ps_bad.trigram_len = sec.len() as u32;
-                if ps_bad.edge_table_len > 0 {
+                if ps_bad.edge_table_len > 0 && ps_bad.edge_table_off >= old_end as u64 {
                     ps_bad.edge_table_off = (ps_bad.edge_table_off as i64 + delta) as u64;
                 }
-                if ps_bad.dict_len > 0 {
+                if ps_bad.dict_len > 0 && ps_bad.dict_off >= old_end as u64 {
                     ps_bad.dict_off = (ps_bad.dict_off as i64 + delta) as u64;
                 }
                 patched.extend_from_slice(&ps_bad.encode());
@@ -10070,7 +10382,10 @@ pub(crate) mod tests {
         rec_coal.calls.lock().unwrap().clear();
 
         let coal_small_gap = p_coal
-            .read_ranges_remote_coalesced(&[0..8_192, (8_192 + 24_576)..(16_384 + 24_576)])
+            .read_ranges_remote_coalesced(
+                &[0..8_192, (8_192 + 24_576)..(16_384 + 24_576)],
+                PackCoalesceMode::Scan,
+            )
             .unwrap();
         assert_eq!(coal_small_gap.len(), 2);
         assert_eq!(
@@ -10081,7 +10396,10 @@ pub(crate) mod tests {
         rec_coal.calls.lock().unwrap().clear();
 
         let coal_big_waste = p_coal
-            .read_ranges_remote_coalesced(&[0..8_192, (8_192 + 65_536)..(16_384 + 65_536)])
+            .read_ranges_remote_coalesced(
+                &[0..8_192, (8_192 + 65_536)..(16_384 + 65_536)],
+                PackCoalesceMode::Scan,
+            )
             .unwrap();
         assert_eq!(coal_big_waste.len(), 2);
         assert_eq!(
@@ -10196,7 +10514,7 @@ pub(crate) mod tests {
                 zstd_level: 1,
                 write_threads: threads,
                 posting_granularity: PackPostingGranularity::Frame,
-                max_frame_raw_bytes_cap: None,
+                max_frame_raw_bytes_cap: Some(DEFAULT_TARGET_FRAME_RAW_BYTES),
                 ..PackWriteOptions::default()
             };
             let mut pb = ChunkPackBuilder::new([0x27u8; 16], opts);
@@ -11452,10 +11770,10 @@ pub(crate) mod tests {
             patched.extend_from_slice(&pack_bytes[old_end..toc_body_end]);
             let mut ps_bad = ps;
             ps_bad.trigram_len = sec.len() as u32;
-            if ps_bad.edge_table_len > 0 {
+            if ps_bad.edge_table_len > 0 && ps_bad.edge_table_off >= old_end as u64 {
                 ps_bad.edge_table_off = (ps_bad.edge_table_off as i64 + delta) as u64;
             }
-            if ps_bad.dict_len > 0 {
+            if ps_bad.dict_len > 0 && ps_bad.dict_off >= old_end as u64 {
                 ps_bad.dict_off = (ps_bad.dict_off as i64 + delta) as u64;
             }
             patched.extend_from_slice(&ps_bad.encode());
@@ -11666,18 +11984,15 @@ pub(crate) mod tests {
             filter_len: 0,
             crc32c: data_info.crc32c,
         };
-        let mut toc_body =
-            Vec::with_capacity(FRAME_ENTRY_LEN + chunk_count as usize * CHUNK_LOC_LEN);
-        toc_body.extend_from_slice(&fe.encode());
-        let loc_bytes = ChunkLoc {
-            frame_id: 0,
-            offset_in_frame: 0,
-            raw_len: 1,
-        }
-        .encode();
-        for _ in 0..chunk_count {
-            toc_body.extend_from_slice(&loc_bytes);
-        }
+        let edge_chunks = vec![
+            ChunkLoc {
+                frame_id: 0,
+                offset_in_frame: 0,
+                raw_len: 1,
+            };
+            chunk_count as usize
+        ];
+        let toc_body = encode_pack_toc_soa(&[fe], &edge_chunks).unwrap();
 
         let edge_table_off = (PACK_HEADER_LEN + data_frame.len()) as u64;
         let edge_table_len = edge_table_bytes.len() as u32;
@@ -12386,5 +12701,1055 @@ pub(crate) mod tests {
                 assert_eq!(bytes.as_ref(), &file[start..end]);
             }
         }
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn pack_open_machine_two_get_fetches_only_missing_prefix_without_overlap() {
+        let mut pb = ChunkPackBuilder::new(
+            [0x31u8; 16],
+            PackWriteOptions {
+                codec: test_codec(),
+                enable_trigram_skip: false,
+                compress_toc_lz4: false,
+                ..PackWriteOptions::default()
+            },
+        );
+        for i in 0..32u32 {
+            pb.intern_chunk(format!("pack-open-two-get-chunk-{i:04}-payload").as_bytes())
+                .unwrap();
+        }
+        let mut bytes = Vec::new();
+        pb.finish(&mut bytes).unwrap();
+        let file_len = bytes.len() as u64;
+        let ps = PackPostscript::decode(&bytes[bytes.len() - PACK_POSTSCRIPT_LEN..]).unwrap();
+        assert!(
+            ps.toc_stored_len as usize > PACK_POSTSCRIPT_LEN + 64,
+            "expected toc_stored_len > PACK_POSTSCRIPT_LEN + 64, got {}",
+            ps.toc_stored_len
+        );
+        let data_end = file_len - u64::from(ps.toc_stored_len);
+        let hint = PACK_POSTSCRIPT_LEN as u32 + 32;
+        let tail_start = file_len - u64::from(hint);
+
+        let drive = |reader: &dyn RangeReader,
+                     tail_hint: Option<u32>|
+         -> (Vec<Range<u64>>, OpenedPackToc) {
+            let mut m =
+                PackOpenMachine::new(reader.file_len(), reader.is_remote(), tail_hint).unwrap();
+            let mut ranges = Vec::new();
+            loop {
+                match m.poll().unwrap() {
+                    PackOpenStep::NeedRange(r) => {
+                        ranges.push(r.clone());
+                        m.feed(reader.read_range(r).unwrap()).unwrap();
+                    }
+                    PackOpenStep::Done(opened) => return (ranges, opened),
+                }
+            }
+        };
+
+        let reader = SliceReader::new(bytes.clone());
+        let (ranges_1get, opened_1get) = drive(&reader, None);
+        assert_eq!(ranges_1get.len(), 1);
+
+        let (ranges_2get, opened_2get) = drive(&reader, Some(hint));
+        assert_eq!(ranges_2get.len(), 2);
+        assert_eq!(ranges_2get[0], tail_start..file_len);
+        assert_eq!(ranges_2get[1], data_end..tail_start);
+        assert_eq!(ranges_2get[1].end, ranges_2get[0].start);
+        let total_read: u64 = ranges_2get.iter().map(|r| r.end - r.start).sum();
+        assert_eq!(total_read, u64::from(ps.toc_stored_len));
+        assert_eq!(*opened_2get.toc, *opened_1get.toc);
+
+        // Error path: 1 byte short on Wave 2.
+        let mut m = PackOpenMachine::new(file_len, false, Some(hint)).unwrap();
+        let w1 = match m.poll().unwrap() {
+            PackOpenStep::NeedRange(r) => r,
+            PackOpenStep::Done(_) => panic!("expected wave 1"),
+        };
+        m.feed(reader.read_range(w1).unwrap()).unwrap();
+        let w2 = match m.poll().unwrap() {
+            PackOpenStep::NeedRange(r) => r,
+            PackOpenStep::Done(_) => panic!("expected wave 2"),
+        };
+        let w2_bytes = reader.read_range(w2).unwrap();
+        let err = m.feed(w2_bytes.slice(..w2_bytes.len() - 1)).unwrap_err();
+        assert!(matches!(
+            err,
+            FormatError::Corrupt {
+                reason: "short read on pack TOC body"
+            }
+        ));
+
+        // Error path: flipping a byte in the cached TOC suffix triggers ChecksumMismatch on stitched CRC.
+        let mut corrupt = bytes;
+        corrupt[tail_start as usize + 1] ^= 0xFF;
+        let corrupt_reader = SliceReader::new(corrupt);
+        let mut m = PackOpenMachine::new(file_len, false, Some(hint)).unwrap();
+        let w1 = match m.poll().unwrap() {
+            PackOpenStep::NeedRange(r) => r,
+            PackOpenStep::Done(_) => panic!("expected wave 1"),
+        };
+        m.feed(corrupt_reader.read_range(w1).unwrap()).unwrap();
+        let w2 = match m.poll().unwrap() {
+            PackOpenStep::NeedRange(r) => r,
+            PackOpenStep::Done(_) => panic!("expected wave 2"),
+        };
+        let err = m.feed(corrupt_reader.read_range(w2).unwrap()).unwrap_err();
+        assert!(matches!(
+            err,
+            FormatError::ChecksumMismatch {
+                context: "pack TOC"
+            }
+        ));
+    }
+
+    #[cfg(all(feature = "write", not(miri)))]
+    #[test]
+    fn trailer_order_places_edge_table_before_posting_trigram_dict_and_inlines_ts03_and_dict() {
+        let mut pb = ChunkPackBuilder::new_with_dict(
+            [0x5Au8; 16],
+            PackWriteOptions {
+                codec: Codec::Zstd,
+                zstd_level: 1,
+                target_frame_raw_bytes: 16 * 1024,
+                enable_trigram_skip: true,
+                posting_granularity: PackPostingGranularity::Chunk,
+                max_frame_raw_bytes_cap: None,
+                compress_toc_lz4: true,
+                write_threads: 1,
+                emit_hash_table: true,
+            },
+        );
+        pb.enable_boundary_tracking();
+        let mut cids = Vec::new();
+        for i in 0..1_200u32 {
+            let chunk = format!(
+                "{{\"role\":\"assistant\",\"model\":\"claude-3-7-sonnet\",\"span\":\"{i:06}\",\"payload\":\"alpha beta gamma delta epsilon {}\"}}",
+                "structured_observability_json_segment_".repeat(52)
+            )
+            .into_bytes();
+            cids.push(pb.intern_chunk(&chunk).unwrap());
+        }
+        pb.mark_boundary_chunks(&cids[0..16]);
+
+        let mut bytes = Vec::new();
+        let stats = pb.finish(&mut bytes).unwrap();
+        let file_len = bytes.len() as u64;
+        let ps = PackPostscript::decode(&bytes[bytes.len() - PACK_POSTSCRIPT_LEN..]).unwrap();
+        assert!(ps.hash_table_off > 0);
+        assert!(ps.edge_table_len > 0);
+        assert!(ps.posting_len > 0);
+        assert!(ps.trigram_len > 0);
+        assert!(ps.dict_len > 0);
+        assert!(stats.trigram_section_bytes > 0);
+        assert!(stats.edge_table_bytes > 0);
+
+        let posting_off = ps.trigram_off - u64::from(ps.posting_len);
+        let toc_off = file_len - u64::from(ps.toc_stored_len);
+        assert!(ps.hash_table_off < ps.edge_table_off);
+        assert!(ps.edge_table_off < posting_off);
+        assert!(posting_off < ps.trigram_off);
+        assert!(ps.trigram_off < ps.dict_off);
+        assert!(ps.dict_off < toc_off);
+
+        let s3 = Arc::new(
+            SimulatedS3Reader::from_bytes(
+                bytes,
+                SimulatedS3Config {
+                    cache_capacity_blocks: 0,
+                    ..SimulatedS3Config::default()
+                },
+            )
+            .with_remote_hint(true),
+        );
+        let mut machine =
+            PackOpenMachine::new(file_len, true, Some(PACK_DEFAULT_TAIL_HINT)).unwrap();
+        let opened = loop {
+            match machine.poll().unwrap() {
+                PackOpenStep::NeedRange(range) => {
+                    machine.feed(s3.read_range(range).unwrap()).unwrap();
+                }
+                PackOpenStep::Done(opened) => break opened,
+            }
+        };
+        assert_eq!(s3.counters().gets, 1);
+        assert_eq!(s3.counters().waves, 1);
+        assert!(opened.inline_dict_framed.is_some());
+        assert!(opened.inline_trigram.is_some());
+
+        let reader = ChunkPackReader::from_opened_with_reader(s3, opened).unwrap();
+        reader.verify_full([0x5Au8; 16]).unwrap();
+    }
+
+    #[cfg(all(feature = "write", not(miri)))]
+    #[test]
+    fn soa_zstd_pack_toc_shrinks_large_40k_chunk_pack_below_128kib() {
+        let mut pb = ChunkPackBuilder::new(
+            [0x77u8; 16],
+            PackWriteOptions {
+                codec: Codec::Zstd,
+                zstd_level: 3,
+                target_frame_raw_bytes: 64 * 1024,
+                enable_trigram_skip: false,
+                posting_granularity: PackPostingGranularity::Frame,
+                max_frame_raw_bytes_cap: None,
+                compress_toc_lz4: true,
+                write_threads: 1,
+                emit_hash_table: false,
+            },
+        );
+        for i in 0..40_000u32 {
+            let chunk = format!("fineweb-doc-{i:06}-payload-content-alpha-beta-gamma-delta");
+            pb.intern_chunk(chunk.as_bytes()).unwrap();
+        }
+        let mut bytes = Vec::new();
+        let stats = pb.finish(&mut bytes).unwrap();
+        assert_eq!(stats.chunk_count, 40_000);
+        assert!(
+            stats.toc_stored_bytes < 128 * 1024,
+            "expected 40k-chunk SoA Zstd TOC < 128 KiB, got {}",
+            stats.toc_stored_bytes
+        );
+
+        let s3 = Arc::new(
+            SimulatedS3Reader::from_bytes(
+                bytes,
+                SimulatedS3Config {
+                    cache_capacity_blocks: 0,
+                    ..SimulatedS3Config::default()
+                },
+            )
+            .with_remote_hint(true),
+        );
+        let reader = ChunkPackReader::open_with_tail_hint(s3.clone(), Some(128 * 1024)).unwrap();
+        assert_eq!(reader.toc().chunks.len(), 40_000);
+        assert_eq!(s3.counters().gets, 1);
+        assert_eq!(s3.counters().waves, 1);
+    }
+
+    #[test]
+    fn adaptive_frame_sizing_keeps_16kib_under_8mib_and_ramps_to_64kib_deterministically() {
+        let mut rng_state = 0x31a0_face_cafe_1234u64;
+        let mut next_u64 = || {
+            rng_state ^= rng_state << 13;
+            rng_state ^= rng_state >> 7;
+            rng_state ^= rng_state << 17;
+            rng_state
+        };
+        let alpha = b"abcdefghijklmnoprstuvwy";
+        let vocab: Vec<Vec<u8>> = (0..1_600usize)
+            .map(|_| {
+                let wlen = 5 + (next_u64() as usize % 3);
+                (0..wlen)
+                    .map(|_| alpha[(next_u64() as usize) % alpha.len()])
+                    .collect()
+            })
+            .collect();
+
+        let mut make_chunks = |count: usize| -> Vec<Vec<u8>> {
+            (0..count)
+                .map(|idx| {
+                    let mut doc = Vec::with_capacity(2_100);
+                    doc.extend_from_slice(format!("prose_{idx:05}: ").as_bytes());
+                    while doc.len() < 2_000 {
+                        doc.extend_from_slice(&vocab[(next_u64() as usize) % vocab.len()]);
+                        doc.push(b' ');
+                    }
+                    doc
+                })
+                .collect()
+        };
+
+        // 1. Small pack (< 8 MiB, 2 MiB raw): every frame stays <= 16 KiB + max_chunk.
+        let small_chunks = make_chunks(1_000);
+        let max_small_chunk = small_chunks.iter().map(Vec::len).max().unwrap_or(0);
+        let mut small_pb = ChunkPackBuilder::new(
+            [0x31u8; 16],
+            PackWriteOptions {
+                codec: test_codec(),
+                zstd_level: 1,
+                ..PackWriteOptions::default()
+            },
+        );
+        for ch in &small_chunks {
+            small_pb.intern_chunk(ch).unwrap();
+        }
+        let mut small_bytes = Vec::new();
+        small_pb.finish(&mut small_bytes).unwrap();
+        let small_reader = ChunkPackReader::open(Arc::new(SliceReader::new(small_bytes))).unwrap();
+        assert!(!small_reader.toc().frames.is_empty());
+        for fe in &small_reader.toc().frames {
+            assert!(
+                (fe.raw_len as usize) <= ADAPTIVE_SMALL_FRAME_RAW_BYTES + max_small_chunk,
+                "small pack frame raw_len {} exceeded 16 KiB + max_chunk {}",
+                fe.raw_len,
+                max_small_chunk
+            );
+        }
+
+        // 2. Large pack (> 8 MiB, ~10 MiB raw of high-density prose): first 8 MiB stays ~16 KiB,
+        //    remaining frames ramp to ~64 KiB, and 1T == 4T bit-exactly.
+        let large_chunks = make_chunks(5_120);
+        let max_large_chunk = large_chunks.iter().map(Vec::len).max().unwrap_or(0);
+        let build_adaptive = |cap: Option<usize>, threads: usize| -> Vec<u8> {
+            let mut pb = ChunkPackBuilder::new(
+                [0x32u8; 16],
+                PackWriteOptions {
+                    codec: test_codec(),
+                    zstd_level: 1,
+                    max_frame_raw_bytes_cap: cap,
+                    write_threads: threads,
+                    ..PackWriteOptions::default()
+                },
+            );
+            for ch in &large_chunks {
+                pb.intern_chunk(ch).unwrap();
+            }
+            let mut out = Vec::new();
+            pb.finish(&mut out).unwrap();
+            out
+        };
+
+        let bytes_1t = build_adaptive(None, 1);
+        let bytes_4t = build_adaptive(None, 4);
+        assert_eq!(
+            bytes_1t, bytes_4t,
+            "1T and 4T adaptive 16->64 KiB packs must be byte-for-byte identical across the 8 MiB boundary"
+        );
+
+        let reader_64 = ChunkPackReader::open(Arc::new(SliceReader::new(bytes_1t))).unwrap();
+        let frames_64 = &reader_64.toc().frames;
+        let mut cum_raw = 0u64;
+        let mut early_max = 0usize;
+        let mut late_frames = Vec::new();
+        for fe in frames_64 {
+            if cum_raw < ADAPTIVE_LARGE_PACK_RAW_THRESHOLD {
+                early_max = early_max.max(fe.raw_len as usize);
+            } else {
+                late_frames.push(fe.raw_len as usize);
+            }
+            cum_raw += u64::from(fe.raw_len);
+        }
+        assert!(
+            early_max <= ADAPTIVE_SMALL_FRAME_RAW_BYTES + max_large_chunk,
+            "early frame (< 8 MiB) exceeded 16 KiB + max_chunk: {early_max}"
+        );
+        assert!(late_frames.len() >= 4, "expected >= 4 frames after 8 MiB");
+        let late_interior = &late_frames[..late_frames.len() - 1];
+        assert!(
+            late_interior
+                .iter()
+                .all(|&len| len >= 48 * 1024 && len <= 64 * 1024 + max_large_chunk),
+            "expected post-8 MiB frames to ramp to ~64 KiB, got {late_interior:?}"
+        );
+
+        // 3. `adaptive32` / `frame32` ramps from 16 KiB to 32 KiB after 8 MiB even on high-density prose.
+        let bytes_32 = build_adaptive(Some(FRAME32_CAP_BYTES), 1);
+        let reader_32 = ChunkPackReader::open(Arc::new(SliceReader::new(bytes_32))).unwrap();
+        let mut cum_32 = 0u64;
+        let mut late_32 = Vec::new();
+        for fe in &reader_32.toc().frames {
+            if cum_32 >= ADAPTIVE_LARGE_PACK_RAW_THRESHOLD {
+                late_32.push(fe.raw_len as usize);
+            } else {
+                assert!(
+                    (fe.raw_len as usize) <= ADAPTIVE_SMALL_FRAME_RAW_BYTES + max_large_chunk,
+                    "adaptive32 early frame exceeded 16 KiB: {}",
+                    fe.raw_len
+                );
+            }
+            cum_32 += u64::from(fe.raw_len);
+        }
+        assert!(late_32.len() >= 4);
+        let late_32_interior = &late_32[..late_32.len() - 1];
+        assert!(
+            late_32_interior
+                .iter()
+                .all(|&len| len >= 24 * 1024 && len <= FRAME32_CAP_BYTES + max_large_chunk),
+            "expected adaptive32 post-8 MiB frames to ramp to ~32 KiB, got {late_32_interior:?}"
+        );
+
+        // 4. Explicit 16 KiB cap override stays <= 16 KiB + max_chunk throughout all 10 MiB.
+        let bytes_16 = build_adaptive(Some(16 * 1024), 1);
+        let reader_16 = ChunkPackReader::open(Arc::new(SliceReader::new(bytes_16))).unwrap();
+        for fe in &reader_16.toc().frames {
+            assert!(
+                (fe.raw_len as usize) <= 16 * 1024 + max_large_chunk,
+                "explicit 16 KiB cap frame exceeded 16 KiB: {}",
+                fe.raw_len
+            );
+        }
+
+        // 5. `ChunkPackBuilder::new_with_dict` preserves `enable_dict = true` even when
+        //    `adaptive_large_target` is disabled by `Some(DEFAULT_TARGET_FRAME_RAW_BYTES)`.
+        let pb_dict = ChunkPackBuilder::new_with_dict(
+            [0x33u8; 16],
+            PackWriteOptions {
+                codec: Codec::Zstd,
+                max_frame_raw_bytes_cap: Some(DEFAULT_TARGET_FRAME_RAW_BYTES),
+                ..PackWriteOptions::default()
+            },
+        );
+        #[cfg(not(miri))]
+        assert!(pb_dict.enable_dict);
+        #[cfg(miri)]
+        assert!(!pb_dict.enable_dict);
+    }
+
+    #[test]
+    fn eb01_boundary_scaled_threshold_shrinks_posting_and_preserves_search_recall() {
+        use crate::payload::posting::{PostingEntryRef, posting_bucket_for_key};
+        use crate::payload::search::{PackRowSearchStepper, PackSearchWave, search_pack_rows};
+        use crate::simd::trigram::trigram_key_u24;
+
+        let pack_id = [0xEBu8; 16];
+        let opts = PackWriteOptions {
+            codec: Codec::Zstd,
+            zstd_level: 1,
+            enable_trigram_skip: true,
+            compress_toc_lz4: false,
+            write_threads: 1,
+            ..PackWriteOptions::default()
+        };
+        let mut pb = ChunkPackBuilder::new(pack_id, opts);
+        pb.enable_boundary_tracking();
+
+        let mut rows = Vec::with_capacity(3_900);
+        for i in 0..3_800u32 {
+            let chunk = format!("single_row_{i:04}_payload_{}", "z".repeat(48));
+            let cid = pb.intern_chunk(chunk.as_bytes()).unwrap();
+            rows.push(crate::payload::PayloadRefRow::Chunks(vec![(0, cid)]));
+        }
+
+        // 100 multi-chunk boundary pairs (200 chunks = 5% of 4,000 total chunks):
+        // every boundary tail/head contains `": \""` (100 > scaled dense_threshold 35).
+        let rare_l = pb
+            .intern_chunk(format!("{}left_000\": \"RARE_XBOUND_", "a".repeat(70)).as_bytes())
+            .unwrap();
+        let rare_r = pb
+            .intern_chunk(format!("NEEDLE_TOKEN\": \"{}", "b".repeat(70)).as_bytes())
+            .unwrap();
+        pb.mark_boundary_chunks(&[rare_l, rare_r]);
+        rows.push(crate::payload::PayloadRefRow::Chunks(vec![
+            (0, rare_l),
+            (0, rare_r),
+        ]));
+
+        for p in 1..100u32 {
+            let l = pb
+                .intern_chunk(format!("{}left_{p:03}\": \"", "c".repeat(70)).as_bytes())
+                .unwrap();
+            let r = pb
+                .intern_chunk(format!("val_{p:03}\": \"{}", "d".repeat(70)).as_bytes())
+                .unwrap();
+            pb.mark_boundary_chunks(&[l, r]);
+            rows.push(crate::payload::PayloadRefRow::Chunks(vec![(0, l), (0, r)]));
+        }
+
+        let mut pack_bytes = Vec::new();
+        let stats = pb.finish(&mut pack_bytes).unwrap();
+        assert_eq!(stats.chunk_count, 4_000);
+
+        let local_reader =
+            ChunkPackReader::open(Arc::new(SliceReader::new(pack_bytes.clone()))).unwrap();
+        local_reader.verify_full(pack_id).unwrap();
+        let ts = local_reader.trigram_section_cached().unwrap();
+        let ep = ts.edge_posting.as_ref().expect("EB01 must be present");
+
+        let tail_eb01_bytes = ep.tail_meta.bucket_offsets.last().copied().unwrap_or(0) as usize;
+        let head_eb01_bytes = ep.head_meta.bucket_offsets.last().copied().unwrap_or(0) as usize;
+        assert!(
+            tail_eb01_bytes + head_eb01_bytes < 16 * 1024,
+            "EB01 posting bytes should stay compact without 500-byte bitsets, got tail={tail_eb01_bytes}, head={head_eb01_bytes}"
+        );
+
+        let all_bids: Vec<u16> = (0..EB01_NUM_BUCKETS).collect();
+        let (tail_buckets, head_buckets) = local_reader
+            .load_edge_posting_buckets_both(&all_bids, &all_bids)
+            .unwrap();
+        let common_tri = trigram_key_u24(b':', b' ', b'"');
+        let common_b = posting_bucket_for_key(common_tri, EB01_NUM_BUCKETS) as usize;
+        assert!(matches!(
+            tail_buckets[common_b]
+                .lookup(common_tri, PackPostingGranularity::Chunk)
+                .unwrap()
+                .unwrap(),
+            PostingEntryRef::All
+        ));
+        assert!(matches!(
+            head_buckets[common_b]
+                .lookup(common_tri, PackPostingGranularity::Chunk)
+                .unwrap()
+                .unwrap(),
+            PostingEntryRef::All
+        ));
+
+        let mut encoded_refs = Vec::new();
+        crate::payload::encode_payload_refs(&rows, &mut encoded_refs).unwrap();
+        let flat_refs = Arc::new(
+            crate::payload::decode_payload_refs_flat(&encoded_refs, rows.len(), 4 * 1024 * 1024)
+                .unwrap(),
+        );
+        let chunk_rows = Arc::new((0..rows.len()).collect::<Vec<usize>>());
+
+        struct RemoteSliceReader(Bytes);
+        impl RangeReader for RemoteSliceReader {
+            fn file_len(&self) -> u64 {
+                self.0.len() as u64
+            }
+            fn is_remote(&self) -> bool {
+                true
+            }
+            fn read_range(&self, range: Range<u64>) -> Result<Bytes, FormatError> {
+                Ok(self.0.slice(range.start as usize..range.end as usize))
+            }
+        }
+        let remote_reader =
+            ChunkPackReader::open(Arc::new(RemoteSliceReader(Bytes::from(pack_bytes)))).unwrap();
+
+        let expected_common: Vec<usize> = (3_801..3_900).collect();
+        let cases: &[(&[u8], &[usize])] = &[
+            (b"\": \"val_", &expected_common),
+            (b"\": \"val_042", &[3_842]),
+            (b"RARE_XBOUND_NEEDLE_TOKEN", &[3_800]),
+            (b"NO_SUCH_BOUNDARY_NEEDLE", &[]),
+        ];
+
+        for &(needle, expected) in cases {
+            let local_bm = search_pack_rows(&local_reader, &rows, 0, needle, false).unwrap();
+            let local_hits: Vec<usize> = local_bm.iter_ones().collect();
+            assert_eq!(local_hits, expected, "local search mismatch for {needle:?}");
+
+            let mut stepper = PackRowSearchStepper::new(
+                vec![flat_refs.clone()],
+                vec![chunk_rows.clone()],
+                0,
+                needle.to_vec(),
+                false,
+                2,
+                remote_reader.is_remote(),
+                remote_reader.retained_tail_start(),
+            );
+            let mut wave = stepper.step(&remote_reader, None, None).unwrap();
+            while let PackSearchWave::NeedRanges(ranges) = wave {
+                let bufs = remote_reader.read_pack_ranges_raw(&ranges).unwrap();
+                stepper.feed(bufs).unwrap();
+                wave = stepper.step(&remote_reader, None, None).unwrap();
+            }
+            let stepper_hits: Vec<usize> = stepper.into_bitmaps()[0].iter_ones().collect();
+            assert_eq!(
+                stepper_hits, expected,
+                "PackRowSearchStepper mismatch for {needle:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn bypass_dominated_pack_omits_indexes_and_searches_in_one_frame_wave() {
+        use crate::payload::search::{
+            Cr01PackPlanStepper, PackRowSearchStepper, PackSearchWave, search_pack_chunks,
+            search_pack_rows,
+        };
+        use crate::sans_io::{PackOpenMachine, PackOpenStep, PackSearchMachine, PackSearchStep};
+
+        let pack_id = [0x4Bu8; 16];
+        let mut pb = ChunkPackBuilder::new(
+            pack_id,
+            PackWriteOptions {
+                codec: test_codec(),
+                zstd_level: 1,
+                enable_trigram_skip: true,
+                compress_toc_lz4: false,
+                write_threads: 1,
+                ..PackWriteOptions::default()
+            },
+        );
+
+        let short_needle = b"BYPASS_SHORT_HIT";
+        let long_needle =
+            b"LONG_NEEDLE_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz_99";
+        let absent_needle = b"ABSENT_SENTINEL_NEVER_PRESENT_IN_PACK";
+
+        let mut rng = 0x9e37_79b9_7f4a_7c15u64;
+        let mut make_chunk = |idx: usize, marker: Option<&[u8]>| -> Vec<u8> {
+            let mut buf = Vec::with_capacity(512);
+            buf.extend_from_slice(format!("chunk_{idx:04}_").as_bytes());
+            if let Some(m) = marker {
+                buf.extend_from_slice(m);
+            }
+            while buf.len() < 512 {
+                rng ^= rng << 13;
+                rng ^= rng >> 7;
+                rng ^= rng << 17;
+                buf.push(b'!' + ((rng >> 48) as u8 % 90));
+            }
+            buf
+        };
+
+        let mut rows = Vec::with_capacity(110);
+        // 10 normal indexed chunks followed by 100 bypass chunks -> bypass_raw_bytes * 2 >= raw_chunk_bytes.
+        for i in 0..10usize {
+            let marker = match i {
+                3 => Some(short_needle.as_slice()),
+                7 => Some(long_needle.as_slice()),
+                _ => None,
+            };
+            let chunk = make_chunk(i, marker);
+            let cid = pb.intern_chunk(&chunk).unwrap();
+            rows.push(crate::payload::PayloadRefRow::Chunks(vec![(0, cid)]));
+        }
+        for i in 10..110usize {
+            let marker = match i {
+                55 => Some(short_needle.as_slice()),
+                88 => Some(long_needle.as_slice()),
+                _ => None,
+            };
+            let chunk = make_chunk(i, marker);
+            let cid = pb.append_raw_bypass_with_edge(&chunk, true).unwrap();
+            rows.push(crate::payload::PayloadRefRow::Chunks(vec![(0, cid)]));
+        }
+
+        let mut pack_bytes = Vec::new();
+        pb.finish(&mut pack_bytes).unwrap();
+        let pack_data = Bytes::from(pack_bytes);
+
+        let local_reader =
+            ChunkPackReader::open(Arc::new(SliceReader::new(pack_data.to_vec()))).unwrap();
+        let ps = local_reader.postscript();
+        assert_eq!(ps.trigram_off, 0);
+        assert_eq!(ps.trigram_len, 0);
+        assert_eq!(ps.posting_len, 0);
+        assert_eq!(
+            ps.flags & (PACK_FLAG_HAS_TRIGRAM | PACK_FLAG_HAS_POSTING),
+            0
+        );
+        assert!(local_reader.read_pack_trigram_bloom().unwrap().is_none());
+        assert!(local_reader.read_posting_meta().unwrap().is_none());
+        assert!(local_reader.unindexed_frame_ids().unwrap().is_empty());
+
+        let frames_end = local_reader
+            .toc()
+            .frames
+            .iter()
+            .map(|f| f.offset + PACK_FRAME_HEADER_LEN as u64 + u64::from(f.stored_len))
+            .max()
+            .unwrap_or(PACK_HEADER_LEN as u64);
+
+        struct InstrumentedRemoteReader {
+            data: Bytes,
+            ranges: Mutex<Vec<Range<u64>>>,
+        }
+        impl RangeReader for InstrumentedRemoteReader {
+            fn file_len(&self) -> u64 {
+                self.data.len() as u64
+            }
+            fn is_remote(&self) -> bool {
+                true
+            }
+            fn read_range(&self, range: Range<u64>) -> Result<Bytes, FormatError> {
+                self.ranges.lock().unwrap().push(range.clone());
+                Ok(self.data.slice(range.start as usize..range.end as usize))
+            }
+            fn read_ranges(&self, ranges: &[Range<u64>]) -> Result<Vec<Bytes>, FormatError> {
+                let mut guard = self.ranges.lock().unwrap();
+                let mut out = Vec::with_capacity(ranges.len());
+                for r in ranges {
+                    guard.push(r.clone());
+                    out.push(self.data.slice(r.start as usize..r.end as usize));
+                }
+                Ok(out)
+            }
+        }
+
+        let rec = Arc::new(InstrumentedRemoteReader {
+            data: pack_data.clone(),
+            ranges: Mutex::new(Vec::new()),
+        });
+        // Small tail hint so frames sit outside retained_tail and must be fetched in 1 wave.
+        let rec_reader = ChunkPackReader::open_with_tail_hint(rec.clone(), Some(256)).unwrap();
+
+        let mut open_m = PackOpenMachine::new(pack_data.len() as u64, true, Some(256)).unwrap();
+        let opened = loop {
+            match open_m.poll().unwrap() {
+                PackOpenStep::NeedRange(r) => {
+                    open_m
+                        .feed(pack_data.slice(r.start as usize..r.end as usize))
+                        .unwrap();
+                }
+                PackOpenStep::Done(opened) => break opened,
+            }
+        };
+
+        let mut encoded_refs = Vec::new();
+        crate::payload::encode_payload_refs(&rows, &mut encoded_refs).unwrap();
+        let flat_refs = Arc::new(
+            crate::payload::decode_payload_refs_flat(&encoded_refs, rows.len(), 1024 * 1024)
+                .unwrap(),
+        );
+        let chunk_rows = Arc::new((0..rows.len()).collect::<Vec<usize>>());
+
+        let assert_only_frame_ranges = |ranges: &[Range<u64>], ctx: &str| {
+            assert!(!ranges.is_empty(), "{ctx}: expected non-empty frame wave");
+            for r in ranges {
+                assert!(
+                    r.start >= PACK_HEADER_LEN as u64 && r.end <= frames_end,
+                    "{ctx}: expected only frame ranges <= {frames_end}, got {r:?}"
+                );
+            }
+        };
+
+        let cases: &[(&[u8], &[u32], &[usize])] = &[
+            (short_needle.as_slice(), &[3, 55], &[3, 55]),
+            (long_needle.as_slice(), &[7, 88], &[7, 88]),
+            (absent_needle.as_slice(), &[], &[]),
+        ];
+
+        for &(needle, expected_cids, expected_rows) in cases {
+            // 1. PackSearchMachine: enters NeedFrames immediately, 0 TS03/PB02 waves, 1 frame wave.
+            let mut machine =
+                PackSearchMachine::new(&opened, None, true, needle.to_vec(), false, None, false)
+                    .unwrap();
+            assert!(
+                format!("{machine:?}").contains("NeedFrames"),
+                "PackSearchMachine must enter NeedFrames immediately when trigram_len == 0"
+            );
+            let mut m_waves = 0usize;
+            let m_out = loop {
+                match machine.poll().unwrap() {
+                    PackSearchStep::NeedRanges(ranges) => {
+                        m_waves += 1;
+                        assert_only_frame_ranges(&ranges, "PackSearchMachine");
+                        let bufs = ranges
+                            .iter()
+                            .map(|r| pack_data.slice(r.start as usize..r.end as usize))
+                            .collect();
+                        machine.feed(bufs).unwrap();
+                    }
+                    PackSearchStep::Done(out) => break out,
+                }
+            };
+            assert_eq!(m_waves, 1, "PackSearchMachine must complete in 1 wave");
+            assert_eq!(m_out.matching_chunks, expected_cids);
+
+            // 2. search_pack_chunks: 0 index GETs, exact chunk hits.
+            rec.ranges.lock().unwrap().clear();
+            let chunk_hits = search_pack_chunks(&rec_reader, needle, false).unwrap();
+            assert_only_frame_ranges(&rec.ranges.lock().unwrap(), "search_pack_chunks");
+            assert_eq!(chunk_hits, expected_cids);
+
+            // 3. search_pack_rows: 0 index GETs, exact row hits.
+            rec.ranges.lock().unwrap().clear();
+            let row_bm = search_pack_rows(&rec_reader, &rows, 0, needle, false).unwrap();
+            assert_only_frame_ranges(&rec.ranges.lock().unwrap(), "search_pack_rows");
+            let row_hits: Vec<usize> = row_bm.iter_ones().collect();
+            assert_eq!(row_hits, expected_rows);
+
+            // 4. Cr01PackPlanStepper: Done(None) immediately with 0 I/O.
+            rec.ranges.lock().unwrap().clear();
+            let mut cr01 = Cr01PackPlanStepper::new(
+                needle.to_vec(),
+                false,
+                1,
+                true,
+                rec_reader.retained_tail_start(),
+            );
+            let cr01_wave = cr01.step(&rec_reader, None).unwrap();
+            assert!(matches!(cr01_wave, PackSearchWave::Done));
+            assert!(cr01.into_result().is_none());
+            assert!(
+                rec.ranges.lock().unwrap().is_empty(),
+                "Cr01PackPlanStepper must issue 0 I/O when trigram_len == 0"
+            );
+
+            // 5. PackRowSearchStepper: 1 frame wave only, 0 index GETs, exact row hits.
+            rec.ranges.lock().unwrap().clear();
+            let mut stepper = PackRowSearchStepper::new(
+                vec![flat_refs.clone()],
+                vec![chunk_rows.clone()],
+                0,
+                needle.to_vec(),
+                false,
+                2,
+                rec_reader.is_remote(),
+                rec_reader.retained_tail_start(),
+            );
+            let mut s_waves = 0usize;
+            let mut wave = stepper.step(&rec_reader, None, None).unwrap();
+            while let PackSearchWave::NeedRanges(ranges) = wave {
+                s_waves += 1;
+                assert_only_frame_ranges(&ranges, "PackRowSearchStepper");
+                let bufs = rec_reader.read_pack_ranges_raw(&ranges).unwrap();
+                stepper.feed(bufs).unwrap();
+                wave = stepper.step(&rec_reader, None, None).unwrap();
+            }
+            assert_eq!(
+                s_waves, 1,
+                "PackRowSearchStepper must issue 1 frame wave only"
+            );
+            let stepper_hits: Vec<usize> = stepper.into_bitmaps()[0].iter_ones().collect();
+            assert_eq!(stepper_hits, expected_rows);
+        }
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn pack_toc_from_external_hint_validates_crc_and_cross_fields() {
+        let pack_id = [0x44u8; 16];
+        let opts = PackWriteOptions {
+            codec: test_codec(),
+            zstd_level: 3,
+            target_frame_raw_bytes: 1024,
+            enable_trigram_skip: false,
+            posting_granularity: PackPostingGranularity::Frame,
+            max_frame_raw_bytes_cap: None,
+            compress_toc_lz4: true,
+            write_threads: 1,
+            emit_hash_table: false,
+        };
+        let mut builder = ChunkPackBuilder::new(pack_id, opts);
+        for i in 0..8u32 {
+            let payload = format!("unindexed-chunk-{i}-{}", "x".repeat(400));
+            builder.intern_chunk(payload.as_bytes()).unwrap();
+        }
+        let mut pack_bytes = Vec::new();
+        let pstats = builder.finish(&mut pack_bytes).unwrap();
+        assert_eq!(pstats.trigram_section_bytes, 0);
+        assert_eq!(pstats.dict_section_bytes, 0);
+        assert!(pstats.inline_toc.is_some());
+
+        let hint = ExternalPackHint::from_pack_stats(&pstats);
+        let opened_pack = ChunkPackReader::open(Arc::new(SliceReader::new(pack_bytes))).unwrap();
+        let expected_toc = opened_pack.toc_arc();
+        let hydrated = PackToc::from_external_hint(pack_id, &hint)
+            .unwrap()
+            .expect("inline_toc should hydrate PackToc");
+
+        assert_eq!(hydrated.postscript, expected_toc.postscript);
+        assert_eq!(hydrated.frames, expected_toc.frames);
+        assert_eq!(hydrated.chunks, expected_toc.chunks);
+        assert_eq!(hydrated.frames_contiguous, expected_toc.frames_contiguous);
+        assert_eq!(hydrated.min_chunk_raw_len, expected_toc.min_chunk_raw_len);
+        assert_eq!(hydrated.as_ref(), expected_toc.as_ref());
+
+        // None inline_toc returns Ok(None).
+        let no_inline = ExternalPackHint {
+            inline_toc: None,
+            ..hint.clone()
+        };
+        assert!(
+            PackToc::from_external_hint(pack_id, &no_inline)
+                .unwrap()
+                .is_none()
+        );
+
+        // 1. Flipped TOC body byte -> ChecksumMismatch.
+        let mut bad_crc_bytes = hint.inline_toc.as_ref().unwrap().to_vec();
+        bad_crc_bytes[0] ^= 0x01;
+        let bad_crc_hint = ExternalPackHint {
+            inline_toc: Some(Bytes::from(bad_crc_bytes)),
+            ..hint.clone()
+        };
+        assert!(matches!(
+            PackToc::from_external_hint(pack_id, &bad_crc_hint),
+            Err(FormatError::ChecksumMismatch { .. })
+        ));
+
+        // 2. Wrong pack_id -> Corrupt.
+        assert!(matches!(
+            PackToc::from_external_hint([0x99u8; 16], &hint),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // 3. Wrong chunk_count -> Corrupt.
+        let bad_chunks_hint = ExternalPackHint {
+            chunk_count: hint.chunk_count + 1,
+            ..hint.clone()
+        };
+        assert!(matches!(
+            PackToc::from_external_hint(pack_id, &bad_chunks_hint),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // 4. Wrong has_edges -> Corrupt.
+        let bad_edges_hint = ExternalPackHint {
+            has_edges: !hint.has_edges,
+            ..hint.clone()
+        };
+        assert!(matches!(
+            PackToc::from_external_hint(pack_id, &bad_edges_hint),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // 5. Forged PACK_FLAG_HAS_TRIGRAM bit in postscript -> Corrupt.
+        let mut forged_bytes = hint.inline_toc.as_ref().unwrap().to_vec();
+        let mut forged_ps = expected_toc.postscript;
+        forged_ps.flags |= PACK_FLAG_HAS_TRIGRAM;
+        let ps_off = forged_bytes.len() - PACK_POSTSCRIPT_LEN;
+        forged_bytes[ps_off..].copy_from_slice(&forged_ps.encode());
+        let forged_hint = ExternalPackHint {
+            inline_toc: Some(Bytes::from(forged_bytes)),
+            ..hint
+        };
+        assert!(matches!(
+            PackToc::from_external_hint(pack_id, &forged_hint),
+            Err(FormatError::Corrupt { .. })
+        ));
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn pack_open_tail_hint_precedence_and_zero_filter() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::io::{SimulatedS3Config, SimulatedS3Reader};
+
+        let make_hint = |file_len: u64, tail_bytes: u64| -> ExternalPackHint {
+            let toc_stored_len = 16 * 1024u32;
+            let dict_len = 8 * 1024u32;
+            let ts03_len = (tail_bytes as u32) - toc_stored_len - dict_len;
+            ExternalPackHint {
+                file_len,
+                toc_stored_len,
+                chunk_count: 10,
+                has_edges: false,
+                dict_off: file_len - tail_bytes,
+                dict_len,
+                ts03_off: file_len - u64::from(toc_stored_len) - u64::from(ts03_len),
+                ts03_len,
+                compact_trigram_bloom: None,
+                inline_toc: None,
+            }
+        };
+
+        // 1. Remote file_len <= 1 MiB returns Some(file_len as u32) even with hint / catalog_toc_size.
+        let small_remote_len = 512 * 1024u64;
+        let small_hint = make_hint(small_remote_len, 50 * 1024);
+        assert_eq!(
+            pack_open_tail_hint(small_remote_len, true, Some(&small_hint), Some(4096)),
+            Some(small_remote_len as u32)
+        );
+        assert_eq!(
+            pack_open_tail_hint(
+                S3_CACHE_BLOCK_BYTES,
+                true,
+                Some(&make_hint(S3_CACHE_BLOCK_BYTES, 50 * 1024)),
+                Some(4096)
+            ),
+            Some(S3_CACHE_BLOCK_BYTES as u32)
+        );
+
+        // 2. Remote file_len > 1 MiB with matching ExternalPackHint (TOC+Dict+TS03 = 50 KiB < 256 KiB)
+        // returns exact Some(50 KiB) without upward clamping.
+        let medium_len = 2 * 1024 * 1024u64;
+        let matching_hint = make_hint(medium_len, 50 * 1024);
+        assert_eq!(
+            pack_open_tail_hint(medium_len, true, Some(&matching_hint), Some(4096)),
+            Some(50 * 1024)
+        );
+
+        // 3. Remote file_len > 1 MiB with mismatched hint.file_len falls back to catalog_toc_size
+        // clamped against adaptive default (384 KiB for <= 4 MiB, 256 KiB for > 4 MiB), and Some(0)
+        // falls back to adaptive default.
+        let mismatched_hint = make_hint(medium_len + 1, 50 * 1024);
+        assert_eq!(
+            pack_open_tail_hint(medium_len, true, Some(&mismatched_hint), Some(4096)),
+            Some(PACK_REMOTE_SMALL_TAIL_HINT)
+        );
+        assert_eq!(
+            pack_open_tail_hint(medium_len, true, Some(&mismatched_hint), Some(512 * 1024)),
+            Some(512 * 1024)
+        );
+        assert_eq!(
+            pack_open_tail_hint(medium_len, true, Some(&mismatched_hint), Some(0)),
+            Some(PACK_REMOTE_SMALL_TAIL_HINT)
+        );
+        assert_eq!(
+            pack_open_tail_hint(medium_len, true, None, None),
+            Some(PACK_REMOTE_SMALL_TAIL_HINT)
+        );
+
+        let large_len = 8 * 1024 * 1024u64;
+        let large_mismatched = make_hint(large_len - 1, 50 * 1024);
+        assert_eq!(
+            pack_open_tail_hint(large_len, true, Some(&large_mismatched), Some(4096)),
+            Some(PACK_DEFAULT_TAIL_HINT)
+        );
+        assert_eq!(
+            pack_open_tail_hint(large_len, true, Some(&large_mismatched), Some(512 * 1024)),
+            Some(512 * 1024)
+        );
+        assert_eq!(
+            pack_open_tail_hint(large_len, true, Some(&large_mismatched), Some(0)),
+            Some(PACK_DEFAULT_TAIL_HINT)
+        );
+
+        // 4. Local Some(0) -> None, local Some(4096) -> Some(4096).
+        assert_eq!(
+            pack_open_tail_hint(medium_len, false, Some(&matching_hint), Some(0)),
+            None
+        );
+        assert_eq!(pack_open_tail_hint(medium_len, false, None, None), None);
+        assert_eq!(
+            pack_open_tail_hint(medium_len, false, Some(&matching_hint), Some(4096)),
+            Some(4096)
+        );
+
+        // 5. ChunkPackReader::open_with_tail_hint on a <= 1 MiB remote pack caches the full pack
+        // and exposes toc_arc(); PackToc::read_from_with_hint with Some(0) on local reads in 1 read.
+        let pack_id = [0x55u8; 16];
+        let mut builder = ChunkPackBuilder::new(pack_id, PackWriteOptions::default());
+        for i in 0..8u32 {
+            let payload = format!("pack-tail-hint-chunk-{i}-{}", "z".repeat(400));
+            builder.intern_chunk(payload.as_bytes()).unwrap();
+        }
+        let mut pack_bytes = Vec::new();
+        builder.finish(&mut pack_bytes).unwrap();
+        assert!(pack_bytes.len() <= S3_CACHE_BLOCK_BYTES as usize);
+
+        struct LocalCountingReader {
+            data: Bytes,
+            reads: AtomicUsize,
+        }
+        impl RangeReader for LocalCountingReader {
+            fn file_len(&self) -> u64 {
+                self.data.len() as u64
+            }
+            fn read_range(&self, range: Range<u64>) -> Result<Bytes, FormatError> {
+                self.reads.fetch_add(1, Ordering::SeqCst);
+                Ok(self.data.slice(range.start as usize..range.end as usize))
+            }
+        }
+        let local_rr = LocalCountingReader {
+            data: Bytes::from(pack_bytes.clone()),
+            reads: AtomicUsize::new(0),
+        };
+        let (local_toc, _) = PackToc::read_from_with_hint(&local_rr, Some(0)).unwrap();
+        assert_eq!(local_toc.postscript.pack_id, pack_id);
+        assert_eq!(local_rr.reads.load(Ordering::SeqCst), 1);
+
+        let no_cache_cfg = SimulatedS3Config {
+            cache_capacity_blocks: 0,
+            ..SimulatedS3Config::default()
+        };
+        let remote_rr = Arc::new(
+            SimulatedS3Reader::from_bytes(pack_bytes, no_cache_cfg).with_remote_hint(true),
+        );
+        let hint_bytes =
+            pack_open_tail_hint(remote_rr.file_len(), remote_rr.is_remote(), None, Some(0));
+        assert_eq!(hint_bytes, Some(remote_rr.file_len() as u32));
+        let pack_reader =
+            ChunkPackReader::open_with_tail_hint(remote_rr.clone(), hint_bytes).unwrap();
+        assert_eq!(remote_rr.counters().gets, 1);
+        assert_eq!(pack_reader.toc_arc().postscript.pack_id, pack_id);
+
+        let chunks = pack_reader.read_chunks(&[0, 1]).unwrap();
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(
+            remote_rr.counters().gets,
+            1,
+            "<= 1 MiB remote pack opened with pack_open_tail_hint must serve chunks with 0 extra GETs"
+        );
     }
 }

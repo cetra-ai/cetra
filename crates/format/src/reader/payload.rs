@@ -32,10 +32,10 @@ use crate::parallel::{
     MAX_PARALLEL_THREADS, in_parallel_scope, parallel_map_in_order_static,
     parallel_map_in_order_static_with_ctx,
 };
-use crate::payload::pack::ChunkPackReader;
+use crate::payload::pack::{ChunkPackReader, PackCoalesceMode};
 use crate::payload::search::{
     MULTI_MB_PARALLEL_MIN_ROWS, NeedleMatcher, NeedleTrigramProbes, RetainedPackChunks,
-    extract_needle_trigram_probes, pack_short_circuits_all,
+    extract_needle_trigram_probes, pack_hint_short_circuits_all, pack_short_circuits_all,
     search_pack_rows_flat_multi_chunk_rows_with_threads,
 };
 use crate::payload::{
@@ -414,6 +414,7 @@ impl CetraReader {
         pre_resolved: &HashMap<([u8; 16], u32), Bytes>,
         read_block: &BlockCacheReader,
         read_threads: usize,
+        pack_mode: PackCoalesceMode,
     ) -> Result<Vec<DecodedBatch>, FormatError> {
         let proj_payload_cols = self
             .meta
@@ -484,6 +485,7 @@ impl CetraReader {
                         pre_resolved,
                         read_block,
                         threads,
+                        pack_mode,
                     )?;
                     return Ok(vec![batch]);
                 }
@@ -492,6 +494,7 @@ impl CetraReader {
                     l0_ref.map(L0PayloadSource::Full),
                     pre_resolved,
                     read_threads,
+                    pack_mode,
                 )?;
                 self.materialize_phase2_mbs(
                     rg_idx,
@@ -543,6 +546,7 @@ impl CetraReader {
                         pre_resolved,
                         read_block,
                         read_threads,
+                        pack_mode,
                     )?;
                     let mut wave_batches = self.materialize_phase2_mbs(
                         rg_idx,
@@ -1522,6 +1526,7 @@ impl CetraReader {
         pre_resolved: &HashMap<([u8; 16], u32), Bytes>,
         read_block: &BlockCacheReader,
         threads: usize,
+        pack_mode: PackCoalesceMode,
     ) -> Result<DecodedBatch, FormatError> {
         struct PreparedExternalPack {
             pack_idx: u16,
@@ -1811,7 +1816,7 @@ impl CetraReader {
         let mut compressed_pack_frames = 0usize;
         for (pidx, pack, missing_cids) in pending_ext_fetches {
             let (frame_groups, frame_bytes_list, dict) =
-                pack.prepare_and_fetch_frames(&missing_cids)?;
+                pack.prepare_and_fetch_frames_with_mode(&missing_cids, pack_mode)?;
             let pack_slot = prepared_packs.len();
             for ((fid, fcids), raw) in frame_groups.into_iter().zip(frame_bytes_list) {
                 let entry = &pack.toc().frames[fid as usize];
@@ -2716,7 +2721,7 @@ impl CetraReader {
 
         // Step 1 (Exact two-loop S3-invariant budget check + fetch):
         //   Loop 1: validate `check_chunks_budget` across ALL non-empty packs in ascending
-        //           `pack_idx` order BEFORE calling `prepare_and_fetch_frames` on any pack.
+        //           `pack_idx` order BEFORE calling `prepare_and_fetch_frames_with_mode` on any pack.
         let mut pending_ext_fetches: Vec<(u16, Arc<ChunkPackReader>, Vec<u32>)> =
             Vec::with_capacity(merged_ext_by_pack.len());
         let mut total_chunk_bytes = 0usize;
@@ -2746,7 +2751,8 @@ impl CetraReader {
         let mut stage1_tasks: Vec<TakeStage1Item> = Vec::new();
         let mut stage1_work_bytes = 0usize;
         for (pidx, pack, cids) in pending_ext_fetches {
-            let (frame_groups, frame_bytes_list, dict) = pack.prepare_and_fetch_frames(&cids)?;
+            let (frame_groups, frame_bytes_list, dict) =
+                pack.prepare_and_fetch_frames_with_mode(&cids, PackCoalesceMode::Point)?;
             let pack_slot = prepared_packs.len();
             for ((fid, fcids), raw) in frame_groups.into_iter().zip(frame_bytes_list) {
                 let entry = &pack.toc().frames[fid as usize];
@@ -3134,6 +3140,7 @@ impl CetraReader {
         l0_local: Option<L0PayloadSource<'_>>,
         pre_resolved: &HashMap<([u8; 16], u32), Bytes>,
         read_threads: usize,
+        pack_mode: PackCoalesceMode,
     ) -> Result<ResolvedChunks, FormatError> {
         if by_pack.is_empty() {
             return Ok(ResolvedChunks::empty());
@@ -3206,7 +3213,7 @@ impl CetraReader {
                     entries_by_pack.push((L0_LOCAL_PACK_IDX, pairs));
                 }
                 PackWork::External(pidx, pack, cids) => {
-                    let pairs = pack.scan_chunks_as_bytes_parallel(&cids, threads)?;
+                    let pairs = pack.scan_chunks_as_bytes_parallel(&cids, threads, pack_mode)?;
                     entries_by_pack.push((pidx, pairs));
                 }
             }
@@ -3224,6 +3231,7 @@ impl CetraReader {
         pre_resolved: &HashMap<([u8; 16], u32), Bytes>,
         read_block: &BlockCacheReader,
         read_threads: usize,
+        pack_mode: PackCoalesceMode,
     ) -> Result<ResolvedChunks, FormatError> {
         if proj_payload_cols.is_empty() {
             return Ok(ResolvedChunks::empty());
@@ -3252,6 +3260,7 @@ impl CetraReader {
             l0_local,
             pre_resolved,
             read_threads,
+            pack_mode,
         )
     }
 
@@ -3485,6 +3494,7 @@ impl CetraReader {
         &self,
         ext_by_pack: BTreeMap<u16, BTreeSet<u32>>,
         read_threads: usize,
+        pack_mode: PackCoalesceMode,
     ) -> Result<ResolvedChunks, FormatError> {
         if ext_by_pack.is_empty() {
             return Ok(ResolvedChunks::empty());
@@ -3511,7 +3521,7 @@ impl CetraReader {
         let threads = read_threads.clamp(1, MAX_PARALLEL_THREADS);
         let mut entries_by_pack = Vec::with_capacity(work_items.len());
         for (pidx, pack, cids) in work_items {
-            let pairs = pack.scan_chunks_as_bytes_parallel(&cids, threads)?;
+            let pairs = pack.scan_chunks_as_bytes_parallel(&cids, threads, pack_mode)?;
             entries_by_pack.push((pidx, pairs));
         }
         Ok(ResolvedChunks::from_pack_entries(entries_by_pack))
@@ -3642,30 +3652,34 @@ impl CetraReader {
                 .ok_or(FormatError::Corrupt {
                     reason: "payload ref pack_idx out of bounds",
                 })?;
+            if let Some(hint) = self.meta.schema_meta.pack_hints.get(pack_idx as usize)
+                && pack_hint_short_circuits_all(hint, needle, case_insensitive)
+            {
+                let pack_chunk_count = hint.chunk_count as usize;
+                let no_edges = !hint.has_edges;
+                for (m, (refs, _)) in mb_inputs.iter().enumerate() {
+                    validate_pack_refs_against_bounds(
+                        refs,
+                        &active_chunk_rows[m],
+                        pack_idx,
+                        pack_chunk_count,
+                        no_edges,
+                    )?;
+                }
+                continue;
+            }
             let pack = self.resolve_pack(pack_id)?;
             if pack_short_circuits_all(&pack, needle, case_insensitive)? {
                 let pack_chunk_count = pack.toc().chunks.len();
                 let no_edges = pack.postscript().edge_table_len == 0;
                 for (m, (refs, _)) in mb_inputs.iter().enumerate() {
-                    for &r in active_chunk_rows[m].iter() {
-                        let (ps, cs) = refs.chunk_refs(r);
-                        let mut pack_refs = 0usize;
-                        for (&p, &cid) in ps.iter().zip(cs.iter()) {
-                            if p == pack_idx {
-                                if (cid as usize) >= pack_chunk_count {
-                                    return Err(FormatError::Corrupt {
-                                        reason: "payload ref chunk_id out of pack bounds",
-                                    });
-                                }
-                                pack_refs += 1;
-                                if no_edges && pack_refs > 1 {
-                                    return Err(FormatError::Corrupt {
-                                        reason: "multi-chunk row references pack without edge table",
-                                    });
-                                }
-                            }
-                        }
-                    }
+                    validate_pack_refs_against_bounds(
+                        refs,
+                        &active_chunk_rows[m],
+                        pack_idx,
+                        pack_chunk_count,
+                        no_edges,
+                    )?;
                 }
                 continue;
             }
@@ -3728,6 +3742,35 @@ impl CetraReader {
 
         Ok(results)
     }
+}
+
+pub(crate) fn validate_pack_refs_against_bounds(
+    refs: &FlatPayloadRefs,
+    rows: &[usize],
+    pack_idx: u16,
+    pack_chunk_count: usize,
+    no_edges: bool,
+) -> Result<(), FormatError> {
+    for &r in rows {
+        let (ps, cs) = refs.chunk_refs(r);
+        let mut pack_refs = 0usize;
+        for (&p, &cid) in ps.iter().zip(cs.iter()) {
+            if p == pack_idx {
+                if (cid as usize) >= pack_chunk_count {
+                    return Err(FormatError::Corrupt {
+                        reason: "payload ref chunk_id out of pack bounds",
+                    });
+                }
+                pack_refs += 1;
+                if no_edges && pack_refs > 1 {
+                    return Err(FormatError::Corrupt {
+                        reason: "multi-chunk row references pack without edge table",
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn scan_mb_pass1(

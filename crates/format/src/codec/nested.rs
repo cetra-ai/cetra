@@ -45,7 +45,8 @@ use crate::codec::numeric::write_optional_nulls;
 use crate::codec::numeric::{
     PlainSubchunkedView, decode_const_block, decode_const_block_with_len, decode_inner_data,
     decode_plain_map_keys_only, decode_plain_map_selected, decode_plain_varlen_selected,
-    decode_rle_block, read_optional_nulls, read_u32_le_at, validate_plain_offsets_raw,
+    decode_rle_block, decode_sparse_block, read_optional_nulls, read_u32_le_at,
+    validate_plain_offsets_raw,
 };
 #[cfg(feature = "write")]
 use crate::codec::preferred_block_codec;
@@ -3498,11 +3499,15 @@ fn validate_list_child_header(
                 )
                 | (Encoding::StructEncoded, PhysicalType::Struct(_))
                 | (
-                    Encoding::BitpackBool | Encoding::Plain | Encoding::Rle,
+                    Encoding::BitpackBool | Encoding::Plain | Encoding::Rle | Encoding::Sparse,
                     PhysicalType::Bool
                 )
                 | (
-                    Encoding::Plain | Encoding::ForBitpack | Encoding::DeltaBitpack | Encoding::Rle,
+                    Encoding::Plain
+                        | Encoding::ForBitpack
+                        | Encoding::DeltaBitpack
+                        | Encoding::Rle
+                        | Encoding::Sparse,
                     PhysicalType::Int8
                         | PhysicalType::Int16
                         | PhysicalType::Int32
@@ -3519,21 +3524,21 @@ fn validate_list_child_header(
                         | PhysicalType::Duration(_)
                 )
                 | (
-                    Encoding::Plain | Encoding::ForBitpack | Encoding::Rle,
+                    Encoding::Plain | Encoding::ForBitpack | Encoding::Rle | Encoding::Sparse,
                     PhysicalType::Decimal128 { .. },
                 )
                 | (
-                    Encoding::Plain | Encoding::Alp | Encoding::Rle,
+                    Encoding::Plain | Encoding::Alp | Encoding::Rle | Encoding::Sparse,
                     PhysicalType::Float64
                 )
                 | (
-                    Encoding::Plain | Encoding::Fsst | Encoding::Rle,
+                    Encoding::Plain | Encoding::Fsst | Encoding::Rle | Encoding::Sparse,
                     PhysicalType::Utf8 | PhysicalType::Binary,
                 )
+                | (Encoding::Plain | Encoding::Rle, PhysicalType::Null)
                 | (
-                    Encoding::Plain | Encoding::Rle,
-                    PhysicalType::Null
-                        | PhysicalType::Float16
+                    Encoding::Plain | Encoding::Rle | Encoding::Sparse,
+                    PhysicalType::Float16
                         | PhysicalType::Float32
                         | PhysicalType::Decimal256 { .. }
                         | PhysicalType::Interval
@@ -3541,8 +3546,10 @@ fn validate_list_child_header(
         )
         || matches!(
             (child_enc, inner),
-            (Encoding::Plain | Encoding::Rle, PhysicalType::FixedSizeBinary(w))
-                if (1..=MAX_FIXED_BINARY_WIDTH).contains(w)
+            (
+                Encoding::Plain | Encoding::Rle | Encoding::Sparse,
+                PhysicalType::FixedSizeBinary(w)
+            ) if (1..=MAX_FIXED_BINARY_WIDTH).contains(w)
         );
     if !valid {
         return Err(FormatError::Corrupt {
@@ -5279,6 +5286,22 @@ fn decode_child_column(
                     budget,
                     logical,
                     "Rle child logical size exceeds MAX_BLOCK_RAW_BYTES",
+                )?;
+                return Ok(col);
+            }
+            if enc == Encoding::Sparse {
+                if let Some(min_logical) = logical_const_value_bytes(dt, 0, len)
+                    && min_logical > *budget
+                {
+                    return Err(FormatError::BoundsExceeded {
+                        reason: "nested child exceeds MAX_BLOCK_RAW_BYTES",
+                    });
+                }
+                let col = decode_sparse_block(body, len, flags, dt)?;
+                debit_budget(
+                    budget,
+                    col.memory_bytes(),
+                    "Sparse child logical size exceeds MAX_BLOCK_RAW_BYTES",
                 )?;
                 return Ok(col);
             }
@@ -7462,16 +7485,24 @@ mod tests {
         };
         let mut crafted = hdr.encode().to_vec();
         let core_offset = crafted.len() as u64;
-        id_b0.offset = crafted.len() as u64;
-        crafted.extend_from_slice(&id_f0);
-        id_b1.offset = crafted.len() as u64;
-        crafted.extend_from_slice(&id_f1);
-        id_b2.offset = crafted.len() as u64;
-        crafted.extend_from_slice(&id_f2);
+        if id_b0.stored_len > 0 {
+            id_b0.offset = crafted.len() as u64;
+            crafted.extend_from_slice(&id_f0);
+        }
+        if id_b1.stored_len > 0 {
+            id_b1.offset = crafted.len() as u64;
+            crafted.extend_from_slice(&id_f1);
+        }
+        if id_b2.stored_len > 0 {
+            id_b2.offset = crafted.len() as u64;
+            crafted.extend_from_slice(&id_f2);
+        }
         let core_len = (crafted.len() as u64 - core_offset) as u32;
         let wide_offset = crafted.len() as u64;
-        emb_b2.offset = crafted.len() as u64;
-        crafted.extend_from_slice(&emb_f2);
+        if emb_b2.stored_len > 0 {
+            emb_b2.offset = crafted.len() as u64;
+            crafted.extend_from_slice(&emb_f2);
+        }
         let wide_len = (crafted.len() as u64 - wide_offset) as u32;
 
         let schema_meta = FileSchemaMeta {
@@ -7484,6 +7515,7 @@ mod tests {
             pack_paths: Vec::new(),
             arrow_schema_ipc: None,
             shredded_structs: Vec::new(),
+            pack_hints: Vec::new(),
         };
         let sb = encode_schema(&schema_meta).unwrap();
         let cd0 = crate::format::ColumnDirEntry {
@@ -7528,6 +7560,8 @@ mod tests {
             l0_payload_offset: 0,
             l0_payload_len: 0,
             rg_flags: 0,
+            l0_dir_len: 0,
+            pack_mask: 0,
         };
 
         let mut hot_tail = Vec::new();
@@ -7538,11 +7572,12 @@ mod tests {
         hot_tail.extend_from_slice(&cd0.encode());
         hot_tail.extend_from_slice(&cd1.encode());
         let rg_dir_off = hot_tail.len() as u32;
-        hot_tail.extend_from_slice(&rg.encode());
+        hot_tail.extend_from_slice(&crate::format::encode_rg_dir_soa(&[rg]).unwrap());
         let block_dir_off = hot_tail.len() as u32;
-        for b in [&id_b0, &id_b1, &id_b2, &emb_b0, &emb_b1, &emb_b2] {
-            hot_tail.extend_from_slice(&b.encode());
-        }
+        hot_tail.extend_from_slice(
+            &crate::format::encode_block_dir_soa(&[id_b0, id_b1, id_b2, emb_b0, emb_b1, emb_b2])
+                .unwrap(),
+        );
         let hot_tail_raw_len = hot_tail.len() as u32;
         let hot_tail_len = hot_tail_raw_len + crate::format::POSTSCRIPT_LEN as u32;
         let hot_tail_crc32c = crc32c::crc32c(&hot_tail);

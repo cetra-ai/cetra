@@ -5,7 +5,11 @@ use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 
+use bytes::Bytes;
+
 use crate::FormatError;
+use crate::simd::bitpack::{zigzag_decode_i64, zigzag_encode_i64};
+use crate::simd::trigram::{MIN_TRIGRAM_BLOOM_BYTES, TrigramBloom};
 use crate::types::{
     FormatField, FormatSchema, MAX_FIXED_BINARY_WIDTH, MAX_FIXED_LIST_LEN, MAX_TZ_BYTES,
     PhysicalType, TimeUnit,
@@ -44,9 +48,10 @@ pub const POSTING_BUCKET_MAGIC: [u8; 4] = *b"PB02";
 pub const FORMAT_VERSION: u16 = 1;
 /// Checksum algorithm identifier: CRC-32C.
 pub const CHECKSUM_ALG_CRC32C: u8 = 1;
-/// Default tail fetch size (192 KiB) for 1-GET cold open covering wide-schema Hot Tails
-/// (~170 KiB) while staying inside the final 1 MiB ReadCache block on typical tail remainders;
-/// Hot Tail remains hard-capped at `1 MiB`.
+/// Default tail fetch size (192 KiB) for 1-GET cold open covering SoA+Zstd Hot Tails and
+/// inline `CR01` headers (including wide schemas and multi-RG spans/scores up to ~181 KiB)
+/// while staying inside the final 1 MiB ReadCache block on typical tail remainders; Hot Tail
+/// remains hard-capped at `1 MiB`.
 pub const DEFAULT_TAIL_HINT: u32 = 192 * 1024;
 
 /// Target rows per PAX Row Group.
@@ -68,12 +73,18 @@ pub const PACK_HEADER_LEN: usize = 48;
 pub const PACK_POSTSCRIPT_LEN: usize = 112;
 /// Exact serialized byte length of [`ColumnDirEntry`].
 pub const COLUMN_DIR_ENTRY_LEN: usize = 56;
-/// Exact serialized byte length of [`RowGroupEntry`].
-pub const ROW_GROUP_ENTRY_LEN: usize = 48;
-/// Exact serialized byte length of [`BlockEntry`].
-pub const BLOCK_ENTRY_LEN: usize = 64;
-/// Exact serialized byte length of [`FrameEntry`].
-pub const FRAME_ENTRY_LEN: usize = 40;
+/// Byte length of the `body_len: u32 LE` framing header on SoA directories.
+const SOA_DIR_HEADER_LEN: usize = 4;
+/// Minimum serialized byte length per entry in an SoA row-group directory (11 mandatory varints).
+const SOA_RG_DIR_MIN_ENTRY_BYTES: usize = 11;
+/// Minimum serialized byte length per entry in an SoA block directory (5 varints + 6 `u8` cols).
+const SOA_BLOCK_DIR_MIN_ENTRY_BYTES: usize = 11;
+/// Minimum serialized bytes per `FrameEntry` in the SoA Pack TOC:
+/// 10 varint/u8 streams (min 1 byte each) + 4-byte `crc32c` = 14 bytes.
+pub const SOA_FRAME_ENTRY_MIN_BYTES: usize = 14;
+/// Minimum serialized bytes per `ChunkLoc` in the SoA Pack TOC:
+/// 3 varint streams (`frame_id`, `raw_len`, `offset_in_frame`, min 1 byte each) = 3 bytes.
+pub const SOA_CHUNK_LOC_MIN_BYTES: usize = 3;
 /// Exact serialized byte length of [`ChunkLoc`].
 pub const CHUNK_LOC_LEN: usize = 12;
 /// Exact serialized byte length of [`LazyIndexEntry`].
@@ -105,6 +116,25 @@ pub const FLAG_HAS_PACK_PATHS: u16 = 0x0080;
 pub const FLAG_HAS_ARROW_SCHEMA: u16 = 0x0100;
 /// File contains shredded `Struct` / `List<...<Struct>>` physical child columns.
 pub const FLAG_HAS_SHREDDED_STRUCTS: u16 = 0x0200;
+/// Hot Tail body is Zstd compressed.
+pub const FLAG_HOT_TAIL_ZSTD: u16 = 0x0400;
+/// File carries optional 1:1 external `.ctpk` trailer hints + compact trigram filter parallel to `pack_ids`.
+pub const FLAG_HAS_PACK_HINTS: u16 = 0x0800;
+/// Maximum byte size of an optional folded pack trigram bloom embedded in [`ExternalPackHint`].
+pub const MAX_PACK_HINT_BLOOM_BYTES: usize = 4 * 1024;
+/// Maximum `.ctpk` stored TOC + postscript size (`32 KiB`) that may be inlined inside an
+/// [`ExternalPackHint`] (only when `ts03_len == 0 && dict_len == 0`).
+pub const MAX_PACK_HINT_INLINE_TOC_BYTES: usize = 32 * 1024;
+/// Maximum compressed `.cetra` Hot Tail size (`160 KiB`) when inlining `.ctpk` TOCs in
+/// [`ExternalPackHint`], keeping cold open strictly within `DEFAULT_TAIL_HINT` (`192 KiB`).
+#[cfg(feature = "write")]
+pub(crate) const MAX_HOT_TAIL_WITH_INLINE_TOC_BYTES: usize = 160 * 1024;
+/// Bitmask in [`ExternalPackHint`] serialized `flags` byte: pack has a non-empty `EdgeTable`.
+const PACK_HINT_FLAG_HAS_EDGES: u8 = 0x01;
+/// Bitmask in [`ExternalPackHint`] serialized `flags` byte: entry carries an inlined `.ctpk` TOC + postscript.
+const PACK_HINT_FLAG_HAS_INLINE_TOC: u8 = 0x02;
+/// Fixed serialized header bytes per [`ExternalPackHint`] entry before optional bloom bytes.
+const PACK_HINT_FIXED_LEN: usize = 43;
 /// Mask of all recognized `.cetra` file flags in v1.
 pub const KNOWN_FILE_FLAGS: u16 = FLAG_ENCRYPTED
     | FLAG_L1_COMPACT
@@ -115,7 +145,9 @@ pub const KNOWN_FILE_FLAGS: u16 = FLAG_ENCRYPTED
     | FLAG_EMBEDDED_PACK
     | FLAG_HAS_PACK_PATHS
     | FLAG_HAS_ARROW_SCHEMA
-    | FLAG_HAS_SHREDDED_STRUCTS;
+    | FLAG_HAS_SHREDDED_STRUCTS
+    | FLAG_HOT_TAIL_ZSTD
+    | FLAG_HAS_PACK_HINTS;
 /// Static `.cetra` file flags known before streaming starts (mirrored in [`FileHeader::flags`]).
 pub const STATIC_FILE_FLAGS: u16 = FLAG_ENCRYPTED | FLAG_L1_COMPACT;
 /// Dynamic `.cetra` file flags finalized at EOF (present only in [`Postscript::flags`]).
@@ -126,19 +158,21 @@ pub const DYNAMIC_FILE_FLAGS: u16 = FLAG_HAS_PACK_REFS
     | FLAG_EMBEDDED_PACK
     | FLAG_HAS_PACK_PATHS
     | FLAG_HAS_ARROW_SCHEMA
-    | FLAG_HAS_SHREDDED_STRUCTS;
+    | FLAG_HAS_SHREDDED_STRUCTS
+    | FLAG_HOT_TAIL_ZSTD
+    | FLAG_HAS_PACK_HINTS;
 
 // --- Pack flags ---
 
 /// Pack AEAD encryption envelope present.
 pub const PACK_FLAG_ENCRYPTED: u16 = 0x0001;
-/// Pack TOC body is raw-block LZ4 compressed.
+/// Pack TOC body is raw-block LZ4 compressed (SoA Pack TOC).
 pub const PACK_FLAG_TOC_LZ4: u16 = 0x0002;
 /// Pack contains a trigram skip section.
 pub const PACK_FLAG_HAS_TRIGRAM: u16 = 0x0004;
 /// Pack contains a trained dictionary section.
 pub const PACK_FLAG_HAS_DICT: u16 = 0x0008;
-/// Pack TOC body uses Zstd compression with delta-encoded `ChunkLoc` offsets.
+/// Pack TOC body is Zstd compressed (SoA Pack TOC).
 pub const PACK_FLAG_TOC_ZSTD: u16 = 0x0010;
 /// Pack contains a `PB02` trigram posting index section.
 pub const PACK_FLAG_HAS_POSTING: u16 = 0x0020;
@@ -355,7 +389,7 @@ impl Codec {
     }
 }
 
-/// Column mini-block encoding identifier (`0..=16`).
+/// Column mini-block encoding identifier (`0..=17`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum Encoding {
@@ -393,6 +427,8 @@ pub enum Encoding {
     StructEncoded = 15,
     /// Shredded `List<...<Struct>>` multi-layer lengths and validity header.
     ShreddedListHeader = 16,
+    /// Sparse nullable scalar encoding (delta-bitpacked non-null indices + dense values).
+    Sparse = 17,
 }
 
 impl Encoding {
@@ -416,6 +452,7 @@ impl Encoding {
             14 => Ok(Self::MapEncoded),
             15 => Ok(Self::StructEncoded),
             16 => Ok(Self::ShreddedListHeader),
+            17 => Ok(Self::Sparse),
             _ => Err(FormatError::Corrupt {
                 reason: "unknown column encoding",
             }),
@@ -745,13 +782,21 @@ impl Postscript {
                 reason: "hot tail exceeds MAX_HOT_TAIL_BYTES",
             });
         }
+        let hot_lz4 = (flags & FLAG_HOT_TAIL_LZ4) != 0;
+        let hot_zstd = (flags & FLAG_HOT_TAIL_ZSTD) != 0;
+        if hot_lz4 && hot_zstd {
+            return Err(FormatError::Corrupt {
+                reason: "hot tail cannot set both LZ4 and Zstd flags",
+            });
+        }
+        let hot_compressed = hot_lz4 || hot_zstd;
         let stored_body_len = (hot_tail_len as usize) - POSTSCRIPT_LEN;
-        if flags & FLAG_HOT_TAIL_LZ4 == 0 && (hot_tail_raw_len as usize) != stored_body_len {
+        if !hot_compressed && (hot_tail_raw_len as usize) != stored_body_len {
             return Err(FormatError::Corrupt {
                 reason: "uncompressed hot_tail_raw_len mismatch",
             });
         }
-        if flags & FLAG_HOT_TAIL_LZ4 != 0 {
+        if hot_compressed {
             check_decompress_bounds(
                 hot_tail_raw_len as usize,
                 stored_body_len,
@@ -831,18 +876,20 @@ impl Postscript {
                 reason: "column directory byte length overflow",
             })?;
         check_range_usize(col_dir_off as usize, col_dir_bytes, raw_limit)?;
-        let rg_dir_bytes = (num_row_groups as usize)
-            .checked_mul(ROW_GROUP_ENTRY_LEN)
+        let min_rg_dir_bytes = (num_row_groups as usize)
+            .checked_mul(SOA_RG_DIR_MIN_ENTRY_BYTES)
+            .and_then(|n| n.checked_add(SOA_DIR_HEADER_LEN))
             .ok_or(FormatError::BoundsExceeded {
                 reason: "row group directory byte length overflow",
             })?;
-        check_range_usize(rg_dir_off as usize, rg_dir_bytes, raw_limit)?;
-        let block_dir_bytes = (total_blocks as usize).checked_mul(BLOCK_ENTRY_LEN).ok_or(
-            FormatError::BoundsExceeded {
+        check_range_usize(rg_dir_off as usize, min_rg_dir_bytes, raw_limit)?;
+        let min_block_dir_bytes = (total_blocks as usize)
+            .checked_mul(SOA_BLOCK_DIR_MIN_ENTRY_BYTES)
+            .and_then(|n| n.checked_add(SOA_DIR_HEADER_LEN))
+            .ok_or(FormatError::BoundsExceeded {
                 reason: "block directory byte length overflow",
-            },
-        )?;
-        check_range_usize(block_dir_off as usize, block_dir_bytes, raw_limit)?;
+            })?;
+        check_range_usize(block_dir_off as usize, min_block_dir_bytes, raw_limit)?;
 
         if (hot_bloom_len as usize) > MAX_BLOOM_BYTES {
             return Err(FormatError::BoundsExceeded {
@@ -1171,25 +1218,31 @@ impl PackPostscript {
             });
         }
 
-        let frames_bytes = (frame_count as usize).checked_mul(FRAME_ENTRY_LEN).ok_or(
-            FormatError::BoundsExceeded {
+        let min_frames_bytes = (frame_count as usize)
+            .checked_mul(SOA_FRAME_ENTRY_MIN_BYTES)
+            .ok_or(FormatError::BoundsExceeded {
                 reason: "pack frame table size overflow",
-            },
-        )?;
-        let chunks_bytes = (chunk_count as usize).checked_mul(CHUNK_LOC_LEN).ok_or(
-            FormatError::BoundsExceeded {
+            })?;
+        let min_chunks_bytes = (chunk_count as usize)
+            .checked_mul(SOA_CHUNK_LOC_MIN_BYTES)
+            .ok_or(FormatError::BoundsExceeded {
                 reason: "pack chunk table size overflow",
-            },
-        )?;
-        let expected_toc_raw =
-            frames_bytes
-                .checked_add(chunks_bytes)
+            })?;
+        let min_toc_raw =
+            min_frames_bytes
+                .checked_add(min_chunks_bytes)
                 .ok_or(FormatError::BoundsExceeded {
                     reason: "pack TOC total size overflow",
                 })?;
-        if (toc_raw_len as usize) != expected_toc_raw {
+        if frame_count == 0 && chunk_count == 0 {
+            if toc_raw_len != 0 {
+                return Err(FormatError::Corrupt {
+                    reason: "non-empty pack TOC for empty pack",
+                });
+            }
+        } else if (toc_raw_len as usize) < min_toc_raw {
             return Err(FormatError::Corrupt {
-                reason: "pack toc_raw_len does not match frame_count and chunk_count",
+                reason: "pack toc_raw_len smaller than minimum SoA size",
             });
         }
 
@@ -1393,7 +1446,7 @@ impl ColumnDirEntry {
     }
 }
 
-/// 48-byte Row-Group Directory Entry.
+/// Row-Group Directory Entry (stored as columnar SoA in Hot Tail).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RowGroupEntry {
     /// Starting global row index in file.
@@ -1414,73 +1467,28 @@ pub struct RowGroupEntry {
     pub l0_payload_len: u32,
     /// Row-group flags (`0` in v1).
     pub rg_flags: u32,
+    /// Exact byte length of the L0P2 directory prefix (`16 + frames*16 + chunks*12`,
+    /// equal to `L0PayloadDir`'s `frame_blooms_off`) when `l0_payload_len > 0`, else `0`.
+    pub l0_dir_len: u32,
+    /// Bitmask of external `pack_idx` values referenced by this RG:
+    /// bits `0..63` correspond to `pack_idx 0..63`; bit `63` is the conservative overflow
+    /// sentinel set whenever any referenced `pack_idx >= 63` (or `u64::MAX` when unknown).
+    pub pack_mask: u64,
 }
 
 impl RowGroupEntry {
-    /// Encodes a 48-byte [`RowGroupEntry`].
-    pub fn encode(&self) -> [u8; ROW_GROUP_ENTRY_LEN] {
-        let mut buf = [0u8; ROW_GROUP_ENTRY_LEN];
-        buf[0..4].copy_from_slice(&self.first_row.to_le_bytes());
-        buf[4..8].copy_from_slice(&self.row_count.to_le_bytes());
-        buf[8..16].copy_from_slice(&self.core_offset.to_le_bytes());
-        buf[16..20].copy_from_slice(&self.core_len.to_le_bytes());
-        buf[20..24].copy_from_slice(&self.wide_len.to_le_bytes());
-        buf[24..32].copy_from_slice(&self.wide_offset.to_le_bytes());
-        buf[32..40].copy_from_slice(&self.l0_payload_offset.to_le_bytes());
-        buf[40..44].copy_from_slice(&self.l0_payload_len.to_le_bytes());
-        buf[44..48].copy_from_slice(&self.rg_flags.to_le_bytes());
-        buf
-    }
-
-    /// Decodes a 48-byte [`RowGroupEntry`].
-    pub fn decode(buf: &[u8]) -> Result<Self, FormatError> {
-        if buf.len() != ROW_GROUP_ENTRY_LEN {
-            return Err(FormatError::Corrupt {
-                reason: "invalid row group directory entry length",
-            });
+    /// Returns `true` if this row group may reference external pack `pack_idx`.
+    #[inline]
+    pub fn may_ref_pack(&self, pack_idx: usize) -> bool {
+        if pack_idx < 63 {
+            (self.pack_mask & (1u64 << pack_idx)) != 0
+        } else {
+            (self.pack_mask & (1u64 << 63)) != 0
         }
-        let row_count = read_u32_le(buf, 4);
-        if (row_count as usize) > MAX_ROW_GROUP_SIZE {
-            return Err(FormatError::BoundsExceeded {
-                reason: "row group row_count exceeds MAX_ROW_GROUP_SIZE",
-            });
-        }
-        let core_offset = read_u64_le(buf, 8);
-        let core_len = read_u32_le(buf, 16);
-        let wide_len = read_u32_le(buf, 20);
-        let wide_offset = read_u64_le(buf, 24);
-        let expected_wide_offset =
-            core_offset
-                .checked_add(u64::from(core_len))
-                .ok_or(FormatError::BoundsExceeded {
-                    reason: "row group core_offset + core_len overflow",
-                })?;
-        if wide_offset != expected_wide_offset {
-            return Err(FormatError::Corrupt {
-                reason: "row group wide_offset not contiguous with core_offset + core_len",
-            });
-        }
-        let rg_flags = read_u32_le(buf, 44);
-        if rg_flags != 0 {
-            return Err(FormatError::Corrupt {
-                reason: "non-zero row group flags",
-            });
-        }
-        Ok(Self {
-            first_row: read_u32_le(buf, 0),
-            row_count,
-            core_offset,
-            core_len,
-            wide_len,
-            wide_offset,
-            l0_payload_offset: read_u64_le(buf, 32),
-            l0_payload_len: read_u32_le(buf, 40),
-            rg_flags,
-        })
     }
 }
 
-/// 64-byte Mini-Block Directory Entry (including inline 16-byte min/max zone map).
+/// Mini-Block Directory Entry (including inline 16-byte min/max zone map).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct BlockEntry {
     /// Starting row index relative to the file.
@@ -1535,121 +1543,6 @@ impl fmt::Debug for BlockEntry {
 }
 
 impl BlockEntry {
-    /// Encodes a 64-byte [`BlockEntry`].
-    pub fn encode(&self) -> [u8; BLOCK_ENTRY_LEN] {
-        let mut buf = [0u8; BLOCK_ENTRY_LEN];
-        buf[0..4].copy_from_slice(&self.first_row.to_le_bytes());
-        buf[4..6].copy_from_slice(&self.row_count.to_le_bytes());
-        buf[6..8].copy_from_slice(&self.null_count.to_le_bytes());
-        buf[8..16].copy_from_slice(&self.offset.to_le_bytes());
-        buf[16..20].copy_from_slice(&self.stored_len.to_le_bytes());
-        buf[20..24].copy_from_slice(&self.raw_len.to_le_bytes());
-        buf[24] = self.encoding as u8;
-        buf[25] = self.codec as u8;
-        buf[26] = self.block_flags;
-        buf[27] = self.min_inline_len;
-        buf[28] = self.max_inline_len;
-        buf[29] = self.ext_flags;
-        buf[30..32].copy_from_slice(&self.reserved);
-        buf[32..48].copy_from_slice(&self.min_inline);
-        buf[48..64].copy_from_slice(&self.max_inline);
-        buf
-    }
-
-    /// Decodes a 64-byte [`BlockEntry`].
-    pub fn decode(buf: &[u8]) -> Result<Self, FormatError> {
-        if buf.len() != BLOCK_ENTRY_LEN {
-            return Err(FormatError::Corrupt {
-                reason: "invalid block directory entry length",
-            });
-        }
-        let row_count = read_u16_le(buf, 4);
-        let null_count = read_u16_le(buf, 6);
-        if null_count > row_count {
-            return Err(FormatError::Corrupt {
-                reason: "mini-block null_count exceeds row_count",
-            });
-        }
-        let stored_len = read_u32_le(buf, 16);
-        if (stored_len as usize) > MAX_BLOCK_RAW_BYTES + 1024 {
-            return Err(FormatError::BoundsExceeded {
-                reason: "mini-block stored_len exceeds MAX_BLOCK_RAW_BYTES + 1024",
-            });
-        }
-        let raw_len = read_u32_le(buf, 20);
-        if (raw_len as usize) > MAX_BLOCK_RAW_BYTES {
-            return Err(FormatError::BoundsExceeded {
-                reason: "mini-block raw_len exceeds MAX_BLOCK_RAW_BYTES",
-            });
-        }
-        let encoding = Encoding::from_u8(buf[24])?;
-        let codec = Codec::from_u8(buf[25])?;
-        let block_flags = buf[26];
-        // All 8 bits of `block_flags` are currently allocated in `KNOWN_BLOCK_FLAGS` (0xFF).
-        let _ = KNOWN_BLOCK_FLAGS;
-        if (block_flags & BLOCK_FLAG_FSST_SUBCHUNKED) != 0 && encoding != Encoding::Fsst {
-            return Err(FormatError::Corrupt {
-                reason: "BLOCK_FLAG_FSST_SUBCHUNKED set on non-Fsst encoding",
-            });
-        }
-        if (block_flags & BLOCK_FLAG_PLAIN_SUBCHUNKED) != 0
-            && (encoding != Encoding::Plain || codec != Codec::None)
-        {
-            return Err(FormatError::Corrupt {
-                reason: "BLOCK_FLAG_PLAIN_SUBCHUNKED requires Plain encoding with Codec::None",
-            });
-        }
-        if (block_flags & BLOCK_FLAG_NO_INLINE_PAYLOADS) != 0 && encoding != Encoding::PayloadRefs {
-            return Err(FormatError::Corrupt {
-                reason: "BLOCK_FLAG_NO_INLINE_PAYLOADS set on non-PayloadRefs encoding",
-            });
-        }
-        let min_inline_len = buf[27];
-        let max_inline_len = buf[28];
-        if min_inline_len > 16 || max_inline_len > 16 {
-            return Err(FormatError::Corrupt {
-                reason: "inline zone-map length exceeds 16 bytes",
-            });
-        }
-        let ext_flags = buf[29];
-        if (ext_flags & !KNOWN_BLOCK_EXT_FLAGS) != 0 {
-            return Err(FormatError::Corrupt {
-                reason: "unknown ext_flags in block directory entry",
-            });
-        }
-        let mut reserved = [0u8; 2];
-        reserved.copy_from_slice(&buf[30..32]);
-        if reserved != [0; 2] {
-            return Err(FormatError::Corrupt {
-                reason: "non-zero reserved bytes in block directory entry",
-            });
-        }
-        let mut min_inline = [0u8; 16];
-        min_inline.copy_from_slice(&buf[32..48]);
-        let mut max_inline = [0u8; 16];
-        max_inline.copy_from_slice(&buf[48..64]);
-
-        let entry = Self {
-            first_row: read_u32_le(buf, 0),
-            row_count,
-            null_count,
-            offset: read_u64_le(buf, 8),
-            stored_len,
-            raw_len,
-            encoding,
-            codec,
-            block_flags,
-            min_inline_len,
-            max_inline_len,
-            ext_flags,
-            reserved,
-            min_inline,
-            max_inline,
-        };
-        entry.payload_split_inline_prefix_len()?;
-        Ok(entry)
-    }
-
     /// Returns the framed byte prefix length for a `PAYLOAD_REFS_MODE_SPLIT_INLINE` block,
     /// or `None` if this block is not a split-inline `PayloadRefs` block.
     pub(crate) fn payload_split_inline_prefix_len(&self) -> Result<Option<u32>, FormatError> {
@@ -1682,7 +1575,664 @@ impl BlockEntry {
     }
 }
 
-/// 40-byte `.ctpk` Pack Frame Directory Entry.
+fn write_varint_u64(buf: &mut Vec<u8>, mut v: u64) {
+    while v >= 0x80 {
+        buf.push((v as u8) | 0x80);
+        v >>= 7;
+    }
+    buf.push(v as u8);
+}
+
+fn write_varint_u32(buf: &mut Vec<u8>, v: u32) {
+    write_varint_u64(buf, u64::from(v));
+}
+
+fn read_varint_u64(buf: &[u8], pos: &mut usize) -> Result<u64, FormatError> {
+    let mut res: u64 = 0;
+    let mut shift: u32 = 0;
+    for _ in 0..10 {
+        let &b = buf.get(*pos).ok_or(FormatError::Corrupt {
+            reason: "truncated varint in SoA directory",
+        })?;
+        *pos += 1;
+        let low = u64::from(b & 0x7F);
+        if shift == 63 && low > 1 {
+            return Err(FormatError::Corrupt {
+                reason: "varint overflow in SoA directory",
+            });
+        }
+        res |= low << shift;
+        if b & 0x80 == 0 {
+            return Ok(res);
+        }
+        shift += 7;
+    }
+    Err(FormatError::Corrupt {
+        reason: "overlong varint in SoA directory",
+    })
+}
+
+fn read_varint_u32(buf: &[u8], pos: &mut usize) -> Result<u32, FormatError> {
+    let v = read_varint_u64(buf, pos)?;
+    u32::try_from(v).map_err(|_| FormatError::Corrupt {
+        reason: "u32 varint overflow in SoA directory",
+    })
+}
+
+fn read_varint_u16(buf: &[u8], pos: &mut usize) -> Result<u16, FormatError> {
+    let v = read_varint_u64(buf, pos)?;
+    u16::try_from(v).map_err(|_| FormatError::Corrupt {
+        reason: "u16 varint overflow in SoA directory",
+    })
+}
+
+fn read_soa_u8_col<'a>(
+    body: &'a [u8],
+    pos: &mut usize,
+    count: usize,
+) -> Result<&'a [u8], FormatError> {
+    let end = pos.checked_add(count).ok_or(FormatError::BoundsExceeded {
+        reason: "SoA directory column offset overflow",
+    })?;
+    let slice = body.get(*pos..end).ok_or(FormatError::Corrupt {
+        reason: "truncated SoA directory column",
+    })?;
+    *pos = end;
+    Ok(slice)
+}
+
+/// Encodes `entries` into a self-framed columnar SoA row-group directory (`[body_len: u32 LE] || body`).
+pub fn encode_rg_dir_soa(entries: &[RowGroupEntry]) -> Result<Vec<u8>, FormatError> {
+    if entries.len() > MAX_ROW_GROUPS {
+        return Err(FormatError::BoundsExceeded {
+            reason: "num_row_groups exceeds MAX_ROW_GROUPS",
+        });
+    }
+    let mut buf = Vec::with_capacity(SOA_DIR_HEADER_LEN + entries.len() * 16);
+    buf.resize(SOA_DIR_HEADER_LEN, 0);
+    if !entries.is_empty() {
+        // 1. first_row (delta-zigzag from 0i64)
+        let mut prev_first = 0i64;
+        for e in entries {
+            let cur = i64::from(e.first_row);
+            write_varint_u64(&mut buf, zigzag_encode_i64(cur - prev_first));
+            prev_first = cur;
+        }
+        // 2. row_count
+        for e in entries {
+            write_varint_u32(&mut buf, e.row_count);
+        }
+        // 3. core_offset (delta-zigzag from 0u64)
+        let mut prev_core = 0u64;
+        for e in entries {
+            write_varint_u64(
+                &mut buf,
+                zigzag_encode_i64(e.core_offset.wrapping_sub(prev_core) as i64),
+            );
+            prev_core = e.core_offset;
+        }
+        // 4. core_len
+        for e in entries {
+            write_varint_u32(&mut buf, e.core_len);
+        }
+        // 5. wide_len
+        for e in entries {
+            write_varint_u32(&mut buf, e.wide_len);
+        }
+        // 6. wide_off_delta
+        for e in entries {
+            let expected = e.core_offset.wrapping_add(u64::from(e.core_len));
+            write_varint_u64(
+                &mut buf,
+                zigzag_encode_i64(e.wide_offset.wrapping_sub(expected) as i64),
+            );
+        }
+        // 7. l0_payload_offset (delta-zigzag from 0u64)
+        let mut prev_l0 = 0u64;
+        for e in entries {
+            write_varint_u64(
+                &mut buf,
+                zigzag_encode_i64(e.l0_payload_offset.wrapping_sub(prev_l0) as i64),
+            );
+            prev_l0 = e.l0_payload_offset;
+        }
+        // 8. l0_payload_len
+        for e in entries {
+            write_varint_u32(&mut buf, e.l0_payload_len);
+        }
+        // 9. l0_dir_len
+        for e in entries {
+            write_varint_u32(&mut buf, e.l0_dir_len);
+        }
+        // 10. rg_flags
+        for e in entries {
+            write_varint_u32(&mut buf, e.rg_flags);
+        }
+        // 11. pack_mask
+        for e in entries {
+            write_varint_u64(&mut buf, e.pack_mask);
+        }
+    }
+    let body_len =
+        u32::try_from(buf.len() - SOA_DIR_HEADER_LEN).map_err(|_| FormatError::BoundsExceeded {
+            reason: "SoA row group directory exceeds u32",
+        })?;
+    buf[..SOA_DIR_HEADER_LEN].copy_from_slice(&body_len.to_le_bytes());
+    Ok(buf)
+}
+
+/// Decodes `expected_count` entries from a self-framed columnar SoA row-group directory prefix in `buf`.
+pub fn decode_rg_dir_soa(
+    buf: &[u8],
+    expected_count: usize,
+) -> Result<Vec<RowGroupEntry>, FormatError> {
+    if expected_count > MAX_ROW_GROUPS {
+        return Err(FormatError::BoundsExceeded {
+            reason: "num_row_groups exceeds MAX_ROW_GROUPS",
+        });
+    }
+    if buf.len() < SOA_DIR_HEADER_LEN {
+        return Err(FormatError::Corrupt {
+            reason: "truncated SoA row group directory header",
+        });
+    }
+    let body_len = read_u32_le(buf, 0) as usize;
+    if body_len > buf.len() - SOA_DIR_HEADER_LEN {
+        return Err(FormatError::Corrupt {
+            reason: "SoA row group directory length exceeds buffer",
+        });
+    }
+    let min_body = expected_count
+        .checked_mul(SOA_RG_DIR_MIN_ENTRY_BYTES)
+        .ok_or(FormatError::BoundsExceeded {
+            reason: "row group directory byte length overflow",
+        })?;
+    if body_len < min_body {
+        return Err(FormatError::Corrupt {
+            reason: "SoA row group directory smaller than minimum entry bytes",
+        });
+    }
+    let body = &buf[SOA_DIR_HEADER_LEN..SOA_DIR_HEADER_LEN + body_len];
+    if expected_count == 0 {
+        if !body.is_empty() {
+            return Err(FormatError::Corrupt {
+                reason: "trailing bytes in SoA row group directory",
+            });
+        }
+        return Ok(Vec::new());
+    }
+
+    let mut out = vec![
+        RowGroupEntry {
+            first_row: 0,
+            row_count: 0,
+            core_offset: 0,
+            core_len: 0,
+            wide_len: 0,
+            wide_offset: 0,
+            l0_payload_offset: 0,
+            l0_payload_len: 0,
+            rg_flags: 0,
+            l0_dir_len: 0,
+            pack_mask: 0,
+        };
+        expected_count
+    ];
+    let mut pos = 0usize;
+
+    // 1. first_row
+    let mut prev_first = 0i64;
+    for e in &mut out {
+        let d = zigzag_decode_i64(read_varint_u64(body, &mut pos)?);
+        let next = prev_first.checked_add(d).ok_or(FormatError::Corrupt {
+            reason: "row group first_row delta overflow",
+        })?;
+        e.first_row = u32::try_from(next).map_err(|_| FormatError::Corrupt {
+            reason: "row group first_row out of u32 range",
+        })?;
+        prev_first = next;
+    }
+    // 2. row_count
+    for e in &mut out {
+        let rc = read_varint_u32(body, &mut pos)?;
+        if (rc as usize) > MAX_ROW_GROUP_SIZE {
+            return Err(FormatError::BoundsExceeded {
+                reason: "row group row_count exceeds MAX_ROW_GROUP_SIZE",
+            });
+        }
+        e.row_count = rc;
+    }
+    // 3. core_offset
+    let mut prev_core = 0u64;
+    for e in &mut out {
+        let d = zigzag_decode_i64(read_varint_u64(body, &mut pos)?) as u64;
+        let cur = prev_core.wrapping_add(d);
+        e.core_offset = cur;
+        prev_core = cur;
+    }
+    // 4. core_len
+    for e in &mut out {
+        e.core_len = read_varint_u32(body, &mut pos)?;
+    }
+    // 5. wide_len
+    for e in &mut out {
+        e.wide_len = read_varint_u32(body, &mut pos)?;
+    }
+    // 6. wide_off_delta
+    for e in &mut out {
+        let d = zigzag_decode_i64(read_varint_u64(body, &mut pos)?) as u64;
+        let expected_wide = e.core_offset.checked_add(u64::from(e.core_len)).ok_or(
+            FormatError::BoundsExceeded {
+                reason: "row group core_offset + core_len overflow",
+            },
+        )?;
+        let wide_offset = expected_wide.wrapping_add(d);
+        if wide_offset != expected_wide {
+            return Err(FormatError::Corrupt {
+                reason: "row group wide_offset not contiguous with core_offset + core_len",
+            });
+        }
+        e.wide_offset = wide_offset;
+    }
+    // 7. l0_payload_offset
+    let mut prev_l0 = 0u64;
+    for e in &mut out {
+        let d = zigzag_decode_i64(read_varint_u64(body, &mut pos)?) as u64;
+        let cur = prev_l0.wrapping_add(d);
+        e.l0_payload_offset = cur;
+        prev_l0 = cur;
+    }
+    // 8. l0_payload_len
+    for e in &mut out {
+        e.l0_payload_len = read_varint_u32(body, &mut pos)?;
+    }
+    // 9. l0_dir_len
+    for e in &mut out {
+        e.l0_dir_len = read_varint_u32(body, &mut pos)?;
+    }
+    // 10. rg_flags
+    for e in &mut out {
+        let f = read_varint_u32(body, &mut pos)?;
+        if f != 0 {
+            return Err(FormatError::Corrupt {
+                reason: "non-zero row group flags",
+            });
+        }
+        e.rg_flags = f;
+    }
+    // 11. pack_mask
+    for e in &mut out {
+        e.pack_mask = read_varint_u64(body, &mut pos)?;
+    }
+
+    if pos != body.len() {
+        return Err(FormatError::Corrupt {
+            reason: "trailing bytes in SoA row group directory",
+        });
+    }
+    Ok(out)
+}
+
+/// Encodes `entries` into a self-framed columnar SoA block directory (`[body_len: u32 LE] || body`).
+pub fn encode_block_dir_soa(entries: &[BlockEntry]) -> Result<Vec<u8>, FormatError> {
+    if entries.len() > MAX_TOTAL_BLOCKS {
+        return Err(FormatError::BoundsExceeded {
+            reason: "total_blocks exceeds MAX_TOTAL_BLOCKS",
+        });
+    }
+    for e in entries {
+        if e.min_inline_len > 16 || e.max_inline_len > 16 {
+            return Err(FormatError::Corrupt {
+                reason: "inline zone-map length exceeds 16 bytes",
+            });
+        }
+        if e.stored_len == 0 && e.offset != 0 {
+            return Err(FormatError::Corrupt {
+                reason: "non-zero block offset when stored_len is 0",
+            });
+        }
+    }
+
+    let mut buf = Vec::with_capacity(SOA_DIR_HEADER_LEN + entries.len() * 16);
+    buf.resize(SOA_DIR_HEADER_LEN, 0);
+    if !entries.is_empty() {
+        // 1. first_row (delta-zigzag from 0i64)
+        let mut prev_first = 0i64;
+        for e in entries {
+            let cur = i64::from(e.first_row);
+            write_varint_u64(&mut buf, zigzag_encode_i64(cur - prev_first));
+            prev_first = cur;
+        }
+        // 2. row_count
+        for e in entries {
+            write_varint_u32(&mut buf, u32::from(e.row_count));
+        }
+        // 3. null_count
+        for e in entries {
+            write_varint_u32(&mut buf, u32::from(e.null_count));
+        }
+        // 4. stored_len
+        for e in entries {
+            write_varint_u32(&mut buf, e.stored_len);
+        }
+        // 5. raw_len
+        for e in entries {
+            write_varint_u32(&mut buf, e.raw_len);
+        }
+        // 6. offset (only for stored_len > 0, delta-zigzag from 0u64)
+        let mut prev_off = 0u64;
+        for e in entries {
+            if e.stored_len > 0 {
+                write_varint_u64(
+                    &mut buf,
+                    zigzag_encode_i64(e.offset.wrapping_sub(prev_off) as i64),
+                );
+                prev_off = e.offset;
+            }
+        }
+        // 7. encoding
+        for e in entries {
+            buf.push(e.encoding as u8);
+        }
+        // 8. codec
+        for e in entries {
+            buf.push(e.codec as u8);
+        }
+        // 9. block_flags
+        for e in entries {
+            buf.push(e.block_flags);
+        }
+        // 10. ext_flags
+        for e in entries {
+            buf.push(e.ext_flags);
+        }
+        // 11. min_inline_len
+        for e in entries {
+            buf.push(e.min_inline_len);
+        }
+        // 12. max_inline_len
+        for e in entries {
+            buf.push(e.max_inline_len);
+        }
+        // 13. min_inline_blob (strictly keyed on min_inline_len)
+        for e in entries {
+            buf.extend_from_slice(&e.min_inline[..usize::from(e.min_inline_len)]);
+        }
+        // 14. max_inline_blob (strictly keyed on max_inline_len)
+        for e in entries {
+            buf.extend_from_slice(&e.max_inline[..usize::from(e.max_inline_len)]);
+        }
+        // 15. split_prefixes for split-inline PayloadRefs blocks where min_inline_len == 0
+        for e in entries {
+            if e.encoding == Encoding::PayloadRefs
+                && (e.block_flags & BLOCK_FLAG_MIN_MAX_VALID) == 0
+                && e.min_inline_len == 0
+            {
+                let prefix = u32::from_le_bytes([
+                    e.min_inline[0],
+                    e.min_inline[1],
+                    e.min_inline[2],
+                    e.min_inline[3],
+                ]);
+                write_varint_u32(&mut buf, prefix);
+            }
+        }
+    }
+    let body_len =
+        u32::try_from(buf.len() - SOA_DIR_HEADER_LEN).map_err(|_| FormatError::BoundsExceeded {
+            reason: "SoA block directory exceeds u32",
+        })?;
+    buf[..SOA_DIR_HEADER_LEN].copy_from_slice(&body_len.to_le_bytes());
+    Ok(buf)
+}
+
+/// Decodes `expected_count` entries from a self-framed columnar SoA block directory prefix in `buf`.
+pub fn decode_block_dir_soa(
+    buf: &[u8],
+    expected_count: usize,
+) -> Result<Vec<BlockEntry>, FormatError> {
+    if expected_count > MAX_TOTAL_BLOCKS {
+        return Err(FormatError::BoundsExceeded {
+            reason: "total_blocks exceeds MAX_TOTAL_BLOCKS",
+        });
+    }
+    if buf.len() < SOA_DIR_HEADER_LEN {
+        return Err(FormatError::Corrupt {
+            reason: "truncated SoA block directory header",
+        });
+    }
+    let body_len = read_u32_le(buf, 0) as usize;
+    if body_len > buf.len() - SOA_DIR_HEADER_LEN {
+        return Err(FormatError::Corrupt {
+            reason: "SoA block directory length exceeds buffer",
+        });
+    }
+    let min_body = expected_count
+        .checked_mul(SOA_BLOCK_DIR_MIN_ENTRY_BYTES)
+        .ok_or(FormatError::BoundsExceeded {
+            reason: "block directory byte length overflow",
+        })?;
+    if body_len < min_body {
+        return Err(FormatError::Corrupt {
+            reason: "SoA block directory smaller than minimum entry bytes",
+        });
+    }
+    let body = &buf[SOA_DIR_HEADER_LEN..SOA_DIR_HEADER_LEN + body_len];
+    if expected_count == 0 {
+        if !body.is_empty() {
+            return Err(FormatError::Corrupt {
+                reason: "trailing bytes in SoA block directory",
+            });
+        }
+        return Ok(Vec::new());
+    }
+
+    let mut out = vec![
+        BlockEntry {
+            first_row: 0,
+            row_count: 0,
+            null_count: 0,
+            offset: 0,
+            stored_len: 0,
+            raw_len: 0,
+            encoding: Encoding::Plain,
+            codec: Codec::None,
+            block_flags: 0,
+            min_inline_len: 0,
+            max_inline_len: 0,
+            ext_flags: 0,
+            reserved: [0; 2],
+            min_inline: [0; 16],
+            max_inline: [0; 16],
+        };
+        expected_count
+    ];
+    let mut pos = 0usize;
+
+    // 1. first_row
+    let mut prev_first = 0i64;
+    for e in &mut out {
+        let d = zigzag_decode_i64(read_varint_u64(body, &mut pos)?);
+        let next = prev_first.checked_add(d).ok_or(FormatError::Corrupt {
+            reason: "block first_row delta overflow",
+        })?;
+        e.first_row = u32::try_from(next).map_err(|_| FormatError::Corrupt {
+            reason: "block first_row out of u32 range",
+        })?;
+        prev_first = next;
+    }
+    // 2. row_count
+    for e in &mut out {
+        e.row_count = read_varint_u16(body, &mut pos)?;
+    }
+    // 3. null_count
+    for e in &mut out {
+        let nc = read_varint_u16(body, &mut pos)?;
+        if nc > e.row_count {
+            return Err(FormatError::Corrupt {
+                reason: "mini-block null_count exceeds row_count",
+            });
+        }
+        e.null_count = nc;
+    }
+    // 4. stored_len
+    for e in &mut out {
+        let sl = read_varint_u32(body, &mut pos)?;
+        if (sl as usize) > MAX_BLOCK_RAW_BYTES + 1024 {
+            return Err(FormatError::BoundsExceeded {
+                reason: "mini-block stored_len exceeds MAX_BLOCK_RAW_BYTES + 1024",
+            });
+        }
+        e.stored_len = sl;
+    }
+    // 5. raw_len
+    for e in &mut out {
+        let rl = read_varint_u32(body, &mut pos)?;
+        if (rl as usize) > MAX_BLOCK_RAW_BYTES {
+            return Err(FormatError::BoundsExceeded {
+                reason: "mini-block raw_len exceeds MAX_BLOCK_RAW_BYTES",
+            });
+        }
+        e.raw_len = rl;
+    }
+    // 6. offset (present iff stored_len > 0)
+    let mut prev_off = 0u64;
+    for e in &mut out {
+        if e.stored_len > 0 {
+            let d = zigzag_decode_i64(read_varint_u64(body, &mut pos)?) as u64;
+            let cur = prev_off.wrapping_add(d);
+            e.offset = cur;
+            prev_off = cur;
+        }
+    }
+    // 7. encoding
+    for (e, &b) in out
+        .iter_mut()
+        .zip(read_soa_u8_col(body, &mut pos, expected_count)?)
+    {
+        e.encoding = Encoding::from_u8(b)?;
+    }
+    // 8. codec
+    for (e, &b) in out
+        .iter_mut()
+        .zip(read_soa_u8_col(body, &mut pos, expected_count)?)
+    {
+        e.codec = Codec::from_u8(b)?;
+    }
+    // 9. block_flags
+    // All 8 bits of `block_flags` are currently allocated in `KNOWN_BLOCK_FLAGS` (0xFF).
+    let _ = KNOWN_BLOCK_FLAGS;
+    for (e, &block_flags) in out
+        .iter_mut()
+        .zip(read_soa_u8_col(body, &mut pos, expected_count)?)
+    {
+        if (block_flags & BLOCK_FLAG_FSST_SUBCHUNKED) != 0 && e.encoding != Encoding::Fsst {
+            return Err(FormatError::Corrupt {
+                reason: "BLOCK_FLAG_FSST_SUBCHUNKED set on non-Fsst encoding",
+            });
+        }
+        if (block_flags & BLOCK_FLAG_PLAIN_SUBCHUNKED) != 0
+            && (e.encoding != Encoding::Plain || e.codec != Codec::None)
+        {
+            return Err(FormatError::Corrupt {
+                reason: "BLOCK_FLAG_PLAIN_SUBCHUNKED requires Plain encoding with Codec::None",
+            });
+        }
+        if (block_flags & BLOCK_FLAG_NO_INLINE_PAYLOADS) != 0 && e.encoding != Encoding::PayloadRefs
+        {
+            return Err(FormatError::Corrupt {
+                reason: "BLOCK_FLAG_NO_INLINE_PAYLOADS set on non-PayloadRefs encoding",
+            });
+        }
+        e.block_flags = block_flags;
+    }
+    // 10. ext_flags
+    for (e, &ext_flags) in out
+        .iter_mut()
+        .zip(read_soa_u8_col(body, &mut pos, expected_count)?)
+    {
+        if (ext_flags & !KNOWN_BLOCK_EXT_FLAGS) != 0 {
+            return Err(FormatError::Corrupt {
+                reason: "unknown ext_flags in block directory entry",
+            });
+        }
+        e.ext_flags = ext_flags;
+    }
+    // 11. min_inline_len
+    for (e, &n) in out
+        .iter_mut()
+        .zip(read_soa_u8_col(body, &mut pos, expected_count)?)
+    {
+        if n > 16 {
+            return Err(FormatError::Corrupt {
+                reason: "inline zone-map length exceeds 16 bytes",
+            });
+        }
+        e.min_inline_len = n;
+    }
+    // 12. max_inline_len
+    for (e, &n) in out
+        .iter_mut()
+        .zip(read_soa_u8_col(body, &mut pos, expected_count)?)
+    {
+        if n > 16 {
+            return Err(FormatError::Corrupt {
+                reason: "inline zone-map length exceeds 16 bytes",
+            });
+        }
+        e.max_inline_len = n;
+    }
+    // 13. min_inline_blob
+    for e in &mut out {
+        let n = usize::from(e.min_inline_len);
+        if n > 0 {
+            let end = pos.checked_add(n).ok_or(FormatError::BoundsExceeded {
+                reason: "SoA min_inline_blob offset overflow",
+            })?;
+            let slice = body.get(pos..end).ok_or(FormatError::Corrupt {
+                reason: "truncated SoA min_inline_blob",
+            })?;
+            e.min_inline[..n].copy_from_slice(slice);
+            pos = end;
+        }
+    }
+    // 14. max_inline_blob
+    for e in &mut out {
+        let n = usize::from(e.max_inline_len);
+        if n > 0 {
+            let end = pos.checked_add(n).ok_or(FormatError::BoundsExceeded {
+                reason: "SoA max_inline_blob offset overflow",
+            })?;
+            let slice = body.get(pos..end).ok_or(FormatError::Corrupt {
+                reason: "truncated SoA max_inline_blob",
+            })?;
+            e.max_inline[..n].copy_from_slice(slice);
+            pos = end;
+        }
+    }
+    // 15. split_prefixes
+    for e in &mut out {
+        if e.encoding == Encoding::PayloadRefs
+            && (e.block_flags & BLOCK_FLAG_MIN_MAX_VALID) == 0
+            && e.min_inline_len == 0
+        {
+            let prefix = read_varint_u32(body, &mut pos)?;
+            e.min_inline[0..4].copy_from_slice(&prefix.to_le_bytes());
+        }
+    }
+
+    if pos != body.len() {
+        return Err(FormatError::Corrupt {
+            reason: "trailing bytes in SoA block directory",
+        });
+    }
+    for e in &out {
+        e.payload_split_inline_prefix_len()?;
+    }
+    Ok(out)
+}
+
+/// `.ctpk` Pack Frame Directory Entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrameEntry {
     /// Absolute offset of the `PF` frame in the `.ctpk` file.
@@ -1709,70 +2259,348 @@ pub struct FrameEntry {
     pub crc32c: u32,
 }
 
-impl FrameEntry {
-    /// Encodes a 40-byte [`FrameEntry`].
-    pub fn encode(&self) -> [u8; FRAME_ENTRY_LEN] {
-        let mut buf = [0u8; FRAME_ENTRY_LEN];
-        buf[0..8].copy_from_slice(&self.offset.to_le_bytes());
-        buf[8..12].copy_from_slice(&self.stored_len.to_le_bytes());
-        buf[12..16].copy_from_slice(&self.raw_len.to_le_bytes());
-        buf[16] = self.codec as u8;
-        buf[17] = self.flags;
-        buf[18..20].copy_from_slice(&self.dict_id.to_le_bytes());
-        buf[20..24].copy_from_slice(&self.first_chunk_id.to_le_bytes());
-        buf[24..28].copy_from_slice(&self.chunk_count.to_le_bytes());
-        buf[28..32].copy_from_slice(&self.filter_off.to_le_bytes());
-        buf[32..36].copy_from_slice(&self.filter_len.to_le_bytes());
-        buf[36..40].copy_from_slice(&self.crc32c.to_le_bytes());
-        buf
+/// Encodes `.ctpk` Pack TOC `frames` and `chunks` as a columnar SoA delta/varint body.
+pub fn encode_pack_toc_soa(
+    frames: &[FrameEntry],
+    chunks: &[ChunkLoc],
+) -> Result<Vec<u8>, FormatError> {
+    if frames.len() > MAX_PACK_FRAMES {
+        return Err(FormatError::BoundsExceeded {
+            reason: "frame_count exceeds MAX_PACK_FRAMES",
+        });
+    }
+    if chunks.len() > MAX_PACK_CHUNKS {
+        return Err(FormatError::BoundsExceeded {
+            reason: "chunk_count exceeds MAX_PACK_CHUNKS",
+        });
+    }
+    if frames.is_empty() && chunks.is_empty() {
+        return Ok(Vec::new());
     }
 
-    /// Decodes a 40-byte [`FrameEntry`].
-    pub fn decode(buf: &[u8]) -> Result<Self, FormatError> {
-        if buf.len() != FRAME_ENTRY_LEN {
-            return Err(FormatError::Corrupt {
-                reason: "invalid pack frame entry length",
-            });
+    let cap = frames
+        .len()
+        .saturating_mul(16)
+        .saturating_add(chunks.len().saturating_mul(4));
+    let mut buf = Vec::with_capacity(cap);
+
+    if !frames.is_empty() {
+        // 1. stored_len
+        for f in frames {
+            write_varint_u32(&mut buf, f.stored_len);
         }
-        let stored_len = read_u32_le(buf, 8);
-        if (stored_len as usize) > MAX_FRAME_RAW_BYTES + 1024 {
-            return Err(FormatError::BoundsExceeded {
-                reason: "pack frame stored_len exceeds MAX_FRAME_RAW_BYTES + 1024",
-            });
+        // 2. offset (zigzag delta from expected contiguous frame offset)
+        let mut expected_off = PACK_HEADER_LEN as u64;
+        for f in frames {
+            write_varint_u64(
+                &mut buf,
+                zigzag_encode_i64(f.offset.wrapping_sub(expected_off) as i64),
+            );
+            expected_off = f
+                .offset
+                .wrapping_add(PACK_FRAME_HEADER_LEN as u64)
+                .wrapping_add(u64::from(f.stored_len));
         }
-        let raw_len = read_u32_le(buf, 12);
-        if (raw_len as usize) > MAX_FRAME_RAW_BYTES {
-            return Err(FormatError::BoundsExceeded {
-                reason: "pack frame raw_len exceeds MAX_FRAME_RAW_BYTES",
-            });
+        // 3. raw_len
+        for f in frames {
+            write_varint_u32(&mut buf, f.raw_len);
         }
-        let codec = Codec::from_u8(buf[16])?;
-        let flags = buf[17];
-        if flags & !PACK_FRAME_FLAG_USES_DICT != 0 {
-            return Err(FormatError::Corrupt {
-                reason: "unknown pack frame entry flags",
-            });
+        // 4. codec
+        for f in frames {
+            buf.push(f.codec as u8);
         }
-        let dict_id = read_u16_le(buf, 18);
-        if (flags & PACK_FRAME_FLAG_USES_DICT) == 0 && dict_id != 0 {
-            return Err(FormatError::Corrupt {
-                reason: "non-zero dict_id when PACK_FRAME_FLAG_USES_DICT is clear",
-            });
+        // 5. flags
+        for f in frames {
+            buf.push(f.flags);
         }
-        Ok(Self {
-            offset: read_u64_le(buf, 0),
-            stored_len,
-            raw_len,
-            codec,
-            flags,
-            dict_id,
-            first_chunk_id: read_u32_le(buf, 20),
-            chunk_count: read_u32_le(buf, 24),
-            filter_off: read_u32_le(buf, 28),
-            filter_len: read_u32_le(buf, 32),
-            crc32c: read_u32_le(buf, 36),
-        })
+        // 6. dict_id
+        for f in frames {
+            write_varint_u32(&mut buf, u32::from(f.dict_id));
+        }
+        // 7. chunk_count
+        for f in frames {
+            write_varint_u32(&mut buf, f.chunk_count);
+        }
+        // 8. first_chunk_id (zigzag delta from expected sequential chunk id)
+        let mut expected_cid = 0u32;
+        for f in frames {
+            write_varint_u64(
+                &mut buf,
+                zigzag_encode_i64(i64::from(f.first_chunk_id) - i64::from(expected_cid)),
+            );
+            expected_cid = f.first_chunk_id.wrapping_add(f.chunk_count);
+        }
+        // 9. filter_off
+        for f in frames {
+            write_varint_u32(&mut buf, f.filter_off);
+        }
+        // 10. filter_len
+        for f in frames {
+            write_varint_u32(&mut buf, f.filter_len);
+        }
+        // 11. crc32c
+        for f in frames {
+            buf.extend_from_slice(&f.crc32c.to_le_bytes());
+        }
     }
+
+    if !chunks.is_empty() {
+        // 1. frame_id (zigzag delta from prev_frame_id)
+        let mut prev_frame_id = 0u32;
+        for c in chunks {
+            write_varint_u64(
+                &mut buf,
+                zigzag_encode_i64(i64::from(c.frame_id) - i64::from(prev_frame_id)),
+            );
+            prev_frame_id = c.frame_id;
+        }
+        // 2. raw_len
+        for c in chunks {
+            write_varint_u32(&mut buf, c.raw_len);
+        }
+        // 3. offset_in_frame (zigzag delta from expected contiguous offset inside same frame)
+        let mut prev_frame_id = 0u32;
+        let mut prev_end = 0u32;
+        for (i, c) in chunks.iter().enumerate() {
+            let expected_off_in_frame = if i > 0 && c.frame_id == prev_frame_id {
+                prev_end
+            } else {
+                0u32
+            };
+            write_varint_u64(
+                &mut buf,
+                zigzag_encode_i64(i64::from(c.offset_in_frame) - i64::from(expected_off_in_frame)),
+            );
+            prev_frame_id = c.frame_id;
+            prev_end = c.offset_in_frame.wrapping_add(c.raw_len);
+        }
+    }
+
+    Ok(buf)
+}
+
+/// Decodes a columnar SoA delta/varint `.ctpk` Pack TOC body into `(frames, chunks)`.
+pub fn decode_pack_toc_soa(
+    buf: &[u8],
+    frame_count: usize,
+    chunk_count: usize,
+) -> Result<(Vec<FrameEntry>, Vec<ChunkLoc>), FormatError> {
+    if frame_count > MAX_PACK_FRAMES {
+        return Err(FormatError::BoundsExceeded {
+            reason: "frame_count exceeds MAX_PACK_FRAMES",
+        });
+    }
+    if chunk_count > MAX_PACK_CHUNKS {
+        return Err(FormatError::BoundsExceeded {
+            reason: "chunk_count exceeds MAX_PACK_CHUNKS",
+        });
+    }
+    if frame_count == 0 && chunk_count == 0 {
+        if !buf.is_empty() {
+            return Err(FormatError::Corrupt {
+                reason: "non-empty pack TOC for empty pack",
+            });
+        }
+        return Ok((Vec::new(), Vec::new()));
+    }
+
+    let min_frames =
+        frame_count
+            .checked_mul(SOA_FRAME_ENTRY_MIN_BYTES)
+            .ok_or(FormatError::BoundsExceeded {
+                reason: "pack frame table size overflow",
+            })?;
+    let min_chunks =
+        chunk_count
+            .checked_mul(SOA_CHUNK_LOC_MIN_BYTES)
+            .ok_or(FormatError::BoundsExceeded {
+                reason: "pack chunk table size overflow",
+            })?;
+    let min_bytes = min_frames
+        .checked_add(min_chunks)
+        .ok_or(FormatError::BoundsExceeded {
+            reason: "pack TOC total size overflow",
+        })?;
+    if buf.len() < min_bytes {
+        return Err(FormatError::Corrupt {
+            reason: "truncated SoA pack TOC",
+        });
+    }
+
+    let mut frames = vec![
+        FrameEntry {
+            offset: 0,
+            stored_len: 0,
+            raw_len: 0,
+            codec: Codec::None,
+            flags: 0,
+            dict_id: 0,
+            first_chunk_id: 0,
+            chunk_count: 0,
+            filter_off: 0,
+            filter_len: 0,
+            crc32c: 0,
+        };
+        frame_count
+    ];
+    let mut chunks = vec![
+        ChunkLoc {
+            frame_id: 0,
+            offset_in_frame: 0,
+            raw_len: 0,
+        };
+        chunk_count
+    ];
+
+    let mut pos = 0usize;
+
+    if frame_count > 0 {
+        // 1. stored_len
+        for e in &mut frames {
+            let stored_len = read_varint_u32(buf, &mut pos)?;
+            if (stored_len as usize) > MAX_FRAME_RAW_BYTES + 1024 {
+                return Err(FormatError::BoundsExceeded {
+                    reason: "frame stored_len exceeds bound",
+                });
+            }
+            e.stored_len = stored_len;
+        }
+        // 2. offset
+        let mut expected_off = PACK_HEADER_LEN as u64;
+        for e in &mut frames {
+            let delta = zigzag_decode_i64(read_varint_u64(buf, &mut pos)?) as u64;
+            let off = expected_off.wrapping_add(delta);
+            e.offset = off;
+            expected_off = off
+                .wrapping_add(PACK_FRAME_HEADER_LEN as u64)
+                .wrapping_add(u64::from(e.stored_len));
+        }
+        // 3. raw_len
+        for e in &mut frames {
+            let raw_len = read_varint_u32(buf, &mut pos)?;
+            if (raw_len as usize) > MAX_FRAME_RAW_BYTES {
+                return Err(FormatError::BoundsExceeded {
+                    reason: "frame raw_len exceeds MAX_FRAME_RAW_BYTES",
+                });
+            }
+            e.raw_len = raw_len;
+        }
+        // 4. codec
+        let codec_col = read_soa_u8_col(buf, &mut pos, frame_count)?;
+        for (e, &b) in frames.iter_mut().zip(codec_col) {
+            e.codec = Codec::from_u8(b)?;
+        }
+        // 5. flags
+        let flags_col = read_soa_u8_col(buf, &mut pos, frame_count)?;
+        for (e, &flags) in frames.iter_mut().zip(flags_col) {
+            if flags & !PACK_FRAME_FLAG_USES_DICT != 0 {
+                return Err(FormatError::Corrupt {
+                    reason: "unknown pack frame flags",
+                });
+            }
+            e.flags = flags;
+        }
+        // 6. dict_id
+        for e in &mut frames {
+            let dict_id = read_varint_u16(buf, &mut pos)?;
+            if (e.flags & PACK_FRAME_FLAG_USES_DICT) == 0 && dict_id != 0 {
+                return Err(FormatError::Corrupt {
+                    reason: "non-zero dict_id without USES_DICT flag",
+                });
+            }
+            e.dict_id = dict_id;
+        }
+        // 7. chunk_count
+        for e in &mut frames {
+            e.chunk_count = read_varint_u32(buf, &mut pos)?;
+        }
+        // 8. first_chunk_id
+        let mut expected_cid = 0u32;
+        for e in &mut frames {
+            let delta = zigzag_decode_i64(read_varint_u64(buf, &mut pos)?);
+            let next = i64::from(expected_cid)
+                .checked_add(delta)
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or(FormatError::Corrupt {
+                    reason: "pack TOC first_chunk_id out of u32 range",
+                })?;
+            e.first_chunk_id = next;
+            expected_cid = next.wrapping_add(e.chunk_count);
+        }
+        // 9. filter_off
+        for e in &mut frames {
+            e.filter_off = read_varint_u32(buf, &mut pos)?;
+        }
+        // 10. filter_len
+        for e in &mut frames {
+            e.filter_len = read_varint_u32(buf, &mut pos)?;
+        }
+        // 11. crc32c
+        let crc_bytes_len = frame_count
+            .checked_mul(4)
+            .ok_or(FormatError::BoundsExceeded {
+                reason: "pack frame CRC column size overflow",
+            })?;
+        let crc_col = read_soa_u8_col(buf, &mut pos, crc_bytes_len)?;
+        let (crc_chunks, _) = crc_col.as_chunks::<4>();
+        for (e, chunk) in frames.iter_mut().zip(crc_chunks) {
+            e.crc32c = u32::from_le_bytes(*chunk);
+        }
+    }
+
+    if chunk_count > 0 {
+        // 1. frame_id
+        let mut prev_frame_id = 0u32;
+        for c in &mut chunks {
+            let delta = zigzag_decode_i64(read_varint_u64(buf, &mut pos)?);
+            let fid = i64::from(prev_frame_id)
+                .checked_add(delta)
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or(FormatError::Corrupt {
+                    reason: "pack TOC frame_id out of u32 range",
+                })?;
+            c.frame_id = fid;
+            prev_frame_id = fid;
+        }
+        // 2. raw_len
+        for c in &mut chunks {
+            let raw_len = read_varint_u32(buf, &mut pos)?;
+            if (raw_len as usize) > MAX_FRAME_RAW_BYTES {
+                return Err(FormatError::BoundsExceeded {
+                    reason: "chunk raw_len exceeds MAX_FRAME_RAW_BYTES",
+                });
+            }
+            c.raw_len = raw_len;
+        }
+        // 3. offset_in_frame
+        let mut prev_frame_id = 0u32;
+        let mut prev_end = 0u32;
+        for (i, c) in chunks.iter_mut().enumerate() {
+            let expected_off_in_frame = if i > 0 && c.frame_id == prev_frame_id {
+                prev_end
+            } else {
+                0u32
+            };
+            let delta = zigzag_decode_i64(read_varint_u64(buf, &mut pos)?);
+            let off = i64::from(expected_off_in_frame)
+                .checked_add(delta)
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or(FormatError::Corrupt {
+                    reason: "pack TOC offset_in_frame out of u32 range",
+                })?;
+            c.offset_in_frame = off;
+            prev_frame_id = c.frame_id;
+            prev_end = off.wrapping_add(c.raw_len);
+        }
+    }
+
+    if pos != buf.len() {
+        return Err(FormatError::Corrupt {
+            reason: "trailing bytes in SoA pack TOC",
+        });
+    }
+
+    Ok((frames, chunks))
 }
 
 /// 12-byte `.ctpk` Chunk Location Entry.
@@ -1940,6 +2768,177 @@ pub struct ShreddedStructDir {
     pub children: Vec<ShreddedStructField>,
 }
 
+/// Optional 1:1 external `.ctpk` trailer hint + compact pack trigram filter stored in [`FileSchemaMeta`].
+#[derive(Clone, PartialEq, Eq)]
+pub struct ExternalPackHint {
+    /// Total `.ctpk` file length in bytes.
+    pub file_len: u64,
+    /// Stored byte length of the Pack TOC + 112-byte Postscript.
+    pub toc_stored_len: u32,
+    /// Total number of chunks in the `.ctpk` pack.
+    pub chunk_count: u32,
+    /// Byte offset of `TS03` trigram skip section (`0` when absent).
+    pub ts03_off: u64,
+    /// Byte length of `TS03` trigram skip section (`0` when absent).
+    pub ts03_len: u32,
+    /// Byte offset of `DictSection` (`0` when absent).
+    pub dict_off: u64,
+    /// Byte length of `DictSection` (`0` when absent).
+    pub dict_len: u32,
+    /// Whether the `.ctpk` pack contains a non-empty `EdgeTable`.
+    pub has_edges: bool,
+    /// Optional folded compact trigram bloom filter (`<= MAX_PACK_HINT_BLOOM_BYTES`).
+    pub compact_trigram_bloom: Option<TrigramBloom>,
+    /// Optional inlined `.ctpk` trailer (`toc_stored || postscript`, `<= 32 KiB`) emitted when
+    /// `ts03_len == 0 && dict_len == 0` and the `.cetra` compressed Hot Tail remains `<= 160 KiB`.
+    pub inline_toc: Option<Bytes>,
+}
+
+impl fmt::Debug for ExternalPackHint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExternalPackHint")
+            .field("file_len", &self.file_len)
+            .field("toc_stored_len", &self.toc_stored_len)
+            .field("chunk_count", &self.chunk_count)
+            .field("ts03_off", &self.ts03_off)
+            .field("ts03_len", &self.ts03_len)
+            .field("dict_off", &self.dict_off)
+            .field("dict_len", &self.dict_len)
+            .field("has_edges", &self.has_edges)
+            .field(
+                "compact_trigram_bloom_bytes",
+                &self
+                    .compact_trigram_bloom
+                    .as_ref()
+                    .map(|b| b.as_bytes().len()),
+            )
+            .field(
+                "inline_toc_bytes",
+                &self.inline_toc.as_ref().map(Bytes::len),
+            )
+            .finish()
+    }
+}
+
+impl ExternalPackHint {
+    /// Builds an [`ExternalPackHint`] from finalized `.ctpk` [`PackWriteStats`].
+    #[cfg(feature = "write")]
+    pub fn from_pack_stats(stats: &crate::payload::pack::PackWriteStats) -> Self {
+        Self {
+            file_len: stats.total_bytes,
+            toc_stored_len: stats.toc_stored_bytes,
+            chunk_count: stats.chunk_count,
+            ts03_off: stats.trigram_section_off,
+            ts03_len: stats.trigram_section_bytes,
+            dict_off: stats.dict_section_off,
+            dict_len: stats.dict_section_bytes,
+            has_edges: stats.edge_table_bytes > 0,
+            compact_trigram_bloom: stats.compact_trigram_bloom.clone(),
+            inline_toc: stats.inline_toc.clone(),
+        }
+    }
+}
+
+pub(crate) fn validate_external_pack_hint(hint: &ExternalPackHint) -> Result<(), FormatError> {
+    if (hint.toc_stored_len as usize) < PACK_POSTSCRIPT_LEN {
+        return Err(FormatError::Corrupt {
+            reason: "pack hint toc_stored_len smaller than PACK_POSTSCRIPT_LEN",
+        });
+    }
+    if (hint.toc_stored_len as usize) > MAX_HOT_TAIL_BYTES {
+        return Err(FormatError::BoundsExceeded {
+            reason: "pack hint toc_stored_len exceeds MAX_HOT_TAIL_BYTES",
+        });
+    }
+    let min_file_len = (PACK_HEADER_LEN as u64) + u64::from(hint.toc_stored_len);
+    if hint.file_len < min_file_len {
+        return Err(FormatError::Corrupt {
+            reason: "pack hint file_len smaller than header + TOC",
+        });
+    }
+    let data_end = hint.file_len - u64::from(hint.toc_stored_len);
+    if (hint.chunk_count as usize) > MAX_PACK_CHUNKS {
+        return Err(FormatError::BoundsExceeded {
+            reason: "pack hint chunk_count exceeds MAX_PACK_CHUNKS",
+        });
+    }
+    if (hint.ts03_len as usize) > MAX_BLOOM_BYTES {
+        return Err(FormatError::BoundsExceeded {
+            reason: "pack hint ts03_len exceeds MAX_BLOOM_BYTES",
+        });
+    }
+    if (hint.dict_len as usize) > MAX_PACK_DICT_BYTES + 1024 {
+        return Err(FormatError::BoundsExceeded {
+            reason: "pack hint dict_len exceeds MAX_PACK_DICT_BYTES + 1024",
+        });
+    }
+    if hint.ts03_len == 0 {
+        if hint.ts03_off != 0 {
+            return Err(FormatError::Corrupt {
+                reason: "pack hint ts03_off must be 0 when ts03_len is 0",
+            });
+        }
+    } else if hint.ts03_off < PACK_HEADER_LEN as u64
+        || hint
+            .ts03_off
+            .checked_add(u64::from(hint.ts03_len))
+            .is_none_or(|end| end > data_end)
+    {
+        return Err(FormatError::Corrupt {
+            reason: "pack hint ts03 range outside pack data bounds",
+        });
+    }
+    if hint.dict_len == 0 {
+        if hint.dict_off != 0 {
+            return Err(FormatError::Corrupt {
+                reason: "pack hint dict_off must be 0 when dict_len is 0",
+            });
+        }
+    } else if hint.dict_off < PACK_HEADER_LEN as u64
+        || hint
+            .dict_off
+            .checked_add(u64::from(hint.dict_len))
+            .is_none_or(|end| end > data_end)
+    {
+        return Err(FormatError::Corrupt {
+            reason: "pack hint dict range outside pack data bounds",
+        });
+    }
+    if let Some(ref bloom) = hint.compact_trigram_bloom {
+        if hint.ts03_len == 0 {
+            return Err(FormatError::Corrupt {
+                reason: "pack hint compact_trigram_bloom present with zero ts03_len",
+            });
+        }
+        let blen = bloom.as_bytes().len();
+        if blen > MAX_PACK_HINT_BLOOM_BYTES {
+            return Err(FormatError::BoundsExceeded {
+                reason: "pack hint compact_trigram_bloom exceeds MAX_PACK_HINT_BLOOM_BYTES",
+            });
+        }
+        if !(MIN_TRIGRAM_BLOOM_BYTES..=MAX_PACK_HINT_BLOOM_BYTES).contains(&blen)
+            || !blen.is_power_of_two()
+        {
+            return Err(FormatError::Corrupt {
+                reason: "invalid pack hint compact_trigram_bloom length",
+            });
+        }
+    }
+    if let Some(ref toc) = hint.inline_toc {
+        if toc.len() > MAX_PACK_HINT_INLINE_TOC_BYTES {
+            return Err(FormatError::BoundsExceeded {
+                reason: "pack hint inline_toc exceeds MAX_PACK_HINT_INLINE_TOC_BYTES",
+            });
+        }
+        if hint.ts03_len != 0 || hint.dict_len != 0 || toc.len() != hint.toc_stored_len as usize {
+            return Err(FormatError::Corrupt {
+                reason: "pack hint inline_toc requires ts03_len == 0, dict_len == 0, and len == toc_stored_len",
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Complete decoded Schema & Table Metadata section (`schema_off..schema_off + schema_len`).
 #[derive(Clone, PartialEq, Eq)]
 pub struct FileSchemaMeta {
@@ -1961,6 +2960,8 @@ pub struct FileSchemaMeta {
     pub arrow_schema_ipc: Option<Vec<u8>>,
     /// Shredded struct directories (encoded strictly when `FLAG_HAS_SHREDDED_STRUCTS` is set).
     pub shredded_structs: Vec<ShreddedStructDir>,
+    /// Present iff `FLAG_HAS_PACK_HINTS` is set: 1:1 external `.ctpk` hints parallel to `pack_ids`.
+    pub pack_hints: Vec<ExternalPackHint>,
 }
 
 impl fmt::Debug for FileSchemaMeta {
@@ -1978,6 +2979,7 @@ impl fmt::Debug for FileSchemaMeta {
                 &self.arrow_schema_ipc.as_ref().map(Vec::len),
             )
             .field("shredded_structs_len", &self.shredded_structs.len())
+            .field("pack_hints_len", &self.pack_hints.len())
             .finish()
     }
 }
@@ -2086,6 +3088,21 @@ pub fn encode_schema(meta: &FileSchemaMeta) -> Result<Vec<u8>, FormatError> {
         }
         for path in &meta.pack_paths {
             validate_relative_pack_path(path)?;
+        }
+    }
+    if !meta.pack_hints.is_empty() {
+        if meta.embedded_pack.is_some() {
+            return Err(FormatError::SchemaMismatch {
+                reason: "embedded_pack and pack_hints are mutually exclusive",
+            });
+        }
+        if meta.pack_hints.len() != meta.pack_ids.len() {
+            return Err(FormatError::SchemaMismatch {
+                reason: "pack_hints length must match pack_ids length",
+            });
+        }
+        for hint in &meta.pack_hints {
+            validate_external_pack_hint(hint)?;
         }
     }
     if let Some(ref ipc) = meta.arrow_schema_ipc {
@@ -2229,6 +3246,44 @@ pub fn encode_schema(meta: &FileSchemaMeta) -> Result<Vec<u8>, FormatError> {
             }
         }
     }
+    if !meta.pack_hints.is_empty() {
+        for hint in &meta.pack_hints {
+            out.extend_from_slice(&hint.file_len.to_le_bytes());
+            out.extend_from_slice(&hint.toc_stored_len.to_le_bytes());
+            out.extend_from_slice(&hint.chunk_count.to_le_bytes());
+            out.extend_from_slice(&hint.ts03_off.to_le_bytes());
+            out.extend_from_slice(&hint.ts03_len.to_le_bytes());
+            out.extend_from_slice(&hint.dict_off.to_le_bytes());
+            out.extend_from_slice(&hint.dict_len.to_le_bytes());
+            let mut hint_flags = 0u8;
+            if hint.has_edges {
+                hint_flags |= PACK_HINT_FLAG_HAS_EDGES;
+            }
+            if hint.inline_toc.is_some() {
+                hint_flags |= PACK_HINT_FLAG_HAS_INLINE_TOC;
+            }
+            out.push(hint_flags);
+            if let Some(ref bloom) = hint.compact_trigram_bloom {
+                let bloom_bytes = bloom.as_bytes();
+                let bloom_len =
+                    u16::try_from(bloom_bytes.len()).map_err(|_| FormatError::BoundsExceeded {
+                        reason: "pack hint bloom_len exceeds u16::MAX",
+                    })?;
+                out.extend_from_slice(&bloom_len.to_le_bytes());
+                out.extend_from_slice(bloom_bytes);
+            } else {
+                out.extend_from_slice(&0u16.to_le_bytes());
+            }
+            if let Some(ref toc) = hint.inline_toc {
+                let toc_len =
+                    u32::try_from(toc.len()).map_err(|_| FormatError::BoundsExceeded {
+                        reason: "pack hint inline_toc length exceeds u32::MAX",
+                    })?;
+                out.extend_from_slice(&toc_len.to_le_bytes());
+                out.extend_from_slice(toc);
+            }
+        }
+    }
 
     Ok(out)
 }
@@ -2281,6 +3336,18 @@ pub fn decode_schema_with_flags(
         return Err(FormatError::Corrupt {
             reason: "FLAG_EMBEDDED_PACK and FLAG_HAS_PACK_PATHS are mutually exclusive",
         });
+    }
+    if (file_flags & FLAG_HAS_PACK_HINTS) != 0 {
+        if (file_flags & FLAG_HAS_PACK_REFS) == 0 {
+            return Err(FormatError::Corrupt {
+                reason: "FLAG_HAS_PACK_HINTS requires FLAG_HAS_PACK_REFS",
+            });
+        }
+        if (file_flags & FLAG_EMBEDDED_PACK) != 0 {
+            return Err(FormatError::Corrupt {
+                reason: "FLAG_EMBEDDED_PACK and FLAG_HAS_PACK_HINTS are mutually exclusive",
+            });
+        }
     }
     let mut cur = Cursor::new(bytes);
 
@@ -2589,6 +3656,91 @@ pub fn decode_schema_with_flags(
         Vec::new()
     };
 
+    let pack_hints = if (file_flags & FLAG_HAS_PACK_HINTS) != 0 {
+        if pack_ids.is_empty() {
+            return Err(FormatError::Corrupt {
+                reason: "FLAG_HAS_PACK_HINTS requires non-empty pack_ids",
+            });
+        }
+        let min_hints_bytes =
+            pack_ids
+                .len()
+                .checked_mul(PACK_HINT_FIXED_LEN)
+                .ok_or(FormatError::BoundsExceeded {
+                    reason: "pack_hints table size overflow",
+                })?;
+        cur.require_bytes(min_hints_bytes, "truncated pack_hints")?;
+        let mut hints = Vec::with_capacity(pack_ids.len());
+        for _ in 0..pack_ids.len() {
+            cur.require_bytes(PACK_HINT_FIXED_LEN, "truncated pack_hint entry")?;
+            let file_len = cur.read_u64()?;
+            let toc_stored_len = cur.read_u32()?;
+            let chunk_count = cur.read_u32()?;
+            let ts03_off = cur.read_u64()?;
+            let ts03_len = cur.read_u32()?;
+            let dict_off = cur.read_u64()?;
+            let dict_len = cur.read_u32()?;
+            let hint_flags = cur.read_u8()?;
+            if (hint_flags & !(PACK_HINT_FLAG_HAS_EDGES | PACK_HINT_FLAG_HAS_INLINE_TOC)) != 0 {
+                return Err(FormatError::Corrupt {
+                    reason: "unknown ExternalPackHint flags",
+                });
+            }
+            let bloom_len = cur.read_u16()? as usize;
+            let compact_trigram_bloom = if bloom_len == 0 {
+                None
+            } else {
+                if bloom_len > MAX_PACK_HINT_BLOOM_BYTES {
+                    return Err(FormatError::BoundsExceeded {
+                        reason: "pack hint bloom_len exceeds MAX_PACK_HINT_BLOOM_BYTES",
+                    });
+                }
+                if !bloom_len.is_power_of_two()
+                    || !(MIN_TRIGRAM_BLOOM_BYTES..=MAX_PACK_HINT_BLOOM_BYTES).contains(&bloom_len)
+                {
+                    return Err(FormatError::Corrupt {
+                        reason: "invalid pack hint trigram bloom length",
+                    });
+                }
+                let bloom_bytes = cur.read_exact(bloom_len)?.to_vec();
+                Some(TrigramBloom::from_bytes(bloom_bytes)?)
+            };
+            let inline_toc = if (hint_flags & PACK_HINT_FLAG_HAS_INLINE_TOC) != 0 {
+                let inline_len = cur.read_u32()? as usize;
+                if inline_len > MAX_PACK_HINT_INLINE_TOC_BYTES {
+                    return Err(FormatError::BoundsExceeded {
+                        reason: "pack hint inline_toc exceeds MAX_PACK_HINT_INLINE_TOC_BYTES",
+                    });
+                }
+                if inline_len == 0 {
+                    return Err(FormatError::Corrupt {
+                        reason: "empty pack hint inline_toc with flag set",
+                    });
+                }
+                Some(Bytes::copy_from_slice(cur.read_exact(inline_len)?))
+            } else {
+                None
+            };
+            let hint = ExternalPackHint {
+                file_len,
+                toc_stored_len,
+                chunk_count,
+                ts03_off,
+                ts03_len,
+                dict_off,
+                dict_len,
+                has_edges: (hint_flags & PACK_HINT_FLAG_HAS_EDGES) != 0,
+                compact_trigram_bloom,
+                inline_toc,
+            };
+            validate_external_pack_hint(&hint)?;
+            hints.push(hint);
+        }
+        hints
+    } else {
+        Vec::new()
+    };
+
     if !cur.is_eof() {
         return Err(FormatError::Corrupt {
             reason: "trailing bytes after schema section",
@@ -2605,6 +3757,7 @@ pub fn decode_schema_with_flags(
         pack_paths,
         arrow_schema_ipc,
         shredded_structs,
+        pack_hints,
     })
 }
 
@@ -4824,7 +5977,7 @@ mod tests {
 
         let pps = PackPostscript {
             toc_stored_len: 200,
-            toc_raw_len: 2 * FRAME_ENTRY_LEN as u32 + 5 * CHUNK_LOC_LEN as u32,
+            toc_raw_len: 2 * SOA_FRAME_ENTRY_MIN_BYTES as u32 + 5 * SOA_CHUNK_LOC_MIN_BYTES as u32,
             format_version: FORMAT_VERSION,
             flags: PACK_FLAG_TOC_LZ4 | PACK_FLAG_HAS_TRIGRAM | PACK_FLAG_HAS_POSTING,
             required_features: 0,
@@ -4877,11 +6030,16 @@ mod tests {
             l0_payload_offset: 32 + 4096 + 8192,
             l0_payload_len: 1024,
             rg_flags: 0,
+            l0_dir_len: 44,
+            pack_mask: 0x05,
         };
-        let rg_bytes = rg.encode();
-        assert_eq!(rg_bytes.len(), 48);
-        assert_eq!(RowGroupEntry::decode(&rg_bytes).unwrap(), rg);
+        let rg_bytes = encode_rg_dir_soa(&[rg]).unwrap();
+        assert_eq!(decode_rg_dir_soa(&rg_bytes, 1).unwrap(), vec![rg]);
 
+        let mut min_inline = [0u8; 16];
+        min_inline[..8].copy_from_slice(&[1; 8]);
+        let mut max_inline = [0u8; 16];
+        max_inline[..8].copy_from_slice(&[9; 8]);
         let blk = BlockEntry {
             first_row: 4096,
             row_count: 4096,
@@ -4896,12 +6054,11 @@ mod tests {
             max_inline_len: 8,
             ext_flags: 0,
             reserved: [0; 2],
-            min_inline: [1; 16],
-            max_inline: [9; 16],
+            min_inline,
+            max_inline,
         };
-        let blk_bytes = blk.encode();
-        assert_eq!(blk_bytes.len(), 64);
-        assert_eq!(BlockEntry::decode(&blk_bytes).unwrap(), blk);
+        let blk_bytes = encode_block_dir_soa(&[blk]).unwrap();
+        assert_eq!(decode_block_dir_soa(&blk_bytes, 1).unwrap(), vec![blk]);
 
         let frame = FrameEntry {
             offset: 48,
@@ -4916,10 +6073,6 @@ mod tests {
             filter_len: 1024,
             crc32c: 0xabcd_ef01,
         };
-        let frame_bytes = frame.encode();
-        assert_eq!(frame_bytes.len(), 40);
-        assert_eq!(FrameEntry::decode(&frame_bytes).unwrap(), frame);
-
         let chunk = ChunkLoc {
             frame_id: 3,
             offset_in_frame: 2048,
@@ -4928,6 +6081,12 @@ mod tests {
         let chunk_bytes = chunk.encode();
         assert_eq!(chunk_bytes.len(), 12);
         assert_eq!(ChunkLoc::decode(&chunk_bytes).unwrap(), chunk);
+
+        let toc_bytes = encode_pack_toc_soa(&[frame], &[chunk]).unwrap();
+        assert_eq!(
+            decode_pack_toc_soa(&toc_bytes, 1, 1).unwrap(),
+            (vec![frame], vec![chunk])
+        );
 
         let lazy = LazyIndexEntry {
             kind: LazyIndexKind::NarrowTrigram,
@@ -5034,6 +6193,7 @@ mod tests {
             pack_paths: Vec::new(),
             arrow_schema_ipc: None,
             shredded_structs: Vec::new(),
+            pack_hints: Vec::new(),
         };
 
         let encoded = encode_schema(&meta).unwrap();
@@ -5277,11 +6437,11 @@ mod tests {
         ));
 
         // 5. BlockEntry::stored_len > MAX_BLOCK_RAW_BYTES + 1024 rejected.
-        let bad_block = BlockEntry {
+        let bad_block = encode_block_dir_soa(&[BlockEntry {
             first_row: 0,
             row_count: 1,
             null_count: 0,
-            offset: 0,
+            offset: 32,
             stored_len: (MAX_BLOCK_RAW_BYTES + 1025) as u32,
             raw_len: 100,
             encoding: Encoding::Plain,
@@ -5293,14 +6453,14 @@ mod tests {
             reserved: [0; 2],
             min_inline: [0; 16],
             max_inline: [0; 16],
-        }
-        .encode();
+        }])
+        .unwrap();
         assert!(matches!(
-            BlockEntry::decode(&bad_block),
+            decode_block_dir_soa(&bad_block, 1),
             Err(FormatError::BoundsExceeded { .. })
         ));
 
-        // 6. FrameEntry::stored_len > MAX_FRAME_RAW_BYTES + 1024 rejected.
+        // 6. SoA Pack TOC stored_len > MAX_FRAME_RAW_BYTES + 1024 rejected.
         let bad_frame = FrameEntry {
             offset: PACK_HEADER_LEN as u64,
             stored_len: (MAX_FRAME_RAW_BYTES + 1025) as u32,
@@ -5313,10 +6473,10 @@ mod tests {
             filter_off: 0,
             filter_len: 0,
             crc32c: 0,
-        }
-        .encode();
+        };
+        let bad_toc = encode_pack_toc_soa(&[bad_frame], &[]).unwrap();
         assert!(matches!(
-            FrameEntry::decode(&bad_frame),
+            decode_pack_toc_soa(&bad_toc, 1, 0),
             Err(FormatError::BoundsExceeded { .. })
         ));
 
@@ -5429,7 +6589,7 @@ mod tests {
         ));
 
         // 8. RowGroupEntry core_offset + core_len overflow rejected (no saturating_add).
-        let overflow_rg = RowGroupEntry {
+        let overflow_rg = encode_rg_dir_soa(&[RowGroupEntry {
             first_row: 0,
             row_count: 1,
             core_offset: u64::MAX - 4,
@@ -5439,10 +6599,12 @@ mod tests {
             l0_payload_offset: 0,
             l0_payload_len: 0,
             rg_flags: 0,
-        }
-        .encode();
+            l0_dir_len: 0,
+            pack_mask: 0,
+        }])
+        .unwrap();
         assert!(matches!(
-            RowGroupEntry::decode(&overflow_rg),
+            decode_rg_dir_soa(&overflow_rg, 1),
             Err(FormatError::BoundsExceeded { .. })
         ));
 
@@ -5743,6 +6905,7 @@ mod tests {
             pack_paths: Vec::new(),
             arrow_schema_ipc: None,
             shredded_structs: Vec::new(),
+            pack_hints: Vec::new(),
         };
         let meta_dbg = format!("{meta:?}");
         assert!(meta_dbg.contains("fields_len"));
@@ -5870,14 +7033,9 @@ mod tests {
 
         let mut bad_blk = blk;
         bad_blk.block_flags = 0x80;
+        let bad_blk_bytes = encode_block_dir_soa(&[bad_blk]).unwrap();
         assert!(matches!(
-            BlockEntry::decode(&bad_blk.encode()),
-            Err(FormatError::Corrupt { .. })
-        ));
-        bad_blk.block_flags = 0;
-        bad_blk.reserved = [1, 0];
-        assert!(matches!(
-            BlockEntry::decode(&bad_blk.encode()),
+            decode_block_dir_soa(&bad_blk_bytes, 1),
             Err(FormatError::Corrupt { .. })
         ));
 
@@ -5907,31 +7065,35 @@ mod tests {
             filter_len: 0,
             crc32c: 0,
         };
+        let bad_flags_toc = encode_pack_toc_soa(
+            &[FrameEntry {
+                flags: 0x02,
+                ..base_fe
+            }],
+            &[],
+        )
+        .unwrap();
         assert!(matches!(
-            FrameEntry::decode(
-                &FrameEntry {
-                    flags: 0x02,
-                    ..base_fe
-                }
-                .encode()
-            ),
+            decode_pack_toc_soa(&bad_flags_toc, 1, 0),
             Err(FormatError::Corrupt { .. })
         ));
+        let bad_dict_toc = encode_pack_toc_soa(
+            &[FrameEntry {
+                dict_id: 1,
+                ..base_fe
+            }],
+            &[],
+        )
+        .unwrap();
         assert!(matches!(
-            FrameEntry::decode(
-                &FrameEntry {
-                    dict_id: 1,
-                    ..base_fe
-                }
-                .encode()
-            ),
+            decode_pack_toc_soa(&bad_dict_toc, 1, 0),
             Err(FormatError::Corrupt { .. })
         ));
 
         // 3. Postscript & PackPostscript enforce off == 0 when len == 0 and dict_len cap.
         let base_ps = Postscript {
-            hot_tail_len: POSTSCRIPT_LEN as u32,
-            hot_tail_raw_len: 0,
+            hot_tail_len: (POSTSCRIPT_LEN + 8) as u32,
+            hot_tail_raw_len: 8,
             format_version: FORMAT_VERSION,
             flags: 0,
             required_features: 0,
@@ -5944,7 +7106,7 @@ mod tests {
             schema_len: 0,
             col_dir_off: 0,
             rg_dir_off: 0,
-            block_dir_off: 0,
+            block_dir_off: 4,
             hot_bloom_off: 0,
             hot_bloom_len: 0,
             hot_dict_off: 0,
@@ -6077,6 +7239,7 @@ mod tests {
             pack_paths: Vec::new(),
             arrow_schema_ipc: None,
             shredded_structs: Vec::new(),
+            pack_hints: Vec::new(),
         };
         let encoded_valid = encode_schema(&valid_meta).unwrap();
         assert_eq!(decode_schema(&encoded_valid).unwrap(), valid_meta);
@@ -6827,6 +7990,7 @@ mod tests {
             pack_paths: Vec::new(),
             arrow_schema_ipc: None,
             shredded_structs: Vec::new(),
+            pack_hints: Vec::new(),
         };
         let base_bytes = encode_schema(&base).unwrap();
         assert_eq!(decode_schema(&base_bytes).unwrap(), base);
@@ -6945,7 +8109,8 @@ mod tests {
             min_inline: [0; 16],
             max_inline: [0; 16],
         };
-        assert_eq!(BlockEntry::decode(&base.encode()).unwrap(), base);
+        let base_bytes = encode_block_dir_soa(&[base]).unwrap();
+        assert_eq!(decode_block_dir_soa(&base_bytes, 1).unwrap(), vec![base]);
 
         let dbg = format!("{base:?}");
         assert!(dbg.contains("ext_flags"));
@@ -6954,21 +8119,11 @@ mod tests {
             ext_flags: 1,
             ..base
         };
+        let bad_ext_bytes = encode_block_dir_soa(&[bad_ext]).unwrap();
         assert!(matches!(
-            BlockEntry::decode(&bad_ext.encode()),
+            decode_block_dir_soa(&bad_ext_bytes, 1),
             Err(FormatError::Corrupt { .. })
         ));
-
-        for bad_res in [[1, 0], [0, 1]] {
-            let bad = BlockEntry {
-                reserved: bad_res,
-                ..base
-            };
-            assert!(matches!(
-                BlockEntry::decode(&bad.encode()),
-                Err(FormatError::Corrupt { .. })
-            ));
-        }
 
         // Canonical Arrow scalar types roundtrip in encode_schema / decode_schema.
         let scalar_fields = vec![
@@ -7032,6 +8187,7 @@ mod tests {
             pack_paths: Vec::new(),
             arrow_schema_ipc: None,
             shredded_structs: Vec::new(),
+            pack_hints: Vec::new(),
         };
         assert_eq!(decode_schema(&encode_schema(&meta).unwrap()).unwrap(), meta);
     }
@@ -7361,5 +8517,1006 @@ mod tests {
                 assert_eq!(out, raw, "truncated dictionary of {n} bytes");
             }
         }
+    }
+
+    #[test]
+    fn soa_rg_dir_and_block_dir_roundtrip_const_interval_nan_and_split_inline() {
+        // Empty directories roundtrip to exact 4-byte [0u32 LE] header.
+        let empty_rg = encode_rg_dir_soa(&[]).unwrap();
+        assert_eq!(empty_rg, [0, 0, 0, 0]);
+        assert!(decode_rg_dir_soa(&empty_rg, 0).unwrap().is_empty());
+        let empty_blk = encode_block_dir_soa(&[]).unwrap();
+        assert_eq!(empty_blk, [0, 0, 0, 0]);
+        assert!(decode_block_dir_soa(&empty_blk, 0).unwrap().is_empty());
+
+        // RowGroupEntry SoA roundtrip with l0_dir_len and pack_mask (bits 0..62 and bit 63 overflow).
+        let rgs = vec![
+            RowGroupEntry {
+                first_row: 0,
+                row_count: 131_072,
+                core_offset: 32,
+                core_len: 1024,
+                wide_len: 2048,
+                wide_offset: 32 + 1024,
+                l0_payload_offset: 32 + 1024 + 2048,
+                l0_payload_len: 512,
+                rg_flags: 0,
+                l0_dir_len: 44,
+                pack_mask: (1u64 << 0) | (1u64 << 62),
+            },
+            RowGroupEntry {
+                first_row: 131_072,
+                row_count: 500,
+                core_offset: 32 + 1024 + 2048 + 512,
+                core_len: 256,
+                wide_len: 0,
+                wide_offset: 32 + 1024 + 2048 + 512 + 256,
+                l0_payload_offset: 0,
+                l0_payload_len: 0,
+                rg_flags: 0,
+                l0_dir_len: 0,
+                pack_mask: 1u64 << 63,
+            },
+        ];
+        let rg_bytes = encode_rg_dir_soa(&rgs).unwrap();
+        let rg_decoded = decode_rg_dir_soa(&rg_bytes, rgs.len()).unwrap();
+        assert_eq!(rg_decoded, rgs);
+        assert!(rg_decoded[0].may_ref_pack(0));
+        assert!(!rg_decoded[0].may_ref_pack(1));
+        assert!(rg_decoded[0].may_ref_pack(62));
+        assert!(!rg_decoded[0].may_ref_pack(63));
+        assert!(!rg_decoded[1].may_ref_pack(0));
+        assert!(rg_decoded[1].may_ref_pack(63));
+        assert!(rg_decoded[1].may_ref_pack(70));
+
+        // BlockEntry SoA roundtrip covering Const Interval, Const all-NaN Float64,
+        // split-inline PayloadRefs, normal min/max [0..=16], and empty ConstNull.
+        let interval_bytes: [u8; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+        let mut nan_inline = [0u8; 16];
+        nan_inline[..8].copy_from_slice(&f64::NAN.to_bits().to_le_bytes());
+        let mut split_inline = [0u8; 16];
+        split_inline[0..4].copy_from_slice(&4096u32.to_le_bytes());
+        let mut norm_min = [0u8; 16];
+        norm_min[..5].copy_from_slice(b"alpha");
+        let mut norm_max = [0u8; 16];
+        norm_max[..5].copy_from_slice(b"omega");
+
+        let blocks = vec![
+            BlockEntry {
+                first_row: 0,
+                row_count: 8192,
+                null_count: 0,
+                offset: 0,
+                stored_len: 0,
+                raw_len: 0,
+                encoding: Encoding::Const,
+                codec: Codec::None,
+                block_flags: 0, // BLOCK_FLAG_MIN_MAX_VALID == 0!
+                min_inline_len: 16,
+                max_inline_len: 0,
+                ext_flags: 0,
+                reserved: [0; 2],
+                min_inline: interval_bytes,
+                max_inline: [0; 16],
+            },
+            BlockEntry {
+                first_row: 8192,
+                row_count: 8192,
+                null_count: 0,
+                offset: 0,
+                stored_len: 0,
+                raw_len: 0,
+                encoding: Encoding::Const,
+                codec: Codec::None,
+                block_flags: BLOCK_FLAG_HAS_NAN, // BLOCK_FLAG_MIN_MAX_VALID == 0!
+                min_inline_len: 8,
+                max_inline_len: 0,
+                ext_flags: 0,
+                reserved: [0; 2],
+                min_inline: nan_inline,
+                max_inline: [0; 16],
+            },
+            BlockEntry {
+                first_row: 16_384,
+                row_count: 8192,
+                null_count: 3,
+                offset: 128,
+                stored_len: 8192,
+                raw_len: 8192,
+                encoding: Encoding::PayloadRefs,
+                codec: Codec::None,
+                block_flags: BLOCK_FLAG_HAS_NULLS, // BLOCK_FLAG_MIN_MAX_VALID == 0!
+                min_inline_len: 0,
+                max_inline_len: 0,
+                ext_flags: 0,
+                reserved: [0; 2],
+                min_inline: split_inline,
+                max_inline: [0; 16],
+            },
+            BlockEntry {
+                first_row: 24_576,
+                row_count: 100,
+                null_count: 1,
+                offset: 16_500,
+                stored_len: 300,
+                raw_len: 900,
+                encoding: Encoding::Plain,
+                codec: Codec::Zstd,
+                block_flags: BLOCK_FLAG_HAS_NULLS | BLOCK_FLAG_MIN_MAX_VALID,
+                min_inline_len: 5,
+                max_inline_len: 5,
+                ext_flags: 0,
+                reserved: [0; 2],
+                min_inline: norm_min,
+                max_inline: norm_max,
+            },
+            BlockEntry {
+                first_row: 24_676,
+                row_count: 50,
+                null_count: 50,
+                offset: 0,
+                stored_len: 0,
+                raw_len: 0,
+                encoding: Encoding::ConstNull,
+                codec: Codec::None,
+                block_flags: BLOCK_FLAG_ALL_NULL | BLOCK_FLAG_HAS_NULLS,
+                min_inline_len: 0,
+                max_inline_len: 0,
+                ext_flags: 0,
+                reserved: [0; 2],
+                min_inline: [0; 16],
+                max_inline: [0; 16],
+            },
+        ];
+        let blk_bytes = encode_block_dir_soa(&blocks).unwrap();
+        let blk_decoded = decode_block_dir_soa(&blk_bytes, blocks.len()).unwrap();
+        assert_eq!(blk_decoded, blocks);
+        assert_eq!(
+            blk_decoded[2].payload_split_inline_prefix_len().unwrap(),
+            Some(4096)
+        );
+
+        // Corruption checks: truncated varint, trailing garbage bytes, body_len exceeding slice.
+        assert!(decode_block_dir_soa(&blk_bytes[..blk_bytes.len() - 1], blocks.len()).is_err());
+        let mut trailing = blk_bytes.clone();
+        let old_len = u32::from_le_bytes(trailing[..4].try_into().unwrap());
+        trailing[..4].copy_from_slice(&(old_len + 1).to_le_bytes());
+        trailing.push(0xAA);
+        assert!(matches!(
+            decode_block_dir_soa(&trailing, blocks.len()),
+            Err(FormatError::Corrupt { .. })
+        ));
+        let mut oversized_hdr = blk_bytes;
+        oversized_hdr[..4].copy_from_slice(&(old_len + 10).to_le_bytes());
+        assert!(matches!(
+            decode_block_dir_soa(&oversized_hdr, blocks.len()),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // Truncated varint in RgDir + trailing garbage + oversized body_len.
+        assert!(decode_rg_dir_soa(&rg_bytes[..rg_bytes.len() - 1], rgs.len()).is_err());
+        let mut rg_trailing = rg_bytes.clone();
+        let rg_old_len = u32::from_le_bytes(rg_trailing[..4].try_into().unwrap());
+        rg_trailing[..4].copy_from_slice(&(rg_old_len + 1).to_le_bytes());
+        rg_trailing.push(0x00);
+        assert!(matches!(
+            decode_rg_dir_soa(&rg_trailing, rgs.len()),
+            Err(FormatError::Corrupt { .. })
+        ));
+        let mut rg_oversized = rg_bytes;
+        rg_oversized[..4].copy_from_slice(&(rg_old_len + 10).to_le_bytes());
+        assert!(matches!(
+            decode_rg_dir_soa(&rg_oversized, rgs.len()),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // Corrupt min_inline_len > 16, invalid encoding/codec, ext_flags != 0.
+        let bad_inline_len = BlockEntry {
+            min_inline_len: 17,
+            ..blocks[3]
+        };
+        assert!(matches!(
+            encode_block_dir_soa(&[bad_inline_len]),
+            Err(FormatError::Corrupt { .. })
+        ));
+        // Mutate encoded min_inline_len to 17 on wire:
+        let single_blk = encode_block_dir_soa(&[blocks[3]]).unwrap();
+        let mut bad_wire_min_len = single_blk.clone();
+        // Layout for 1 block: 4 (hdr) + 5 varints (5 bytes) + enc(1) + codec(1) + flags(1) + ext(1) + min_len(1)
+        // Find where min_inline_len byte is (10 bytes before the 10 blob bytes):
+        let min_len_idx = bad_wire_min_len.len() - 10 - 2;
+        bad_wire_min_len[min_len_idx] = 17;
+        assert!(matches!(
+            decode_block_dir_soa(&bad_wire_min_len, 1),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        let mut bad_wire_ext = single_blk.clone();
+        let ext_idx = bad_wire_ext.len() - 10 - 3;
+        bad_wire_ext[ext_idx] = 1;
+        assert!(matches!(
+            decode_block_dir_soa(&bad_wire_ext, 1),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        let mut bad_wire_enc = single_blk.clone();
+        let enc_idx = bad_wire_enc.len() - 10 - 6;
+        bad_wire_enc[enc_idx] = 250;
+        assert!(matches!(
+            decode_block_dir_soa(&bad_wire_enc, 1),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        let mut bad_wire_codec = single_blk;
+        let codec_idx = bad_wire_codec.len() - 10 - 5;
+        bad_wire_codec[codec_idx] = 250;
+        assert!(matches!(
+            decode_block_dir_soa(&bad_wire_codec, 1),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // Postscript::decode rejects FLAG_HOT_TAIL_LZ4 | FLAG_HOT_TAIL_ZSTD simultaneously.
+        let bad_ps = Postscript {
+            hot_tail_len: (POSTSCRIPT_LEN + 8) as u32,
+            hot_tail_raw_len: 8,
+            format_version: FORMAT_VERSION,
+            flags: FLAG_L1_COMPACT | FLAG_HOT_TAIL_LZ4 | FLAG_HOT_TAIL_ZSTD,
+            required_features: 0,
+            row_count: 0,
+            num_logical_cols: 0,
+            num_phys_cols: 0,
+            num_row_groups: 0,
+            total_blocks: 0,
+            schema_off: 0,
+            schema_len: 0,
+            col_dir_off: 0,
+            rg_dir_off: 0,
+            block_dir_off: 4,
+            hot_bloom_off: 0,
+            hot_bloom_len: 0,
+            hot_dict_off: 0,
+            hot_dict_len: 0,
+            lazy_dir_off: 0,
+            lazy_dir_len: 0,
+            enc_envelope_len: 0,
+            enc_envelope_offset: 0,
+            hot_tail_crc32c: 0,
+            reserved: 0,
+        }
+        .encode();
+        assert!(matches!(
+            Postscript::decode(&bad_ps),
+            Err(FormatError::Corrupt { .. })
+        ));
+    }
+
+    #[test]
+    fn pack_toc_soa_roundtrip_contiguous_non_contiguous_aliased_and_corrupt() {
+        // 1. Empty pack (0 frames, 0 chunks).
+        let empty = encode_pack_toc_soa(&[], &[]).unwrap();
+        assert!(empty.is_empty());
+        assert_eq!(decode_pack_toc_soa(&empty, 0, 0).unwrap(), (vec![], vec![]));
+        assert!(matches!(
+            decode_pack_toc_soa(&[0u8], 0, 0),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // 2. Contiguous multi-frame pack.
+        let f0 = FrameEntry {
+            offset: PACK_HEADER_LEN as u64,
+            stored_len: 100,
+            raw_len: 300,
+            codec: Codec::Zstd,
+            flags: PACK_FRAME_FLAG_USES_DICT,
+            dict_id: 0,
+            first_chunk_id: 0,
+            chunk_count: 2,
+            filter_off: 0,
+            filter_len: 0,
+            crc32c: 0x1122_3344,
+        };
+        let f1 = FrameEntry {
+            offset: PACK_HEADER_LEN as u64 + PACK_FRAME_HEADER_LEN as u64 + 100,
+            stored_len: 200,
+            raw_len: 500,
+            codec: Codec::Lz4,
+            flags: 0,
+            dict_id: 0,
+            first_chunk_id: 2,
+            chunk_count: 2,
+            filter_off: 128,
+            filter_len: 64,
+            crc32c: 0x5566_7788,
+        };
+        let c_contig = vec![
+            ChunkLoc {
+                frame_id: 0,
+                offset_in_frame: 0,
+                raw_len: 150,
+            },
+            ChunkLoc {
+                frame_id: 0,
+                offset_in_frame: 150,
+                raw_len: 150,
+            },
+            ChunkLoc {
+                frame_id: 1,
+                offset_in_frame: 0,
+                raw_len: 250,
+            },
+            ChunkLoc {
+                frame_id: 1,
+                offset_in_frame: 250,
+                raw_len: 250,
+            },
+        ];
+        let contig_bytes = encode_pack_toc_soa(&[f0, f1], &c_contig).unwrap();
+        assert_eq!(
+            decode_pack_toc_soa(&contig_bytes, 2, 4).unwrap(),
+            (vec![f0, f1], c_contig)
+        );
+
+        // 3. Non-contiguous / gap-padded frames + out-of-order / swapped ChunkLocs + aliased offset_in_frame = 0.
+        let gap_f0 = FrameEntry {
+            offset: 128,
+            stored_len: 50,
+            raw_len: 100,
+            codec: Codec::None,
+            flags: 0,
+            dict_id: 0,
+            first_chunk_id: 5,
+            chunk_count: 2,
+            filter_off: 0,
+            filter_len: 0,
+            crc32c: 1,
+        };
+        let gap_f1 = FrameEntry {
+            offset: 1024,
+            stored_len: 80,
+            raw_len: 200,
+            codec: Codec::Zstd,
+            flags: PACK_FRAME_FLAG_USES_DICT,
+            dict_id: 3,
+            first_chunk_id: 1,
+            chunk_count: 2,
+            filter_off: 0,
+            filter_len: 0,
+            crc32c: 2,
+        };
+        let odd_chunks = vec![
+            ChunkLoc {
+                frame_id: 1,
+                offset_in_frame: 20,
+                raw_len: 80,
+            },
+            ChunkLoc {
+                frame_id: 0,
+                offset_in_frame: 0,
+                raw_len: 100,
+            },
+            ChunkLoc {
+                frame_id: 0,
+                offset_in_frame: 0,
+                raw_len: 100,
+            },
+        ];
+        let odd_bytes = encode_pack_toc_soa(&[gap_f0, gap_f1], &odd_chunks).unwrap();
+        assert_eq!(
+            decode_pack_toc_soa(&odd_bytes, 2, 3).unwrap(),
+            (vec![gap_f0, gap_f1], odd_chunks)
+        );
+
+        // 4. Truncated buffer (< min_bytes) rejected cleanly without OOM.
+        assert!(matches!(
+            decode_pack_toc_soa(&[0u8; SOA_FRAME_ENTRY_MIN_BYTES - 1], 1, 0),
+            Err(FormatError::Corrupt { .. })
+        ));
+        assert!(matches!(
+            decode_pack_toc_soa(&[0u8; SOA_FRAME_ENTRY_MIN_BYTES + 2], 1, 1),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // 5. BoundsExceeded: frame stored_len, frame raw_len, chunk raw_len, frame_count, chunk_count.
+        let bad_stored = encode_pack_toc_soa(
+            &[FrameEntry {
+                stored_len: (MAX_FRAME_RAW_BYTES + 1025) as u32,
+                ..f0
+            }],
+            &[],
+        )
+        .unwrap();
+        assert!(matches!(
+            decode_pack_toc_soa(&bad_stored, 1, 0),
+            Err(FormatError::BoundsExceeded { .. })
+        ));
+        let bad_raw = encode_pack_toc_soa(
+            &[FrameEntry {
+                raw_len: (MAX_FRAME_RAW_BYTES + 1) as u32,
+                ..f0
+            }],
+            &[],
+        )
+        .unwrap();
+        assert!(matches!(
+            decode_pack_toc_soa(&bad_raw, 1, 0),
+            Err(FormatError::BoundsExceeded { .. })
+        ));
+        let bad_chunk_raw = encode_pack_toc_soa(
+            &[f0],
+            &[ChunkLoc {
+                frame_id: 0,
+                offset_in_frame: 0,
+                raw_len: (MAX_FRAME_RAW_BYTES + 1) as u32,
+            }],
+        )
+        .unwrap();
+        assert!(matches!(
+            decode_pack_toc_soa(&bad_chunk_raw, 1, 1),
+            Err(FormatError::BoundsExceeded { .. })
+        ));
+        assert!(matches!(
+            decode_pack_toc_soa(&[], MAX_PACK_FRAMES + 1, 0),
+            Err(FormatError::BoundsExceeded { .. })
+        ));
+        assert!(matches!(
+            decode_pack_toc_soa(&[], 0, MAX_PACK_CHUNKS + 1),
+            Err(FormatError::BoundsExceeded { .. })
+        ));
+
+        // 6. Corrupt frame flags, dict_id without USES_DICT, invalid Codec, trailing bytes.
+        let bad_flags = encode_pack_toc_soa(&[FrameEntry { flags: 0x04, ..f0 }], &[]).unwrap();
+        assert!(matches!(
+            decode_pack_toc_soa(&bad_flags, 1, 0),
+            Err(FormatError::Corrupt { .. })
+        ));
+        let bad_dict = encode_pack_toc_soa(
+            &[FrameEntry {
+                flags: 0,
+                dict_id: 2,
+                ..f0
+            }],
+            &[],
+        )
+        .unwrap();
+        assert!(matches!(
+            decode_pack_toc_soa(&bad_dict, 1, 0),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        let mut bad_codec_toc = encode_pack_toc_soa(
+            &[FrameEntry {
+                flags: 0,
+                dict_id: 0,
+                ..f0
+            }],
+            &[],
+        )
+        .unwrap();
+        // Frame columns for 1 frame: stored_len(100:1B), offset(0:1B), raw_len(300:2B), codec(index 4).
+        bad_codec_toc[4] = 250;
+        assert!(matches!(
+            decode_pack_toc_soa(&bad_codec_toc, 1, 0),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        let mut trailing = contig_bytes;
+        trailing.push(0xAA);
+        assert!(matches!(
+            decode_pack_toc_soa(&trailing, 2, 4),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // 7. i64::MAX zigzag delta overflow on first_chunk_id, frame_id, and offset_in_frame.
+        // Build a minimal 1-frame 0-chunk TOC with first_chunk_id delta = i64::MAX.
+        let mut bad_fcid = Vec::new();
+        write_varint_u32(&mut bad_fcid, 1); // stored_len
+        write_varint_u64(&mut bad_fcid, zigzag_encode_i64(0)); // offset
+        write_varint_u32(&mut bad_fcid, 1); // raw_len
+        bad_fcid.push(Codec::None as u8); // codec
+        bad_fcid.push(0); // flags
+        write_varint_u32(&mut bad_fcid, 0); // dict_id
+        write_varint_u32(&mut bad_fcid, 1); // chunk_count
+        write_varint_u64(&mut bad_fcid, zigzag_encode_i64(i64::MAX)); // first_chunk_id overflow
+        write_varint_u32(&mut bad_fcid, 0); // filter_off
+        write_varint_u32(&mut bad_fcid, 0); // filter_len
+        bad_fcid.extend_from_slice(&0u32.to_le_bytes()); // crc32c
+        assert!(matches!(
+            decode_pack_toc_soa(&bad_fcid, 1, 0),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // Build a minimal 1-frame 1-chunk TOC with chunk frame_id delta = i64::MAX.
+        let single_f = FrameEntry {
+            flags: 0,
+            dict_id: 0,
+            chunk_count: 1,
+            ..f0
+        };
+        let base_f_bytes = encode_pack_toc_soa(&[single_f], &[]).unwrap();
+        let mut bad_cfid = base_f_bytes.clone();
+        write_varint_u64(&mut bad_cfid, zigzag_encode_i64(i64::MAX)); // frame_id overflow
+        write_varint_u32(&mut bad_cfid, 1); // raw_len
+        write_varint_u64(&mut bad_cfid, zigzag_encode_i64(0)); // offset_in_frame
+        assert!(matches!(
+            decode_pack_toc_soa(&bad_cfid, 1, 1),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // Build a minimal 1-frame 1-chunk TOC with chunk offset_in_frame delta = i64::MAX.
+        let mut bad_coff = base_f_bytes;
+        write_varint_u64(&mut bad_coff, zigzag_encode_i64(0)); // frame_id
+        write_varint_u32(&mut bad_coff, 1); // raw_len
+        write_varint_u64(&mut bad_coff, zigzag_encode_i64(i64::MAX)); // offset_in_frame overflow
+        assert!(matches!(
+            decode_pack_toc_soa(&bad_coff, 1, 1),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // 8. PackPostscript::decode rejects toc_raw_len < min_toc_raw and non-zero toc_raw_len on empty pack.
+        let empty_bad_pps = PackPostscript {
+            toc_stored_len: (PACK_POSTSCRIPT_LEN + 1) as u32,
+            toc_raw_len: 1,
+            format_version: FORMAT_VERSION,
+            flags: 0,
+            required_features: 0,
+            pack_id: [0; 16],
+            frame_count: 0,
+            chunk_count: 0,
+            hash_table_off: 0,
+            trigram_off: 0,
+            trigram_len: 0,
+            edge_table_len: 0,
+            edge_table_off: 0,
+            dict_off: 0,
+            dict_len: 0,
+            enc_envelope_offset: 0,
+            enc_envelope_len: 0,
+            posting_len: 0,
+            toc_crc32c: 0,
+        }
+        .encode();
+        assert!(matches!(
+            PackPostscript::decode(&empty_bad_pps),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        let too_small_pps = PackPostscript {
+            toc_stored_len: (PACK_POSTSCRIPT_LEN + SOA_FRAME_ENTRY_MIN_BYTES - 1) as u32,
+            toc_raw_len: (SOA_FRAME_ENTRY_MIN_BYTES - 1) as u32,
+            format_version: FORMAT_VERSION,
+            flags: 0,
+            required_features: 0,
+            pack_id: [0; 16],
+            frame_count: 1,
+            chunk_count: 0,
+            hash_table_off: 0,
+            trigram_off: 0,
+            trigram_len: 0,
+            edge_table_len: 0,
+            edge_table_off: 0,
+            dict_off: 0,
+            dict_len: 0,
+            enc_envelope_offset: 0,
+            enc_envelope_len: 0,
+            posting_len: 0,
+            toc_crc32c: 0,
+        }
+        .encode();
+        assert!(matches!(
+            PackPostscript::decode(&too_small_pps),
+            Err(FormatError::Corrupt { .. })
+        ));
+    }
+
+    #[test]
+    fn external_pack_hint_schema_roundtrip_and_corrupt_validation() {
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("ts", PhysicalType::Int64, false),
+            FormatField::new("body", PhysicalType::Utf8, true),
+        ])
+        .unwrap();
+        let mut bloom_4k = TrigramBloom::new(MAX_PACK_HINT_BLOOM_BYTES);
+        bloom_4k.insert_bytes_ilike_folded(b"openai.chat.completions");
+
+        let hint_with_bloom = ExternalPackHint {
+            file_len: 100_000,
+            toc_stored_len: 4_096,
+            chunk_count: 128,
+            ts03_off: 80_000,
+            ts03_len: 4_096,
+            dict_off: 84_096,
+            dict_len: 11_808,
+            has_edges: true,
+            compact_trigram_bloom: Some(bloom_4k),
+            inline_toc: None,
+        };
+        let hint_no_bloom = ExternalPackHint {
+            file_len: 50_000,
+            toc_stored_len: PACK_POSTSCRIPT_LEN as u32 + 64,
+            chunk_count: 16,
+            ts03_off: 0,
+            ts03_len: 0,
+            dict_off: 0,
+            dict_len: 0,
+            has_edges: false,
+            compact_trigram_bloom: None,
+            inline_toc: None,
+        };
+
+        let meta = FileSchemaMeta {
+            sort_cols: vec![0],
+            pack_ids: vec![[0x11; 16], [0x22; 16]],
+            schema: Arc::clone(&schema),
+            locality_groups: vec![LocalityGroup::Core, LocalityGroup::ExternalPayload],
+            shredded_maps: Vec::new(),
+            embedded_pack: None,
+            pack_paths: Vec::new(),
+            arrow_schema_ipc: None,
+            shredded_structs: Vec::new(),
+            pack_hints: vec![hint_with_bloom.clone(), hint_no_bloom.clone()],
+        };
+        let encoded = encode_schema(&meta).unwrap();
+        let decoded =
+            decode_schema_with_flags(&encoded, FLAG_HAS_PACK_REFS | FLAG_HAS_PACK_HINTS).unwrap();
+        assert_eq!(decoded, meta);
+
+        // Debug never leaks bloom bytes.
+        let dbg = format!("{hint_with_bloom:?}");
+        assert!(dbg.contains("compact_trigram_bloom_bytes: Some(4096)"));
+        let meta_dbg = format!("{meta:?}");
+        assert!(meta_dbg.contains("pack_hints_len: 2"));
+
+        // 1. FLAG_HAS_PACK_HINTS without FLAG_HAS_PACK_REFS rejected.
+        assert!(matches!(
+            decode_schema_with_flags(&encoded, FLAG_HAS_PACK_HINTS),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // 2. FLAG_HAS_PACK_HINTS | FLAG_EMBEDDED_PACK rejected on both encode & decode.
+        assert!(matches!(
+            decode_schema_with_flags(
+                &encoded,
+                FLAG_HAS_PACK_REFS | FLAG_HAS_PACK_HINTS | FLAG_EMBEDDED_PACK
+            ),
+            Err(FormatError::Corrupt { .. })
+        ));
+        assert!(matches!(
+            encode_schema(&FileSchemaMeta {
+                pack_ids: vec![[0x11; 16]],
+                embedded_pack: Some((64, 512)),
+                pack_hints: vec![hint_no_bloom.clone()],
+                ..meta.clone()
+            }),
+            Err(FormatError::SchemaMismatch { .. })
+        ));
+
+        // 3. FLAG_HAS_PACK_HINTS with empty pack_ids rejected.
+        let empty_pack_meta = FileSchemaMeta {
+            pack_ids: Vec::new(),
+            pack_hints: Vec::new(),
+            ..meta.clone()
+        };
+        let empty_pack_bytes = encode_schema(&empty_pack_meta).unwrap();
+        assert!(matches!(
+            decode_schema_with_flags(&empty_pack_bytes, FLAG_HAS_PACK_REFS | FLAG_HAS_PACK_HINTS),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // Helper to serialize a single-hint schema with raw wire overrides for corruption tests.
+        let single_base = FileSchemaMeta {
+            pack_ids: vec![[0x11; 16]],
+            pack_hints: Vec::new(),
+            ..meta.clone()
+        };
+        let single_base_bytes = encode_schema(&single_base).unwrap();
+        let build_raw_hint_schema =
+            |h: &ExternalPackHint,
+             hint_flags: u8,
+             bloom: &[u8],
+             bloom_len_override: Option<u16>| {
+                let mut buf = single_base_bytes.clone();
+                buf.extend_from_slice(&h.file_len.to_le_bytes());
+                buf.extend_from_slice(&h.toc_stored_len.to_le_bytes());
+                buf.extend_from_slice(&h.chunk_count.to_le_bytes());
+                buf.extend_from_slice(&h.ts03_off.to_le_bytes());
+                buf.extend_from_slice(&h.ts03_len.to_le_bytes());
+                buf.extend_from_slice(&h.dict_off.to_le_bytes());
+                buf.extend_from_slice(&h.dict_len.to_le_bytes());
+                buf.push(hint_flags);
+                let blen = bloom_len_override.unwrap_or(bloom.len() as u16);
+                buf.extend_from_slice(&blen.to_le_bytes());
+                buf.extend_from_slice(bloom);
+                buf
+            };
+
+        // 4. Unknown hint_flags bits rejected.
+        let bad_flags = build_raw_hint_schema(&hint_no_bloom, 0x04, &[], None);
+        assert!(matches!(
+            decode_schema_with_flags(&bad_flags, FLAG_HAS_PACK_REFS | FLAG_HAS_PACK_HINTS),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // 5. Non-power-of-two and oversized bloom_len rejected.
+        let non_pow2_bloom = vec![0u8; 300];
+        let bad_pow2 = build_raw_hint_schema(
+            &hint_with_bloom,
+            PACK_HINT_FLAG_HAS_EDGES,
+            &non_pow2_bloom,
+            None,
+        );
+        assert!(matches!(
+            decode_schema_with_flags(&bad_pow2, FLAG_HAS_PACK_REFS | FLAG_HAS_PACK_HINTS),
+            Err(FormatError::Corrupt { .. })
+        ));
+        let oversized_bloom = vec![0u8; MAX_PACK_HINT_BLOOM_BYTES * 2];
+        let bad_oversize = build_raw_hint_schema(
+            &hint_with_bloom,
+            PACK_HINT_FLAG_HAS_EDGES,
+            &oversized_bloom,
+            None,
+        );
+        assert!(matches!(
+            decode_schema_with_flags(&bad_oversize, FLAG_HAS_PACK_REFS | FLAG_HAS_PACK_HINTS),
+            Err(FormatError::BoundsExceeded { .. })
+        ));
+
+        // 6. bloom_len > 0 when ts03_len == 0 rejected.
+        let bloom_without_ts03 =
+            build_raw_hint_schema(&hint_no_bloom, 0, &vec![0u8; MIN_TRIGRAM_BLOOM_BYTES], None);
+        assert!(matches!(
+            decode_schema_with_flags(
+                &bloom_without_ts03,
+                FLAG_HAS_PACK_REFS | FLAG_HAS_PACK_HINTS
+            ),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // 7. ts03_len > MAX_BLOOM_BYTES and dict_len > MAX_PACK_DICT_BYTES + 1024 rejected.
+        let bad_ts03_len = ExternalPackHint {
+            file_len: (MAX_BLOOM_BYTES as u64) + 8192,
+            ts03_off: PACK_HEADER_LEN as u64,
+            ts03_len: (MAX_BLOOM_BYTES + 1) as u32,
+            ..hint_no_bloom.clone()
+        };
+        assert!(
+            encode_schema(&FileSchemaMeta {
+                pack_ids: vec![[0x11; 16]],
+                pack_hints: vec![bad_ts03_len.clone()],
+                ..meta.clone()
+            })
+            .is_err()
+        );
+        let bad_ts03_wire = build_raw_hint_schema(&bad_ts03_len, 0, &[], None);
+        assert!(matches!(
+            decode_schema_with_flags(&bad_ts03_wire, FLAG_HAS_PACK_REFS | FLAG_HAS_PACK_HINTS),
+            Err(FormatError::BoundsExceeded { .. })
+        ));
+
+        let bad_dict_len = ExternalPackHint {
+            file_len: (MAX_PACK_DICT_BYTES as u64) + 8192,
+            dict_off: PACK_HEADER_LEN as u64,
+            dict_len: (MAX_PACK_DICT_BYTES + 1025) as u32,
+            ..hint_no_bloom.clone()
+        };
+        assert!(
+            encode_schema(&FileSchemaMeta {
+                pack_ids: vec![[0x11; 16]],
+                pack_hints: vec![bad_dict_len.clone()],
+                ..meta.clone()
+            })
+            .is_err()
+        );
+        let bad_dict_wire = build_raw_hint_schema(&bad_dict_len, 0, &[], None);
+        assert!(matches!(
+            decode_schema_with_flags(&bad_dict_wire, FLAG_HAS_PACK_REFS | FLAG_HAS_PACK_HINTS),
+            Err(FormatError::BoundsExceeded { .. })
+        ));
+
+        // 8. ts03_off / dict_off outside PACK_HEADER_LEN..data_end rejected.
+        let data_end = hint_no_bloom.file_len - u64::from(hint_no_bloom.toc_stored_len);
+        for bad_hint in [
+            ExternalPackHint {
+                ts03_off: (PACK_HEADER_LEN as u64) - 1,
+                ts03_len: 64,
+                ..hint_no_bloom.clone()
+            },
+            ExternalPackHint {
+                ts03_off: data_end - 32,
+                ts03_len: 64,
+                ..hint_no_bloom.clone()
+            },
+            ExternalPackHint {
+                dict_off: (PACK_HEADER_LEN as u64) - 1,
+                dict_len: 64,
+                ..hint_no_bloom.clone()
+            },
+            ExternalPackHint {
+                dict_off: data_end - 32,
+                dict_len: 64,
+                ..hint_no_bloom.clone()
+            },
+        ] {
+            assert!(
+                encode_schema(&FileSchemaMeta {
+                    pack_ids: vec![[0x11; 16]],
+                    pack_hints: vec![bad_hint.clone()],
+                    ..meta.clone()
+                })
+                .is_err()
+            );
+            let bad_wire = build_raw_hint_schema(&bad_hint, 0, &[], None);
+            assert!(matches!(
+                decode_schema_with_flags(&bad_wire, FLAG_HAS_PACK_REFS | FLAG_HAS_PACK_HINTS),
+                Err(FormatError::Corrupt { .. })
+            ));
+        }
+
+        // 9. Truncated entry rejected.
+        let valid_single_wire = build_raw_hint_schema(&hint_no_bloom, 0, &[], None);
+        let truncated = &valid_single_wire[..valid_single_wire.len() - 1];
+        assert!(matches!(
+            decode_schema_with_flags(truncated, FLAG_HAS_PACK_REFS | FLAG_HAS_PACK_HINTS),
+            Err(FormatError::Corrupt { .. })
+        ));
+    }
+
+    #[test]
+    fn external_pack_hint_inline_toc_roundtrip_and_validation() {
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("ts", PhysicalType::Int64, false),
+            FormatField::new("body", PhysicalType::Utf8, true),
+        ])
+        .unwrap();
+        let toc_len = PACK_POSTSCRIPT_LEN + 64;
+        let inline_bytes = Bytes::from(vec![0xABu8; toc_len]);
+        let hint_with_inline = ExternalPackHint {
+            file_len: 50_000,
+            toc_stored_len: toc_len as u32,
+            chunk_count: 16,
+            ts03_off: 0,
+            ts03_len: 0,
+            dict_off: 0,
+            dict_len: 0,
+            has_edges: false,
+            compact_trigram_bloom: None,
+            inline_toc: Some(inline_bytes.clone()),
+        };
+        let hint_without_inline = ExternalPackHint {
+            inline_toc: None,
+            ..hint_with_inline.clone()
+        };
+
+        let make_meta = |hint: ExternalPackHint| FileSchemaMeta {
+            sort_cols: vec![0],
+            pack_ids: vec![[0x11; 16]],
+            schema: Arc::clone(&schema),
+            locality_groups: vec![LocalityGroup::Core, LocalityGroup::ExternalPayload],
+            shredded_maps: Vec::new(),
+            embedded_pack: None,
+            pack_paths: Vec::new(),
+            arrow_schema_ipc: None,
+            shredded_structs: Vec::new(),
+            pack_hints: vec![hint],
+        };
+
+        // (a) Roundtrip with inline_toc: Some(...) and privacy-safe Debug output.
+        let meta_inline = make_meta(hint_with_inline.clone());
+        let encoded_inline = encode_schema(&meta_inline).unwrap();
+        let decoded_inline =
+            decode_schema_with_flags(&encoded_inline, FLAG_HAS_PACK_REFS | FLAG_HAS_PACK_HINTS)
+                .unwrap();
+        assert_eq!(decoded_inline, meta_inline);
+        let dbg = format!("{hint_with_inline:?}");
+        assert!(dbg.contains(&format!("inline_toc_bytes: Some({toc_len})")));
+        assert!(!dbg.contains("171"));
+
+        // (b) Wire size is unchanged (+0 bytes beyond fixed PACK_HINT_FIXED_LEN) when inline_toc: None.
+        let base_meta = FileSchemaMeta {
+            pack_hints: Vec::new(),
+            ..make_meta(hint_without_inline.clone())
+        };
+        let base_len = encode_schema(&base_meta).unwrap().len();
+        let encoded_no_inline = encode_schema(&make_meta(hint_without_inline.clone())).unwrap();
+        assert_eq!(encoded_no_inline.len(), base_len + PACK_HINT_FIXED_LEN);
+        assert_eq!(encoded_inline.len(), encoded_no_inline.len() + 4 + toc_len);
+
+        // Helper to build raw single-hint wire bytes bypassing encode_schema validation.
+        let base_bytes = encode_schema(&base_meta).unwrap();
+        let build_raw_inline = |h: &ExternalPackHint,
+                                hint_flags: u8,
+                                raw_inline: Option<&[u8]>,
+                                len_override: Option<u32>| {
+            let mut buf = base_bytes.clone();
+            buf.extend_from_slice(&h.file_len.to_le_bytes());
+            buf.extend_from_slice(&h.toc_stored_len.to_le_bytes());
+            buf.extend_from_slice(&h.chunk_count.to_le_bytes());
+            buf.extend_from_slice(&h.ts03_off.to_le_bytes());
+            buf.extend_from_slice(&h.ts03_len.to_le_bytes());
+            buf.extend_from_slice(&h.dict_off.to_le_bytes());
+            buf.extend_from_slice(&h.dict_len.to_le_bytes());
+            buf.push(hint_flags);
+            buf.extend_from_slice(&0u16.to_le_bytes()); // bloom_len = 0
+            if let Some(bytes) = raw_inline {
+                let len = len_override.unwrap_or(bytes.len() as u32);
+                buf.extend_from_slice(&len.to_le_bytes());
+                buf.extend_from_slice(bytes);
+            } else if let Some(len) = len_override {
+                buf.extend_from_slice(&len.to_le_bytes());
+            }
+            buf
+        };
+
+        // (c) Decode rejects inline_len > MAX_PACK_HINT_INLINE_TOC_BYTES with BoundsExceeded.
+        let oversized = vec![0u8; MAX_PACK_HINT_INLINE_TOC_BYTES + 1];
+        let wire_oversized = build_raw_inline(
+            &hint_without_inline,
+            PACK_HINT_FLAG_HAS_INLINE_TOC,
+            Some(&oversized),
+            None,
+        );
+        assert!(matches!(
+            decode_schema_with_flags(&wire_oversized, FLAG_HAS_PACK_REFS | FLAG_HAS_PACK_HINTS),
+            Err(FormatError::BoundsExceeded { .. })
+        ));
+
+        // (d) Decode rejects PACK_HINT_FLAG_HAS_INLINE_TOC with inline_len == 0 as Corrupt.
+        let wire_empty = build_raw_inline(
+            &hint_without_inline,
+            PACK_HINT_FLAG_HAS_INLINE_TOC,
+            None,
+            Some(0),
+        );
+        assert!(matches!(
+            decode_schema_with_flags(&wire_empty, FLAG_HAS_PACK_REFS | FLAG_HAS_PACK_HINTS),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // (e) Decode rejects inline_toc: Some(...) with ts03_len > 0, dict_len > 0, or inline_len != toc_stored_len as Corrupt.
+        let bad_ts03 = ExternalPackHint {
+            ts03_off: PACK_HEADER_LEN as u64,
+            ts03_len: 64,
+            ..hint_with_inline.clone()
+        };
+        let wire_ts03 = build_raw_inline(
+            &bad_ts03,
+            PACK_HINT_FLAG_HAS_INLINE_TOC,
+            Some(&inline_bytes),
+            None,
+        );
+        assert!(matches!(
+            decode_schema_with_flags(&wire_ts03, FLAG_HAS_PACK_REFS | FLAG_HAS_PACK_HINTS),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        let bad_dict = ExternalPackHint {
+            dict_off: PACK_HEADER_LEN as u64,
+            dict_len: 64,
+            ..hint_with_inline.clone()
+        };
+        let wire_dict = build_raw_inline(
+            &bad_dict,
+            PACK_HINT_FLAG_HAS_INLINE_TOC,
+            Some(&inline_bytes),
+            None,
+        );
+        assert!(matches!(
+            decode_schema_with_flags(&wire_dict, FLAG_HAS_PACK_REFS | FLAG_HAS_PACK_HINTS),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        let bad_len_mismatch = ExternalPackHint {
+            toc_stored_len: (toc_len + 16) as u32,
+            ..hint_with_inline
+        };
+        let wire_mismatch = build_raw_inline(
+            &bad_len_mismatch,
+            PACK_HINT_FLAG_HAS_INLINE_TOC,
+            Some(&inline_bytes),
+            None,
+        );
+        assert!(matches!(
+            decode_schema_with_flags(&wire_mismatch, FLAG_HAS_PACK_REFS | FLAG_HAS_PACK_HINTS),
+            Err(FormatError::Corrupt { .. })
+        ));
     }
 }

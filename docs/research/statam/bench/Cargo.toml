@@ -7,8 +7,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
-cetra-statam = { path = "../../../../crates/statam" }
-cetra-column = { path = "../../../../crates/column" }
+cetra-format = { path = "../../../../crates/format", features = ["write", "arrow"] }
 strata = { path = "../../../../../strata-src" }
 arrow = { version = "59.3", features = ["ipc"] }
 parquet = { version = "59.3", features = ["arrow", "zstd", "async"] }

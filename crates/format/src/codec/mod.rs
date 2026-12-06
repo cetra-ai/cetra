@@ -196,7 +196,7 @@ pub(crate) fn preferred_block_codec(
 #[cfg(feature = "write")]
 #[derive(Clone)]
 pub struct EncodedMiniBlock {
-    /// Chosen column encoding (`0..=16`).
+    /// Chosen column encoding (`0..=17`).
     pub encoding: Encoding,
     /// `BLOCK_FLAG_*` bitmask.
     pub block_flags: u8,
@@ -967,7 +967,7 @@ pub(crate) fn decode_varlen_child_block_take(
         })?;
         u32_indices.push(idx_u32);
     }
-    let col = if !is_nested && entry.encoding != Encoding::Rle {
+    let col = if !is_nested && !matches!(entry.encoding, Encoding::Rle | Encoding::Sparse) {
         decode_narrow_column_selected_with_len(inner_body, entry, dt, item_count, &mask)?
     } else if let (Ok(rc_u16), Ok(nc_u16)) = (u16::try_from(item_count), u16::try_from(null_count))
     {
@@ -1085,7 +1085,7 @@ pub fn decode_mini_block(
 }
 
 /// Decodes one mini-block, only materializing `mask`-selected rows when the encoding
-/// supports sparse decode (`Fsst`, `Dict`, `Rle`, sparse `Plain` varlen/map, and nested blocks).
+/// supports sparse decode (`Fsst`, `Dict`, `Rle`, `Sparse`, sparse `Plain` varlen/map, and nested blocks).
 pub fn decode_mini_block_selected(
     raw_body: &[u8],
     entry: &BlockEntry,
@@ -1135,6 +1135,10 @@ pub fn decode_mini_block_selected(
         if entry.encoding == Encoding::Rle && mask.count_ones().saturating_mul(16) < row_count {
             dt.validate(MAX_NESTING_DEPTH)?;
             return decode_rle_block_selected(raw_body, entry, dt, mask);
+        }
+        if entry.encoding == Encoding::Sparse {
+            dt.validate(MAX_NESTING_DEPTH)?;
+            return decode_narrow_column_selected(raw_body, entry, dt, mask);
         }
         if matches!(
             entry.encoding,
@@ -5502,9 +5506,9 @@ mod tests {
             min_inline: [0; 16],
             max_inline: [0; 16],
         };
-        let encoded_be = bad_entry.encode();
+        let encoded_be = crate::format::encode_block_dir_soa(&[bad_entry]).unwrap();
         assert!(matches!(
-            BlockEntry::decode(&encoded_be),
+            crate::format::decode_block_dir_soa(&encoded_be, 1),
             Err(FormatError::Corrupt {
                 reason: "BLOCK_FLAG_FSST_SUBCHUNKED set on non-Fsst encoding",
             })
@@ -7273,6 +7277,867 @@ mod tests {
                 assert_eq!(
                     take32.get_scalar(pos).unwrap(),
                     fb32_col.get_scalar(r).unwrap()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sparse_roundtrip_all_24_non_null_scalar_types_full_selected_and_take() {
+        use crate::types::TimeUnit;
+
+        let n = 512usize;
+        let mut nulls = Bitmap::new_zeroed(n);
+        for i in (0..n).step_by(20) {
+            let _ = nulls.set(i, true);
+        }
+        // ~5.1% non-null density (26 / 512), strictly below 15% sparse threshold.
+        assert_eq!(nulls.count_ones(), 26);
+
+        let mut sparse_mask = Bitmap::new_zeroed(n);
+        for r in [0, 1, 20, 41, 100, 300, 500, 511] {
+            let _ = sparse_mask.set(r, true);
+        }
+        let mut single_hit_mask = Bitmap::new_zeroed(n);
+        let _ = single_hit_mask.set(20, true);
+        let mut single_null_mask = Bitmap::new_zeroed(n);
+        let _ = single_null_mask.set(1, true);
+        let empty_mask = Bitmap::new_zeroed(n);
+        let all_ones_mask = Bitmap::new_ones(n);
+        let take_idxs = [500usize, 0, 1, 20, 500, 41, 511, 20, 3];
+        let all_null_take = [1usize, 3, 5, 511];
+
+        let str_vals: Vec<String> = (0..n)
+            .map(|i| format!("sparse_row_{i:04}_payload_alpha_{}", i % 7))
+            .collect();
+        let str_refs: Vec<&str> = str_vals.iter().map(String::as_str).collect();
+        let bin_vals: Vec<Vec<u8>> = (0..n)
+            .map(|i| {
+                vec![
+                    (i & 0xff) as u8,
+                    ((i >> 8) & 0xff) as u8,
+                    0xCA,
+                    0xFE,
+                    (i % 13) as u8,
+                ]
+            })
+            .collect();
+        let bin_refs: Vec<&[u8]> = bin_vals.iter().map(Vec::as_slice).collect();
+
+        let cases: Vec<(PhysicalType, DecodedColumn)> = vec![
+            (
+                PhysicalType::Bool,
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Bool(Bitmap::from_bools(
+                            &(0..n).map(|i| (i / 20) % 2 == 0).collect::<Vec<_>>(),
+                        )),
+                        Some(nulls.clone()),
+                    )
+                    .unwrap(),
+                ),
+            ),
+            (
+                PhysicalType::Int8,
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Int8((0..n).map(|i| ((i as i32) - 250) as i8).collect()),
+                        Some(nulls.clone()),
+                    )
+                    .unwrap(),
+                ),
+            ),
+            (
+                PhysicalType::Int16,
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Int16(
+                            (0..n).map(|i| ((i as i32) * 17 - 4000) as i16).collect(),
+                        ),
+                        Some(nulls.clone()),
+                    )
+                    .unwrap(),
+                ),
+            ),
+            (
+                PhysicalType::Int32,
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Int32((0..n).map(|i| (i as i32) * 1009 - 50_000).collect()),
+                        Some(nulls.clone()),
+                    )
+                    .unwrap(),
+                ),
+            ),
+            (
+                PhysicalType::Int64,
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Int64(
+                            (0..n).map(|i| (i as i64) * 1_000_003 - 9_000_000).collect(),
+                        ),
+                        Some(nulls.clone()),
+                    )
+                    .unwrap(),
+                ),
+            ),
+            (
+                PhysicalType::UInt8,
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::UInt8((0..n).map(|i| (i * 7) as u8).collect()),
+                        Some(nulls.clone()),
+                    )
+                    .unwrap(),
+                ),
+            ),
+            (
+                PhysicalType::UInt16,
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::UInt16((0..n).map(|i| (i * 97) as u16).collect()),
+                        Some(nulls.clone()),
+                    )
+                    .unwrap(),
+                ),
+            ),
+            (
+                PhysicalType::UInt32,
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::UInt32((0..n).map(|i| (i as u32) * 65_537).collect()),
+                        Some(nulls.clone()),
+                    )
+                    .unwrap(),
+                ),
+            ),
+            (
+                PhysicalType::UInt64,
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::UInt64((0..n).map(|i| (i as u64) * 1_000_000_007).collect()),
+                        Some(nulls.clone()),
+                    )
+                    .unwrap(),
+                ),
+            ),
+            (
+                PhysicalType::Float16,
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Float16(
+                            (0..n)
+                                .map(|i| match i {
+                                    0 => 0x8000,  // -0.0
+                                    20 => 0x7C00, // +inf
+                                    40 => 0x7E01, // quiet NaN
+                                    60 => 0x0001, // subnormal
+                                    _ => 0x3C00 + ((i as u16) & 0x03FF),
+                                })
+                                .collect(),
+                        ),
+                        Some(nulls.clone()),
+                    )
+                    .unwrap(),
+                ),
+            ),
+            (
+                PhysicalType::Float32,
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Float32(
+                            (0..n)
+                                .map(|i| match i {
+                                    0 => -0.0,
+                                    20 => f32::INFINITY,
+                                    40 => f32::NAN,
+                                    60 => f32::MIN_POSITIVE * 0.5,
+                                    _ => (i as f32) * 0.125,
+                                })
+                                .collect(),
+                        ),
+                        Some(nulls.clone()),
+                    )
+                    .unwrap(),
+                ),
+            ),
+            (
+                PhysicalType::Float64,
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Float64(
+                            (0..n)
+                                .map(|i| match i {
+                                    0 => -0.0,
+                                    20 => f64::NEG_INFINITY,
+                                    40 => f64::NAN,
+                                    60 => 1e-310,
+                                    _ => ((i % 97) as f64) * 0.000_025,
+                                })
+                                .collect(),
+                        ),
+                        Some(nulls.clone()),
+                    )
+                    .unwrap(),
+                ),
+            ),
+            (
+                PhysicalType::Decimal128 {
+                    precision: 38,
+                    scale: 10,
+                },
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Decimal128 {
+                            values: (0..n).map(|i| (i as i128) * 10_000_000_000 - 42).collect(),
+                            precision: 38,
+                            scale: 10,
+                        },
+                        Some(nulls.clone()),
+                    )
+                    .unwrap(),
+                ),
+            ),
+            (
+                PhysicalType::Decimal256 {
+                    precision: 76,
+                    scale: 10,
+                },
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Decimal256 {
+                            values: (0..n)
+                                .map(|i| {
+                                    let mut b = [0u8; 32];
+                                    b[0..8].copy_from_slice(&(i as u64).to_le_bytes());
+                                    b[31] = if (i / 20) % 2 == 0 { 0x7F } else { 0xFF };
+                                    b
+                                })
+                                .collect(),
+                            precision: 76,
+                            scale: 10,
+                        },
+                        Some(nulls.clone()),
+                    )
+                    .unwrap(),
+                ),
+            ),
+            (
+                PhysicalType::Date32,
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Date32((0..n).map(|i| 19_000 + i as i32).collect()),
+                        Some(nulls.clone()),
+                    )
+                    .unwrap(),
+                ),
+            ),
+            (
+                PhysicalType::Date64,
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Date64((0..n).map(|i| (i as i64) * 86_400_000).collect()),
+                        Some(nulls.clone()),
+                    )
+                    .unwrap(),
+                ),
+            ),
+            (
+                PhysicalType::Time32(TimeUnit::Millisecond),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Time32 {
+                            values: (0..n).map(|i| (i as i32) * 1_000).collect(),
+                            unit: TimeUnit::Millisecond,
+                        },
+                        Some(nulls.clone()),
+                    )
+                    .unwrap(),
+                ),
+            ),
+            (
+                PhysicalType::Time64(TimeUnit::Nanosecond),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Time64 {
+                            values: (0..n).map(|i| (i as i64) * 1_000_000_000).collect(),
+                            unit: TimeUnit::Nanosecond,
+                        },
+                        Some(nulls.clone()),
+                    )
+                    .unwrap(),
+                ),
+            ),
+            (
+                PhysicalType::Timestamp {
+                    unit: TimeUnit::Nanosecond,
+                    tz: Some("UTC".to_owned()),
+                },
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Timestamp {
+                            values: (0..n)
+                                .map(|i| 1_700_000_000_000 + (i as i64) * 13)
+                                .collect(),
+                            unit: TimeUnit::Nanosecond,
+                            tz: Some("UTC".to_owned()),
+                        },
+                        Some(nulls.clone()),
+                    )
+                    .unwrap(),
+                ),
+            ),
+            (
+                PhysicalType::Duration(TimeUnit::Microsecond),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Duration {
+                            values: (0..n).map(|i| -5_000 + (i as i64) * 250).collect(),
+                            unit: TimeUnit::Microsecond,
+                        },
+                        Some(nulls.clone()),
+                    )
+                    .unwrap(),
+                ),
+            ),
+            (
+                PhysicalType::Interval,
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Interval(
+                            (0..n)
+                                .map(|i| Interval {
+                                    months: i as i32,
+                                    days: (i as i32) * 2,
+                                    nanos: (i as i64) * 1_000_000,
+                                })
+                                .collect(),
+                        ),
+                        Some(nulls.clone()),
+                    )
+                    .unwrap(),
+                ),
+            ),
+            (
+                PhysicalType::FixedSizeBinary(8),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::FixedSizeBinary(
+                            FixedBinaryBuffer::try_new(
+                                8,
+                                (0..n).flat_map(|i| (i as u64).to_le_bytes()).collect(),
+                            )
+                            .unwrap(),
+                        ),
+                        Some(nulls.clone()),
+                    )
+                    .unwrap(),
+                ),
+            ),
+            (
+                PhysicalType::Utf8,
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(Utf8Buffer::try_from_slices(str_refs).unwrap()),
+                        Some(nulls.clone()),
+                    )
+                    .unwrap(),
+                ),
+            ),
+            (
+                PhysicalType::Binary,
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Binary(BinaryBuffer::try_from_slices(bin_refs).unwrap()),
+                        Some(nulls),
+                    )
+                    .unwrap(),
+                ),
+            ),
+        ];
+        assert_eq!(cases.len(), 24, "must cover all 24 non-Null scalar types");
+
+        for profile in [WriteProfile::L0Fast, WriteProfile::L1Compact] {
+            for (dt, col) in &cases {
+                let enc = encode_mini_block(col, dt, profile, None).unwrap();
+                assert_eq!(
+                    enc.encoding,
+                    Encoding::Sparse,
+                    "expected Encoding::Sparse for {dt:?} in {profile:?}"
+                );
+                let mut framed = Vec::new();
+                let entry = enc
+                    .write_framed_entry(0, col.len() as u16, 0, 3, &mut framed)
+                    .unwrap();
+                let (dec_enc, _, raw_body) =
+                    read_framed_block(&framed, MAX_BLOCK_RAW_BYTES).unwrap();
+                assert_eq!(dec_enc, Encoding::Sparse);
+
+                let decoded = decode_mini_block(&raw_body, &entry, dt, None).unwrap();
+                assert!(
+                    decoded.semantic_eq(col),
+                    "full roundtrip failed for {dt:?} in {profile:?}"
+                );
+
+                for (label, mask) in [
+                    ("empty", &empty_mask),
+                    ("single_null", &single_null_mask),
+                    ("single_hit", &single_hit_mask),
+                    ("sparse", &sparse_mask),
+                    ("all_ones", &all_ones_mask),
+                ] {
+                    let sel =
+                        decode_mini_block_selected(&raw_body, &entry, dt, None, mask).unwrap();
+                    assert_eq!(sel.len(), n);
+                    for r in mask.iter_ones() {
+                        let got = sel.get_scalar(r).unwrap();
+                        let exp = col.get_scalar(r).unwrap();
+                        assert!(
+                            got.semantic_eq(&exp),
+                            "selected ({label}) mismatch at row {r} for {dt:?} in {profile:?}: got={got:?}, exp={exp:?}"
+                        );
+                    }
+                }
+
+                let empty_take = decode_mini_block_take(&raw_body, &entry, dt, None, &[]).unwrap();
+                assert_eq!(empty_take.len(), 0);
+
+                for (label, idxs) in [
+                    ("all_null", &all_null_take[..]),
+                    ("mixed_unsorted_dup", &take_idxs[..]),
+                ] {
+                    let taken = decode_mini_block_take(&raw_body, &entry, dt, None, idxs).unwrap();
+                    assert_eq!(taken.len(), idxs.len());
+                    for (pos, &r) in idxs.iter().enumerate() {
+                        let got = taken.get_scalar(pos).unwrap();
+                        let exp = col.get_scalar(r).unwrap();
+                        assert!(
+                            got.semantic_eq(&exp),
+                            "take ({label}) mismatch at pos {pos} (row {r}) for {dt:?} in {profile:?}: got={got:?}, exp={exp:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sparse_varlen_child_exceeding_u16_max_rows_and_nested_containers() {
+        // 1. COL_FLAG_IS_VARLEN_CHILD with 70_000 items (> u16::MAX) and ~5% non-nulls reaching 69_999.
+        let item_count = 70_000usize;
+        let mut child_nulls = Bitmap::new_zeroed(item_count);
+        for i in (0..item_count).step_by(20) {
+            let _ = child_nulls.set(i, true);
+        }
+        let _ = child_nulls.set(69_999, true);
+        let expected_null_count = child_nulls.count_zeros() as u32;
+
+        let child_i64 = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Int64((0..item_count).map(|i| (i as i64) * 31 - 7).collect()),
+                Some(child_nulls.clone()),
+            )
+            .unwrap(),
+        );
+        let child_strs: Vec<String> = (0..item_count)
+            .map(|i| format!("varlen_child_item_{i:05}"))
+            .collect();
+        let child_utf8 = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Utf8(
+                    Utf8Buffer::try_from_slices(child_strs.iter().map(String::as_str)).unwrap(),
+                ),
+                Some(child_nulls),
+            )
+            .unwrap(),
+        );
+
+        let child_take_idxs = [69_999usize, 0, 1, 65_536, 65_540, 69_999, 20, 69_998];
+        let child_all_null_take = [1usize, 65_535, 69_998];
+        for (dt, col) in [
+            (PhysicalType::Int64, &child_i64),
+            (PhysicalType::Utf8, &child_utf8),
+        ] {
+            let (enc, null_count_u32) =
+                encode_varlen_child_block(col, &dt, WriteProfile::L1Compact, None, false).unwrap();
+            assert_eq!(enc.encoding, Encoding::Sparse);
+            assert_eq!(null_count_u32, expected_null_count);
+            assert_eq!(enc.null_count, 0);
+
+            let mut framed = Vec::new();
+            let entry = enc.write_framed_entry(0, 0, 0, 3, &mut framed).unwrap();
+            let (dec_enc, _, raw_body) = read_framed_block(&framed, MAX_BLOCK_RAW_BYTES).unwrap();
+            assert_eq!(dec_enc, Encoding::Sparse);
+
+            let decoded =
+                decode_varlen_child_block(&raw_body, &entry, &dt, item_count, None).unwrap();
+            assert!(decoded.semantic_eq(col));
+
+            let empty_take =
+                decode_varlen_child_block_take(&raw_body, &entry, &dt, item_count, None, &[])
+                    .unwrap();
+            assert_eq!(empty_take.len(), 0);
+
+            for idxs in [&child_all_null_take[..], &child_take_idxs[..]] {
+                let taken =
+                    decode_varlen_child_block_take(&raw_body, &entry, &dt, item_count, None, idxs)
+                        .unwrap();
+                assert_eq!(taken.len(), idxs.len());
+                for (pos, &r) in idxs.iter().enumerate() {
+                    assert_eq!(taken.get_scalar(pos).unwrap(), col.get_scalar(r).unwrap());
+                }
+            }
+        }
+
+        // 2. Nested List<Int64> and List<Struct{a: Int64, b: Utf8}> with 95%-null sparse fields.
+        let list_rows = 128usize;
+        let elems = 512usize;
+        let mut elem_nulls = Bitmap::new_zeroed(elems);
+        for i in (0..elems).step_by(20) {
+            let _ = elem_nulls.set(i, true);
+        }
+        let offsets: Vec<u32> = (0..=list_rows).map(|r| (r * 4) as u32).collect();
+        let list_nulls = Bitmap::new_ones(list_rows);
+
+        let list_i64_dt = PhysicalType::List(Box::new(PhysicalType::Int64));
+        let list_i64_col = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::List(Box::new(DecodedList {
+                    item_type: PhysicalType::Int64,
+                    offsets: offsets.clone(),
+                    values: Box::new(DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::Int64((0..elems).map(|i| (i as i64) * 11).collect()),
+                            Some(elem_nulls.clone()),
+                        )
+                        .unwrap(),
+                    )),
+                })),
+                Some(list_nulls.clone()),
+            )
+            .unwrap(),
+        );
+
+        let struct_fields = vec![
+            FormatField::new("a", PhysicalType::Int64, true),
+            FormatField::new("b", PhysicalType::Utf8, true),
+        ];
+        let struct_dt = PhysicalType::Struct(struct_fields.clone());
+        let list_struct_dt = PhysicalType::List(Box::new(struct_dt.clone()));
+        let struct_strs: Vec<String> = (0..elems).map(|i| format!("nested_b_{i:04}")).collect();
+        let list_struct_col = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::List(Box::new(DecodedList {
+                    item_type: struct_dt.clone(),
+                    offsets,
+                    values: Box::new(DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::Struct(Box::new(DecodedStruct {
+                                fields: struct_fields.clone(),
+                                columns: vec![
+                                    DecodedColumn::Flat(
+                                        DecodedFlatColumn::try_new(
+                                            DecodedFlat::Int64(
+                                                (0..elems).map(|i| (i as i64) * 17).collect(),
+                                            ),
+                                            Some(elem_nulls.clone()),
+                                        )
+                                        .unwrap(),
+                                    ),
+                                    DecodedColumn::Flat(
+                                        DecodedFlatColumn::try_new(
+                                            DecodedFlat::Utf8(
+                                                Utf8Buffer::try_from_slices(
+                                                    struct_strs.iter().map(String::as_str),
+                                                )
+                                                .unwrap(),
+                                            ),
+                                            Some(elem_nulls.clone()),
+                                        )
+                                        .unwrap(),
+                                    ),
+                                ],
+                                row_count: elems,
+                            })),
+                            None,
+                        )
+                        .unwrap(),
+                    )),
+                })),
+                Some(list_nulls),
+            )
+            .unwrap(),
+        );
+
+        let mut sparse_sel = Bitmap::new_zeroed(list_rows);
+        let _ = sparse_sel.set(0, true);
+        let _ = sparse_sel.set(5, true);
+        let _ = sparse_sel.set(125, true);
+        let list_take = [125usize, 0, 5, 125, 1];
+
+        fn parse_child_header_prefix(
+            src: &[u8],
+            has_inline_dict_allowed: bool,
+        ) -> (u8, u8, &[u8], &[u8]) {
+            assert!(src.len() >= 28, "truncated child header");
+            let child_enc = src[0];
+            let child_flags = src[1];
+            let has_dict = src[27];
+            let mut pos = 28usize;
+            if has_dict == 1 {
+                assert!(has_inline_dict_allowed, "unexpected inline dict");
+                let dict_len =
+                    u32::from_le_bytes([src[pos + 1], src[pos + 2], src[pos + 3], src[pos + 4]])
+                        as usize;
+                pos += 5 + dict_len;
+            } else {
+                assert_eq!(has_dict, 0, "invalid has_dict flag");
+            }
+            let body_len =
+                u32::from_le_bytes([src[pos], src[pos + 1], src[pos + 2], src[pos + 3]]) as usize;
+            pos += 4;
+            let body = &src[pos..pos + body_len];
+            let rest = &src[pos + body_len..];
+            (child_enc, child_flags, body, rest)
+        }
+
+        for (dt, col) in [
+            (&list_i64_dt, &list_i64_col),
+            (&list_struct_dt, &list_struct_col),
+        ] {
+            let (enc, entry, dec) = roundtrip_via_frame(col, dt, WriteProfile::L1Compact, None);
+            assert_eq!(enc.encoding, Encoding::ListEncoded);
+            let (_, after_nulls) =
+                read_optional_nulls(&enc.raw_body, list_rows, enc.block_flags).unwrap();
+            let bw = after_nulls[0];
+            let packed_len = packed_bytes_len(list_rows, bw).unwrap();
+            let child_hdr = &after_nulls[1 + packed_len..];
+            let (child_enc, child_flags, child_body, child_rest) =
+                parse_child_header_prefix(child_hdr, true);
+            assert!(child_rest.is_empty());
+            match dt {
+                PhysicalType::List(inner) if matches!(inner.as_ref(), PhysicalType::Int64) => {
+                    assert_eq!(
+                        child_enc,
+                        Encoding::Sparse as u8,
+                        "List<Int64> child encoding should be Sparse"
+                    );
+                }
+                PhysicalType::List(inner) if matches!(inner.as_ref(), PhysicalType::Struct(_)) => {
+                    assert_eq!(child_enc, Encoding::StructEncoded as u8);
+                    let (_, mut f_rest) =
+                        read_optional_nulls(child_body, elems, child_flags).unwrap();
+                    let (a_enc, _, _, next) = parse_child_header_prefix(f_rest, false);
+                    f_rest = next;
+                    let (b_enc, _, _, next) = parse_child_header_prefix(f_rest, true);
+                    assert!(next.is_empty());
+                    assert_eq!(
+                        a_enc,
+                        Encoding::Sparse as u8,
+                        "List<Struct>.a child encoding should be Sparse"
+                    );
+                    assert_eq!(
+                        b_enc,
+                        Encoding::Dict as u8,
+                        "List<Struct>.b low-cardinality L1Compact child encoding should be Dict"
+                    );
+                }
+                other => panic!("unexpected dt {other:?}"),
+            }
+            assert!(dec.semantic_eq(col));
+            let (_, _, raw_body) = {
+                let mut framed = Vec::new();
+                let _ = enc
+                    .write_framed_entry(0, col.len() as u16, 0, 3, &mut framed)
+                    .unwrap();
+                read_framed_block(&framed, MAX_BLOCK_RAW_BYTES).unwrap()
+            };
+            let sel = decode_mini_block_selected(&raw_body, &entry, dt, None, &sparse_sel).unwrap();
+            for r in sparse_sel.iter_ones() {
+                assert_eq!(sel.get_scalar(r).unwrap(), col.get_scalar(r).unwrap());
+            }
+            let taken = decode_mini_block_take(&raw_body, &entry, dt, None, &list_take).unwrap();
+            for (pos, &r) in list_take.iter().enumerate() {
+                assert_eq!(taken.get_scalar(pos).unwrap(), col.get_scalar(r).unwrap());
+            }
+        }
+
+        // 3. ShreddedMap with a 95%-null promoted sub-column + end-to-end .cetra Struct/List/ShreddedMap scan & take.
+        let n_rows = 256usize;
+        let mut map_offsets = Vec::with_capacity(n_rows + 1);
+        map_offsets.push(0u32);
+        let mut map_keys = Vec::new();
+        let mut map_vals = Vec::new();
+        let mut map_val_valid = Vec::new();
+        for r in 0..n_rows {
+            // Every row has "sparse_k" in the map (so it's promoted), 95% with NULL value.
+            map_keys.push("sparse_k");
+            if r % 20 == 0 {
+                map_vals.push(format!("val_{r:04}"));
+                map_val_valid.push(true);
+            } else {
+                map_vals.push(String::new());
+                map_val_valid.push(false);
+            }
+            map_offsets.push(map_keys.len() as u32);
+        }
+        let map_col = DecodedFlatColumn::try_new(
+            DecodedFlat::MapUtf8(Box::new(
+                MapUtf8Buffer::try_new(
+                    map_offsets,
+                    RawUtf8Buffer::try_from_slices(map_keys).unwrap(),
+                    RawUtf8Buffer::try_from_slices(map_vals.iter().map(String::as_str)).unwrap(),
+                    Some(Bitmap::from_bools(&map_val_valid)),
+                )
+                .unwrap(),
+            )),
+            None,
+        )
+        .unwrap();
+        let promoted = vec!["sparse_k".to_owned()];
+        let shredded = shred_map(&map_col, &promoted).unwrap();
+        let sub_bytes =
+            encode_shredded_subcol(&shredded.sub_cols[0], WriteProfile::L1Compact).unwrap();
+        let sub_full = decode_shredded_subcol(&sub_bytes, n_rows).unwrap();
+        let mut map_mask = Bitmap::new_zeroed(n_rows);
+        for r in [0, 1, 20, 40, 255] {
+            let _ = map_mask.set(r, true);
+        }
+        let sub_sel = decode_shredded_subcol_selected(&sub_bytes, n_rows, &map_mask).unwrap();
+        let unshred_full = unshred_map(n_rows, None, None, &[("sparse_k", &sub_full)]).unwrap();
+        assert!(unshred_full.semantic_eq(&map_col));
+        let unshred_sel =
+            unshred_map_selected(n_rows, None, None, &[("sparse_k", &sub_sel)], &map_mask).unwrap();
+        for r in map_mask.iter_ones() {
+            assert_eq!(
+                unshred_sel.get_scalar(r).unwrap(),
+                map_col.get_scalar(r).unwrap()
+            );
+        }
+
+        // End-to-end .cetra file with Struct{a: Int64, b: Utf8}, List<Int64>, and ShreddedMap.
+        let mut row_nulls = Bitmap::new_zeroed(n_rows);
+        for r in (0..n_rows).step_by(20) {
+            let _ = row_nulls.set(r, true);
+        }
+        let top_struct_strs: Vec<String> = (0..n_rows).map(|r| format!("top_b_{r:04}")).collect();
+        let top_struct_col = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Struct(Box::new(DecodedStruct {
+                    fields: struct_fields,
+                    columns: vec![
+                        DecodedColumn::Flat(
+                            DecodedFlatColumn::try_new(
+                                DecodedFlat::Int64((0..n_rows).map(|r| (r as i64) * 3).collect()),
+                                Some(row_nulls.clone()),
+                            )
+                            .unwrap(),
+                        ),
+                        DecodedColumn::Flat(
+                            DecodedFlatColumn::try_new(
+                                DecodedFlat::Utf8(
+                                    Utf8Buffer::try_from_slices(
+                                        top_struct_strs.iter().map(String::as_str),
+                                    )
+                                    .unwrap(),
+                                ),
+                                Some(row_nulls.clone()),
+                            )
+                            .unwrap(),
+                        ),
+                    ],
+                    row_count: n_rows,
+                })),
+                None,
+            )
+            .unwrap(),
+        );
+        let top_list_col = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::List(Box::new(DecodedList {
+                    item_type: PhysicalType::Int64,
+                    offsets: (0..=n_rows).map(|r| r as u32).collect(),
+                    values: Box::new(DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::Int64((0..n_rows).map(|r| (r as i64) * 5).collect()),
+                            Some(row_nulls),
+                        )
+                        .unwrap(),
+                    )),
+                })),
+                None,
+            )
+            .unwrap(),
+        );
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("st", struct_dt, false),
+            FormatField::new("lst", list_i64_dt, false),
+            FormatField::new("attrs", PhysicalType::map_utf8(), false),
+        ])
+        .unwrap();
+        let batch = DecodedBatch::try_new_all(
+            Arc::clone(&schema),
+            vec![top_struct_col, top_list_col, DecodedColumn::Flat(map_col)],
+            n_rows,
+        )
+        .unwrap();
+        let mut opts = crate::writer::WriteOptions::new(WriteProfile::L1Compact);
+        opts.mini_block_size = 128;
+        let mut cetra_bytes = Vec::new();
+        let mut writer = crate::writer::CetraWriter::new(
+            std::io::Cursor::new(&mut cetra_bytes),
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        writer.write_batch(&batch).unwrap();
+        writer.finish().unwrap();
+
+        let reader = crate::reader::CetraReader::open(
+            Arc::new(crate::io::SliceReader::new(cetra_bytes)),
+            None,
+        )
+        .unwrap();
+        assert!(
+            reader
+                .meta()
+                .block_dir
+                .iter()
+                .any(|b| b.encoding == Encoding::Sparse),
+            "expected Encoding::Sparse blocks in .cetra file"
+        );
+        let scanned = reader.scan(&crate::reader::ScanRequest::default()).unwrap();
+        let mut scanned_rows = 0usize;
+        for b in &scanned {
+            for col_i in 0..3 {
+                let c = b.columns()[col_i].materialize().unwrap();
+                for r in 0..b.num_rows() {
+                    let got = c.get_scalar(r).unwrap();
+                    let exp = batch.columns()[col_i].get_scalar(scanned_rows + r).unwrap();
+                    if !got.semantic_eq(&exp) {
+                        panic!(
+                            "scan mismatch at col={col_i} row={} (got={got:?}, exp={exp:?})",
+                            scanned_rows + r
+                        );
+                    }
+                }
+            }
+            scanned_rows += b.num_rows();
+        }
+        assert_eq!(scanned_rows, n_rows);
+
+        let taken = reader
+            .take_rows(&[255, 0, 20, 1, 200, 20], None, 1)
+            .unwrap();
+        assert_eq!(taken.len(), 1);
+        for (pos, &orig_r) in [0usize, 1, 20, 200, 255].iter().enumerate() {
+            for col_i in 0..3 {
+                let got = taken[0].columns()[col_i].get_scalar(pos).unwrap();
+                let exp = batch.columns()[col_i].get_scalar(orig_r).unwrap();
+                assert!(
+                    got.semantic_eq(&exp),
+                    "take mismatch at col={col_i} pos={pos} orig_r={orig_r}"
                 );
             }
         }

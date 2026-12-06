@@ -1,5 +1,6 @@
 //! File metadata (`CetraFileMeta`), tail parsing, bounds validation, and lazy index caches.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::ops::Range;
@@ -12,17 +13,18 @@ use crate::FormatError;
 use crate::codec::dict::FileDict;
 use crate::format::NARROW_TRIGRAM_MAGIC;
 use crate::format::{
-    BLOCK_ENTRY_LEN, BLOCK_FLAG_HAS_NULLS, BLOCK_FRAME_HEADER_LEN, BlockEntry, CHECKSUM_ALG_CRC32C,
+    BLOCK_FLAG_HAS_NULLS, BLOCK_FRAME_HEADER_LEN, BlockEntry, CHECKSUM_ALG_CRC32C,
     COL_FLAG_BLOOM_IN_HOT_TAIL, COL_FLAG_DICT_IN_HOT_TAIL, COL_FLAG_DICT_SORTED,
     COL_FLAG_HAS_FILE_DICT, COL_FLAG_IS_PAYLOAD_REFS, COL_FLAG_IS_SHREDDED_SUBCOL,
     COL_FLAG_IS_VARLEN_CHILD, COLUMN_DIR_ENTRY_LEN, Codec, ColumnDirEntry, DEFAULT_TAIL_HINT,
-    Encoding, FILE_HEADER_LEN, FLAG_EMBEDDED_PACK, FLAG_HAS_PACK_PATHS, FLAG_HAS_PACK_REFS,
-    FLAG_HAS_SHREDDED_STRUCTS, FLAG_HOT_TAIL_LZ4, FLAG_L1_COMPACT, FileHeader, FileSchemaMeta,
-    LAZY_INDEX_ENTRY_LEN, LazyIndexEntry, LazyIndexKind, LocalityGroup, MAX_BATCH_DECODED_BYTES,
-    MAX_CHUNK_ROW_INDEX_BYTES, MAX_HOT_TAIL_BYTES, MAX_NESTING_DEPTH, PACK_HEADER_LEN,
-    PACK_POSTSCRIPT_LEN, POSTSCRIPT_LEN, Postscript, ROW_GROUP_ENTRY_LEN, RowGroupEntry,
-    STATIC_FILE_FLAGS, ShreddedStructDir, ShreddedStructField, decode_schema_with_flags,
-    decompress_checked,
+    Encoding, ExternalPackHint, FILE_HEADER_LEN, FLAG_EMBEDDED_PACK, FLAG_HAS_PACK_HINTS,
+    FLAG_HAS_PACK_PATHS, FLAG_HAS_PACK_REFS, FLAG_HAS_SHREDDED_STRUCTS, FLAG_HOT_TAIL_LZ4,
+    FLAG_HOT_TAIL_ZSTD, FLAG_L1_COMPACT, FileHeader, FileSchemaMeta, LAZY_INDEX_ENTRY_LEN,
+    LazyIndexEntry, LazyIndexKind, LocalityGroup, MAX_BATCH_DECODED_BYTES,
+    MAX_CHUNK_ROW_INDEX_BYTES, MAX_CR01_HEADER_BYTES, MAX_HOT_TAIL_BYTES, MAX_NESTING_DEPTH,
+    PACK_HEADER_LEN, PACK_POSTSCRIPT_LEN, POSTSCRIPT_LEN, Postscript, RowGroupEntry,
+    STATIC_FILE_FLAGS, ShreddedStructDir, ShreddedStructField, decode_block_dir_soa,
+    decode_rg_dir_soa, decode_schema_with_flags, decompress_checked,
 };
 use crate::io::{RangeReader, SubRangeReader};
 use crate::payload::chunk_row_index::{
@@ -438,7 +440,8 @@ pub(crate) struct CetraOpenPrefix {
     pub(crate) hot_tail_start: u64,
     /// The `tail_start` passed to `cetra_open_prefix` (the finish step slices `tail` relative to it).
     pub(crate) tail_start: u64,
-    /// `Some(hot_tail_start..file_len - POSTSCRIPT_LEN as u64)` iff `tail.len() < ps.hot_tail_len as usize`.
+    /// `Some(hot_tail_start..tail_start)` iff `tail.len() < ps.hot_tail_len as usize`
+    /// (the missing prefix of the stored Hot Tail body not already captured in `tail`).
     pub(crate) body_range: Option<Range<u64>>,
 }
 
@@ -467,10 +470,20 @@ pub(crate) fn cetra_open_prefix(
             reason: "FLAG_HAS_PACK_PATHS requires FLAG_HAS_PACK_REFS",
         });
     }
+    if (ps.flags & FLAG_HAS_PACK_HINTS) != 0 && (ps.flags & FLAG_HAS_PACK_REFS) == 0 {
+        return Err(FormatError::Corrupt {
+            reason: "FLAG_HAS_PACK_HINTS requires FLAG_HAS_PACK_REFS",
+        });
+    }
     if (ps.flags & FLAG_EMBEDDED_PACK) != 0 {
         if (ps.flags & FLAG_HAS_PACK_PATHS) != 0 {
             return Err(FormatError::Corrupt {
                 reason: "FLAG_EMBEDDED_PACK and FLAG_HAS_PACK_PATHS are mutually exclusive",
+            });
+        }
+        if (ps.flags & FLAG_HAS_PACK_HINTS) != 0 {
+            return Err(FormatError::Corrupt {
+                reason: "FLAG_EMBEDDED_PACK and FLAG_HAS_PACK_HINTS are mutually exclusive",
             });
         }
         if (ps.flags & FLAG_HAS_PACK_REFS) == 0 {
@@ -509,7 +522,7 @@ pub(crate) fn cetra_open_prefix(
         }
     }
     let body_range = if tail.len() < ps.hot_tail_len as usize {
-        Some(hot_tail_start..file_len - POSTSCRIPT_LEN as u64)
+        Some(hot_tail_start..tail_start)
     } else {
         None
     };
@@ -521,9 +534,10 @@ pub(crate) fn cetra_open_prefix(
     })
 }
 
-/// Selects the stored hot tail body (from `tail` when `prefix.body_range` is `None`, else from
-/// `body`), then runs the CRC, decompression, schema, directory, bounds and `inline_lazy` steps in
-/// order and returns the [`CetraFileMeta`].
+/// Selects the stored hot tail body (from `tail` when `prefix.body_range` is `None`, else
+/// stitching `body` — the missing prefix `[hot_tail_start..tail_start)` — with the non-postscript
+/// prefix of `tail`), then runs the CRC, decompression, schema, directory, bounds and
+/// `inline_lazy` steps in order and returns the [`CetraFileMeta`].
 ///
 /// A `body` that does not match `prefix.body_range` (missing, or present when not needed) is an
 /// open-machine misuse and returns `Corrupt { reason: "open machine misuse" }`.
@@ -537,7 +551,7 @@ pub(crate) fn cetra_open_finish(
     let hot_tail_start = prefix.hot_tail_start;
     let tail_start = prefix.tail_start;
     let stored_body_len = (ps.hot_tail_len as usize) - POSTSCRIPT_LEN;
-    let stored_body: &[u8] = match (&prefix.body_range, body) {
+    let stored_body: Cow<'_, [u8]> = match (&prefix.body_range, body) {
         (None, None) => {
             let start =
                 tail.len()
@@ -545,15 +559,40 @@ pub(crate) fn cetra_open_finish(
                     .ok_or(FormatError::Corrupt {
                         reason: "open machine misuse",
                     })?;
-            &tail[start..start + stored_body_len]
+            Cow::Borrowed(&tail[start..start + stored_body_len])
         }
-        (Some(_), Some(owned)) => {
-            if owned.len() != stored_body_len {
+        (Some(body_range), Some(missing_prefix)) => {
+            if body_range.start != hot_tail_start
+                || body_range.end != tail_start
+                || tail.len() < POSTSCRIPT_LEN
+            {
+                return Err(FormatError::Corrupt {
+                    reason: "open machine misuse",
+                });
+            }
+            let expected_missing = usize::try_from(tail_start.saturating_sub(hot_tail_start))
+                .map_err(|_| FormatError::BoundsExceeded {
+                    reason: "hot tail prefix exceeds usize",
+                })?;
+            if missing_prefix.len() != expected_missing {
                 return Err(FormatError::Corrupt {
                     reason: "short follow-up read on hot tail body",
                 });
             }
-            owned
+            let tail_body = &tail[..tail.len() - POSTSCRIPT_LEN];
+            if missing_prefix.len().checked_add(tail_body.len()) != Some(stored_body_len) {
+                return Err(FormatError::Corrupt {
+                    reason: "open machine misuse",
+                });
+            }
+            if tail_body.is_empty() {
+                Cow::Borrowed(missing_prefix)
+            } else {
+                let mut stitched = Vec::with_capacity(stored_body_len);
+                stitched.extend_from_slice(missing_prefix);
+                stitched.extend_from_slice(tail_body);
+                Cow::Owned(stitched)
+            }
         }
         _ => {
             return Err(FormatError::Corrupt {
@@ -566,7 +605,7 @@ pub(crate) fn cetra_open_finish(
         file_len,
         hot_tail_start,
         ps,
-        stored_body,
+        stored_body.as_ref(),
         Some((tail_start, tail_start, tail)),
     )
 }
@@ -588,7 +627,9 @@ fn parse_hot_tail(
         });
     }
 
-    let hot_codec = if ps.flags & FLAG_HOT_TAIL_LZ4 != 0 {
+    let hot_codec = if (ps.flags & FLAG_HOT_TAIL_ZSTD) != 0 {
+        Codec::Zstd
+    } else if (ps.flags & FLAG_HOT_TAIL_LZ4) != 0 {
         Codec::Lz4
     } else {
         Codec::None
@@ -794,11 +835,9 @@ fn parse_hot_tail(
     }
 
     let num_row_groups = ps.num_row_groups as usize;
-    let mut rg_dir = Vec::with_capacity(num_row_groups);
+    let rg_dir = decode_rg_dir_soa(&raw_body[ps.rg_dir_off as usize..], num_row_groups)?;
     let mut expected_first_row = 0u64;
-    for idx in 0..num_row_groups {
-        let off = ps.rg_dir_off as usize + idx * ROW_GROUP_ENTRY_LEN;
-        let rg = RowGroupEntry::decode(&raw_body[off..off + ROW_GROUP_ENTRY_LEN])?;
+    for rg in &rg_dir {
         if u64::from(rg.first_row) != expected_first_row {
             return Err(FormatError::Corrupt {
                 reason: "row group first_row not contiguous",
@@ -809,8 +848,7 @@ fn parse_hot_tail(
             .ok_or(FormatError::BoundsExceeded {
                 reason: "row group row_count sum overflow",
             })?;
-        validate_rg_bounds(&rg, hot_tail_start)?;
-        rg_dir.push(rg);
+        validate_rg_bounds(rg, hot_tail_start)?;
     }
     if expected_first_row != ps.row_count {
         return Err(FormatError::Corrupt {
@@ -819,10 +857,8 @@ fn parse_hot_tail(
     }
 
     let total_blocks = ps.total_blocks as usize;
-    let mut block_dir = Vec::with_capacity(total_blocks);
-    for idx in 0..total_blocks {
-        let off = ps.block_dir_off as usize + idx * BLOCK_ENTRY_LEN;
-        let blk = BlockEntry::decode(&raw_body[off..off + BLOCK_ENTRY_LEN])?;
+    let block_dir = decode_block_dir_soa(&raw_body[ps.block_dir_off as usize..], total_blocks)?;
+    for blk in &block_dir {
         if blk.stored_len > 0 {
             let total_blk = (BLOCK_FRAME_HEADER_LEN as u64)
                 .checked_add(u64::from(blk.stored_len))
@@ -841,7 +877,6 @@ fn parse_hot_tail(
                 });
             }
         }
-        block_dir.push(blk);
     }
 
     // Validate every physical column's blocks partition each RG's exact row range
@@ -967,6 +1002,7 @@ fn parse_hot_tail(
         &raw_body[ps.hot_dict_off as usize..ps.hot_dict_off as usize + ps.hot_dict_len as usize],
     );
 
+    let hot_cr01_base = (ps.lazy_dir_off as usize) + (ps.lazy_dir_len as usize);
     let lazy_count = (ps.lazy_dir_len as usize) / LAZY_INDEX_ENTRY_LEN;
     let mut lazy_dir = Vec::with_capacity(lazy_count);
     let mut inline_lazy: HashMap<usize, Bytes> = HashMap::new();
@@ -980,31 +1016,63 @@ fn parse_hot_tail(
                 reason: "lazy index phys_col_id out of bounds",
             });
         }
-        let end =
-            entry
-                .offset
-                .checked_add(u64::from(entry.len))
-                .ok_or(FormatError::BoundsExceeded {
-                    reason: "lazy index end offset overflow",
-                })?;
-        if entry.offset < FILE_HEADER_LEN as u64 || end > hot_tail_start {
-            return Err(FormatError::Corrupt {
-                reason: "lazy index section lies outside file data region",
-            });
-        }
         let is_first_for_key = seen_lazy_keys.insert((entry.kind as u8, entry.phys_col_id));
-        if is_first_for_key && let Some((prefetch_floor_off, buf_start_off, buf)) = tail_prefetch {
-            let effective_floor = prefetch_floor_off.max(buf_start_off);
-            if entry.offset >= effective_floor
-                && end <= hot_tail_start
-                && let Ok(rel_s) = usize::try_from(entry.offset - buf_start_off)
-                && let Some(rel_e) = rel_s.checked_add(entry.len as usize)
-                && let Some(slice) = buf.get(rel_s..rel_e)
-                && let Some(next_total) = inline_lazy_bytes.checked_add(slice.len())
-                && next_total <= buf.len()
-            {
-                inline_lazy_bytes = next_total;
+        if entry.kind == LazyIndexKind::ChunkRowHeader {
+            if (entry.len as usize) > MAX_CR01_HEADER_BYTES {
+                return Err(FormatError::BoundsExceeded {
+                    reason: "inline cr01 header exceeds MAX_CR01_HEADER_BYTES",
+                });
+            }
+            let rel_s = usize::try_from(entry.offset).map_err(|_| FormatError::Corrupt {
+                reason: "inline cr01 header lies outside hot tail",
+            })?;
+            let abs_s = hot_cr01_base
+                .checked_add(rel_s)
+                .ok_or(FormatError::Corrupt {
+                    reason: "inline cr01 header lies outside hot tail",
+                })?;
+            let abs_e = abs_s
+                .checked_add(entry.len as usize)
+                .ok_or(FormatError::Corrupt {
+                    reason: "inline cr01 header lies outside hot tail",
+                })?;
+            let slice = raw_body.get(abs_s..abs_e).ok_or(FormatError::Corrupt {
+                reason: "inline cr01 header lies outside hot tail",
+            })?;
+            if crc32c::crc32c(slice) != entry.crc32c {
+                return Err(FormatError::ChecksumMismatch {
+                    context: "inline cr01 header",
+                });
+            }
+            if is_first_for_key {
                 inline_lazy.insert(idx, Bytes::copy_from_slice(slice));
+            }
+        } else {
+            let end = entry.offset.checked_add(u64::from(entry.len)).ok_or(
+                FormatError::BoundsExceeded {
+                    reason: "lazy index end offset overflow",
+                },
+            )?;
+            if entry.offset < FILE_HEADER_LEN as u64 || end > hot_tail_start {
+                return Err(FormatError::Corrupt {
+                    reason: "lazy index section lies outside file data region",
+                });
+            }
+            if is_first_for_key
+                && let Some((prefetch_floor_off, buf_start_off, buf)) = tail_prefetch
+            {
+                let effective_floor = prefetch_floor_off.max(buf_start_off);
+                if entry.offset >= effective_floor
+                    && end <= hot_tail_start
+                    && let Ok(rel_s) = usize::try_from(entry.offset - buf_start_off)
+                    && let Some(rel_e) = rel_s.checked_add(entry.len as usize)
+                    && let Some(slice) = buf.get(rel_s..rel_e)
+                    && let Some(next_total) = inline_lazy_bytes.checked_add(slice.len())
+                    && next_total <= buf.len()
+                {
+                    inline_lazy_bytes = next_total;
+                    inline_lazy.insert(idx, Bytes::copy_from_slice(slice));
+                }
             }
         }
         lazy_dir.push(entry);
@@ -1081,6 +1149,7 @@ fn parse_hot_tail(
         }
         let min_lazy_off = lazy_dir
             .iter()
+            .filter(|e| e.kind != LazyIndexKind::ChunkRowHeader)
             .map(|e| e.offset)
             .min()
             .unwrap_or(hot_tail_start);
@@ -1138,17 +1207,20 @@ impl CetraFileMeta {
         Self::read_from_with_tail(reader, tail_hint).map(|(meta, _, _)| meta)
     }
 
-    /// Reads and validates the Hot Tail using an optional catalog-stored footer size hint.
+    /// Reads and validates the Hot Tail using an optional catalog-stored `footer_size` hint
+    /// (`Some(0)` is treated as `None`) and returns `(meta, tail_start, tail)` so remote callers
+    /// can retain the fetched suffix in [`crate::CetraReader::open_with_shared_meta_and_tail`].
     ///
     /// On remote readers (`reader.is_remote()`), expands the tail fetch ONLY upward from
     /// `DEFAULT_TAIL_HINT` (preserving 1-GET prefetch of `inline_lazy` sections on small files
     /// while also opening large Hot Tails in 1 GET), clamped to `MAX_HOT_TAIL_BYTES`.
-    /// On local readers, uses `stored_footer_bytes` directly (clamped to `MAX_HOT_TAIL_BYTES`).
-    pub fn read_from_with_hint(
+    /// On local readers, uses `stored_footer_bytes` directly (ignoring `Some(0)`, clamped to
+    /// `MAX_HOT_TAIL_BYTES`).
+    pub fn read_from_with_hint_and_tail(
         reader: &dyn RangeReader,
         stored_footer_bytes: Option<u64>,
-    ) -> Result<Self, FormatError> {
-        let tail_hint = stored_footer_bytes.map(|h| {
+    ) -> Result<(Self, u64, Bytes), FormatError> {
+        let tail_hint = stored_footer_bytes.filter(|&h| h > 0).map(|h| {
             let bytes = if reader.is_remote() {
                 h.max(u64::from(DEFAULT_TAIL_HINT))
             } else {
@@ -1156,7 +1228,22 @@ impl CetraFileMeta {
             };
             bytes.min(MAX_HOT_TAIL_BYTES as u64) as u32
         });
-        Self::read_from(reader, tail_hint)
+        Self::read_from_with_tail(reader, tail_hint)
+    }
+
+    /// Reads and validates the Hot Tail using an optional catalog-stored footer size hint
+    /// (`Some(0)` is treated as `None`).
+    ///
+    /// On remote readers (`reader.is_remote()`), expands the tail fetch ONLY upward from
+    /// `DEFAULT_TAIL_HINT` (preserving 1-GET prefetch of `inline_lazy` sections on small files
+    /// while also opening large Hot Tails in 1 GET), clamped to `MAX_HOT_TAIL_BYTES`.
+    /// On local readers, uses `stored_footer_bytes` directly (ignoring `Some(0)`, clamped to
+    /// `MAX_HOT_TAIL_BYTES`).
+    pub fn read_from_with_hint(
+        reader: &dyn RangeReader,
+        stored_footer_bytes: Option<u64>,
+    ) -> Result<Self, FormatError> {
+        Self::read_from_with_hint_and_tail(reader, stored_footer_bytes).map(|(meta, _, _)| meta)
     }
 
     /// Returns a deterministic non-zero heap memory estimate in bytes for external metadata caches.
@@ -1202,6 +1289,16 @@ impl CetraFileMeta {
             total = total
                 .saturating_add(size_of::<String>())
                 .saturating_add(p.len());
+        }
+        for hint in &self.schema_meta.pack_hints {
+            total = total
+                .saturating_add(size_of::<ExternalPackHint>())
+                .saturating_add(
+                    hint.compact_trigram_bloom
+                        .as_ref()
+                        .map_or(0, |b| b.as_bytes().len()),
+                )
+                .saturating_add(hint.inline_toc.as_ref().map_or(0, Bytes::len));
         }
         if let Some(ref ipc) = self.schema_meta.arrow_schema_ipc {
             total = total.saturating_add(ipc.len());
@@ -1300,6 +1397,16 @@ impl CetraFileMeta {
     /// Returns `true` when this file embeds a self-contained `.ctpk` pack.
     pub fn has_embedded_pack(&self) -> bool {
         self.schema_meta.embedded_pack.is_some()
+    }
+
+    /// Returns the optional 1:1 [`ExternalPackHint`] recorded for `pack_id`, if present.
+    pub fn pack_hint(&self, pack_id: [u8; 16]) -> Option<&ExternalPackHint> {
+        let idx = self
+            .schema_meta
+            .pack_ids
+            .iter()
+            .position(|&id| id == pack_id)?;
+        self.schema_meta.pack_hints.get(idx)
     }
 
     /// Decodes (and caches) a Hot-Tail-resident SBBF bloom index (`BF01`/`BF02`) for physical column `pidx`, if present.
@@ -2134,7 +2241,17 @@ fn validate_rg_bounds(rg: &RowGroupEntry, hot_tail_start: u64) -> Result<(), For
             reason: "row group wide region overlaps hot tail",
         });
     }
-    if rg.l0_payload_len > 0 {
+    if rg.l0_payload_len == 0 {
+        if rg.l0_dir_len != 0 {
+            return Err(FormatError::Corrupt {
+                reason: "non-zero l0_dir_len with empty l0_payload",
+            });
+        }
+    } else if rg.l0_dir_len < 16 || rg.l0_dir_len > rg.l0_payload_len {
+        return Err(FormatError::Corrupt {
+            reason: "invalid l0_dir_len for L0 payload",
+        });
+    } else {
         if rg.l0_payload_offset != wide_end {
             return Err(FormatError::Corrupt {
                 reason: "row group l0_payload_offset not contiguous with wide_offset + wide_len",
@@ -2637,7 +2754,7 @@ impl CetraReader {
                 .packs
                 .as_ref()
                 .ok_or(FormatError::MissingPack { pack_id })?;
-            resolver.resolve(pack_id)?
+            resolver.resolve_with_hint(pack_id, self.meta.pack_hint(pack_id))?
         };
         let mut guard = self.caches.lock().unwrap_or_else(|p| p.into_inner());
         guard.packs.insert(pack_id, Arc::clone(&pack));
@@ -2872,6 +2989,184 @@ mod tests {
             inline.lookup_cached_rows_in_rg(0, &[1], 0, 10),
             Err(FormatError::Corrupt {
                 reason: "cr01 inline bucket slice out of bounds"
+            })
+        ));
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn read_from_with_hint_and_tail_ignores_zero_hint_and_retains_remote_tail() {
+        use std::ops::Range;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::format::{DEFAULT_TAIL_HINT, POSTSCRIPT_LEN};
+        use crate::io::{RangeReader, SimulatedS3Config, SimulatedS3Reader};
+        use crate::reader::{CetraReader, ScanRequest};
+
+        struct LocalCountingReader {
+            inner: SliceReader,
+            reads: AtomicUsize,
+        }
+        impl LocalCountingReader {
+            fn new(data: Vec<u8>) -> Self {
+                Self {
+                    inner: SliceReader::new(data),
+                    reads: AtomicUsize::new(0),
+                }
+            }
+        }
+        impl RangeReader for LocalCountingReader {
+            fn file_len(&self) -> u64 {
+                self.inner.file_len()
+            }
+            fn read_range(&self, range: Range<u64>) -> Result<bytes::Bytes, FormatError> {
+                self.reads.fetch_add(1, Ordering::SeqCst);
+                self.inner.read_range(range)
+            }
+        }
+
+        let schema = Arc::new(
+            FormatSchema::try_new(vec![
+                FormatField::new("id", PhysicalType::Int64, false),
+                FormatField::new("tag", PhysicalType::Utf8, false),
+            ])
+            .unwrap(),
+        );
+        let n = 16usize;
+        let tags: Vec<String> = (0..n).map(|i| format!("tag_{i:02}")).collect();
+        let batch = DecodedBatch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Int64((0..n as i64).collect()), None)
+                        .unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(tags.iter().map(String::as_str)).unwrap(),
+                        ),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+            ],
+            n,
+        )
+        .unwrap();
+
+        let opts = crate::writer::test_spans_write_options(crate::WriteProfile::L1Compact);
+        let mut statam_bytes = Vec::new();
+        let mut w = crate::writer::CetraWriter::new(
+            Cursor::new(&mut statam_bytes),
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        w.write_batch(&batch).unwrap();
+        w.finish().unwrap();
+
+        assert!(statam_bytes.len() > POSTSCRIPT_LEN);
+        assert!(statam_bytes.len() <= DEFAULT_TAIL_HINT as usize);
+
+        // 1. Local counting reader with Some(0) ignores zero hint and reads in 1 read.
+        let local_rr = Arc::new(LocalCountingReader::new(statam_bytes.clone()));
+        let (local_meta, local_tail_start, local_tail) =
+            super::CetraFileMeta::read_from_with_hint_and_tail(local_rr.as_ref(), Some(0)).unwrap();
+        assert_eq!(
+            local_rr.reads.load(Ordering::SeqCst),
+            1,
+            "Some(0) local hint must not shrink to 112 B and force 2 reads"
+        );
+        assert!(local_meta.hot_tail_start > 0);
+        assert_eq!(
+            local_tail_start + local_tail.len() as u64,
+            local_meta.file_len
+        );
+
+        // 2. Remote counting reader retains cold-open tail covering data blocks -> 1 GET total for open + scan.
+        let no_cache_cfg = SimulatedS3Config {
+            cache_capacity_blocks: 0,
+            ..SimulatedS3Config::default()
+        };
+        let remote_rr = Arc::new(
+            SimulatedS3Reader::from_bytes(statam_bytes.clone(), no_cache_cfg)
+                .with_remote_hint(true),
+        );
+        let (remote_meta, tail_start, tail) =
+            super::CetraFileMeta::read_from_with_hint_and_tail(remote_rr.as_ref(), Some(0))
+                .unwrap();
+        assert_eq!(remote_rr.counters().gets, 1);
+        assert_eq!(tail_start, 0);
+        assert!(tail_start < remote_meta.hot_tail_start);
+
+        let remote_meta = Arc::new(remote_meta);
+        let remote_reader = CetraReader::open_with_shared_meta_and_tail(
+            Arc::clone(&remote_rr) as Arc<dyn RangeReader>,
+            Arc::clone(&remote_meta),
+            None,
+            Some((tail_start, tail.clone())),
+        )
+        .unwrap();
+        let scanned = remote_reader.scan(&ScanRequest::default()).unwrap();
+        let scanned_rows: usize = scanned.iter().map(DecodedBatch::num_rows).sum();
+        assert_eq!(scanned_rows, n);
+        assert_eq!(
+            remote_rr.counters().gets,
+            1,
+            "open_with_shared_meta_and_tail + full scan on <= 192 KiB remote file must take 1 GET total"
+        );
+
+        // 3. Rejections: non-suffix tail on BOTH local and remote readers, and file_len mismatch.
+        let truncated_tail = (tail_start, tail.slice(0..tail.len() - 1));
+        assert!(matches!(
+            CetraReader::open_with_shared_meta_and_tail(
+                Arc::clone(&local_rr) as Arc<dyn RangeReader>,
+                Arc::clone(&remote_meta),
+                None,
+                Some(truncated_tail.clone()),
+            ),
+            Err(FormatError::Corrupt {
+                reason: "retained tail does not end at meta.file_len"
+            })
+        ));
+        assert!(matches!(
+            CetraReader::open_with_shared_meta_and_tail(
+                Arc::clone(&remote_rr) as Arc<dyn RangeReader>,
+                Arc::clone(&remote_meta),
+                None,
+                Some(truncated_tail),
+            ),
+            Err(FormatError::Corrupt {
+                reason: "retained tail does not end at meta.file_len"
+            })
+        ));
+        let shifted_tail = (tail_start + 1, tail.clone());
+        assert!(matches!(
+            CetraReader::open_with_shared_meta_and_tail(
+                Arc::clone(&local_rr) as Arc<dyn RangeReader>,
+                Arc::clone(&remote_meta),
+                None,
+                Some(shifted_tail),
+            ),
+            Err(FormatError::Corrupt {
+                reason: "retained tail does not end at meta.file_len"
+            })
+        ));
+
+        let wrong_len_local = Arc::new(SliceReader::new(
+            statam_bytes[..statam_bytes.len() - 1].to_vec(),
+        ));
+        assert!(matches!(
+            CetraReader::open_with_shared_meta_and_tail(
+                wrong_len_local,
+                Arc::clone(&remote_meta),
+                None,
+                Some((tail_start, tail)),
+            ),
+            Err(FormatError::Corrupt {
+                reason: "shared metadata file_len disagrees with reader length"
             })
         ));
     }

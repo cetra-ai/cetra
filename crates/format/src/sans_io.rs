@@ -14,7 +14,9 @@ mod scan_tests;
 mod take;
 
 pub use scan::{ScanMachine, drive_scan_sync};
-pub use take::{IoTarget, ScanStep, TakeRowsMachine, drive_take_sync};
+pub use take::{
+    IoTarget, PackOpenRequest, ScanStep, TakeRowsMachine, TargetRangeRequest, drive_take_sync,
+};
 
 use std::collections::HashMap;
 use std::fmt;
@@ -26,8 +28,8 @@ use bytes::{Bytes, BytesMut};
 use crate::FormatError;
 use crate::format::{PackDecoderDict, PackFrameDecompressor};
 use crate::payload::pack::{
-    PackCoalescedPlan, PackOpenPrefix, PackToc, PostingBucketPlan, TrigramSectionData,
-    check_chunks_budget_with_toc, decompress_and_run_frame_with_toc,
+    PackCoalesceMode, PackCoalescedPlan, PackOpenPrefix, PackToc, PostingBucketPlan,
+    TrigramSectionData, check_chunks_budget_with_toc, decompress_and_run_frame_with_toc,
     decompress_fetched_frame_groups_as_bytes_with_toc, decompress_frame_chunks_as_bytes_with_toc,
     install_decoder_dict_from_framed_for_toc, install_posting_buckets_for_toc,
     install_trigram_section_for_toc, pack_open_finish, pack_open_prefix, pack_open_tail_range,
@@ -415,6 +417,7 @@ impl TailResolvedWave {
         is_remote: bool,
         file_len: u64,
         retained_tail: Option<&(u64, Bytes)>,
+        mode: PackCoalesceMode,
     ) -> Result<Self, FormatError> {
         for r in &ranges {
             if r.start > r.end || r.end > file_len {
@@ -436,7 +439,7 @@ impl TailResolvedWave {
             None => None,
         };
         let (span_list, plan) = if is_remote && ranges.len() > 1 {
-            let plan = plan_pack_coalesced_ranges(&ranges, retained_tail.map(|(s, _)| *s))?;
+            let plan = plan_pack_coalesced_ranges(&ranges, retained_tail.map(|(s, _)| *s), mode)?;
             (plan.spans.clone(), Some(plan))
         } else {
             (ranges.clone(), None)
@@ -711,6 +714,7 @@ impl PackFetchMachine {
             is_remote,
             opened.file_len,
             opened.retained_tail.as_ref(),
+            PackCoalesceMode::Point,
         )?;
         if wave.wire.is_empty() {
             let fetched = wave.complete(Vec::new())?;
@@ -1038,6 +1042,7 @@ impl PackSearchMachine {
             self.is_remote,
             self.opened.file_len,
             self.opened.retained_tail.as_ref(),
+            PackCoalesceMode::Scan,
         )?;
         if wave.wire.is_empty() {
             let section =
@@ -1107,6 +1112,7 @@ impl PackSearchMachine {
             self.is_remote,
             self.opened.file_len,
             self.opened.retained_tail.as_ref(),
+            PackCoalesceMode::Scan,
         )?;
         if wave.wire.is_empty() {
             let fetched = wave.complete(Vec::new())?;
@@ -1206,6 +1212,7 @@ impl PackSearchMachine {
             self.is_remote,
             self.opened.file_len,
             self.opened.retained_tail.as_ref(),
+            PackCoalesceMode::Scan,
         )?;
         if wave.wire.is_empty() {
             let fetched = wave.complete(Vec::new())?;
@@ -1332,7 +1339,7 @@ pub(crate) mod tests {
     use bytes::Bytes;
 
     #[cfg(feature = "write")]
-    use super::{OpenMachine, OpenStep, OpenedCetraMeta};
+    use super::{OpenMachine, OpenStep, OpenedCetraMeta, PackCoalesceMode};
     #[cfg(feature = "write")]
     use crate::FormatError;
     #[cfg(feature = "write")]
@@ -1455,6 +1462,76 @@ pub(crate) mod tests {
         // The public `read_from` (driver over the same machine) agrees with both.
         let direct = CetraFileMeta::read_from(&reader, None).unwrap();
         assert_same_meta(&default_open.meta, &direct);
+    }
+
+    #[cfg(feature = "write")]
+    #[test]
+    fn open_machine_two_get_fetches_only_missing_prefix_without_overlap() {
+        let bytes = small_cetra_bytes();
+        let file_len = bytes.len() as u64;
+        let reader = SliceReader::new(bytes.clone());
+
+        let (ranges_1get, open_1get) = drive(&reader, None);
+        assert_eq!(ranges_1get.len(), 1);
+        let hot_tail_len = open_1get.meta.postscript.hot_tail_len;
+        let hot_tail_start = open_1get.meta.hot_tail_start;
+        assert!(
+            hot_tail_len as usize > POSTSCRIPT_LEN + 64,
+            "expected hot_tail_len > POSTSCRIPT_LEN + 64, got {hot_tail_len}"
+        );
+
+        let hint = POSTSCRIPT_LEN as u32 + 32;
+        let tail_start = file_len - u64::from(hint);
+        let (ranges_2get, open_2get) = drive(&reader, Some(hint));
+        assert_eq!(ranges_2get.len(), 2);
+        assert_eq!(ranges_2get[0], tail_start..file_len);
+        assert_eq!(ranges_2get[1], hot_tail_start..tail_start);
+        assert_eq!(ranges_2get[1].end, ranges_2get[0].start);
+        let total_read: u64 = ranges_2get.iter().map(|r| r.end - r.start).sum();
+        assert_eq!(total_read, u64::from(hot_tail_len));
+        assert_same_meta(&open_1get.meta, &open_2get.meta);
+
+        // Error path: 1 byte short on Wave 2.
+        let mut m = OpenMachine::new(file_len, Some(hint)).unwrap();
+        let w1 = match m.poll().unwrap() {
+            OpenStep::NeedRange(r) => r,
+            OpenStep::Done(_) => panic!("expected wave 1"),
+        };
+        m.feed(reader.read_range(w1).unwrap()).unwrap();
+        let w2 = match m.poll().unwrap() {
+            OpenStep::NeedRange(r) => r,
+            OpenStep::Done(_) => panic!("expected wave 2"),
+        };
+        let w2_bytes = reader.read_range(w2).unwrap();
+        let err = m.feed(w2_bytes.slice(..w2_bytes.len() - 1)).unwrap_err();
+        assert!(matches!(
+            err,
+            FormatError::Corrupt {
+                reason: "short follow-up read on hot tail body"
+            }
+        ));
+
+        // Error path: flipping a byte in the cached Hot Tail suffix triggers ChecksumMismatch.
+        let mut corrupt = bytes;
+        corrupt[tail_start as usize + 1] ^= 0xFF;
+        let corrupt_reader = SliceReader::new(corrupt);
+        let mut m = OpenMachine::new(file_len, Some(hint)).unwrap();
+        let w1 = match m.poll().unwrap() {
+            OpenStep::NeedRange(r) => r,
+            OpenStep::Done(_) => panic!("expected wave 1"),
+        };
+        m.feed(corrupt_reader.read_range(w1).unwrap()).unwrap();
+        let w2 = match m.poll().unwrap() {
+            OpenStep::NeedRange(r) => r,
+            OpenStep::Done(_) => panic!("expected wave 2"),
+        };
+        let err = m.feed(corrupt_reader.read_range(w2).unwrap()).unwrap_err();
+        assert!(matches!(
+            err,
+            FormatError::ChecksumMismatch {
+                context: "hot tail"
+            }
+        ));
     }
 
     #[cfg(feature = "write")]
@@ -1863,14 +1940,28 @@ pub(crate) mod tests {
         let file: Vec<u8> = (0..200u8).collect();
         let retained = (100u64, Bytes::from(file[100..200].to_vec()));
         #[allow(clippy::single_range_in_vec_init)]
-        let wave = TailResolvedWave::new(vec![90..150], true, 200, Some(&retained)).unwrap();
+        let wave = TailResolvedWave::new(
+            vec![90..150],
+            true,
+            200,
+            Some(&retained),
+            PackCoalesceMode::Scan,
+        )
+        .unwrap();
         assert_eq!(wave.wire, vec![90..100]);
         let out = wave
             .complete(vec![Bytes::from(file[90..100].to_vec())])
             .unwrap();
         assert_eq!(out[0].as_ref(), &file[90..150]);
         #[allow(clippy::single_range_in_vec_init)]
-        let wave = TailResolvedWave::new(vec![120..180], true, 200, Some(&retained)).unwrap();
+        let wave = TailResolvedWave::new(
+            vec![120..180],
+            true,
+            200,
+            Some(&retained),
+            PackCoalesceMode::Scan,
+        )
+        .unwrap();
         assert!(wave.wire.is_empty());
         assert_eq!(
             wave.complete(Vec::new()).unwrap()[0].as_ref(),

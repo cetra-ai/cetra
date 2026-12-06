@@ -11,12 +11,13 @@ use arrow::array::{
 };
 use arrow::datatypes::SchemaRef;
 use bytes::Bytes;
-use cetra_column::{Batch, Column, FlatData, Selection};
-use cetra_statam::{
-    ChunkPackBuilder, ChunkPackReader, CoalesceMode, IdLookup, InMemoryPackResolver, MapReadMode,
-    PackResolver, PackWriteOptions, Predicate, RangeReader, S3_CACHE_BLOCK_BYTES, ScanRequest,
-    SimulatedS3Config, SliceReader, StatamError, StatamReader, StatamWriter, SubstringQuery,
-    TableKind, TimeRange, WriteOptions, WriteProfile, ZonePred, ZoneValue,
+use cetra_format::{
+    AsyncCetraReader, AsyncPackCache, AsyncPackResolver, AsyncRangeReader, Bitmap, CetraReader,
+    CetraWriter, ChunkPackBuilder, ChunkPackReader, CoalesceMode, DecodedBatch, DecodedColumn,
+    DecodedFlat, FormatError, IdLookup, InMemoryPackResolver, LayoutHints, MapReadMode,
+    PackResolver, PackWriteOptions, Predicate, RangeReader, S3_CACHE_BLOCK_BYTES, ScalarValue,
+    ScanRequest, Selection, SimulatedS3Config, SliceReader, SubstringQuery, TimeRange, TopKSpec,
+    WriteOptions, WriteProfile, ZonePred, ZoneValue,
 };
 use parquet::arrow::ProjectionMask;
 use parquet::arrow::arrow_reader::{
@@ -28,7 +29,7 @@ use vortex::session::VortexSession;
 use crate::lance_bench::{
     open_lance_local_files, run_lance_query, run_lance_query_s3, write_lance_files,
 };
-use crate::real_s3::{BenchS3Reader, run_s3_adaptive, s3_only_mode};
+use crate::real_s3::{BenchS3Reader, async_reader_mode, run_s3_adaptive, s3_only_mode};
 use crate::report::{QueryBenchRow, WriteBenchRow};
 use crate::s3_parquet::{
     PqFilter, execute_parquet_scan_async, open_parquet_async_builder,
@@ -112,21 +113,59 @@ impl SimS3PackResolver {
         let mut guard = self.opened.lock().unwrap_or_else(|p| p.into_inner());
         *guard = None;
     }
-}
 
-impl PackResolver for SimS3PackResolver {
-    fn resolve(&self, pack_id: [u8; 16]) -> Result<Arc<ChunkPackReader>, StatamError> {
+    fn resolve_inner(
+        &self,
+        pack_id: [u8; 16],
+        hint: Option<&cetra_format::ExternalPackHint>,
+    ) -> Result<Arc<ChunkPackReader>, FormatError> {
         if pack_id != self.pack_id {
-            return Err(StatamError::MissingPack { pack_id });
+            return Err(FormatError::MissingPack { pack_id });
         }
         let mut guard = self.opened.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(p) = guard.as_ref() {
             return Ok(Arc::clone(p));
         }
         let reader: Arc<dyn RangeReader> = Arc::clone(&self.s3) as Arc<dyn RangeReader>;
-        let pack = Arc::new(ChunkPackReader::open(reader)?);
+        let pack = if let Some(h) = hint
+            && self.s3.file_len() == h.file_len
+            && let Some(toc) = cetra_format::PackToc::from_external_hint(pack_id, h)?
+        {
+            Arc::new(ChunkPackReader::open_with_toc(reader, toc)?)
+        } else {
+            Arc::new(ChunkPackReader::open(reader)?)
+        };
         *guard = Some(Arc::clone(&pack));
         Ok(pack)
+    }
+}
+
+impl PackResolver for SimS3PackResolver {
+    fn resolve(&self, pack_id: [u8; 16]) -> Result<Arc<ChunkPackReader>, FormatError> {
+        self.resolve_inner(pack_id, None)
+    }
+
+    fn resolve_with_hint(
+        &self,
+        pack_id: [u8; 16],
+        hint: Option<&cetra_format::ExternalPackHint>,
+    ) -> Result<Arc<ChunkPackReader>, FormatError> {
+        self.resolve_inner(pack_id, hint)
+    }
+}
+
+impl AsyncPackResolver for SimS3PackResolver {
+    fn open_pack<'a>(
+        &'a self,
+        pack_id: [u8; 16],
+        _relative_path: &'a str,
+    ) -> cetra_format::BoxFuture<'a, Result<Arc<dyn AsyncRangeReader>, FormatError>> {
+        let res = if pack_id == self.pack_id {
+            Ok(Arc::clone(&self.s3) as Arc<dyn AsyncRangeReader>)
+        } else {
+            Err(FormatError::MissingPack { pack_id })
+        };
+        Box::pin(std::future::ready(res))
     }
 }
 
@@ -207,18 +246,143 @@ pub fn write_parquet_files(
     Ok((out, t0.elapsed().as_secs_f64() * 1000.0))
 }
 
+fn bench_otel_layout_hints() -> LayoutHints {
+    let to_owned_vec =
+        |items: &[&str]| -> Vec<String> { items.iter().map(|&s| s.to_owned()).collect() };
+    LayoutHints {
+        core_col_tiers: vec![
+            to_owned_vec(&[
+                "status",
+                "span_kind",
+                "model",
+                "name",
+                "data_type",
+                "value_num",
+                "value_str",
+            ]),
+            to_owned_vec(&["start_time", "created_at"]),
+            to_owned_vec(&["trace_id"]),
+            to_owned_vec(&["cost_total", "total_tokens"]),
+            to_owned_vec(&[
+                "span_id",
+                "score_id",
+                "parent_span_id",
+                "user_id",
+                "session_id",
+                "end_time",
+                "ingest_time",
+            ]),
+            to_owned_vec(&[
+                "duration_ns",
+                "environment",
+                "provider",
+                "service_name",
+                "release",
+            ]),
+        ],
+        hot_shredded_map_cols: vec!["metadata".to_owned()],
+        hot_shredded_after_tier: Some(1),
+        wide_cols: to_owned_vec(&[
+            "input_preview",
+            "output_preview",
+            "status_message",
+            "request_params",
+            "attributes",
+            "resource_attributes",
+            "metadata",
+            "events",
+            "links",
+            "tags",
+            "media_refs",
+            "truncated",
+            "conventions",
+            "reason",
+        ]),
+        dict_hint_cols: to_owned_vec(&[
+            "name",
+            "kind",
+            "status",
+            "status_code",
+            "target",
+            "model",
+            "request_model",
+            "response_model",
+            "provider",
+            "operation",
+            "finish_reason",
+            "service_name",
+            "span_kind",
+            "environment",
+            "release",
+            "session_id",
+            "user_id",
+            "prompt_name",
+            "prompt_version",
+            "deployment",
+            "framework",
+            "sdk_name",
+            "data_type",
+            "source",
+            "cost_source",
+            "input_format",
+            "output_format",
+            "scope_name",
+            "scope_version",
+        ]),
+        l0_dict_exclude_cols: to_owned_vec(&["session_id", "user_id"]),
+        high_cardinality_cols: to_owned_vec(&["trace_id", "span_id", "parent_span_id", "score_id"]),
+        unique_bloom_cols: to_owned_vec(&["span_id", "score_id"]),
+        auto_promote_wide_utf8: false,
+    }
+}
+
+pub fn bench_write_options(table: TableKindBench, profile: WriteProfile) -> WriteOptions {
+    let mut opts = WriteOptions::new(profile);
+    opts.layout = bench_otel_layout_hints();
+    opts.hot_bloom_col = Some("trace_id".to_owned());
+    opts.bloom_cols = match (table, profile) {
+        (TableKindBench::Spans, WriteProfile::L0Fast) => vec![
+            "trace_id".to_owned(),
+            "session_id".to_owned(),
+            "user_id".to_owned(),
+        ],
+        (TableKindBench::Spans, WriteProfile::L1Compact) => vec![
+            "trace_id".to_owned(),
+            "span_id".to_owned(),
+            "session_id".to_owned(),
+            "user_id".to_owned(),
+        ],
+        (TableKindBench::Scores, _) => vec!["trace_id".to_owned(), "score_id".to_owned()],
+    };
+    opts.payload_cols = match table {
+        TableKindBench::Spans => vec![
+            "input".to_owned(),
+            "output".to_owned(),
+            "system_instructions".to_owned(),
+            "tool_definitions".to_owned(),
+        ],
+        TableKindBench::Scores => Vec::new(),
+    };
+    opts.narrow_trigram_cols = match (table, profile) {
+        (TableKindBench::Spans, WriteProfile::L1Compact) => vec![
+            "name".to_owned(),
+            "input".to_owned(),
+            "output".to_owned(),
+            "system_instructions".to_owned(),
+        ],
+        _ => Vec::new(),
+    };
+    opts
+}
+
 pub fn write_statam_files(
     profile: WriteProfile,
     table: TableKindBench,
-    batches: &[Batch],
+    batches: &[DecodedBatch],
     use_pack: bool,
     write_threads: usize,
 ) -> BenchResult<(Vec<Bytes>, Option<Bytes>, f64)> {
     let t0 = Instant::now();
-    let table_kind = match table {
-        TableKindBench::Spans => TableKind::Spans,
-        TableKindBench::Scores => TableKind::Scores,
-    };
     let sort_cols = match table {
         TableKindBench::Spans => vec![1u16, 6u16], // trace_id, start_time
         TableKindBench::Scores => vec![20u16],     // created_at
@@ -228,10 +392,35 @@ pub fn write_statam_files(
     if write_threads > 1 {
         pack_opts.write_threads = write_threads;
     }
+    if use_pack && batches.len() == 1 {
+        let b = &batches[0];
+        let mut opts = bench_write_options(table, profile);
+        opts.sort_cols = sort_cols;
+        if write_threads > 1 {
+            opts.write_threads = write_threads;
+        }
+        opts.pack_id = Some(PACK_ID);
+        let mut buf = Vec::new();
+        let pb = ChunkPackBuilder::new(PACK_ID, pack_opts);
+        let mut w = CetraWriter::new_with_owned_pack(
+            std::io::Cursor::new(&mut buf),
+            Arc::clone(b.schema()),
+            opts,
+            Some(pb),
+        )?;
+        w.write_batch(b)?;
+        let (_, _, pack_opt) = w.finish_into_inner()?;
+        let pack_bytes = pack_opt.map(|(cur, _)| Bytes::from(cur.into_inner()));
+        return Ok((
+            vec![Bytes::from(buf)],
+            pack_bytes,
+            t0.elapsed().as_secs_f64() * 1000.0,
+        ));
+    }
     let mut pb = use_pack.then(|| ChunkPackBuilder::new(PACK_ID, pack_opts));
     let mut files = Vec::with_capacity(batches.len());
     for b in batches {
-        let mut opts = WriteOptions::for_table(table_kind, profile);
+        let mut opts = bench_write_options(table, profile);
         opts.sort_cols = sort_cols.clone();
         if write_threads > 1 {
             opts.write_threads = write_threads;
@@ -240,7 +429,7 @@ pub fn write_statam_files(
             opts.pack_id = Some(PACK_ID);
         }
         let mut buf = Vec::new();
-        let mut w = StatamWriter::new(
+        let mut w = CetraWriter::new(
             std::io::Cursor::new(&mut buf),
             Arc::clone(b.schema()),
             opts,
@@ -341,7 +530,7 @@ fn dump_spans_statam_l1_stats(
 
     for statam_bytes in statam_files {
         total_statam_bytes += statam_bytes.len() as u64;
-        let reader = StatamReader::open(Arc::new(SliceReader::new(statam_bytes.clone())), None)?;
+        let reader = CetraReader::open(Arc::new(SliceReader::new(statam_bytes.clone())), None)?;
         let meta = reader.meta();
         total_rows += meta.postscript.row_count;
         total_rgs += u64::from(meta.postscript.num_row_groups);
@@ -495,7 +684,7 @@ async fn encode_workload_inner(
     sample_trace_id: [u8; 16],
     arrow_schema: &SchemaRef,
     arrow_batches: &[RecordBatch],
-    cetra_batches: &[Batch],
+    cetra_batches: &[DecodedBatch],
     l1_use_pack: bool,
     enabled: &[&str],
     vortex_session: &VortexSession,
@@ -1116,10 +1305,10 @@ async fn run_query_across_formats(
             } else {
                 None
             };
-            let warm_readers: Vec<StatamReader> = files
+            let warm_readers: Vec<CetraReader> = files
                 .iter()
                 .map(|b| {
-                    StatamReader::open(
+                    CetraReader::open(
                         Arc::new(SliceReader::new(b.clone())),
                         warm_pack_resolver.clone(),
                     )
@@ -1149,6 +1338,7 @@ async fn run_query_across_formats(
             .as_ref()
             .map(|ps3| Arc::new(SimS3PackResolver::new(PACK_ID, Arc::clone(ps3))));
         let tail_bytes_cell = Arc::new(AtomicU64::new(0));
+        let use_async = async_reader_mode();
 
         let (s3_matched, gets, bytes, s3_ms) = run_s3_adaptive(|| {
             let s3_files = s3_files.clone();
@@ -1168,34 +1358,79 @@ async fn run_query_across_formats(
                     res.reset_opened();
                 }
 
-                let pack_dyn = s3_resolver
-                    .as_ref()
-                    .map(|r| Arc::clone(r) as Arc<dyn PackResolver>);
-                let s3_statam_readers: Vec<StatamReader> = s3_files
-                    .iter()
-                    .map(|f| {
-                        StatamReader::open(Arc::clone(f) as Arc<dyn RangeReader>, pack_dyn.clone())
-                    })
-                    .collect::<Result<_, _>>()?;
-
-                let matched = run_statam_query(
-                    &s3_statam_readers,
-                    wl.table,
-                    qname,
-                    wl.sample_trace_id,
-                    read_threads,
-                )?;
-
-                if is_cold_open {
-                    let tb = s3_statam_readers
+                let matched = if use_async {
+                    let pack_dyn = s3_resolver
+                        .as_ref()
+                        .map(|r| Arc::clone(r) as Arc<dyn AsyncPackResolver>);
+                    let pack_cache = Arc::new(AsyncPackCache::new());
+                    let readers_in: Vec<Arc<dyn AsyncRangeReader>> = s3_files
                         .iter()
-                        .map(|r| {
-                            u64::from(r.meta().postscript.hot_tail_len).min(S3_CACHE_BLOCK_BYTES)
+                        .map(|f| Arc::clone(f) as Arc<dyn AsyncRangeReader>)
+                        .collect();
+                    let async_readers = AsyncCetraReader::open_many_with_pack_cache(
+                        readers_in,
+                        pack_dyn,
+                        None,
+                        pack_cache,
+                        s3_files.len().max(1),
+                        None,
+                    )
+                    .await?;
+                    let m = run_statam_query_async(
+                        &async_readers,
+                        wl.table,
+                        qname,
+                        wl.sample_trace_id,
+                        read_threads,
+                    )
+                    .await?;
+                    if is_cold_open {
+                        let tb = async_readers
+                            .iter()
+                            .map(|r| {
+                                u64::from(r.meta().postscript.hot_tail_len)
+                                    .min(S3_CACHE_BLOCK_BYTES)
+                            })
+                            .max()
+                            .unwrap_or(0);
+                        tail_bytes_cell.store(tb, Ordering::Relaxed);
+                    }
+                    m
+                } else {
+                    let pack_dyn = s3_resolver
+                        .as_ref()
+                        .map(|r| Arc::clone(r) as Arc<dyn PackResolver>);
+                    let s3_statam_readers: Vec<CetraReader> = s3_files
+                        .iter()
+                        .map(|f| {
+                            CetraReader::open(
+                                Arc::clone(f) as Arc<dyn RangeReader>,
+                                pack_dyn.clone(),
+                            )
                         })
-                        .max()
-                        .unwrap_or(0);
-                    tail_bytes_cell.store(tb, Ordering::Relaxed);
-                }
+                        .collect::<Result<_, _>>()?;
+
+                    let m = run_statam_query(
+                        &s3_statam_readers,
+                        wl.table,
+                        qname,
+                        wl.sample_trace_id,
+                        read_threads,
+                    )?;
+
+                    if is_cold_open {
+                        let tb = s3_statam_readers
+                            .iter()
+                            .map(|r| {
+                                u64::from(r.meta().postscript.hot_tail_len)
+                                    .min(S3_CACHE_BLOCK_BYTES)
+                            })
+                            .max()
+                            .unwrap_or(0);
+                        tail_bytes_cell.store(tb, Ordering::Relaxed);
+                    }
+                    m
+                };
 
                 let mut gets: u64 = s3_files.iter().map(|f| f.counters().gets).sum();
                 let mut bytes: u64 = s3_files.iter().map(|f| f.counters().bytes_from_s3).sum();
@@ -1702,13 +1937,12 @@ pub fn contains_ascii_ci(haystack: &[u8], needle_lower: &[u8]) -> bool {
     false
 }
 
-pub fn run_statam_query(
-    readers: &[StatamReader],
+fn build_statam_scan_request(
     table: TableKindBench,
     qname: &str,
     sample_tid: [u8; 16],
     read_threads: usize,
-) -> BenchResult<usize> {
+) -> ScanRequest {
     let (t_lo, t_hi) = (DAY_START + 8 * HOUR_NS, DAY_START + 14 * HOUR_NS);
     let (top_lo, top_hi) = (DAY_START + 6 * HOUR_NS, DAY_START + 18 * HOUR_NS);
 
@@ -1739,7 +1973,7 @@ pub fn run_statam_query(
         },
         (TableKindBench::Spans, "filtered_count") => ScanRequest {
             projection: Some(vec![]),
-            time_range: TimeRange::new(t_lo, t_hi),
+            time_range: TimeRange::new("start_time", Some(t_lo), Some(t_hi)),
             predicates: vec![Predicate::new(
                 "status",
                 ZonePred::Eq(ZoneValue::Bytes(b"error".to_vec())),
@@ -1748,7 +1982,7 @@ pub fn run_statam_query(
         },
         (TableKindBench::Scores, "filtered_count") => ScanRequest {
             projection: Some(vec![]),
-            time_range: TimeRange::new(t_lo, t_hi),
+            time_range: TimeRange::new("created_at", Some(t_lo), Some(t_hi)),
             predicates: vec![Predicate::new(
                 "name",
                 ZonePred::Eq(ZoneValue::Bytes(b"faithfulness".to_vec())),
@@ -1765,12 +1999,12 @@ pub fn run_statam_query(
         },
         (TableKindBench::Spans, "top_k_list") => ScanRequest {
             projection: Some(vec![1, 2, 4, 6, 8, 9, 21, 30, 33, 41]),
-            time_range: TimeRange::new(top_lo, top_hi),
+            time_range: TimeRange::new("start_time", Some(top_lo), Some(top_hi)),
             predicates: vec![Predicate::new(
                 "span_kind",
                 ZonePred::Eq(ZoneValue::Bytes(b"llm".to_vec())),
             )],
-            top_k: Some(cetra_statam::TopKSpec::desc(6, 50)),
+            top_k: Some(TopKSpec::desc(6, 50)),
             ..ScanRequest::default()
         },
         (TableKindBench::Spans, "map_key_lookup") => ScanRequest {
@@ -1812,14 +2046,25 @@ pub fn run_statam_query(
         _ => ScanRequest::default(),
     };
     req.read_threads = read_threads;
+    req
+}
+
+pub fn run_statam_query(
+    readers: &[CetraReader],
+    table: TableKindBench,
+    qname: &str,
+    sample_tid: [u8; 16],
+    read_threads: usize,
+) -> BenchResult<usize> {
+    let req = build_statam_scan_request(table, qname, sample_tid, read_threads);
 
     let mut total = 0usize;
     let mut agg: BTreeMap<(i64, String), (usize, f64, i64)> = BTreeMap::new();
     let mut topk: BinaryHeap<Reverse<(i64, usize)>> = BinaryHeap::new();
 
     if qname == "top_k_list" {
-        let reader_refs: Vec<&StatamReader> = readers.iter().collect();
-        let batches = StatamReader::scan_top_k_files(&reader_refs, &req)?;
+        let reader_refs: Vec<&CetraReader> = readers.iter().collect();
+        let batches = CetraReader::scan_top_k_files(&reader_refs, &req)?;
         for b in &batches {
             topk_statam_batch(b, &mut topk);
         }
@@ -1833,7 +2078,7 @@ pub fn run_statam_query(
                 agg_statam_batch(b, &mut agg);
             }
         } else {
-            total += batches.iter().map(Batch::num_rows).sum::<usize>();
+            total += batches.iter().map(DecodedBatch::num_rows).sum::<usize>();
         }
     }
 
@@ -1843,24 +2088,63 @@ pub fn run_statam_query(
     Ok(total)
 }
 
+pub async fn run_statam_query_async(
+    readers: &[AsyncCetraReader],
+    table: TableKindBench,
+    qname: &str,
+    sample_tid: [u8; 16],
+    read_threads: usize,
+) -> BenchResult<usize> {
+    let req = build_statam_scan_request(table, qname, sample_tid, read_threads);
+
+    let mut total = 0usize;
+    let mut agg: BTreeMap<(i64, String), (usize, f64, i64)> = BTreeMap::new();
+    let mut topk: BinaryHeap<Reverse<(i64, usize)>> = BinaryHeap::new();
+
+    let all_batches = AsyncCetraReader::scan_many(readers, req, readers.len().max(1), None).await?;
+    for batches in all_batches {
+        if qname == "top_k_list" {
+            for b in &batches {
+                topk_statam_batch(b, &mut topk);
+            }
+        } else if qname == "time_bucket_agg" {
+            for b in &batches {
+                agg_statam_batch(b, &mut agg);
+            }
+        } else {
+            total += batches.iter().map(DecodedBatch::num_rows).sum::<usize>();
+        }
+    }
+
+    if qname == "top_k_list" {
+        return Ok(topk.len());
+    }
+    if qname == "time_bucket_agg" {
+        return Ok(agg.values().map(|v| v.0).sum());
+    }
+    Ok(total)
+}
+
 enum I64ColView<'a> {
     Const(Option<i64>),
     FlatNonNull(&'a [i64]),
-    FlatNull(&'a [i64], &'a cetra_column::Bitmap),
-    Other(&'a Column),
+    FlatNull(&'a [i64], &'a Bitmap),
+    Other(&'a DecodedColumn),
 }
 
 impl<'a> I64ColView<'a> {
-    fn from_col(col: &'a Column) -> Self {
+    fn from_col(col: &'a DecodedColumn) -> Self {
         match col {
-            Column::Const { value, .. } => match value {
-                cetra_column::ScalarValue::I64(v) => Self::Const(Some(*v)),
-                cetra_column::ScalarValue::TimestampNs { value, .. } => Self::Const(Some(*value)),
+            DecodedColumn::Const { value, .. } => match value {
+                ScalarValue::Int64(v) => Self::Const(Some(*v)),
+                ScalarValue::Timestamp { value, .. } => Self::Const(Some(*value)),
                 _ => Self::Const(None),
             },
-            Column::Flat(f) => {
+            DecodedColumn::Flat(f) => {
                 let vals = match f.data() {
-                    FlatData::I64(v) | FlatData::TimestampNs { values: v, .. } => v.as_slice(),
+                    DecodedFlat::Int64(v) | DecodedFlat::Timestamp { values: v, .. } => {
+                        v.as_slice()
+                    }
                     _ => return Self::Other(col),
                 };
                 match f.nulls() {
@@ -1892,19 +2176,19 @@ impl<'a> I64ColView<'a> {
 enum F64ColView<'a> {
     Const(f64),
     FlatNonNull(&'a [f64]),
-    FlatNull(&'a [f64], &'a cetra_column::Bitmap),
-    Other(&'a Column),
+    FlatNull(&'a [f64], &'a Bitmap),
+    Other(&'a DecodedColumn),
 }
 
 impl<'a> F64ColView<'a> {
-    fn from_col(col: &'a Column) -> Self {
+    fn from_col(col: &'a DecodedColumn) -> Self {
         match col {
-            Column::Const { value, .. } => match value {
-                cetra_column::ScalarValue::F64(v) if !v.is_nan() => Self::Const(*v),
+            DecodedColumn::Const { value, .. } => match value {
+                ScalarValue::Float64(v) if !v.is_nan() => Self::Const(*v),
                 _ => Self::Const(0.0),
             },
-            Column::Flat(f) => {
-                let FlatData::F64(vals) = f.data() else {
+            DecodedColumn::Flat(f) => {
+                let DecodedFlat::Float64(vals) = f.data() else {
                     return Self::Other(col);
                 };
                 match f.nulls() {
@@ -1937,15 +2221,16 @@ impl<'a> F64ColView<'a> {
     }
 }
 
-fn agg_statam_batch(b: &Batch, agg: &mut BTreeMap<(i64, String), (usize, f64, i64)>) {
+fn agg_statam_batch(b: &DecodedBatch, agg: &mut BTreeMap<(i64, String), (usize, f64, i64)>) {
     let ts_view = I64ColView::from_col(&b.columns()[0]);
-    let model_col = &b.columns()[1];
+    let model_col: &DecodedColumn = &b.columns()[1];
     let tok_view = I64ColView::from_col(&b.columns()[2]);
     let cost_view = F64ColView::from_col(&b.columns()[3]);
 
-    match model_col.as_ref() {
-        Column::Dict(d) => {
-            if let FlatData::Utf8(dict_utf8) = d.values().data() {
+    match model_col {
+        DecodedColumn::Dict(d) => {
+            if let Some((dict_offs, dict_bytes)) = d.values().data().as_utf8_raw_parts() {
+                let dict_len = dict_offs.len().saturating_sub(1);
                 let codes = d.codes();
                 let nulls = d.nulls();
                 let mut local: HashMap<(i64, u32), (usize, f64, i64)> = HashMap::new();
@@ -1964,7 +2249,7 @@ fn agg_statam_batch(b: &Batch, agg: &mut BTreeMap<(i64, String), (usize, f64, i6
                     entry.2 += tok;
                 });
 
-                let mut resolved_names: Vec<Option<String>> = vec![None; dict_utf8.len()];
+                let mut resolved_names: Vec<Option<String>> = vec![None; dict_len];
                 for ((bucket, code), (cnt, cost_sum, tok_sum)) in local {
                     let model_name = if code == u32::MAX {
                         "unknown".to_owned()
@@ -1974,7 +2259,13 @@ fn agg_statam_batch(b: &Batch, agg: &mut BTreeMap<(i64, String), (usize, f64, i6
                             if let Some(cached) = slot {
                                 cached.clone()
                             } else {
-                                let s = dict_utf8.get(idx).unwrap_or("unknown").to_owned();
+                                let s = dict_offs
+                                    .get(idx)
+                                    .zip(dict_offs.get(idx + 1))
+                                    .and_then(|(&a, &b)| dict_bytes.get(a as usize..b as usize))
+                                    .and_then(|sl| std::str::from_utf8(sl).ok())
+                                    .unwrap_or("unknown")
+                                    .to_owned();
                                 *slot = Some(s.clone());
                                 s
                             }
@@ -1990,9 +2281,9 @@ fn agg_statam_batch(b: &Batch, agg: &mut BTreeMap<(i64, String), (usize, f64, i6
                 return;
             }
         }
-        Column::Const { value, .. } => {
+        DecodedColumn::Const { value, .. } => {
             let model_str = match value {
-                cetra_column::ScalarValue::Utf8(s) => s.as_str(),
+                ScalarValue::Utf8(s) => s.as_str(),
                 _ => "unknown",
             };
             let mut local: HashMap<i64, (usize, f64, i64)> = HashMap::new();
@@ -2037,7 +2328,7 @@ fn agg_statam_batch(b: &Batch, agg: &mut BTreeMap<(i64, String), (usize, f64, i6
     }
 }
 
-fn topk_statam_batch(b: &Batch, topk: &mut BinaryHeap<Reverse<(i64, usize)>>) {
+fn topk_statam_batch(b: &DecodedBatch, topk: &mut BinaryHeap<Reverse<(i64, usize)>>) {
     let ts_col = &b.columns()[3];
     for_each_active_row(b.selection(), b.raw_len(), |row| {
         if let Some(ts) = read_i64_at(ts_col, row) {
@@ -2066,118 +2357,127 @@ fn for_each_active_row<F: FnMut(usize)>(sel: &Selection, raw_len: usize, mut f: 
     }
 }
 
-fn read_i64_at(col: &Column, row: usize) -> Option<i64> {
+fn read_i64_at(col: &DecodedColumn, row: usize) -> Option<i64> {
     match col {
-        Column::Const { value, .. } => match value {
-            cetra_column::ScalarValue::I64(v) => Some(*v),
-            cetra_column::ScalarValue::TimestampNs { value, .. } => Some(*value),
+        DecodedColumn::Const { value, .. } => match value {
+            ScalarValue::Int64(v) => Some(*v),
+            ScalarValue::Timestamp { value, .. } => Some(*value),
             _ => None,
         },
-        Column::Flat(f) => {
+        DecodedColumn::Flat(f) => {
             if f.is_null(row) {
                 return None;
             }
             match f.data() {
-                FlatData::I64(v) => Some(v[row]),
-                FlatData::TimestampNs { values, .. } => Some(values[row]),
+                DecodedFlat::Int64(v) => Some(v[row]),
+                DecodedFlat::Timestamp { values, .. } => Some(values[row]),
                 _ => None,
             }
         }
-        Column::Dict(d) => {
+        DecodedColumn::Dict(d) => {
             if d.is_null(row) {
                 return None;
             }
             let code = d.codes()[row] as usize;
             match d.values().data() {
-                FlatData::I64(v) => Some(v[code]),
-                FlatData::TimestampNs { values, .. } => Some(values[code]),
+                DecodedFlat::Int64(v) => Some(v[code]),
+                DecodedFlat::Timestamp { values, .. } => Some(values[code]),
                 _ => None,
             }
         }
-        Column::Rle(r) => {
+        DecodedColumn::Rle(r) => {
             let run_idx = r.run_ends().partition_point(|&end| (end as usize) <= row);
             if r.values().is_null(run_idx) {
                 return None;
             }
             match r.values().data() {
-                FlatData::I64(v) => Some(v[run_idx]),
-                FlatData::TimestampNs { values, .. } => Some(values[run_idx]),
+                DecodedFlat::Int64(v) => Some(v[run_idx]),
+                DecodedFlat::Timestamp { values, .. } => Some(values[run_idx]),
                 _ => None,
             }
         }
     }
 }
 
-fn read_f64_at(col: &Column, row: usize) -> Option<f64> {
+fn read_f64_at(col: &DecodedColumn, row: usize) -> Option<f64> {
     match col {
-        Column::Const { value, .. } => match value {
-            cetra_column::ScalarValue::F64(v) => Some(*v),
+        DecodedColumn::Const { value, .. } => match value {
+            ScalarValue::Float64(v) => Some(*v),
             _ => None,
         },
-        Column::Flat(f) => {
+        DecodedColumn::Flat(f) => {
             if f.is_null(row) {
                 return None;
             }
             match f.data() {
-                FlatData::F64(v) => Some(v[row]),
+                DecodedFlat::Float64(v) => Some(v[row]),
                 _ => None,
             }
         }
-        Column::Dict(d) => {
+        DecodedColumn::Dict(d) => {
             if d.is_null(row) {
                 return None;
             }
             let code = d.codes()[row] as usize;
             match d.values().data() {
-                FlatData::F64(v) => Some(v[code]),
+                DecodedFlat::Float64(v) => Some(v[code]),
                 _ => None,
             }
         }
-        Column::Rle(r) => {
+        DecodedColumn::Rle(r) => {
             let run_idx = r.run_ends().partition_point(|&end| (end as usize) <= row);
             if r.values().is_null(run_idx) {
                 return None;
             }
             match r.values().data() {
-                FlatData::F64(v) => Some(v[run_idx]),
+                DecodedFlat::Float64(v) => Some(v[run_idx]),
                 _ => None,
             }
         }
     }
 }
 
-fn read_str_at<'a>(col: &'a Column, row: usize) -> Option<&'a str> {
+fn read_str_at(col: &DecodedColumn, row: usize) -> Option<&str> {
     match col {
-        Column::Const { value, .. } => match value {
-            cetra_column::ScalarValue::Utf8(s) => Some(s.as_str()),
+        DecodedColumn::Const { value, .. } => match value {
+            ScalarValue::Utf8(s) => Some(s.as_str()),
             _ => None,
         },
-        Column::Flat(f) => {
+        DecodedColumn::Flat(f) => {
             if f.is_null(row) {
                 return None;
             }
             match f.data() {
-                FlatData::Utf8(u) => u.get(row),
+                DecodedFlat::Utf8(u) => u.get(row),
+                DecodedFlat::Utf8Raw(u) => {
+                    u.get_bytes(row).and_then(|b| std::str::from_utf8(b).ok())
+                }
                 _ => None,
             }
         }
-        Column::Dict(d) => {
+        DecodedColumn::Dict(d) => {
             if d.is_null(row) {
                 return None;
             }
             let code = d.codes()[row] as usize;
             match d.values().data() {
-                FlatData::Utf8(u) => u.get(code),
+                DecodedFlat::Utf8(u) => u.get(code),
+                DecodedFlat::Utf8Raw(u) => {
+                    u.get_bytes(code).and_then(|b| std::str::from_utf8(b).ok())
+                }
                 _ => None,
             }
         }
-        Column::Rle(r) => {
+        DecodedColumn::Rle(r) => {
             let run_idx = r.run_ends().partition_point(|&end| (end as usize) <= row);
             if r.values().is_null(run_idx) {
                 return None;
             }
             match r.values().data() {
-                FlatData::Utf8(u) => u.get(run_idx),
+                DecodedFlat::Utf8(u) => u.get(run_idx),
+                DecodedFlat::Utf8Raw(u) => u
+                    .get_bytes(run_idx)
+                    .and_then(|b| std::str::from_utf8(b).ok()),
                 _ => None,
             }
         }

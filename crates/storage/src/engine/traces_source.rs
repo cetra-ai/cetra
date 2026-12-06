@@ -474,7 +474,7 @@ impl TracesSource {
             if cancel.is_cancelled() {
                 return Err(QueryError::Cancelled);
             }
-            let (meta, _) = load_cached_statam_meta(
+            let (meta, _, _) = load_cached_statam_meta(
                 &self.io,
                 file,
                 &self.metadata_cache,

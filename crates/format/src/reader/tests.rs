@@ -32,10 +32,10 @@ use super::*;
 use crate::WriteProfile;
 use crate::codec::ZoneValue;
 use crate::format::{
-    BLOCK_ENTRY_LEN, BLOCK_FLAG_CONST_EMPTY_COLLECTION, COL_FLAG_BLOOM_IN_HOT_TAIL,
-    COLUMN_DIR_ENTRY_LEN, ChunkLoc, Codec, ColumnDirEntry, FLAG_HOT_TAIL_LZ4, LAZY_INDEX_ENTRY_LEN,
+    BLOCK_FLAG_CONST_EMPTY_COLLECTION, COL_FLAG_BLOOM_IN_HOT_TAIL, COLUMN_DIR_ENTRY_LEN, ChunkLoc,
+    Codec, ColumnDirEntry, FLAG_HOT_TAIL_LZ4, FLAG_HOT_TAIL_ZSTD, LAZY_INDEX_ENTRY_LEN,
     LazyIndexEntry, LazyIndexKind, MAX_BATCH_DECODED_BYTES, POSTSCRIPT_LEN, Postscript,
-    ROW_GROUP_ENTRY_LEN,
+    decode_block_dir_soa, decode_rg_dir_soa, encode_block_dir_soa, encode_rg_dir_soa,
 };
 use crate::io::{SimulatedS3Config, SimulatedS3Reader, SliceReader};
 use crate::payload::pack::{ChunkPackBuilder, PackWriteOptions};
@@ -1880,7 +1880,7 @@ fn read_from_rejects_structural_corruption_and_short_reads() {
 
     let rebuild_uncompressed_tail = |mut raw_tail: Vec<u8>, mut ps: Postscript| -> Vec<u8> {
         let mut out = valid_bytes[..valid_bytes.len() - ps.hot_tail_len as usize].to_vec();
-        ps.flags &= !FLAG_HOT_TAIL_LZ4;
+        ps.flags &= !(FLAG_HOT_TAIL_LZ4 | FLAG_HOT_TAIL_ZSTD);
         ps.hot_tail_raw_len = raw_tail.len() as u32;
         ps.hot_tail_len = (raw_tail.len() + POSTSCRIPT_LEN) as u32;
         ps.hot_tail_crc32c = crc32c::crc32c(&raw_tail);
@@ -1907,23 +1907,48 @@ fn read_from_rejects_structural_corruption_and_short_reads() {
 
     // 2. Corrupt rg.wide_offset != rg.core_offset + rg.core_len
     {
-        let mut body = raw_body.clone();
-        let off = ps.rg_dir_off as usize;
-        let mut rg = RowGroupEntry::decode(&body[off..off + ROW_GROUP_ENTRY_LEN]).unwrap();
-        rg.wide_offset += 1;
-        rg.wide_len = rg.wide_len.saturating_sub(1);
-        body[off..off + ROW_GROUP_ENTRY_LEN].copy_from_slice(&rg.encode());
-        let mutated = rebuild_uncompressed_tail(body, ps);
+        let mut rgs = decode_rg_dir_soa(
+            &raw_body[ps.rg_dir_off as usize..],
+            ps.num_row_groups as usize,
+        )
+        .unwrap();
+        rgs[0].wide_offset += 1;
+        rgs[0].wide_len = rgs[0].wide_len.saturating_sub(1);
+        let new_rg_bytes = encode_rg_dir_soa(&rgs).unwrap();
+        let old_rg_bytes_len = 4 + u32::from_le_bytes(
+            raw_body[ps.rg_dir_off as usize..ps.rg_dir_off as usize + 4]
+                .try_into()
+                .unwrap(),
+        ) as usize;
+        let mut body = Vec::new();
+        body.extend_from_slice(&raw_body[..ps.rg_dir_off as usize]);
+        body.extend_from_slice(&new_rg_bytes);
+        body.extend_from_slice(&raw_body[ps.rg_dir_off as usize + old_rg_bytes_len..]);
+        let mut new_ps = ps;
+        let delta = new_rg_bytes.len() as isize - old_rg_bytes_len as isize;
+        new_ps.block_dir_off = (ps.block_dir_off as isize + delta) as u32;
+        let mutated = rebuild_uncompressed_tail(body, new_ps);
         assert!(CetraFileMeta::read_from(&SliceReader::new(mutated), None).is_err());
     }
 
     // 3. Corrupt block layout mismatch across physical columns in RG 0
     {
-        let mut body = raw_body;
-        let b1_off = ps.block_dir_off as usize + BLOCK_ENTRY_LEN;
-        let mut blk1 = BlockEntry::decode(&body[b1_off..b1_off + BLOCK_ENTRY_LEN]).unwrap();
-        blk1.row_count = 3;
-        body[b1_off..b1_off + BLOCK_ENTRY_LEN].copy_from_slice(&blk1.encode());
+        let mut blks = decode_block_dir_soa(
+            &raw_body[ps.block_dir_off as usize..],
+            ps.total_blocks as usize,
+        )
+        .unwrap();
+        blks[1].row_count = 3;
+        let new_blk_bytes = encode_block_dir_soa(&blks).unwrap();
+        let old_blk_bytes_len = 4 + u32::from_le_bytes(
+            raw_body[ps.block_dir_off as usize..ps.block_dir_off as usize + 4]
+                .try_into()
+                .unwrap(),
+        ) as usize;
+        let mut body = Vec::new();
+        body.extend_from_slice(&raw_body[..ps.block_dir_off as usize]);
+        body.extend_from_slice(&new_blk_bytes);
+        body.extend_from_slice(&raw_body[ps.block_dir_off as usize + old_blk_bytes_len..]);
         let mutated = rebuild_uncompressed_tail(body, ps);
         assert!(CetraFileMeta::read_from(&SliceReader::new(mutated), None).is_err());
     }
@@ -6336,8 +6361,8 @@ fn pass13a_multi_rg_take_rows_and_scans_collapse_waves() {
 
 #[test]
 fn pass13a_inline_lazy_index_slicing_from_statam_tail() {
-    // Construct a file with a dictionary large enough to spill out of the 120 KiB Hot Tail soft
-    // budget into `lazy_dir`, yet small enough (< 400 KiB) to be captured inside the 512 KiB
+    // Construct a file with a dictionary large enough to spill out of `HOT_DICT_MAX_BYTES` (8 KiB)
+    // into `lazy_dir`, yet small enough (< ~35 KiB) to be captured inside the 192 KiB
     // `DEFAULT_TAIL_HINT` prefetch!
     let schema = FormatSchema::try_new_arc(vec![
         FormatField::new("id", PhysicalType::Int64, false),
@@ -6345,9 +6370,10 @@ fn pass13a_inline_lazy_index_slicing_from_statam_tail() {
     ])
     .unwrap();
 
-    // ~2,500 distinct ~72-byte strings repeated 4x (~10,000 rows, ~180 KiB raw dict -> spills to
-    // lazy_dir, sits right before hot_tail_start well within 512 KiB of EOF!).
-    let distinct = 2_500usize;
+    // ~600 distinct ~72-byte strings repeated 4x (~2,400 rows, ~25 KiB Zstd dict -> spills past
+    // `HOT_DICT_MAX_BYTES = 8 KiB` into `lazy_dir`, sits right before `hot_tail_start` within
+    // `DEFAULT_TAIL_HINT = 192 KiB`!).
+    let distinct = 600usize;
     let n = distinct * 4;
     let mut rng = 0x1234_5678_9abc_def0u64;
     let mut vocab = Vec::with_capacity(distinct);
@@ -7023,7 +7049,7 @@ fn pass13_fix_m1_duplicate_lazy_index_entry_uses_matching_inline_slice() {
     ])
     .unwrap();
 
-    let distinct = 2_500usize;
+    let distinct = 600usize;
     let n = distinct * 4;
     let mut rng = 0x55aa_1234_9abc_def0u64;
     let mut vocab = Vec::with_capacity(distinct);
@@ -7080,7 +7106,9 @@ fn pass13_fix_m1_duplicate_lazy_index_entry_uses_matching_inline_slice() {
     let mut ps = Postscript::decode(&file_bytes[ps_start..]).unwrap();
     let hot_tail_start = file_bytes.len() - ps.hot_tail_len as usize;
     let stored_body = &file_bytes[hot_tail_start..ps_start];
-    let hot_codec = if ps.flags & FLAG_HOT_TAIL_LZ4 != 0 {
+    let hot_codec = if (ps.flags & FLAG_HOT_TAIL_ZSTD) != 0 {
+        Codec::Zstd
+    } else if (ps.flags & FLAG_HOT_TAIL_LZ4) != 0 {
         Codec::Lz4
     } else {
         Codec::None
@@ -7121,7 +7149,7 @@ fn pass13_fix_m1_duplicate_lazy_index_entry_uses_matching_inline_slice() {
     };
     raw_body.extend_from_slice(&dup.encode());
 
-    ps.flags &= !FLAG_HOT_TAIL_LZ4;
+    ps.flags &= !(FLAG_HOT_TAIL_LZ4 | FLAG_HOT_TAIL_ZSTD);
     ps.lazy_dir_len += LAZY_INDEX_ENTRY_LEN as u32;
     ps.hot_tail_raw_len = raw_body.len() as u32;
     ps.hot_tail_len = (raw_body.len() + POSTSCRIPT_LEN) as u32;
@@ -7130,7 +7158,7 @@ fn pass13_fix_m1_duplicate_lazy_index_entry_uses_matching_inline_slice() {
     // Keep header flags in sync with postscript flags.
     let mut crafted = file_bytes[..hot_tail_start].to_vec();
     let mut hdr = FileHeader::decode(&crafted[..FILE_HEADER_LEN]).unwrap();
-    hdr.flags &= !FLAG_HOT_TAIL_LZ4;
+    hdr.flags &= !(FLAG_HOT_TAIL_LZ4 | FLAG_HOT_TAIL_ZSTD);
     crafted[..FILE_HEADER_LEN].copy_from_slice(&hdr.encode());
     crafted.extend_from_slice(&raw_body);
     crafted.extend_from_slice(&ps.encode());
@@ -7580,7 +7608,9 @@ fn pass13_fix_n1_overlapping_lazy_index_entries_cap_inline_bytes() {
     let ps_start = file_bytes.len() - POSTSCRIPT_LEN;
     let mut ps = Postscript::decode(&file_bytes[ps_start..]).unwrap();
     let hot_tail_start = file_bytes.len() - ps.hot_tail_len as usize;
-    let hot_codec = if ps.flags & FLAG_HOT_TAIL_LZ4 != 0 {
+    let hot_codec = if (ps.flags & FLAG_HOT_TAIL_ZSTD) != 0 {
+        Codec::Zstd
+    } else if (ps.flags & FLAG_HOT_TAIL_LZ4) != 0 {
         Codec::Lz4
     } else {
         Codec::None
@@ -7623,7 +7653,7 @@ fn pass13_fix_n1_overlapping_lazy_index_entries_cap_inline_bytes() {
         raw_body.extend_from_slice(&bomb.encode());
     }
 
-    ps.flags &= !FLAG_HOT_TAIL_LZ4;
+    ps.flags &= !(FLAG_HOT_TAIL_LZ4 | FLAG_HOT_TAIL_ZSTD);
     ps.lazy_dir_len += (num_bomb_entries * LAZY_INDEX_ENTRY_LEN) as u32;
     ps.hot_tail_raw_len = raw_body.len() as u32;
     ps.hot_tail_len = (raw_body.len() + POSTSCRIPT_LEN) as u32;
@@ -7631,7 +7661,7 @@ fn pass13_fix_n1_overlapping_lazy_index_entries_cap_inline_bytes() {
 
     let mut crafted = file_bytes[..hot_tail_start].to_vec();
     let mut hdr = FileHeader::decode(&crafted[..FILE_HEADER_LEN]).unwrap();
-    hdr.flags &= !FLAG_HOT_TAIL_LZ4;
+    hdr.flags &= !(FLAG_HOT_TAIL_LZ4 | FLAG_HOT_TAIL_ZSTD);
     crafted[..FILE_HEADER_LEN].copy_from_slice(&hdr.encode());
     crafted.extend_from_slice(&raw_body);
     crafted.extend_from_slice(&ps.encode());
@@ -11667,7 +11697,7 @@ fn pass24_fused_take_rg_and_lpt_pack_frames_parity() {
         let ref_map = pack_reader.read_chunks(&all_cids).unwrap();
         for threads in [1usize, 4, 8] {
             let got: HashMap<u32, Bytes> = pack_reader
-                .scan_chunks_as_bytes_parallel(&all_cids, threads)
+                .scan_chunks_as_bytes_parallel(&all_cids, threads, PackCoalesceMode::Scan)
                 .unwrap()
                 .into_iter()
                 .collect();
@@ -15573,24 +15603,23 @@ fn load_l0_dir_handles_directory_larger_than_64kib_initial_read() {
     );
     assert!(l0_info.chunk_count >= n_rows);
 
-    // First take_rows: rows near start -> triggers 64 KiB init read + tail read for L0 dir.
+    // First take_rows: rows near start -> triggers 1 exact read of l0_start..dir_end (`rg.l0_dir_len`).
     counting.take_ranges();
     let start_rows = [0u64, 1, 2];
     let b1 = reader.take_rows(&start_rows, Some(&[0, 1]), 1).unwrap();
     let ranges1 = counting.take_ranges();
-    let init_end = l0_start + 64 * 1024;
-    let dir_end = l0_start + l0_info.frame_blooms_off as u64;
-    assert!(
-        ranges1
-            .iter()
-            .any(|r| r.start == l0_start && r.end == init_end),
-        "expected initial 64 KiB L0 dir read {l0_start}..{init_end}, got {ranges1:?}"
+    let dir_end = l0_start + u64::from(rg0.l0_dir_len);
+    assert_eq!(dir_end, l0_start + l0_info.frame_blooms_off as u64);
+    assert_eq!(
+        ranges1.iter().filter(|r| r.start == l0_start).count(),
+        1,
+        "expected exactly 1 L0 dir read at {l0_start}, got {ranges1:?}"
     );
     assert!(
         ranges1
             .iter()
-            .any(|r| r.start == init_end && r.end == dir_end),
-        "expected L0 dir tail read {init_end}..{dir_end}, got {ranges1:?}"
+            .any(|r| r.start == l0_start && r.end == dir_end),
+        "expected exact 1-GET L0 dir read {l0_start}..{dir_end}, got {ranges1:?}"
     );
     let c1 = concat_scanned_batches(reader.meta().schema(), &b1);
     let pcol1 = c1.column(1).unwrap().materialize().unwrap();
@@ -15608,9 +15637,7 @@ fn load_l0_dir_handles_directory_larger_than_64kib_initial_read() {
     let b2 = reader.take_rows(&end_rows, Some(&[0, 1]), 1).unwrap();
     let ranges2 = counting.take_ranges();
     assert!(
-        !ranges2
-            .iter()
-            .any(|r| r.start == l0_start || r.start == init_end),
+        !ranges2.iter().any(|r| r.start == l0_start),
         "expected cached L0PayloadDir reuse without dir reads, got {ranges2:?}"
     );
     let c2 = concat_scanned_batches(reader.meta().schema(), &b2);
@@ -15886,8 +15913,8 @@ fn memory_budget_exceeded_returns_memory_exceeded_error() {
 fn header_rejects_dynamic_flag_bits_and_static_flag_mismatch() {
     use crate::format::{
         CHECKSUM_ALG_CRC32C, DYNAMIC_FILE_FLAGS, FILE_HEADER_LEN, FLAG_HAS_PACK_REFS,
-        FLAG_HAS_SHREDDED_MAPS, FLAG_HAS_TRIGRAM_INDEX, FLAG_HOT_TAIL_LZ4, FLAG_L1_COMPACT,
-        FORMAT_VERSION, FileHeader, POSTSCRIPT_LEN, Postscript,
+        FLAG_HAS_SHREDDED_MAPS, FLAG_HAS_TRIGRAM_INDEX, FLAG_HOT_TAIL_LZ4, FLAG_HOT_TAIL_ZSTD,
+        FLAG_L1_COMPACT, FORMAT_VERSION, FileHeader, POSTSCRIPT_LEN, Postscript,
     };
 
     let schema = FormatSchema::try_new_arc(vec![
@@ -15933,6 +15960,7 @@ fn header_rejects_dynamic_flag_bits_and_static_flag_mismatch() {
         FLAG_HAS_SHREDDED_MAPS,
         FLAG_HAS_TRIGRAM_INDEX,
         FLAG_HOT_TAIL_LZ4,
+        FLAG_HOT_TAIL_ZSTD,
         DYNAMIC_FILE_FLAGS,
     ] {
         let bad_hdr = FileHeader {
@@ -16211,7 +16239,7 @@ fn embedded_pack_rejects_overlap_and_mutual_exclusion_with_pack_paths() {
         new_body.extend_from_slice(&old_body[old_schema_len..]);
 
         let mut new_ps = old_ps;
-        new_ps.flags = new_flags & !FLAG_HOT_TAIL_LZ4;
+        new_ps.flags = new_flags & !(FLAG_HOT_TAIL_LZ4 | FLAG_HOT_TAIL_ZSTD);
         new_ps.schema_len = new_schema_bytes.len() as u32;
         new_ps.col_dir_off = shift(old_ps.col_dir_off);
         new_ps.rg_dir_off = shift(old_ps.rg_dir_off);
@@ -16730,34 +16758,49 @@ fn shredded_struct_corrupt_tree_orphan_pidx_and_varlen_mismatches_rejected() {
         let old_tail_start = base.len() - old_ps.hot_tail_len as usize;
         let old_body = &base[old_tail_start..base.len() - POSTSCRIPT_LEN];
         let new_schema_bytes = encode_schema(new_schema_meta).unwrap();
-        let old_schema_len = old_ps.schema_len as usize;
-        let delta = new_schema_bytes.len() as isize - old_schema_len as isize;
-        let shift = |off: u32| -> u32 { (off as isize + delta) as u32 };
+        let rg_dir = decode_rg_dir_soa(
+            &old_body[old_ps.rg_dir_off as usize..],
+            old_ps.num_row_groups as usize,
+        )
+        .unwrap();
+        let rg_dir_bytes = encode_rg_dir_soa(&rg_dir).unwrap();
+        let blk_dir_bytes = encode_block_dir_soa(new_block_dir).unwrap();
+        let old_blk_len = 4 + u32::from_le_bytes(
+            old_body[old_ps.block_dir_off as usize..old_ps.block_dir_off as usize + 4]
+                .try_into()
+                .unwrap(),
+        ) as usize;
+        let old_tail_suffix_start = old_ps.block_dir_off as usize + old_blk_len;
 
         let mut new_body = Vec::new();
         new_body.extend_from_slice(&new_schema_bytes);
-        new_body.extend_from_slice(&old_body[old_schema_len..]);
-
-        let col_off = shift(old_ps.col_dir_off) as usize;
-        for (i, cd) in new_col_dir.iter().enumerate() {
-            let s = col_off + i * COLUMN_DIR_ENTRY_LEN;
-            new_body[s..s + COLUMN_DIR_ENTRY_LEN].copy_from_slice(&cd.encode());
+        let col_dir_off = new_body.len() as u32;
+        for cd in new_col_dir {
+            new_body.extend_from_slice(&cd.encode());
         }
-        let blk_off = shift(old_ps.block_dir_off) as usize;
-        for (i, blk) in new_block_dir.iter().enumerate() {
-            let s = blk_off + i * BLOCK_ENTRY_LEN;
-            new_body[s..s + BLOCK_ENTRY_LEN].copy_from_slice(&blk.encode());
-        }
+        let rg_dir_off = new_body.len() as u32;
+        new_body.extend_from_slice(&rg_dir_bytes);
+        let block_dir_off = new_body.len() as u32;
+        new_body.extend_from_slice(&blk_dir_bytes);
+        let suffix_delta = new_body.len() as isize - old_tail_suffix_start as isize;
+        let shift_opt = |off: u32, len: u32| -> u32 {
+            if len == 0 {
+                0
+            } else {
+                (off as isize + suffix_delta) as u32
+            }
+        };
+        new_body.extend_from_slice(&old_body[old_tail_suffix_start..]);
 
         let mut new_ps = old_ps;
-        new_ps.flags = new_flags & !FLAG_HOT_TAIL_LZ4;
+        new_ps.flags = new_flags & !(FLAG_HOT_TAIL_LZ4 | FLAG_HOT_TAIL_ZSTD);
         new_ps.schema_len = new_schema_bytes.len() as u32;
-        new_ps.col_dir_off = shift(old_ps.col_dir_off);
-        new_ps.rg_dir_off = shift(old_ps.rg_dir_off);
-        new_ps.block_dir_off = shift(old_ps.block_dir_off);
-        new_ps.hot_bloom_off = shift(old_ps.hot_bloom_off);
-        new_ps.hot_dict_off = shift(old_ps.hot_dict_off);
-        new_ps.lazy_dir_off = shift(old_ps.lazy_dir_off);
+        new_ps.col_dir_off = col_dir_off;
+        new_ps.rg_dir_off = rg_dir_off;
+        new_ps.block_dir_off = block_dir_off;
+        new_ps.hot_bloom_off = shift_opt(old_ps.hot_bloom_off, old_ps.hot_bloom_len);
+        new_ps.hot_dict_off = shift_opt(old_ps.hot_dict_off, old_ps.hot_dict_len);
+        new_ps.lazy_dir_off = shift_opt(old_ps.lazy_dir_off, old_ps.lazy_dir_len);
         new_ps.hot_tail_raw_len = new_body.len() as u32;
         new_ps.hot_tail_len = (new_body.len() + POSTSCRIPT_LEN) as u32;
         new_ps.hot_tail_crc32c = crc32c::crc32c(&new_body);
@@ -18385,7 +18428,9 @@ fn staged_exact_reads_never_reads_across_block_boundaries() {
         );
     }
     for entry in &meta.lazy_dir {
-        allowed.push(entry.offset..entry.offset + u64::from(entry.len));
+        if entry.kind != LazyIndexKind::ChunkRowHeader {
+            allowed.push(entry.offset..entry.offset + u64::from(entry.len));
+        }
     }
     let data = Bytes::from(file_bytes.clone());
     let take = [0u64, 4_500, 11_999];
@@ -18973,6 +19018,25 @@ fn staged_exact_reads_suppresses_pre_wave1_pack_opens() {
             assert!(calls_b >= 1, "(b) unstaged: pack opened before Wave 1");
         }
     }
+
+    // (c) < 3-byte needle short-circuits pre-probe without opening any external pack.
+    let short_subs = vec![vec![ResolvedSubTarget {
+        phys_col: 1,
+        ancestor_headers: vec![],
+        is_varlen_child: false,
+        query: SubstringQuery::like("input", "ab"),
+    }]];
+    let short_resolver = new_resolver();
+    let short_reader = open(&short_resolver, false);
+    let short_pruned = short_reader
+        .rg_pruned_by_external_packs(0, &all_mbs, &short_subs, true)
+        .unwrap();
+    assert!(!short_pruned);
+    assert_eq!(
+        short_resolver.resolve_calls.load(Ordering::Relaxed),
+        0,
+        "needle < 3B must skip external pack opens in rg_pruned_by_external_packs"
+    );
 }
 
 #[test]
@@ -19191,5 +19255,1915 @@ fn local_auto_id_lookup_uses_late_mat_and_skips_payload_on_miss_and_non_matching
             read_bytes * 2 < file_len,
             "single-row hit (use_iter={use_iter}) read {read_bytes} / {file_len} bytes (>= 50%)"
         );
+    }
+}
+
+#[test]
+fn point_coalesce_skips_large_unprojected_wide_gap_in_sync_stream_and_sans_io() {
+    use std::sync::Mutex;
+
+    struct CallRecordingReader {
+        data: Bytes,
+        remote: bool,
+        calls: Mutex<Vec<Vec<Range<u64>>>>,
+    }
+    impl CallRecordingReader {
+        fn new(data: Vec<u8>, remote: bool) -> Self {
+            Self {
+                data: Bytes::from(data),
+                remote,
+                calls: Mutex::new(Vec::new()),
+            }
+        }
+        fn take_calls(&self) -> Vec<Vec<Range<u64>>> {
+            std::mem::take(&mut *self.calls.lock().unwrap())
+        }
+    }
+    impl RangeReader for CallRecordingReader {
+        fn file_len(&self) -> u64 {
+            self.data.len() as u64
+        }
+        fn is_remote(&self) -> bool {
+            self.remote
+        }
+        fn read_range(&self, range: Range<u64>) -> Result<Bytes, FormatError> {
+            self.calls.lock().unwrap().push(vec![range.clone()]);
+            Ok(self.data.slice(range.start as usize..range.end as usize))
+        }
+        fn read_ranges(&self, ranges: &[Range<u64>]) -> Result<Vec<Bytes>, FormatError> {
+            self.calls.lock().unwrap().push(ranges.to_vec());
+            Ok(ranges
+                .iter()
+                .map(|r| self.data.slice(r.start as usize..r.end as usize))
+                .collect())
+        }
+    }
+
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("trace_id", PhysicalType::FixedSizeBinary(16), false),
+        FormatField::new("wide_pad_1", PhysicalType::Binary, false),
+        FormatField::new("mid_col", PhysicalType::Int64, false),
+        FormatField::new("wide_pad_2", PhysicalType::Binary, false),
+        FormatField::new("wide_pad_3", PhysicalType::Binary, false),
+        FormatField::new("tail_col", PhysicalType::Utf8, false),
+        FormatField::new("tail_pad", PhysicalType::Binary, false),
+    ])
+    .unwrap();
+
+    let n_rows = 1000usize;
+    let mut rng = 0x706f_696e_745f_3132u64;
+    let mut next_bytes = |len: usize| -> Vec<u8> {
+        let mut b = vec![0u8; len];
+        for chunk in b.chunks_mut(8) {
+            rng = rng
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let bytes = rng.to_le_bytes();
+            chunk.copy_from_slice(&bytes[..chunk.len()]);
+        }
+        b
+    };
+
+    let mut tids_raw = Vec::with_capacity(n_rows * 16);
+    for i in 0..n_rows {
+        let mut id = [0u8; 16];
+        id[..8].copy_from_slice(&(i as u64).to_be_bytes());
+        id[8..].copy_from_slice(&0xDEAD_BEEF_CAFE_0000u64.to_le_bytes());
+        tids_raw.extend_from_slice(&id);
+    }
+    let target_row = 423usize;
+    let target_id = tids_raw[target_row * 16..(target_row + 1) * 16].to_vec();
+
+    // `wide_pad_1` = ~120 KiB (< 200 KiB gap between `trace_id` and `mid_col` for remote coalesce test).
+    // `wide_pad_2` + `wide_pad_3` = ~600 KiB (total > 720 KiB gap between `trace_id` and `tail_col`).
+    // `tail_pad` = ~250 KiB so `tail_col` sits strictly before the 192 KiB retained tail.
+    let pad1: Vec<Vec<u8>> = (0..n_rows).map(|_| next_bytes(120)).collect();
+    let mid_vals: Vec<i64> = (0..n_rows as i64).map(|i| i * 17 + 5).collect();
+    let pad2: Vec<Vec<u8>> = (0..n_rows).map(|_| next_bytes(300)).collect();
+    let pad3: Vec<Vec<u8>> = (0..n_rows).map(|_| next_bytes(300)).collect();
+    let tail_vals: Vec<String> = (0..n_rows).map(|i| format!("tail_value_{i:04}")).collect();
+    let tail_pad: Vec<Vec<u8>> = (0..n_rows).map(|_| next_bytes(250)).collect();
+
+    let batch = DecodedBatch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::FixedSizeBinary(FixedBinaryBuffer::try_new(16, tids_raw).unwrap()),
+                    None,
+                )
+                .unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Binary(
+                        BinaryBuffer::try_from_slices(pad1.iter().map(Vec::as_slice)).unwrap(),
+                    ),
+                    None,
+                )
+                .unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(DecodedFlat::Int64(mid_vals.clone()), None).unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Binary(
+                        BinaryBuffer::try_from_slices(pad2.iter().map(Vec::as_slice)).unwrap(),
+                    ),
+                    None,
+                )
+                .unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Binary(
+                        BinaryBuffer::try_from_slices(pad3.iter().map(Vec::as_slice)).unwrap(),
+                    ),
+                    None,
+                )
+                .unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(
+                        Utf8Buffer::try_from_slices(tail_vals.iter().map(String::as_str)).unwrap(),
+                    ),
+                    None,
+                )
+                .unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Binary(
+                        BinaryBuffer::try_from_slices(tail_pad.iter().map(Vec::as_slice)).unwrap(),
+                    ),
+                    None,
+                )
+                .unwrap(),
+            ),
+        ],
+        n_rows,
+    )
+    .unwrap();
+
+    let mut opts = WriteOptions::new(WriteProfile::L1Compact);
+    opts.row_group_size = n_rows;
+    opts.mini_block_size = n_rows;
+    opts.bloom_cols = vec!["trace_id".to_owned()];
+    opts.hot_bloom_col = Some("trace_id".to_owned());
+    opts.layout.wide_cols = vec![
+        "wide_pad_1".to_owned(),
+        "mid_col".to_owned(),
+        "wide_pad_2".to_owned(),
+        "wide_pad_3".to_owned(),
+        "tail_col".to_owned(),
+        "tail_pad".to_owned(),
+    ];
+
+    let mut file_bytes = Vec::new();
+    {
+        let mut w = CetraWriter::new(
+            std::io::Cursor::new(&mut file_bytes),
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        w.write_batch(&batch).unwrap();
+        w.finish().unwrap();
+    }
+
+    let proj_schema =
+        FormatSchema::try_new_arc(vec![schema.fields()[0].clone(), schema.fields()[5].clone()])
+            .unwrap();
+
+    for is_remote in [false, true] {
+        let rec = Arc::new(CallRecordingReader::new(file_bytes.clone(), is_remote));
+        let reader = Arc::new(CetraReader::open(rec.clone(), None).unwrap());
+
+        let blk_tid = &reader.meta().rg_blocks(0, 0)[0];
+        let blk_tail = &reader.meta().rg_blocks(5, 0)[0];
+        let full_bbox_bytes =
+            (blk_tail.offset + BLOCK_FRAME_HEADER_LEN as u64 + u64::from(blk_tail.stored_len))
+                - blk_tid.offset;
+        assert!(
+            full_bbox_bytes > 600 * 1024,
+            "expected full bounding box > 600 KiB, got {full_bbox_bytes}"
+        );
+
+        let req = ScanRequest {
+            projection: Some(vec![0, 5]),
+            id_lookups: vec![IdLookup::eq("trace_id", target_id.clone())],
+            coalesce_mode: CoalesceMode::Point,
+            ..ScanRequest::default()
+        };
+
+        // 1. CetraReader::scan
+        rec.take_calls();
+        let sync_batches = reader.scan(&req).unwrap();
+        let sync_calls = rec.take_calls();
+        assert_eq!(
+            sync_calls.len(),
+            1,
+            "sync Point lookup must issue 1 wave (is_remote={is_remote})"
+        );
+        assert_eq!(
+            sync_calls[0].len(),
+            2,
+            "sync Point wave must split around >600 KiB gap (is_remote={is_remote}): {sync_calls:?}"
+        );
+        let sync_bytes: u64 = sync_calls[0].iter().map(|r| r.end - r.start).sum();
+        assert!(
+            sync_bytes * 2 < full_bbox_bytes,
+            "sync Point read {sync_bytes} >= 50% of bbox {full_bbox_bytes}"
+        );
+
+        // 2. CetraReader::scan_iter (streaming)
+        rec.take_calls();
+        let mut iter = Arc::clone(&reader).scan_iter(req.clone()).unwrap();
+        let mut stream_batches = Vec::new();
+        while let Some(b) = iter.next_batch(None, None).unwrap() {
+            stream_batches.push(b);
+        }
+        let stream_calls = rec.take_calls();
+        assert_eq!(stream_calls, sync_calls, "scan_iter calls must match scan");
+
+        // 3. ScanMachine (Sans-I/O)
+        let (meta, tail_start, tail) =
+            CetraFileMeta::read_from_with_tail(rec.as_ref(), None).unwrap();
+        let retained_tail =
+            (is_remote && tail_start < meta.hot_tail_start).then_some((tail_start, tail));
+        rec.take_calls();
+        let mut machine =
+            crate::sans_io::ScanMachine::new(Arc::new(meta), is_remote, retained_tail, req, false)
+                .unwrap();
+        let sans_batches =
+            crate::sans_io::drive_scan_sync(&mut machine, rec.as_ref(), None, None, None).unwrap();
+        let sans_calls = rec.take_calls();
+        assert_eq!(sans_calls, sync_calls, "ScanMachine calls must match scan");
+
+        // Identical rows across all three readers
+        for batches in [&sync_batches, &stream_batches, &sans_batches] {
+            let merged = concat_scanned_batches(&proj_schema, batches);
+            assert_eq!(merged.num_rows(), 1);
+            let got_tail = merged.column(1).unwrap().materialize().unwrap();
+            let DecodedFlat::Utf8(u) = got_tail.data() else {
+                panic!("expected Utf8");
+            };
+            assert_eq!(u.get(0), Some(tail_vals[target_row].as_str()));
+        }
+
+        // Nearby columns (< 200 KiB gap across wide_pad_1) still coalesce into 1 range on remote!
+        if is_remote {
+            let near_req = ScanRequest {
+                projection: Some(vec![0, 2]),
+                id_lookups: vec![IdLookup::eq("trace_id", target_id.clone())],
+                coalesce_mode: CoalesceMode::Point,
+                ..ScanRequest::default()
+            };
+            rec.take_calls();
+            let near_batches = reader.scan(&near_req).unwrap();
+            let near_calls = rec.take_calls();
+            assert_eq!(near_calls.len(), 1);
+            assert_eq!(
+                near_calls[0].len(),
+                1,
+                "remote Point lookup with < 200 KiB gap must coalesce into 1 range: {near_calls:?}"
+            );
+            let near_schema = FormatSchema::try_new_arc(vec![
+                schema.fields()[0].clone(),
+                schema.fields()[2].clone(),
+            ])
+            .unwrap();
+            let merged = concat_scanned_batches(&near_schema, &near_batches);
+            assert_eq!(merged.num_rows(), 1);
+            let got_mid = merged.column(1).unwrap().materialize().unwrap();
+            let DecodedFlat::Int64(vals) = got_mid.data() else {
+                panic!("expected Int64");
+            };
+            assert_eq!(vals[0], mid_vals[target_row]);
+        }
+    }
+}
+
+#[test]
+fn point_coalesce_l0_payload_multi_span() {
+    struct TestRemoteReader {
+        data: Bytes,
+        remote: bool,
+    }
+    impl RangeReader for TestRemoteReader {
+        fn file_len(&self) -> u64 {
+            self.data.len() as u64
+        }
+        fn is_remote(&self) -> bool {
+            self.remote
+        }
+        fn read_range(&self, range: Range<u64>) -> Result<Bytes, FormatError> {
+            Ok(self.data.slice(range.start as usize..range.end as usize))
+        }
+        fn read_ranges(&self, ranges: &[Range<u64>]) -> Result<Vec<Bytes>, FormatError> {
+            Ok(ranges
+                .iter()
+                .map(|r| self.data.slice(r.start as usize..r.end as usize))
+                .collect())
+        }
+    }
+
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("trace_id", PhysicalType::FixedSizeBinary(16), false),
+        FormatField::new("wide_pad_1", PhysicalType::Binary, false),
+        FormatField::new("wide_pad_2", PhysicalType::Binary, false),
+        FormatField::new("payload", PhysicalType::Utf8, false),
+    ])
+    .unwrap();
+
+    let n_rows = 400usize;
+    let mut rng = 0x4c30_5061_796c_6f61u64;
+    let mut next_bytes = |len: usize| -> Vec<u8> {
+        let mut b = vec![0u8; len];
+        for chunk in b.chunks_mut(8) {
+            rng = rng
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let bytes = rng.to_le_bytes();
+            chunk.copy_from_slice(&bytes[..chunk.len()]);
+        }
+        b
+    };
+
+    let mut tids_raw = Vec::with_capacity(n_rows * 16);
+    for i in 0..n_rows {
+        let mut id = [0u8; 16];
+        id[..8].copy_from_slice(&(i as u64).to_be_bytes());
+        id[8..].copy_from_slice(&0xCAFE_BABE_1234_5678u64.to_le_bytes());
+        tids_raw.extend_from_slice(&id);
+    }
+    let target_row = 177usize;
+    let target_id = tids_raw[target_row * 16..(target_row + 1) * 16].to_vec();
+
+    // > 320 KiB gap between `trace_id` and `payload`/`l0_payload`.
+    let pad1: Vec<Vec<u8>> = (0..n_rows).map(|_| next_bytes(450)).collect();
+    let pad2: Vec<Vec<u8>> = (0..n_rows).map(|_| next_bytes(450)).collect();
+    // Large strings (> 8 KiB each so L0Fast stores them in l0_payload and exceeds 192 KiB tail).
+    let payloads: Vec<String> = (0..n_rows)
+        .map(|i| format!("l0_row_{i:04}_{}", "payload_segment_".repeat(600)))
+        .collect();
+
+    let batch = DecodedBatch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::FixedSizeBinary(FixedBinaryBuffer::try_new(16, tids_raw).unwrap()),
+                    None,
+                )
+                .unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Binary(
+                        BinaryBuffer::try_from_slices(pad1.iter().map(Vec::as_slice)).unwrap(),
+                    ),
+                    None,
+                )
+                .unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Binary(
+                        BinaryBuffer::try_from_slices(pad2.iter().map(Vec::as_slice)).unwrap(),
+                    ),
+                    None,
+                )
+                .unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(
+                        Utf8Buffer::try_from_slices(payloads.iter().map(String::as_str)).unwrap(),
+                    ),
+                    None,
+                )
+                .unwrap(),
+            ),
+        ],
+        n_rows,
+    )
+    .unwrap();
+
+    let mut opts = WriteOptions::new(WriteProfile::L0Fast);
+    opts.row_group_size = n_rows;
+    opts.mini_block_size = n_rows;
+    opts.bloom_cols = vec!["trace_id".to_owned()];
+    opts.hot_bloom_col = Some("trace_id".to_owned());
+    opts.layout.wide_cols = vec!["wide_pad_1".to_owned(), "wide_pad_2".to_owned()];
+    opts.payload_cols = vec!["payload".to_owned()];
+
+    let mut file_bytes = Vec::new();
+    {
+        let mut w = CetraWriter::new(
+            std::io::Cursor::new(&mut file_bytes),
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        w.write_batch(&batch).unwrap();
+        w.finish().unwrap();
+    }
+
+    let proj_schema =
+        FormatSchema::try_new_arc(vec![schema.fields()[0].clone(), schema.fields()[3].clone()])
+            .unwrap();
+
+    for is_remote in [false, true] {
+        let sr = Arc::new(TestRemoteReader {
+            data: Bytes::from(file_bytes.clone()),
+            remote: is_remote,
+        });
+        let reader = Arc::new(CetraReader::open(sr.clone(), None).unwrap());
+        assert!(
+            reader.meta().rg_dir[0].l0_payload_len > 0,
+            "L0Fast payload must populate rg.l0_payload_len"
+        );
+
+        let req = ScanRequest {
+            projection: Some(vec![0, 3]),
+            id_lookups: vec![IdLookup::eq("trace_id", target_id.clone())],
+            coalesce_mode: CoalesceMode::Point,
+            ..ScanRequest::default()
+        };
+
+        let resolved_lookups = [(0usize, &req.id_lookups[0])];
+        let rg_plan = reader.build_rg_io_plan(
+            0,
+            &[0],
+            &[0, 3],
+            &HashMap::new(),
+            &HashMap::new(),
+            None,
+            &TimeRange::default(),
+            &resolved_lookups,
+            &[],
+            &[],
+            &[],
+        );
+        let point_plan = plan_point_rg(
+            reader.meta(),
+            0,
+            &[0],
+            &rg_plan,
+            is_remote,
+            reader.retained_tail_start,
+        )
+        .unwrap();
+        assert!(
+            point_plan.spans.len() > 1,
+            "expected multi-span Point plan across >300 KiB gap, got {:?}",
+            point_plan.spans
+        );
+        assert!(point_plan.l0_span.is_some());
+
+        // 1. CetraReader::scan
+        let sync_batches = reader.scan(&req).unwrap();
+
+        // 2. CetraReader::scan_iter
+        let mut iter = Arc::clone(&reader).scan_iter(req.clone()).unwrap();
+        let mut stream_batches = Vec::new();
+        while let Some(b) = iter.next_batch(None, None).unwrap() {
+            stream_batches.push(b);
+        }
+
+        // 3. ScanMachine
+        let (meta, tail_start, tail) =
+            CetraFileMeta::read_from_with_tail(sr.as_ref(), None).unwrap();
+        let retained_tail =
+            (is_remote && tail_start < meta.hot_tail_start).then_some((tail_start, tail));
+        let mut machine =
+            crate::sans_io::ScanMachine::new(Arc::new(meta), is_remote, retained_tail, req, false)
+                .unwrap();
+        let sans_batches =
+            crate::sans_io::drive_scan_sync(&mut machine, sr.as_ref(), None, None, None).unwrap();
+
+        for batches in [&sync_batches, &stream_batches, &sans_batches] {
+            let merged = concat_scanned_batches(&proj_schema, batches);
+            assert_eq!(merged.num_rows(), 1);
+            let got_payload = merged.column(1).unwrap().materialize().unwrap();
+            assert_eq!(
+                as_utf8_view(&got_payload).get(0),
+                Some(payloads[target_row].as_str())
+            );
+        }
+    }
+}
+
+#[test]
+fn cr01_header_is_inline_in_hot_tail_even_with_small_tail_hint() {
+    use crate::format::{FILE_HEADER_LEN, FileHeader};
+    use crate::reader::meta::Cr01HeaderPlan;
+
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("id", PhysicalType::Int64, false),
+        FormatField::new("input", PhysicalType::Utf8, true),
+    ])
+    .unwrap();
+    let n = 65_536usize;
+    let pad_300 = "payload_pad_".repeat(24);
+    let ids: Vec<i64> = (0..n as i64).collect();
+    let inputs: Vec<String> = (0..n).map(|i| format!("row_{i:06}_{pad_300}")).collect();
+    let batch = DecodedBatch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            DecodedColumn::Flat(DecodedFlatColumn::try_new(DecodedFlat::Int64(ids), None).unwrap()),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(
+                        Utf8Buffer::try_from_slices(inputs.iter().map(String::as_str)).unwrap(),
+                    ),
+                    None,
+                )
+                .unwrap(),
+            ),
+        ],
+        n,
+    )
+    .unwrap();
+
+    let pack_id = [0x92u8; 16];
+    let mut pb = ChunkPackBuilder::new(pack_id, test_pack_opts());
+    let mut opts = test_spans_write_options(WriteProfile::L1Compact);
+    opts.pack_id = Some(pack_id);
+    opts.mini_block_size = 8_192;
+    opts.row_group_size = 65_536;
+    let mut statam_bytes = Vec::new();
+    {
+        let mut w = CetraWriter::new(
+            std::io::Cursor::new(&mut statam_bytes),
+            Arc::clone(&schema),
+            opts,
+            Some(&mut pb),
+        )
+        .unwrap();
+        w.write_batch(&batch).unwrap();
+        w.finish().unwrap();
+    }
+    let mut pack_bytes = Vec::new();
+    pb.finish(&mut pack_bytes).unwrap();
+    let mut resolver = InMemoryPackResolver::new();
+    resolver.insert_bytes(pack_id, pack_bytes).unwrap();
+
+    let s3 = Arc::new(
+        SimulatedS3Reader::from_bytes(
+            statam_bytes.clone(),
+            SimulatedS3Config {
+                cache_capacity_blocks: 0,
+                ..SimulatedS3Config::default()
+            },
+        )
+        .with_remote_hint(true),
+    );
+    let small_tail_hint = 64 * 1024u32;
+    let (meta, _, _) =
+        CetraFileMeta::read_from_with_tail(s3.as_ref(), Some(small_tail_hint)).unwrap();
+    let reader = CetraReader::open_with_meta(s3.clone(), meta, Some(Arc::new(resolver))).unwrap();
+    assert_eq!(s3.counters().gets, 1, "open must complete in 1 GET");
+
+    let cr01_idx = reader
+        .meta()
+        .lazy_dir
+        .iter()
+        .position(|e| e.kind == LazyIndexKind::ChunkRowIndex && e.phys_col_id == 1)
+        .expect("expected ChunkRowIndex entry");
+    assert!(
+        reader.meta().lazy_dir[cr01_idx].len > 100 * 1024,
+        "expected CR01 > 100 KiB, got {} B",
+        reader.meta().lazy_dir[cr01_idx].len
+    );
+    assert!(
+        !reader.meta().inline_lazy.contains_key(&cr01_idx),
+        "expected full CR01 to spill outside {small_tail_hint} B tail hint"
+    );
+
+    let gets_before = s3.counters().gets;
+    let plan = reader
+        .meta()
+        .plan_chunk_row_index_header(1)
+        .expect("plan_chunk_row_index_header should succeed");
+    assert!(
+        matches!(plan, Cr01HeaderPlan::Ready(_)),
+        "expected inline ChunkRowHeader to yield Cr01HeaderPlan::Ready with 0 GETs"
+    );
+    assert_eq!(
+        s3.counters().gets,
+        gets_before,
+        "plan_chunk_row_index_header must issue 0 GETs"
+    );
+    reader.verify_full().unwrap();
+
+    // Corruption test 1: flip a byte inside `hot_cr01_buf` with recomputed Hot Tail CRC.
+    let ps_start = statam_bytes.len() - POSTSCRIPT_LEN;
+    let orig_ps = Postscript::decode(&statam_bytes[ps_start..]).unwrap();
+    let hot_tail_start = statam_bytes.len() - orig_ps.hot_tail_len as usize;
+    let hot_codec = if (orig_ps.flags & FLAG_HOT_TAIL_ZSTD) != 0 {
+        Codec::Zstd
+    } else if (orig_ps.flags & FLAG_HOT_TAIL_LZ4) != 0 {
+        Codec::Lz4
+    } else {
+        Codec::None
+    };
+    let orig_raw = crate::format::decompress_checked(
+        &statam_bytes[hot_tail_start..ps_start],
+        hot_codec,
+        orig_ps.hot_tail_raw_len as usize,
+        crate::format::MAX_HOT_TAIL_BYTES,
+    )
+    .unwrap();
+    let hdr_dir_off = (orig_ps.lazy_dir_off as usize) + (orig_ps.lazy_dir_len as usize);
+    assert!(
+        hdr_dir_off < orig_raw.len(),
+        "expected non-empty hot_cr01_buf"
+    );
+
+    let build_crafted = |raw_body: Vec<u8>, ps_in: Postscript| -> Vec<u8> {
+        let mut ps = ps_in;
+        ps.flags &= !(FLAG_HOT_TAIL_LZ4 | FLAG_HOT_TAIL_ZSTD);
+        ps.hot_tail_raw_len = raw_body.len() as u32;
+        ps.hot_tail_len = (raw_body.len() + POSTSCRIPT_LEN) as u32;
+        ps.hot_tail_crc32c = crc32c::crc32c(&raw_body);
+        let mut out = statam_bytes[..hot_tail_start].to_vec();
+        let mut fhdr = FileHeader::decode(&out[..FILE_HEADER_LEN]).unwrap();
+        fhdr.flags &= !(FLAG_HOT_TAIL_LZ4 | FLAG_HOT_TAIL_ZSTD);
+        out[..FILE_HEADER_LEN].copy_from_slice(&fhdr.encode());
+        out.extend_from_slice(&raw_body);
+        out.extend_from_slice(&ps.encode());
+        out
+    };
+
+    {
+        let mut bad_raw = orig_raw.clone();
+        bad_raw[hdr_dir_off] ^= 0xFF;
+        let crafted = build_crafted(bad_raw, orig_ps);
+        let err = CetraFileMeta::read_from(&SliceReader::new(crafted), None).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                FormatError::ChecksumMismatch {
+                    context: "inline cr01 header"
+                }
+            ),
+            "expected inline cr01 header checksum mismatch, got {err:?}"
+        );
+    }
+
+    // Corruption test 2: out-of-bounds `ChunkRowHeader.offset` inside `lazy_dir`.
+    {
+        let mut bad_raw = orig_raw;
+        let hdr_idx = reader
+            .meta()
+            .lazy_dir
+            .iter()
+            .position(|e| e.kind == LazyIndexKind::ChunkRowHeader && e.phys_col_id == 1)
+            .unwrap();
+        let entry_off = orig_ps.lazy_dir_off as usize + hdr_idx * LAZY_INDEX_ENTRY_LEN;
+        let mut bad_entry =
+            LazyIndexEntry::decode(&bad_raw[entry_off..entry_off + LAZY_INDEX_ENTRY_LEN]).unwrap();
+        bad_entry.offset = (bad_raw.len() - hdr_dir_off + 1) as u64;
+        bad_raw[entry_off..entry_off + LAZY_INDEX_ENTRY_LEN].copy_from_slice(&bad_entry.encode());
+        let crafted = build_crafted(bad_raw, orig_ps);
+        let err = CetraFileMeta::read_from(&SliceReader::new(crafted), None).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                FormatError::Corrupt {
+                    reason: "inline cr01 header lies outside hot tail"
+                }
+            ),
+            "expected inline cr01 header out-of-bounds error, got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn hot_tail_fits_within_192kib_default_tail_hint_for_wide_and_spans() {
+    use crate::format::DEFAULT_TAIL_HINT;
+
+    let num_cols = 250usize;
+    let fields: Vec<FormatField> = (0..num_cols)
+        .map(|c| FormatField::new(format!("c_{c:03}"), PhysicalType::Int64, false))
+        .collect();
+    let schema = FormatSchema::try_new_arc(fields).unwrap();
+
+    let n = 8_192usize;
+    let cols: Vec<DecodedColumn> = (0..num_cols)
+        .map(|c| {
+            let vals: Vec<i64> = (0..n).map(|r| (r * 13 + c) as i64).collect();
+            DecodedColumn::Flat(DecodedFlatColumn::try_new(DecodedFlat::Int64(vals), None).unwrap())
+        })
+        .collect();
+    let batch = DecodedBatch::try_new_all(Arc::clone(&schema), cols, n).unwrap();
+
+    let mut opts = WriteOptions::new(WriteProfile::L1Compact);
+    opts.row_group_size = 4_096;
+    opts.mini_block_size = 2_048;
+    let mut file_bytes = Vec::new();
+    let stats = {
+        let mut w = CetraWriter::new(
+            std::io::Cursor::new(&mut file_bytes),
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        w.write_batch(&batch).unwrap();
+        w.finish().unwrap()
+    };
+    assert_eq!(stats.num_row_groups, 2);
+    assert_eq!(DEFAULT_TAIL_HINT, 192 * 1024);
+    assert!(
+        stats.hot_tail_bytes <= 64 * 1024,
+        "250-col multi-RG Hot Tail ({} B) exceeded 64 KiB",
+        stats.hot_tail_bytes
+    );
+    assert!(
+        stats.hot_tail_bytes <= DEFAULT_TAIL_HINT,
+        "250-col multi-RG Hot Tail ({} B) exceeded DEFAULT_TAIL_HINT ({DEFAULT_TAIL_HINT} B)",
+        stats.hot_tail_bytes
+    );
+
+    let s3 = Arc::new(
+        SimulatedS3Reader::from_bytes(
+            file_bytes,
+            SimulatedS3Config {
+                cache_capacity_blocks: 0,
+                ..SimulatedS3Config::default()
+            },
+        )
+        .with_remote_hint(true),
+    );
+    let reader = CetraReader::open(s3.clone(), None).unwrap();
+    assert_eq!(
+        s3.counters().gets,
+        1,
+        "250-col multi-RG open must complete in 1 GET"
+    );
+    assert!(
+        s3.counters().bytes_requested <= u64::from(DEFAULT_TAIL_HINT),
+        "250-col open requested {} B > DEFAULT_TAIL_HINT ({DEFAULT_TAIL_HINT} B)",
+        s3.counters().bytes_requested
+    );
+    reader.verify_full().unwrap();
+}
+
+#[test]
+fn l0_dir_len_reads_exact_directory_in_one_get_even_above_64kib() {
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("id", PhysicalType::Int64, false),
+        FormatField::new("payload", PhysicalType::Utf8, false),
+    ])
+    .unwrap();
+
+    // RG 0: 6_000 non-inline chunks -> L0P2 directory > 64 KiB.
+    // RG 1: 55 non-inline incompressible ~4.5 KiB chunks (~247 KiB) -> tiny L0P2 directory
+    // (< 4 KiB) located well before the 192 KiB retained tail.
+    let rg0_rows = 6_000usize;
+    let rg1_rows = 55usize;
+    let total_rows = rg0_rows + rg1_rows;
+    let pad = "Z".repeat(280);
+    let payloads: Vec<String> = (0..total_rows)
+        .map(|i| {
+            if i < rg0_rows {
+                format!("L0EX_{i:05}_{pad}")
+            } else {
+                let mut s = format!("L0RG1_{i:05}_");
+                let mut state = (i as u64).wrapping_mul(6364136223846793005).wrapping_add(1);
+                for _ in 0..4_500 {
+                    state = state
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
+                    let ch = b'A' + ((state >> 58) as u8 % 26);
+                    s.push(ch as char);
+                }
+                s
+            }
+        })
+        .collect();
+
+    let mut opts = test_spans_write_options(WriteProfile::L0Fast);
+    opts.row_group_size = rg0_rows;
+    opts.mini_block_size = 256;
+    opts.payload_cols = vec!["payload".to_owned()];
+
+    let mut file_bytes = Vec::new();
+    {
+        let mut w = CetraWriter::new(
+            std::io::Cursor::new(&mut file_bytes),
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        let make_batch = |start: usize, count: usize| {
+            DecodedBatch::try_new_all(
+                Arc::clone(&schema),
+                vec![
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::Int64((start..start + count).map(|r| r as i64).collect()),
+                            None,
+                        )
+                        .unwrap(),
+                    ),
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::Utf8(
+                                Utf8Buffer::try_from_slices(
+                                    payloads[start..start + count].iter().map(String::as_str),
+                                )
+                                .unwrap(),
+                            ),
+                            None,
+                        )
+                        .unwrap(),
+                    ),
+                ],
+                count,
+            )
+            .unwrap()
+        };
+        w.write_batch(&make_batch(0, rg0_rows)).unwrap();
+        w.write_batch(&make_batch(rg0_rows, rg1_rows)).unwrap();
+        w.finish().unwrap();
+    }
+
+    let counting = Arc::new(CountingL0Reader::new(file_bytes.clone()));
+    let reader = CetraReader::open(counting.clone(), None).unwrap();
+    assert_eq!(reader.meta().rg_dir.len(), 2);
+    let rg0 = reader.meta().rg_dir[0];
+    let rg1 = reader.meta().rg_dir[1];
+    assert!(
+        rg0.l0_dir_len > 64 * 1024,
+        "expected RG 0 l0_dir_len > 64 KiB, got {}",
+        rg0.l0_dir_len
+    );
+    assert!(
+        rg1.l0_dir_len < 4 * 1024 && rg1.l0_dir_len < rg1.l0_payload_len,
+        "expected RG 1 tiny l0_dir_len < 4 KiB and < l0_payload_len, got {} vs {}",
+        rg1.l0_dir_len,
+        rg1.l0_payload_len
+    );
+
+    let rg0_dir_range = rg0.l0_payload_offset..(rg0.l0_payload_offset + u64::from(rg0.l0_dir_len));
+    let rg1_dir_range = rg1.l0_payload_offset..(rg1.l0_payload_offset + u64::from(rg1.l0_dir_len));
+
+    // Sync CetraReader::take_rows across both RGs.
+    let target_rows = [0u64, 5999, 6000, 6054];
+    counting.take_ranges();
+    let sync_batches = reader.take_rows(&target_rows, Some(&[0, 1]), 1).unwrap();
+    let sync_ranges = counting.take_ranges();
+    assert_eq!(
+        sync_ranges
+            .iter()
+            .filter(|r| r.start == rg0_dir_range.start)
+            .count(),
+        1,
+        "sync: expected 1 exact L0 dir GET for RG 0 (>64 KiB), got {sync_ranges:?}"
+    );
+    assert!(
+        sync_ranges.contains(&rg0_dir_range),
+        "sync: expected exact RG 0 L0 dir range {rg0_dir_range:?}, got {sync_ranges:?}"
+    );
+    assert_eq!(
+        sync_ranges
+            .iter()
+            .filter(|r| r.start == rg1_dir_range.start)
+            .count(),
+        1,
+        "sync: expected 1 exact L0 dir GET for RG 1 (<4 KiB), got {sync_ranges:?}"
+    );
+    assert!(
+        sync_ranges.contains(&rg1_dir_range),
+        "sync: expected exact RG 1 L0 dir range {rg1_dir_range:?}, got {sync_ranges:?}"
+    );
+
+    // Sans-I/O TakeRowsMachine across both RGs (fresh reader so l0_dirs cache is empty).
+    let counting_sans = Arc::new(CountingL0Reader::new(file_bytes));
+    let (meta_sans, tail_start, tail_bytes) =
+        CetraFileMeta::read_from_with_tail(counting_sans.as_ref(), None).unwrap();
+    let retained_tail = (tail_start < meta_sans.hot_tail_start).then_some((tail_start, tail_bytes));
+    counting_sans.take_ranges();
+    let mut machine = crate::sans_io::TakeRowsMachine::new(
+        Arc::new(meta_sans),
+        false,
+        retained_tail,
+        &target_rows,
+        ScanRequest {
+            projection: Some(vec![0, 1]),
+            ..ScanRequest::default()
+        },
+    )
+    .unwrap();
+    let sans_batches =
+        crate::sans_io::drive_take_sync(&mut machine, counting_sans.as_ref(), None, None, None)
+            .unwrap();
+    let sans_ranges = counting_sans.take_ranges();
+    assert_eq!(
+        sans_ranges
+            .iter()
+            .filter(|r| r.start == rg0_dir_range.start)
+            .count(),
+        1,
+        "sans-io: expected 1 exact L0 dir GET for RG 0 (>64 KiB), got {sans_ranges:?}"
+    );
+    assert!(
+        sans_ranges.contains(&rg0_dir_range),
+        "sans-io: expected exact RG 0 L0 dir range {rg0_dir_range:?}, got {sans_ranges:?}"
+    );
+    assert_eq!(
+        sans_ranges
+            .iter()
+            .filter(|r| r.start == rg1_dir_range.start)
+            .count(),
+        1,
+        "sans-io: expected 1 exact L0 dir GET for RG 1 (<4 KiB), got {sans_ranges:?}"
+    );
+    assert!(
+        sans_ranges.contains(&rg1_dir_range),
+        "sans-io: expected exact RG 1 L0 dir range {rg1_dir_range:?}, got {sans_ranges:?}"
+    );
+
+    let sync_cat = concat_scanned_batches(reader.meta().schema(), &sync_batches);
+    let sans_cat = concat_scanned_batches(reader.meta().schema(), &sans_batches);
+    assert_eq!(sync_cat.num_rows(), target_rows.len());
+    assert_eq!(sans_cat.num_rows(), target_rows.len());
+    let sync_col = sync_cat.column(1).unwrap().materialize().unwrap();
+    let sans_col = sans_cat.column(1).unwrap().materialize().unwrap();
+    let sync_p = as_utf8_view(&sync_col);
+    let sans_p = as_utf8_view(&sans_col);
+    for (idx, &row) in target_rows.iter().enumerate() {
+        let want = payloads[row as usize].as_str();
+        assert_eq!(sync_p.get(idx), Some(want));
+        assert_eq!(sans_p.get(idx), Some(want));
+    }
+}
+
+#[test]
+fn pack_mask_skips_untouched_packs_in_multi_pack_file_sync_and_sans_io() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct InstrumentedMultiPackResolver {
+        packs: HashMap<[u8; 16], Bytes>,
+        opens_p0: AtomicUsize,
+        opens_p1: AtomicUsize,
+        pack0_id: [u8; 16],
+        pack1_id: [u8; 16],
+    }
+
+    impl InstrumentedMultiPackResolver {
+        fn new(pack0_id: [u8; 16], pack0: Vec<u8>, pack1_id: [u8; 16], pack1: Vec<u8>) -> Self {
+            let mut packs = HashMap::new();
+            packs.insert(pack0_id, Bytes::from(pack0));
+            packs.insert(pack1_id, Bytes::from(pack1));
+            Self {
+                packs,
+                opens_p0: AtomicUsize::new(0),
+                opens_p1: AtomicUsize::new(0),
+                pack0_id,
+                pack1_id,
+            }
+        }
+
+        fn reset_counts(&self) {
+            self.opens_p0.store(0, Ordering::Relaxed);
+            self.opens_p1.store(0, Ordering::Relaxed);
+        }
+
+        fn counts(&self) -> (usize, usize) {
+            (
+                self.opens_p0.load(Ordering::Relaxed),
+                self.opens_p1.load(Ordering::Relaxed),
+            )
+        }
+    }
+
+    impl PackResolver for InstrumentedMultiPackResolver {
+        fn resolve(&self, pack_id: [u8; 16]) -> Result<Arc<ChunkPackReader>, FormatError> {
+            if pack_id == self.pack0_id {
+                self.opens_p0.fetch_add(1, Ordering::Relaxed);
+            } else if pack_id == self.pack1_id {
+                self.opens_p1.fetch_add(1, Ordering::Relaxed);
+            }
+            let bytes = self
+                .packs
+                .get(&pack_id)
+                .ok_or(FormatError::MissingPack { pack_id })?;
+            Ok(Arc::new(ChunkPackReader::open(Arc::new(
+                SliceReader::new(bytes.clone()),
+            ))?))
+        }
+    }
+
+    let pack0_id = [0xA1u8; 16];
+    let pack1_id = [0xB2u8; 16];
+    let mut pb0 = ChunkPackBuilder::new(pack0_id, test_pack_opts());
+    let mut pb1 = ChunkPackBuilder::new(pack1_id, test_pack_opts());
+
+    let pad = "x".repeat(400);
+    let p0_hit = format!("PACK0_NEEDLE_ALPHA_{pad}");
+    let p0_miss = format!("PACK0_BORING_VALUE_{pad}");
+    let p1_hit = format!("PACK1_NEEDLE_BETA_{pad}");
+    let p1_miss = format!("PACK1_BORING_VALUE_{pad}");
+
+    let c0_hit = pb0.intern_chunk(p0_hit.as_bytes()).unwrap();
+    let c0_miss = pb0.intern_chunk(p0_miss.as_bytes()).unwrap();
+    let c1_hit = pb1.intern_chunk(p1_hit.as_bytes()).unwrap();
+    let c1_miss = pb1.intern_chunk(p1_miss.as_bytes()).unwrap();
+
+    let mut pack0_bytes = Vec::new();
+    pb0.finish(&mut pack0_bytes).unwrap();
+    let mut pack1_bytes = Vec::new();
+    pb1.finish(&mut pack1_bytes).unwrap();
+
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("id", PhysicalType::Int64, false),
+        FormatField::new("body", PhysicalType::Utf8, true),
+    ])
+    .unwrap();
+    let rg_size = 16usize;
+    let total_rows = 32usize;
+
+    let mut opts = test_spans_write_options(WriteProfile::L1Compact);
+    opts.row_group_size = rg_size;
+    opts.mini_block_size = 8;
+    opts.payload_cols = vec!["body".to_owned()];
+
+    let batch = DecodedBatch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Int64((0..total_rows as i64).collect()),
+                    None,
+                )
+                .unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(
+                        Utf8Buffer::try_from_slices((0..total_rows).map(|_| "")).unwrap(),
+                    ),
+                    None,
+                )
+                .unwrap(),
+            ),
+        ],
+        total_rows,
+    )
+    .unwrap();
+
+    // RG 0 (rows 0..16): references ONLY pack_0 (external chunks: hit on rows 2, 11).
+    // RG 1 (rows 16..32): references ONLY pack_1 (mix of inline hits on rows 18, 26 and pack_1 chunks).
+    let mut body_refs = Vec::with_capacity(total_rows);
+    for r in 0..total_rows {
+        if r < rg_size {
+            if r == 2 || r == 11 {
+                body_refs.push(PayloadRefRow::Chunks(vec![(0, c0_hit)]));
+            } else {
+                body_refs.push(PayloadRefRow::Chunks(vec![(0, c0_miss)]));
+            }
+        } else if r == 18 || r == 26 {
+            body_refs.push(PayloadRefRow::Inline(b"INLINE_RG1_ONLY_HIT".to_vec()));
+        } else if r == 20 {
+            body_refs.push(PayloadRefRow::Chunks(vec![(1, c1_hit)]));
+        } else {
+            body_refs.push(PayloadRefRow::Chunks(vec![(1, c1_miss)]));
+        }
+    }
+    let mut prechunked = HashMap::new();
+    prechunked.insert(1usize, body_refs);
+
+    let mut file_bytes = Vec::new();
+    {
+        let mut w = CetraWriter::new_with_owned_pack(
+            std::io::Cursor::new(&mut file_bytes),
+            Arc::clone(&schema),
+            opts,
+            None::<ChunkPackBuilder>,
+        )
+        .unwrap();
+        w.set_pack_ids(vec![pack0_id, pack1_id]);
+        w.write_batch_with_prechunked_refs(&batch, &prechunked, None)
+            .unwrap();
+        w.finish().unwrap();
+    }
+
+    let resolver = Arc::new(InstrumentedMultiPackResolver::new(
+        pack0_id,
+        pack0_bytes,
+        pack1_id,
+        pack1_bytes,
+    ));
+
+    // Verify pack_mask is set per RG as expected.
+    let probe = CetraReader::open(Arc::new(SliceReader::new(file_bytes.clone())), None).unwrap();
+    assert_eq!(probe.meta().rg_dir.len(), 2);
+    assert!(probe.meta().rg_dir[0].may_ref_pack(0));
+    assert!(!probe.meta().rg_dir[0].may_ref_pack(1));
+    assert!(!probe.meta().rg_dir[1].may_ref_pack(0));
+    assert!(probe.meta().rg_dir[1].may_ref_pack(1));
+
+    // Helper to run scan, scan_iter, and ScanMachine on a fresh reader/resolver.
+    let run_all_readers = |req: &ScanRequest| -> (Vec<i64>, (usize, usize)) {
+        // 1. CetraReader::scan
+        resolver.reset_counts();
+        let r1 = CetraReader::open(
+            Arc::new(SliceReader::new(file_bytes.clone())),
+            Some(resolver.clone() as Arc<dyn PackResolver>),
+        )
+        .unwrap();
+        let sync_batches = r1.scan(req).unwrap();
+        let sync_counts = resolver.counts();
+
+        // 2. CetraReader::scan_iter
+        resolver.reset_counts();
+        let r2 = Arc::new(
+            CetraReader::open(
+                Arc::new(SliceReader::new(file_bytes.clone())),
+                Some(resolver.clone() as Arc<dyn PackResolver>),
+            )
+            .unwrap(),
+        );
+        let mut iter = r2.scan_iter(req.clone()).unwrap();
+        let mut iter_batches = Vec::new();
+        while let Some(b) = iter.next_batch(None, None).unwrap() {
+            iter_batches.push(b);
+        }
+        let iter_counts = resolver.counts();
+        assert_eq!(
+            iter_counts, sync_counts,
+            "scan_iter pack opens must match scan"
+        );
+
+        // 3. ScanMachine (Sans-I/O)
+        resolver.reset_counts();
+        let slice = SliceReader::new(file_bytes.clone());
+        let (meta, tail_start, tail) = CetraFileMeta::read_from_with_tail(&slice, None).unwrap();
+        let retained_tail = (tail_start < meta.hot_tail_start).then_some((tail_start, tail));
+        let mut machine = crate::sans_io::ScanMachine::new(
+            Arc::new(meta),
+            false,
+            retained_tail,
+            req.clone(),
+            false,
+        )
+        .unwrap();
+        let sans_batches = crate::sans_io::drive_scan_sync(
+            &mut machine,
+            &slice,
+            Some(resolver.as_ref()),
+            None,
+            None,
+        )
+        .unwrap();
+        let sans_counts = resolver.counts();
+        assert_eq!(
+            sans_counts.0 == 0,
+            sync_counts.0 == 0,
+            "ScanMachine pack_0 open parity mismatch: sans={sans_counts:?} sync={sync_counts:?}"
+        );
+        assert_eq!(
+            sans_counts.1 == 0,
+            sync_counts.1 == 0,
+            "ScanMachine pack_1 open parity mismatch: sans={sans_counts:?} sync={sync_counts:?}"
+        );
+
+        let extract_ids = |batches: &[DecodedBatch]| -> Vec<i64> {
+            let Some(first) = batches.first() else {
+                return Vec::new();
+            };
+            let cat = concat_scanned_batches(first.schema(), batches);
+            let col = cat.column(0).unwrap().materialize().unwrap();
+            let DecodedFlat::Int64(vals) = col.data() else {
+                panic!("expected Int64");
+            };
+            vals.to_vec()
+        };
+        let sync_ids = extract_ids(&sync_batches);
+        assert_eq!(extract_ids(&iter_batches), sync_ids);
+        assert_eq!(extract_ids(&sans_batches), sync_ids);
+        (sync_ids, sync_counts)
+    };
+
+    // Case 1: Predicate prunes RG 1 (id < 16) + substring scan for PACK0_NEEDLE_ALPHA.
+    // Pack 1 must NEVER be opened (0 opens); pack 0 returns exact matching rows [2, 11].
+    let req_rg0 = ScanRequest {
+        projection: Some(vec![0, 1]),
+        predicates: vec![Predicate::new(
+            "id",
+            ZonePred::Lt(ZoneValue::I64(rg_size as i64)),
+        )],
+        substrings: vec![vec![SubstringQuery::like("body", "PACK0_NEEDLE_ALPHA")]],
+        ..ScanRequest::default()
+    };
+    let (ids_rg0, counts_rg0) = run_all_readers(&req_rg0);
+    assert_eq!(ids_rg0, vec![2, 11]);
+    assert!(counts_rg0.0 >= 1, "expected pack_0 to be opened");
+    assert_eq!(counts_rg0.1, 0, "pack_1 must NEVER be opened for RG 0");
+
+    // Case 2: Payload-only substring scan (no narrow predicate, so pre-probe / allow_open_packs
+    // runs!) with limit 1 matching row 2 in RG 0 -> pack_1 must NEVER be opened.
+    let req_rg0_unfiltered = ScanRequest {
+        projection: Some(vec![0]),
+        substrings: vec![vec![SubstringQuery::like("body", "PACK0_NEEDLE_ALPHA")]],
+        limit: Some(1),
+        ..ScanRequest::default()
+    };
+    let (ids_unfilt, counts_unfilt) = run_all_readers(&req_rg0_unfiltered);
+    assert_eq!(ids_unfilt, vec![2]);
+    assert!(counts_unfilt.0 >= 1, "expected pack_0 to be opened");
+    assert_eq!(
+        counts_unfilt.1, 0,
+        "pack_1 must NEVER be opened when limit stops in RG 0"
+    );
+
+    // Case 3: RG 1 only (id >= 16) + inline-only needle `INLINE_RG1_ONLY_HIT` (absent from pack_1,
+    // pack_0 unmasked!): exercises `compute_inline_fast_path_meta` with pack_0 unmasked so
+    // `pack_chunk_counts[1]` remains aligned while `pack_0` has 0 opens!
+    let req_rg1_inline = ScanRequest {
+        projection: Some(vec![0]),
+        predicates: vec![Predicate::new(
+            "id",
+            ZonePred::Ge(ZoneValue::I64(rg_size as i64)),
+        )],
+        substrings: vec![vec![SubstringQuery::like("body", "INLINE_RG1_ONLY_HIT")]],
+        ..ScanRequest::default()
+    };
+    let (ids_rg1, counts_rg1) = run_all_readers(&req_rg1_inline);
+    assert_eq!(ids_rg1, vec![18, 26]);
+    assert_eq!(counts_rg1.0, 0, "pack_0 must NEVER be opened for RG 1");
+    assert!(counts_rg1.1 >= 1, "expected pack_1 to be opened for RG 1");
+
+    // Verify `compute_inline_fast_path_meta` directly on RG 1 with pack_0 unmasked:
+    // `pack_chunk_counts[0] == 0` and `pack_chunk_counts[1] == 2` (c1_hit + c1_miss).
+    resolver.reset_counts();
+    let direct_reader = CetraReader::open(
+        Arc::new(SliceReader::new(file_bytes)),
+        Some(resolver.clone() as Arc<dyn PackResolver>),
+    )
+    .unwrap();
+    let subs = vec![vec![super::plan::ResolvedSubTarget {
+        phys_col: 1,
+        ancestor_headers: Vec::new(),
+        is_varlen_child: false,
+        query: SubstringQuery::like("body", "INLINE_RG1_ONLY_HIT"),
+    }]];
+    let group = eval::PayloadOrGroup {
+        needle: b"INLINE_RG1_ONLY_HIT",
+        case_insensitive: false,
+        targets: vec![&subs[0][0]],
+    };
+    let fast_meta = direct_reader
+        .compute_inline_fast_path_meta(&subs, 0, &group, None, 1)
+        .unwrap();
+    assert_eq!(fast_meta.pack_chunk_counts, vec![0, 2]);
+    assert_eq!(fast_meta.col_inline_ok.get(&1), Some(&true));
+    assert_eq!(resolver.counts().0, 0, "pack_0 must have 0 opens");
+}
+
+#[tokio::test]
+async fn pack_hint_compact_trigram_prunes_absent_needle_in_zero_pack_opens_sync_sans_io_and_async()
+{
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::async_io::{
+        AsyncCetraReader, AsyncPackResolver, AsyncRangeReader, AsyncSliceReader, BoxFuture,
+    };
+    use crate::format::{ExternalPackHint, FLAG_HAS_PACK_HINTS};
+    use crate::payload::pack::ChunkPackReader;
+    use crate::sans_io::{ScanMachine, drive_scan_sync};
+
+    struct CountingSyncPacks {
+        pack_id: [u8; 16],
+        pack_bytes: Bytes,
+        remote: bool,
+        opens: AtomicUsize,
+    }
+
+    impl PackResolver for CountingSyncPacks {
+        fn resolve(&self, pack_id: [u8; 16]) -> Result<Arc<ChunkPackReader>, FormatError> {
+            self.opens.fetch_add(1, Ordering::SeqCst);
+            if pack_id == self.pack_id {
+                let reader: Arc<dyn RangeReader> = if self.remote {
+                    Arc::new(SimulatedS3Reader::from_bytes(
+                        self.pack_bytes.to_vec(),
+                        SimulatedS3Config::default(),
+                    ))
+                } else {
+                    Arc::new(SliceReader::new(self.pack_bytes.clone()))
+                };
+                Ok(Arc::new(ChunkPackReader::open(reader)?))
+            } else {
+                Err(FormatError::MissingPack { pack_id })
+            }
+        }
+    }
+
+    struct CountingAsyncPacks {
+        pack_id: [u8; 16],
+        pack_bytes: Bytes,
+        opens: AtomicUsize,
+    }
+
+    impl AsyncPackResolver for CountingAsyncPacks {
+        fn open_pack<'a>(
+            &'a self,
+            pack_id: [u8; 16],
+            _relative_path: &'a str,
+        ) -> BoxFuture<'a, Result<Arc<dyn AsyncRangeReader>, FormatError>> {
+            Box::pin(async move {
+                self.opens.fetch_add(1, Ordering::SeqCst);
+                if pack_id == self.pack_id {
+                    Ok(Arc::new(
+                        AsyncSliceReader::new(self.pack_bytes.clone()).with_remote_hint(true),
+                    ) as Arc<dyn AsyncRangeReader>)
+                } else {
+                    Err(FormatError::MissingPack { pack_id })
+                }
+            })
+        }
+    }
+
+    let extract_ids = |batches: &[DecodedBatch]| -> Vec<i64> {
+        let Some(first) = batches.first() else {
+            return Vec::new();
+        };
+        let cat = concat_scanned_batches(first.schema(), batches);
+        let col = cat.column(0).unwrap().materialize().unwrap();
+        let DecodedFlat::Int64(vals) = col.data() else {
+            panic!("expected Int64");
+        };
+        vals.to_vec()
+    };
+
+    let make_sync_reader = |bytes: &Bytes, remote: bool| -> Arc<dyn RangeReader> {
+        if remote {
+            Arc::new(SimulatedS3Reader::from_bytes(
+                bytes.to_vec(),
+                SimulatedS3Config::default(),
+            ))
+        } else {
+            Arc::new(SliceReader::new(bytes.clone()))
+        }
+    };
+
+    let run_all_engines = |cetra_bytes: &[u8],
+                           pack_id: [u8; 16],
+                           pack_bytes: &[u8],
+                           req: &ScanRequest,
+                           test_without_packs: bool|
+     -> Vec<i64> {
+        let cetra = Bytes::from(cetra_bytes.to_vec());
+        let pack = Bytes::from(pack_bytes.to_vec());
+        let mut modes = vec![(false, true), (true, true)];
+        if test_without_packs {
+            modes.push((true, false));
+        }
+
+        // 1. Sync CetraReader::scan (local + remote [+ packs: None])
+        let mut expected: Option<Vec<i64>> = None;
+        for &(remote, with_packs) in &modes {
+            let resolver = Arc::new(CountingSyncPacks {
+                pack_id,
+                pack_bytes: pack.clone(),
+                remote,
+                opens: AtomicUsize::new(0),
+            });
+            let reader = CetraReader::open(
+                make_sync_reader(&cetra, remote),
+                with_packs.then(|| resolver.clone() as Arc<dyn PackResolver>),
+            )
+            .unwrap();
+            let got = extract_ids(&reader.scan(req).unwrap());
+            if let Some(ref exp) = expected {
+                assert_eq!(&got, exp);
+            } else {
+                expected = Some(got);
+            }
+        }
+
+        // 2. Sync CetraReader::scan_iter
+        for &(remote, with_packs) in &modes {
+            let resolver = Arc::new(CountingSyncPacks {
+                pack_id,
+                pack_bytes: pack.clone(),
+                remote,
+                opens: AtomicUsize::new(0),
+            });
+            let reader = Arc::new(
+                CetraReader::open(
+                    make_sync_reader(&cetra, remote),
+                    with_packs.then(|| resolver.clone() as Arc<dyn PackResolver>),
+                )
+                .unwrap(),
+            );
+            let mut iter = reader.scan_iter(req.clone()).unwrap();
+            let mut batches = Vec::new();
+            while let Some(b) = iter.next_batch(None, None).unwrap() {
+                batches.push(b);
+            }
+            assert_eq!(&extract_ids(&batches), expected.as_ref().unwrap());
+        }
+
+        // 3. Sans-I/O ScanMachine
+        for &(remote, with_packs) in &modes {
+            let resolver = CountingSyncPacks {
+                pack_id,
+                pack_bytes: pack.clone(),
+                remote,
+                opens: AtomicUsize::new(0),
+            };
+            let slice = make_sync_reader(&cetra, remote);
+            let (meta, tail_start, tail) =
+                CetraFileMeta::read_from_with_tail(slice.as_ref(), None).unwrap();
+            let retained_tail = (tail_start < meta.hot_tail_start).then_some((tail_start, tail));
+            let mut machine =
+                ScanMachine::new(Arc::new(meta), remote, retained_tail, req.clone(), false)
+                    .unwrap();
+            let batches = drive_scan_sync(
+                &mut machine,
+                slice.as_ref(),
+                with_packs.then_some(&resolver as &dyn PackResolver),
+                None,
+                None,
+            )
+            .unwrap();
+            assert_eq!(&extract_ids(&batches), expected.as_ref().unwrap());
+        }
+
+        expected.unwrap()
+    };
+
+    let assert_zero_pack_opens =
+        |cetra_bytes: &[u8], pack_id: [u8; 16], pack_bytes: &[u8], req: &ScanRequest| {
+            let cetra = Bytes::from(cetra_bytes.to_vec());
+            let pack = Bytes::from(pack_bytes.to_vec());
+
+            for (remote, with_packs) in [(false, true), (true, true), (true, false)] {
+                let resolver = Arc::new(CountingSyncPacks {
+                    pack_id,
+                    pack_bytes: pack.clone(),
+                    remote,
+                    opens: AtomicUsize::new(0),
+                });
+                let reader = Arc::new(
+                    CetraReader::open(
+                        make_sync_reader(&cetra, remote),
+                        with_packs.then(|| resolver.clone() as Arc<dyn PackResolver>),
+                    )
+                    .unwrap(),
+                );
+                assert!(reader.scan(req).unwrap().is_empty());
+                assert_eq!(resolver.opens.load(Ordering::SeqCst), 0);
+
+                let mut iter = reader.scan_iter(req.clone()).unwrap();
+                assert!(iter.next_batch(None, None).unwrap().is_none());
+                assert_eq!(resolver.opens.load(Ordering::SeqCst), 0);
+
+                let slice = make_sync_reader(&cetra, remote);
+                let (meta, tail_start, tail) =
+                    CetraFileMeta::read_from_with_tail(slice.as_ref(), None).unwrap();
+                let retained_tail =
+                    (tail_start < meta.hot_tail_start).then_some((tail_start, tail));
+                let mut machine =
+                    ScanMachine::new(Arc::new(meta), remote, retained_tail, req.clone(), false)
+                        .unwrap();
+                let sans_batches = drive_scan_sync(
+                    &mut machine,
+                    slice.as_ref(),
+                    with_packs.then_some(resolver.as_ref() as &dyn PackResolver),
+                    None,
+                    None,
+                )
+                .unwrap();
+                assert!(sans_batches.is_empty());
+                assert_eq!(resolver.opens.load(Ordering::SeqCst), 0);
+            }
+        };
+
+    // Build 1:1 owned-pack `.cetra` + `.ctpk` with:
+    //  - MB 0 (rows 0..16): pure external (`BLOCK_FLAG_NO_INLINE_PAYLOADS != 0`), row 0 is > 16 KiB
+    //    with unique boundary markers so CDC splits it into >= 2 chunks (`has_edges == true`).
+    //  - MB 1 (rows 16..32): mixed inline+external, row 20 is inline with `INLINE_MATCH_A PRESENT_SHARED_MARKER`.
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("id", PhysicalType::Int64, false),
+        FormatField::new("body", PhysicalType::Utf8, true),
+    ])
+    .unwrap();
+    let total_rows = 32usize;
+    let pack_id = [0xD3; 16];
+
+    let mut bodies = Vec::with_capacity(total_rows);
+    let mut big_row = String::with_capacity(24 * 1024);
+    for idx in 0..800usize {
+        big_row.push_str(&format!("EDGE_SEGMENT_{idx:04}_ABCDEFGH_"));
+    }
+    for r in 0..total_rows {
+        if r == 0 {
+            bodies.push(big_row.clone());
+        } else if r == 5 {
+            bodies.push(format!("PRESENT_SHARED_MARKER {}", "x".repeat(320)));
+        } else if r == 6 {
+            bodies.push(format!("PRESENT_EXT_ONLY {}", "y".repeat(320)));
+        } else if r < 16 {
+            bodies.push(format!("EXT_ROW_{r:02}_{}", "z".repeat(320)));
+        } else if r == 20 {
+            bodies.push("INLINE_MATCH_A PRESENT_SHARED_MARKER".to_owned());
+        } else if r % 2 == 0 {
+            bodies.push(format!("inline_row_{r:02}"));
+        } else {
+            bodies.push(format!("MIXED_EXT_ROW_{r:02}_{}", "w".repeat(320)));
+        }
+    }
+
+    let batch = DecodedBatch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Int64((0..total_rows as i64).collect()),
+                    None,
+                )
+                .unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(
+                        Utf8Buffer::try_from_slices(bodies.iter().map(String::as_str)).unwrap(),
+                    ),
+                    None,
+                )
+                .unwrap(),
+            ),
+        ],
+        total_rows,
+    )
+    .unwrap();
+
+    let mut opts = test_spans_write_options(WriteProfile::L1Compact);
+    opts.row_group_size = total_rows;
+    opts.mini_block_size = 16;
+    opts.payload_cols = vec!["body".to_owned()];
+    opts.pack_id = Some(pack_id);
+    let pb = ChunkPackBuilder::new(pack_id, test_pack_opts());
+    let mut w = CetraWriter::new_with_owned_pack(
+        std::io::Cursor::new(Vec::new()),
+        Arc::clone(&schema),
+        opts,
+        Some(pb),
+    )
+    .unwrap();
+    w.write_batch(&batch).unwrap();
+    let (cetra_cur, _stats, owned_pack) = w.finish_into_inner().unwrap();
+    let (pack_cur, _pstats) = owned_pack.unwrap();
+    let cetra_bytes = cetra_cur.into_inner();
+    let pack_bytes = pack_cur.into_inner();
+
+    let meta = CetraFileMeta::read_from(&SliceReader::new(Bytes::from(cetra_bytes.clone())), None)
+        .unwrap();
+    assert_ne!(meta.postscript.flags & FLAG_HAS_PACK_HINTS, 0);
+    let hint = meta.pack_hint(pack_id).expect("expected 1:1 pack hint");
+    assert!(hint.has_edges, "expected multi-chunk row to emit EdgeTable");
+    assert!(hint.compact_trigram_bloom.is_some());
+    assert_ne!(
+        meta.rg_blocks(1, 0)[0].block_flags & BLOCK_FLAG_NO_INLINE_PAYLOADS,
+        0
+    );
+    assert_eq!(
+        meta.rg_blocks(1, 0)[1].block_flags & BLOCK_FLAG_NO_INLINE_PAYLOADS,
+        0
+    );
+
+    // 1. Absent needle (len >= 6) across pure-external AND mixed inline+external MBs: 0 pack opens!
+    let absent_req = ScanRequest {
+        projection: Some(vec![0, 1]),
+        substrings: vec![vec![SubstringQuery::like(
+            "body",
+            "ZZZ_ABSENT_PACK_HINT_999",
+        )]],
+        ..ScanRequest::default()
+    };
+    assert_zero_pack_opens(&cetra_bytes, pack_id, &pack_bytes, &absent_req);
+    // Also async scan_stream (with resolver AND with packs: None).
+    for with_packs in [true, false] {
+        let async_resolver = Arc::new(CountingAsyncPacks {
+            pack_id,
+            pack_bytes: Bytes::from(pack_bytes.clone()),
+            opens: AtomicUsize::new(0),
+        });
+        let reader = AsyncCetraReader::open(
+            Arc::new(
+                AsyncSliceReader::new(Bytes::from(cetra_bytes.clone())).with_remote_hint(true),
+            ),
+            with_packs.then(|| async_resolver.clone() as Arc<dyn AsyncPackResolver>),
+        )
+        .await
+        .unwrap();
+        let mut stream = reader.scan_stream(absent_req.clone()).unwrap();
+        assert!(stream.next_batch(None, None).await.unwrap().is_none());
+        assert_eq!(async_resolver.opens.load(Ordering::SeqCst), 0);
+    }
+
+    // 1b. Absent needle of len == 5 on a 1:1 file with has_edges == false: 0 pack opens!
+    {
+        let single_bodies: Vec<String> = (0..16)
+            .map(|r| format!("SINGLE_CHUNK_ONLY_{r:02}_{}", "a".repeat(300)))
+            .collect();
+        let single_batch = DecodedBatch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Int64((0..16).collect()), None)
+                        .unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(single_bodies.iter().map(String::as_str))
+                                .unwrap(),
+                        ),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+            ],
+            16,
+        )
+        .unwrap();
+        let single_pack_id = [0xD4; 16];
+        let mut sopts = test_spans_write_options(WriteProfile::L1Compact);
+        sopts.row_group_size = 16;
+        sopts.mini_block_size = 16;
+        sopts.payload_cols = vec!["body".to_owned()];
+        sopts.pack_id = Some(single_pack_id);
+        let spb = ChunkPackBuilder::new(single_pack_id, test_pack_opts());
+        let mut sw = CetraWriter::new_with_owned_pack(
+            std::io::Cursor::new(Vec::new()),
+            Arc::clone(&schema),
+            sopts,
+            Some(spb),
+        )
+        .unwrap();
+        sw.write_batch(&single_batch).unwrap();
+        let (sc_cur, _, s_owned) = sw.finish_into_inner().unwrap();
+        let (sp_cur, _) = s_owned.unwrap();
+        let sc_bytes = sc_cur.into_inner();
+        let sp_bytes = sp_cur.into_inner();
+        let smeta =
+            CetraFileMeta::read_from(&SliceReader::new(Bytes::from(sc_bytes.clone())), None)
+                .unwrap();
+        assert!(!smeta.pack_hint(single_pack_id).unwrap().has_edges);
+
+        let req_len5 = ScanRequest {
+            projection: Some(vec![0, 1]),
+            substrings: vec![vec![SubstringQuery::like("body", "QZXWV")]],
+            ..ScanRequest::default()
+        };
+        assert_zero_pack_opens(&sc_bytes, single_pack_id, &sp_bytes, &req_len5);
+        let async_resolver = Arc::new(CountingAsyncPacks {
+            pack_id: single_pack_id,
+            pack_bytes: Bytes::from(sp_bytes),
+            opens: AtomicUsize::new(0),
+        });
+        let reader = AsyncCetraReader::open(
+            Arc::new(AsyncSliceReader::new(Bytes::from(sc_bytes)).with_remote_hint(true)),
+            Some(async_resolver.clone() as Arc<dyn AsyncPackResolver>),
+        )
+        .await
+        .unwrap();
+        let mut stream = reader.scan_stream(req_len5).unwrap();
+        assert!(stream.next_batch(None, None).await.unwrap().is_none());
+        assert_eq!(async_resolver.opens.load(Ordering::SeqCst), 0);
+    }
+
+    // 2. Multi-clause soundness: Clause A absent from pack (matches inline row 20) AND Clause B
+    //    present in pack & row 20 -> returns [20]; Disjunctive (A OR PRESENT_EXT_ONLY) -> [6, 20].
+    let and_req = ScanRequest {
+        projection: Some(vec![0]),
+        substrings: vec![
+            vec![SubstringQuery::like("body", "INLINE_MATCH_A")],
+            vec![SubstringQuery::like("body", "PRESENT_SHARED_MARKER")],
+        ],
+        ..ScanRequest::default()
+    };
+    assert_eq!(
+        run_all_engines(&cetra_bytes, pack_id, &pack_bytes, &and_req, true),
+        vec![20]
+    );
+    let async_resolver = Arc::new(CountingAsyncPacks {
+        pack_id,
+        pack_bytes: Bytes::from(pack_bytes.clone()),
+        opens: AtomicUsize::new(0),
+    });
+    let areader = AsyncCetraReader::open(
+        Arc::new(AsyncSliceReader::new(Bytes::from(cetra_bytes.clone())).with_remote_hint(true)),
+        Some(async_resolver as Arc<dyn AsyncPackResolver>),
+    )
+    .await
+    .unwrap();
+    let mut astream = areader.scan_stream(and_req).unwrap();
+    let mut abatches = Vec::new();
+    while let Some(b) = astream.next_batch(None, None).await.unwrap() {
+        abatches.push(b);
+    }
+    assert_eq!(extract_ids(&abatches), vec![20]);
+
+    let or_req = ScanRequest {
+        projection: Some(vec![0]),
+        substrings: vec![vec![
+            SubstringQuery::like("body", "INLINE_MATCH_A"),
+            SubstringQuery::like("body", "PRESENT_EXT_ONLY"),
+        ]],
+        ..ScanRequest::default()
+    };
+    assert_eq!(
+        run_all_engines(&cetra_bytes, pack_id, &pack_bytes, &or_req, false),
+        vec![6, 20]
+    );
+
+    // 3. Present boundary-spanning needle (has_edges == true, len == 5, 6, 10, like & ilike): 0 false negatives!
+    let pack_reader =
+        ChunkPackReader::open(Arc::new(SliceReader::new(Bytes::from(pack_bytes.clone())))).unwrap();
+    let cetra_slice = SliceReader::new(Bytes::from(cetra_bytes.clone()));
+    let blk0 = &meta.rg_blocks(1, 0)[0];
+    let row0_raw = cetra_slice
+        .read_range(
+            blk0.offset..(blk0.offset + BLOCK_FRAME_HEADER_LEN as u64 + u64::from(blk0.stored_len)),
+        )
+        .unwrap();
+    let row0_decompressed =
+        read_framed_block_checked_cow(&row0_raw, blk0, MAX_BATCH_DECODED_BYTES).unwrap();
+    let refs0 = decode_payload_refs_flat(&row0_decompressed, 16, MAX_BATCH_DECODED_BYTES).unwrap();
+    let (_, row0_cids) = refs0.chunk_refs(0);
+    assert!(row0_cids.len() >= 2, "row 0 must span >= 2 chunks");
+    let chunk_pairs = pack_reader
+        .read_chunks_as_bytes(&[row0_cids[0], row0_cids[1]])
+        .unwrap();
+    let c0_bytes = &chunk_pairs
+        .iter()
+        .find(|(cid, _)| **cid == row0_cids[0])
+        .unwrap()
+        .1;
+    let c1_bytes = &chunk_pairs
+        .iter()
+        .find(|(cid, _)| **cid == row0_cids[1])
+        .unwrap()
+        .1;
+    let b5 = [&c0_bytes[c0_bytes.len() - 2..], &c1_bytes[..3]].concat();
+    let b6 = [&c0_bytes[c0_bytes.len() - 3..], &c1_bytes[..3]].concat();
+    let b10 = [&c0_bytes[c0_bytes.len() - 5..], &c1_bytes[..5]].concat();
+    for boundary in [&b5, &b6, &b10] {
+        let needle_str = std::str::from_utf8(boundary).unwrap().to_owned();
+        for ci in [false, true] {
+            let q = if ci {
+                SubstringQuery::ilike("body", needle_str.to_ascii_lowercase())
+            } else {
+                SubstringQuery::like("body", needle_str.clone())
+            };
+            let req = ScanRequest {
+                projection: Some(vec![0]),
+                substrings: vec![vec![q]],
+                ..ScanRequest::default()
+            };
+            let ids = run_all_engines(&cetra_bytes, pack_id, &pack_bytes, &req, false);
+            assert!(
+                ids.contains(&0),
+                "boundary needle {needle_str:?} (ci={ci}) missed row 0: got {ids:?}"
+            );
+            let async_resolver = Arc::new(CountingAsyncPacks {
+                pack_id,
+                pack_bytes: Bytes::from(pack_bytes.clone()),
+                opens: AtomicUsize::new(0),
+            });
+            let reader = AsyncCetraReader::open(
+                Arc::new(
+                    AsyncSliceReader::new(Bytes::from(cetra_bytes.clone())).with_remote_hint(true),
+                ),
+                Some(async_resolver as Arc<dyn AsyncPackResolver>),
+            )
+            .await
+            .unwrap();
+            let mut stream = reader.scan_stream(req).unwrap();
+            let mut batches = Vec::new();
+            while let Some(b) = stream.next_batch(None, None).await.unwrap() {
+                batches.push(b);
+            }
+            assert!(extract_ids(&batches).contains(&0));
+        }
+    }
+
+    // 4. Corruption check: chunk_id >= hint.chunk_count on absent-needle query fails without opening pack.
+    {
+        let bad_cid = hint.chunk_count;
+        let corrupt_refs = vec![
+            PayloadRefRow::Inline(b"inline_seed".to_vec()),
+            PayloadRefRow::Chunks(vec![(0, bad_cid)]),
+            PayloadRefRow::Inline(b"inline_tail_1".to_vec()),
+            PayloadRefRow::Inline(b"inline_tail_2".to_vec()),
+        ];
+        let mut prechunked = HashMap::new();
+        prechunked.insert(1usize, corrupt_refs);
+        let corrupt_batch = DecodedBatch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Int64(vec![0, 1, 2, 3]), None).unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(Utf8Buffer::try_from_slices(["", "", "", ""]).unwrap()),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+            ],
+            4,
+        )
+        .unwrap();
+        let mut copts = test_spans_write_options(WriteProfile::L1Compact);
+        copts.row_group_size = 4;
+        copts.mini_block_size = 4;
+        copts.payload_cols = vec!["body".to_owned()];
+        let mut cbuf = Vec::new();
+        {
+            let mut cw = CetraWriter::new_with_owned_pack(
+                std::io::Cursor::new(&mut cbuf),
+                Arc::clone(&schema),
+                copts,
+                None::<ChunkPackBuilder>,
+            )
+            .unwrap();
+            cw.set_pack_ids(vec![pack_id]);
+            cw.set_pack_hints(vec![ExternalPackHint {
+                compact_trigram_bloom: hint.compact_trigram_bloom.clone(),
+                ..hint.clone()
+            }]);
+            cw.write_batch_with_prechunked_refs(&corrupt_batch, &prechunked, None)
+                .unwrap();
+            cw.finish().unwrap();
+        }
+        for proj in [vec![0, 1], vec![0]] {
+            let creq = ScanRequest {
+                projection: Some(proj),
+                substrings: vec![vec![SubstringQuery::like(
+                    "body",
+                    "ZZZ_ABSENT_PACK_HINT_999",
+                )]],
+                ..ScanRequest::default()
+            };
+            let resolver = Arc::new(CountingSyncPacks {
+                pack_id,
+                pack_bytes: Bytes::from(pack_bytes.clone()),
+                remote: false,
+                opens: AtomicUsize::new(0),
+            });
+            let reader = CetraReader::open(
+                Arc::new(SliceReader::new(Bytes::from(cbuf.clone()))),
+                Some(resolver.clone() as Arc<dyn PackResolver>),
+            )
+            .unwrap();
+            let err = reader.scan(&creq).unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    FormatError::Corrupt {
+                        reason: "payload ref chunk_id out of pack bounds"
+                    }
+                ),
+                "unexpected error: {err:?}"
+            );
+            assert_eq!(resolver.opens.load(Ordering::SeqCst), 0);
+
+            let async_resolver = Arc::new(CountingAsyncPacks {
+                pack_id,
+                pack_bytes: Bytes::from(pack_bytes.clone()),
+                opens: AtomicUsize::new(0),
+            });
+            let areader = AsyncCetraReader::open(
+                Arc::new(AsyncSliceReader::new(Bytes::from(cbuf.clone())).with_remote_hint(true)),
+                Some(async_resolver.clone() as Arc<dyn AsyncPackResolver>),
+            )
+            .await
+            .unwrap();
+            let mut astream = areader.scan_stream(creq).unwrap();
+            let aerr = astream.next_batch(None, None).await.unwrap_err();
+            assert!(matches!(
+                aerr,
+                FormatError::Corrupt {
+                    reason: "payload ref chunk_id out of pack bounds"
+                }
+            ));
+            assert_eq!(async_resolver.opens.load(Ordering::SeqCst), 0);
+        }
     }
 }

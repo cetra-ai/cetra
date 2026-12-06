@@ -39,6 +39,7 @@ pub(crate) fn format_kib(bytes: u64) -> String {
 pub(crate) fn render_markdown_report(
     scale: &str,
     machine_info: &str,
+    s3_model: &str,
     write_rows: &[WriteBenchRow],
     query_rows: &[QueryBenchRow],
     gates: &[GateCheck],
@@ -49,10 +50,7 @@ pub(crate) fn render_markdown_report(
         "\n# Statam Stage 2 Adversarial Benchmark Report (`scale={scale}`)"
     );
     let _ = writeln!(out, "\n- **Host:** {machine_info}");
-    let _ = writeln!(
-        out,
-        "- **Simulated S3 Model:** `1 MiB` `ReadCache` block rounding + run coalescing, `25.0 ms / GET`, `100 MiB/s`"
-    );
+    let _ = writeln!(out, "- **Simulated S3 Model:** {s3_model}");
 
     let _ = writeln!(out, "\n## 1. Storage Size & Write Speed");
     let _ = writeln!(

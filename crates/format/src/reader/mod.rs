@@ -49,17 +49,18 @@ use crate::column::{concat_column_refs, estimate_column_bytes};
 use crate::format::{
     BLOCK_FLAG_ALL_NULL, BLOCK_FLAG_NO_INLINE_PAYLOADS, BLOCK_FRAME_HEADER_LEN, BlockEntry,
     CHECKSUM_ALG_CRC32C, COL_FLAG_HAS_FILE_DICT, COL_FLAG_HAS_TRIGRAM_INDEX,
-    COL_FLAG_IS_SHREDDED_SUBCOL, Encoding, FILE_HEADER_LEN, FileHeader, LocalityGroup,
-    MAX_BLOCK_RAW_BYTES, RowGroupEntry, STATIC_FILE_FLAGS, read_framed_block_checked_cow,
+    COL_FLAG_IS_SHREDDED_SUBCOL, Encoding, FILE_HEADER_LEN, FileHeader, LazyIndexKind,
+    LocalityGroup, MAX_BLOCK_RAW_BYTES, RowGroupEntry, STATIC_FILE_FLAGS,
+    read_framed_block_checked_cow,
 };
 use crate::hooks::{CancelFlag, MemoryBudget};
 use crate::io::{RangeReader, SubRangeReader};
 use crate::parallel::{
     MAX_PARALLEL_THREADS, TaskExecutor, enter_executor_scope, in_parallel_scope,
 };
-use crate::payload::pack::{ChunkPackReader, PackToc};
+use crate::payload::pack::{ChunkPackReader, PackCoalesceMode, PackToc};
 use crate::payload::search::{
-    NeedleMatcher, RetainedPackChunks, pack_short_circuits_all,
+    NeedleMatcher, RetainedPackChunks, pack_hint_short_circuits_all, pack_short_circuits_all,
     pack_toc_short_circuits_all_if_cached,
 };
 use crate::simd::bloom::{BloomIndex, cetra_bloom_hash};
@@ -81,7 +82,7 @@ use payload::{
 };
 use plan::{
     ActiveMiniBlock, BlockCacheReader, DecodedPhase1, ResolvedFilterExpr, ResolvedSubTarget,
-    RgIoPlan, TouchedMbRows, resolve_time_column,
+    RgIoPlan, TouchedMbRows, build_point_block_reader_and_l0, plan_point_rg, resolve_time_column,
 };
 pub use stream::CetraScanIter;
 
@@ -92,10 +93,16 @@ const SCAN_COALESCE_MAX_GAP: u64 = 64 * 1024;
 const REMOTE_SCAN_COALESCE_MAX_GAP: u64 = 192 * 1024;
 /// Maximum total span (4 MiB) of a single coalesced `Scan` range read.
 const SCAN_COALESCE_MAX_SPAN: u64 = 4 * 1024 * 1024;
+/// Maximum gap (64 KiB) between blocks coalesced in `CoalesceMode::Point` on local readers.
+const POINT_COALESCE_MAX_GAP: u64 = 64 * 1024;
+/// Maximum gap (256 KiB) between blocks coalesced unconditionally in `CoalesceMode::Point` on
+/// remote readers. Merges nearby projected columns in the same locality group into 1 GET while
+/// refusing to slurp multi-megabyte gaps of unprojected wide columns.
+const REMOTE_POINT_COALESCE_MAX_GAP: u64 = 256 * 1024;
 /// Maximum cumulative `.cetra` byte range volume fetched in a single cross-RG I/O wave (`64 MiB`).
 pub(crate) const IO_WAVE_MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// Maximum cumulative uncompressed Phase-1 block bytes decoded in a single filtered wave (`128 MiB`).
-const P1_WAVE_MAX_RAW_BYTES: u64 = 128 * 1024 * 1024;
+pub(crate) const P1_WAVE_MAX_RAW_BYTES: u64 = 128 * 1024 * 1024;
 /// Maximum candidate Phase-2 `.cetra` bytes (blocks + L0 payload + uncached non-inline lazy
 /// dicts) folded into Wave 1 on remote readers (when `!has_payload_sub`) to eliminate the
 /// Phase-2 round-trip (`1.5 MiB`).
@@ -127,6 +134,16 @@ pub(super) fn effective_read_threads(_work_bytes: usize, _max_threads: usize) ->
 pub trait PackResolver: Send + Sync {
     /// Returns the opened [`ChunkPackReader`] for `pack_id`, or `FormatError::MissingPack`.
     fn resolve(&self, pack_id: [u8; 16]) -> Result<Arc<ChunkPackReader>, FormatError>;
+
+    /// Resolves the pack with an optional [`crate::format::ExternalPackHint`] from the `.cetra`
+    /// schema metadata (allowing zero-I/O TOC hydration when `inline_toc` is present).
+    fn resolve_with_hint(
+        &self,
+        pack_id: [u8; 16],
+        _hint: Option<&crate::format::ExternalPackHint>,
+    ) -> Result<Arc<ChunkPackReader>, FormatError> {
+        self.resolve(pack_id)
+    }
 
     /// Returns a previously cached [`PackToc`] in memory without performing any I/O.
     /// Default returns `None`.
@@ -541,20 +558,11 @@ impl CetraReader {
         packs: Option<Arc<dyn PackResolver>>,
     ) -> Result<Self, FormatError> {
         let (meta, tail_start, tail) = CetraFileMeta::read_from_with_tail(reader.as_ref(), None)?;
-        let retain_tail = reader.is_remote()
-            && tail_start < meta.hot_tail_start
-            && tail.len() <= crate::io::MAX_RETAINED_TAIL_BYTES;
-        let reader: Arc<dyn RangeReader> = if retain_tail {
-            Arc::new(crate::io::TailCachedReader::new(reader, tail_start, tail)?)
-        } else {
-            reader
-        };
-        Self::open_with_shared_meta_staged(
+        Self::open_with_shared_meta_and_tail(
             reader,
             Arc::new(meta),
             packs,
-            retain_tail.then_some(tail_start),
-            false,
+            Some((tail_start, tail)),
         )
     }
 
@@ -574,6 +582,48 @@ impl CetraReader {
         packs: Option<Arc<dyn PackResolver>>,
     ) -> Result<Self, FormatError> {
         Self::open_with_shared_meta_staged(reader, meta, packs, None, false)
+    }
+
+    /// Opens a [`CetraReader`] with externally cached [`CetraFileMeta`] and an optional cold-open
+    /// tail suffix `(tail_start, tail)`.
+    ///
+    /// Validates `meta.file_len == reader.file_len()` and, when `tail` is `Some`, validates that
+    /// `tail_start + tail.len() == meta.file_len` on both local and remote readers. On remote
+    /// readers, wraps `reader` in an in-memory tail cache (`TailCachedReader`) when
+    /// `tail_start < meta.hot_tail_start` and `tail.len() <= MAX_RETAINED_TAIL_BYTES` (1 MiB).
+    pub fn open_with_shared_meta_and_tail(
+        reader: Arc<dyn RangeReader>,
+        meta: Arc<CetraFileMeta>,
+        packs: Option<Arc<dyn PackResolver>>,
+        tail: Option<(u64, Bytes)>,
+    ) -> Result<Self, FormatError> {
+        if meta.file_len != reader.file_len() {
+            return Err(FormatError::Corrupt {
+                reason: "shared metadata file_len disagrees with reader length",
+            });
+        }
+        let mut retained_tail_start = None;
+        let reader: Arc<dyn RangeReader> = if let Some((tail_start, tail_bytes)) = tail {
+            if tail_start.checked_add(tail_bytes.len() as u64) != Some(meta.file_len) {
+                return Err(FormatError::Corrupt {
+                    reason: "retained tail does not end at meta.file_len",
+                });
+            }
+            if reader.is_remote()
+                && tail_start < meta.hot_tail_start
+                && tail_bytes.len() <= crate::io::MAX_RETAINED_TAIL_BYTES
+            {
+                retained_tail_start = Some(tail_start);
+                Arc::new(crate::io::TailCachedReader::new(
+                    reader, tail_start, tail_bytes,
+                )?)
+            } else {
+                reader
+            }
+        } else {
+            reader
+        };
+        Self::open_with_shared_meta_staged(reader, meta, packs, retained_tail_start, false)
     }
 
     /// The one constructor body: pre-seeds `caches.blooms` / `caches.dicts` from the hot sections, then stores
@@ -628,7 +678,12 @@ impl CetraReader {
                 .ok_or(FormatError::BoundsExceeded {
                     reason: "L0 payload region end overflow",
                 })?;
-        let init_len = region_len.min(64 * 1024);
+        let init_len = u64::from(rg.l0_dir_len);
+        if init_len < 16 || init_len > region_len {
+            return Err(FormatError::Corrupt {
+                reason: "invalid l0_dir_len for L0 payload",
+            });
+        }
         let init_end =
             rg.l0_payload_offset
                 .checked_add(init_len)
@@ -642,28 +697,12 @@ impl CetraReader {
             });
         }
         let info = L0PayloadDir::parse_header(&init, region_len)?;
-        let dir = if info.frame_blooms_off <= init.len() {
-            L0PayloadDir::parse_tables(&init[..info.frame_blooms_off], &info, region_len)?
-        } else {
-            let tail_start = init_end;
-            let tail_end = rg
-                .l0_payload_offset
-                .checked_add(info.frame_blooms_off as u64)
-                .ok_or(FormatError::BoundsExceeded {
-                    reason: "L0 dir tail range overflow",
-                })?;
-            let remaining = info.frame_blooms_off - init.len();
-            let rest = self.reader.read_range(tail_start..tail_end)?;
-            if rest.len() != remaining {
-                return Err(FormatError::Corrupt {
-                    reason: "short read on L0 payload directory tail",
-                });
-            }
-            let mut combined = Vec::with_capacity(info.frame_blooms_off);
-            combined.extend_from_slice(&init);
-            combined.extend_from_slice(&rest);
-            L0PayloadDir::parse_tables(&combined, &info, region_len)?
-        };
+        if info.frame_blooms_off != init.len() {
+            return Err(FormatError::Corrupt {
+                reason: "L0 payload directory length mismatch",
+            });
+        }
+        let dir = L0PayloadDir::parse_tables(&init, &info, region_len)?;
         let dir = Arc::new(dir);
         let mut caches = self.caches.lock().unwrap_or_else(|p| p.into_inner());
         let entry = caches
@@ -711,22 +750,61 @@ impl CetraReader {
             && self.has_uncached_packs()
     }
 
+    fn external_clause_active_disjuncts<'a>(
+        &self,
+        rg_idx: usize,
+        surviving_mbs: &[usize],
+        clause: &'a [ResolvedSubTarget],
+    ) -> Option<Vec<&'a SubstringQuery>> {
+        let mut active_disjuncts: Vec<&'a SubstringQuery> = Vec::new();
+        for target in clause {
+            let cidx = target.phys_col;
+            if self.meta.col_dir[cidx].locality_group != LocalityGroup::ExternalPayload {
+                return None;
+            }
+            let blks = self.meta.rg_blocks(cidx, rg_idx);
+            let mut has_non_null = false;
+            for &mb_idx in surviving_mbs {
+                let blk = &blks[mb_idx];
+                if blk.encoding == Encoding::ConstNull
+                    || (blk.block_flags & BLOCK_FLAG_ALL_NULL) != 0
+                {
+                    continue;
+                }
+                if blk.encoding != Encoding::PayloadRefs
+                    || (blk.block_flags & BLOCK_FLAG_NO_INLINE_PAYLOADS) == 0
+                {
+                    return None;
+                }
+                has_non_null = true;
+            }
+            if has_non_null {
+                active_disjuncts.push(&target.query);
+            }
+        }
+        Some(active_disjuncts)
+    }
+
     /// Returns `Ok(true)` if Row Group `rg_idx` is guaranteed to have zero matches for at least
     /// one CNF substring clause using ONLY external `.ctpk` trigram filters, allowing the caller
     /// to skip Wave 1 `.cetra` data fetches (`0` `.cetra` data GETs).
     ///
     /// Soundness invariants:
     /// 1. `rg.l0_payload_len == 0` (no local L0 chunks exist in this RG).
-    /// 2. `!self.meta.schema_meta.pack_ids.is_empty()` and `self.has_pack_source()`.
+    /// 2. `!self.meta.schema_meta.pack_ids.is_empty()` and `self.has_pack_source()` (or 1:1 hints).
     /// 3. Some non-empty CNF clause in `subs` contains ONLY `ExternalPayload` disjuncts whose
     ///    surviving mini-blocks are all either `Encoding::ConstNull` or
     ///    `(Encoding::PayloadRefs && (block_flags & BLOCK_FLAG_NO_INLINE_PAYLOADS) != 0)`.
-    /// 4. For every disjunct in that clause with at least one non-`ConstNull` surviving MB,
-    ///    every pack in `self.meta.schema_meta.pack_ids` resolves and
+    /// 4. Zero-I/O hint pre-pass: if 1:1 `ExternalPackHint`s are present and every active
+    ///    disjunct's needle (`len >= 3`) short-circuits all masked packs via
+    ///    `pack_hint_short_circuits_all`, returns `Ok(true)` in 0 pack opens (even when
+    ///    `!allow_open_packs` or `!has_pack_source()`).
+    /// 5. Otherwise, for every disjunct in that clause with at least one non-`ConstNull` surviving
+    ///    MB, every pack referenced by the RG's `pack_mask` (`rg.may_ref_pack(idx)`) resolves and
     ///    `pack_short_circuits_all(&pack, &sq.needle, sq.case_insensitive)?` returns `true`.
-    /// 5. When `!allow_open_packs` (narrow filters are also present and might prune the RG
+    /// 6. When `!allow_open_packs` (narrow filters are also present and might prune the RG
     ///    without opening `.ctpk`), only already-cached packs are consulted.
-    /// 6. If `resolve_pack` returns `Err(FormatError::MissingPack { .. })`, fall through to normal
+    /// 7. If `resolve_pack` returns `Err(FormatError::MissingPack { .. })`, fall through to normal
     ///    Wave 1 instead of failing early.
     pub(crate) fn rg_pruned_by_external_packs(
         &self,
@@ -738,48 +816,68 @@ impl CetraReader {
         let allow_open_packs = allow_open_packs && !self.staged_exact_reads;
         if subs.is_empty()
             || surviving_mbs.is_empty()
-            || !self.has_pack_source()
             || self.meta.schema_meta.pack_ids.is_empty()
             || self.meta.rg_dir[rg_idx].l0_payload_len != 0
         {
             return Ok(false);
         }
 
+        if !self.meta.schema_meta.pack_hints.is_empty()
+            && self.meta.schema_meta.pack_hints.len() == self.meta.schema_meta.pack_ids.len()
+        {
+            for clause in subs {
+                if clause.is_empty() {
+                    continue;
+                }
+                let Some(active_disjuncts) =
+                    self.external_clause_active_disjuncts(rg_idx, surviving_mbs, clause)
+                else {
+                    continue;
+                };
+                if active_disjuncts.is_empty() {
+                    return Ok(true);
+                }
+                if active_disjuncts.iter().any(|sq| sq.needle.len() < 3) {
+                    continue;
+                }
+                if active_disjuncts.iter().all(|sq| {
+                    rg_pack_hints_short_circuit_query(
+                        &self.meta,
+                        rg_idx,
+                        &sq.needle,
+                        sq.case_insensitive,
+                    )
+                }) {
+                    return Ok(true);
+                }
+            }
+        }
+
+        if !self.has_pack_source() {
+            return Ok(false);
+        }
+
+        let rg = &self.meta.rg_dir[rg_idx];
         let mut resolved_packs: Option<Vec<Arc<ChunkPackReader>>> = None;
         let mut cached_tocs: Option<Option<Vec<Arc<PackToc>>>> = None;
 
-        'clause: for clause in subs {
+        for clause in subs {
             if clause.is_empty() {
                 continue;
             }
-            let mut active_disjuncts: Vec<&SubstringQuery> = Vec::new();
-            for target in clause {
-                let cidx = target.phys_col;
-                if self.meta.col_dir[cidx].locality_group != LocalityGroup::ExternalPayload {
-                    continue 'clause;
-                }
-                let blks = self.meta.rg_blocks(cidx, rg_idx);
-                let mut has_non_null = false;
-                for &mb_idx in surviving_mbs {
-                    let blk = &blks[mb_idx];
-                    if blk.encoding == Encoding::ConstNull
-                        || (blk.block_flags & BLOCK_FLAG_ALL_NULL) != 0
-                    {
-                        continue;
-                    }
-                    if blk.encoding != Encoding::PayloadRefs
-                        || (blk.block_flags & BLOCK_FLAG_NO_INLINE_PAYLOADS) == 0
-                    {
-                        continue 'clause;
-                    }
-                    has_non_null = true;
-                }
-                if has_non_null {
-                    active_disjuncts.push(&target.query);
-                }
-            }
+            let Some(active_disjuncts) =
+                self.external_clause_active_disjuncts(rg_idx, surviving_mbs, clause)
+            else {
+                continue;
+            };
             if active_disjuncts.is_empty() {
                 return Ok(true);
+            }
+            if active_disjuncts.iter().any(|sq| sq.needle.len() < 3) {
+                continue;
+            }
+            if allow_open_packs && rg_any_hint_lacks_trigram(&self.meta, rg_idx) {
+                continue;
             }
 
             let clause_pruned = if allow_open_packs {
@@ -787,7 +885,10 @@ impl CetraReader {
                     Some(ref p) => p.as_slice(),
                     None => {
                         let mut loaded = Vec::with_capacity(self.meta.schema_meta.pack_ids.len());
-                        for &pack_id in &self.meta.schema_meta.pack_ids {
+                        for (idx, &pack_id) in self.meta.schema_meta.pack_ids.iter().enumerate() {
+                            if !rg.may_ref_pack(idx) {
+                                continue;
+                            }
                             match self.resolve_pack(pack_id) {
                                 Ok(pack) => loaded.push(pack),
                                 Err(FormatError::MissingPack { .. }) => return Ok(false),
@@ -820,7 +921,9 @@ impl CetraReader {
                                 .schema_meta
                                 .pack_ids
                                 .iter()
-                                .map(|pack_id| {
+                                .enumerate()
+                                .filter(|&(idx, _)| rg.may_ref_pack(idx))
+                                .map(|(_, pack_id)| {
                                     guard.packs.get(pack_id).map(|p| Arc::clone(p.toc_arc()))
                                 })
                                 .collect()
@@ -832,6 +935,9 @@ impl CetraReader {
                             .schema_meta
                             .pack_ids
                             .iter()
+                            .enumerate()
+                            .filter(|&(idx, _)| rg.may_ref_pack(idx))
+                            .map(|(_, pack_id)| pack_id)
                             .zip(toc_slots.drain(..))
                         {
                             let toc = slot.or_else(|| {
@@ -882,6 +988,83 @@ impl CetraReader {
     }
 }
 
+pub(crate) fn rg_pack_hints_short_circuit_query(
+    meta: &CetraFileMeta,
+    rg_idx: usize,
+    needle: &[u8],
+    case_insensitive: bool,
+) -> bool {
+    if meta.schema_meta.pack_hints.is_empty()
+        || meta.schema_meta.pack_hints.len() != meta.schema_meta.pack_ids.len()
+    {
+        return false;
+    }
+    let rg = &meta.rg_dir[rg_idx];
+    meta.schema_meta
+        .pack_hints
+        .iter()
+        .enumerate()
+        .all(|(idx, hint)| {
+            !rg.may_ref_pack(idx) || pack_hint_short_circuits_all(hint, needle, case_insensitive)
+        })
+}
+
+/// Returns `true` when `meta` carries 1:1 `ExternalPackHint`s for every pack and at least one
+/// pack referenced by `rg_idx` declares `ts03_len == 0` (so pack-level trigram short-circuiting
+/// can never prune the row group).
+pub(crate) fn rg_any_hint_lacks_trigram(meta: &CetraFileMeta, rg_idx: usize) -> bool {
+    if meta.schema_meta.pack_hints.is_empty()
+        || meta.schema_meta.pack_hints.len() != meta.schema_meta.pack_ids.len()
+    {
+        return false;
+    }
+    let rg = &meta.rg_dir[rg_idx];
+    meta.schema_meta
+        .pack_hints
+        .iter()
+        .enumerate()
+        .any(|(idx, hint)| rg.may_ref_pack(idx) && hint.ts03_len == 0)
+}
+
+pub(crate) fn rg_has_hint_pruned_external_sub_clause(
+    meta: &CetraFileMeta,
+    rg_idx: usize,
+    surviving_mbs: &[usize],
+    subs: &[Vec<ResolvedSubTarget>],
+) -> bool {
+    if meta.schema_meta.pack_hints.is_empty()
+        || meta.schema_meta.pack_hints.len() != meta.schema_meta.pack_ids.len()
+        || meta.rg_dir[rg_idx].l0_payload_len != 0
+    {
+        return false;
+    }
+    subs.iter().any(|clause| {
+        let mut has_active_external = false;
+        for t in clause {
+            if meta.col_dir[t.phys_col].locality_group != LocalityGroup::ExternalPayload {
+                continue;
+            }
+            let blks = meta.rg_blocks(t.phys_col, rg_idx);
+            let active = surviving_mbs
+                .iter()
+                .any(|&mb| blks[mb].encoding != Encoding::ConstNull);
+            if !active {
+                continue;
+            }
+            has_active_external = true;
+            if !rg_pack_hints_short_circuit_query(
+                meta,
+                rg_idx,
+                &t.query.needle,
+                t.query.case_insensitive,
+            ) {
+                return false;
+            }
+        }
+        has_active_external
+    })
+}
+
 fn filter_expr_refs_col(expr: &ResolvedFilterExpr, pidx: usize) -> bool {
     match expr {
         ResolvedFilterExpr::Pred { cidx, .. } => *cidx == pidx,
@@ -914,6 +1097,12 @@ impl CetraReader {
             && limit_remaining.is_none()
             && self.meta.rg_dir[rg_idx].l0_payload_len == 0
             && self.meta.schema_meta.pack_ids.len() == 1
+            && !self
+                .meta
+                .schema_meta
+                .pack_hints
+                .first()
+                .is_some_and(|h| h.ts03_len == 0)
             && !proj_payload_cols.contains(&pidx)
             && self.meta.has_chunk_row_index(pidx)
             && !lookups.iter().any(|&(c, _)| c == pidx)
@@ -1195,7 +1384,22 @@ impl CetraReader {
             }
         }
 
-        for lazy in &self.meta.lazy_dir {
+        for (idx, lazy) in self.meta.lazy_dir.iter().enumerate() {
+            if lazy.kind == LazyIndexKind::ChunkRowHeader {
+                if let Some(inline) = self.meta.inline_lazy.get(&idx) {
+                    if inline.len() != lazy.len as usize {
+                        return Err(FormatError::Corrupt {
+                            reason: "cr01 inline header length mismatch",
+                        });
+                    }
+                    if crc32c::crc32c(inline) != lazy.crc32c {
+                        return Err(FormatError::ChecksumMismatch {
+                            context: "inline cr01 header",
+                        });
+                    }
+                }
+                continue;
+            }
             let end = lazy.offset.checked_add(u64::from(lazy.len)).ok_or(
                 FormatError::BoundsExceeded {
                     reason: "lazy index end overflow",
@@ -1669,7 +1873,6 @@ impl CetraReader {
             let rg_batches = match mode {
                 CoalesceMode::Point => self.scan_rg_point(
                     rg_idx,
-                    rg,
                     &surviving_mbs,
                     &proj_indices,
                     &proj_schema,
@@ -2331,8 +2534,11 @@ impl CetraReader {
                     reserve_batches(&rg_batches, res.as_deref_mut())?;
                     out_batches.append(&mut rg_batches);
                 } else {
-                    let mut wave_ext_chunks =
-                        self.resolve_external_pack_chunks(merged_ext_by_pack, read_threads)?;
+                    let mut wave_ext_chunks = self.resolve_external_pack_chunks(
+                        merged_ext_by_pack,
+                        read_threads,
+                        PackCoalesceMode::Point,
+                    )?;
                     for prep in prepared {
                         let mut rg_batches = materialize_prepared_rg(
                             prep,
@@ -2369,8 +2575,11 @@ impl CetraReader {
                     }
                     let taken_ext = std::mem::take(ext);
                     let (ext_c, ext_f) = self.measure_external_pack_bytes(&taken_ext)?;
-                    let mut ext_chunks =
-                        self.resolve_external_pack_chunks(taken_ext, read_threads)?;
+                    let mut ext_chunks = self.resolve_external_pack_chunks(
+                        taken_ext,
+                        read_threads,
+                        PackCoalesceMode::Point,
+                    )?;
                     *l0_c = 0;
                     *l0_f = 0;
                     for prep in rgs.drain(..) {
@@ -2449,6 +2658,7 @@ impl CetraReader {
                                 &empty_pre,
                                 &block_reader,
                                 read_threads,
+                                PackCoalesceMode::Point,
                             )?;
                             let take_mbs = wave_mbs
                                 .into_iter()
@@ -2824,6 +3034,7 @@ impl CetraReader {
                     &empty_pre,
                     &block_reader,
                     read_threads,
+                    PackCoalesceMode::Scan,
                 )?;
                 for batch in rg_batches {
                     if !batch.is_empty() {
@@ -3054,7 +3265,12 @@ impl CetraReader {
                 && time_col_idx.is_none()
                 && lookups.is_empty()
                 && p1_wave.iter().any(|item| {
-                    subs.iter().any(|cl| {
+                    !rg_has_hint_pruned_external_sub_clause(
+                        &self.meta,
+                        item.rg_idx,
+                        &item.surviving_mbs,
+                        subs,
+                    ) && subs.iter().any(|cl| {
                         cl.iter().any(|t| {
                             self.meta.col_dir[t.phys_col].locality_group
                                 == LocalityGroup::ExternalPayload
@@ -3242,6 +3458,7 @@ impl CetraReader {
                         &wave_retained_map,
                         &p2_reader,
                         read_threads,
+                        PackCoalesceMode::Scan,
                     )?;
                     for batch in rg_batches {
                         if !batch.is_empty() {
@@ -3259,7 +3476,6 @@ impl CetraReader {
     fn scan_rg_point(
         &self,
         rg_idx: usize,
-        rg: &RowGroupEntry,
         surviving_mbs: &[usize],
         proj_indices: &[usize],
         proj_schema: &Arc<FormatSchema>,
@@ -3293,88 +3509,14 @@ impl CetraReader {
             subs,
         ));
 
-        // Single tightest contiguous RG byte range fetch covering only needed blocks!
-        let mut need_l0_payload = false;
-        let mut min_off = u64::MAX;
-        let mut max_end = 0u64;
-        for &pidx in plan.all_phys_cols() {
-            if self.meta.col_dir[pidx].locality_group == LocalityGroup::ExternalPayload
-                && rg.l0_payload_len > 0
-            {
-                need_l0_payload = true;
-            }
-            let blks = self.meta.rg_blocks(pidx, rg_idx);
-            let is_map = self
-                .meta
-                .schema_meta
-                .schema
-                .fields()
-                .get(pidx)
-                .is_some_and(|f| f.data_type.is_map_utf8());
-            let in_phase1 = plan.phase1_phys_cols.contains(&pidx);
-            for &mb_idx in surviving_mbs {
-                if !in_phase1 && plan.phase2_skip_subcols.contains(&(mb_idx, pidx)) {
-                    continue;
-                }
-                if is_map
-                    && plan.phase2_map_fast_path.contains(&(mb_idx, pidx))
-                    && (!in_phase1 || plan.phase1_map_fast_path.contains(&(mb_idx, pidx)))
-                {
-                    continue;
-                }
-                let blk = &blks[mb_idx];
-                if blk.stored_len > 0 {
-                    let total = (BLOCK_FRAME_HEADER_LEN as u64)
-                        .checked_add(u64::from(blk.stored_len))
-                        .ok_or(FormatError::BoundsExceeded {
-                            reason: "point block length overflow",
-                        })?;
-                    let end = blk
-                        .offset
-                        .checked_add(total)
-                        .ok_or(FormatError::BoundsExceeded {
-                            reason: "point block end overflow",
-                        })?;
-                    min_off = min_off.min(blk.offset);
-                    max_end = max_end.max(end);
-                }
-            }
-        }
-
-        // Load only lazy dicts actually referenced by Encoding::Dict blocks in surviving MBs.
-        let dict_cols: Vec<usize> = plan
-            .all_phys_cols()
-            .copied()
-            .filter(|&pidx| {
-                (self.meta.col_dir[pidx].col_flags & COL_FLAG_HAS_FILE_DICT) != 0
-                    && surviving_mbs
-                        .iter()
-                        .any(|&mb| self.meta.rg_blocks(pidx, rg_idx)[mb].encoding == Encoding::Dict)
-            })
-            .collect();
-
-        if need_l0_payload {
-            let l0_end = rg
-                .l0_payload_offset
-                .checked_add(u64::from(rg.l0_payload_len))
-                .ok_or(FormatError::BoundsExceeded {
-                    reason: "point RG l0_payload end overflow",
-                })?;
-            min_off = min_off.min(rg.l0_payload_offset);
-            max_end = max_end.max(l0_end);
-        }
-
-        let (range_start, range_end) = if max_end > min_off {
-            (min_off, max_end)
-        } else {
-            (0u64, 0u64)
-        };
-        let expected_range_len =
-            range_end
-                .checked_sub(range_start)
-                .ok_or(FormatError::Corrupt {
-                    reason: "invalid Point RG byte range",
-                })?;
+        let point_plan = plan_point_rg(
+            &self.meta,
+            rg_idx,
+            surviving_mbs,
+            &plan,
+            self.reader.is_remote(),
+            self.retained_tail_start,
+        )?;
 
         let has_non_null_payload_proj = proj_payload_cols.iter().any(|&cidx| {
             surviving_mbs
@@ -3383,63 +3525,25 @@ impl CetraReader {
         });
         let eligible_for_pack_prefetch = !lookups.is_empty() && has_non_null_payload_proj;
 
-        let rg_slice =
-            if range_end > range_start {
-                let fetched = self.fetch_blocks_and_lazy_maybe_prefetch_packs(
-                    &[(range_start, range_end)],
-                    &[],
-                    &[],
-                    &dict_cols,
-                    eligible_for_pack_prefetch,
-                )?;
-                let bytes = fetched.get(&(range_start, range_end)).cloned().ok_or(
-                    FormatError::Corrupt {
-                        reason: "missing Point RG range",
-                    },
-                )?;
-                if bytes.len() as u64 != expected_range_len {
-                    return Err(FormatError::Corrupt {
-                        reason: "short read on Point RG range",
-                    });
-                }
-                bytes
-            } else {
-                if !dict_cols.is_empty() {
-                    self.ensure_dicts_loaded(&dict_cols)?;
-                }
-                Bytes::new()
-            };
+        let point_span_pairs: Vec<(u64, u64)> =
+            point_plan.spans.iter().map(|r| (r.start, r.end)).collect();
+        let fetched = if !point_span_pairs.is_empty() {
+            self.fetch_blocks_and_lazy_maybe_prefetch_packs(
+                &point_span_pairs,
+                &[],
+                &[],
+                &point_plan.dict_cols,
+                eligible_for_pack_prefetch,
+            )?
+        } else {
+            if !point_plan.dict_cols.is_empty() {
+                self.ensure_dicts_loaded(&point_plan.dict_cols)?;
+            }
+            HashMap::new()
+        };
         self.refresh_dict_sub_bitmaps(subs, dict_sub_bitmaps);
 
-        let l0_parsed = if need_l0_payload && rg.l0_payload_len > 0 {
-            let rel_start = rg
-                .l0_payload_offset
-                .checked_sub(range_start)
-                .and_then(|v| usize::try_from(v).ok())
-                .ok_or(FormatError::Corrupt {
-                    reason: "L0 payload offset before Point RG range",
-                })?;
-            let rel_end = rel_start.checked_add(rg.l0_payload_len as usize).ok_or(
-                FormatError::BoundsExceeded {
-                    reason: "L0 payload end overflows usize",
-                },
-            )?;
-            if rel_start > rel_end || rel_end > rg_slice.len() {
-                return Err(FormatError::Corrupt {
-                    reason: "L0 payload slice out of Point RG range",
-                });
-            }
-            Some(Arc::new(ParsedL0Payload::parse(
-                rg_slice.slice(rel_start..rel_end),
-            )?))
-        } else {
-            None
-        };
-
-        let block_reader = BlockCacheReader::Slice {
-            base_offset: range_start,
-            bytes: rg_slice,
-        };
+        let (block_reader, l0_parsed) = build_point_block_reader_and_l0(&point_plan, &fetched)?;
 
         let retained = RetainedPackChunks::default();
         let active_mbs = self.eval_phase1_mbs(
@@ -3480,6 +3584,7 @@ impl CetraReader {
             &retained_chunks,
             &block_reader,
             read_threads,
+            PackCoalesceMode::Point,
         )
     }
 
@@ -3607,6 +3712,7 @@ impl CetraReader {
             && filter_exprs.is_empty()
             && time_col_idx.is_none()
             && lookups.is_empty()
+            && !rg_has_hint_pruned_external_sub_clause(&self.meta, rg_idx, surviving_mbs, subs)
             && subs.iter().any(|cl| {
                 cl.iter().any(|t| {
                     self.meta.col_dir[t.phys_col].locality_group == LocalityGroup::ExternalPayload
@@ -3720,6 +3826,7 @@ impl CetraReader {
             &retained_chunks,
             &p2_reader,
             read_threads,
+            PackCoalesceMode::Scan,
         )
     }
 

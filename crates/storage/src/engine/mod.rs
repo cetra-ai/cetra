@@ -1806,6 +1806,9 @@ mod tests {
                 location: &ObjectPath,
                 options: GetOptions,
             ) -> object_store::Result<GetResult> {
+                if !options.head && options.range.is_some() && self.hang.load(Ordering::Relaxed) {
+                    futures::future::pending::<()>().await;
+                }
                 self.inner.get_opts(location, options).await
             }
 
@@ -2313,8 +2316,19 @@ mod tests {
                     location: &ObjectPath,
                     options: GetOptions,
                 ) -> object_store::Result<GetResult> {
+                    if !options.head
+                        && let Some(object_store::GetRange::Bounded(ref range)) = options.range
+                    {
+                        self.reads
+                            .lock()
+                            .unwrap()
+                            .entry(location.to_string())
+                            .or_default()
+                            .push(range.clone());
+                    }
                     self.inner.get_opts(location, options).await
                 }
+
                 async fn get_ranges(
                     &self,
                     location: &ObjectPath,

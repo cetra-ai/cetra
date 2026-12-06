@@ -1391,9 +1391,15 @@ impl CetraReader {
             })
             .collect();
 
-        let shared_p1 =
-            self.plan_shared_top_k_p1_wave(&candidates, &prebuilt_plans, spec, has_payload_sub)?;
-        let (shared_remote_p1_cache, in_shared_p1) = match shared_p1 {
+        let shared_p1 = self.plan_shared_top_k_p1_wave(
+            &candidates,
+            &prebuilt_plans,
+            spec,
+            has_payload_sub,
+            0,
+            effective_k,
+        )?;
+        let (mut shared_remote_p1_cache, mut in_shared_p1) = match shared_p1 {
             Some(plan) => {
                 if cancel.is_some_and(|c| c.is_cancelled()) {
                     return Err(FormatError::Cancelled);
@@ -1411,12 +1417,13 @@ impl CetraReader {
             None => (None, Vec::new()),
         };
 
-        for (ci, (mut cand, plan)) in candidates.into_iter().zip(prebuilt_plans).enumerate() {
+        for (ci, (cand, plan)) in candidates.iter().zip(prebuilt_plans.iter()).enumerate() {
             if cancel.is_some_and(|c| c.is_cancelled()) {
                 return Err(FormatError::Cancelled);
             }
             let order_blks = self.meta.rg_blocks(order_col, cand.rg_idx);
-            cand.surviving_mbs.retain(|&mb_idx| {
+            let mut surviving_mbs = cand.surviving_mbs.clone();
+            surviving_mbs.retain(|&mb_idx| {
                 !block_pruned_by_heap(
                     &order_blks[mb_idx],
                     order_dt,
@@ -1425,7 +1432,7 @@ impl CetraReader {
                     &heap,
                 )
             });
-            if cand.surviving_mbs.is_empty() {
+            if surviving_mbs.is_empty() {
                 continue;
             }
 
@@ -1443,49 +1450,78 @@ impl CetraReader {
             {
                 Arc::clone(shared)
             } else {
-                // Fetch ONLY Phase-1 filter columns + `order_col` (never wide Phase-2 columns).
-                let mut p1_ranges: Vec<(u64, u64)> = Vec::new();
-                let mut dict_cols: Vec<usize> = Vec::new();
-                for &pidx in plan.all_phys_cols() {
-                    let blks = self.meta.rg_blocks(pidx, cand.rg_idx);
-                    if (self.meta.col_dir[pidx].col_flags & COL_FLAG_HAS_FILE_DICT) != 0
-                        && cand
-                            .surviving_mbs
-                            .iter()
-                            .any(|&mb| blks[mb].encoding == Encoding::Dict)
-                    {
-                        dict_cols.push(pidx);
-                    }
-                    for &mb_idx in &cand.surviving_mbs {
-                        let blk = &blks[mb_idx];
-                        if blk.stored_len > 0 {
-                            let total = (BLOCK_FRAME_HEADER_LEN as u64)
-                                .checked_add(u64::from(blk.stored_len))
-                                .ok_or(FormatError::BoundsExceeded {
-                                    reason: "top_k phase1 block length overflow",
-                                })?;
-                            let end = blk.offset.checked_add(total).ok_or(
-                                FormatError::BoundsExceeded {
-                                    reason: "top_k phase1 block end overflow",
-                                },
-                            )?;
-                            p1_ranges.push((blk.offset, end));
+                let rebatched = if self.reader.is_remote()
+                    && heap.len() < effective_k
+                    && ci + 1 < candidates.len()
+                    && let Some(next_plan) = self.plan_shared_top_k_p1_wave(
+                        &candidates,
+                        &prebuilt_plans,
+                        spec,
+                        has_payload_sub,
+                        ci,
+                        effective_k - heap.len(),
+                    )? {
+                    let cache = self.fetch_blocks_and_lazy_maybe_prefetch_packs(
+                        &next_plan.ranges,
+                        &[],
+                        &[],
+                        &next_plan.dict_cols,
+                        false,
+                    )?;
+                    self.refresh_dict_sub_bitmaps(subs, dict_sub_bitmaps);
+                    let shared = Arc::new(cache);
+                    shared_remote_p1_cache = Some(Arc::clone(&shared));
+                    in_shared_p1 = next_plan.in_shared_p1;
+                    Some(shared)
+                } else {
+                    None
+                };
+                if let Some(shared) = rebatched {
+                    shared
+                } else {
+                    // Fetch ONLY Phase-1 filter columns + `order_col` (never wide Phase-2 columns).
+                    let mut p1_ranges: Vec<(u64, u64)> = Vec::new();
+                    let mut dict_cols: Vec<usize> = Vec::new();
+                    for &pidx in plan.all_phys_cols() {
+                        let blks = self.meta.rg_blocks(pidx, cand.rg_idx);
+                        if (self.meta.col_dir[pidx].col_flags & COL_FLAG_HAS_FILE_DICT) != 0
+                            && surviving_mbs
+                                .iter()
+                                .any(|&mb| blks[mb].encoding == Encoding::Dict)
+                        {
+                            dict_cols.push(pidx);
+                        }
+                        for &mb_idx in &surviving_mbs {
+                            let blk = &blks[mb_idx];
+                            if blk.stored_len > 0 {
+                                let total = (BLOCK_FRAME_HEADER_LEN as u64)
+                                    .checked_add(u64::from(blk.stored_len))
+                                    .ok_or(FormatError::BoundsExceeded {
+                                        reason: "top_k phase1 block length overflow",
+                                    })?;
+                                let end = blk.offset.checked_add(total).ok_or(
+                                    FormatError::BoundsExceeded {
+                                        reason: "top_k phase1 block end overflow",
+                                    },
+                                )?;
+                                p1_ranges.push((blk.offset, end));
+                            }
                         }
                     }
-                }
-                if p1_l0_needed {
-                    p1_ranges.push((rg.l0_payload_offset, p1_l0_end));
-                }
+                    if p1_l0_needed {
+                        p1_ranges.push((rg.l0_payload_offset, p1_l0_end));
+                    }
 
-                let cache = Arc::new(self.fetch_blocks_and_lazy_maybe_prefetch_packs(
-                    &p1_ranges,
-                    &[],
-                    &[],
-                    &dict_cols,
-                    false,
-                )?);
-                self.refresh_dict_sub_bitmaps(subs, dict_sub_bitmaps);
-                cache
+                    let cache = Arc::new(self.fetch_blocks_and_lazy_maybe_prefetch_packs(
+                        &p1_ranges,
+                        &[],
+                        &[],
+                        &dict_cols,
+                        false,
+                    )?);
+                    self.refresh_dict_sub_bitmaps(subs, dict_sub_bitmaps);
+                    cache
+                }
             };
 
             let l0_parsed = if p1_l0_needed {
@@ -1505,8 +1541,8 @@ impl CetraReader {
             let retained = RetainedPackChunks::default();
             let active_mbs = self.eval_phase1_mbs(
                 cand.rg_idx,
-                &cand.surviving_mbs,
-                &plan,
+                &surviving_mbs,
+                plan,
                 &p1_proj,
                 &[],
                 time_col_idx,
@@ -1761,29 +1797,57 @@ impl CetraReader {
         Ok(candidates)
     }
 
-    /// Pure planning half of the shared Phase-1 wave: `None` when the wave does not apply (fewer than
-    /// two overlapping candidates, or the total exceeds the cap). The caller performs the single
-    /// `fetch_blocks_and_lazy_maybe_prefetch_packs` read and the dict-bitmap refresh.
+    /// Pure planning half of a shared Phase-1 wave starting at candidate `start_ci`.
+    /// Anchors on the first candidate index `anchor_ci >= start_ci` whose cumulative surviving
+    /// rows reach `remaining_to_fill.max(1)` (or the last candidate if fewer rows remain), computes
+    /// the worst `worst_bound` across `start_ci..=anchor_ci`, marks `start_ci..=anchor_ci` plus
+    /// every subsequent candidate overlapping that `anchor_worst`, and greedily includes the
+    /// longest prefix fitting within `max_coalesce_bytes`.
+    /// Returns `Ok(None)` when fewer than 2 candidates fit.
     pub(crate) fn plan_shared_top_k_p1_wave(
         &self,
         candidates: &[TopKOrderedRg],
         prebuilt_plans: &[Arc<super::plan::RgIoPlan>],
         spec: TopKSpec,
         has_payload_sub: bool,
+        start_ci: usize,
+        remaining_to_fill: usize,
     ) -> Result<Option<SharedTopKP1Plan>, FormatError> {
         if candidates.len() != prebuilt_plans.len() {
             return Err(FormatError::Corrupt {
                 reason: "top_k prebuilt plans and candidates differ in count",
             });
         }
-        if candidates.len() < 2 {
+        if start_ci.saturating_add(1) >= candidates.len() {
             return Ok(None);
         }
-        let anchor_worst = candidates[0].worst_bound;
-        let mut in_shared = vec![false; candidates.len()];
-        let mut coalesced_count = 0usize;
-        for (ci, cand) in candidates.iter().enumerate() {
-            let overlaps_anchor = ci == 0
+
+        let target_rows = remaining_to_fill.max(1);
+        let mut cum_rows = 0usize;
+        let mut anchor_ci = candidates.len() - 1;
+        for (ci, cand) in candidates.iter().enumerate().skip(start_ci) {
+            let blks = self.meta.rg_blocks(0, cand.rg_idx);
+            for &mb in &cand.surviving_mbs {
+                cum_rows = cum_rows.saturating_add(blks[mb].row_count as usize);
+            }
+            if cum_rows >= target_rows {
+                anchor_ci = ci;
+                break;
+            }
+        }
+
+        let mut anchor_worst = candidates[start_ci].worst_bound;
+        for cand in &candidates[start_ci + 1..=anchor_ci] {
+            anchor_worst = match (anchor_worst, cand.worst_bound) {
+                (Some(a), Some(b)) => Some(if spec.descending { a.min(b) } else { a.max(b) }),
+                _ => None,
+            };
+        }
+
+        let mut wanted = vec![false; candidates.len()];
+        let mut wanted_count = 0usize;
+        for (ci, cand) in candidates.iter().enumerate().skip(start_ci) {
+            let is_wanted = ci <= anchor_ci
                 || match (anchor_worst, cand.best_bound) {
                     (None, _) | (_, None) => true,
                     (Some(aw), Some(cb)) => {
@@ -1794,25 +1858,45 @@ impl CetraReader {
                         }
                     }
                 };
-            if overlaps_anchor {
-                in_shared[ci] = true;
-                coalesced_count += 1;
+            if is_wanted {
+                wanted[ci] = true;
+                wanted_count += 1;
             }
         }
-        if coalesced_count < 2 {
+        if wanted_count < 2 {
             return Ok(None);
         }
 
+        let max_coalesce_bytes = if self.reader.is_remote() {
+            IO_WAVE_MAX_BYTES
+        } else {
+            TOP_K_LOCAL_OVERLAP_COALESCE_MAX_BYTES
+        };
+
+        let mut in_shared = vec![false; candidates.len()];
+        let mut included_count = 0usize;
         let mut seen_ranges: std::collections::HashSet<(u64, u64)> =
             std::collections::HashSet::new();
         let mut all_ranges: Vec<(u64, u64)> = Vec::new();
         let mut all_dicts: Vec<usize> = Vec::new();
         let mut total_bytes: u64 = 0;
-        for (ci, (cand, plan)) in candidates.iter().zip(prebuilt_plans.iter()).enumerate() {
-            if !in_shared[ci] {
+
+        for (ci, (cand, plan)) in candidates
+            .iter()
+            .zip(prebuilt_plans.iter())
+            .enumerate()
+            .skip(start_ci)
+        {
+            if !wanted[ci] {
                 continue;
             }
             let rg = &self.meta.rg_dir[cand.rg_idx];
+            let mut cand_seen: std::collections::HashSet<(u64, u64)> =
+                std::collections::HashSet::new();
+            let mut cand_ranges: Vec<(u64, u64)> = Vec::new();
+            let mut cand_dicts: Vec<usize> = Vec::new();
+            let mut cand_bytes: u64 = 0;
+
             for &pidx in plan.all_phys_cols() {
                 let blks = self.meta.rg_blocks(pidx, cand.rg_idx);
                 if (self.meta.col_dir[pidx].col_flags & COL_FLAG_HAS_FILE_DICT) != 0
@@ -1820,8 +1904,10 @@ impl CetraReader {
                         .surviving_mbs
                         .iter()
                         .any(|&mb| blks[mb].encoding == Encoding::Dict)
+                    && !all_dicts.contains(&pidx)
+                    && !cand_dicts.contains(&pidx)
                 {
-                    all_dicts.push(pidx);
+                    cand_dicts.push(pidx);
                 }
                 for &mb_idx in &cand.surviving_mbs {
                     let blk = &blks[mb_idx];
@@ -1837,9 +1923,10 @@ impl CetraReader {
                                 .ok_or(FormatError::BoundsExceeded {
                                     reason: "top_k phase1 block end overflow",
                                 })?;
-                        if seen_ranges.insert((blk.offset, end)) {
-                            all_ranges.push((blk.offset, end));
-                            total_bytes = total_bytes.saturating_add(total);
+                        let span = (blk.offset, end);
+                        if !seen_ranges.contains(&span) && cand_seen.insert(span) {
+                            cand_ranges.push(span);
+                            cand_bytes = cand_bytes.saturating_add(total);
                         }
                     }
                 }
@@ -1851,21 +1938,37 @@ impl CetraReader {
                     .ok_or(FormatError::BoundsExceeded {
                         reason: "top_k phase1 L0 end overflow",
                     })?;
-                if seen_ranges.insert((rg.l0_payload_offset, l0_end)) {
-                    all_ranges.push((rg.l0_payload_offset, l0_end));
-                    total_bytes = total_bytes.saturating_add(u64::from(rg.l0_payload_len));
+                let span = (rg.l0_payload_offset, l0_end);
+                if !seen_ranges.contains(&span) && cand_seen.insert(span) {
+                    cand_ranges.push(span);
+                    cand_bytes = cand_bytes.saturating_add(u64::from(rg.l0_payload_len));
                 }
             }
+
+            let dict_bytes = if cand_dicts.is_empty() {
+                self.uncached_non_inline_lazy_dict_bytes(&all_dicts)
+            } else {
+                let mut tentative_dicts = Vec::with_capacity(all_dicts.len() + cand_dicts.len());
+                tentative_dicts.extend_from_slice(&all_dicts);
+                tentative_dicts.extend_from_slice(&cand_dicts);
+                self.uncached_non_inline_lazy_dict_bytes(&tentative_dicts)
+            };
+            let tentative_total = total_bytes
+                .saturating_add(cand_bytes)
+                .saturating_add(dict_bytes);
+            if tentative_total > max_coalesce_bytes {
+                break;
+            }
+
+            in_shared[ci] = true;
+            seen_ranges.extend(cand_ranges.iter().copied());
+            all_ranges.extend(cand_ranges);
+            all_dicts.extend(cand_dicts);
+            total_bytes = total_bytes.saturating_add(cand_bytes);
+            included_count += 1;
         }
 
-        let max_coalesce_bytes = if self.reader.is_remote() {
-            IO_WAVE_MAX_BYTES
-        } else {
-            TOP_K_LOCAL_OVERLAP_COALESCE_MAX_BYTES
-        };
-        let dict_bytes = self.uncached_non_inline_lazy_dict_bytes(&all_dicts);
-        let p1_total_bytes = total_bytes.saturating_add(dict_bytes);
-        if p1_total_bytes > max_coalesce_bytes {
+        if included_count < 2 {
             return Ok(None);
         }
         Ok(Some(SharedTopKP1Plan {
@@ -3454,20 +3557,330 @@ mod tests {
                 })
                 .collect();
             let shared = r
-                .plan_shared_top_k_p1_wave(&c, &plans, spec, false)
+                .plan_shared_top_k_p1_wave(&c, &plans, spec, false, 0, 10)
                 .unwrap()
                 .expect("two overlapping candidates coalesce into one wave");
             assert!(shared.in_shared_p1[0]);
             assert!(!shared.ranges.is_empty());
             assert!(
-                r.plan_shared_top_k_p1_wave(&c[..1], &plans[..1], spec, false)
+                r.plan_shared_top_k_p1_wave(&c[..1], &plans[..1], spec, false, 0, 10)
                     .unwrap()
                     .is_none()
             );
             assert!(matches!(
-                r.plan_shared_top_k_p1_wave(&c, &plans[..1], spec, false),
+                r.plan_shared_top_k_p1_wave(&c, &plans[..1], spec, false, 0, 10),
                 Err(FormatError::Corrupt { .. })
             ));
         }
+    }
+
+    #[test]
+    fn plan_shared_top_k_p1_wave_greedy_prefix_and_start_ci() {
+        use crate::reader::TimeRange;
+        use crate::reader::top_k::{TopKKey, TopKOrderedRg};
+        // 1. Greedy prefix stops cleanly at `TOP_K_LOCAL_OVERLAP_COALESCE_MAX_BYTES` (8 MiB)
+        //    on local readers (returning `Some` with the fitting prefix instead of `None`), and
+        //    respects `start_ci`.
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("ts", PhysicalType::timestamp_utc(), false),
+            FormatField::new("pad", PhysicalType::Binary, false),
+        ])
+        .unwrap();
+        let opts = WriteOptions {
+            profile: WriteProfile::L1Compact,
+            row_group_size: 64,
+            mini_block_size: 64,
+            ..WriteOptions::default()
+        };
+        let mut bytes_greedy = Vec::new();
+        let mut rng = 0x51a7_a301_cafe_babeu64;
+        {
+            let mut w = CetraWriter::new(
+                Cursor::new(&mut bytes_greedy),
+                Arc::clone(&schema),
+                opts.clone(),
+                None,
+            )
+            .unwrap();
+            for _rg in 0..4usize {
+                let mut ts_vals = Vec::with_capacity(64);
+                let mut pads = Vec::with_capacity(64);
+                for i in 0..64usize {
+                    ts_vals.push(1_000 + (i as i64) * 10);
+                    // ~3.2 MiB per RG (> 8 MiB across 3 RGs, <= 8 MiB across 2 RGs).
+                    let mut buf = make_incompressible_bytes(&mut rng, 52 * 1024);
+                    buf[0] = if i == 0 { 0x00 } else { 0xFF };
+                    pads.push(buf);
+                }
+                let pad_refs: Vec<&[u8]> = pads.iter().map(Vec::as_slice).collect();
+                let batch = DecodedBatch::try_new(
+                    Arc::clone(&schema),
+                    vec![
+                        DecodedColumn::Flat(
+                            DecodedFlatColumn::try_new(
+                                DecodedFlat::Timestamp {
+                                    values: ts_vals,
+                                    unit: crate::types::TimeUnit::Nanosecond,
+                                    tz: Some("UTC".to_owned()),
+                                },
+                                None,
+                            )
+                            .unwrap(),
+                        ),
+                        DecodedColumn::Flat(
+                            DecodedFlatColumn::try_new(
+                                DecodedFlat::Binary(
+                                    crate::column::BinaryBuffer::try_from_slices(pad_refs).unwrap(),
+                                ),
+                                None,
+                            )
+                            .unwrap(),
+                        ),
+                    ],
+                    64,
+                    Selection::All,
+                )
+                .unwrap();
+                w.write_batch(&batch).unwrap();
+            }
+            w.finish().unwrap();
+        }
+
+        let pred_pad = Predicate::new("pad", ZonePred::Ge(ZoneValue::Bytes(vec![0x80])));
+        let preds = [(1usize, &pred_pad)];
+        let spec = TopKSpec::desc(0, 10);
+
+        // Local reader: 8 MiB cap fits 2 of the 4 overlapping 3.2 MiB RGs.
+        let r_local = CetraReader::open(
+            Arc::new(SliceReader::new(bytes_greedy.clone())) as Arc<dyn crate::io::RangeReader>,
+            None,
+        )
+        .unwrap();
+        let rg_order: Vec<usize> = (0..4).collect();
+        let c_local = r_local
+            .plan_top_k_candidate_rgs(
+                spec,
+                &rg_order,
+                None,
+                &TimeRange::default(),
+                &[],
+                &[],
+                &preds,
+                &[],
+                &[],
+                &[],
+                None,
+            )
+            .unwrap();
+        assert_eq!(c_local.len(), 4);
+        let plans_local: Vec<Arc<super::super::plan::RgIoPlan>> = c_local
+            .iter()
+            .map(|cand| {
+                Arc::new(r_local.build_rg_io_plan(
+                    cand.rg_idx,
+                    &cand.surviving_mbs,
+                    &[0],
+                    &std::collections::HashMap::new(),
+                    &std::collections::HashMap::new(),
+                    None,
+                    &TimeRange::default(),
+                    &[],
+                    &preds,
+                    &[],
+                    &[],
+                ))
+            })
+            .collect();
+        assert!(plans_local[0].all_phys_cols().any(|&c| c == 1));
+
+        let p0 = r_local
+            .plan_shared_top_k_p1_wave(&c_local, &plans_local, spec, false, 0, 10)
+            .unwrap()
+            .expect("prefix of 2 RGs fits 8 MiB local cap");
+        assert_eq!(p0.in_shared_p1, vec![true, true, false, false]);
+
+        let p1 = r_local
+            .plan_shared_top_k_p1_wave(&c_local, &plans_local, spec, false, 1, 10)
+            .unwrap()
+            .expect("start_ci = 1 fits RGs 1..=2 within 8 MiB local cap");
+        assert_eq!(p1.in_shared_p1, vec![false, true, true, false]);
+
+        // Remote reader: 64 MiB cap fits all 4 RGs.
+        let r_remote = CetraReader::open(
+            Arc::new(RecordingRangeReader::new(bytes_greedy, true))
+                as Arc<dyn crate::io::RangeReader>,
+            None,
+        )
+        .unwrap();
+        let p_remote = r_remote
+            .plan_shared_top_k_p1_wave(&c_local, &plans_local, spec, false, 0, 10)
+            .unwrap()
+            .expect("remote 64 MiB cap fits all 4 RGs");
+        assert_eq!(p_remote.in_shared_p1, vec![true, true, true, true]);
+
+        // 2. Worst `worst_bound` across `start_ci..=anchor_ci` and `remaining_to_fill`.
+        let mut bytes_bounds = Vec::new();
+        {
+            let mut w = CetraWriter::new(
+                Cursor::new(&mut bytes_bounds),
+                Arc::clone(&schema),
+                opts,
+                None,
+            )
+            .unwrap();
+            // 5 RGs * 64 rows; non-monotonic `worst_bound` across RGs 0..=2.
+            let ranges = [
+                (500i64, 1_000i64), // RG 0: best=1000, worst=500
+                (800, 950),         // RG 1: best=950, worst=800
+                (200, 900),         // RG 2: best=900, worst=200 (worst across 0..=2!)
+                (100, 350),         // RG 3: best=350 (< 500 and < 800, but >= 200!)
+                (50, 150),          // RG 4: best=150 (< 200)
+            ];
+            for (lo, hi) in ranges {
+                let mut ts_vals = Vec::with_capacity(64);
+                let mut pads = Vec::with_capacity(64);
+                for i in 0..64usize {
+                    let v = if i == 0 {
+                        lo
+                    } else if i == 63 {
+                        hi
+                    } else {
+                        lo + ((hi - lo) * i as i64) / 63
+                    };
+                    ts_vals.push(v);
+                    pads.push(vec![1u8; 64]);
+                }
+                let pad_refs: Vec<&[u8]> = pads.iter().map(Vec::as_slice).collect();
+                let batch = DecodedBatch::try_new(
+                    Arc::clone(&schema),
+                    vec![
+                        DecodedColumn::Flat(
+                            DecodedFlatColumn::try_new(
+                                DecodedFlat::Timestamp {
+                                    values: ts_vals,
+                                    unit: crate::types::TimeUnit::Nanosecond,
+                                    tz: Some("UTC".to_owned()),
+                                },
+                                None,
+                            )
+                            .unwrap(),
+                        ),
+                        DecodedColumn::Flat(
+                            DecodedFlatColumn::try_new(
+                                DecodedFlat::Binary(
+                                    crate::column::BinaryBuffer::try_from_slices(pad_refs).unwrap(),
+                                ),
+                                None,
+                            )
+                            .unwrap(),
+                        ),
+                    ],
+                    64,
+                    Selection::All,
+                )
+                .unwrap();
+                w.write_batch(&batch).unwrap();
+            }
+            w.finish().unwrap();
+        }
+        let r_bounds = CetraReader::open(
+            Arc::new(RecordingRangeReader::new(bytes_bounds, true))
+                as Arc<dyn crate::io::RangeReader>,
+            None,
+        )
+        .unwrap();
+        let rg_order_5: Vec<usize> = (0..5).collect();
+        let spec_desc = TopKSpec::desc(0, 150);
+        let c_desc = r_bounds
+            .plan_top_k_candidate_rgs(
+                spec_desc,
+                &rg_order_5,
+                None,
+                &TimeRange::default(),
+                &[],
+                &[],
+                &[],
+                &[],
+                &[],
+                &[],
+                None,
+            )
+            .unwrap();
+        let plans_5: Vec<Arc<super::super::plan::RgIoPlan>> = c_desc
+            .iter()
+            .map(|cand| {
+                Arc::new(r_bounds.build_rg_io_plan(
+                    cand.rg_idx,
+                    &cand.surviving_mbs,
+                    &[0],
+                    &std::collections::HashMap::new(),
+                    &std::collections::HashMap::new(),
+                    None,
+                    &TimeRange::default(),
+                    &[],
+                    &[],
+                    &[],
+                    &[],
+                ))
+            })
+            .collect();
+        // `remaining_to_fill = 150` anchors at ci = 2 (64 + 64 + 64 = 192 >= 150).
+        // Worst `worst_bound` across 0..=2 is 200, so ci = 3 (best = 350 >= 200) is included
+        // even though 350 < 500 (ci=0's worst_bound). ci = 4 (best = 150 < 200) is excluded.
+        let p_desc = r_bounds
+            .plan_shared_top_k_p1_wave(&c_desc, &plans_5, spec_desc, false, 0, 150)
+            .unwrap()
+            .expect("anchor across 0..=2 includes ci=3 via worst worst_bound");
+        assert_eq!(p_desc.in_shared_p1, vec![true, true, true, true, false]);
+
+        // Starting at `start_ci = 1` with `remaining_to_fill = 100` anchors at ci = 2
+        // (64 + 64 = 128 >= 100); worst across 1..=2 is 200 -> `[false, true, true, true, false]`.
+        let p_desc_s1 = r_bounds
+            .plan_shared_top_k_p1_wave(&c_desc, &plans_5, spec_desc, false, 1, 100)
+            .unwrap()
+            .expect("start_ci = 1 anchors across 1..=2");
+        assert_eq!(p_desc_s1.in_shared_p1, vec![false, true, true, true, false]);
+
+        // Ascending: worst `worst_bound` is `max` across `start_ci..=anchor_ci`.
+        let asc_cands = vec![
+            TopKOrderedRg {
+                rg_idx: 4,
+                surviving_mbs: vec![0],
+                best_bound: Some(TopKKey::I64(50)),
+                worst_bound: Some(TopKKey::I64(150)),
+            },
+            TopKOrderedRg {
+                rg_idx: 3,
+                surviving_mbs: vec![0],
+                best_bound: Some(TopKKey::I64(100)),
+                worst_bound: Some(TopKKey::I64(350)),
+            },
+            TopKOrderedRg {
+                rg_idx: 2,
+                surviving_mbs: vec![0],
+                best_bound: Some(TopKKey::I64(200)),
+                worst_bound: Some(TopKKey::I64(900)),
+            },
+            TopKOrderedRg {
+                rg_idx: 0,
+                surviving_mbs: vec![0],
+                best_bound: Some(TopKKey::I64(500)),
+                worst_bound: Some(TopKKey::I64(1_000)),
+            },
+            TopKOrderedRg {
+                rg_idx: 1,
+                surviving_mbs: vec![0],
+                best_bound: Some(TopKKey::I64(950)),
+                worst_bound: Some(TopKKey::I64(990)),
+            },
+        ];
+        let spec_asc = TopKSpec::asc(0, 100);
+        // `remaining_to_fill = 100`: ci=0 (64) + ci=1 (64) = 128 >= 100 -> anchor_ci = 1.
+        // Worst across 0..=1 is max(150, 350) = 350 -> ci=2 (best=200 <= 350) overlaps; ci=3 (500) does not.
+        let p_asc = r_bounds
+            .plan_shared_top_k_p1_wave(&asc_cands, &plans_5, spec_asc, false, 0, 100)
+            .unwrap()
+            .expect("asc anchor across 0..=1 includes ci=2 via max worst_bound");
+        assert_eq!(p_asc.in_shared_p1, vec![true, true, true, false, false]);
     }
 }

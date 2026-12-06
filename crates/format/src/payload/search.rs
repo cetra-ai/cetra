@@ -15,9 +15,9 @@ use crate::bitmap::Bitmap;
 use crate::format::{ChunkLoc, MAX_ROW_PAYLOAD_BYTES, PackDecoderDict, PackPostscript};
 use crate::hooks::CancelFlag;
 use crate::payload::pack::{
-    ChunkPackReader, EdgePostingBucketPlan, EdgePostingMeta, FlatEdgeTable, PackCoalescedPlan,
-    PackToc, PostingBucketPlan, TrigramSectionData, check_chunks_budget_with_toc,
-    plan_pack_coalesced_ranges, unpack_pack_coalesced_ranges,
+    ChunkPackReader, EdgePostingBucketPlan, EdgePostingBuckets, EdgePostingMeta, FlatEdgeTable,
+    PackCoalesceMode, PackCoalescedPlan, PackToc, PostingBucketPlan, TrigramSectionData,
+    check_chunks_budget_with_toc, plan_pack_coalesced_ranges, unpack_pack_coalesced_ranges,
 };
 use crate::payload::posting::{
     BITSET_PROMOTE_MIN_IDS, BLOCK16_SHIFT, DecodedDisjointEntry, MAX_FILTER_BITSET_UNITS,
@@ -1825,7 +1825,7 @@ pub fn search_pack_chunks(
         return Ok(Vec::new());
     }
 
-    let chunk_map = pack.read_chunks(&candidate_ids)?;
+    let chunk_map = pack.read_chunks_as_bytes_with_mode(&candidate_ids, PackCoalesceMode::Scan)?;
     let mut matcher = NeedleMatcher::new(needle, case_insensitive);
     let mut matched = Vec::new();
     for cid in candidate_ids {
@@ -4917,14 +4917,12 @@ fn pack_rejects_boundary_pigeonhole_byte_splits(
     false
 }
 
-pub(crate) fn pack_rejects_boundary_pigeonhole(
-    edge_blooms: Option<&(TrigramBloom, TrigramBloom)>,
+fn pack_rejects_boundary_pigeonhole_pair(
+    tail_bloom: &TrigramBloom,
+    head_bloom: &TrigramBloom,
     needle: &[u8],
     case_insensitive: bool,
 ) -> bool {
-    let Some((tail_bloom, head_bloom)) = edge_blooms else {
-        return false;
-    };
     if !case_insensitive || needle.is_ascii() {
         return pack_rejects_boundary_pigeonhole_byte_splits(
             tail_bloom,
@@ -4984,6 +4982,17 @@ pub(crate) fn pack_rejects_boundary_pigeonhole(
         }
     }
     false
+}
+
+pub(crate) fn pack_rejects_boundary_pigeonhole(
+    edge_blooms: Option<&(TrigramBloom, TrigramBloom)>,
+    needle: &[u8],
+    case_insensitive: bool,
+) -> bool {
+    let Some((tail_bloom, head_bloom)) = edge_blooms else {
+        return false;
+    };
+    pack_rejects_boundary_pigeonhole_pair(tail_bloom, head_bloom, needle, case_insensitive)
 }
 
 #[inline]
@@ -5516,6 +5525,47 @@ fn trigram_section_short_circuits_all(
     split_short_needle_windows(needle, case_insensitive)
         .into_iter()
         .any(|w| trigram_section_short_circuits_all_short(ps, ts, w, case_insensitive))
+}
+
+fn pack_hint_short_circuits_all_short(
+    bloom: &TrigramBloom,
+    has_edges: bool,
+    needle: &[u8],
+    case_insensitive: bool,
+) -> bool {
+    if has_edges && !pack_rejects_boundary_pigeonhole_pair(bloom, bloom, needle, case_insensitive) {
+        return false;
+    }
+    let probes = extract_needle_trigram_probes(needle, case_insensitive);
+    !probes.is_empty() && !probes.may_match(bloom)
+}
+
+/// Returns `true` iff the compact pack trigram filter in `hint` mathematically proves that
+/// NO chunk (and no cross-chunk boundary when `hint.has_edges`) in the pack can contain
+/// `needle`. Zero false negatives.
+pub(crate) fn pack_hint_short_circuits_all(
+    hint: &crate::format::ExternalPackHint,
+    needle: &[u8],
+    case_insensitive: bool,
+) -> bool {
+    if hint.ts03_len == 0 || needle.len() < 3 {
+        return false;
+    }
+    let Some(ref bloom) = hint.compact_trigram_bloom else {
+        return false;
+    };
+    if !hint.has_edges {
+        return pack_hint_short_circuits_all_short(bloom, false, needle, case_insensitive);
+    }
+    if needle.len() < 5 {
+        return false;
+    }
+    if max_haystack_match_bytes(needle, case_insensitive) <= MAX_EDGE_NEEDLE_LEN {
+        return pack_hint_short_circuits_all_short(bloom, true, needle, case_insensitive);
+    }
+    split_short_needle_windows(needle, case_insensitive)
+        .into_iter()
+        .any(|w| pack_hint_short_circuits_all_short(bloom, true, w, case_insensitive))
 }
 
 pub(crate) fn pack_short_circuits_all(
@@ -7609,7 +7659,8 @@ impl PendingPackWave {
             return Ok(PackWaveStart::Ready(Vec::new()));
         }
         if coalesce_remote && ranges.len() > 1 {
-            let plan = plan_pack_coalesced_ranges(&ranges, retained_tail_start)?;
+            let plan =
+                plan_pack_coalesced_ranges(&ranges, retained_tail_start, PackCoalesceMode::Scan)?;
             if plan.spans.is_empty() {
                 let out = unpack_pack_coalesced_ranges(&ranges, &plan, Vec::new())?;
                 return Ok(PackWaveStart::Ready(out));
@@ -7688,11 +7739,90 @@ struct BoundarySplits {
     split_plans: Vec<(BoundarySidePlan, BoundarySidePlan)>,
 }
 
+/// Maximum `FlatEdgeTable` stored size (`256 KiB`) piggybacked onto a remote short-needle
+/// `Cr01Stage::Frames` wave when `EB01` produced non-empty boundary candidates.
+const CR01_PIGGYBACK_EDGE_TABLE_MAX_BYTES: u64 = 256 * 1024;
+
 /// One `EB01` boundary evaluation: its splits and the sorted, deduplicated tail and head bucket ids.
 struct Eb01Bids {
     splits: BoundarySplits,
     tail_bids: Vec<u16>,
     head_bids: Vec<u16>,
+}
+
+/// Optional `EB01` bucket fetch fused into the same pack wave as `PB02`.
+struct FusedEb01Fetch {
+    plan: EdgePostingBucketPlan,
+    bids: Eb01Bids,
+    /// Number of ranges appended after `PB02`'s `plan.missing.len()` ranges.
+    range_count: usize,
+}
+
+/// Plans an optional `EB01` bucket fetch to fuse into the same pack wave as `PB02`.
+fn plan_fused_eb01_fetch(
+    pack: &ChunkPackReader,
+    ts: &TrigramSectionData,
+    needle: &[u8],
+    case_insensitive: bool,
+    parallel_local: bool,
+    ranges: &mut Vec<Range<u64>>,
+) -> Result<Option<FusedEb01Fetch>, FormatError> {
+    let Some(ref ep) = ts.edge_posting else {
+        return Ok(None);
+    };
+    let EdgePostingBoundaryPlan::NeedBuckets {
+        probe_splits,
+        split_plans,
+        tail_bids,
+        head_bids,
+    } = plan_edge_posting_boundary(
+        pack.postscript(),
+        ts,
+        ep,
+        needle,
+        case_insensitive,
+        parallel_local,
+    )
+    else {
+        return Ok(None);
+    };
+    if tail_bids.is_empty() && head_bids.is_empty() {
+        return Ok(None);
+    }
+    let eb_plan = pack.plan_edge_posting_bucket_ranges(ts, &tail_bids, &head_bids)?;
+    if eb_plan.missing.is_empty() {
+        return Ok(None);
+    }
+    let range_count = eb_plan.missing.len();
+    ranges.extend(eb_plan.missing.iter().map(|m| m.range.clone()));
+    Ok(Some(FusedEb01Fetch {
+        plan: eb_plan,
+        bids: Eb01Bids {
+            splits: BoundarySplits {
+                probe_splits,
+                split_plans,
+            },
+            tail_bids,
+            head_bids,
+        },
+        range_count,
+    }))
+}
+
+/// Splits off and installs the trailing `EB01` bucket bytes from a fused `PB02+EB01` wave.
+fn install_fused_eb01_from_wave(
+    pack: &ChunkPackReader,
+    bufs: &mut Vec<Bytes>,
+    eb: FusedEb01Fetch,
+) -> Result<(Eb01Bids, EdgePostingBuckets), FormatError> {
+    if bufs.len() < eb.range_count {
+        return Err(FormatError::Corrupt {
+            reason: "fused PB02+EB01 wave short buffer count",
+        });
+    }
+    let eb_bufs = bufs.split_off(bufs.len() - eb.range_count);
+    let eb_buckets = pack.install_edge_posting_buckets(eb.plan, eb_bufs)?;
+    Ok((eb.bids, eb_buckets))
 }
 
 /// `PB02` buckets awaited for the main probes of the short needle or the long window.
@@ -7701,6 +7831,7 @@ struct PostingWait {
     bids: Vec<u16>,
     exact: Vec<u32>,
     disj: Vec<TrigramAlt>,
+    fused_eb01: Option<FusedEb01Fetch>,
 }
 
 /// `EB01` buckets awaited for a boundary evaluation.
@@ -7729,11 +7860,12 @@ struct MainPb02Wait {
     all_bids: Vec<u16>,
 }
 
-/// Frame groups awaiting their frames (and any trailing dictionary).
+/// Frame groups awaiting their frames (and any trailing dictionary or piggybacked edge table).
 struct FramesWait {
     frame_groups: Vec<(u32, Vec<u32>)>,
     dict: Option<Arc<PackDecoderDict>>,
     has_trailing_dict: bool,
+    has_trailing_edge_table: bool,
 }
 
 /// Where the stepper resumes. Waves are awaited from `Working` stages; `Resume` variants consume the
@@ -7743,12 +7875,12 @@ enum Cr01Stage {
     Start,
     /// Resume: install the `TS03` bytes.
     Trigram,
-    /// `TS03` is cached: choose the needle or window, its probes, and the main `PB02` wave.
+    /// `TS03` is cached: choose the needle or window, check `tiny_middle` on long needles, then plan postings.
     AfterTrigram,
-    /// Resume: decode the main `PB02` buckets into the surviving chunk ids.
+    /// `TS03` and `tiny_middle` passed: plan the main `PB02` (and optional fused `EB01`) wave.
+    PlanPostings,
+    /// Resume: decode the main `PB02` (and optional fused `EB01`) buckets into the surviving chunk ids.
     Posting(Box<PostingWait>),
-    /// The surviving chunk ids are known: the long-needle tiny-middle check, then the boundary.
-    AfterSurviving,
     /// Resume: install the `FlatEdgeTable` for the tiny-middle check.
     TinyEdgeTable,
     /// Resolve the boundary plan: `EB01` first, then the main `PB02` filter.
@@ -7763,7 +7895,7 @@ enum Cr01Stage {
     MainPb02(Box<MainPb02Wait>),
     /// Prepare the frame groups of the surviving chunks, then their frame wave.
     Frames,
-    /// Resume: install any trailing dictionary, scan the frames, and finish the plan.
+    /// Resume: install any trailing dictionary and/or piggybacked `FlatEdgeTable`, scan the frames, and finish the plan.
     FramesResume(Box<FramesWait>),
 }
 
@@ -7810,6 +7942,7 @@ pub(crate) struct Cr01PackPlanStepper {
     /// Chunk ids that survive the main `PB02` probes of `active`.
     surviving: Vec<u32>,
     boundary: Option<Cr01BoundaryPlan>,
+    precomputed_eb01: Option<(Eb01Bids, EdgePostingBuckets)>,
     state: Cr01State,
 }
 
@@ -7851,6 +7984,7 @@ impl Cr01PackPlanStepper {
             long: false,
             surviving: Vec::new(),
             boundary: None,
+            precomputed_eb01: None,
             state: Cr01State::Working(Cr01Stage::Start),
         }
     }
@@ -7962,7 +8096,7 @@ impl Cr01PackPlanStepper {
         ) {
             Some(cids) => {
                 self.surviving = cids;
-                Ok(Cr01Flow::Next(Cr01Stage::AfterSurviving))
+                Ok(Cr01Flow::Next(Cr01Stage::Boundary))
             }
             None => Ok(Cr01Flow::Done(None)),
         }
@@ -8002,10 +8136,7 @@ impl Cr01PackPlanStepper {
             }
             Cr01Stage::AfterTrigram => {
                 let ts = pack.trigram_section_cached()?;
-                let Some(meta) = ts.posting_meta.as_ref() else {
-                    return Ok(Cr01Flow::Done(None));
-                };
-                if !ts.unindexed_frames.is_empty() {
+                if ts.posting_meta.is_none() || !ts.unindexed_frames.is_empty() {
                     return Ok(Cr01Flow::Done(None));
                 }
                 let long = max_haystack_match_bytes(&self.needle, ci) > MAX_EDGE_NEEDLE_LEN;
@@ -8023,9 +8154,39 @@ impl Cr01PackPlanStepper {
                 }
                 self.long = long;
                 self.active = active;
+                if !self.long {
+                    return Ok(Cr01Flow::Next(Cr01Stage::PlanPostings));
+                }
+                let no_edges = pack.postscript().edge_table_len == 0;
+                let w_max_match = max_haystack_match_bytes(&self.active, ci);
+                match tiny_middle_sound_without_edge_table(
+                    ts,
+                    no_edges,
+                    pack.toc().min_chunk_raw_len as usize,
+                    w_max_match,
+                ) {
+                    Some(true) => Ok(Cr01Flow::Next(Cr01Stage::PlanPostings)),
+                    Some(false) => Ok(Cr01Flow::Done(None)),
+                    None => match pack.plan_edge_table_range()? {
+                        Some(range) => self.wait(vec![range], Cr01Stage::TinyEdgeTable),
+                        None => {
+                            let et = pack.install_edge_table(None)?;
+                            if et.min_middle_chunk_raw_len() as usize >= w_max_match {
+                                Ok(Cr01Flow::Next(Cr01Stage::PlanPostings))
+                            } else {
+                                Ok(Cr01Flow::Done(None))
+                            }
+                        }
+                    },
+                }
+            }
+            Cr01Stage::PlanPostings => {
+                let ts = pack.trigram_section_cached()?;
+                let meta = posting_meta_of(ts)?;
+                let probes = extract_needle_trigram_probes(&self.active, ci);
                 if pack_bloom_rejects_probes(ts, &probes) {
                     self.surviving = Vec::new();
-                    return Ok(Cr01Flow::Next(Cr01Stage::AfterSurviving));
+                    return Ok(Cr01Flow::Next(Cr01Stage::Boundary));
                 }
                 let max_probes = if pack.supports_parallel_local_reads() {
                     MAX_LOCAL_POSTING_PROBES
@@ -8067,7 +8228,28 @@ impl Cr01PackPlanStepper {
                     )?;
                     return self.set_surviving(pack, meta, &inter);
                 }
-                let ranges = plan.missing.iter().map(|m| m.range.clone()).collect();
+                let mut ranges: Vec<Range<u64>> =
+                    plan.missing.iter().map(|m| m.range.clone()).collect();
+                let no_edges = pack.postscript().edge_table_len == 0;
+                let skip_boundary = no_edges
+                    || (self.active.len() >= 5
+                        && pack_rejects_boundary_pigeonhole(
+                            ts.edge_blooms.as_ref(),
+                            &self.active,
+                            ci,
+                        ));
+                let fused_eb01 = if skip_boundary {
+                    None
+                } else {
+                    plan_fused_eb01_fetch(
+                        pack,
+                        ts,
+                        &self.active,
+                        ci,
+                        pack.supports_parallel_local_reads(),
+                        &mut ranges,
+                    )?
+                };
                 self.wait(
                     ranges,
                     Cr01Stage::Posting(Box::new(PostingWait {
@@ -8075,6 +8257,7 @@ impl Cr01PackPlanStepper {
                         bids,
                         exact,
                         disj,
+                        fused_eb01,
                     })),
                 )
             }
@@ -8084,55 +8267,39 @@ impl Cr01PackPlanStepper {
                     bids,
                     exact,
                     disj,
+                    fused_eb01,
                 } = *w;
-                let bufs = take_wave_input(input)?;
+                let mut bufs = take_wave_input(input)?;
                 let ts = pack.trigram_section_cached()?;
                 let meta = posting_meta_of(ts)?;
+                if let Some(eb) = fused_eb01 {
+                    // Install and cache EB01 buckets before `set_surviving` so cap bailouts keep them cached.
+                    self.precomputed_eb01 =
+                        Some(install_fused_eb01_from_wave(pack, &mut bufs, eb)?);
+                }
                 let buckets = pack.install_posting_buckets(plan, bufs)?;
                 let inter =
                     intersect_from_bucket_slice(pack.toc(), meta, &bids, &buckets, &exact, &disj)?;
                 self.set_surviving(pack, meta, &inter)
-            }
-            Cr01Stage::AfterSurviving => {
-                if !self.long {
-                    return Ok(Cr01Flow::Next(Cr01Stage::Boundary));
-                }
-                let ts = pack.trigram_section_cached()?;
-                let no_edges = pack.postscript().edge_table_len == 0;
-                let w_max_match = max_haystack_match_bytes(&self.active, ci);
-                match tiny_middle_sound_without_edge_table(
-                    ts,
-                    no_edges,
-                    pack.toc().min_chunk_raw_len as usize,
-                    w_max_match,
-                ) {
-                    Some(true) => Ok(Cr01Flow::Next(Cr01Stage::Boundary)),
-                    Some(false) => Ok(Cr01Flow::Done(None)),
-                    None => match pack.plan_edge_table_range()? {
-                        Some(range) => self.wait(vec![range], Cr01Stage::TinyEdgeTable),
-                        None => {
-                            let et = pack.install_edge_table(None)?;
-                            if et.min_middle_chunk_raw_len() as usize >= w_max_match {
-                                Ok(Cr01Flow::Next(Cr01Stage::Boundary))
-                            } else {
-                                Ok(Cr01Flow::Done(None))
-                            }
-                        }
-                    },
-                }
             }
             Cr01Stage::TinyEdgeTable => {
                 let bufs = take_wave_input(input)?;
                 let et = pack.install_edge_table(bufs.into_iter().next())?;
                 let w_max_match = max_haystack_match_bytes(&self.active, ci);
                 if et.min_middle_chunk_raw_len() as usize >= w_max_match {
-                    Ok(Cr01Flow::Next(Cr01Stage::Boundary))
+                    Ok(Cr01Flow::Next(Cr01Stage::PlanPostings))
                 } else {
                     Ok(Cr01Flow::Done(None))
                 }
             }
             Cr01Stage::Boundary => {
                 let ts = pack.trigram_section_cached()?;
+                if let Some((bids, buckets)) = self.precomputed_eb01.take() {
+                    let ep = ts.edge_posting.as_ref().ok_or(FormatError::Corrupt {
+                        reason: "cr01 pack plan stepper lost the edge posting index",
+                    })?;
+                    return self.eb01_eval(pack, ts, ep, bids, buckets);
+                }
                 let no_edges = pack.postscript().edge_table_len == 0;
                 let skip_boundary = no_edges
                     || (self.active.len() >= 5
@@ -8226,14 +8393,30 @@ impl Cr01PackPlanStepper {
                 if self.surviving.is_empty() {
                     return self.finish_plan(Vec::new());
                 }
-                let (frame_groups, ranges, dict, has_trailing_dict) =
+                let (frame_groups, mut ranges, dict, has_trailing_dict) =
                     pack.prepare_frame_chunk_groups(&self.surviving)?;
+                let has_boundary_cands = matches!(
+                    self.boundary,
+                    Some(Cr01BoundaryPlan::Candidates { ref cand_cids, .. }) if !cand_cids.is_empty()
+                );
+                let mut has_trailing_edge_table = false;
+                if self.coalesce_remote
+                    && !self.long
+                    && has_boundary_cands
+                    && u64::from(pack.postscript().edge_table_len)
+                        <= CR01_PIGGYBACK_EDGE_TABLE_MAX_BYTES
+                    && let Some(et_range) = pack.plan_edge_table_range()?
+                {
+                    ranges.push(et_range);
+                    has_trailing_edge_table = true;
+                }
                 self.wait(
                     ranges,
                     Cr01Stage::FramesResume(Box::new(FramesWait {
                         frame_groups,
                         dict,
                         has_trailing_dict,
+                        has_trailing_edge_table,
                     })),
                 )
             }
@@ -8242,8 +8425,16 @@ impl Cr01PackPlanStepper {
                     frame_groups,
                     dict,
                     has_trailing_dict,
+                    has_trailing_edge_table,
                 } = *w;
                 let mut bufs = take_wave_input(input)?;
+                // Reverse push order: edge_table was pushed after dict, so pop edge_table first.
+                if has_trailing_edge_table {
+                    let et_bytes = bufs.pop().ok_or(FormatError::Corrupt {
+                        reason: "read_ranges missing trailing piggybacked edge table",
+                    })?;
+                    let _ = pack.install_edge_table(Some(et_bytes))?;
+                }
                 let dict = if has_trailing_dict {
                     let dict_framed = bufs.pop().ok_or(FormatError::Corrupt {
                         reason: "read_ranges missing trailing pack dict range",
@@ -8705,6 +8896,7 @@ pub(crate) struct PackRowSearchStepper {
     disjoint_probe: Option<DisjointPostingProbe>,
     multi_needed_bits: Vec<u64>,
     any_multi_needed: bool,
+    precomputed_eb01: Option<(Eb01Bids, EdgePostingBuckets)>,
     state: PrState,
 }
 
@@ -8770,6 +8962,7 @@ impl PackRowSearchStepper {
             disjoint_probe: None,
             multi_needed_bits: Vec::new(),
             any_multi_needed: false,
+            precomputed_eb01: None,
             state: PrState::Working(PrStage::Start),
         }
     }
@@ -8926,8 +9119,13 @@ impl PackRowSearchStepper {
                     bids,
                     exact,
                     disj,
+                    fused_eb01,
                 } = *w;
-                let bufs = take_wave_input(input)?;
+                let mut bufs = take_wave_input(input)?;
+                if let Some(eb) = fused_eb01 {
+                    self.precomputed_eb01 =
+                        Some(install_fused_eb01_from_wave(pack, &mut bufs, eb)?);
+                }
                 let buckets = pack.install_posting_buckets(plan, bufs)?;
                 self.short_s1_finish(pack, &buckets, &bids, &exact, &disj)
             }
@@ -9387,7 +9585,17 @@ impl PackRowSearchStepper {
                     let buckets = pack.install_posting_buckets(plan, fetched)?;
                     return self.short_s1_finish(pack, &buckets, &bucket_ids, &exact, &disjunctive);
                 }
-                let ranges = plan.missing.iter().map(|m| m.range.clone()).collect();
+                let mut ranges: Vec<Range<u64>> =
+                    plan.missing.iter().map(|m| m.range.clone()).collect();
+                let fused_eb01 = if !self.skip_boundary
+                    && self.any_multi_chunk
+                    && ps.trigram_len > 0
+                    && self.needle.len() >= 6
+                {
+                    plan_fused_eb01_fetch(pack, ts, &self.needle, ci, false, &mut ranges)?
+                } else {
+                    None
+                };
                 self.wait(
                     ranges,
                     PrStage::ShortPosting(Box::new(PostingWait {
@@ -9395,6 +9603,7 @@ impl PackRowSearchStepper {
                         bids: bucket_ids,
                         exact,
                         disj: disjunctive,
+                        fused_eb01,
                     })),
                 )
             }
@@ -9430,6 +9639,13 @@ impl PackRowSearchStepper {
     /// the main `PB02` boundary filter is never built on a remote pack (its planner returns `None`).
     fn short_s2(&mut self, pack: &ChunkPackReader) -> Result<PrFlow, FormatError> {
         self.boundary_filter = None;
+        if let Some((bids, buckets)) = self.precomputed_eb01.take() {
+            let ts = pack.trigram_section_cached()?;
+            let ep = ts.edge_posting.as_ref().ok_or(FormatError::Corrupt {
+                reason: "pack row search stepper lost the edge posting index",
+            })?;
+            return self.eb01_eval(pack, ep, bids, buckets);
+        }
         let ps = pack.postscript();
         if self.skip_boundary
             || !self.any_multi_chunk
@@ -11235,7 +11451,7 @@ mod tests {
 
     #[test]
     fn non_contiguous_chunk_loc_frame_id_sets_flag_false_and_avoids_false_negatives() {
-        use crate::format::{FRAME_ENTRY_LEN, PACK_POSTSCRIPT_LEN};
+        use crate::format::{PACK_POSTSCRIPT_LEN, encode_pack_toc_soa};
 
         let opts = PackWriteOptions {
             codec: test_codec(),
@@ -11289,12 +11505,11 @@ mod tests {
         let ps_orig = *orig_pack.postscript();
         let toc_start = pack_bytes.len() - ps_orig.toc_stored_len as usize;
         let mut crafted = pack_bytes[..toc_start].to_vec();
-        let mut new_toc = Vec::with_capacity(2 * FRAME_ENTRY_LEN + 2 * 12);
-        for f in &orig_pack.toc().frames {
-            new_toc.extend_from_slice(&f.encode());
-        }
-        new_toc.extend_from_slice(&orig_pack.toc().chunks[1].encode());
-        new_toc.extend_from_slice(&orig_pack.toc().chunks[0].encode());
+        let new_toc = encode_pack_toc_soa(
+            &orig_pack.toc().frames,
+            &[orig_pack.toc().chunks[1], orig_pack.toc().chunks[0]],
+        )
+        .unwrap();
         let new_crc = crc32c::crc32c(&new_toc);
         crafted.extend_from_slice(&new_toc);
 
@@ -18275,12 +18490,12 @@ mod tests {
 
         // Exact `(gets, waves, edge_reads)` per run, in the order of `records`.
         let expected: [(usize, usize, usize); 33] = [
-            (4, 4, 0),
-            (4, 4, 0),
-            (20, 5, 1), // eb: photosynthesis
-            (4, 4, 0),
-            (4, 4, 0),
-            (22, 5, 1), // eb: programación (ILIKE)
+            (3, 3, 1),
+            (3, 3, 0),
+            (20, 4, 1), // eb: photosynthesis
+            (3, 3, 1),
+            (3, 3, 0),
+            (22, 4, 1), // eb: programación (ILIKE)
             (2, 2, 0),
             (2, 2, 0),
             (6, 3, 1), // eb: kelvinstr (ILIKE k/s folding)
@@ -18293,21 +18508,21 @@ mod tests {
             (1, 1, 0),
             (1, 1, 0),
             (1, 1, 0), // eb: absent long needle
-            (4, 4, 0),
-            (4, 4, 0),
-            (16, 5, 1), // eb: long needle with a window hit
+            (3, 3, 0),
+            (3, 3, 0),
+            (16, 4, 1), // eb: long needle with a window hit
             (1, 1, 0),
             (1, 1, 0),
             (1, 1, 0), // plain: photosynthesis
-            (4, 4, 0),
-            (4, 4, 0),
-            (20, 5, 1), // plain: row needle
-            (5, 4, 0),
-            (5, 4, 0),
-            (22, 5, 0), // dict: NEEDLE_00042_TOKEN
-            (5, 4, 0),
-            (5, 4, 0),
-            (22, 5, 0), // dict: ILIKE needle_00042_token
+            (3, 3, 1),
+            (3, 3, 0),
+            (20, 4, 1), // plain: row needle
+            (5, 3, 0),
+            (4, 3, 0),
+            (22, 4, 0), // dict: NEEDLE_00042_TOKEN
+            (5, 3, 0),
+            (4, 3, 0),
+            (22, 4, 0), // dict: ILIKE needle_00042_token
         ];
         assert_eq!(records.len(), expected.len());
         for ((label, _, counts), want) in records.iter().zip(expected) {
@@ -18559,7 +18774,7 @@ mod tests {
                 pack.toc().dict_cache.get().is_some(),
                 "the trailing dictionary was installed"
             );
-            assert_eq!(reader.counts(), (5, 4, 0));
+            assert_eq!(reader.counts(), (5, 3, 0));
         }
     }
 
@@ -19060,7 +19275,7 @@ mod tests {
             (b"NOT_IN_THIS_PACK", false, &[], (1, 1, 0)),
             // Cross-chunk hit: no interior survivor, so Step B reads the edge table once.
             (b"photosynthesis", false, &[2], (3, 3, 1)),
-            (b"photosynXXthesis", false, &[], (5, 5, 1)),
+            (b"photosynXXthesis", false, &[], (4, 4, 1)),
             // Under 3 bytes: no TS03 read; the frame wave and the Step B edge table.
             (b"ph", false, &[2, 4, 6], (2, 2, 1)),
             // 3..=4 bytes: TS03 is read in Wave S1.
@@ -19113,7 +19328,7 @@ mod tests {
         assert_eq!(row_ones(&stepped), row_ones(&reference));
         assert_eq!(
             reader.counts(),
-            (5, 5, 1),
+            (4, 4, 1),
             "cold counts (gets, waves, edge)"
         );
 
@@ -19126,7 +19341,7 @@ mod tests {
         assert_eq!(row_ones(&stepped), row_ones(&reference));
         assert_eq!(
             reader.counts(),
-            (4, 4, 0),
+            (3, 3, 0),
             "pre-cached counts (gets, waves, edge)"
         );
     }
@@ -19780,9 +19995,9 @@ mod tests {
     }
 
     /// Short S4: with the boundary pair's `FlatEdgeTable` still unread, a cancel raised after the frame waves
-    /// returns `Cancelled` before the edge-table wave is requested. Cold, the same query reads 5 ranges with 1
-    /// edge-table read (`pack_row_search_stepper_boundary_pair_edge_table_cold_and_cached`), so the first 4 ranges
-    /// are fed and the cancel then lands before the 5th.
+    /// returns `Cancelled` before the edge-table wave is requested. Cold, the same query reads 4 ranges with 1
+    /// edge-table read (`pack_row_search_stepper_boundary_pair_edge_table_cold_and_cached`), so the first 3 ranges
+    /// are fed and the cancel then lands before the 4th.
     #[test]
     fn pack_row_search_stepper_cancel_before_edge_table_reads_nothing() {
         let (data, toc, edge, ids) = row_fixture(true);
@@ -19801,7 +20016,7 @@ mod tests {
             remote.is_remote(),
             remote.retained_tail_start(),
         );
-        for wave in 1..=4 {
+        for wave in 1..=3 {
             let PackSearchWave::NeedRanges(ranges) =
                 stepper.step(&remote, None, Some(&flag_dyn)).unwrap()
             else {
@@ -19816,7 +20031,7 @@ mod tests {
             let bufs = remote.read_pack_ranges_raw(&ranges).unwrap();
             stepper.feed(bufs).unwrap();
         }
-        assert_eq!(reader.counts(), (4, 4, 0), "four non-edge waves so far");
+        assert_eq!(reader.counts(), (3, 3, 0), "three non-edge waves so far");
         flag.cancel();
         assert!(
             matches!(
@@ -19827,7 +20042,7 @@ mod tests {
         );
         assert_eq!(
             reader.counts(),
-            (4, 4, 0),
+            (3, 3, 0),
             "no edge-table read after the cancel"
         );
     }
@@ -19951,7 +20166,7 @@ mod tests {
             );
             assert_eq!(
                 reader.counts(),
-                (4, 4, 0),
+                (3, 3, 0),
                 "cold (gets, waves, edge) (ci={ci})"
             );
 
@@ -19968,7 +20183,7 @@ mod tests {
             );
             assert_eq!(
                 reader.counts(),
-                (4, 4, 0),
+                (3, 3, 0),
                 "pre-cached (gets, waves, edge) (ci={ci})"
             );
         }
@@ -20197,5 +20412,480 @@ mod tests {
                 sh(needle)
             );
         }
+    }
+
+    #[test]
+    fn cr01_stepper_fuses_pb02_and_eb01_into_single_wave() {
+        let pack_id = [0xD1u8; 16];
+        let (gran, cap, _) = PackPostingGranularity::parse_mode("frame16");
+        let mut pb = ChunkPackBuilder::new(
+            pack_id,
+            PackWriteOptions {
+                codec: Codec::Zstd,
+                zstd_level: 1,
+                target_frame_raw_bytes: cap.unwrap_or(16 * 1024),
+                max_frame_raw_bytes_cap: cap,
+                enable_trigram_skip: true,
+                posting_granularity: gran,
+                compress_toc_lz4: false,
+                write_threads: 1,
+                ..PackWriteOptions::default()
+            },
+        );
+        pb.enable_boundary_tracking();
+        for i in 0..120u32 {
+            pb.intern_chunk(
+                format!("interior_{i:04}_photosynthesis_{}", "x".repeat(120)).as_bytes(),
+            )
+            .unwrap();
+        }
+        let l = pb
+            .intern_chunk(format!("{}photosyn", "p".repeat(80)).as_bytes())
+            .unwrap();
+        let r = pb
+            .intern_chunk(format!("thesis{}", "q".repeat(80)).as_bytes())
+            .unwrap();
+        pb.mark_boundary_chunks(&[l, r]);
+        let mut bytes = Vec::new();
+        pb.finish(&mut bytes).unwrap();
+        let data = Bytes::from(bytes);
+
+        let base = ChunkPackReader::open(Arc::new(SliceReader::new(data.to_vec()))).unwrap();
+        let ps = *base.postscript();
+        let edge = ps.edge_table_off..ps.edge_table_off + u64::from(ps.edge_table_len);
+        let toc = base.toc().clone();
+
+        let ref_reader = Arc::new(Cr01CountingReader::new(
+            data.clone(),
+            false,
+            true,
+            edge.clone(),
+        ));
+        let ref_pack = ChunkPackReader::open_with_toc(ref_reader, Arc::new(toc.clone())).unwrap();
+        let reference =
+            prepare_cr01_pack_plan(&ref_pack, b"photosynthesis", false, 4, None).unwrap();
+
+        let reader = Arc::new(Cr01CountingReader::new(data, true, false, edge));
+        let pack = ChunkPackReader::open_with_toc(reader.clone(), Arc::new(toc)).unwrap();
+        let mut stepper = Cr01PackPlanStepper::new(
+            b"photosynthesis".to_vec(),
+            false,
+            4,
+            true,
+            pack.retained_tail_start(),
+        );
+
+        // Wave 1: TS03
+        let PackSearchWave::NeedRanges(w1) = stepper.step(&pack, None).unwrap() else {
+            panic!("expected TS03 wave");
+        };
+        stepper
+            .feed(pack.read_pack_ranges_raw(&w1).unwrap())
+            .unwrap();
+
+        // Wave 2: fused PB02 + EB01
+        let PackSearchWave::NeedRanges(w2) = stepper.step(&pack, None).unwrap() else {
+            panic!("expected fused PB02+EB01 wave");
+        };
+        stepper
+            .feed(pack.read_pack_ranges_raw(&w2).unwrap())
+            .unwrap();
+
+        // Next step evaluates both PB02 and EB01 without emitting a separate EB01 wave, advancing to Frames.
+        let PackSearchWave::NeedRanges(w3) = stepper.step(&pack, None).unwrap() else {
+            panic!("expected Frames wave immediately after fused PB02+EB01");
+        };
+        assert!(
+            !pack.toc().edge_posting_buckets.lock().unwrap().is_empty(),
+            "EB01 buckets must be installed from the single fused wave"
+        );
+        assert_eq!(
+            reader.counts().1,
+            2,
+            "TS03 + fused PB02/EB01 = 2 waves before Frames"
+        );
+        stepper
+            .feed(pack.read_pack_ranges_raw(&w3).unwrap())
+            .unwrap();
+
+        assert!(matches!(
+            stepper.step(&pack, None).unwrap(),
+            PackSearchWave::Done
+        ));
+        assert_eq!(stepper.into_result(), reference);
+        assert_eq!(reader.counts(), (3, 3, 1));
+    }
+
+    #[test]
+    fn cr01_stepper_piggybacks_small_edge_table_on_remote_short_frames_only() {
+        let pack_id = [0xD2u8; 16];
+        let (gran, cap, _) = PackPostingGranularity::parse_mode("frame16");
+        let build_pack = |extra_boundary_chunks: usize| {
+            let mut pb = ChunkPackBuilder::new(
+                pack_id,
+                PackWriteOptions {
+                    codec: Codec::Zstd,
+                    zstd_level: 1,
+                    target_frame_raw_bytes: cap.unwrap_or(16 * 1024),
+                    max_frame_raw_bytes_cap: cap,
+                    enable_trigram_skip: true,
+                    posting_granularity: gran,
+                    compress_toc_lz4: false,
+                    write_threads: 1,
+                    ..PackWriteOptions::default()
+                },
+            );
+            pb.enable_boundary_tracking();
+            for i in 0..80u32 {
+                pb.intern_chunk(
+                    format!("hit_{i:04}_photosynthesis_{}", "x".repeat(120)).as_bytes(),
+                )
+                .unwrap();
+            }
+            for i in 0..extra_boundary_chunks {
+                let mut buf = Vec::with_capacity(140);
+                let mut x = (i as u64)
+                    .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                    .wrapping_add(1);
+                for _ in 0..70 {
+                    x ^= x >> 30;
+                    x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                    x ^= x >> 27;
+                    x = x.wrapping_mul(0x94D0_49BB_1331_11EB);
+                    x ^= x >> 31;
+                    let b = (x & 0xFF) as u8;
+                    const HEX: &[u8; 16] = b"0123456789abcdef";
+                    buf.push(HEX[(b >> 4) as usize]);
+                    buf.push(HEX[(b & 0x0F) as usize]);
+                }
+                let c = pb.intern_chunk(&buf).unwrap();
+                pb.mark_boundary_chunk(c);
+            }
+            let l = pb
+                .intern_chunk(format!("{}photosyn", "p".repeat(80)).as_bytes())
+                .unwrap();
+            let r = pb
+                .intern_chunk(format!("thesis{}", "q".repeat(80)).as_bytes())
+                .unwrap();
+            pb.mark_boundary_chunks(&[l, r]);
+            let mut bytes = Vec::new();
+            pb.finish(&mut bytes).unwrap();
+            let data = Bytes::from(bytes);
+            let base = ChunkPackReader::open(Arc::new(SliceReader::new(data.to_vec()))).unwrap();
+            let ps = *base.postscript();
+            let edge = ps.edge_table_off..ps.edge_table_off + u64::from(ps.edge_table_len);
+            let toc = base.toc().clone();
+            (data, ps, edge, toc)
+        };
+
+        let (small_data, small_ps, small_edge, small_toc) = build_pack(0);
+        assert!(u64::from(small_ps.edge_table_len) <= CR01_PIGGYBACK_EDGE_TABLE_MAX_BYTES);
+
+        // (a) Remote short needle with boundary candidates and surviving interior chunks piggybacks FlatEdgeTable.
+        {
+            let reader = Arc::new(Cr01CountingReader::new(
+                small_data.clone(),
+                true,
+                false,
+                small_edge.clone(),
+            ));
+            let pack = ChunkPackReader::open_with_toc(reader.clone(), Arc::new(small_toc.clone()))
+                .unwrap();
+            let mut stepper = Cr01PackPlanStepper::new(
+                b"photosynthesis".to_vec(),
+                false,
+                4,
+                true,
+                pack.retained_tail_start(),
+            );
+            for _ in 0..2 {
+                let PackSearchWave::NeedRanges(r) = stepper.step(&pack, None).unwrap() else {
+                    panic!("expected wave before Frames");
+                };
+                stepper
+                    .feed(pack.read_pack_ranges_raw(&r).unwrap())
+                    .unwrap();
+            }
+            let PackSearchWave::NeedRanges(frames_r) = stepper.step(&pack, None).unwrap() else {
+                panic!("expected Frames wave");
+            };
+            assert!(!pack.edge_table_is_cached());
+            assert_eq!(reader.counts().2, 0);
+            stepper
+                .feed(pack.read_pack_ranges_raw(&frames_r).unwrap())
+                .unwrap();
+            assert!(matches!(
+                stepper.step(&pack, None).unwrap(),
+                PackSearchWave::Done
+            ));
+            assert!(
+                pack.edge_table_is_cached(),
+                "small FlatEdgeTable must be cached immediately after remote short Frames wave"
+            );
+            assert_eq!(reader.counts().2, 1);
+        }
+
+        // (b) coalesce_remote = false (local 1T): FlatEdgeTable is NOT piggybacked on Frames.
+        {
+            let reader = Arc::new(Cr01CountingReader::new(
+                small_data.clone(),
+                true,
+                false,
+                small_edge.clone(),
+            ));
+            let pack = ChunkPackReader::open_with_toc(reader.clone(), Arc::new(small_toc.clone()))
+                .unwrap();
+            let mut stepper = Cr01PackPlanStepper::new(
+                b"photosynthesis".to_vec(),
+                false,
+                1,
+                false,
+                pack.retained_tail_start(),
+            );
+            let mut wave = stepper.step(&pack, None).unwrap();
+            while let PackSearchWave::NeedRanges(r) = wave {
+                stepper
+                    .feed(pack.read_pack_ranges_raw(&r).unwrap())
+                    .unwrap();
+                wave = stepper.step(&pack, None).unwrap();
+            }
+            assert!(!pack.edge_table_is_cached());
+            assert_eq!(reader.counts().2, 0);
+        }
+
+        // (c) long == true: FlatEdgeTable is NOT piggybacked on Frames.
+        {
+            let long_needle = format!("{}photosynthesis{}", "p".repeat(70), "q".repeat(70));
+            let reader = Arc::new(Cr01CountingReader::new(small_data, true, false, small_edge));
+            let pack = ChunkPackReader::open_with_toc(reader.clone(), Arc::new(small_toc)).unwrap();
+            let plan = drive_cr01_stepper(&pack, long_needle.as_bytes(), false, 4).unwrap();
+            assert!(plan.is_some());
+            assert!(!pack.edge_table_is_cached());
+            assert_eq!(reader.counts().2, 0);
+        }
+
+        // (d) edge_table_len > 256 KiB: FlatEdgeTable is NOT piggybacked on Frames.
+        {
+            let (big_data, big_ps, big_edge, big_toc) = build_pack(6_000);
+            assert!(
+                u64::from(big_ps.edge_table_len) > CR01_PIGGYBACK_EDGE_TABLE_MAX_BYTES,
+                "fixture edge_table_len={} must exceed 256 KiB",
+                big_ps.edge_table_len
+            );
+            let reader = Arc::new(Cr01CountingReader::new(big_data, true, false, big_edge));
+            let pack = ChunkPackReader::open_with_toc(reader.clone(), Arc::new(big_toc)).unwrap();
+            let plan = drive_cr01_stepper(&pack, b"photosynthesis", false, 4).unwrap();
+            assert!(plan.is_some());
+            assert!(!pack.edge_table_is_cached());
+            assert_eq!(reader.counts().2, 0);
+        }
+    }
+
+    #[test]
+    fn cr01_stepper_long_needle_checks_tiny_middle_before_posting_wave() {
+        let mut pb = ChunkPackBuilder::new(
+            [0xD3u8; 16],
+            PackWriteOptions {
+                codec: Codec::Zstd,
+                zstd_level: 1,
+                target_frame_raw_bytes: 16 * 1024,
+                enable_trigram_skip: true,
+                compress_toc_lz4: false,
+                write_threads: 1,
+                ..PackWriteOptions::default()
+            },
+        );
+        pb.enable_boundary_tracking();
+        for i in 0..200u32 {
+            pb.intern_chunk(format!("row_{i:04}_photosynthesis_{}", "r".repeat(140)).as_bytes())
+                .unwrap();
+        }
+        let tiny = pb.intern_chunk(b"abcd").unwrap();
+        pb.mark_boundary_chunk_edges(tiny, true, true);
+        let mut bytes = Vec::new();
+        pb.finish(&mut bytes).unwrap();
+        let data = Bytes::from(bytes);
+
+        let base = ChunkPackReader::open(Arc::new(SliceReader::new(data.to_vec()))).unwrap();
+        let ps = *base.postscript();
+        let edge = ps.edge_table_off..ps.edge_table_off + u64::from(ps.edge_table_len);
+        let toc = base.toc().clone();
+
+        let reader = Arc::new(Cr01CountingReader::new(data, true, false, edge));
+        let pack = ChunkPackReader::open_with_toc(reader.clone(), Arc::new(toc)).unwrap();
+        let long_needle = format!("{}photosynthesis{}", "p".repeat(70), "q".repeat(70));
+        let plan = drive_cr01_stepper(&pack, long_needle.as_bytes(), false, 4).unwrap();
+        assert_eq!(plan, None);
+        assert_eq!(
+            reader.counts(),
+            (1, 1, 0),
+            "only TS03 is read; tiny_middle bailout emits 0 PB02/EB01 waves"
+        );
+    }
+
+    #[test]
+    fn cr01_stepper_fused_eb01_stays_cached_on_surviving_cap_bailout() {
+        let mut pb = ChunkPackBuilder::new(
+            [0xD4u8; 16],
+            PackWriteOptions {
+                codec: Codec::Zstd,
+                zstd_level: 1,
+                target_frame_raw_bytes: 32 * 1024,
+                enable_trigram_skip: true,
+                posting_granularity: PackPostingGranularity::Chunk,
+                compress_toc_lz4: false,
+                write_threads: 1,
+                ..PackWriteOptions::default()
+            },
+        );
+        pb.enable_boundary_tracking();
+        for i in 0..=CR01_MAX_PB02_SURVIVING_CIDS {
+            pb.intern_chunk(format!("cap_{i:05}_photosynthesis_{}", "x".repeat(40)).as_bytes())
+                .unwrap();
+        }
+        // Keep `photosynthesis` below Chunk-mode's 35% `dense_threshold` so PB02 stays selective
+        // rather than promoting to `All`, while still exceeding `CR01_MAX_PB02_SURVIVING_CIDS`.
+        for i in 0..32_000u32 {
+            pb.intern_chunk(format!("neutral_pad_{i:05}_{}", "z".repeat(40)).as_bytes())
+                .unwrap();
+        }
+        let left = pb
+            .intern_chunk(format!("{}photosyn", "p".repeat(80)).as_bytes())
+            .unwrap();
+        let right = pb
+            .intern_chunk(format!("thesis{}", "q".repeat(80)).as_bytes())
+            .unwrap();
+        pb.mark_boundary_chunks(&[left, right]);
+        let mut bytes = Vec::new();
+        pb.finish(&mut bytes).unwrap();
+        let data = Bytes::from(bytes);
+
+        let base = ChunkPackReader::open(Arc::new(SliceReader::new(data.to_vec()))).unwrap();
+        let ps = *base.postscript();
+        let edge = ps.edge_table_off..ps.edge_table_off + u64::from(ps.edge_table_len);
+        let toc = base.toc().clone();
+
+        let reader = Arc::new(Cr01CountingReader::new(data.clone(), true, false, edge));
+        let pack = ChunkPackReader::open_with_toc(reader.clone(), Arc::new(toc.clone())).unwrap();
+        let plan = drive_cr01_stepper(&pack, b"photosynthesis", false, 4).unwrap();
+        assert_eq!(
+            plan, None,
+            "surviving > CR01_MAX_PB02_SURVIVING_CIDS bails out"
+        );
+        assert!(
+            !pack.toc().edge_posting_buckets.lock().unwrap().is_empty(),
+            "fused EB01 buckets must stay cached in pack.toc() after CR01 cap bailout"
+        );
+
+        // A fallback PackRowSearchStepper on the same pack needs 0 EB01/PB02/TS03 GETs.
+        reader.reset();
+        let rows = vec![PayloadRefRow::Chunks(vec![(0, left), (0, right)])];
+        let slices = vec![row_flat(&rows)];
+        let chunk_rows = vec![Arc::new(vec![0usize])];
+        let reference = row_reference(
+            &data,
+            &toc,
+            &slices,
+            &chunk_rows,
+            b"photosynthesis",
+            false,
+            4,
+            None,
+        );
+        let mut row_stepper = PackRowSearchStepper::new(
+            slices,
+            chunk_rows,
+            0,
+            b"photosynthesis".to_vec(),
+            false,
+            4,
+            pack.is_remote(),
+            pack.retained_tail_start(),
+        );
+        let mut wave_ranges_log = Vec::new();
+        let mut row_wave = row_stepper.step(&pack, None, None).unwrap();
+        while let PackSearchWave::NeedRanges(ranges) = row_wave {
+            wave_ranges_log.push(ranges.clone());
+            let bufs = pack.read_pack_ranges_raw(&ranges).unwrap();
+            row_stepper.feed(bufs).unwrap();
+            row_wave = row_stepper.step(&pack, None, None).unwrap();
+        }
+        let stepped = row_stepper.into_bitmaps();
+        assert_eq!(row_ones(&stepped), row_ones(&reference));
+        assert_eq!(row_ones(&stepped)[0], vec![0]);
+        assert_eq!(
+            reader.counts(),
+            (1, 1, 1),
+            "only FlatEdgeTable is read; TS03, PB02, and EB01 are all cached: {wave_ranges_log:?}"
+        );
+    }
+
+    #[test]
+    fn pack_row_search_stepper_fuses_pb02_and_eb01_into_single_wave() {
+        let (data, toc, edge, ids) = row_fixture(true);
+        let (slices, chunk_rows) = row_fixture_pair_only_slices(&ids);
+        let needle: &[u8] = b"XXthesis";
+        let reference = row_reference(&data, &toc, &slices, &chunk_rows, needle, false, 4, None);
+        assert_eq!(row_ones(&reference)[0], vec![2]);
+
+        let (remote, reader) = remote_row_pack(&data, &toc, &edge);
+        let mut stepper = PackRowSearchStepper::new(
+            slices,
+            chunk_rows,
+            0,
+            needle.to_vec(),
+            false,
+            4,
+            remote.is_remote(),
+            remote.retained_tail_start(),
+        );
+
+        // Wave 1: TS03
+        let PackSearchWave::NeedRanges(w1) = stepper.step(&remote, None, None).unwrap() else {
+            panic!("expected TS03 wave");
+        };
+        stepper
+            .feed(remote.read_pack_ranges_raw(&w1).unwrap())
+            .unwrap();
+
+        // Wave 2: fused PB02 + EB01
+        let PackSearchWave::NeedRanges(w2) = stepper.step(&remote, None, None).unwrap() else {
+            panic!("expected fused PB02+EB01 wave");
+        };
+        stepper
+            .feed(remote.read_pack_ranges_raw(&w2).unwrap())
+            .unwrap();
+
+        // Next step consumes both PB02 and EB01 without emitting an extra EB01 wave, advancing to Frames.
+        let PackSearchWave::NeedRanges(w3) = stepper.step(&remote, None, None).unwrap() else {
+            panic!("expected Frames wave immediately after fused PB02+EB01");
+        };
+        assert!(
+            !remote.toc().edge_posting_buckets.lock().unwrap().is_empty(),
+            "EB01 buckets must be installed from the single fused wave"
+        );
+        assert_eq!(
+            reader.counts().1,
+            2,
+            "TS03 + fused PB02/EB01 = 2 waves before Frames"
+        );
+        stepper
+            .feed(remote.read_pack_ranges_raw(&w3).unwrap())
+            .unwrap();
+
+        // Wave 4: FlatEdgeTable
+        let PackSearchWave::NeedRanges(w4) = stepper.step(&remote, None, None).unwrap() else {
+            panic!("expected FlatEdgeTable wave");
+        };
+        stepper
+            .feed(remote.read_pack_ranges_raw(&w4).unwrap())
+            .unwrap();
+
+        assert!(matches!(
+            stepper.step(&remote, None, None).unwrap(),
+            PackSearchWave::Done
+        ));
+        assert_eq!(row_ones(&stepper.into_bitmaps()), row_ones(&reference));
+        assert_eq!(reader.counts(), (4, 4, 1));
     }
 }

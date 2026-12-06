@@ -220,6 +220,31 @@ impl TrigramBloom {
         &self.bits
     }
 
+    /// Folds this power-of-two trigram bloom filter down to `target_bytes` (power-of-two,
+    /// `MIN_TRIGRAM_BLOOM_BYTES..=MAX_TRIGRAM_BLOOM_BYTES`) by bitwise-ORing equal-sized stripes.
+    /// Because `TrigramBloom` hashes via `h & (8 * N - 1)`, folding `N -> M` (`M <= N`, both powers
+    /// of two) is mathematically identical to building a `TrigramBloom::new(M)` from the same
+    /// trigrams (zero false negatives). If `self.bits.len() <= target_bytes`, returns a clone.
+    pub fn fold_to(&self, target_bytes: usize) -> Result<Self, FormatError> {
+        if !target_bytes.is_power_of_two()
+            || !(MIN_TRIGRAM_BLOOM_BYTES..=MAX_TRIGRAM_BLOOM_BYTES).contains(&target_bytes)
+        {
+            return Err(FormatError::Corrupt {
+                reason: "invalid target trigram bloom size",
+            });
+        }
+        if self.bits.len() <= target_bytes {
+            return Ok(self.clone());
+        }
+        let mut folded = vec![0u8; target_bytes];
+        for chunk in self.bits.chunks_exact(target_bytes) {
+            for (dst, &src) in folded.iter_mut().zip(chunk) {
+                *dst |= src;
+            }
+        }
+        Self::from_bytes(folded)
+    }
+
     /// Inserts precomputed 32-bit trigram hashes into the filter.
     #[inline]
     pub fn insert_hashes(&mut self, hashes: &[u32]) {
@@ -1243,5 +1268,32 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn trigram_bloom_fold_to_matches_fresh_smaller_bloom_bit_for_bit() {
+        let mut large = TrigramBloom::new(32_768);
+        let mut fresh_4k = TrigramBloom::new(4_096);
+        let samples = [
+            "openai.chat.completions",
+            "User_Prompt_With_UPPER_and_lower_123",
+            "Café_ÜBER_Привет_🚀",
+            "ſpecial_Kelvin_ᲀcyrillic_ILIKE",
+            "{\"model\":\"gpt-4o\",\"temperature\":0.7,\"messages\":[{\"role\":\"user\"}]}",
+        ];
+        for i in 0..500usize {
+            let s = format!("{}_idx_{i}_{}", samples[i % samples.len()], i * 31);
+            large.insert_bytes_ilike_folded(s.as_bytes());
+            fresh_4k.insert_bytes_ilike_folded(s.as_bytes());
+        }
+        let folded = large.fold_to(4_096).unwrap();
+        assert_eq!(folded.as_bytes(), fresh_4k.as_bytes());
+
+        // No-op when already <= target_bytes; error on invalid sizes.
+        assert_eq!(folded.fold_to(8_192).unwrap().as_bytes(), folded.as_bytes());
+        assert!(folded.fold_to(0).is_err());
+        assert!(folded.fold_to(128).is_err());
+        assert!(folded.fold_to(3000).is_err());
+        assert!(folded.fold_to(65_536).is_err());
     }
 }

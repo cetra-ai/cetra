@@ -43,7 +43,13 @@ pub(crate) const PB02_ZSTD_LEVEL: i32 = 1;
 pub(crate) const MAX_PB02_ENTRY_COUNT: usize = 1_048_576;
 pub(crate) const BLOCK16_SHIFT: u32 = 4;
 pub(crate) const FRAME16_CAP_BYTES: usize = 16 * 1024;
+pub(crate) const FRAME32_CAP_BYTES: usize = 32 * 1024;
 pub(crate) const FRAME64_CAP_BYTES: usize = 64 * 1024;
+/// Maximum auto-selected PB02 bucket count (wire decoder still accepts up to `MAX_POSTING_BUCKETS = 1024`).
+/// Keeping auto-buckets `<= 128` improves Zstd compression per bucket and coalesces 8 trigram probes
+/// into 1–2 S3 GETs instead of 8–10 scattered micro-GETs.
+#[cfg(feature = "write")]
+const MAX_AUTO_POSTING_BUCKETS: usize = 128;
 #[cfg(feature = "write")]
 pub(crate) const HIGH_DENSITY_FRAME_TRIGRAMS: usize = 4_200;
 /// Minimum matching ID count before promoting a posting ID list to a bitset.
@@ -90,10 +96,15 @@ impl PackPostingGranularity {
 
     /// Pure parser (unit-testable without unsafe `std::env::set_var` under Rust 2024).
     /// Returns `(granularity, max_frame_raw_bytes_cap, canonical_label)`.
+    /// Defaults to `frame16` (16 KiB cap); `adaptive` (`16–64 KiB`) and `adaptive32` (`16–32 KiB`)
+    /// remain opt-in modes.
     pub fn parse_mode(raw: &str) -> (Self, Option<usize>, &'static str) {
         match raw.trim().to_ascii_lowercase().as_str() {
+            "frame16" | "" => (Self::Frame, Some(FRAME16_CAP_BYTES), "frame16"),
+            "adaptive" => (Self::Frame, None, "adaptive"),
+            "adaptive32" => (Self::Frame, Some(FRAME32_CAP_BYTES), "adaptive32"),
             "frame" => (Self::Frame, None, "frame"),
-            "frame16" => (Self::Frame, Some(FRAME16_CAP_BYTES), "frame16"),
+            "frame32" => (Self::Frame, Some(FRAME32_CAP_BYTES), "frame32"),
             "frame64" => (Self::Frame, Some(FRAME64_CAP_BYTES), "frame64"),
             "block16" => (Self::Block16, None, "block16"),
             "block16_16" => (Self::Block16, Some(FRAME16_CAP_BYTES), "block16_16"),
@@ -1522,6 +1533,31 @@ pub(crate) struct PostingBuilder {
     shards: Vec<Vec<u64>>,
 }
 
+/// Options controlling how [`PostingBuilder::finish_with_options`] sizes and encodes buckets.
+#[cfg(feature = "write")]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PostingFinishOptions {
+    pub(crate) forced_buckets: Option<u16>,
+    /// Optional override for `dense_threshold` (used by `EB01` to scale against `boundary_count`
+    /// while keeping `unit_count == chunk_count` for global chunk IDs).
+    pub(crate) dense_threshold_override: Option<usize>,
+    /// Whether `PB02_TAG_UNIT_BITSET` (`unit_count.div_ceil(8)` bytes) may be emitted.
+    /// Disabled by `EB01` when `boundary_count << chunk_count`, promoting dense boundary trigrams
+    /// directly to 1-byte `PB02_TAG_ALL`.
+    pub(crate) allow_unit_bitset: bool,
+}
+
+#[cfg(feature = "write")]
+impl Default for PostingFinishOptions {
+    fn default() -> Self {
+        Self {
+            forced_buckets: None,
+            dense_threshold_override: None,
+            allow_unit_bitset: true,
+        }
+    }
+}
+
 #[cfg(feature = "write")]
 struct BucketEncodeParams {
     granularity: PackPostingGranularity,
@@ -1530,6 +1566,7 @@ struct BucketEncodeParams {
     dense_threshold: usize,
     hybrid_chunk_limit: usize,
     frame_dense_threshold: usize,
+    allow_unit_bitset: bool,
     chunk_to_frame: Arc<Vec<u32>>,
     collect_hashes: bool,
 }
@@ -1721,7 +1758,7 @@ fn encode_pb02_bucket(
                     let bitset_len = 1 + (params.unit_count as usize).div_ceil(8);
                     if delta_scratch.len() <= bitset_len {
                         Some(&delta_scratch)
-                    } else {
+                    } else if params.allow_unit_bitset {
                         encode_bitset_payload(
                             &ids,
                             params.unit_count,
@@ -1729,6 +1766,8 @@ fn encode_pb02_bucket(
                             &mut bitset_scratch,
                         );
                         Some(&bitset_scratch)
+                    } else {
+                        None
                     }
                 }
             }
@@ -1871,28 +1910,28 @@ impl PostingBuilder {
         pack_bloom_bytes: usize,
         write_threads: usize,
     ) -> Result<(Vec<u8>, PostingIndexMeta, Option<TrigramBloom>), FormatError> {
-        self.finish_with_buckets(
+        self.finish_with_options(
             unit_count,
             frame_count,
             chunk_to_frame,
             pack_bloom_bytes,
             write_threads,
-            None,
+            PostingFinishOptions::default(),
         )
     }
 
     /// Sorts, deduplicates, hybrid-downgrades, and encodes all buckets in parallel across
-    /// `write_threads`, optionally forcing an exact power-of-two `forced_buckets` count.
-    pub(crate) fn finish_with_buckets(
+    /// `write_threads` using [`PostingFinishOptions`].
+    pub(crate) fn finish_with_options(
         self,
         unit_count: u32,
         frame_count: u32,
         chunk_to_frame: &[u32],
         pack_bloom_bytes: usize,
         write_threads: usize,
-        forced_buckets: Option<u16>,
+        options: PostingFinishOptions,
     ) -> Result<(Vec<u8>, PostingIndexMeta, Option<TrigramBloom>), FormatError> {
-        if let Some(nb) = forced_buckets
+        if let Some(nb) = options.forced_buckets
             && (!nb.is_power_of_two() || !(1..=MAX_POSTING_BUCKETS).contains(&nb))
         {
             return Err(FormatError::Corrupt {
@@ -1909,7 +1948,7 @@ impl PostingBuilder {
             return Ok((Vec::new(), unindexed_meta, None));
         }
         if self.shards.iter().all(Vec::is_empty) {
-            let empty_meta = match forced_buckets {
+            let empty_meta = match options.forced_buckets {
                 Some(nb) => PostingIndexMeta {
                     granularity: self.granularity,
                     unit_count,
@@ -1921,7 +1960,7 @@ impl PostingBuilder {
             return Ok((Vec::new(), empty_meta, None));
         }
 
-        let num_buckets = if let Some(nb) = forced_buckets {
+        let num_buckets = if let Some(nb) = options.forced_buckets {
             nb
         } else {
             let mut sample_keys = Vec::new();
@@ -1933,9 +1972,9 @@ impl PostingBuilder {
             sample_keys.sort_unstable();
             sample_keys.dedup();
             let est_unique_keys = sample_keys.len().saturating_mul(64);
-            (est_unique_keys / 192)
+            (est_unique_keys / 384)
                 .next_power_of_two()
-                .clamp(16, usize::from(MAX_POSTING_BUCKETS)) as u16
+                .clamp(16, MAX_AUTO_POSTING_BUCKETS) as u16
         };
 
         let nb = usize::from(num_buckets);
@@ -1957,12 +1996,15 @@ impl PostingBuilder {
             merged
         };
 
-        let dense_threshold = match self.granularity {
-            PackPostingGranularity::Frame => ((unit_count as usize) * 90 / 100).max(64),
-            PackPostingGranularity::Block16 => ((unit_count as usize) * 60 / 100).max(64),
-            PackPostingGranularity::Chunk => ((unit_count as usize) * 35 / 100).max(64),
-            PackPostingGranularity::Hybrid => 0,
-        };
+        let dense_threshold =
+            options
+                .dense_threshold_override
+                .unwrap_or_else(|| match self.granularity {
+                    PackPostingGranularity::Frame => ((unit_count as usize) * 90 / 100).max(64),
+                    PackPostingGranularity::Block16 => ((unit_count as usize) * 60 / 100).max(64),
+                    PackPostingGranularity::Chunk => ((unit_count as usize) * 35 / 100).max(64),
+                    PackPostingGranularity::Hybrid => 0,
+                });
         let hybrid_chunk_limit = (unit_count as usize / 100).clamp(64, 2_048);
         let frame_dense_threshold = ((frame_count as usize) * 90 / 100).max(64);
         let c2f = if self.granularity == PackPostingGranularity::Hybrid {
@@ -1977,6 +2019,7 @@ impl PostingBuilder {
             dense_threshold,
             hybrid_chunk_limit,
             frame_dense_threshold,
+            allow_unit_bitset: options.allow_unit_bitset,
             chunk_to_frame: c2f,
             collect_hashes: pack_bloom_bytes > 0,
         });
@@ -2112,6 +2155,62 @@ mod tests {
     }
 
     #[test]
+    fn parse_mode_defaults_to_frame16_and_supports_opt_in_adaptive_modes() {
+        assert_eq!(
+            PackPostingGranularity::parse_mode(""),
+            (
+                PackPostingGranularity::Frame,
+                Some(FRAME16_CAP_BYTES),
+                "frame16"
+            )
+        );
+        assert_eq!(
+            PackPostingGranularity::parse_mode("unknown"),
+            (
+                PackPostingGranularity::Frame,
+                Some(FRAME16_CAP_BYTES),
+                "frame16"
+            )
+        );
+        assert_eq!(
+            PackPostingGranularity::parse_mode("adaptive"),
+            (PackPostingGranularity::Frame, None, "adaptive")
+        );
+        assert_eq!(
+            PackPostingGranularity::parse_mode("adaptive32"),
+            (
+                PackPostingGranularity::Frame,
+                Some(FRAME32_CAP_BYTES),
+                "adaptive32"
+            )
+        );
+        assert_eq!(
+            PackPostingGranularity::parse_mode("frame16"),
+            (
+                PackPostingGranularity::Frame,
+                Some(FRAME16_CAP_BYTES),
+                "frame16"
+            )
+        );
+        assert_eq!(
+            PackPostingGranularity::parse_mode("frame32"),
+            (
+                PackPostingGranularity::Frame,
+                Some(FRAME32_CAP_BYTES),
+                "frame32"
+            )
+        );
+        assert_eq!(
+            PackPostingGranularity::parse_mode("frame64"),
+            (
+                PackPostingGranularity::Frame,
+                Some(FRAME64_CAP_BYTES),
+                "frame64"
+            )
+        );
+    }
+
+    #[test]
     fn pb02_roundtrip_all_modes_frame_block16_hybrid_chunk() {
         let frames: Vec<&[u8]> = (0..40)
             .map(|i| match i {
@@ -2194,19 +2293,23 @@ mod tests {
     }
 
     #[test]
-    fn pb02_frame_dense_threshold_90pct_retains_50pct_trigram() {
-        let total_frames = 100u32;
+    fn pb02_frame_dense_threshold_90pct_promotes_95pct_and_retains_80pct() {
+        let total_frames = 200u32;
         let mut builder = PostingBuilder::new(PackPostingGranularity::Frame);
-        let k_50 = key3(b'm', b'i', b'd');
+        let k_80 = key3(b'm', b'i', b'd');
         let k_95 = key3(b'h', b'o', b't');
+        let k_sel = key3(b's', b'e', b'l');
 
         for fid in 0..total_frames {
             let mut keys = Vec::new();
-            if fid < 50 {
-                keys.push(k_50);
+            if fid < 160 {
+                keys.push(k_80);
             }
-            if fid < 95 {
+            if fid < 190 {
                 keys.push(k_95);
+            }
+            if matches!(fid, 10 | 50 | 170 | 195) {
+                keys.push(k_sel);
             }
             builder.push_frame(fid, fid, FramePostingInput::Frame(keys));
         }
@@ -2214,12 +2317,15 @@ mod tests {
         let (bytes, meta, _) = builder
             .finish(total_frames, total_frames, &[], 0, 1)
             .unwrap();
-        let b50 = slice_bucket(&bytes, &meta, k_50);
-        let e50 = b50
-            .lookup(k_50, PackPostingGranularity::Frame)
+        let b80 = slice_bucket(&bytes, &meta, k_80);
+        let e80 = b80
+            .lookup(k_80, PackPostingGranularity::Frame)
             .unwrap()
             .unwrap();
-        assert!(matches!(e50, PostingEntryRef::UnitBitset(_)));
+        assert!(matches!(
+            e80,
+            PostingEntryRef::UnitDelta(_) | PostingEntryRef::UnitBitset(_)
+        ));
 
         let b95 = slice_bucket(&bytes, &meta, k_95);
         let e95 = b95
@@ -2227,6 +2333,136 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(matches!(e95, PostingEntryRef::All));
+
+        let b_sel = slice_bucket(&bytes, &meta, k_sel);
+        let e_sel = b_sel
+            .lookup(k_sel, PackPostingGranularity::Frame)
+            .unwrap()
+            .unwrap();
+
+        let inter_all = intersect_posting_probes(
+            &[e80, e95, e_sel],
+            &[],
+            total_frames,
+            total_frames,
+            PackPostingGranularity::Frame,
+            Some,
+        )
+        .unwrap();
+        match inter_all {
+            PostingIntersection::UnitIds(ids) => assert_eq!(ids, vec![10, 50]),
+            PostingIntersection::UnitBitset(bits) => {
+                let got: Vec<u32> = (0..total_frames)
+                    .filter(|&uid| bitset_get_bytes(&bits, uid as usize))
+                    .collect();
+                assert_eq!(got, vec![10, 50]);
+            }
+            other => panic!("unexpected intersection variant: {other:?}"),
+        }
+
+        let inter_sel = intersect_posting_probes(
+            &[e95, e_sel],
+            &[],
+            total_frames,
+            total_frames,
+            PackPostingGranularity::Frame,
+            Some,
+        )
+        .unwrap();
+        match inter_sel {
+            PostingIntersection::UnitIds(ids) => assert_eq!(ids, vec![10, 50, 170, 195]),
+            PostingIntersection::UnitBitset(bits) => {
+                let got: Vec<u32> = (0..total_frames)
+                    .filter(|&uid| bitset_get_bytes(&bits, uid as usize))
+                    .collect();
+                assert_eq!(got, vec![10, 50, 170, 195]);
+            }
+            other => panic!("unexpected intersection variant: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn pb02_auto_buckets_capped_at_128() {
+        let mut builder = PostingBuilder::new(PackPostingGranularity::Frame);
+        builder.push_frame(0, 0, FramePostingInput::Frame((0..50_000u32).collect()));
+        builder.push_frame(
+            1,
+            1,
+            FramePostingInput::Frame((50_000..100_000u32).collect()),
+        );
+        let (_bytes, meta, _) = builder.finish(10, 10, &[], 0, 2).unwrap();
+        assert!(meta.num_buckets.is_power_of_two());
+        assert!((16..=128).contains(&meta.num_buckets));
+        assert_eq!(meta.num_buckets, 128);
+
+        let mut forced_builder = PostingBuilder::new(PackPostingGranularity::Frame);
+        forced_builder.push_frame(0, 0, FramePostingInput::Frame((0..1_000u32).collect()));
+        let (_f_bytes, forced_meta, _) = forced_builder
+            .finish_with_options(
+                10,
+                10,
+                &[],
+                0,
+                1,
+                PostingFinishOptions {
+                    forced_buckets: Some(512),
+                    ..PostingFinishOptions::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(forced_meta.num_buckets, 512);
+    }
+
+    #[test]
+    fn pb02_allow_unit_bitset_false_promotes_to_all_instead_of_emitting_bitset() {
+        let unit_count = 10_000u32;
+        let k_dense = key3(b'b', b'n', b'd');
+        let k_sparse = key3(b'r', b'a', b'r');
+        let mut builder = PostingBuilder::new(PackPostingGranularity::Chunk);
+        for i in 0..1_500u32 {
+            let uid = i * 6;
+            let mut keys = vec![k_dense];
+            if i < 3 {
+                keys.push(k_sparse);
+            }
+            builder.push_frame(
+                0,
+                uid,
+                FramePostingInput::Chunk {
+                    frame_distinct_keys: 0,
+                    chunk_keys: keys.into_iter().map(|k| (0, k)).collect(),
+                },
+            );
+        }
+
+        let (bytes, meta, _) = builder
+            .finish_with_options(
+                unit_count,
+                1,
+                &[],
+                0,
+                1,
+                PostingFinishOptions {
+                    forced_buckets: None,
+                    dense_threshold_override: Some(2_000),
+                    allow_unit_bitset: false,
+                },
+            )
+            .unwrap();
+
+        let b_dense = slice_bucket(&bytes, &meta, k_dense);
+        let e_dense = b_dense
+            .lookup(k_dense, PackPostingGranularity::Chunk)
+            .unwrap()
+            .unwrap();
+        assert!(matches!(e_dense, PostingEntryRef::All));
+
+        let b_sparse = slice_bucket(&bytes, &meta, k_sparse);
+        let e_sparse = b_sparse
+            .lookup(k_sparse, PackPostingGranularity::Chunk)
+            .unwrap()
+            .unwrap();
+        assert!(matches!(e_sparse, PostingEntryRef::UnitDelta(_)));
     }
 
     #[test]

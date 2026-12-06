@@ -18,7 +18,7 @@ use arrow_schema_60::{
     TimeUnit as TimeUnit60,
 };
 use bytes::Bytes;
-use cetra_statam::{RangeReader, SimulatedS3Config, SliceReader};
+use cetra_format::{RangeReader, SimulatedS3Config, SliceReader};
 use futures::future::BoxFuture;
 use futures::stream::TryStreamExt;
 use vortex::VortexSessionDefault;

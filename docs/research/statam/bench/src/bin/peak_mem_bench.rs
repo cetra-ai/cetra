@@ -18,10 +18,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use bytes::Bytes;
-use cetra_column::Batch;
-use cetra_statam::{
-    ChunkPackBuilder, InMemoryPackResolver, PackResolver, PackWriteOptions, ScanRequest,
-    SliceReader, StatamReader, StatamWriter, TableKind, WriteOptions, WriteProfile,
+use cetra_format::{
+    CetraReader, CetraWriter, ChunkPackBuilder, DecodedBatch, InMemoryPackResolver, PackResolver,
+    PackWriteOptions, ScanRequest, SliceReader, WriteProfile,
 };
 use futures::stream::TryStreamExt;
 use parquet::arrow::ProjectionMask;
@@ -34,8 +33,8 @@ use vortex::expr::{root, select};
 use vortex::session::VortexSession;
 
 use statam_bench7::queries::{
-    ALL_FORMATS, PACK_ID, run_pq_query_local, run_statam_query, write_parquet_files,
-    write_statam_files,
+    ALL_FORMATS, PACK_ID, bench_write_options, run_pq_query_local, run_statam_query,
+    write_parquet_files, write_statam_files,
 };
 use statam_bench7::report::format_kib;
 use statam_bench7::schema::{
@@ -236,7 +235,7 @@ fn machine_summary() -> String {
 
 fn write_statam_with_options(
     profile: WriteProfile,
-    batch: &Batch,
+    batch: &DecodedBatch,
     use_pack: bool,
     write_threads: usize,
 ) -> BenchResult<(Bytes, Option<Bytes>, f64)> {
@@ -248,7 +247,7 @@ fn write_statam_with_options(
         }
         ChunkPackBuilder::new(PACK_ID, pack_opts)
     });
-    let mut opts = WriteOptions::for_table(TableKind::Spans, profile);
+    let mut opts = bench_write_options(TableKindBench::Spans, profile);
     opts.sort_cols = vec![1u16, 6u16];
     if write_threads > 1 {
         opts.write_threads = write_threads;
@@ -257,7 +256,7 @@ fn write_statam_with_options(
         opts.pack_id = Some(PACK_ID);
     }
     let mut buf = Vec::new();
-    let mut w = StatamWriter::new(
+    let mut w = CetraWriter::new(
         std::io::Cursor::new(&mut buf),
         Arc::clone(batch.schema()),
         opts,
@@ -596,9 +595,9 @@ async fn bench_workload_peak_mem(
         } else {
             None
         };
-        let readers: Vec<StatamReader> = files
+        let readers: Vec<CetraReader> = files
             .iter()
-            .map(|b| StatamReader::open(Arc::new(SliceReader::new(b.clone())), resolver.clone()))
+            .map(|b| CetraReader::open(Arc::new(SliceReader::new(b.clone())), resolver.clone()))
             .collect::<Result<_, _>>()?;
 
         // full_scan
@@ -668,7 +667,7 @@ fn render_peak_mem_report(
     let _ = writeln!(
         out,
         "- **Statam Pack Posting Mode:** `{}`",
-        cetra_statam::PackPostingGranularity::env_mode_label()
+        cetra_format::PackPostingGranularity::env_mode_label()
     );
     let _ = writeln!(out, "- **Formats:** `{}`", enabled.join("`, `"));
     let _ = writeln!(

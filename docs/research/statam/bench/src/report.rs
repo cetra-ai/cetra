@@ -60,8 +60,14 @@ pub fn render_markdown_report(
     let _ = writeln!(
         out,
         "- **Statam Pack Posting Mode:** `{}`",
-        cetra_statam::PackPostingGranularity::env_mode_label()
+        cetra_format::PackPostingGranularity::env_mode_label()
     );
+    if crate::real_s3::async_reader_mode() {
+        let _ = writeln!(
+            out,
+            "- **Cetra Async Reader:** `true` (`CETRA_ASYNC_READER=1`)"
+        );
+    }
     let _ = writeln!(out, "- **Formats:** `{}`", enabled_formats.join("`, `"));
     let s3_mode = RealS3Mode::from_env();
     if s3_mode.is_real() {
