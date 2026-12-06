@@ -101,20 +101,35 @@ const jsonLd = [
 
   <Section tone="ink" divider labelledby="compare-matrix-title">
     <div class="short-version">
-      <p class="eyebrow">The short version</p>
-      <p class="short-version-copy">
-        Most LLM observability tools either lock you into a steep cloud bill, charge per seat as
-        your team grows, or ask you to run seven or eight separate services just to self-host.{" "}
-        <strong>cetra is one small program you can run on a single machine for free</strong>—or use
-        in our cloud starting at {starterMonthly}/month with unlimited seats, at least twice the
-        free tier of most alternatives, and pricing that stays 2× to 8× cheaper at scale. On the
-        same hardware, it handles{" "}
-        <strong>
-          {minIngestMultiple}× to {maxIngestMultiple}× more traffic
-        </strong>{" "}
-        using a fraction of the memory and disk space, and it plugs into standard OpenTelemetry so
-        you can switch without rewriting your code.
-      </p>
+      <div class="short-version-body">
+        <p class="eyebrow">The short version</p>
+        <p class="short-version-lead">
+          One small program instead of seven servers—at a fraction of the bill.
+        </p>
+        <p class="short-version-copy">
+          Most LLM observability tools either lock you into a steep cloud bill, charge per seat as
+          your team grows, or ask you to run seven or eight separate services just to self-host.
+          cetra runs free on one machine—or in our cloud from {starterMonthly}/month with unlimited
+          seats—and plugs into standard OpenTelemetry so you can switch without rewriting your
+          code.
+        </p>
+      </div>
+      <dl class="short-version-proof">
+        <div class="proof-row">
+          <dt class="proof-value">
+            {minIngestMultiple}×–{maxIngestMultiple}×
+          </dt>
+          <dd class="proof-label">more traffic on the same hardware</dd>
+        </div>
+        <div class="proof-row">
+          <dt class="proof-value">2×–8×</dt>
+          <dd class="proof-label">cheaper at scale, with unlimited seats</dd>
+        </div>
+        <div class="proof-row">
+          <dt class="proof-value">1 program</dt>
+          <dd class="proof-label">free to self-host, vs. 7–8 services</dd>
+        </div>
+      </dl>
     </div>
 
     <SectionHeading
@@ -289,23 +304,81 @@ const jsonLd = [
     margin-top: var(--space-6);
   }
   .short-version {
+    display: grid;
+    grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+    gap: var(--space-7);
+    align-items: center;
     margin-bottom: var(--space-8);
-    padding: var(--space-5) var(--space-6);
+    padding: var(--space-6) var(--space-7);
     border-radius: var(--radius-lg);
-    border: 1px solid var(--line);
-    border-left: 3px solid var(--accent);
-    background: var(--surface);
+    border: 1px solid var(--line-strong);
+    background:
+      radial-gradient(60% 100% at 0% 0%, rgb(45 212 191 / 0.07), transparent 65%),
+      var(--surface);
+    box-shadow: var(--shadow-panel);
+  }
+  .short-version-lead {
+    margin-top: var(--space-2);
+    font-family: var(--font-display);
+    font-size: clamp(1.25rem, 1.05rem + 0.75vw, 1.55rem);
+    font-weight: 600;
+    line-height: 1.24;
+    letter-spacing: -0.02em;
+    color: var(--fg);
   }
   .short-version-copy {
-    margin-top: var(--space-2);
-    max-width: 74ch;
+    margin-top: var(--space-3);
     font-size: var(--text-base);
-    line-height: 1.65;
+    line-height: 1.62;
     color: var(--fg-muted);
   }
-  .short-version-copy strong {
-    color: var(--fg);
-    font-weight: 600;
+  .short-version-proof {
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+    padding-left: var(--space-7);
+    border-left: 1px solid var(--line);
+  }
+  .proof-row {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    padding-block: var(--space-3);
+    border-bottom: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+  }
+  .proof-row:first-child {
+    padding-top: 0;
+  }
+  .proof-row:last-child {
+    padding-bottom: 0;
+    border-bottom: 0;
+  }
+  .proof-value {
+    font-family: var(--font-display);
+    font-size: var(--text-xl);
+    font-weight: 700;
+    line-height: 1.15;
+    letter-spacing: -0.025em;
+    font-variant-numeric: tabular-nums;
+    color: var(--accent);
+  }
+  .proof-label {
+    margin: 0;
+    font-size: var(--text-sm);
+    color: var(--fg-muted);
+  }
+  @media (max-width: 860px) {
+    .short-version {
+      grid-template-columns: minmax(0, 1fr);
+      gap: var(--space-5);
+      padding: var(--space-5);
+    }
+    .short-version-proof {
+      padding-left: 0;
+      padding-top: var(--space-5);
+      border-left: 0;
+      border-top: 1px solid var(--line);
+    }
   }
   .matrix-card {
     margin-top: var(--space-6);
