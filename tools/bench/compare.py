@@ -14,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -135,6 +135,8 @@ class Server1MSummary:
     endpoints_p50_ms: dict[str, float]
     concurrency_rps: float
     concurrency_total_errors: int
+    search_timeouts: list[str] = field(default_factory=list)
+    endpoint_timeouts: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -329,22 +331,33 @@ def parse_server_1m(wow_json: Path, ext_json: Path) -> Server1MSummary:
             m10_vis_ms = float(vis_val)
 
     search_matrix_p50_ms: dict[str, float] = {}
+    search_timeouts: list[str] = []
     for key, entry in ext.get("search_matrix", {}).items():
-        if isinstance(entry, dict) and entry.get("warm_p50_ms") is not None:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("warm_p50_ms") is not None and entry.get("status") != "timeout":
             search_matrix_p50_ms[str(key)] = float(entry["warm_p50_ms"])
+        else:
+            search_timeouts.append(str(key))
 
     endpoints_raw: dict[str, Any] = ext.get("endpoints", {})
     deep_pag_total_ms: float | None = None
+    endpoint_timeouts: list[str] = []
     deep_entry = endpoints_raw.get("deep_pagination_10p")
-    if isinstance(deep_entry, dict) and deep_entry.get("total_ms") is not None:
-        deep_pag_total_ms = float(deep_entry["total_ms"])
+    if isinstance(deep_entry, dict):
+        if deep_entry.get("total_ms") is not None and deep_entry.get("status") != "timeout":
+            deep_pag_total_ms = float(deep_entry["total_ms"])
+        else:
+            endpoint_timeouts.append("deep_pagination_10p")
 
     endpoints_p50_ms: dict[str, float] = {}
     for key, entry in endpoints_raw.items():
-        if key == "deep_pagination_10p":
+        if key == "deep_pagination_10p" or not isinstance(entry, dict):
             continue
-        if isinstance(entry, dict) and entry.get("warm_p50_ms") is not None:
+        if entry.get("warm_p50_ms") is not None and entry.get("status") != "timeout":
             endpoints_p50_ms[str(key)] = float(entry["warm_p50_ms"])
+        else:
+            endpoint_timeouts.append(str(key))
 
     conc = ext["concurrency"]
     return Server1MSummary(
@@ -359,6 +372,8 @@ def parse_server_1m(wow_json: Path, ext_json: Path) -> Server1MSummary:
         endpoints_p50_ms=endpoints_p50_ms,
         concurrency_rps=float(conc["rps"]),
         concurrency_total_errors=int(conc["total_errors"]),
+        search_timeouts=search_timeouts,
+        endpoint_timeouts=endpoint_timeouts,
     )
 
 
@@ -674,16 +689,29 @@ def _analyze_server_1m_suite(
             cand=cand.m10_visibility_p50_ms,
             threshold=regression_threshold,
         )
-    if base.deep_pagination_total_ms is not None and cand.deep_pagination_total_ms is not None:
-        _check_upper_bound(
-            findings,
-            suite="server-1m",
-            metric="endpoints.deep_pagination_10p.total_ms",
-            ref=ref,
-            base=base.deep_pagination_total_ms,
-            cand=cand.deep_pagination_total_ms,
-            threshold=regression_threshold,
-        )
+    if base.deep_pagination_total_ms is not None:
+        if cand.deep_pagination_total_ms is not None:
+            _check_upper_bound(
+                findings,
+                suite="server-1m",
+                metric="endpoints.deep_pagination_10p.total_ms",
+                ref=ref,
+                base=base.deep_pagination_total_ms,
+                cand=cand.deep_pagination_total_ms,
+                threshold=regression_threshold,
+            )
+        elif "deep_pagination_10p" in cand.endpoint_timeouts:
+            findings.append(
+                RegressionFinding(
+                    suite="server-1m",
+                    metric="endpoints.deep_pagination_10p.timeout",
+                    base_value=0.0,
+                    candidate_value=1.0,
+                    delta_pct=100.0,
+                    threshold_pct=0.0,
+                    ref=ref,
+                )
+            )
     for key, b_val in base.search_matrix_p50_ms.items():
         if key in cand.search_matrix_p50_ms:
             _check_upper_bound(
@@ -695,6 +723,18 @@ def _analyze_server_1m_suite(
                 cand=cand.search_matrix_p50_ms[key],
                 threshold=regression_threshold,
             )
+        elif key in cand.search_timeouts:
+            findings.append(
+                RegressionFinding(
+                    suite="server-1m",
+                    metric=f"search_matrix.{key}.timeout",
+                    base_value=0.0,
+                    candidate_value=1.0,
+                    delta_pct=100.0,
+                    threshold_pct=0.0,
+                    ref=ref,
+                )
+            )
     for key, b_val in base.endpoints_p50_ms.items():
         if key in cand.endpoints_p50_ms:
             _check_upper_bound(
@@ -705,6 +745,18 @@ def _analyze_server_1m_suite(
                 base=b_val,
                 cand=cand.endpoints_p50_ms[key],
                 threshold=regression_threshold,
+            )
+        elif key in cand.endpoint_timeouts:
+            findings.append(
+                RegressionFinding(
+                    suite="server-1m",
+                    metric=f"endpoints.{key}.timeout",
+                    base_value=0.0,
+                    candidate_value=1.0,
+                    delta_pct=100.0,
+                    threshold_pct=0.0,
+                    ref=ref,
+                )
             )
     _check_lower_bound(
         findings,
@@ -1315,13 +1367,13 @@ def _run_checked(
 
 
 def _resolve_format_manifest(worktree: Path) -> Path:
-    post_reorg = worktree / "tools" / "bench" / "format" / "Cargo.toml"
-    if post_reorg.is_file():
-        return post_reorg
-    pre_reorg = worktree / "docs" / "research" / "statam" / "bench" / "Cargo.toml"
-    if pre_reorg.is_file():
-        return pre_reorg
-    raise RuntimeError(f"format benchmark Cargo.toml not found in {worktree}")
+    manifest = worktree / "tools" / "bench" / "format" / "Cargo.toml"
+    if manifest.is_file():
+        return manifest
+    raise RuntimeError(
+        "format suites require post-reorg refs with tools/bench/format/Cargo.toml "
+        f"(not found in {worktree})"
+    )
 
 
 def _resolve_platform_driver_dir(worktree: Path) -> Path:
@@ -1620,6 +1672,7 @@ def _run_server_1m_suite(
     snap_dir = abs_out / "tmp" / f"{slug}-server-snap"
     wow_out.mkdir(parents=True, exist_ok=True)
     ext_out.mkdir(parents=True, exist_ok=True)
+    shutil.rmtree(snap_dir, ignore_errors=True)
 
     run_env = dict(env)
     run_env["CETRA_BENCH_CORPUS"] = str(corpus_path)
@@ -1798,6 +1851,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args = ap.parse_args(argv)
     if len(args.refs) < 2:
         ap.error("--refs requires at least 2 refs (<base> <head> ...)")
+    if len(set(args.refs)) != len(args.refs):
+        seen_refs: set[str] = set()
+        dup_refs: list[str] = []
+        for ref in args.refs:
+            if ref in seen_refs and ref not in dup_refs:
+                dup_refs.append(ref)
+            seen_refs.add(ref)
+        ap.error(f"--refs cannot contain duplicate entries: {', '.join(dup_refs)}")
 
     suites = _parse_csv(args.suites)
     if not suites:

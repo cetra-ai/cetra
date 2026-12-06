@@ -183,7 +183,8 @@ pub fn write_json_value_atomic(path: &Path, value: &Value) -> std::io::Result<()
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("report.json");
-    let tmp_path = path.with_file_name(format!(".{file_name}.tmp"));
+    let pid = std::process::id();
+    let tmp_path = path.with_file_name(format!(".{file_name}.{pid}.tmp"));
     let encoded = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
     std::fs::write(&tmp_path, encoded)?;
     std::fs::rename(&tmp_path, path)?;

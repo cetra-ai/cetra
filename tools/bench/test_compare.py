@@ -351,8 +351,10 @@ class TestCompareHarness(unittest.TestCase):
             self.assertAlmostEqual(s.search_selective_warm_p50_ms, 11.2)
             self.assertAlmostEqual(s.m10_visibility_p50_ms or 0.0, 9.0)
             self.assertEqual(s.search_matrix_p50_ms, {"selective_ascii": 11.5})
+            self.assertEqual(s.search_timeouts, ["cjk_zh"])
             self.assertAlmostEqual(s.deep_pagination_total_ms or 0.0, 94.2)
             self.assertEqual(s.endpoints_p50_ms, {"filter_errors": 5.1})
+            self.assertEqual(s.endpoint_timeouts, ["filter_model"])
             self.assertAlmostEqual(s.concurrency_rps, 215.4)
             self.assertEqual(s.concurrency_total_errors, 0)
 
@@ -617,7 +619,44 @@ class TestCompareHarness(unittest.TestCase):
         with self.assertRaises(SystemExit):
             compare.parse_args(["--refs", "only-one", "--dry-run"])
         with self.assertRaises(SystemExit):
+            compare.parse_args(["--refs", "main", "main", "--dry-run"])
+        with self.assertRaises(SystemExit):
+            compare.parse_args(["--refs", "main", "HEAD", "main", "--dry-run"])
+        with self.assertRaises(SystemExit):
             compare.parse_args(["--refs", "a", "b", "--suites", "nonexistent", "--dry-run"])
+
+    def test_server_1m_query_timeout_regression_flagged(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wow_p = _write_json(root / "wow.json", _make_wow_payload())
+            base_ext_p = _write_json(root / "base_ext.json", _make_ext_payload())
+            cand_ext_payload = _make_ext_payload()
+            cand_ext_payload["search_matrix"]["selective_ascii"] = {
+                "status": 0,
+                "warm_p50_ms": None,
+            }
+            cand_ext_payload["endpoints"]["filter_errors"] = {
+                "status": "timeout",
+                "warm_p50_ms": 45000.0,
+            }
+            cand_ext_payload["endpoints"]["deep_pagination_10p"] = {
+                "status": 504,
+                "total_ms": None,
+            }
+            cand_ext_p = _write_json(root / "cand_ext.json", cand_ext_payload)
+
+            results: dict[str, dict[str, Any]] = {
+                "base": {"server-1m": compare.parse_server_1m(wow_p, base_ext_p)},
+                "head": {"server-1m": compare.parse_server_1m(wow_p, cand_ext_p)},
+            }
+            findings = compare.analyze_comparison(["base", "head"], results)
+            by_metric = {f.metric: f for f in findings}
+            self.assertIn("search_matrix.selective_ascii.timeout", by_metric)
+            self.assertEqual(by_metric["search_matrix.selective_ascii.timeout"].threshold_pct, 0.0)
+            self.assertIn("endpoints.filter_errors.timeout", by_metric)
+            self.assertEqual(by_metric["endpoints.filter_errors.timeout"].threshold_pct, 0.0)
+            self.assertIn("endpoints.deep_pagination_10p.timeout", by_metric)
+            self.assertEqual(by_metric["endpoints.deep_pagination_10p.timeout"].threshold_pct, 0.0)
 
     def test_r2_suite_fails_fast_without_s3_env(self) -> None:
         clean_env = {k: v for k, v in os.environ.items() if k not in compare.REQUIRED_S3_ENV}

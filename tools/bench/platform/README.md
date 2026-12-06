@@ -19,6 +19,7 @@ Reproducible OTLP/HTTP protobuf benchmark suite comparing **cetra** against **La
   - `run_equal_1m_suites.py`: Suites 2 & 3 — 3-run `1M`-span settled disk, mixed read+write load, 12-query `limit=500` search matrix, UI/API endpoints, and 4-user concurrency.
   - `run_visibility_sweep.py`: Equal-rate `120 s` burst visibility-lag sweep across `100` to `40,000` spans/s on all four products with no visibility timeout (`--timeout-secs 0`).
   - `extended_suite.py`: Standalone `1M`-span search matrix, UI endpoints, and 4-user concurrency runner.
+  - `export_site.py`: Export raw Suite 1/2/3 and visibility-sweep JSON runs into validated `website/src/marketing/data/benchmarks.json`.
 
 ## Prerequisites
 

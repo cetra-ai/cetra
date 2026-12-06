@@ -309,6 +309,68 @@ class ExportSiteTest(unittest.TestCase):
                     out_path=out_path,
                 )
 
+    def test_cetra_partial_search_timeout_raises_value_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ext_dir = Path(tmp) / "ext"
+            ext_dir.mkdir()
+            ok_run = _make_extended_run("cetra", 1, 1.0)
+            timeout_run = _make_extended_run("cetra", 2, 1.0)
+            timeout_run["search_matrix"]["selective_ascii"] = {
+                "status": "timeout",
+                "warm_p50_ms": 120000.0,
+                "items": 0,
+            }
+            (ext_dir / "cetra-ext-run1.json").write_text(json.dumps(ok_run), encoding="utf-8")
+            (ext_dir / "cetra-ext-run2.json").write_text(json.dumps(timeout_run), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                export_benchmarks_json(
+                    template_path=TEMPLATE_PATH,
+                    truemax_dir=None,
+                    wow_dir=None,
+                    extended_dir=ext_dir,
+                    sweep_path=None,
+                    out_path=Path(tmp) / "benchmarks.json",
+                )
+
+    def test_ignores_unknown_tools_like_cetra_docker(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tm_dir = root / "truemax"
+            wow_dir = root / "wow"
+            ext_dir = root / "ext"
+            tm_dir.mkdir()
+            wow_dir.mkdir()
+            ext_dir.mkdir()
+            (tm_dir / "cetra-docker-run1-1001.json").write_text(
+                json.dumps(_make_truemax_run("cetra-docker", 1, 1.0)), encoding="utf-8"
+            )
+            (wow_dir / "cetra-docker-wow-run1-2001.json").write_text(
+                json.dumps(_make_wow_run("cetra-docker", 1, 1.0)), encoding="utf-8"
+            )
+            (ext_dir / "cetra-docker-ext-run1.json").write_text(
+                json.dumps(_make_extended_run("cetra-docker", 1, 1.0)), encoding="utf-8"
+            )
+            # Also verify non-dict m1_sustained_ingest is safely ignored for post-hold-visibility
+            bad_m1_run = _make_truemax_run("cetra", 1, 1.0)
+            bad_m1_run["m1_sustained_ingest"] = "unexpected"
+            bad_m1_run.pop("m2_visibility", None)
+            bad_m1_run.pop("m5_memory", None)
+            bad_m1_run.pop("m7_startup", None)
+            bad_m1_run.pop("footprint", None)
+            (tm_dir / "cetra-run1-1001.json").write_text(json.dumps(bad_m1_run), encoding="utf-8")
+
+            out_path = root / "benchmarks.json"
+            data = export_benchmarks_json(
+                template_path=TEMPLATE_PATH,
+                truemax_dir=tm_dir,
+                wow_dir=wow_dir,
+                extended_dir=ext_dir,
+                sweep_path=None,
+                out_path=out_path,
+            )
+            for result in data["results"]:
+                self.assertNotIn("cetra-docker", result["values"])
+
     def test_updates_visibility_sweep_summary_and_single_tool_with_rejected(self) -> None:
         rates = [100, 200, 500, 1000, 1500, 5000, 20000, 40000]
         with tempfile.TemporaryDirectory() as tmp:

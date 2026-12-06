@@ -2,7 +2,7 @@
 
 This directory (`tools/bench/format/`) contains **`cetra-format-bench`**, the standalone cross-format benchmark suite for **`cetra-format`** (`crates/format`), plus the reproduction methodology and regression-gating protocol.
 
-- **Latest benchmark results & optimization history:** [`docs/research/statam/stage2-benchmark-report.md`](../../../docs/research/statam/stage2-benchmark-report.md)
+- **Latest benchmark results:** [`docs/benchmarks/format.md`](../../../docs/benchmarks/format.md) (see also historical Stage 2 report: [`docs/research/statam/stage2-benchmark-report.md`](../../../docs/research/statam/stage2-benchmark-report.md))
 - **Format specification & design:** [`docs/research/statam/spec-v0.md`](../../../docs/research/statam/spec-v0.md)
 - **Prior-art analysis:** [`docs/research/statam/prior-art.md`](../../../docs/research/statam/prior-art.md)
 

@@ -118,7 +118,9 @@ METRIC_SPECS: tuple[MetricSpec, ...] = (
         source="truemax",
         decimals=1,
         extract_value=lambda r: _as_float(_dig(r, "m1_sustained_ingest", "visibility_ms")),
-        is_present=lambda r: "visibility_ms" in (r.get("m1_sustained_ingest") or {}),
+        is_present=lambda r: (
+            isinstance((m1 := _dig(r, "m1_sustained_ingest")), dict) and "visibility_ms" in m1
+        ),
     ),
     MetricSpec(
         metric_id="idle-memory",
@@ -353,9 +355,9 @@ def _aggregate_metric_for_tool(
             sm = _dig(r, "search_matrix", spec.search_key)
             if isinstance(sm, dict):
                 entries.append(sm)
+        if tool == "cetra" and any(_is_search_timeout_entry(e) for e in entries):
+            raise ValueError(f"{spec.metric_id}: cetra cannot time out")
         if entries and all(_is_search_timeout_entry(e) for e in entries):
-            if tool == "cetra":
-                raise ValueError(f"{spec.metric_id}: cetra cannot time out")
             return {"timeoutSecs": DEFAULT_TIMEOUT_SECS}
         valid_runs = [
             r
@@ -542,13 +544,29 @@ def export_benchmarks_json(
 
     data: dict[str, Any] = copy.deepcopy(json.loads(template_path.read_text(encoding="utf-8")))
 
+    known_products: set[str] = {
+        p["id"]
+        for p in data.get("products", [])
+        if isinstance(p, dict) and isinstance(p.get("id"), str)
+    }
+
     runs_by_source: dict[SourceKind, dict[str, list[dict[str, Any]]]] = {}
     if truemax_dir is not None:
-        runs_by_source["truemax"] = _load_runs_by_tool(truemax_dir, "*-run*.json")
+        runs_by_source["truemax"] = {
+            t: runs
+            for t, runs in _load_runs_by_tool(truemax_dir, "*-run*.json").items()
+            if t in known_products
+        }
     if wow_dir is not None:
-        runs_by_source["wow"] = _load_runs_by_tool(wow_dir, "*-wow-*.json")
+        runs_by_source["wow"] = {
+            t: runs
+            for t, runs in _load_runs_by_tool(wow_dir, "*-wow-*.json").items()
+            if t in known_products
+        }
     if extended_dir is not None:
-        runs_by_source["extended"] = _load_extended_runs(extended_dir)
+        runs_by_source["extended"] = {
+            t: runs for t, runs in _load_extended_runs(extended_dir).items() if t in known_products
+        }
 
     if date is not None:
         if not _DATE_RE.match(date):
