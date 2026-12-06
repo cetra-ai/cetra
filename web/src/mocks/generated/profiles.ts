@@ -1,4 +1,5 @@
 import {
+  CLAUDE_CODE_LOOP_SHOWCASE,
   CODING_SHOWCASE,
   EXTRACTION_SHOWCASE,
   mix,
@@ -238,7 +239,7 @@ export const CODING_PROFILE: Profile = {
           },
         ]
       : [],
-  showcases: [{ ...CODING_SHOWCASE, user: "dev-007" }],
+  showcases: [{ ...CODING_SHOWCASE, user: "dev-007" }, CLAUDE_CODE_LOOP_SHOWCASE],
 };
 
 /** The voice desk's generation (M16): short turns of the front desk's calls, one caller per call. */

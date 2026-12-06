@@ -758,5 +758,16 @@
       "width": 1152,
       "height": 540
     }
+  },
+  {
+    "name": "embed-coding-loop",
+    "path": "/acme/code-agent/traces/a000000000000000000000000000000c?mode=timeline&span=0000000c0000000b&embed=1",
+    "waitFor": "mcp__postgres__explain_query",
+    "waitAfter": "billing_ro",
+    "theme": "dark",
+    "viewport": {
+      "width": 1152,
+      "height": 540
+    }
   }
 ]

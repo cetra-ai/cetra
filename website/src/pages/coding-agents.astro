@@ -2,8 +2,8 @@
 import { getImage } from "astro:assets";
 import { Code } from "astro:components";
 import codingDashboardPoster from "../assets/screenshots/embed-coding-dashboard.png";
+import codingLoopPoster from "../assets/screenshots/embed-coding-loop.png";
 import codingSankeyPoster from "../assets/screenshots/embed-coding-sankey.png";
-import codingTracePoster from "../assets/screenshots/embed-showcase-trace-coding.png";
 import CompareFaq from "../marketing/compare/CompareFaq.astro";
 import Button from "../marketing/components/Button.astro";
 import CopyCommand from "../marketing/components/CopyCommand.astro";
@@ -11,7 +11,6 @@ import LiveEmbed from "../marketing/components/LiveEmbed.astro";
 import Section from "../marketing/components/Section.astro";
 import SectionHeading from "../marketing/components/SectionHeading.astro";
 import { findResult, formatEntry, loadBenchmarks } from "../marketing/data/benchmarks.mjs";
-import { SHOWCASE_EMBED_ROUTES } from "../marketing/data/embeds.mjs";
 import { loadIntegrations } from "../marketing/data/integrations.mjs";
 import { formatMoney, PLANS } from "../marketing/data/pricing.mjs";
 import ClosingCta from "../marketing/home/ClosingCta.astro";
@@ -73,7 +72,8 @@ const CODING_DASHBOARD_PATH =
   "/acme/code-agent/dashboard/01900000-0000-7000-8000-000000570405?range=7d";
 const CODING_SANKEY_PATH =
   "/acme/code-agent/dashboard/01900000-0000-7000-8000-000000570407?range=7d&widget=spend-flow";
-const CODING_TRACE_PATH = SHOWCASE_EMBED_ROUTES.trace.coding.path;
+const CODING_LOOP_PATH =
+  "/acme/code-agent/traces/a000000000000000000000000000000c?mode=timeline&span=0000000c0000000b";
 
 const optimizedDashboard = await getImage({
   src: codingDashboardPoster,
@@ -85,7 +85,7 @@ const optimizedSankey = await getImage({
   width: 1200,
   format: "webp",
 });
-const optimizedTrace = await getImage({ src: codingTracePoster, width: 1200, format: "webp" });
+const optimizedLoop = await getImage({ src: codingLoopPoster, width: 1200, format: "webp" });
 
 const PREVIEW_TABS = [
   {
@@ -108,19 +108,19 @@ const PREVIEW_TABS = [
   },
   {
     key: "trace",
-    tab: "Runaway tool loop",
-    label: "coding-agent · write patch (95.4k tokens · $0.30)",
+    tab: "Runaway MCP loop",
+    label: "claude-code · 3× MCP timeout loop (142.6k ctx · $0.94)",
     caption:
-      "Inspect nested tool calls, failed attempts and automated token_budget checks on a single coding session.",
-    path: CODING_TRACE_PATH,
-    alt: "cetra trace tree for a coding-agent session showing a 95.4k-token write patch span flagged by a token_budget check.",
+      "Spot a failing MCP server retrying three times in 45 seconds as context balloons from 18.4k to 142.6k tokens—with full tool payloads and stacktrace.",
+    path: CODING_LOOP_PATH,
+    alt: "cetra timeline waterfall for a Claude Code session showing three consecutive mcp__postgres__explain_query timeouts and context growing to 142.6k tokens.",
   },
 ] as const;
 
 const previewPosterMap: Record<string, { src: string; alt: string }> = {
   dashboard: { src: optimizedDashboard.src, alt: PREVIEW_TABS[0].alt },
   sankey: { src: optimizedSankey.src, alt: PREVIEW_TABS[1].alt },
-  trace: { src: optimizedTrace.src, alt: PREVIEW_TABS[2].alt },
+  trace: { src: optimizedLoop.src, alt: PREVIEW_TABS[2].alt },
 };
 
 const PAIN_POINTS = [
