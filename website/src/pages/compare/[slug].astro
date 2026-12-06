@@ -93,23 +93,32 @@ const jsonLd = [
   </Section>
 
   <Section tone="raised" divider labelledby="verdict-title">
-    <SectionHeading
-      eyebrow="The verdict"
-      title={editorial.verdict.headline}
-      id="verdict-title"
-      lede={editorial.verdict.summary}
-    />
+    <div class="verdict-head">
+      <SectionHeading
+        eyebrow="The verdict"
+        title={editorial.verdict.headline}
+        id="verdict-title"
+        lede={editorial.verdict.summary}
+      />
+    </div>
     <div class="wedges">
       {
-        editorial.verdict.wedges.map((wedge) => (
+        editorial.verdict.wedges.map((wedge, i) => (
           <article class="wedge-card">
-            <h3>{wedge.label}</h3>
+            <div class="wedge-head">
+              <span class="wedge-num" aria-hidden="true">
+                {String(i + 1).padStart(2, "0")}
+              </span>
+              <h3>{wedge.label}</h3>
+            </div>
             <dl class="wedge-pair">
               <div class="wedge-row wedge-row--ours">
-                <dt>cetra</dt>
+                <dt>
+                  <span class="wedge-check" aria-hidden="true">✓</span> cetra
+                </dt>
                 <dd>{wedge.cetra}</dd>
               </div>
-              <div class="wedge-row">
+              <div class="wedge-row wedge-row--them">
                 <dt>{them.name}</dt>
                 <dd>{wedge.them}</dd>
               </div>
@@ -259,6 +268,10 @@ const jsonLd = [
     font-size: var(--text-sm);
     margin-top: var(--space-5);
   }
+  .verdict-head :global(.lede) {
+    max-width: 66ch;
+    color: var(--c-stone-300);
+  }
   .wedges {
     margin-top: var(--space-7);
     display: grid;
@@ -266,28 +279,49 @@ const jsonLd = [
     gap: var(--space-5);
   }
   .wedge-card {
-    padding: var(--space-6);
+    padding: var(--space-5);
     border-radius: var(--radius-lg);
-    border: 1px solid var(--line);
-    background: var(--surface);
+    border: 1px solid var(--line-strong);
+    background: var(--c-ink);
+    box-shadow: var(--shadow-panel);
     display: flex;
     flex-direction: column;
   }
+  .wedge-head {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+  .wedge-num {
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: var(--tracking-label);
+    color: var(--accent);
+    opacity: 0.85;
+  }
   .wedge-card h3 {
     font-size: var(--text-lg);
+    line-height: 1.25;
   }
   .wedge-pair {
-    margin: var(--space-5) 0 0;
+    flex: 1;
+    margin: var(--space-4) 0 0;
     display: grid;
-    gap: var(--space-4);
+    grid-template-rows: 1fr 1fr;
+    gap: var(--space-3);
   }
   .wedge-row {
-    display: grid;
-    gap: var(--space-1);
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    padding: var(--space-4);
+    border-radius: var(--radius);
   }
   .wedge-row dt {
     font-family: var(--font-mono);
-    font-size: var(--text-xs);
+    font-size: 0.72rem;
+    font-weight: 600;
     text-transform: uppercase;
     letter-spacing: var(--tracking-label);
     color: var(--fg-muted);
@@ -295,13 +329,26 @@ const jsonLd = [
   .wedge-row dd {
     margin: 0;
     font-size: var(--text-sm);
+    line-height: 1.5;
     color: var(--fg-muted);
+  }
+  .wedge-row--ours {
+    background: color-mix(in srgb, var(--accent) 7%, var(--c-ink-2));
+    border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
   }
   .wedge-row--ours dt {
     color: var(--accent);
   }
+  .wedge-check {
+    margin-right: 0.15rem;
+  }
   .wedge-row--ours dd {
     color: var(--fg);
+    font-weight: 500;
+  }
+  .wedge-row--them {
+    background: var(--c-ink-2);
+    border: 1px solid var(--line);
   }
   .choose {
     display: grid;
