@@ -114,6 +114,44 @@ export function techArticleSchema({ headline, description, path }) {
 }
 
 /**
+ * @param {{
+ *   headline: string,
+ *   description: string,
+ *   path: string,
+ *   datePublished: string,
+ *   image: string,
+ *   authorName?: string,
+ * }} opts
+ */
+export function blogPostingSchema({
+  headline,
+  description,
+  path,
+  datePublished,
+  image,
+  authorName = "cetra team",
+}) {
+  return {
+    "@context": "https://schema.org",
+    "@type": "BlogPosting",
+    headline,
+    description,
+    url: new URL(path, SITE_URL).href,
+    image: new URL(image, SITE_URL).href,
+    datePublished,
+    dateModified: datePublished,
+    author: { "@type": "Organization", name: authorName, url: SITE_URL },
+    publisher: {
+      "@type": "Organization",
+      name: "cetra",
+      url: SITE_URL,
+      logo: { "@type": "ImageObject", url: `${SITE_URL}/apple-touch-icon.png` },
+    },
+    mainEntityOfPage: { "@type": "WebPage", "@id": new URL(path, SITE_URL).href },
+  };
+}
+
+/**
  * Valid indexable parent routes under /docs/ (non-existent folder prefixes like /docs/tracing/
  * are intentionally omitted so BreadcrumbList never emits 404 URLs).
  */

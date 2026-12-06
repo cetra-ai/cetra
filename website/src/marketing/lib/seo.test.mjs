@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { PLANS } from "../data/pricing.mjs";
 import {
+  blogPostingSchema,
   breadcrumbSchema,
   docsBreadcrumbs,
   faqPageSchema,
@@ -227,4 +228,37 @@ test("docsBreadcrumbs builds valid ancestors and skips non-existent folder prefi
     { name: "Python SDK", path: "/docs/reference/python/" },
     { name: "Tracing", path: "/docs/reference/python/tracing/" },
   ]);
+});
+
+test("blogPostingSchema emits BlogPosting JSON-LD with absolute URLs and raster logo", () => {
+  assert.deepEqual(
+    blogPostingSchema({
+      headline: "Benchmarking LLM observability at 1M spans",
+      description: "Reproducible 1M-span benchmark results.",
+      path: "/blog/1m-span-llm-observability-benchmark/",
+      datePublished: "2026-12-05",
+      image: "/og/blog-1m-span-llm-observability-benchmark.png",
+    }),
+    {
+      "@context": "https://schema.org",
+      "@type": "BlogPosting",
+      headline: "Benchmarking LLM observability at 1M spans",
+      description: "Reproducible 1M-span benchmark results.",
+      url: "https://cetra.sh/blog/1m-span-llm-observability-benchmark/",
+      image: "https://cetra.sh/og/blog-1m-span-llm-observability-benchmark.png",
+      datePublished: "2026-12-05",
+      dateModified: "2026-12-05",
+      author: { "@type": "Organization", name: "cetra team", url: "https://cetra.sh" },
+      publisher: {
+        "@type": "Organization",
+        name: "cetra",
+        url: "https://cetra.sh",
+        logo: { "@type": "ImageObject", url: "https://cetra.sh/apple-touch-icon.png" },
+      },
+      mainEntityOfPage: {
+        "@type": "WebPage",
+        "@id": "https://cetra.sh/blog/1m-span-llm-observability-benchmark/",
+      },
+    },
+  );
 });
