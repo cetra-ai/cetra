@@ -27,6 +27,11 @@ const IDENTITY_FIELDS = ["trace_id", "session_id", "user_id"];
 /** List fields: `count_distinct` refuses them. */
 const LIST_FIELDS = ["tags", "models"];
 
+/** Whether `field` is a list field (`tags` or `models`). */
+export function isListField(field: string): boolean {
+  return LIST_FIELDS.includes(field);
+}
+
 type SourceFields = {
   numeric: readonly string[];
   breakdown: readonly string[];
@@ -104,6 +109,11 @@ export function numericFields(source: WidgetSource): readonly string[] {
 /** Plain breakdown fields. Map keys are typed as `column['key']`; see `isMapKeyField`. */
 export function breakdownFields(source: WidgetSource): readonly string[] {
   return SOURCES[source].breakdown;
+}
+
+/** Scalar breakdown fields (excluding list fields such as `tags` and `models`). */
+export function scalarBreakdownFields(source: WidgetSource): readonly string[] {
+  return breakdownFields(source).filter((field) => !isListField(field));
 }
 
 /** Fields `count_distinct` takes, besides any map key: the breakdown fields without the lists, and the identifiers. */

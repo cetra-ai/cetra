@@ -10,6 +10,7 @@ import { Widget, type WidgetContext } from "./widget";
 
 /** How many times the chart was drawn; the chart itself is the real one. */
 const plot = vi.hoisted(() => ({ renders: 0 }));
+const donut = vi.hoisted(() => ({ renders: 0 }));
 
 vi.mock("./widget-plot", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./widget-plot")>();
@@ -18,6 +19,15 @@ vi.mock("./widget-plot", async (importOriginal) => {
     return <actual.WidgetPlot {...props} />;
   }
   return { ...actual, WidgetPlot: CountedPlot };
+});
+
+vi.mock("./widget-donut", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./widget-donut")>();
+  function CountedDonut(props: Parameters<typeof actual.WidgetDonut>[0]) {
+    donut.renders += 1;
+    return <actual.WidgetDonut {...props} />;
+  }
+  return { ...actual, WidgetDonut: CountedDonut };
 });
 
 const CONTEXT: WidgetContext = {
@@ -136,6 +146,46 @@ describe("a widget's redraws", () => {
       expect(
         document.querySelector('[aria-label="Open bucket 2026-01-01T10:00:00.000Z"]'),
       ).toBeNull();
+    });
+  });
+
+  it("does not redraw a donut when only onGroup changes, and calls the newest onGroup on click", async () => {
+    server.use(
+      http.post("/api/v1/projects/:project/dashboards/query", () =>
+        HttpResponse.json({
+          shape: "total",
+          rows: [{ group: "alpha", other: false, values: [12] }],
+        }),
+      ),
+    );
+    const donutWidget: WidgetModel = {
+      id: "w-donut",
+      title: "Donut",
+      kind: "chart",
+      chart: { type: "donut" },
+      query: { source: "traces", measures: [{ agg: "count" }], breakdown: { field: "name" } },
+      layout: { x: 0, y: 0, w: 6, h: 7 },
+    };
+    const wrap = setup();
+    const first = vi.fn();
+    const second = vi.fn();
+    const { rerender, getByRole, queryByRole } = render(
+      wrap(<Widget widget={donutWidget} context={CONTEXT} onGroup={first} />),
+    );
+    const button = await waitFor(() => getByRole("button", { name: /alpha/ }));
+    const drawn = donut.renders;
+
+    rerender(wrap(<Widget widget={donutWidget} context={CONTEXT} onGroup={second} />));
+    expect(donut.renders).toBe(drawn);
+
+    fireEvent.click(button);
+    expect(first).not.toHaveBeenCalled();
+    expect(second).toHaveBeenCalledTimes(1);
+    expect(second).toHaveBeenCalledWith("name = 'alpha'");
+
+    rerender(wrap(<Widget widget={donutWidget} context={CONTEXT} />));
+    await waitFor(() => {
+      expect(queryByRole("button", { name: /alpha/ })).toBeNull();
     });
   });
 });

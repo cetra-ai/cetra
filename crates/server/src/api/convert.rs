@@ -22,7 +22,8 @@ use cetra_core::span::{Span, SpanEvent, SpanLink};
 use uuid::Uuid;
 
 use super::dashboards::{
-    TotalRow, WidgetPoint, WidgetQueryResponse, WidgetSeries, WidgetSeriesResponse,
+    HeatmapCell, SankeyLink, SankeyNode, SankeyStage, TotalRow, WidgetHeatmapResponse, WidgetPoint,
+    WidgetQueryResponse, WidgetSankeyResponse, WidgetSeries, WidgetSeriesResponse,
     WidgetTotalResponse,
 };
 use super::payload::Payload;
@@ -1434,6 +1435,54 @@ pub(crate) fn widget_response(data: cetra_storage::WidgetData) -> WidgetQueryRes
                         other: row.other,
                         values: row.values,
                         previous: row.previous,
+                    })
+                    .collect(),
+            })
+        }
+        cetra_storage::WidgetData::Heatmap {
+            bucket_ns,
+            y_field,
+            y_edges,
+            overflow,
+            cells,
+        } => WidgetQueryResponse::Heatmap(WidgetHeatmapResponse {
+            bucket_ns,
+            y_field,
+            y_edges,
+            overflow,
+            cells: cells
+                .into_iter()
+                .map(|cell| HeatmapCell {
+                    time: cell.time,
+                    bin: cell.bin,
+                    count: cell.count,
+                })
+                .collect(),
+        }),
+        cetra_storage::WidgetData::Sankey { stages, links } => {
+            WidgetQueryResponse::Sankey(WidgetSankeyResponse {
+                stages: stages
+                    .into_iter()
+                    .map(|stage| SankeyStage {
+                        field: stage.field,
+                        nodes: stage
+                            .nodes
+                            .into_iter()
+                            .map(|node| SankeyNode {
+                                label: node.label,
+                                other: node.other,
+                                total: node.total,
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+                links: links
+                    .into_iter()
+                    .map(|link| SankeyLink {
+                        stage: link.stage,
+                        source: link.source,
+                        target: link.target,
+                        value: link.value,
                     })
                     .collect(),
             })

@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { COLUMNS } from "./draft";
 import { TEMPLATES } from "./templates";
-import type { Widget } from "./types";
+import type { ChartType, Widget } from "./types";
 import { validateDefinition } from "./validate";
 
 function overlaps(a: Widget, b: Widget): boolean {
@@ -69,4 +69,37 @@ it("each number row fills the width", () => {
       template.id,
     ).toBe(COLUMNS);
   }
+});
+
+it("Cost, Latency, and Quality showcase all seven new chart types", () => {
+  const byId = new Map(TEMPLATES.map((template) => [template.id, template]));
+  const showcaseWidgets = [
+    ...(byId.get("cost")?.definition.widgets ?? []),
+    ...(byId.get("latency")?.definition.widgets ?? []),
+    ...(byId.get("quality")?.definition.widgets ?? []),
+  ];
+
+  const chartTypes = new Set(showcaseWidgets.map((widget) => widget.chart?.type));
+  const expectedTypes: ChartType[] = [
+    "band",
+    "radar",
+    "treemap",
+    "donut",
+    "bubble",
+    "heatmap",
+    "sankey",
+  ];
+  for (const expected of expectedTypes) {
+    expect(chartTypes.has(expected), expected).toBe(true);
+  }
+
+  const heatmaps = showcaseWidgets.filter((widget) => widget.chart?.type === "heatmap");
+  expect(heatmaps.some((widget) => widget.query?.bins !== undefined)).toBe(true);
+  expect(heatmaps.some((widget) => widget.query?.breakdown !== undefined)).toBe(true);
+
+  const radar = showcaseWidgets.find((widget) => widget.chart?.type === "radar");
+  expect(radar?.chart?.compare).toBe(true);
+
+  const sankey = showcaseWidgets.find((widget) => widget.chart?.type === "sankey");
+  expect(sankey?.query?.stages?.length).toBe(3);
 });

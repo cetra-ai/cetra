@@ -165,6 +165,710 @@ it("checks the chart options by type", () => {
   expect(issuesOf(chart({ chart: { type: "bar", share: true } }))).toEqual([
     "definition.widgets[0].chart.share: only table charts show a share",
   ]);
+  expect(issuesOf(chart({ chart: { type: "line", compare: true } as Chart }))).toEqual([
+    "definition.widgets[0].chart.compare: only radar charts compare periods",
+  ]);
+});
+
+it("validates percentile band charts", () => {
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "band" },
+        query: query([
+          { agg: "p50", field: "duration_ns" },
+          { agg: "p95", field: "duration_ns" },
+        ]),
+      }),
+    ),
+  ).toEqual([]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "band" },
+        query: query([{ agg: "p50", field: "duration_ns" }]),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.measures: a percentile band chart has 2 to 5 measures"]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "band" },
+        query: query([
+          { agg: "min", field: "duration_ns" },
+          { agg: "p50", field: "duration_ns" },
+          { agg: "p75", field: "duration_ns" },
+          { agg: "p90", field: "duration_ns" },
+          { agg: "p95", field: "duration_ns" },
+          { agg: "max", field: "duration_ns" },
+        ]),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.measures: a percentile band chart has 2 to 5 measures"]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "band" },
+        query: query(
+          [
+            { agg: "p50", field: "duration_ns" },
+            { agg: "p95", field: "duration_ns" },
+          ],
+          { breakdown: { field: "name" } },
+        ),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.breakdown: a percentile band chart has no breakdown"]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "band" },
+        query: query([
+          { agg: "avg", field: "duration_ns" },
+          { agg: "p95", field: "duration_ns" },
+        ]),
+      }),
+    ),
+  ).toEqual([
+    "definition.widgets[0].query.measures[0].agg: a percentile band measure must be min, max or a percentile",
+  ]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "band" },
+        query: query([
+          { agg: "p95", field: "duration_ns" },
+          { agg: "p95", field: "duration_ns" },
+        ]),
+      }),
+    ),
+  ).toEqual([
+    "definition.widgets[0].query.measures[1].agg: percentile band measures must use distinct statistics",
+  ]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "band" },
+        query: query([
+          { agg: "p50", field: "duration_ns", where: "status = 'ok'" },
+          { agg: "p95", field: "duration_ns" },
+        ]),
+      }),
+    ),
+  ).toEqual([
+    "definition.widgets[0].query.measures[0].where: a percentile band measure cannot have a condition",
+  ]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "band" },
+        query: query([
+          { agg: "p50", field: "duration_ns" },
+          { agg: "p95", field: "cost_total" },
+        ]),
+      }),
+    ),
+  ).toEqual([
+    "definition.widgets[0].query.measures[1].field: all percentile band measures must use the same field",
+  ]);
+});
+
+it("validates radar charts", () => {
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "radar", compare: true },
+        query: query([{ agg: "avg", field: "value_num" }], {
+          source: "scores",
+          breakdown: { field: "name", limit: 5, other: false },
+        }),
+      }),
+    ),
+  ).toEqual([]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "radar" },
+        query: query([{ agg: "count" }, { agg: "sum", field: "cost_total" }], {
+          breakdown: { field: "name", limit: 4, other: false },
+        }),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.measures: a radar chart has exactly one measure"]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "radar" },
+        query: query([{ agg: "count" }]),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.breakdown: a radar chart needs a breakdown"]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "radar" },
+        query: query([{ agg: "count" }], {
+          breakdown: { field: "name", limit: 2, other: false },
+        }),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.breakdown.limit: a radar chart has 3 to 8 groups"]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "radar" },
+        query: query([{ agg: "count" }], {
+          breakdown: { field: "name", limit: Number.NaN, other: false },
+        }),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.breakdown.limit: a radar chart has 3 to 8 groups"]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "radar" },
+        query: query([{ agg: "count" }], {
+          breakdown: { field: "name", limit: 9 },
+        }),
+      }),
+    ),
+  ).toEqual([
+    "definition.widgets[0].query.breakdown.limit: a radar chart has 3 to 8 groups",
+    "definition.widgets[0].query.breakdown.other: a radar chart does not group remaining values into other",
+  ]);
+});
+
+it("validates treemap charts", () => {
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "treemap" },
+        query: query(
+          [
+            { agg: "sum", field: "cost_total" },
+            { agg: "avg", field: "duration_ns" },
+          ],
+          { source: "spans", breakdown: { field: "model", limit: 10 } },
+        ),
+      }),
+    ),
+  ).toEqual([]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "treemap" },
+        query: query([{ agg: "count" }, { agg: "count" }, { agg: "count" }], {
+          breakdown: { field: "name" },
+        }),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.measures: a treemap chart has 1 or 2 measures"]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "treemap" },
+        query: query([{ agg: "avg", field: "duration_ns" }], {
+          breakdown: { field: "name" },
+        }),
+      }),
+    ),
+  ).toEqual([
+    "definition.widgets[0].query.measures[0].agg: a treemap's primary measure must be count or sum",
+  ]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "treemap" },
+        query: query([{ agg: "sum", field: "value_num" }], {
+          source: "scores",
+          breakdown: { field: "name" },
+        }),
+      }),
+    ),
+  ).toEqual([
+    "definition.widgets[0].query.measures[0].field: a treemap cannot sum signed score values",
+  ]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "treemap" },
+        query: query([{ agg: "count" }]),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.breakdown: a treemap chart needs a breakdown"]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "treemap" },
+        query: query([{ agg: "count" }], { breakdown: { field: "models" } }),
+      }),
+    ),
+  ).toEqual([
+    "definition.widgets[0].query.breakdown.field: a treemap chart cannot break down by a list field",
+  ]);
+});
+
+it("validates donut charts", () => {
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "donut" },
+        query: query([{ agg: "count" }], { breakdown: { field: "status", limit: 12 } }),
+      }),
+    ),
+  ).toEqual([]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "donut" },
+        query: query([{ agg: "count" }, { agg: "count" }], { breakdown: { field: "status" } }),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.measures: a donut chart has exactly one measure"]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "donut" },
+        query: query([{ agg: "count_distinct", field: "user_id" }], {
+          breakdown: { field: "status" },
+        }),
+      }),
+    ),
+  ).toEqual([
+    "definition.widgets[0].query.measures[0].agg: a donut chart measure must be count or sum",
+  ]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "donut" },
+        query: query([{ agg: "sum", field: "value_num" }], {
+          source: "scores",
+          breakdown: { field: "name" },
+        }),
+      }),
+    ),
+  ).toEqual([
+    "definition.widgets[0].query.measures[0].field: a donut chart cannot sum signed score values",
+  ]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "donut" },
+        query: query([{ agg: "count" }]),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.breakdown: a donut chart needs a breakdown"]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "donut" },
+        query: query([{ agg: "count" }], { breakdown: { field: "tags", limit: 13 } }),
+      }),
+    ),
+  ).toEqual([
+    "definition.widgets[0].query.breakdown.field: a donut chart cannot break down by a list field",
+    "definition.widgets[0].query.breakdown.limit: a donut chart has at most 12 groups",
+  ]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "donut" },
+        query: query([{ agg: "count" }], { breakdown: { field: "status", limit: Number.NaN } }),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.breakdown.limit: a donut chart has at most 12 groups"]);
+});
+
+it("validates bubble charts", () => {
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "bubble" },
+        query: query(
+          [
+            { agg: "avg", field: "cost_total" },
+            { agg: "p95", field: "duration_ns" },
+            { agg: "count" },
+          ],
+          { source: "spans", breakdown: { field: "model" } },
+        ),
+      }),
+    ),
+  ).toEqual([]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "bubble" },
+        query: query([{ agg: "count" }], { breakdown: { field: "name" } }),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.measures: a bubble chart has 2 or 3 measures"]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "bubble" },
+        query: query([{ agg: "count" }, { agg: "count" }, { agg: "count" }, { agg: "count" }], {
+          breakdown: { field: "name" },
+        }),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.measures: a bubble chart has 2 or 3 measures"]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "bubble" },
+        query: query([
+          { agg: "avg", field: "cost_total" },
+          { agg: "p95", field: "duration_ns" },
+        ]),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.breakdown: a bubble chart needs a breakdown"]);
+});
+
+it("validates heatmap charts in distribution and matrix modes", () => {
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "heatmap" },
+        query: query([{ agg: "count" }], {
+          bins: { field: "duration_ns", count: 12, scale: "log" },
+        }),
+      }),
+    ),
+  ).toEqual([]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "heatmap" },
+        query: query([{ agg: "count" }], {
+          bins: { field: "duration_ns" },
+        }),
+      }),
+    ),
+  ).toEqual([]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "heatmap" },
+        query: query([{ agg: "avg", field: "duration_ns" }], {
+          breakdown: { field: "name" },
+        }),
+      }),
+    ),
+  ).toEqual([]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "heatmap" },
+        query: query([{ agg: "count" }, { agg: "count" }], {
+          bins: { field: "duration_ns" },
+        }),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.measures: a heatmap chart has exactly one measure"]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "heatmap" },
+        query: query([{ agg: "count" }]),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.bins: a heatmap chart needs either bins or a breakdown"]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "heatmap" },
+        query: query([{ agg: "avg", field: "duration_ns", where: "status = 'ok'" }], {
+          bins: { field: "duration_ns", count: 12, scale: "linear" },
+        }),
+      }),
+    ),
+  ).toEqual([
+    "definition.widgets[0].query.measures[0].agg: a distribution heatmap must use count",
+    "definition.widgets[0].query.measures[0].where: a distribution heatmap measure cannot have a condition",
+  ]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "heatmap" },
+        query: query([{ agg: "count" }], {
+          bins: { field: "name", count: 3 },
+        }),
+      }),
+    ),
+  ).toEqual([
+    "definition.widgets[0].query.bins.field: not a numeric field of this source",
+    "definition.widgets[0].query.bins.count: must be 4 to 24",
+  ]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "heatmap" },
+        query: query([{ agg: "count" }], {
+          bins: { field: "duration_ns", count: 25 },
+        }),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.bins.count: must be 4 to 24"]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "heatmap" },
+        query: query([{ agg: "count" }], {
+          bins: { field: "duration_ns", count: 12.5 },
+        }),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.bins.count: must be 4 to 24"]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "heatmap" },
+        query: query([{ agg: "count" }], {
+          bins: { field: "duration_ns", count: Number.NaN },
+        }),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.bins.count: must be 4 to 24"]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "heatmap" },
+        query: query([{ agg: "count" }], {
+          breakdown: { field: "name" },
+          bins: { field: "duration_ns" },
+        }),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.bins: bins and breakdown cannot both be set"]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "line" },
+        query: query([{ agg: "count" }], {
+          bins: { field: "duration_ns" },
+        }),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.bins: bins is only valid on heatmap charts"]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "line" },
+        query: query([{ agg: "count" }], {
+          breakdown: { field: "name" },
+          bins: { field: "duration_ns" },
+        }),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.bins: bins and breakdown cannot both be set"]);
+});
+
+it("validates sankey charts", () => {
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "sankey" },
+        query: query([{ agg: "count" }], {
+          stages: [{ field: "name" }, { field: "status", limit: 6, other: true }],
+        }),
+      }),
+    ),
+  ).toEqual([]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "sankey" },
+        query: query([{ agg: "sum", field: "cost_total" }], {
+          source: "spans",
+          stages: [
+            { field: "metadata['feature']", limit: 4 },
+            { field: "model", limit: 8 },
+            { field: "status", limit: 12, other: false },
+          ],
+        }),
+      }),
+    ),
+  ).toEqual([]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "sankey" },
+        query: query([{ agg: "count" }], { stages: [{ field: "name" }] }),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.stages: a sankey chart has 2 or 3 stages"]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "sankey" },
+        query: query([{ agg: "count" }], {
+          stages: [
+            { field: "name" },
+            { field: "status" },
+            { field: "environment" },
+            { field: "release" },
+          ],
+        }),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.stages: a sankey chart has 2 or 3 stages"]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "sankey" },
+        query: query([{ agg: "count" }], {
+          stages: [{ field: "tags" }, { field: "models" }],
+        }),
+      }),
+    ),
+  ).toEqual([
+    "definition.widgets[0].query.stages[0].field: a sankey stage cannot be a list field",
+    "definition.widgets[0].query.stages[1].field: a sankey stage cannot be a list field",
+  ]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "sankey" },
+        query: query([{ agg: "count" }], {
+          stages: [{ field: "name" }, { field: "name" }],
+        }),
+      }),
+    ),
+  ).toEqual([
+    "definition.widgets[0].query.stages[1].field: sankey stages must use distinct fields",
+  ]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "sankey" },
+        query: query([{ agg: "count" }], {
+          stages: [
+            { field: "name", limit: 0 },
+            { field: "status", limit: 13 },
+          ],
+        }),
+      }),
+    ),
+  ).toEqual([
+    "definition.widgets[0].query.stages[0].limit: must be 1 to 12",
+    "definition.widgets[0].query.stages[1].limit: must be 1 to 12",
+  ]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "sankey" },
+        query: query([{ agg: "count" }], {
+          stages: [
+            { field: "name", limit: 2.5 },
+            { field: "status", limit: Number.NaN },
+          ],
+        }),
+      }),
+    ),
+  ).toEqual([
+    "definition.widgets[0].query.stages[0].limit: must be 1 to 12",
+    "definition.widgets[0].query.stages[1].limit: must be 1 to 12",
+  ]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "sankey" },
+        query: query([{ agg: "sum", field: "value_num" }], {
+          source: "scores",
+          stages: [{ field: "name" }, { field: "source" }],
+        }),
+      }),
+    ),
+  ).toEqual([
+    "definition.widgets[0].query.measures[0].field: a sankey chart cannot sum signed score values",
+  ]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "sankey" },
+        query: query([{ agg: "count", where: "status = 'ok'" }], {
+          stages: [{ field: "name" }, { field: "status" }],
+        }),
+      }),
+    ),
+  ).toEqual([
+    "definition.widgets[0].query.measures[0].where: a sankey measure cannot have a condition",
+  ]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "sankey" },
+        query: query([{ agg: "count" }], {
+          breakdown: { field: "name" },
+          stages: [{ field: "name" }, { field: "status" }],
+        }),
+      }),
+    ),
+  ).toEqual([
+    "definition.widgets[0].query.stages: stages and breakdown cannot both be set",
+    "definition.widgets[0].query.breakdown: a sankey chart has no breakdown",
+  ]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "bar_h" },
+        query: query([{ agg: "count" }], {
+          breakdown: { field: "name" },
+          stages: [{ field: "name" }, { field: "status" }],
+        }),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.stages: stages and breakdown cannot both be set"]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "heatmap" },
+        query: query([{ agg: "count" }], {
+          bins: { field: "duration_ns" },
+          stages: [{ field: "name" }, { field: "status" }],
+        }),
+      }),
+    ),
+  ).toEqual([
+    "definition.widgets[0].query.stages: stages cannot be combined with breakdown or bins",
+  ]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "sankey" },
+        query: query([{ agg: "count" }], {
+          bins: { field: "duration_ns" },
+          stages: [{ field: "name" }, { field: "status" }],
+        }),
+      }),
+    ),
+  ).toEqual([
+    "definition.widgets[0].query.stages: stages cannot be combined with breakdown or bins",
+    "definition.widgets[0].query.bins: bins is only valid on heatmap charts",
+  ]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "line" },
+        query: query([{ agg: "count" }], {
+          stages: [{ field: "name" }, { field: "status" }],
+        }),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.stages: stages is only valid on sankey charts"]);
+  expect(
+    issuesOf(
+      chart({
+        chart: { type: "bar_h" },
+        query: query([{ agg: "count" }], {
+          breakdown: { field: "name" },
+          stages: [],
+        }),
+      }),
+    ),
+  ).toEqual(["definition.widgets[0].query.stages: stages is only valid on sankey charts"]);
 });
 
 it("needs a breakdown for a split line chart, at most 6 groups", () => {

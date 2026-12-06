@@ -46,6 +46,13 @@ function totalAnswer(rows: Extract<Answer, { shape: "total" }>["rows"]): Answer 
   return { shape: "total", rows };
 }
 
+function sankeyAnswer(
+  stages: Extract<Answer, { shape: "sankey" }>["stages"],
+  links: Extract<Answer, { shape: "sankey" }>["links"],
+): Answer {
+  return { shape: "sankey", stages, links };
+}
+
 function widget(
   chart: NonNullable<WidgetModel["chart"]>,
   query: WidgetQuery,
@@ -664,5 +671,529 @@ describe("other widgets", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("The query failed.");
     await user.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("group", { name: /^Test\./ })).toBeInTheDocument();
+  });
+});
+
+describe("new chart types", () => {
+  it("renders a percentile band widget without group_by even when context.groupBy is set", async () => {
+    const bodies = answer(() =>
+      seriesAnswer([
+        {
+          measure: 0,
+          other: false,
+          points: [
+            { time: H1, value: 100_000_000, rows: 4 },
+            { time: H2, value: 150_000_000, rows: 5 },
+          ],
+        },
+        {
+          measure: 1,
+          other: false,
+          points: [
+            { time: H1, value: 300_000_000, rows: 4 },
+            { time: H2, value: 400_000_000, rows: 5 },
+          ],
+        },
+      ]),
+    );
+    const onBucket = vi.fn();
+    renderWidget(
+      widget(
+        { type: "band" },
+        {
+          source: "traces",
+          measures: [
+            { agg: "p50", field: "duration_ns" },
+            { agg: "p95", field: "duration_ns" },
+          ],
+        },
+      ),
+      { onBucket },
+      { ...CONTEXT, groupBy: "model" },
+    );
+
+    const chart = await screen.findByRole("group", { name: /^Test\. Arrow keys/ });
+    expect(screen.getByText("p50–p95")).toBeInTheDocument();
+    expect(bodies[0]).toMatchObject({ shape: "series", bucket: "1m" });
+    expect(bodies[0]?.group_by).toBeUndefined();
+
+    chart.focus();
+    fireEvent.keyDown(chart, { key: "ArrowRight" });
+    fireEvent.keyDown(chart, { key: "Enter" });
+    expect(onBucket).toHaveBeenCalledWith({
+      from: "2026-01-01T10:00:00.000Z",
+      to: "2026-01-01T10:10:00.000Z",
+    });
+  });
+
+  it("renders a radar widget, sends compare only when enabled, and fires onGroup for traces", async () => {
+    const bodies = answer(() =>
+      totalAnswer([
+        { group: "accuracy", other: false, values: [0.9], previous: [0.8] },
+        { group: "relevance", other: false, values: [0.85], previous: [0.75] },
+        { group: "safety", other: false, values: [0.95], previous: [0.9] },
+      ]),
+    );
+    const onGroup = vi.fn();
+    const { unmount } = renderWidget(
+      widget(
+        { type: "radar", compare: true },
+        {
+          source: "traces",
+          measures: [{ agg: "count" }],
+          breakdown: { field: "name", limit: 5, other: false },
+        },
+      ),
+      { onGroup },
+    );
+
+    expect(await screen.findByRole("figure", { name: "Test" })).toBeInTheDocument();
+    expect(screen.getByText("Previous")).toBeInTheDocument();
+    expect(bodies[0]).toMatchObject({ shape: "total", compare: true });
+
+    fireEvent.click(screen.getByRole("button", { name: "accuracy" }));
+    expect(onGroup).toHaveBeenCalledWith("name = 'accuracy'");
+
+    unmount();
+    bodies.length = 0;
+    renderWidget(
+      widget(
+        { type: "radar" },
+        {
+          source: "scores",
+          measures: [{ agg: "avg", field: "value_num" }],
+          breakdown: { field: "name", limit: 5, other: false },
+        },
+      ),
+      { onGroup },
+    );
+
+    await screen.findByRole("figure", { name: "Test" });
+    expect(bodies[0]).toMatchObject({ shape: "total" });
+    expect(bodies[0]?.compare).toBeUndefined();
+    expect(screen.queryByRole("button", { name: "accuracy" })).not.toBeInTheDocument();
+  });
+
+  it("renders treemap, donut, and bubble widgets, drilling down on traces/spans with mixed-case map keys and cycling palette colors", async () => {
+    const bodies = answer(() =>
+      totalAnswer([
+        { group: "Alpha", other: false, values: [60, 200_000_000, 10] },
+        { group: "Beta", other: false, values: [30, 150_000_000, 5] },
+        { group: "Gamma", other: false, values: [20, 120_000_000, 4] },
+        { group: "Delta", other: false, values: [15, 110_000_000, 3] },
+        { group: "Epsilon", other: false, values: [10, 100_000_000, 2] },
+        { group: "Zeta", other: false, values: [5, 90_000_000, 1] },
+      ]),
+    );
+    const onGroup = vi.fn();
+
+    const treemapView = renderWidget(
+      widget(
+        { type: "treemap" },
+        {
+          source: "traces",
+          measures: [{ agg: "count" }],
+          breakdown: { field: "metadata['FeatureFlag']" },
+        },
+      ),
+      { onGroup },
+    );
+    const alphaTile = await screen.findByRole("button", { name: /^Alpha:/ });
+    expect(bodies.at(-1)?.shape).toBe("total");
+    fireEvent.click(alphaTile);
+    expect(onGroup).toHaveBeenLastCalledWith("metadata['FeatureFlag'] = 'Alpha'");
+    // 6th non-model item cycles to PALETTE[0] rather than falling back to gray.
+    const zetaTile = screen.getByRole("button", { name: /^Zeta:/ });
+    expect(
+      (zetaTile.querySelector("span[aria-hidden='true']") as HTMLElement).style.backgroundColor,
+    ).toBe("var(--chart-1)");
+    treemapView.unmount();
+
+    const donutView = renderWidget(
+      widget(
+        { type: "donut" },
+        {
+          source: "spans",
+          measures: [{ agg: "sum", field: "cost_total" }],
+          breakdown: { field: "model" },
+        },
+      ),
+      { onGroup },
+      { ...CONTEXT, ranking: ["Beta", "Alpha"] },
+    );
+    const betaButton = await screen.findByRole("button", { name: /Beta/ });
+    expect(
+      (betaButton.querySelector("span[aria-hidden='true']") as HTMLElement).style.backgroundColor,
+    ).toBe("var(--chart-1)");
+    expect(bodies.at(-1)?.shape).toBe("total");
+    fireEvent.click(betaButton);
+    expect(onGroup).toHaveBeenLastCalledWith("model = 'Beta'");
+    donutView.unmount();
+
+    const bubbleView = renderWidget(
+      widget(
+        { type: "bubble" },
+        {
+          source: "traces",
+          measures: [
+            { agg: "sum", field: "cost_total" },
+            { agg: "p95", field: "duration_ns" },
+            { agg: "count" },
+          ],
+          breakdown: { field: "models" },
+        },
+      ),
+      { onGroup },
+    );
+    const gammaBubble = await screen.findByRole("button", { name: "Gamma" });
+    expect(bodies.at(-1)?.shape).toBe("total");
+    fireEvent.click(gammaBubble);
+    expect(onGroup).toHaveBeenLastCalledWith("models @> ['Gamma']");
+    bubbleView.unmount();
+
+    // Scores widgets disable drill-down click targets.
+    renderWidget(
+      widget(
+        { type: "bubble" },
+        {
+          source: "scores",
+          measures: [{ agg: "avg", field: "value_num" }, { agg: "count" }],
+          breakdown: { field: "name" },
+        },
+      ),
+      { onGroup },
+    );
+    await screen.findByRole("figure", { name: "Test" });
+    expect(screen.queryByRole("button", { name: "Alpha" })).not.toBeInTheDocument();
+  });
+
+  it("renders distribution heatmap without group_by, handles empty state, and drills down with binClause", async () => {
+    const bodies = answer(() => ({
+      shape: "heatmap",
+      bucket_ns: 600_000_000_000,
+      y_field: "duration_ns",
+      y_edges: [10_000_000, 100_000_000, 500_000_000],
+      overflow: true,
+      cells: [
+        { time: H1, bin: 0, count: 4 },
+        { time: H2, bin: 1, count: 2 },
+      ],
+    }));
+    const onBucket = vi.fn();
+    const onZoom = vi.fn();
+    const { unmount } = renderWidget(
+      widget(
+        { type: "heatmap" },
+        {
+          source: "traces",
+          measures: [{ agg: "count" }],
+          bins: { field: "duration_ns", count: 8, scale: "log" },
+        },
+      ),
+      { onBucket, onZoom },
+      { ...CONTEXT, groupBy: "model" },
+    );
+
+    const svg = await screen.findByRole("img", { name: "Test" });
+    expect(bodies[0]).toMatchObject({ shape: "heatmap", bucket: "1m" });
+    expect(bodies[0]?.group_by).toBeUndefined();
+
+    // Bottom row (rowIdx=1) is bin 0 at colIdx=0 (H1): [10_000_000, 100_000_000).
+    const interiorCell = svg.querySelector('rect[data-row="1"][data-col="0"]');
+    expect(interiorCell).not.toBeNull();
+    if (interiorCell) fireEvent.click(interiorCell);
+    expect(onBucket).toHaveBeenLastCalledWith({
+      from: "2026-01-01T10:00:00.000Z",
+      to: "2026-01-01T10:10:00.000Z",
+      clause: "duration_ns >= 10000000 AND duration_ns < 100000000",
+    });
+
+    // Top row (rowIdx=0) is bin 1 (overflow) at colIdx=1 (H2): >= 100_000_000.
+    const overflowCell = svg.querySelector('rect[data-row="0"][data-col="1"]');
+    expect(overflowCell).not.toBeNull();
+    if (overflowCell) fireEvent.click(overflowCell);
+    expect(onBucket).toHaveBeenLastCalledWith({
+      from: "2026-01-01T10:10:00.000Z",
+      to: "2026-01-01T10:20:00.000Z",
+      clause: "duration_ns >= 100000000",
+    });
+
+    // Drag zoom across the two columns.
+    if (interiorCell && overflowCell) {
+      fireEvent.pointerDown(interiorCell, { button: 0, clientX: 100, pointerType: "mouse" });
+      fireEvent.pointerMove(overflowCell, { clientX: 160, pointerType: "mouse" });
+      fireEvent.pointerUp(overflowCell, { button: 0, clientX: 160, pointerType: "mouse" });
+    }
+    expect(onZoom).toHaveBeenCalledWith(Date.parse(H1), Date.parse(H2) + 600_000);
+    unmount();
+
+    // Empty y_edges/cells falls back to emptyReason.
+    answer(() => ({
+      shape: "heatmap",
+      bucket_ns: 600_000_000_000,
+      y_field: "duration_ns",
+      y_edges: [],
+      overflow: false,
+      cells: [],
+    }));
+    renderWidget(
+      widget(
+        { type: "heatmap" },
+        {
+          source: "traces",
+          measures: [{ agg: "count" }],
+          bins: { field: "duration_ns", count: 8, scale: "log" },
+        },
+      ),
+    );
+    expect(await screen.findByText("No traces in range.")).toBeInTheDocument();
+  });
+
+  it("renders matrix heatmap with breakdown drill-down and disables clicks/zoom on scores", async () => {
+    const bodies = answer(() =>
+      seriesAnswer([
+        {
+          measure: 0,
+          group: "gpt-4o",
+          other: false,
+          points: [
+            { time: H1, value: 4, rows: 4 },
+            { time: H2, value: 7, rows: 7 },
+          ],
+        },
+        {
+          measure: 0,
+          other: true,
+          points: [{ time: H1, value: 2, rows: 2 }],
+        },
+      ]),
+    );
+    const onBucket = vi.fn();
+    const onZoom = vi.fn();
+    const { unmount } = renderWidget(
+      widget(
+        { type: "heatmap" },
+        {
+          source: "spans",
+          measures: [{ agg: "count" }],
+          breakdown: { field: "model", limit: 5 },
+        },
+      ),
+      { onBucket, onZoom },
+    );
+
+    const svg = await screen.findByRole("img", { name: "Test" });
+    expect(bodies[0]).toMatchObject({ shape: "series", bucket: "1m" });
+
+    // Row 0 is gpt-4o, col 0 is H1.
+    const cell = svg.querySelector('rect[data-row="0"][data-col="0"]');
+    expect(cell).not.toBeNull();
+    if (cell) fireEvent.click(cell);
+    expect(onBucket).toHaveBeenCalledTimes(1);
+    expect(onBucket).toHaveBeenLastCalledWith({
+      from: "2026-01-01T10:00:00.000Z",
+      to: "2026-01-01T10:10:00.000Z",
+      clause: "model = 'gpt-4o'",
+    });
+
+    // Other group cell (row 1) does not trigger onBucket.
+    const otherCell = svg.querySelector('rect[data-row="1"][data-col="0"]');
+    if (otherCell) fireEvent.click(otherCell);
+    expect(onBucket).toHaveBeenCalledTimes(1);
+    unmount();
+
+    // Scores heatmap (both matrix and distribution) disables cell clicks and zoom.
+    const scoresOnBucket = vi.fn();
+    const scoresOnZoom = vi.fn();
+    answer(() =>
+      seriesAnswer([
+        {
+          measure: 0,
+          group: "accuracy",
+          other: false,
+          points: [
+            { time: H1, value: 0.9, rows: 1 },
+            { time: H2, value: 0.8, rows: 1 },
+          ],
+        },
+      ]),
+    );
+    const scoresMatrix = renderWidget(
+      widget(
+        { type: "heatmap" },
+        {
+          source: "scores",
+          measures: [{ agg: "avg", field: "value_num" }],
+          breakdown: { field: "name", limit: 5 },
+        },
+      ),
+      { onBucket: scoresOnBucket, onZoom: scoresOnZoom },
+    );
+    const scoresSvg = await screen.findByRole("img", { name: "Test" });
+    const scoreCell0 = scoresSvg.querySelector('rect[data-row="0"][data-col="0"]');
+    const scoreCell1 = scoresSvg.querySelector('rect[data-row="0"][data-col="1"]');
+    if (scoreCell0 && scoreCell1) {
+      fireEvent.click(scoreCell0);
+      fireEvent.pointerDown(scoreCell0, { button: 0, clientX: 100, pointerType: "mouse" });
+      fireEvent.pointerMove(scoreCell1, { clientX: 160, pointerType: "mouse" });
+      fireEvent.pointerUp(scoreCell1, { button: 0, clientX: 160, pointerType: "mouse" });
+    }
+    expect(scoresOnBucket).not.toHaveBeenCalled();
+    expect(scoresOnZoom).not.toHaveBeenCalled();
+    scoresMatrix.unmount();
+
+    answer(() => ({
+      shape: "heatmap",
+      bucket_ns: 600_000_000_000,
+      y_field: "value_num",
+      y_edges: [0, 0.5, 1],
+      overflow: false,
+      cells: [
+        { time: H1, bin: 0, count: 2 },
+        { time: H2, bin: 1, count: 3 },
+      ],
+    }));
+    renderWidget(
+      widget(
+        { type: "heatmap" },
+        {
+          source: "scores",
+          measures: [{ agg: "count" }],
+          bins: { field: "value_num", count: 8, scale: "linear" },
+        },
+      ),
+      { onBucket: scoresOnBucket, onZoom: scoresOnZoom },
+    );
+    const distScoresSvg = await screen.findByRole("img", { name: "Test" });
+    const distCell0 = distScoresSvg.querySelector('rect[data-row="1"][data-col="0"]');
+    const distCell1 = distScoresSvg.querySelector('rect[data-row="0"][data-col="1"]');
+    if (distCell0 && distCell1) {
+      fireEvent.click(distCell0);
+      fireEvent.pointerDown(distCell0, { button: 0, clientX: 100, pointerType: "mouse" });
+      fireEvent.pointerMove(distCell1, { clientX: 160, pointerType: "mouse" });
+      fireEvent.pointerUp(distCell1, { button: 0, clientX: 160, pointerType: "mouse" });
+    }
+    expect(scoresOnBucket).not.toHaveBeenCalled();
+    expect(scoresOnZoom).not.toHaveBeenCalled();
+  });
+
+  it("renders a sankey widget without bucket, compare, or group_by, drills down on nodes/links, and disables clicks on scores", async () => {
+    const bodies = answer((body) => {
+      if (body.query.source === "scores") {
+        return sankeyAnswer(
+          [
+            { field: "name", nodes: [{ label: "accuracy", other: false, total: 10 }] },
+            { field: "source", nodes: [{ label: "eval", other: false, total: 10 }] },
+          ],
+          [{ stage: 0, source: 0, target: 0, value: 10 }],
+        );
+      }
+      return sankeyAnswer(
+        [
+          {
+            field: "metadata['FeatureFlag']",
+            nodes: [
+              { label: "Alpha", other: false, total: 60 },
+              { other: true, total: 10 },
+            ],
+          },
+          {
+            field: "model",
+            nodes: [{ label: "gpt-4o", other: false, total: 70 }],
+          },
+        ],
+        [
+          { stage: 0, source: 0, target: 0, value: 60 },
+          { stage: 0, source: 1, target: 0, value: 10 },
+        ],
+      );
+    });
+    const onGroup = vi.fn();
+
+    const spansView = renderWidget(
+      widget(
+        { type: "sankey" },
+        {
+          source: "spans",
+          measures: [{ agg: "count" }],
+          stages: [
+            { field: "metadata['FeatureFlag']", limit: 6 },
+            { field: "model", limit: 6 },
+          ],
+        },
+      ),
+      { onGroup },
+      { ...CONTEXT, groupBy: "model", ranking: ["other-model", "gpt-4o"] },
+    );
+
+    expect(await screen.findByRole("figure", { name: "Test" })).toBeInTheDocument();
+    expect(bodies[0]).toMatchObject({ shape: "sankey" });
+    expect(bodies[0]?.bucket).toBeUndefined();
+    expect(bodies[0]?.compare).toBeUndefined();
+    expect(bodies[0]?.group_by).toBeUndefined();
+
+    // Model color follows context.ranking index (gpt-4o is index 1 -> --chart-2).
+    const modelRect = screen.getByRole("button", { name: /^model: gpt-4o,/ });
+    expect(modelRect).toHaveAttribute("fill", "var(--chart-2)");
+
+    // Clicking a regular node calls onGroup with groupClause (preserving mixed-case map keys).
+    fireEvent.click(screen.getByRole("button", { name: /^FeatureFlag: Alpha,/ }));
+    expect(onGroup).toHaveBeenLastCalledWith("metadata['FeatureFlag'] = 'Alpha'");
+
+    // Clicking a regular link calls onGroup with sankeyLinkClause.
+    fireEvent.click(screen.getByRole("button", { name: "Alpha → gpt-4o: 60" }));
+    expect(onGroup).toHaveBeenLastCalledWith(
+      "metadata['FeatureFlag'] = 'Alpha' AND model = 'gpt-4o'",
+    );
+
+    // Other node and link touching Other are not clickable buttons.
+    expect(screen.getByLabelText(/^FeatureFlag: Other,/)).toHaveAttribute("role", "img");
+    expect(screen.getByLabelText("Other → gpt-4o: 10")).not.toHaveAttribute("role", "button");
+    spansView.unmount();
+
+    // Scores widgets disable node and link clicks.
+    renderWidget(
+      widget(
+        { type: "sankey" },
+        {
+          source: "scores",
+          measures: [{ agg: "count" }],
+          stages: [
+            { field: "name", limit: 6 },
+            { field: "source", limit: 6 },
+          ],
+        },
+      ),
+      { onGroup },
+    );
+    await screen.findByRole("figure", { name: "Test" });
+    expect(screen.queryByRole("button", { name: /accuracy/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /accuracy → eval/ })).not.toBeInTheDocument();
+  });
+
+  it("shows empty reason when a sankey answer has no links", async () => {
+    answer(() =>
+      sankeyAnswer(
+        [
+          { field: "name", nodes: [] },
+          { field: "status", nodes: [] },
+        ],
+        [],
+      ),
+    );
+    renderWidget(
+      widget(
+        { type: "sankey" },
+        {
+          source: "traces",
+          measures: [{ agg: "count" }],
+          stages: [
+            { field: "name", limit: 6 },
+            { field: "status", limit: 6 },
+          ],
+        },
+      ),
+    );
+    expect(await screen.findByText("No traces in range.")).toBeInTheDocument();
   });
 });

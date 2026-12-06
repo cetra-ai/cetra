@@ -1,0 +1,13 @@
+{
+  "from": "2026-01-01T10:00:00Z",
+  "to": "2026-01-01T11:00:00Z",
+  "shape": "sankey",
+  "query": {
+    "source": "traces",
+    "measures": [{ "agg": "count", "label": "Traces" }],
+    "stages": [
+      { "field": "name", "limit": 5 },
+      { "field": "status", "limit": 5 }
+    ]
+  }
+}

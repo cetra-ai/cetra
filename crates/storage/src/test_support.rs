@@ -594,6 +594,8 @@ pub(crate) async fn headline_kpis(
             },
         ],
         breakdown: None,
+        bins: None,
+        stages: Vec::new(),
     };
     let data = widget_query(
         ctx,

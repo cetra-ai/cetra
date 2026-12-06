@@ -1,6 +1,12 @@
 import { COLUMNS } from "./draft";
-import { breakdownFields, countDistinctFields, isMapKeyField, numericFields } from "./fields";
-import type { Chart, Definition, Measure, Widget, WidgetQuery, WidgetSource } from "./types";
+import {
+  breakdownFields,
+  countDistinctFields,
+  isListField,
+  isMapKeyField,
+  numericFields,
+} from "./fields";
+import type { Agg, Chart, Definition, Measure, Widget, WidgetQuery, WidgetSource } from "./types";
 
 /** One invalid field, with the path the server would report (`definition.widgets[0].id`). */
 export type FieldIssue = { field: string; message: string };
@@ -16,6 +22,23 @@ const MAX_MEASURES = 6;
 const MAX_BREAKDOWN_LIMIT = 20;
 const DEFAULT_BREAKDOWN_LIMIT = 5;
 const MAX_SPLIT_GROUPS = 6;
+const MIN_BAND_MEASURES = 2;
+const MAX_BAND_MEASURES = 5;
+const MIN_RADAR_GROUPS = 3;
+const MAX_RADAR_GROUPS = 8;
+const MAX_DONUT_GROUPS = 12;
+const MIN_TREEMAP_MEASURES = 1;
+const MAX_TREEMAP_MEASURES = 2;
+const MIN_BUBBLE_MEASURES = 2;
+const MAX_BUBBLE_MEASURES = 3;
+export const MIN_HEATMAP_BINS = 4;
+export const MAX_HEATMAP_BINS = 24;
+export const DEFAULT_HEATMAP_BINS = 12;
+const MIN_SANKEY_STAGES = 2;
+const MAX_SANKEY_STAGES = 3;
+const MAX_SANKEY_LIMIT = 12;
+const DEFAULT_SANKEY_LIMIT = 6;
+const BAND_AGGS: ReadonlySet<Agg> = new Set(["min", "p50", "p75", "p90", "p95", "p99", "max"]);
 
 /** Characters, as Rust's `chars().count()` counts them. */
 function chars(text: string): number {
@@ -154,6 +177,9 @@ function validateChartOptions(chart: Chart, base: string): FieldIssue[] {
   if (chart.share !== undefined && type !== "table") {
     issues.push({ field: `${base}.chart.share`, message: "only table charts show a share" });
   }
+  if (chart.compare !== undefined && type !== "radar") {
+    issues.push({ field: `${base}.chart.compare`, message: "only radar charts compare periods" });
+  }
   return issues;
 }
 
@@ -173,6 +199,14 @@ function validateQuery(query: WidgetQuery, widget: Widget, base: string): FieldI
   if (chart === undefined) {
     return issues;
   }
+  const stagesConflict =
+    (query.breakdown !== undefined || query.bins !== undefined) && (query.stages?.length ?? 0) > 0;
+  if (query.stages !== undefined && chart.type !== "sankey" && !stagesConflict) {
+    issues.push({
+      field: `${queryBase}.stages`,
+      message: "stages is only valid on sankey charts",
+    });
+  }
   if (chart.type === "line" && chart.split === true) {
     if (query.breakdown === undefined) {
       issues.push({ field: `${queryBase}.breakdown`, message: "a split chart needs a breakdown" });
@@ -182,6 +216,9 @@ function validateQuery(query: WidgetQuery, widget: Widget, base: string): FieldI
         message: "a split chart has at most 6 groups",
       });
     }
+  }
+  if (chart.type !== "heatmap" && query.bins !== undefined && query.breakdown === undefined) {
+    issues.push({ field: `${queryBase}.bins`, message: "bins is only valid on heatmap charts" });
   }
   if (chart.type === "bar_h" && query.breakdown === undefined) {
     issues.push({
@@ -198,6 +235,276 @@ function validateQuery(query: WidgetQuery, widget: Widget, base: string): FieldI
     }
     if (query.breakdown !== undefined) {
       issues.push({ field: `${queryBase}.breakdown`, message: "a number chart has no breakdown" });
+    }
+  }
+  if (chart.type === "band") {
+    issues.push(...validateBandQuery(query, queryBase));
+  }
+  if (chart.type === "radar") {
+    issues.push(...validateRadarQuery(query, queryBase));
+  }
+  if (chart.type === "treemap") {
+    issues.push(...validateTreemapQuery(query, queryBase));
+  }
+  if (chart.type === "donut") {
+    issues.push(...validateDonutQuery(query, queryBase));
+  }
+  if (chart.type === "bubble") {
+    issues.push(...validateBubbleQuery(query, queryBase));
+  }
+  if (chart.type === "heatmap") {
+    issues.push(...validateHeatmapQuery(query, queryBase));
+  }
+  if (chart.type === "sankey") {
+    issues.push(...validateSankeyQuery(query, queryBase));
+  }
+  return issues;
+}
+
+function validateBandQuery(query: WidgetQuery, queryBase: string): FieldIssue[] {
+  const issues: FieldIssue[] = [];
+  if (query.measures.length < MIN_BAND_MEASURES || query.measures.length > MAX_BAND_MEASURES) {
+    issues.push({
+      field: `${queryBase}.measures`,
+      message: "a percentile band chart has 2 to 5 measures",
+    });
+  }
+  if (query.breakdown !== undefined) {
+    issues.push({
+      field: `${queryBase}.breakdown`,
+      message: "a percentile band chart has no breakdown",
+    });
+  }
+  const seenAggs = new Set<Agg>();
+  const firstField = query.measures[0]?.field;
+  query.measures.forEach((measure, index) => {
+    if (!BAND_AGGS.has(measure.agg)) {
+      issues.push({
+        field: `${queryBase}.measures[${index}].agg`,
+        message: "a percentile band measure must be min, max or a percentile",
+      });
+    } else if (seenAggs.has(measure.agg)) {
+      issues.push({
+        field: `${queryBase}.measures[${index}].agg`,
+        message: "percentile band measures must use distinct statistics",
+      });
+    } else {
+      seenAggs.add(measure.agg);
+    }
+    if (measure.where !== undefined && measure.where.trim() !== "") {
+      issues.push({
+        field: `${queryBase}.measures[${index}].where`,
+        message: "a percentile band measure cannot have a condition",
+      });
+    }
+    if (
+      index > 0 &&
+      firstField !== undefined &&
+      measure.field !== undefined &&
+      measure.field !== firstField
+    ) {
+      issues.push({
+        field: `${queryBase}.measures[${index}].field`,
+        message: "all percentile band measures must use the same field",
+      });
+    }
+  });
+  return issues;
+}
+
+function validateRadarQuery(query: WidgetQuery, queryBase: string): FieldIssue[] {
+  const issues: FieldIssue[] = [];
+  if (query.measures.length !== 1) {
+    issues.push({
+      field: `${queryBase}.measures`,
+      message: "a radar chart has exactly one measure",
+    });
+  }
+  if (query.breakdown === undefined) {
+    issues.push({ field: `${queryBase}.breakdown`, message: "a radar chart needs a breakdown" });
+  } else {
+    const limit = query.breakdown.limit ?? DEFAULT_BREAKDOWN_LIMIT;
+    if (!(limit >= MIN_RADAR_GROUPS && limit <= MAX_RADAR_GROUPS)) {
+      issues.push({
+        field: `${queryBase}.breakdown.limit`,
+        message: "a radar chart has 3 to 8 groups",
+      });
+    }
+    if (query.breakdown.other !== false) {
+      issues.push({
+        field: `${queryBase}.breakdown.other`,
+        message: "a radar chart does not group remaining values into other",
+      });
+    }
+  }
+  return issues;
+}
+
+function validateTreemapQuery(query: WidgetQuery, queryBase: string): FieldIssue[] {
+  const issues: FieldIssue[] = [];
+  if (
+    query.measures.length < MIN_TREEMAP_MEASURES ||
+    query.measures.length > MAX_TREEMAP_MEASURES
+  ) {
+    issues.push({
+      field: `${queryBase}.measures`,
+      message: "a treemap chart has 1 or 2 measures",
+    });
+  }
+  const first = query.measures[0];
+  if (first) {
+    if (first.agg !== "count" && first.agg !== "sum") {
+      issues.push({
+        field: `${queryBase}.measures[0].agg`,
+        message: "a treemap's primary measure must be count or sum",
+      });
+    }
+    if (first.agg === "sum" && query.source === "scores") {
+      issues.push({
+        field: `${queryBase}.measures[0].field`,
+        message: "a treemap cannot sum signed score values",
+      });
+    }
+  }
+  if (query.breakdown === undefined) {
+    issues.push({ field: `${queryBase}.breakdown`, message: "a treemap chart needs a breakdown" });
+  } else if (isListField(query.breakdown.field)) {
+    issues.push({
+      field: `${queryBase}.breakdown.field`,
+      message: "a treemap chart cannot break down by a list field",
+    });
+  }
+  return issues;
+}
+
+function validateDonutQuery(query: WidgetQuery, queryBase: string): FieldIssue[] {
+  const issues: FieldIssue[] = [];
+  if (query.measures.length !== 1) {
+    issues.push({
+      field: `${queryBase}.measures`,
+      message: "a donut chart has exactly one measure",
+    });
+  }
+  const first = query.measures[0];
+  if (first) {
+    if (first.agg !== "count" && first.agg !== "sum") {
+      issues.push({
+        field: `${queryBase}.measures[0].agg`,
+        message: "a donut chart measure must be count or sum",
+      });
+    }
+    if (first.agg === "sum" && query.source === "scores") {
+      issues.push({
+        field: `${queryBase}.measures[0].field`,
+        message: "a donut chart cannot sum signed score values",
+      });
+    }
+  }
+  if (query.breakdown === undefined) {
+    issues.push({ field: `${queryBase}.breakdown`, message: "a donut chart needs a breakdown" });
+  } else {
+    if (isListField(query.breakdown.field)) {
+      issues.push({
+        field: `${queryBase}.breakdown.field`,
+        message: "a donut chart cannot break down by a list field",
+      });
+    }
+    const limit = query.breakdown.limit ?? DEFAULT_BREAKDOWN_LIMIT;
+    if (!(limit <= MAX_DONUT_GROUPS)) {
+      issues.push({
+        field: `${queryBase}.breakdown.limit`,
+        message: "a donut chart has at most 12 groups",
+      });
+    }
+  }
+  return issues;
+}
+
+function validateBubbleQuery(query: WidgetQuery, queryBase: string): FieldIssue[] {
+  const issues: FieldIssue[] = [];
+  if (query.measures.length < MIN_BUBBLE_MEASURES || query.measures.length > MAX_BUBBLE_MEASURES) {
+    issues.push({
+      field: `${queryBase}.measures`,
+      message: "a bubble chart has 2 or 3 measures",
+    });
+  }
+  if (query.breakdown === undefined) {
+    issues.push({ field: `${queryBase}.breakdown`, message: "a bubble chart needs a breakdown" });
+  }
+  return issues;
+}
+
+function validateHeatmapQuery(query: WidgetQuery, queryBase: string): FieldIssue[] {
+  const issues: FieldIssue[] = [];
+  if (query.measures.length !== 1) {
+    issues.push({
+      field: `${queryBase}.measures`,
+      message: "a heatmap chart has exactly one measure",
+    });
+  }
+  if (query.bins === undefined && query.breakdown === undefined) {
+    issues.push({
+      field: `${queryBase}.bins`,
+      message: "a heatmap chart needs either bins or a breakdown",
+    });
+  }
+  const first = query.measures[0];
+  if (query.bins !== undefined && first !== undefined) {
+    if (first.agg !== "count") {
+      issues.push({
+        field: `${queryBase}.measures[0].agg`,
+        message: "a distribution heatmap must use count",
+      });
+    }
+    if (first.where !== undefined && first.where.trim() !== "") {
+      issues.push({
+        field: `${queryBase}.measures[0].where`,
+        message: "a distribution heatmap measure cannot have a condition",
+      });
+    }
+  }
+  return issues;
+}
+
+function validateSankeyQuery(query: WidgetQuery, queryBase: string): FieldIssue[] {
+  const issues: FieldIssue[] = [];
+  if (query.stages === undefined || query.stages.length === 0) {
+    issues.push({
+      field: `${queryBase}.stages`,
+      message: "a sankey chart has 2 or 3 stages",
+    });
+  }
+  if (query.breakdown !== undefined) {
+    issues.push({
+      field: `${queryBase}.breakdown`,
+      message: "a sankey chart has no breakdown",
+    });
+  }
+  if (query.measures.length !== 1) {
+    issues.push({
+      field: `${queryBase}.measures`,
+      message: "a sankey chart has exactly one measure",
+    });
+  }
+  const first = query.measures[0];
+  if (first) {
+    if (first.agg !== "count" && first.agg !== "sum") {
+      issues.push({
+        field: `${queryBase}.measures[0].agg`,
+        message: "a sankey chart measure must be count or sum",
+      });
+    }
+    if (first.agg === "sum" && query.source === "scores") {
+      issues.push({
+        field: `${queryBase}.measures[0].field`,
+        message: "a sankey chart cannot sum signed score values",
+      });
+    }
+    if (first.where !== undefined && first.where.trim() !== "") {
+      issues.push({
+        field: `${queryBase}.measures[0].where`,
+        message: "a sankey measure cannot have a condition",
+      });
     }
   }
   return issues;
@@ -227,6 +534,78 @@ function validateShape(query: WidgetQuery, queryBase: string): FieldIssue[] {
     if (limit !== undefined && (limit < 1 || limit > MAX_BREAKDOWN_LIMIT)) {
       issues.push({ field: `${queryBase}.breakdown.limit`, message: "must be 1 to 20" });
     }
+  }
+  if (query.bins !== undefined && query.breakdown !== undefined) {
+    issues.push({
+      field: `${queryBase}.bins`,
+      message: "bins and breakdown cannot both be set",
+    });
+  }
+  if (query.bins !== undefined) {
+    const bins = query.bins;
+    if (!numericFields(source).includes(bins.field)) {
+      issues.push({
+        field: `${queryBase}.bins.field`,
+        message: "not a numeric field of this source",
+      });
+    }
+    if (
+      bins.count !== undefined &&
+      !(
+        Number.isInteger(bins.count) &&
+        bins.count >= MIN_HEATMAP_BINS &&
+        bins.count <= MAX_HEATMAP_BINS
+      )
+    ) {
+      issues.push({
+        field: `${queryBase}.bins.count`,
+        message: "must be 4 to 24",
+      });
+    }
+  }
+  if (query.stages !== undefined && query.stages.length > 0) {
+    if (query.bins !== undefined) {
+      issues.push({
+        field: `${queryBase}.stages`,
+        message: "stages cannot be combined with breakdown or bins",
+      });
+    } else if (query.breakdown !== undefined) {
+      issues.push({
+        field: `${queryBase}.stages`,
+        message: "stages and breakdown cannot both be set",
+      });
+    }
+    if (query.stages.length < MIN_SANKEY_STAGES || query.stages.length > MAX_SANKEY_STAGES) {
+      issues.push({
+        field: `${queryBase}.stages`,
+        message: "a sankey chart has 2 or 3 stages",
+      });
+    }
+    const seen = new Set<string>();
+    query.stages.forEach((stage, index) => {
+      if (!breakdownFields(source).includes(stage.field) && !isMapKeyField(source, stage.field)) {
+        issues.push({
+          field: `${queryBase}.stages[${index}].field`,
+          message: "not a breakdown field of this source",
+        });
+      } else if (isListField(stage.field)) {
+        issues.push({
+          field: `${queryBase}.stages[${index}].field`,
+          message: "a sankey stage cannot be a list field",
+        });
+      } else if (seen.has(stage.field)) {
+        issues.push({
+          field: `${queryBase}.stages[${index}].field`,
+          message: "sankey stages must use distinct fields",
+        });
+      } else {
+        seen.add(stage.field);
+      }
+      const limit = stage.limit === undefined ? DEFAULT_SANKEY_LIMIT : stage.limit;
+      if (!(Number.isInteger(limit) && limit >= 1 && limit <= MAX_SANKEY_LIMIT)) {
+        issues.push({ field: `${queryBase}.stages[${index}].limit`, message: "must be 1 to 12" });
+      }
+    });
   }
   return issues;
 }

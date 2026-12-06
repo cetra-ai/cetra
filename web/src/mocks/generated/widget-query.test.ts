@@ -231,3 +231,217 @@ it("refuses a metadata breakdown on scores", async () => {
   });
   expect(answer.status).toBe(400);
 });
+
+it("answers a heatmap query with finite ascending y_edges, sparse sorted cells, and overflow on outliers", async () => {
+  // Build >= 101 traces so nearest-rank p99 < max and overflow triggers.
+  const baseTrace = dataset.traces[0];
+  if (!baseTrace) {
+    throw new Error("dataset has no traces");
+  }
+  const outlierDataset = {
+    ...dataset,
+    traces: Array.from({ length: 105 }, (_, index) => ({
+      ...baseTrace,
+      trace_id: `trace-${index}`,
+      start_time: new Date(NOW - (index % 3) * 3_600_000 - 1_000).toISOString(),
+      duration_ns: index === 0 ? 1_000_000_000_000 : (index + 1) * 1_000_000,
+    })),
+  };
+  server.use(...largeHandlers(outlierDataset));
+
+  const answer = await ask({
+    shape: "heatmap",
+    bucket: "1h",
+    group_by: "model",
+    query: {
+      source: "traces",
+      measures: [{ agg: "count" }],
+      bins: { field: "duration_ns", count: 12, scale: "log" },
+    },
+  });
+  expect(answer.status).toBe(200);
+  const body = answer.json as Schema<"WidgetHeatmapResponse"> & { shape: string };
+  expect(body.shape).toBe("heatmap");
+  expect(body.y_field).toBe("duration_ns");
+  expect(body.overflow).toBe(true);
+  expect(body.y_edges.length).toBeGreaterThanOrEqual(3);
+  for (let index = 1; index < body.y_edges.length; index += 1) {
+    expect(body.y_edges[index]).toBeGreaterThan(
+      body.y_edges[index - 1] ?? Number.NEGATIVE_INFINITY,
+    );
+  }
+  const totalCount = body.cells.reduce((sum, cell) => sum + cell.count, 0);
+  expect(totalCount).toBe(105);
+  for (let index = 1; index < body.cells.length; index += 1) {
+    const prev = body.cells[index - 1];
+    const curr = body.cells[index];
+    if (prev && curr) {
+      const order = prev.time.localeCompare(curr.time) || prev.bin - curr.bin;
+      expect(order).toBeLessThan(0);
+    }
+  }
+});
+
+it("returns an empty heatmap response on an empty range and rejects invalid bins", async () => {
+  const empty = await ask({
+    from: new Date(NOW + 10 * DAY_MS).toISOString(),
+    to: new Date(NOW + 11 * DAY_MS).toISOString(),
+    shape: "heatmap",
+    bucket: "1h",
+    query: {
+      source: "traces",
+      measures: [{ agg: "count" }],
+      bins: { field: "duration_ns", count: 8, scale: "linear" },
+    },
+  });
+  expect(empty.status).toBe(200);
+  expect(empty.json).toEqual({
+    shape: "heatmap",
+    bucket_ns: 3_600_000_000_000,
+    y_field: "duration_ns",
+    y_edges: [],
+    overflow: false,
+    cells: [],
+  });
+
+  const missingBins = await ask({
+    shape: "heatmap",
+    query: { source: "traces", measures: [{ agg: "count" }] },
+  });
+  expect(missingBins.status).toBe(400);
+
+  const badField = await ask({
+    shape: "heatmap",
+    query: {
+      source: "traces",
+      measures: [{ agg: "count" }],
+      bins: { field: "unknown_field" },
+    },
+  });
+  expect(badField.status).toBe(400);
+});
+
+it("answers a 2-stage sankey count query on traces and rejects invalid stages, breakdown, or measure where", async () => {
+  const answer = await ask({
+    shape: "sankey",
+    query: {
+      source: "traces",
+      measures: [{ agg: "count", label: "Traces" }],
+      stages: [
+        { field: "name", limit: 3 },
+        { field: "status", limit: 3 },
+      ],
+    },
+  });
+  expect(answer.status).toBe(200);
+  const body = answer.json as Schema<"WidgetSankeyResponse"> & { shape: string };
+  expect(body.shape).toBe("sankey");
+  expect(body.stages).toHaveLength(2);
+  expect(body.stages[0]?.field).toBe("name");
+  expect(body.stages[1]?.field).toBe("status");
+  expect(body.links.length).toBeGreaterThan(0);
+  for (const stage of body.stages) {
+    for (const node of stage.nodes) {
+      if (node.other) {
+        expect("label" in node).toBe(false);
+      } else {
+        expect(typeof node.label).toBe("string");
+      }
+    }
+  }
+
+  const badList = await ask({
+    shape: "sankey",
+    query: {
+      source: "traces",
+      measures: [{ agg: "count" }],
+      stages: [{ field: "tags" }, { field: "status" }],
+    },
+  });
+  expect(badList.status).toBe(400);
+
+  const withBreakdown = await ask({
+    shape: "sankey",
+    query: {
+      source: "traces",
+      measures: [{ agg: "count" }],
+      breakdown: { field: "name" },
+      stages: [{ field: "name" }, { field: "status" }],
+    },
+  });
+  expect(withBreakdown.status).toBe(400);
+
+  const withWhere = await ask({
+    shape: "sankey",
+    query: {
+      source: "traces",
+      measures: [{ agg: "count", where: "status = 'ok'" }],
+      stages: [{ field: "name" }, { field: "status" }],
+    },
+  });
+  expect(withWhere.status).toBe(400);
+});
+
+it("answers a 3-stage spans cost sankey with flow conservation, non-null span fields, and other: false conjunction filtering", async () => {
+  const answer = await ask({
+    shape: "sankey",
+    query: {
+      source: "spans",
+      measures: [{ agg: "sum", field: "cost_total", label: "Cost" }],
+      stages: [
+        { field: "metadata['user.plan']", limit: 2, other: false },
+        { field: "model", limit: 2 },
+        { field: "status", limit: 3 },
+      ],
+    },
+  });
+  expect(answer.status).toBe(200);
+  const body = answer.json as Schema<"WidgetSankeyResponse"> & { shape: string };
+  expect(body.shape).toBe("sankey");
+  expect(body.stages).toHaveLength(3);
+  expect(body.stages[0]?.nodes.some((n) => n.other)).toBe(false);
+  expect(body.stages[0]?.nodes.length).toBeLessThanOrEqual(2);
+
+  // Flow conservation on every middle node: sum(incoming) == sum(outgoing) == node.total.
+  const midStage = body.stages[1];
+  expect(midStage?.nodes.length).toBeGreaterThan(0);
+  midStage?.nodes.forEach((node, idx) => {
+    const incoming = body.links
+      .filter((link) => link.stage === 0 && link.target === idx)
+      .reduce((sum, link) => sum + link.value, 0);
+    const outgoing = body.links
+      .filter((link) => link.stage === 1 && link.source === idx)
+      .reduce((sum, link) => sum + link.value, 0);
+    expect(incoming).toBeCloseTo(outgoing, 10);
+    expect(outgoing).toBeCloseTo(node.total, 10);
+  });
+
+  // Verify spanRows populates name, status, and provider (never all null).
+  const byProvider = await ask({
+    shape: "sankey",
+    query: {
+      source: "spans",
+      measures: [{ agg: "count" }],
+      stages: [{ field: "name" }, { field: "provider" }],
+    },
+  });
+  expect(byProvider.status).toBe(200);
+  const providerBody = byProvider.json as Schema<"WidgetSankeyResponse">;
+  expect(providerBody.stages[0]?.nodes.length).toBeGreaterThan(0);
+  expect(providerBody.stages[1]?.nodes.some((n) => n.label === "anthropic")).toBe(true);
+
+  // Verify scoreRows populates source and value_str.
+  const byScoreSource = await ask({
+    shape: "sankey",
+    query: {
+      source: "scores",
+      measures: [{ agg: "count" }],
+      stages: [{ field: "name" }, { field: "source" }],
+    },
+  });
+  expect(byScoreSource.status).toBe(200);
+  const scoreBody = byScoreSource.json as Schema<"WidgetSankeyResponse">;
+  expect(scoreBody.stages[0]?.nodes.length).toBeGreaterThan(0);
+  expect(scoreBody.stages[1]?.nodes.length).toBeGreaterThan(0);
+  expect(scoreBody.links.length).toBeGreaterThan(0);
+});

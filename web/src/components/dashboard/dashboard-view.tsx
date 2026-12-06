@@ -123,7 +123,13 @@ export function DashboardView({
       void navigate({
         to: "/$org/$project/spans",
         params: { org, project },
-        search: { from: target.from, to: target.to, ...(filter ? { filter } : {}) },
+        search: {
+          from: target.from,
+          to: target.to,
+          ...(filter ? { filter } : {}),
+          ...(search.eval ? { eval: 1 as const } : {}),
+          ...(search.exp ? { exp: 1 as const } : {}),
+        },
       });
       return;
     }
@@ -160,6 +166,41 @@ export function DashboardView({
   }
 
   /**
+   * Opens the list for one group over the dashboard's full range. A traces widget keeps the
+   * dashboard's filter; a spans widget uses its own filter only, since the dashboard's filter is
+   * a traces expression.
+   */
+  function openGroup(widget: WidgetModel, clause: string) {
+    const source = widget.query?.source;
+    const filter = andAll([
+      source === "traces" ? search.filter : undefined,
+      widget.query?.filter,
+      clause,
+    ]);
+    const window =
+      range.kind === "preset" ? { range: range.preset } : { from: range.from, to: range.to };
+    const common = {
+      ...window,
+      ...(filter ? { filter } : {}),
+      ...(search.eval ? { eval: 1 as const } : {}),
+      ...(search.exp ? { exp: 1 as const } : {}),
+    };
+    if (source === "spans") {
+      void navigate({
+        to: "/$org/$project/spans",
+        params: { org, project },
+        search: common,
+      });
+      return;
+    }
+    void navigate({
+      to: "/$org/$project/traces",
+      params: { org, project },
+      search: common,
+    });
+  }
+
+  /**
    * One widget. In edit mode (`edit` given) nothing opens or zooms, so a click on a chart does not
    * take the user away from the draft; `edit.actions` goes in the widget's title bar.
    */
@@ -173,6 +214,7 @@ export function DashboardView({
         onBucket={clickable ? (target) => openBucket(widget, target) : undefined}
         onZoom={clickable ? zoomTo : undefined}
         onModel={edit === undefined ? openModel : undefined}
+        onGroup={clickable ? (clause) => openGroup(widget, clause) : undefined}
       />
     );
   };

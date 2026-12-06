@@ -1,0 +1,76 @@
+{
+  "shape": "sankey",
+  "stages": [
+    {
+      "field": "name",
+      "nodes": [
+        {
+          "label": "support-agent",
+          "other": false,
+          "total": 2.0
+        },
+        {
+          "label": "answer-question",
+          "other": false,
+          "total": 1.0
+        },
+        {
+          "label": "chat claude-sonnet-4-5",
+          "other": false,
+          "total": 1.0
+        },
+        {
+          "label": "describe-image",
+          "other": false,
+          "total": 1.0
+        }
+      ]
+    },
+    {
+      "field": "status",
+      "nodes": [
+        {
+          "label": "ok",
+          "other": false,
+          "total": 3.0
+        },
+        {
+          "label": "error",
+          "other": false,
+          "total": 1.0
+        },
+        {
+          "label": "unset",
+          "other": false,
+          "total": 1.0
+        }
+      ]
+    }
+  ],
+  "links": [
+    {
+      "stage": 0,
+      "source": 0,
+      "target": 0,
+      "value": 2.0
+    },
+    {
+      "stage": 0,
+      "source": 1,
+      "target": 1,
+      "value": 1.0
+    },
+    {
+      "stage": 0,
+      "source": 2,
+      "target": 2,
+      "value": 1.0
+    },
+    {
+      "stage": 0,
+      "source": 3,
+      "target": 0,
+      "value": 1.0
+    }
+  ]
+}

@@ -1337,6 +1337,8 @@ async fn run_benchmark(
             },
         ],
         breakdown: None,
+        bins: None,
+        stages: Vec::new(),
     };
     let info = bench(|| async {
         let data = widget_query(

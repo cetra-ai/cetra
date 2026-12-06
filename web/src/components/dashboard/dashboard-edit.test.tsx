@@ -306,6 +306,121 @@ it("offers the chart options of the chosen type only", async () => {
   await user.selectOptions(screen.getByRole("combobox", { name: "Chart type" }), "table");
   expect(screen.getByRole("checkbox", { name: /Show each row's share/ })).toBeInTheDocument();
   expect(screen.queryByRole("checkbox", { name: "Stack the series" })).not.toBeInTheDocument();
+
+  await user.selectOptions(screen.getByRole("combobox", { name: "Chart type" }), "bubble");
+  expect(
+    screen.getByText(/Measure 1 = X axis \(also ranks top groups\), Measure 2 = Y axis/),
+  ).toBeInTheDocument();
+
+  await user.selectOptions(screen.getByRole("combobox", { name: "Chart type" }), "band");
+  expect(
+    screen.getByText("Pick 2 to 5 distinct distribution stats on the same numeric field."),
+  ).toBeInTheDocument();
+
+  await user.selectOptions(screen.getByRole("combobox", { name: "Chart type" }), "radar");
+  expect(screen.getByRole("checkbox", { name: "Compare previous period" })).toBeInTheDocument();
+  expect(screen.getByRole("checkbox", { name: "Break down by a field" })).toBeChecked();
+  expect(screen.getByRole("checkbox", { name: "Group the rest as Other" })).not.toBeChecked();
+
+  await user.selectOptions(screen.getByRole("combobox", { name: "Chart type" }), "sankey");
+  expect(
+    screen.getByText(
+      "Sankey charts use a single count or non-negative sum measure with no condition.",
+    ),
+  ).toBeInTheDocument();
+  expect(screen.getByRole("group", { name: "Stages" })).toBeInTheDocument();
+  expect(screen.queryByRole("checkbox", { name: "Break down by a field" })).not.toBeInTheDocument();
+});
+
+it("configures a 2- to 3-stage sankey widget in the editor and saves stages without breakdown", async () => {
+  const requests = recordRequests();
+  try {
+    const { user } = await editing();
+    await user.click(screen.getByRole("button", { name: "Add widget" }));
+    await user.type(screen.getByLabelText("Title"), "Span flow");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Source" }), "spans");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Chart type" }), "sankey");
+
+    // 2 stages shown by default (name, status kept across traces -> spans); Breakdown is hidden.
+    expect(screen.getByRole("combobox", { name: "Stage 1 field" })).toHaveValue("name");
+    expect(screen.getByRole("combobox", { name: "Stage 2 field" })).toHaveValue("status");
+    expect(screen.queryByRole("button", { name: "Remove stage 1" })).not.toBeInTheDocument();
+
+    // Selecting a map column shows map key input, and changing back to scalar clears it.
+    await user.selectOptions(screen.getByRole("combobox", { name: "Stage 1 field" }), "metadata");
+    await user.type(screen.getByLabelText("Stage 1 map key"), "feature");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Stage 1 field" }), "name");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Stage 1 field" }), "metadata");
+    expect(screen.getByLabelText("Stage 1 map key")).toHaveValue("");
+    await user.type(screen.getByLabelText("Stage 1 map key"), "Feature");
+
+    // Add a 3rd stage (Add stage button hides at 3), then remove it and add again to verify toggle.
+    await user.click(screen.getByRole("button", { name: "Add stage" }));
+    expect(screen.getByRole("combobox", { name: "Stage 3 field" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add stage" })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Remove stage 3" }));
+    expect(screen.queryByRole("combobox", { name: "Stage 3 field" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add stage" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Add stage" }));
+    await user.selectOptions(screen.getByRole("combobox", { name: "Stage 2 field" }), "model");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Stage 3 field" }), "status");
+    await user.click(screen.getByRole("checkbox", { name: "Stage 3 group remaining as Other" }));
+
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    expect(screen.getByRole("region", { name: "Span flow" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    const body = (await savedBody(requests)) as { definition: Definition };
+    const saved = body.definition.widgets.at(-1);
+    expect(saved).toMatchObject({
+      title: "Span flow",
+      kind: "chart",
+      chart: { type: "sankey" },
+      query: {
+        source: "spans",
+        measures: [{ agg: "count" }],
+        stages: [
+          { field: "metadata['Feature']", limit: 6 },
+          { field: "model", limit: 6 },
+          { field: "status", limit: 6, other: false },
+        ],
+      },
+    });
+    expect(saved?.query?.breakdown).toBeUndefined();
+  } finally {
+    requests.stop();
+  }
+});
+
+it("saves a radar widget with Compare previous period and other: false", async () => {
+  const requests = recordRequests();
+  try {
+    const { user } = await editing();
+    await user.click(screen.getByRole("button", { name: "Add widget" }));
+    await user.type(screen.getByLabelText("Title"), "Eval radar");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Chart type" }), "radar");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Breakdown field" }), "name");
+    await user.click(screen.getByRole("checkbox", { name: "Compare previous period" }));
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    expect(screen.getByRole("region", { name: "Eval radar" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    const body = (await savedBody(requests)) as { definition: Definition };
+    expect(body.definition.widgets.at(-1)).toMatchObject({
+      title: "Eval radar",
+      kind: "chart",
+      chart: { type: "radar", compare: true },
+      query: {
+        source: "traces",
+        measures: [{ agg: "count" }],
+        breakdown: { field: "name", limit: 5, other: false },
+      },
+    });
+  } finally {
+    requests.stop();
+  }
 });
 
 it("saves a distinct count of a metadata key typed by hand", async () => {
@@ -922,6 +1037,88 @@ it("viewing the preset Overview saves nothing", async () => {
     await screen.findByRole("region", { name: "Traces & errors" });
     await new Promise((resolve) => setTimeout(resolve, AUTOSAVE_DELAY_MS + 300));
     expect(requests.calls.some((call) => call.method === "PUT")).toBe(false);
+  } finally {
+    requests.stop();
+  }
+});
+
+it("configures and saves a heatmap widget in distribution mode and matrix mode", async () => {
+  const requests = recordRequests();
+  try {
+    const { user } = await editing();
+    await user.click(screen.getByRole("button", { name: "Add widget" }));
+    await user.type(screen.getByLabelText("Title"), "Latency heatmap");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Chart type" }), "heatmap");
+
+    expect(
+      screen.getByText(
+        "Distribution heatmaps count rows across time and Y bins (use a single count measure with no condition).",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Heatmap mode" })).toHaveValue("bins");
+
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Y-axis field" }),
+      "total_tokens",
+    );
+    const binCount = screen.getByRole("spinbutton", { name: "Bin count" });
+    await user.clear(binCount);
+    await user.type(binCount, "16");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Bin scale" }), "linear");
+
+    // Toggle to breakdown mode, then back to bins mode to verify clean state reset and measure preservation.
+    await user.selectOptions(screen.getByRole("combobox", { name: "Heatmap mode" }), "breakdown");
+    expect(screen.getByRole("checkbox", { name: "Break down by a field" })).toBeChecked();
+    await user.selectOptions(screen.getByRole("combobox", { name: "Heatmap mode" }), "bins");
+    expect(screen.getByRole("combobox", { name: "Aggregate" })).toHaveValue("count");
+
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    expect(screen.getByRole("region", { name: "Latency heatmap" })).toBeInTheDocument();
+
+    // Add a second widget in matrix heatmap mode.
+    await user.click(screen.getByRole("button", { name: "Add widget" }));
+    await user.type(screen.getByLabelText("Title"), "Model matrix");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Source" }), "spans");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Aggregate" }), "p95");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Field" }), "duration_ns");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Chart type" }), "heatmap");
+    // Switching chart type preserves existing measure.
+    expect(screen.getByRole("combobox", { name: "Aggregate" })).toHaveValue("p95");
+
+    await user.selectOptions(screen.getByRole("combobox", { name: "Heatmap mode" }), "breakdown");
+    expect(screen.getByRole("checkbox", { name: "Break down by a field" })).toBeChecked();
+    await user.selectOptions(screen.getByRole("combobox", { name: "Breakdown field" }), "model");
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    expect(screen.getByRole("region", { name: "Model matrix" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    const body = (await savedBody(requests)) as { definition: Definition };
+    const distWidget = body.definition.widgets.find((w) => w.title === "Latency heatmap");
+    const matrixWidget = body.definition.widgets.find((w) => w.title === "Model matrix");
+
+    expect(distWidget).toMatchObject({
+      title: "Latency heatmap",
+      kind: "chart",
+      chart: { type: "heatmap" },
+      query: {
+        source: "traces",
+        measures: [{ agg: "count" }],
+        bins: { field: "total_tokens", count: 16, scale: "linear" },
+      },
+    });
+    expect(distWidget?.query?.breakdown).toBeUndefined();
+
+    expect(matrixWidget).toMatchObject({
+      title: "Model matrix",
+      kind: "chart",
+      chart: { type: "heatmap" },
+      query: {
+        source: "spans",
+        measures: [{ agg: "p95", field: "duration_ns" }],
+        breakdown: { field: "model", limit: 5 },
+      },
+    });
+    expect(matrixWidget?.query?.bins).toBeUndefined();
   } finally {
     requests.stop();
   }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Schema } from "@/api/types";
-import { groupClause, seriesPlot, totalTable } from "./plot";
+import { binClause, groupClause, sankeyLinkClause, seriesPlot, totalTable } from "./plot";
 import type { WidgetQuery } from "./types";
 
 type Series = Schema<"WidgetSeriesResponse">;
@@ -212,5 +212,61 @@ describe("groupClause", () => {
     expect(groupClause("traces", "model", "gpt-4o")).toBe("models @> ['gpt-4o']");
     expect(groupClause("spans", "model", "gpt-4o")).toBe("model = 'gpt-4o'");
     expect(groupClause("traces", "environment", "prod")).toBe("environment = 'prod'");
+    expect(groupClause("traces", "tags", "vip")).toBe("tags @> ['vip']");
+  });
+
+  it("preserves mixed-case map keys and escapes single quotes in group values", () => {
+    expect(groupClause("traces", "metadata['MyFeature']", "on")).toBe(
+      "metadata['MyFeature'] = 'on'",
+    );
+    expect(groupClause("traces", "metadata['FeatureFlag']", "O'Brien")).toBe(
+      "metadata['FeatureFlag'] = 'O''Brien'",
+    );
+    expect(groupClause("spans", "attributes['http.Method']", "POST")).toBe(
+      "attributes['http.Method'] = 'POST'",
+    );
+    expect(groupClause("spans", "resource_attributes['Service.Tier']", "gold")).toBe(
+      "resource_attributes['Service.Tier'] = 'gold'",
+    );
+  });
+});
+
+describe("binClause", () => {
+  it("builds >= and < for an interior bin", () => {
+    expect(binClause("duration_ns", 100, 200, { isLast: false, overflow: false })).toBe(
+      "duration_ns >= 100 AND duration_ns < 200",
+    );
+  });
+
+  it("builds >= and <= for a non-overflow last bin", () => {
+    expect(binClause("duration_ns", 200, 300, { isLast: true, overflow: false })).toBe(
+      "duration_ns >= 200 AND duration_ns <= 300",
+    );
+  });
+
+  it("builds >= only for an overflow last bin", () => {
+    expect(binClause("duration_ns", 500, 1000, { isLast: true, overflow: true })).toBe(
+      "duration_ns >= 500",
+    );
+  });
+
+  it("normalizes -0 to 0", () => {
+    expect(binClause("value_num", -0, 1, { isLast: false, overflow: false })).toBe(
+      "value_num >= 0 AND value_num < 1",
+    );
+    expect(binClause("value_num", -1, -0, { isLast: true, overflow: false })).toBe(
+      "value_num >= -1 AND value_num <= 0",
+    );
+  });
+});
+
+describe("sankeyLinkClause", () => {
+  it("joins two groupClause filters with AND, preserving map keys and escaping quotes", () => {
+    expect(
+      sankeyLinkClause("spans", "metadata['MyFeature']", "O'Brien", "model", "claude-sonnet-4-5"),
+    ).toBe("metadata['MyFeature'] = 'O''Brien' AND model = 'claude-sonnet-4-5'");
+    expect(sankeyLinkClause("traces", "name", "support-agent", "status", "ok")).toBe(
+      "name = 'support-agent' AND status = 'ok'",
+    );
   });
 });

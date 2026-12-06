@@ -158,6 +158,7 @@ it("opens the spans of a bucket with the widget's filter and group, not the dash
     from: "2026-01-01T10:00:00.000Z",
     to: "2026-01-01T10:10:00.000Z",
     filter: "span_kind = 'llm' AND ttft_ns IS NOT NULL AND model = 'gpt-4.1'",
+    eval: 1,
   });
 });
 
