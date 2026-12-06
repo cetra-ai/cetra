@@ -12,6 +12,8 @@ const SWITCH_FALLBACK_MS = 900;
 const POSTER_FALLBACK_MS = 6000;
 /** Share of the preview that must be on screen before a phone loads it. */
 const BOOT_RATIO_PHONE = 0.4;
+/** Preload margin for below-the-fold embeds on desktop so they don't compete with the hero. */
+const BOOT_ROOT_MARGIN_DESKTOP = "400px 0px";
 
 export interface EmbedTarget {
   key: string;
@@ -254,19 +256,28 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
     viewObserver.observe(root);
   }
 
-  // On a phone the hero's preview peeks in under the fold at load, so wait until a good part of it
-  // shows; wide screens load at once.
-  if ("IntersectionObserver" in window && window.matchMedia("(width < 768px)").matches) {
-    const observer = new IntersectionObserver(
+  // Eager hero embeds boot immediately on desktop; below-the-fold embeds wait until they near the
+  // viewport so they never compete with the hero for CPU/network. Phones wait until 40% is visible.
+  const eager = root.dataset.embedEager === "true";
+  const isPhone = window.matchMedia("(width < 768px)").matches;
+  let bootObserver: IntersectionObserver | null = null;
+  if ("IntersectionObserver" in window && (isPhone || !eager)) {
+    bootObserver = new IntersectionObserver(
       (entries) => {
-        if (entries.some((entry) => entry.intersectionRatio >= BOOT_RATIO_PHONE)) {
-          observer.disconnect();
+        const shouldBoot = isPhone
+          ? entries.some((entry) => entry.intersectionRatio >= BOOT_RATIO_PHONE)
+          : entries.some((entry) => entry.isIntersecting);
+        if (shouldBoot) {
+          bootObserver?.disconnect();
+          bootObserver = null;
           bootIframe();
         }
       },
-      { threshold: BOOT_RATIO_PHONE },
+      isPhone
+        ? { threshold: BOOT_RATIO_PHONE }
+        : { rootMargin: BOOT_ROOT_MARGIN_DESKTOP, threshold: 0.01 },
     );
-    observer.observe(root);
+    bootObserver.observe(root);
   } else {
     bootIframe();
   }
@@ -283,6 +294,10 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
         pendingPath = null;
       } else if (started) {
         pendingPath = target.path;
+      } else {
+        bootObserver?.disconnect();
+        bootObserver = null;
+        bootIframe();
       }
     },
   };

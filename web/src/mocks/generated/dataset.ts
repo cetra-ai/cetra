@@ -1061,6 +1061,60 @@ function callsOf(seed: number, traces: number, profile: Profile): Map<number, Ca
   return calls;
 }
 
+export type ShowcaseTraceBundle = {
+  detail: Schema<"TraceDetail">;
+  spanDetail(spanId: string): Schema<"SpanDetail"> | undefined;
+};
+
+/**
+ * Builds one standalone showcase trace (and its spans) without generating the 2,000–8,000
+ * background traces of `createDataset`. Only handles showcases with `session === undefined`,
+ * whose timestamps and payloads never depend on other traces in the dataset.
+ */
+export function buildShowcaseTrace(options: {
+  now: number;
+  profile: Profile;
+  traceId: string;
+}): ShowcaseTraceBundle | undefined {
+  const { now, profile, traceId } = options;
+  const showcase = profile.showcases.find(
+    (candidate) =>
+      candidate.session === undefined &&
+      `a${candidate.index.toString(16).padStart(31, "0")}` === traceId,
+  );
+  if (!showcase) {
+    return undefined;
+  }
+  const index = showcase.index;
+  const base = showcaseSummary(showcase, index, now, profile);
+  const turn = turnOf(index, 1, profile);
+  const trace = showcase.story
+    ? {
+        ...base,
+        input_preview: showcase.story.inputPreview,
+        output_preview: showcase.story.outputPreview,
+      }
+    : withPreviews(base, turn, profile);
+  const detail = showcaseDetail(showcase, index, trace);
+  return {
+    detail,
+    spanDetail(spanId) {
+      const row = detail.spans.find((span) => span.span.span_id === spanId);
+      if (!row) {
+        return undefined;
+      }
+      return spanFromSummary(row.span, {
+        traceIndex: index,
+        errored: detail.trace.error_count > 0,
+        turn,
+        profile,
+        mark: undefined,
+        generatedCount: detail.trace.span_count,
+      });
+    },
+  };
+}
+
 export function createDataset(options: {
   seed: number;
   now: number;
