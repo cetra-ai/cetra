@@ -1,4 +1,5 @@
 ---
+import Button from "../components/Button.astro";
 import type { CompetitorEditorial } from "../data/compare-editorial.mjs";
 
 interface Props {
@@ -7,6 +8,39 @@ interface Props {
 }
 
 const { themName, cost } = Astro.props;
+
+interface SplitPrice {
+  headline: string;
+  detail: string;
+}
+
+/** Pull a leading price figure out of parenthetical math so columns scan vertically in 1 second. */
+function splitPrice(raw: string): SplitPrice {
+  const moneyWithParens = raw.match(/^(~?[$€]\d[\d,]*(?:\/mo)?)\s+([^(]+?)\s*\((.+)\)$/);
+  if (moneyWithParens) {
+    return {
+      headline: moneyWithParens[1],
+      detail: `${moneyWithParens[2].trim()} · ${moneyWithParens[3].trim()}`,
+    };
+  }
+  const parens = raw.match(/^([^()]+?)\s*\(([^()]+)\)(.*)$/);
+  if (parens) {
+    const rest = parens[3].trim().replace(/^[·,;]\s*/, "");
+    return {
+      headline: parens[1].trim(),
+      detail: rest ? `${parens[2].trim()} · ${rest}` : parens[2].trim(),
+    };
+  }
+  const moneyPlain = raw.match(/^(~?[$€]\d[\d,]*(?:\/mo)?)\s+(.+)$/);
+  if (moneyPlain) {
+    return { headline: moneyPlain[1], detail: moneyPlain[2].trim() };
+  }
+  return { headline: raw, detail: "" };
+}
+
+function isNeutralDelta(delta: string): boolean {
+  return /\blower on Opik\b|\bLaminar cheaper\b/i.test(delta);
+}
 ---
 
 {
@@ -18,40 +52,63 @@ const { themName, cost } = Astro.props;
   )
 }
 
-<div
-  class="table-wrap"
-  tabindex="0"
-  role="region"
-  aria-label={`cetra and ${themName} pricing compared`}
->
-  <table class="fact-table">
-    <caption class="visually-hidden">cetra and {themName} pricing compared</caption>
-    <thead>
-      <tr>
-        <th scope="col">Tier / scenario</th>
-        <th scope="col">cetra</th>
-        <th scope="col">{themName}</th>
-        <th scope="col">Difference</th>
-      </tr>
-    </thead>
-    <tbody>
-      {
-        cost.rows.map((row) => (
-          <tr>
-            <th scope="row">{row.tier}</th>
-            <td class="ours">{row.cetra}</td>
-            <td class="muted">{row.them}</td>
-            <td class="delta">{row.delta}</td>
-          </tr>
-        ))
-      }
-    </tbody>
-  </table>
+<div class="cost-card">
+  <div
+    class="table-wrap"
+    tabindex="0"
+    role="region"
+    aria-label={`cetra and ${themName} pricing compared`}
+  >
+    <table class="fact-table cost-table">
+      <caption class="visually-hidden">cetra and {themName} pricing compared</caption>
+      <thead>
+        <tr>
+          <th scope="col">Tier / scenario</th>
+          <th scope="col" class="ours-head">cetra</th>
+          <th scope="col">{themName}</th>
+          <th scope="col" class="col-delta">Difference</th>
+        </tr>
+      </thead>
+      <tbody>
+        {
+          cost.rows.map((row) => {
+            const ours = splitPrice(row.cetra);
+            const theirs = splitPrice(row.them);
+            const neutral = isNeutralDelta(row.delta);
+            return (
+              <tr class="cost-row">
+                <th scope="row">{row.tier}</th>
+                <td class="ours">
+                  <div class="price-cell">
+                    <span class="price-headline price-headline--ours">{ours.headline}</span>
+                    {ours.detail && <span class="price-detail">{ours.detail}</span>}
+                  </div>
+                </td>
+                <td>
+                  <div class="price-cell">
+                    <span class="price-headline price-headline--them">{theirs.headline}</span>
+                    {theirs.detail && <span class="price-detail">{theirs.detail}</span>}
+                  </div>
+                </td>
+                <td class="col-delta">
+                  <span class:list={["delta-pill", neutral && "delta-pill--neutral"]}>
+                    {row.delta}
+                  </span>
+                </td>
+              </tr>
+            );
+          })
+        }
+      </tbody>
+    </table>
+  </div>
 </div>
 
 <div class="cost-footer">
   <p class="muted footnote">{cost.footnote}</p>
-  <a class="calc-link" href="/pricing/#calc-title">Estimate your exact cost →</a>
+  <Button href="/pricing/#calc-title" variant="secondary">
+    Estimate your exact cost →
+  </Button>
 </div>
 
 <style>
@@ -60,58 +117,128 @@ const { themName, cost } = Astro.props;
     padding: var(--space-3) var(--space-4);
     border-radius: var(--radius);
     border: 1px solid var(--line-strong);
-    background: var(--surface);
+    background: var(--c-ink);
     font-size: var(--text-sm);
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
     gap: var(--space-3);
   }
+  .cost-card {
+    margin-top: var(--space-6);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-lg);
+    background: var(--c-ink);
+    box-shadow: var(--shadow-panel);
+    overflow: hidden;
+  }
   .table-wrap {
     overflow-x: auto;
-    margin-top: var(--space-6);
   }
-  tbody th {
-    width: 18%;
+  .cost-table {
+    margin: 0;
   }
-  td.ours {
-    width: 28%;
+  .cost-table thead th {
+    background: var(--c-ink-3);
+    padding: 0.95rem 1.1rem;
+    border-bottom: 1px solid var(--line-strong);
+    white-space: nowrap;
+  }
+  .cost-table thead th.ours-head {
+    color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 10%, var(--c-ink-3));
+    box-shadow: inset 0 2px 0 var(--accent);
+    border-left: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line));
+    border-right: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line));
+  }
+  .cost-row th,
+  .cost-row td {
+    padding: 1rem 1.1rem;
+    vertical-align: middle;
+    border-bottom: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+  }
+  .cost-row:last-child th,
+  .cost-row:last-child td {
+    border-bottom: 0;
+  }
+  .cost-row th {
+    width: 17%;
     color: var(--fg);
-    font-weight: 500;
+    font-weight: 600;
   }
-  td:nth-child(3) {
+  .cost-row td.ours {
+    width: 28%;
+    background: color-mix(in srgb, var(--accent) 5%, transparent);
+    border-left: 1px solid color-mix(in srgb, var(--accent) 18%, var(--line));
+    border-right: 1px solid color-mix(in srgb, var(--accent) 18%, var(--line));
+  }
+  .cost-row td:nth-child(3) {
     width: 30%;
   }
-  td.delta {
-    width: 24%;
-    color: var(--accent);
-    font-family: var(--font-mono);
+  .col-delta {
+    width: 25%;
+    text-align: right;
+  }
+  .price-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 0.18rem;
+  }
+  .price-headline {
+    font-family: var(--font-display);
+    font-size: 1.0625rem;
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: -0.015em;
+    font-variant-numeric: tabular-nums;
+  }
+  .price-headline--ours {
+    color: var(--fg);
+  }
+  .price-headline--them {
+    color: var(--c-stone-300);
+  }
+  .price-detail {
     font-size: var(--text-xs);
+    line-height: 1.4;
+    color: var(--fg-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .delta-pill {
+    display: inline-block;
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+    font-weight: 600;
+    line-height: 1.35;
+    text-align: left;
+    color: var(--accent);
+    padding: 0.24rem 0.65rem;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line));
+    background: color-mix(in srgb, var(--accent) 11%, transparent);
+    font-variant-numeric: tabular-nums;
+  }
+  .delta-pill--neutral {
+    color: var(--c-stone-300);
+    border-color: var(--line-strong);
+    background: var(--c-ink-2);
   }
   .cost-footer {
     margin-top: var(--space-5);
     display: flex;
     flex-wrap: wrap;
     justify-content: space-between;
-    align-items: baseline;
+    align-items: center;
     gap: var(--space-4);
   }
   .footnote {
     font-size: var(--text-xs);
-    max-width: 56rem;
-  }
-  .calc-link {
-    font-family: var(--font-mono);
-    font-size: var(--text-xs);
-    white-space: nowrap;
-    text-decoration: none;
-  }
-  .calc-link:hover {
-    text-decoration: underline;
+    max-width: 54rem;
+    line-height: 1.55;
   }
   @media (max-width: 720px) {
-    table {
-      min-width: 680px;
+    .cost-table {
+      min-width: 720px;
     }
   }
 </style>
