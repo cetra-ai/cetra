@@ -31,8 +31,8 @@ use crate::schema::BenchResult;
 const DIRECT_COALESCE_GAP_BYTES: u64 = 64 * 1024;
 /// Maximum byte span (2 MiB) per HTTP range GET on remote S3 (matching `ObjectStoreRangeReader`).
 const MAX_WAN_RANGE_BYTES: u64 = 2 * 1024 * 1024;
-/// Maximum contiguous 1 MiB blocks fetched in one ReadCache miss run (2 MiB, matching `CacheStore::read`).
-const MAX_READCACHE_RUN_BLOCKS: u64 = 2;
+/// Maximum contiguous 1 MiB blocks fetched in one ReadCache miss run (16 MiB, matching `CacheStore::read`).
+const MAX_READCACHE_RUN_BLOCKS: u64 = 16;
 /// Maximum concurrent in-flight HTTP range GETs per `read_ranges` batch.
 const MAX_CONCURRENT_GETS: usize = 64;
 /// Multipart upload threshold and part size (8 MiB).
@@ -731,7 +731,7 @@ impl BenchS3Reader {
         }
 
         if !to_fetch.is_empty() {
-            // Coalesce contiguous missing 1 MiB blocks into runs (capped at 2 MiB), then fetch runs concurrently.
+            // Coalesce contiguous missing 1 MiB blocks into runs (capped at 16 MiB), then fetch runs concurrently.
             let mut runs: Vec<(u64, u64)> = Vec::new();
             let mut run_start = to_fetch[0].0;
             let mut run_end = to_fetch[0].0;

@@ -2000,13 +2000,13 @@ impl PostingBuilder {
             options
                 .dense_threshold_override
                 .unwrap_or_else(|| match self.granularity {
-                    PackPostingGranularity::Frame => ((unit_count as usize) * 50 / 100).max(32),
-                    PackPostingGranularity::Block16 => ((unit_count as usize) * 50 / 100).max(32),
-                    PackPostingGranularity::Chunk => ((unit_count as usize) * 35 / 100).max(32),
+                    PackPostingGranularity::Frame => ((unit_count as usize) * 90 / 100).max(64),
+                    PackPostingGranularity::Block16 => ((unit_count as usize) * 60 / 100).max(64),
+                    PackPostingGranularity::Chunk => ((unit_count as usize) * 35 / 100).max(64),
                     PackPostingGranularity::Hybrid => 0,
                 });
         let hybrid_chunk_limit = (unit_count as usize / 100).clamp(64, 2_048);
-        let frame_dense_threshold = ((frame_count as usize) * 50 / 100).max(32);
+        let frame_dense_threshold = ((frame_count as usize) * 90 / 100).max(64);
         let c2f = if self.granularity == PackPostingGranularity::Hybrid {
             Arc::new(chunk_to_frame.to_vec())
         } else {
@@ -2293,22 +2293,22 @@ mod tests {
     }
 
     #[test]
-    fn pb02_frame_dense_threshold_50pct_promotes_60pct_and_retains_40pct() {
+    fn pb02_frame_dense_threshold_90pct_promotes_95pct_and_retains_80pct() {
         let total_frames = 200u32;
         let mut builder = PostingBuilder::new(PackPostingGranularity::Frame);
-        let k_40 = key3(b'm', b'i', b'd');
-        let k_60 = key3(b'h', b'o', b't');
+        let k_80 = key3(b'm', b'i', b'd');
+        let k_95 = key3(b'h', b'o', b't');
         let k_sel = key3(b's', b'e', b'l');
 
         for fid in 0..total_frames {
             let mut keys = Vec::new();
-            if fid < 80 {
-                keys.push(k_40);
+            if fid < 160 {
+                keys.push(k_80);
             }
-            if fid < 120 {
-                keys.push(k_60);
+            if fid < 190 {
+                keys.push(k_95);
             }
-            if matches!(fid, 10 | 50 | 150 | 180) {
+            if matches!(fid, 10 | 50 | 170 | 195) {
                 keys.push(k_sel);
             }
             builder.push_frame(fid, fid, FramePostingInput::Frame(keys));
@@ -2317,22 +2317,22 @@ mod tests {
         let (bytes, meta, _) = builder
             .finish(total_frames, total_frames, &[], 0, 1)
             .unwrap();
-        let b40 = slice_bucket(&bytes, &meta, k_40);
-        let e40 = b40
-            .lookup(k_40, PackPostingGranularity::Frame)
+        let b80 = slice_bucket(&bytes, &meta, k_80);
+        let e80 = b80
+            .lookup(k_80, PackPostingGranularity::Frame)
             .unwrap()
             .unwrap();
         assert!(matches!(
-            e40,
+            e80,
             PostingEntryRef::UnitDelta(_) | PostingEntryRef::UnitBitset(_)
         ));
 
-        let b60 = slice_bucket(&bytes, &meta, k_60);
-        let e60 = b60
-            .lookup(k_60, PackPostingGranularity::Frame)
+        let b95 = slice_bucket(&bytes, &meta, k_95);
+        let e95 = b95
+            .lookup(k_95, PackPostingGranularity::Frame)
             .unwrap()
             .unwrap();
-        assert!(matches!(e60, PostingEntryRef::All));
+        assert!(matches!(e95, PostingEntryRef::All));
 
         let b_sel = slice_bucket(&bytes, &meta, k_sel);
         let e_sel = b_sel
@@ -2341,7 +2341,7 @@ mod tests {
             .unwrap();
 
         let inter_all = intersect_posting_probes(
-            &[e40, e60, e_sel],
+            &[e80, e95, e_sel],
             &[],
             total_frames,
             total_frames,
@@ -2361,7 +2361,7 @@ mod tests {
         }
 
         let inter_sel = intersect_posting_probes(
-            &[e60, e_sel],
+            &[e95, e_sel],
             &[],
             total_frames,
             total_frames,
@@ -2370,12 +2370,12 @@ mod tests {
         )
         .unwrap();
         match inter_sel {
-            PostingIntersection::UnitIds(ids) => assert_eq!(ids, vec![10, 50, 150, 180]),
+            PostingIntersection::UnitIds(ids) => assert_eq!(ids, vec![10, 50, 170, 195]),
             PostingIntersection::UnitBitset(bits) => {
                 let got: Vec<u32> = (0..total_frames)
                     .filter(|&uid| bitset_get_bytes(&bits, uid as usize))
                     .collect();
-                assert_eq!(got, vec![10, 50, 150, 180]);
+                assert_eq!(got, vec![10, 50, 170, 195]);
             }
             other => panic!("unexpected intersection variant: {other:?}"),
         }

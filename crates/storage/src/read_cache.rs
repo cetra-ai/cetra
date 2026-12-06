@@ -43,9 +43,9 @@ pub(crate) const BLOCK: u64 = 1 << 20;
 /// The same block size as a `usize`, for slicing in memory.
 const BLOCK_LEN: usize = 1 << 20;
 
-/// Maximum contiguous 1 MiB blocks fetched in a single S3 range GET (2 MiB).
-/// Splitting long contiguous miss runs saturates WAN throughput instead of stalling on one stream.
-const MAX_RUN_BLOCKS: u64 = 2;
+/// Maximum contiguous 1 MiB blocks fetched in a single S3 range GET (16 MiB).
+/// Coalesces typical multi-MiB miss runs into one GET while still splitting huge scans across streams.
+const MAX_RUN_BLOCKS: u64 = 16;
 
 /// Maximum concurrent in-flight S3 range GETs issued by one `CacheStore::read` miss batch.
 const MAX_CONCURRENT_GETS: usize = 64;
@@ -1431,7 +1431,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn contiguous_miss_run_splits_into_2mib_direct_get_range_calls() {
+    async fn contiguous_miss_run_splits_into_16mib_direct_get_range_calls() {
         use std::sync::atomic::AtomicUsize;
 
         #[derive(Debug)]
@@ -1521,7 +1521,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let inner = Arc::new(InMemory::new());
-        put(&inner, DATA, content(5 * MIB)).await;
+        put(&inner, DATA, content(18 * MIB)).await;
 
         let recording = Arc::new(RecordingStore {
             inner: Arc::clone(&inner),
@@ -1535,26 +1535,23 @@ mod tests {
             cache: Arc::clone(&cache),
         };
 
-        let first = read(&store, DATA, 0..(5 * MIB)).await.unwrap();
-        assert_eq!(first, expected(5 * MIB, 0..(5 * MIB)));
+        let first = read(&store, DATA, 0..(18 * MIB)).await.unwrap();
+        assert_eq!(first, expected(18 * MIB, 0..(18 * MIB)));
         assert_eq!(recording.get_ranges_calls.load(Ordering::Relaxed), 0);
 
         let mut fetched = recording.get_range_calls.lock().unwrap().clone();
         fetched.sort_by_key(|r| (r.start, r.end));
-        assert_eq!(
-            fetched,
-            vec![0..(2 * MIB), (2 * MIB)..(4 * MIB), (4 * MIB)..(5 * MIB)]
-        );
-        assert_eq!(cache.stats().misses, 5);
-        assert_eq!(cache.stats().blocks, 5);
+        assert_eq!(fetched, vec![0..(16 * MIB), (16 * MIB)..(18 * MIB)]);
+        assert_eq!(cache.stats().misses, 18);
+        assert_eq!(cache.stats().blocks, 18);
 
         recording.get_range_calls.lock().unwrap().clear();
-        let second = read(&store, DATA, 0..(5 * MIB)).await.unwrap();
-        assert_eq!(second, expected(5 * MIB, 0..(5 * MIB)));
+        let second = read(&store, DATA, 0..(18 * MIB)).await.unwrap();
+        assert_eq!(second, expected(18 * MIB, 0..(18 * MIB)));
         assert_eq!(recording.get_ranges_calls.load(Ordering::Relaxed), 0);
         assert!(recording.get_range_calls.lock().unwrap().is_empty());
-        assert_eq!(cache.stats().hits, 5);
-        assert_eq!(cache.stats().misses, 5);
+        assert_eq!(cache.stats().hits, 18);
+        assert_eq!(cache.stats().misses, 18);
     }
 
     #[test]
