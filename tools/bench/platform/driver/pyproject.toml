@@ -24,7 +24,7 @@ python_version = "3.12"
 files = [
   "bench.py",
   "target.py",
-  "adapters.py",
+  "adapters",
   "metrics.py",
   "summarize.py",
   "extended_suite.py",
