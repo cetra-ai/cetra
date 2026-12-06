@@ -22,11 +22,15 @@ function numberOf(source: string): number {
 type Fact = Product["facts"][string];
 function cell(fact: Fact) {
   const seen = new Set<string>();
-  const links: { n: number; href: string }[] = [];
+  const links: { n: number; href: string; label: string }[] = [];
   for (const source of fact.sources) {
     if (seen.has(source)) continue;
     seen.add(source);
-    links.push({ n: numberOf(source), href: source });
+    links.push({
+      n: numberOf(source),
+      href: source,
+      label: source.startsWith("/") ? `cetra.sh${source}` : source,
+    });
   }
   return { text: displayValue(fact), status: fact.status, unknown: isUnknown(fact), links };
 }
@@ -74,7 +78,8 @@ const sources = [...numbers].map(([href, n]) => ({
                       <sup>
                         <a
                           href={link.href}
-                          aria-label={`Source ${link.n}`}
+                          title={link.label}
+                          aria-label={`Source ${link.n}: ${link.label}`}
                           rel={link.href.startsWith("https://") ? "noopener" : undefined}
                         >
                           [{link.n}]
@@ -96,21 +101,27 @@ const sources = [...numbers].map(([href, n]) => ({
   Cloud tiers are not like for like: units and currency are as each vendor lists them.
 </p>
 
-<h3 class="eyebrow sources-title">Sources</h3>
-<ol class="sources">
-  {
-    sources.map((source) => (
-      <li>
-        <a
-          href={source.href}
-          rel={source.href.startsWith("https://") ? "noopener" : undefined}
-        >
-          {source.label}
-        </a>
-      </li>
-    ))
-  }
-</ol>
+<details class="sources-drawer">
+  <summary class="sources-summary">
+    <span class="sources-chevron" aria-hidden="true">▸</span>
+    <span class="eyebrow sources-label">Sources</span>
+    <span class="sources-count">{sources.length} verified links</span>
+  </summary>
+  <ol class="sources">
+    {
+      sources.map((source) => (
+        <li>
+          <a
+            href={source.href}
+            rel={source.href.startsWith("https://") ? "noopener" : undefined}
+          >
+            {source.label}
+          </a>
+        </li>
+      ))
+    }
+  </ol>
+</details>
 
 <style>
   /* Positioned so StatusMark's visually-hidden labels scroll inside .table-wrap instead of widening the page. */
@@ -159,18 +170,71 @@ const sources = [...numbers].map(([href, n]) => ({
     font-size: var(--text-sm);
     margin-top: var(--space-5);
   }
-  .sources-title {
-    margin-top: var(--space-7);
+  .sources-drawer {
+    margin-top: var(--space-5);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+  .sources-summary {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    padding: 0.75rem 1rem;
+    cursor: pointer;
+    list-style: none;
+    user-select: none;
+  }
+  .sources-summary::-webkit-details-marker {
+    display: none;
+  }
+  .sources-summary:hover .sources-count {
+    color: var(--fg);
+  }
+  .sources-summary:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+    border-radius: var(--radius);
+  }
+  .sources-chevron {
+    font-size: var(--text-xs);
+    color: var(--accent);
+    transition: transform 0.16s ease;
+    line-height: 1;
+  }
+  .sources-drawer[open] .sources-chevron {
+    transform: rotate(90deg);
+  }
+  .sources-label {
+    margin: 0;
+  }
+  .sources-count {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--fg-muted);
+    transition: color 0.14s ease;
   }
   .sources {
-    margin: var(--space-3) 0 0;
-    padding-left: var(--space-6);
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: var(--space-7);
+    row-gap: var(--space-2);
+    margin: 0;
+    padding: var(--space-4) var(--space-5) var(--space-5) var(--space-7);
+    border-top: 1px solid var(--line);
     font-family: var(--font-mono);
     font-size: var(--text-xs);
     overflow-wrap: anywhere;
     color: var(--fg-muted);
   }
-  .sources li + li {
-    margin-top: var(--space-1);
+  @media (max-width: 860px) {
+    .sources {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .sources-chevron {
+      transition: none;
+    }
   }
 </style>
