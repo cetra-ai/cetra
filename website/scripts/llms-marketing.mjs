@@ -169,7 +169,7 @@ export function buildLlmsFullBlock(data) {
     "",
     "- Single Rust binary with one data folder; no external database server, queue or cache required.",
     "- Deployment options: install script or tarball (Linux and macOS on Apple silicon), multi-arch non-root Docker image, `docker-compose` and Kubernetes Helm chart.",
-    "- Sizing: 8 GiB RAM with default settings (2 to 4 GiB with small-machine settings), local SSD or NVMe for the data folder, optional S3-compatible object storage for columnar storage files (`.statam`/`.stpk`) and media.",
+    "- Sizing: 8 GiB RAM with default settings (2 to 4 GiB with small-machine settings), local SSD or NVMe for the data folder, optional S3-compatible object storage for columnar storage files (`.cetra`/`.ctpk`) and media.",
     "- Ports: `8080` for UI and API, `4317` for OTLP/gRPC and `4318` for OTLP/HTTP.",
     "- Operations: in-place upgrades with automatic database migrations, live one-command backup, health/readiness endpoints and Prometheus metrics.",
     "",

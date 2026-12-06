@@ -142,6 +142,7 @@ const shown = stars !== null && stars >= MIN_STARS_SHOWN ? stars : null;
     color: var(--fg-muted);
     text-decoration: none;
     font-size: var(--text-sm);
+    white-space: nowrap;
   }
   .nav-list > li > a:hover {
     color: var(--fg);
@@ -156,6 +157,7 @@ const shown = stars !== null && stars >= MIN_STARS_SHOWN ? stars : null;
     gap: 0.35rem;
     color: var(--fg-muted);
     font-size: var(--text-sm);
+    white-space: nowrap;
     cursor: pointer;
     user-select: none;
   }
@@ -246,6 +248,7 @@ const shown = stars !== null && stars >= MIN_STARS_SHOWN ? stars : null;
     color: var(--fg-muted);
     text-decoration: none;
     font-size: var(--text-sm);
+    white-space: nowrap;
   }
   .gh:hover {
     color: var(--fg);
@@ -261,6 +264,7 @@ const shown = stars !== null && stars >= MIN_STARS_SHOWN ? stars : null;
     color: var(--fg-muted);
     text-decoration: none;
     font-size: var(--text-sm);
+    white-space: nowrap;
   }
   .login:hover {
     color: var(--fg);
@@ -306,7 +310,15 @@ const shown = stars !== null && stars >= MIN_STARS_SHOWN ? stars : null;
     text-decoration: none;
     font-size: var(--text-sm);
   }
-  @media (max-width: 859px) {
+  @media (max-width: 1080px) {
+    .header-inner {
+      gap: var(--space-4);
+    }
+    .nav-list {
+      gap: var(--space-4);
+    }
+  }
+  @media (max-width: 959px) {
     .nav-list,
     .login {
       display: none;

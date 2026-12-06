@@ -15,12 +15,12 @@ interface Props {
 const { benchmarks } = Astro.props;
 
 const FEATURED = [
-  { id: "search-phrase", title: "“machine learning”", note: "two words · 500 hits" },
-  { id: "search-error", title: "“error”", note: "common word · 500 hits" },
-  { id: "search-python", title: "“python”", note: "common word · 500 hits" },
-  { id: "search-short", title: "“ai”", note: "2 letters · 500 hits" },
-  { id: "search-rare", title: "“photosynthesis”", note: "rare word · 15 hits" },
-  { id: "search-chinese", title: "“人工智能” (Chinese)", note: "unspaced CJK · 299 hits" },
+  { id: "search-phrase", title: "“machine learning”", kind: "two words" },
+  { id: "search-error", title: "“error”", kind: "common word" },
+  { id: "search-python", title: "“python”", kind: "common word" },
+  { id: "search-short", title: "“ai”", kind: "2 letters" },
+  { id: "search-rare", title: "“photosynthesis”", kind: "rare word" },
+  { id: "search-chinese", title: "“人工智能” (Chinese)", kind: "unspaced CJK" },
 ] as const;
 
 const cards = FEATURED.map((item) => {
@@ -56,7 +56,7 @@ const cards = FEATURED.map((item) => {
   return {
     id: item.id,
     title: item.title,
-    note: item.note,
+    note: cetraHits !== undefined ? `${item.kind} · ${cetraHits} hits` : item.kind,
     badge: best ? `${formatRatio(best.ratio)} faster` : "only tool with hits",
     rows,
   };

@@ -140,7 +140,7 @@ const MCP_TABS = [
     code: [
       "[mcp_servers.cetra]",
       'url = "https://<YOUR_HOST>/mcp"',
-      'bearer_token_env_var = "CETRA_PAT"',
+      'bearer_token_env_var = "CETRA_TOKEN"',
     ].join("\n"),
   },
   {
@@ -472,11 +472,15 @@ const jsonLd = [
       if (id) activate(id);
     });
     btn.addEventListener("keydown", (event) => {
-      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-      event.preventDefault();
       const idx = buttons.indexOf(btn);
-      const next =
-        buttons[(idx + (event.key === "ArrowRight" ? 1 : -1) + buttons.length) % buttons.length];
+      let nextIdx = -1;
+      if (event.key === "ArrowRight") nextIdx = (idx + 1) % buttons.length;
+      else if (event.key === "ArrowLeft") nextIdx = (idx - 1 + buttons.length) % buttons.length;
+      else if (event.key === "Home") nextIdx = 0;
+      else if (event.key === "End") nextIdx = buttons.length - 1;
+      if (nextIdx === -1) return;
+      event.preventDefault();
+      const next = buttons[nextIdx];
       if (!next) return;
       next.focus();
       if (next.dataset.mcpHeroTab) activate(next.dataset.mcpHeroTab);
@@ -692,8 +696,8 @@ const jsonLd = [
     border-radius: var(--radius);
     border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
     background: color-mix(in srgb, var(--accent) 8%, var(--c-ink-2));
-    color: var(--c-stone-100);
-    font-family: var(--font-sans);
+    color: var(--fg);
+    font-family: var(--font-body);
     font-size: var(--text-sm);
     line-height: 1.55;
   }
@@ -753,7 +757,7 @@ const jsonLd = [
     color: var(--fg-muted);
   }
   .contrast-list--ours {
-    color: var(--c-stone-200);
+    color: var(--c-stone-300);
   }
   .contrast-mark {
     font-family: var(--font-mono);

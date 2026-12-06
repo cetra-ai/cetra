@@ -212,7 +212,7 @@ function buildEditorials() {
       architecture: {
         title: "1 static binary vs 7 containers",
         summary:
-          "cetra compiles its OTLP receiver, columnar WAL and .statam/.stpk storage, trigram text index, query engine, evaluator worker and React UI into one executable. Langfuse distributes those responsibilities across seven services and multiple backing stores.",
+          "cetra compiles its OTLP receiver, columnar WAL and cetra-format (.cetra/.ctpk) storage, trigram text index, query engine, evaluator worker and React UI into one executable. Langfuse distributes those responsibilities across seven services and multiple backing stores.",
         cetraPoints: [
           "Single binary and single data directory (optional S3 for tiered storage); zero external databases required.",
           `Cold restart on 1M stored spans completes in ${lf.restoreCetra}, using ${lf.idleCetra} RAM idle and ${lf.diskCetra} on disk.`,
@@ -279,7 +279,7 @@ function buildEditorials() {
         },
         {
           title: "Keep your Langfuse SDK calls",
-          body: "Point LANGFUSE_HOST or OTLP export straight at cetra and unlock full SQL in the UI, API and MCP without rewriting instrumentation.",
+          body: "Attach an OTLPSpanExporter to Langfuse's OpenTelemetry tracer provider pointing at cetra and unlock full SQL in the UI, API and MCP without rewriting @observe decorators.",
         },
       ],
       faqs: [
@@ -1131,7 +1131,7 @@ function buildEditorials() {
         },
         {
           title: "1 Rust binary vs 8 services",
-          body: "Replace ClickHouse, Postgres, Redis, Elasticsearch/OpenSearch, NLP and LangEvals containers with a single static binary.",
+          body: "Replace ClickHouse, PostgreSQL, Redis, object storage, Workers, NLP and LangEvals services with a single static binary.",
         },
         {
           title: "SQL console in the UI + OTLP gRPC",

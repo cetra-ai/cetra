@@ -16,7 +16,7 @@ const COST_DIMENSIONS = [
 ] as const;
 
 const COST_HIGHLIGHTS = [
-  { value: "300+", label: "Model prices built in" },
+  { value: "3,200+", label: "Model prices built in" },
   { value: "Exact", label: "Cache & reasoning tokens" },
   { value: "Custom", label: "Override any rate" },
 ] as const;
@@ -64,7 +64,7 @@ const MCP_PRESETS = [
         text: "SELECT name, round(sum(cost_total), 2) AS usd, count(*) AS calls FROM spans WHERE start_time > now() - INTERVAL '4 hours' GROUP BY name ORDER BY usd DESC LIMIT 3",
       },
       { kind: "out", text: "extract-invoice $84.20 (14,120) · classify $6.10 · summarize $3.40" },
-      { kind: "tool", text: "cetra · get_issue" },
+      { kind: "tool", text: "cetra · list_issues" },
       {
         kind: "out",
         text: "Issue #42 · Schema check failed twice · 612 occurrences since release v1.8.2",
@@ -122,7 +122,7 @@ const PREFIX: Record<string, string> = {
         <p class="eyebrow">Cost & spend</p>
         <h3>See what every feature costs.</h3>
         <p class="muted desc">
-          Automatic token, cache and cost tracking across every feature, model and user—priced for 300+ models out of the box, or set custom rates.
+          Automatic token, cache and cost tracking across every feature, model and user—priced for 3,200+ models out of the box, or set custom rates.
         </p>
       </div>
 
@@ -137,7 +137,7 @@ const PREFIX: Record<string, string> = {
           label="Cost by feature"
           height={296}
           poster={costPoster}
-          posterAlt="cetra custom dashboard showing LLM cost by feature and cost by model over the last 7 days."
+          posterAlt="cetra custom dashboard showing LLM cost by feature over the last 7 days."
           ref="cost-embed"
         />
       </div>

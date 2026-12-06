@@ -13,7 +13,7 @@ import Section from "../marketing/components/Section.astro";
 import SectionHeading from "../marketing/components/SectionHeading.astro";
 import { findResult, formatEntry, loadBenchmarks } from "../marketing/data/benchmarks.mjs";
 import { HERO_EMBED_ROUTES, SHOWCASE_EMBED_ROUTES } from "../marketing/data/embeds.mjs";
-import { formatMoney, PLANS } from "../marketing/data/pricing.mjs";
+import { formatMoney, formatUnits, PLANS } from "../marketing/data/pricing.mjs";
 import ClosingCta from "../marketing/home/ClosingCta.astro";
 import MarketingLayout from "../marketing/layouts/MarketingLayout.astro";
 import { breadcrumbSchema, faqPageSchema, webPageSchema } from "../marketing/lib/seo.mjs";
@@ -23,8 +23,10 @@ const benchmarks = loadBenchmarks();
 const ingestRate = formatEntry(findResult(benchmarks, "ingest-rate").values.cetra, "spans/s");
 const searchTime = formatEntry(findResult(benchmarks, "search-phrase").values.cetra, "ms");
 const idleRam = formatEntry(findResult(benchmarks, "idle-memory").values.cetra, "MiB");
+const freePlan = PLANS.find((p) => p.id === "free");
 const starterPlan = PLANS.find((p) => p.id === "starter");
-if (!starterPlan) throw new Error("ai-agents: missing starter plan");
+if (!freePlan || !starterPlan) throw new Error("ai-agents: missing free or starter plan");
+const freeUnits = formatUnits(freePlan.includedUnits);
 const starterMonthly = formatMoney(starterPlan.priceMonthly);
 
 const optimizedSupport = await getImage({ src: supportPoster, width: 1200, format: "webp" });
@@ -108,7 +110,7 @@ const FAQS = [
   {
     question: "Which AI agent frameworks and languages does cetra support?",
     answerText:
-      "cetra ships native Python and TypeScript SDKs plus 80+ integration guides—including LangGraph, LangChain, CrewAI, Pydantic AI, OpenAI Agents SDK, Anthropic Agent SDK, Vercel AI SDK, Google ADK, Mastra, VoltAgent, Strands, LiveKit and Pipecat—and ingests any OpenTelemetry OTLP/HTTP or OTLP/gRPC exporter across Go, Java, Rust and .NET.",
+      "cetra ships native Python and TypeScript SDKs plus 80+ integration guides—including LangGraph, LangChain, CrewAI, Pydantic AI, OpenAI Agents SDK, Claude Agent SDK, Vercel AI SDK, Google ADK, Mastra, VoltAgent, Strands, LiveKit and Pipecat—and ingests any OpenTelemetry OTLP/HTTP or OTLP/gRPC exporter across Go, Java, Rust and .NET.",
   },
   {
     question: "How does cetra track cost per customer, feature or multi-turn session?",
@@ -179,16 +181,24 @@ const jsonLd = [
                 <button
                   type="button"
                   role="tab"
+                  id={`aa-tab-${item.key}`}
                   class="preview-tab"
                   data-aa-tab={item.key}
+                  aria-controls="aa-live-panel"
                   aria-selected={i === 0 ? "true" : "false"}
+                  tabindex={i === 0 ? 0 : -1}
                 >
                   {item.tab}
                 </button>
               ))
             }
           </div>
-          <div class="preview-stage">
+          <div
+            class="preview-stage"
+            id="aa-live-panel"
+            role="tabpanel"
+            aria-labelledby={`aa-tab-${PREVIEW_TABS[0].key}`}
+          >
             <LiveEmbed
               id="aa-live-embed"
               iframeTitle="Interactive cetra production AI agent traces"
@@ -285,8 +295,7 @@ const jsonLd = [
       <Card title="Zero-lock-in OTLP & MCP debugging" href="/opentelemetry/">
         <p>
           Ingest OpenTelemetry GenAI, OpenInference, OpenLLMetry, Vercel AI SDK, Langfuse or Laminar
-          spans directly—and let Claude Code or Cursor query prod over{" "}
-          <a href="/mcp-server/">read-only MCP</a>.
+          spans directly—and let Claude Code or Cursor query prod over read-only MCP.
         </p>
       </Card>
     </div>
@@ -309,7 +318,7 @@ const jsonLd = [
         <p>
           Zero infrastructure to manage. Pick EU (<code>eu1</code>) or US (<code>us1</code>) data
           residency, invite your entire team with unlimited seats on paid plans, and cap monthly
-          bills automatically. Start free with 50k units/month and no credit card.
+          bills automatically. Start free with {freeUnits} units/month and no credit card.
         </p>
         <div class="actions">
           <Button href={signupUrl("solution-ai-agents-cloud")} external>Start free on Cloud</Button>
@@ -327,7 +336,7 @@ const jsonLd = [
         </p>
         <div class="actions">
           <Button href="/self-hosting/" variant="secondary">Self-hosting guide</Button>
-          <Button href="/contact/?topic=self-hosted" variant="ghost">Enterprise licences →</Button>
+          <Button href="/contact/?topic=self-hosted-licence" variant="ghost">Enterprise licences →</Button>
         </div>
       </article>
     </div>
@@ -354,18 +363,37 @@ const jsonLd = [
   type TabItem = EmbedTarget & { tab: string; alt: string };
   const tabs = (window as unknown as { __CETRA_AA_TABS__?: TabItem[] }).__CETRA_AA_TABS__ ?? [];
   const root = document.getElementById("aa-live-embed");
+  const panel = document.getElementById("aa-live-panel");
   if (root && tabs.length > 0) {
     const host = mountEmbedHost(root, tabs[0]);
-    const buttons = document.querySelectorAll<HTMLButtonElement>("[data-aa-tab]");
+    const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-aa-tab]"));
+    function selectTab(btn: HTMLButtonElement) {
+      const key = btn.dataset.aaTab;
+      const next = tabs.find((item) => item.key === key);
+      if (!next) return;
+      for (const other of buttons) {
+        const selected = other === btn;
+        other.setAttribute("aria-selected", selected ? "true" : "false");
+        other.tabIndex = selected ? 0 : -1;
+      }
+      if (panel && btn.id) panel.setAttribute("aria-labelledby", btn.id);
+      host.select(next);
+    }
     for (const btn of buttons) {
-      btn.addEventListener("click", () => {
-        const key = btn.dataset.aaTab;
-        const next = tabs.find((item) => item.key === key);
-        if (!next) return;
-        for (const other of buttons) {
-          other.setAttribute("aria-selected", other === btn ? "true" : "false");
-        }
-        host.select(next);
+      btn.addEventListener("click", () => selectTab(btn));
+      btn.addEventListener("keydown", (event) => {
+        const idx = buttons.indexOf(btn);
+        let nextIdx = -1;
+        if (event.key === "ArrowRight") nextIdx = (idx + 1) % buttons.length;
+        else if (event.key === "ArrowLeft") nextIdx = (idx - 1 + buttons.length) % buttons.length;
+        else if (event.key === "Home") nextIdx = 0;
+        else if (event.key === "End") nextIdx = buttons.length - 1;
+        if (nextIdx === -1) return;
+        event.preventDefault();
+        const nextBtn = buttons[nextIdx];
+        if (!nextBtn) return;
+        nextBtn.focus();
+        selectTab(nextBtn);
       });
     }
   }
@@ -546,7 +574,7 @@ const jsonLd = [
     color: var(--fg-muted);
   }
   .contrast-list--ours {
-    color: var(--c-stone-200);
+    color: var(--c-stone-300);
   }
   .contrast-mark {
     font-family: var(--font-mono);

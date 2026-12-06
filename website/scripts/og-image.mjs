@@ -42,9 +42,11 @@ const logo = rawLogo.replace("<svg ", '<svg style="height:52px;width:auto" ');
 if (logo === rawLogo) throw Error("logo SVG did not match");
 
 const b = loadBenchmarks();
-const ingest = lead(findResult(b, "ingest-rate"));
+const ingestResult = findResult(b, "ingest-rate");
+const ingest = lead(ingestResult);
 if (!ingest) throw Error("og-image: missing ingest lead");
 const ingestLead = Math.floor(ingest.ratio);
+const ingestRate = formatEntry(ingestResult.values.cetra, ingestResult.unit);
 const idleRam = formatEntry(findResult(b, "idle-memory").values.cetra, "MiB");
 const searchMs = formatEntry(findResult(b, "search-phrase").values.cetra, "ms");
 const diskSize = formatEntry(findResult(b, "disk").values.cetra, "MiB");
@@ -58,7 +60,7 @@ const CARDS = [
     file: "public/og.png",
     eyebrow: "OPEN-SOURCE · MIT CORE · SINGLE RUST BINARY",
     title: "Open-source LLM observability.",
-    tagline: `${ingestLead}× faster ingest · ${idleRam} RAM · One binary or cetra Cloud.`,
+    tagline: `${ingestRate} ingest · ${idleRam} RAM · One binary or cetra Cloud.`,
     domain: "cetra.sh",
   },
   {

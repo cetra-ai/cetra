@@ -22,6 +22,10 @@ import {
   main,
 } from "./llms-marketing.mjs";
 
+function extractUrls(text) {
+  return new Set(text.match(/https:\/\/[^\s),`"]+/g) ?? []);
+}
+
 function liveData() {
   return {
     benchmarks: loadBenchmarks(),
@@ -87,7 +91,7 @@ describe("buildLlmsIndexBlock", () => {
     for (const c of data.comparisons) {
       assert.ok(block.includes(c.name), `missing competitor name ${c.name}`);
     }
-    assert.ok(block.includes("https://cetra.sh/blog/"));
+    assert.ok(extractUrls(block).has("https://cetra.sh/blog/"));
   });
 
   it("has zero banned marketing words and keeps cetra lowercase", () => {
@@ -210,10 +214,12 @@ describe("main", () => {
       const fullOut = readFileSync(join(dir, "llms-full.txt"), "utf8");
       const smallOut = readFileSync(join(dir, "llms-small.txt"), "utf8");
 
+      const indexUrls = extractUrls(indexOut);
+      const fullUrls = extractUrls(fullOut);
       assert.ok(indexOut.includes(MARKER));
       assert.ok(fullOut.includes(MARKER));
-      assert.ok(indexOut.includes("https://cetra.sh/compare/"));
-      assert.ok(indexOut.includes("https://cetra.sh/blog/"));
+      assert.ok(indexUrls.has("https://cetra.sh/compare/"));
+      assert.ok(indexUrls.has("https://cetra.sh/blog/"));
       for (const slug of [
         "ai-agents",
         "coding-agents",
@@ -221,14 +227,14 @@ describe("main", () => {
         "llm-evaluation",
         "mcp-server",
       ]) {
-        assert.ok(indexOut.includes(`https://cetra.sh/${slug}/`));
-        assert.ok(fullOut.includes(`https://cetra.sh/${slug}/`));
+        assert.ok(indexUrls.has(`https://cetra.sh/${slug}/`));
+        assert.ok(fullUrls.has(`https://cetra.sh/${slug}/`));
       }
       for (const slug of COMPETITORS) {
-        assert.ok(fullOut.includes(`https://cetra.sh/compare/${slug}/`));
+        assert.ok(fullUrls.has(`https://cetra.sh/compare/${slug}/`));
       }
       for (const post of loadBlogPosts()) {
-        assert.ok(fullOut.includes(`https://cetra.sh/blog/${post.slug}/`));
+        assert.ok(fullUrls.has(`https://cetra.sh/blog/${post.slug}/`));
       }
       assert.equal(smallOut, smallInitial);
 

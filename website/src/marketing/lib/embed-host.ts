@@ -26,6 +26,28 @@ export interface EmbedHostHandle {
 }
 
 /**
+ * Validates and rebuilds a same-origin relative poster path so DOM-parsed JSON
+ * cannot inject an arbitrary scheme or external URL into an `<img>` element.
+ */
+function safePosterSrc(raw: unknown): string | null {
+  if (typeof raw !== "string" || !raw.startsWith("/") || raw.startsWith("//")) return null;
+  try {
+    const parsed = new URL(raw, window.location.origin);
+    if (parsed.origin !== window.location.origin) return null;
+    const safePath = parsed.pathname
+      .split("/")
+      .map((segment) => encodeURIComponent(segment))
+      .join("/");
+    const safeQuery = Array.from(parsed.searchParams.entries())
+      .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`)
+      .join("&");
+    return safeQuery ? `${safePath}?${safeQuery}` : safePath;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Hydrates a `[data-live-embed]` element: syncs initial metadata (`applyMeta(initial)`), mounts
  * its iframe at once on wide screens, and on a phone once a good part of it is on screen (there
  * even the hero's preview starts below the fold), listens for
@@ -43,7 +65,18 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
   const posterJson = root.querySelector<HTMLScriptElement>("[data-embed-posters]")?.textContent;
   if (posterJson) {
     try {
-      posterMap = JSON.parse(posterJson) as Record<string, { src: string; alt: string }>;
+      const parsed = JSON.parse(posterJson) as unknown;
+      if (parsed && typeof parsed === "object") {
+        posterMap = {};
+        for (const [key, entry] of Object.entries(parsed as Record<string, unknown>)) {
+          if (!entry || typeof entry !== "object") continue;
+          const src = safePosterSrc((entry as { src?: unknown }).src);
+          const alt = (entry as { alt?: unknown }).alt;
+          if (src && typeof alt === "string") {
+            posterMap[key] = { src, alt };
+          }
+        }
+      }
     } catch {
       posterMap = null;
     }

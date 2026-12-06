@@ -227,16 +227,24 @@ const jsonLd = [
                 <button
                   type="button"
                   role="tab"
+                  id={`ca-tab-${item.key}`}
                   class="preview-tab"
                   data-ca-tab={item.key}
+                  aria-controls="ca-live-panel"
                   aria-selected={i === 0 ? "true" : "false"}
+                  tabindex={i === 0 ? 0 : -1}
                 >
                   {item.tab}
                 </button>
               ))
             }
           </div>
-          <div class="preview-stage">
+          <div
+            class="preview-stage"
+            id="ca-live-panel"
+            role="tabpanel"
+            aria-labelledby={`ca-tab-${PREVIEW_TABS[0].key}`}
+          >
             <LiveEmbed
               id="ca-live-embed"
               iframeTitle="Interactive cetra coding-agent analytics"
@@ -351,7 +359,7 @@ const jsonLd = [
       >
         Read team spend guide
       </Button>
-      <Button href="/contact/?topic=self-hosted" variant="ghost">Talk to us →</Button>
+      <Button href="/contact/?topic=self-hosted-licence" variant="ghost">Talk to us →</Button>
     </div>
   </Section>
 
@@ -421,18 +429,37 @@ const jsonLd = [
   type TabItem = EmbedTarget & { tab: string; alt: string };
   const tabs = (window as unknown as { __CETRA_CA_TABS__?: TabItem[] }).__CETRA_CA_TABS__ ?? [];
   const root = document.getElementById("ca-live-embed");
+  const panel = document.getElementById("ca-live-panel");
   if (root && tabs.length > 0) {
     const host = mountEmbedHost(root, tabs[0]);
-    const buttons = document.querySelectorAll<HTMLButtonElement>("[data-ca-tab]");
+    const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-ca-tab]"));
+    function selectTab(btn: HTMLButtonElement) {
+      const key = btn.dataset.caTab;
+      const next = tabs.find((item) => item.key === key);
+      if (!next) return;
+      for (const other of buttons) {
+        const selected = other === btn;
+        other.setAttribute("aria-selected", selected ? "true" : "false");
+        other.tabIndex = selected ? 0 : -1;
+      }
+      if (panel && btn.id) panel.setAttribute("aria-labelledby", btn.id);
+      host.select(next);
+    }
     for (const btn of buttons) {
-      btn.addEventListener("click", () => {
-        const key = btn.dataset.caTab;
-        const next = tabs.find((item) => item.key === key);
-        if (!next) return;
-        for (const other of buttons) {
-          other.setAttribute("aria-selected", other === btn ? "true" : "false");
-        }
-        host.select(next);
+      btn.addEventListener("click", () => selectTab(btn));
+      btn.addEventListener("keydown", (event) => {
+        const idx = buttons.indexOf(btn);
+        let nextIdx = -1;
+        if (event.key === "ArrowRight") nextIdx = (idx + 1) % buttons.length;
+        else if (event.key === "ArrowLeft") nextIdx = (idx - 1 + buttons.length) % buttons.length;
+        else if (event.key === "Home") nextIdx = 0;
+        else if (event.key === "End") nextIdx = buttons.length - 1;
+        if (nextIdx === -1) return;
+        event.preventDefault();
+        const nextBtn = buttons[nextIdx];
+        if (!nextBtn) return;
+        nextBtn.focus();
+        selectTab(nextBtn);
       });
     }
   }
@@ -518,8 +545,11 @@ const jsonLd = [
   }
   .preview-tabs {
     display: inline-flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    max-width: 100%;
     padding: 0.25rem;
-    border-radius: 999px;
+    border-radius: var(--radius-lg);
     border: 1px solid var(--line-strong);
     background: var(--c-ink-2);
     gap: 0.2rem;
@@ -740,13 +770,6 @@ const jsonLd = [
     margin-top: var(--space-6);
   }
 
-  .agents-header {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-end;
-    justify-content: space-between;
-    gap: var(--space-4);
-  }
   .agent-directory {
     list-style: none;
     margin: var(--space-6) 0 0;

@@ -6,7 +6,7 @@ import CopyCommand from "../marketing/components/CopyCommand.astro";
 import Section from "../marketing/components/Section.astro";
 import SectionHeading from "../marketing/components/SectionHeading.astro";
 import { findResult, formatEntry, loadBenchmarks } from "../marketing/data/benchmarks.mjs";
-import { formatMoney, PLANS, SELF_HOSTED } from "../marketing/data/pricing.mjs";
+import { formatMoney, formatUnits, PLANS, SELF_HOSTED } from "../marketing/data/pricing.mjs";
 import ClosingCta from "../marketing/home/ClosingCta.astro";
 import MarketingLayout from "../marketing/layouts/MarketingLayout.astro";
 import { breadcrumbSchema, faqPageSchema, webPageSchema } from "../marketing/lib/seo.mjs";
@@ -18,8 +18,10 @@ const ingestRate = formatEntry(ingestResult.values.cetra, ingestResult.unit);
 const idleRam = formatEntry(findResult(benchmarks, "idle-memory").values.cetra, "MiB");
 const diskSize = formatEntry(findResult(benchmarks, "disk").values.cetra, "MiB");
 
+const freePlan = PLANS.find((p) => p.id === "free");
 const starterPlan = PLANS.find((p) => p.id === "starter");
-if (!starterPlan) throw new Error("self-hosting: missing starter plan");
+if (!freePlan || !starterPlan) throw new Error("self-hosting: missing free or starter plan");
+const freeUnits = formatUnits(freePlan.includedUnits);
 const starterMonthly = formatMoney(starterPlan.priceMonthly);
 
 const RIVAL_SERVICES = [
@@ -41,7 +43,7 @@ const NEEDS = [
 
 const CLOUD_POINTS = [
   "EU (eu1) or US (us1) data residency with regional backups",
-  `50k free spans & scores/month — Starter from ${starterMonthly}/mo`,
+  `${freeUnits} free spans & scores/month — Starter from ${starterMonthly}/mo`,
   "Unlimited seats on paid plans and hard monthly spend caps",
   "Identical OTLP protocol and SQL schema—move to self-hosted anytime",
 ] as const;
@@ -55,7 +57,7 @@ const FAQS = [
   {
     question: "What is included in the MIT core vs. a commercial self-hosted licence?",
     answerText:
-      "The MIT core includes full OTLP ingestion, columnar storage, SQL analytics, online evaluation rules with USD caps, deterministic checks, LLM judges, issue clustering, annotation queues, versioned prompts, alerts and the read-only MCP server—with zero volume, seat or retention limits. A commercial licence adds SAML/OIDC SSO with verified domains, SCIM 2.0 provisioning, audit logs with SIEM streaming and priority support.",
+      "The MIT core includes full OTLP ingestion, columnar storage, SQL analytics, online evaluation rules with USD caps, deterministic checks, LLM judges, issue clustering, annotation queues, versioned prompts, alerts and the read-only MCP server—with zero volume, seat or retention limits. A commercial licence adds SAML/OIDC SSO with verified domains, project-level roles, SCIM 2.0 provisioning, audit logs with SIEM streaming and email support within 2 business days.",
   },
   {
     question: "Can we start on cetra Cloud and move to self-hosted later (or vice versa)?",
@@ -474,7 +476,7 @@ const jsonLd = [
   .single-box-node span {
     font-family: var(--font-mono);
     font-size: 0.76rem;
-    color: var(--c-stone-200);
+    color: var(--c-stone-300);
   }
   .single-box-arrow {
     font-family: var(--font-mono);
@@ -511,7 +513,7 @@ const jsonLd = [
     color: var(--fg-muted);
   }
   .arch-notes--ours {
-    color: var(--c-stone-200);
+    color: var(--c-stone-300);
   }
   .arch-notes--ours li > span:first-child {
     color: var(--accent);
@@ -535,7 +537,7 @@ const jsonLd = [
     margin: var(--space-2) 0 0;
     font-size: var(--text-sm);
     line-height: 1.45;
-    color: var(--c-stone-200);
+    color: var(--c-stone-300);
   }
 
   .commercial-grid {
@@ -597,7 +599,7 @@ const jsonLd = [
     display: grid;
     gap: 0.6rem;
     font-size: var(--text-sm);
-    color: var(--c-stone-200);
+    color: var(--c-stone-300);
   }
   .comm-list li {
     display: grid;

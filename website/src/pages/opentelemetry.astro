@@ -240,16 +240,24 @@ const jsonLd = [
                 <button
                   type="button"
                   role="tab"
+                  id={`otel-tab-${item.key}`}
                   class="preview-tab"
                   data-otel-tab={item.key}
+                  aria-controls="otel-live-panel"
                   aria-selected={i === 0 ? "true" : "false"}
+                  tabindex={i === 0 ? 0 : -1}
                 >
                   {item.tab}
                 </button>
               ))
             }
           </div>
-          <div class="preview-stage">
+          <div
+            class="preview-stage"
+            id="otel-live-panel"
+            role="tabpanel"
+            aria-labelledby={`otel-tab-${PREVIEW_TABS[0].key}`}
+          >
             <LiveEmbed
               id="otel-live-embed"
               iframeTitle="Interactive cetra OpenTelemetry trace and SQL explorer"
@@ -428,18 +436,37 @@ const jsonLd = [
   const tabs =
     (window as unknown as { __CETRA_OTEL_TABS__?: TabItem[] }).__CETRA_OTEL_TABS__ ?? [];
   const root = document.getElementById("otel-live-embed");
+  const panel = document.getElementById("otel-live-panel");
   if (root && tabs.length > 0) {
     const host = mountEmbedHost(root, tabs[0]);
-    const buttons = document.querySelectorAll<HTMLButtonElement>("[data-otel-tab]");
+    const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-otel-tab]"));
+    function selectTab(btn: HTMLButtonElement) {
+      const key = btn.dataset.otelTab;
+      const next = tabs.find((item) => item.key === key);
+      if (!next) return;
+      for (const other of buttons) {
+        const selected = other === btn;
+        other.setAttribute("aria-selected", selected ? "true" : "false");
+        other.tabIndex = selected ? 0 : -1;
+      }
+      if (panel && btn.id) panel.setAttribute("aria-labelledby", btn.id);
+      host.select(next);
+    }
     for (const btn of buttons) {
-      btn.addEventListener("click", () => {
-        const key = btn.dataset.otelTab;
-        const next = tabs.find((item) => item.key === key);
-        if (!next) return;
-        for (const other of buttons) {
-          other.setAttribute("aria-selected", other === btn ? "true" : "false");
-        }
-        host.select(next);
+      btn.addEventListener("click", () => selectTab(btn));
+      btn.addEventListener("keydown", (event) => {
+        const idx = buttons.indexOf(btn);
+        let nextIdx = -1;
+        if (event.key === "ArrowRight") nextIdx = (idx + 1) % buttons.length;
+        else if (event.key === "ArrowLeft") nextIdx = (idx - 1 + buttons.length) % buttons.length;
+        else if (event.key === "Home") nextIdx = 0;
+        else if (event.key === "End") nextIdx = buttons.length - 1;
+        if (nextIdx === -1) return;
+        event.preventDefault();
+        const nextBtn = buttons[nextIdx];
+        if (!nextBtn) return;
+        nextBtn.focus();
+        selectTab(nextBtn);
       });
     }
   }
@@ -620,7 +647,7 @@ const jsonLd = [
     color: var(--fg-muted);
   }
   .contrast-list--ours {
-    color: var(--c-stone-200);
+    color: var(--c-stone-300);
   }
   .contrast-mark {
     font-family: var(--font-mono);
