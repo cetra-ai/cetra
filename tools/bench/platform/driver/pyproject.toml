@@ -32,5 +32,6 @@ files = [
   "run_equal_1m_suites.py",
   "run_visibility_sweep.py",
   "export_site.py",
+  "test_adapters.py",
   "test_export_site.py",
 ]
