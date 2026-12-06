@@ -11,7 +11,7 @@
     "typecheck": "pnpm gen:routes && tsc -b",
     "test": "pnpm gen:routes && vitest run",
     "build": "vite build",
-    "build:demo": "vite build --mode demo && vite build --mode embed",
+    "build:demo": "vite build --mode demo && vite build --mode embed && vite build --mode embed-trace",
     "check": "pnpm check:static && pnpm test",
     "check:static": "pnpm check:api && biome check . && pnpm typecheck && pnpm build && node scripts/check-dist.mjs"
   },

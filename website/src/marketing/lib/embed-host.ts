@@ -111,7 +111,8 @@ function safePosterSrc(raw: unknown): string | null {
  */
 export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHostHandle {
   const origin = resolveDemoOrigin(window.location.href, root.dataset.demoOrigin || undefined);
-  const lite = root.dataset.embedLite === "true";
+  const lite: boolean | "trace" =
+    root.dataset.embedLite === "trace" ? "trace" : root.dataset.embedLite === "true";
   const iframe = root.querySelector<HTMLIFrameElement>("[data-embed-iframe]");
   const labelEl = root.querySelector<HTMLElement>("[data-embed-label]");
   const captionEl = root.querySelector<HTMLElement>("[data-embed-caption]");

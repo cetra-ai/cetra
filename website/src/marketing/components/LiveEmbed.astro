@@ -30,8 +30,8 @@ interface Props {
   posterPriority?: boolean;
   /** Optional map of EmbedTarget.key -> { src, alt } for swapping poster on tab switches before ready. */
   posterMap?: Record<string, { src: string; alt: string }>;
-  /** Use the minimal `/embed.html` entry point (for embeds that only show TraceView / DashboardView). */
-  lite?: boolean;
+  /** Use the minimal `/embed.html` (`true`) or single-bundle `/embed-trace.html` (`"trace"`) entry point. */
+  lite?: boolean | "trace";
   /** Initial route path to boot immediately during HTML parse on desktop when `posterPriority` is set. */
   eagerPath?: string;
   /** Attribution ref passed to signupUrl for the preview-only toast CTA. */
@@ -79,7 +79,7 @@ const styleVars = [
   id={id}
   data-live-embed
   data-embed-eager={posterPriority ? "true" : undefined}
-  data-embed-lite={lite ? "true" : undefined}
+  data-embed-lite={lite === "trace" ? "trace" : lite ? "true" : undefined}
   data-demo-origin={demoOrigin}
   style={styleVars}
 >
@@ -397,10 +397,10 @@ const styleVars = [
     filter: blur(2px) saturate(0.85);
     transform: scale(1.005);
     transition:
-      opacity 0.28s ease,
-      filter 0.28s ease,
-      transform 0.28s ease,
-      visibility 0.28s ease;
+      opacity 0.12s ease,
+      filter 0.12s ease,
+      transform 0.12s ease,
+      visibility 0.12s ease;
     pointer-events: none;
     z-index: 0;
   }
@@ -424,7 +424,7 @@ const styleVars = [
     opacity: 0;
     visibility: hidden;
     pointer-events: none;
-    transition: opacity 0.28s ease;
+    transition: opacity 0.12s ease;
   }
   .live-embed[data-embed-ready="true"] .embed-iframe {
     opacity: 1;

@@ -53,8 +53,10 @@ function mockServiceWorker(mode: string): Plugin {
 }
 
 export default defineConfig(({ mode }) => {
-  const isEmbedBuild = mode === "embed";
+  const isEmbedBuild = mode === "embed" || mode === "embed-trace";
   const isDemoOut = mode === "demo" || isEmbedBuild;
+  const embedEntry = mode === "embed-trace" ? "./embed-trace.html" : "./embed.html";
+  const embedAssetsDir = mode === "embed-trace" ? "embed-trace-assets" : "embed-assets";
   return {
     plugins: [
       ...(isEmbedBuild
@@ -67,19 +69,19 @@ export default defineConfig(({ mode }) => {
       __CETRA_VERSION__: JSON.stringify(cetraVersion),
     },
     build: {
-      // The `demo` and `embed` builds (D-C-22) go into `dist-demo/`, never `dist/` (the binary's UI).
-      // Building `embed.html` in its own `--mode embed` pass keeps it isolated from the 50+ routes
-      // in `index.html`, collapsing ~147 micro-chunks into ~3 files under `dist-demo/embed-assets/`.
+      // The `demo`, `embed`, and `embed-trace` builds (D-C-22) go into `dist-demo/`, never `dist/`.
+      // Building each embed entry in its own pass isolates it from the 50-route `index.html` graph
+      // so Hero traces load 1 JS file + 1 CSS file with zero waterfall.
       outDir: isDemoOut ? "dist-demo" : "dist",
       emptyOutDir: !isEmbedBuild,
-      ...(isEmbedBuild ? { assetsDir: "embed-assets" } : {}),
+      ...(isEmbedBuild ? { assetsDir: embedAssetsDir } : {}),
       // The UI's CSP (spec 12) has no `data:` source for fonts or scripts: every asset is a file.
       assetsInlineLimit: 0,
       ...(isEmbedBuild
         ? {
             rollupOptions: {
               input: {
-                embed: fileURLToPath(new URL("./embed.html", import.meta.url)),
+                [mode]: fileURLToPath(new URL(embedEntry, import.meta.url)),
               },
             },
           }

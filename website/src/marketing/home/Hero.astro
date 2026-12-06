@@ -49,7 +49,7 @@ if (!initialHero) throw new Error('Hero: missing "support" panel');
         poster={heroPoster}
         posterAlt={initialHero.alt}
         posterPriority={true}
-        lite={true}
+        lite="trace"
         eagerPath={HERO_EMBED_ROUTES.support.path}
         ref="hero-embed"
       />

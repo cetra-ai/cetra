@@ -39,6 +39,7 @@ export type EmbedFocus = "conversation" | "transcript" | "table" | "tree";
 export const EMBED_ALLOWED: boolean =
   import.meta.env.MODE === "demo" ||
   import.meta.env.MODE === "embed" ||
+  import.meta.env.MODE === "embed-trace" ||
   (import.meta.env.DEV && import.meta.env.MODE !== "server");
 
 let latched: boolean | undefined;

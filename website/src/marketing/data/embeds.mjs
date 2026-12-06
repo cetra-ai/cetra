@@ -163,18 +163,20 @@ export function resolveDemoOrigin(pageUrl, buildDefault = DEFAULT_DEMO_ORIGIN) {
 
 /**
  * Appends `embed=1` to `origin + path` cleanly without clobbering existing search params.
- * When `options.lite` is true, routes through `/embed.html?to=<path>&embed=1`, the minimal
- * trace/dashboard entry point that skips the full app route tree.
+ * When `options.lite` is `"trace"`, routes through `/embed-trace.html?to=<path>&embed=1` (1 JS + 1
+ * CSS trace-only entry with zero waterfall). When `true`, routes through `/embed.html?to=<path>&embed=1`
+ * (minimal trace + dashboard entry).
  * @param {string} origin
  * @param {string} path
- * @param {{ lite?: boolean }} [options]
+ * @param {{ lite?: boolean | "trace" }} [options]
  * @returns {string}
  */
 export function buildEmbedSrc(origin, path, options) {
   const url = new URL(path, origin);
   if (options?.lite) {
     const target = `${url.pathname}${url.search}${url.hash}`;
-    const liteUrl = new URL("/embed.html", origin);
+    const entry = options.lite === "trace" ? "/embed-trace.html" : "/embed.html";
+    const liteUrl = new URL(entry, origin);
     liteUrl.searchParams.set("to", target);
     liteUrl.searchParams.set("embed", "1");
     return liteUrl.toString();
