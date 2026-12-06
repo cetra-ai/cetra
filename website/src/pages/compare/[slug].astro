@@ -173,27 +173,41 @@ const jsonLd = [
     <FactTable them={them} cetra={cetra} />
   </Section>
 
-  <Section tone="raised" divider labelledby="choose-them-title choose-us-title">
-    <div class="choose">
-      <div class="choose-col">
-        <h2 id="choose-them-title">When to choose {them.name}</h2>
+  <Section tone="raised" divider labelledby="choose-us-title">
+    <div class="why-switch-card">
+      <div class="why-switch-head">
+        <p class="eyebrow">Why teams switch</p>
+        <h2 id="choose-us-title">Why teams switch from {them.name} to cetra</h2>
+      </div>
+      <div class="reason-grid">
         {
-          them.chooseThem.length > 0 ? (
-            <ul class="bullets choose-list choose-list--muted">
-              {them.chooseThem.map((item) => (
-                <li>{item}</li>
-              ))}
-            </ul>
-          ) : (
-            <p class="muted">See the table above for where {them.name} fits.</p>
-          )
+          editorial.switchReasons.map((reason) => (
+            <article class="reason-tile">
+              <div class="reason-title-row">
+                <span class="reason-badge" aria-hidden="true">✓</span>
+                <h3>{reason.title}</h3>
+              </div>
+              <p>{reason.body}</p>
+            </article>
+          ))
         }
       </div>
-      <div class="choose-col choose-col--ours">
-        <h2 id="choose-us-title">When to choose cetra</h2>
-        <ul class="bullets choose-list">
-          {them.chooseUs.map((item) => <li>{item}</li>)}
-        </ul>
+      <div class="why-switch-foot">
+        <div class="actions">
+          <Button href={signupUrl(`compare-${slug}-switch`)} external>Start free</Button>
+          {
+            hasGuide ? (
+              <Button href={`/docs/integrations/from-${slug}/`} variant="secondary">
+                Read migration guide →
+              </Button>
+            ) : (
+              <Button href="/docs/self-hosting/deploy/" variant="secondary">
+                Self-host in 60 seconds →
+              </Button>
+            )
+          }
+          <Button href="/contact/?topic=general" variant="ghost">Talk to us →</Button>
+        </div>
       </div>
     </div>
   </Section>
@@ -350,34 +364,76 @@ const jsonLd = [
     background: var(--c-ink-2);
     border: 1px solid var(--line);
   }
-  .choose {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  .why-switch-card {
+    padding: var(--space-7);
+    border-radius: var(--radius-lg);
+    border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--line-strong));
+    background:
+      radial-gradient(65% 85% at 0% 0%, rgb(45 212 191 / 0.09), transparent 65%),
+      var(--c-ink);
+    box-shadow:
+      inset 0 2px 0 var(--accent),
+      var(--shadow-panel);
+    display: flex;
+    flex-direction: column;
     gap: var(--space-6);
   }
-  .choose-col {
-    padding: var(--space-6);
-    border-radius: var(--radius-lg);
-    border: 1px solid var(--line);
-    background: var(--surface);
-  }
-  .choose-col--ours {
-    border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
-    box-shadow: 0 1px 0 rgb(45 212 191 / 0.12) inset;
-  }
-  .choose h2 {
-    font-size: var(--text-xl);
-    margin-bottom: var(--space-5);
-  }
-  .choose-list {
-    font-size: var(--text-sm);
+  .why-switch-head {
+    display: flex;
+    flex-direction: column;
     gap: var(--space-3);
   }
-  .choose-list--muted {
-    color: var(--fg-muted);
+  .why-switch-head h2 {
+    font-size: var(--text-2xl);
   }
-  .choose-list--muted > li::before {
-    background: var(--fg-muted);
+  .reason-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-4);
+  }
+  .reason-tile {
+    padding: var(--space-5);
+    border-radius: var(--radius);
+    border: 1px solid var(--line);
+    background: var(--c-ink-2);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+  .reason-title-row {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-3);
+  }
+  .reason-badge {
+    flex-shrink: 0;
+    width: 1.45rem;
+    height: 1.45rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--line));
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    color: var(--accent);
+    font-size: 0.78rem;
+    font-weight: 700;
+    line-height: 1;
+    margin-top: 0.1rem;
+  }
+  .reason-tile h3 {
+    font-size: var(--text-lg);
+    line-height: 1.25;
+  }
+  .reason-tile p {
+    font-size: var(--text-sm);
+    line-height: 1.55;
+    color: var(--fg-muted);
+    padding-left: calc(1.45rem + var(--space-3));
+  }
+  .why-switch-foot {
+    padding-top: var(--space-5);
+    border-top: 1px solid var(--line);
   }
   .switch {
     max-width: 46rem;
@@ -441,9 +497,15 @@ const jsonLd = [
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
   }
-  @media (max-width: 860px) {
-    .choose {
+  @media (max-width: 760px) {
+    .why-switch-card {
+      padding: var(--space-5);
+    }
+    .reason-grid {
       grid-template-columns: minmax(0, 1fr);
+    }
+    .reason-tile p {
+      padding-left: 0;
     }
   }
   @media (max-width: 520px) {

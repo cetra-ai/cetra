@@ -16,6 +16,7 @@ import { formatMoney, formatUnits, monthlyPrice, OVERAGE_PER_100K, PLANS } from 
 /**
  * @typedef {{ label: string, cetra: string, them: string }} Wedge
  * @typedef {{ tier: string, cetra: string, them: string, delta: string }} CostRow
+ * @typedef {{ title: string, body: string }} SwitchReason
  * @typedef {{ question: string, answerText: string }} CompareFaqItem
  * @typedef {{
  *   eyebrow: string,
@@ -44,6 +45,7 @@ import { formatMoney, formatUnits, monthlyPrice, OVERAGE_PER_100K, PLANS } from 
  *     rows: readonly CostRow[],
  *     footnote: string,
  *   },
+ *   switchReasons: readonly SwitchReason[],
  *   faqs: readonly CompareFaqItem[],
  * }} CompetitorEditorial
  */
@@ -262,6 +264,24 @@ function buildEditorials() {
         ],
         footnote: `Langfuse counts traces, observations and scores as units; cetra counts spans and ingested/rule scores (judge LLM calls are not billed as extra units). On cetra Pro (${proPlan.dataAccess} history), 5M units/mo is ${pro5M}/mo. Langfuse also offers higher Cloud tiers and custom enterprise volume rates.`,
       },
+      switchReasons: [
+        {
+          title: `${lf.ingestRatio} faster ingest & ${lf.searchRatio} faster search`,
+          body: `${lf.ingestCetra} vs ${lf.ingestThem} sustained ingest, ${lf.searchCetra} vs ${lf.searchThem} phrase search, and ${lf.lagCetra} vs ${lf.lagThem} live visibility on the same 6-core host.`,
+        },
+        {
+          title: "1 binary instead of 7 containers",
+          body: `Drop ClickHouse, PostgreSQL, Redis/Valkey, MinIO, AI gateway and worker; use ${lf.idleCetra} idle RAM vs ${lf.idleThem} and ${lf.diskRatio} less disk.`,
+        },
+        {
+          title: "Half the Cloud overage rate",
+          body: `${overageRate} vs $8 per 100k units, double the free tier (${freeUnits} vs 50k), and ${starter5M}/mo vs ${langfuse5M}/mo at 5M units/mo.`,
+        },
+        {
+          title: "Keep your Langfuse SDK calls",
+          body: "Point LANGFUSE_HOST or OTLP export straight at cetra and unlock full SQL in the UI, API and MCP without rewriting instrumentation.",
+        },
+      ],
       faqs: [
         {
           question: "Can I migrate from the Langfuse Python SDK without rewriting my code?",
@@ -361,6 +381,24 @@ function buildEditorials() {
         ],
         footnote: `Laminar's Pro tier ($30/mo, 3 GB included, $2/GB extra) can cost less for raw Cloud storage on heavy payloads (~7.4 KiB/span), excluding Signals token charges and with 3-month vs cetra Starter's ${starterPlan.dataAccess} history. Self-hosted Laminar requires an enterprise key for Signals, clusters, email and Slack alerts.`,
       },
+      switchReasons: [
+        {
+          title: `${lm.ingestRatio} faster ingest & ${lm.diskRatio} less disk`,
+          body: `${lm.ingestCetra} vs ${lm.ingestThem} sustained ingest, ${lm.diskCetra} vs ${lm.diskThem} on 1M spans, and ${lm.lagCetra} vs ${lm.lagThem} live visibility on the same hardware.`,
+        },
+        {
+          title: "MIT self-hosting with alerts & online evals free",
+          body: "No Enterprise licence key required to self-host, no 7-container ClickHouse + Quickwit + RabbitMQ stack, and zero Signals token fees.",
+        },
+        {
+          title: "4× longer free retention",
+          body: `${freePlan.dataAccess} free history vs 7 days, and ${starterPlan.dataAccess} on ${starterBase}/mo Starter with built-in spend, latency and score alerts.`,
+        },
+        {
+          title: "Drop-in Laminar OTLP migration",
+          body: "Redirect Laminar SDK OTLP export straight to cetra and keep your trace structure with zero instrumentation rewrite.",
+        },
+      ],
       faqs: [
         {
           question: "How easy is it to switch from the Laminar Python SDK to cetra?",
@@ -460,6 +498,24 @@ function buildEditorials() {
         footnote:
           "Phoenix Cloud's exact free-tier quotas are not published in Arize documentation; paid Cloud comparison uses Arize's documented Arize AX Free and Pro ($50/mo) tiers. Self-hosted Phoenix states it has no feature gates on its own features, while alerting and continuous online monitors live in Arize AX.",
       },
+      switchReasons: [
+        {
+          title: `${ph.ingestRatio} faster ingest & real 1M-span search`,
+          body: `${ph.ingestCetra} vs ${ph.ingestThem} sustained ingest, ${ph.searchCetra} phrase search where Phoenix timed out (${ph.searchThem}), and ${ph.diskRatio} less disk.`,
+        },
+        {
+          title: "True MIT open source, not Elastic License 2.0",
+          body: "Self-host online LLM judges, alerts, SQL and issue detection free in one MIT binary without upgrading to Arize AX.",
+        },
+        {
+          title: "Built-in SQL, alerts & issue clustering",
+          body: "Query traces with full SQL across UI, API and MCP and alert on spend, latency, errors or judge scores out of the box.",
+        },
+        {
+          title: "Zero-rewrite OpenInference migration",
+          body: "Keep your existing openinference-instrumentation-* packages and point OTEL_EXPORTER_OTLP_ENDPOINT at cetra.",
+        },
+      ],
       faqs: [
         {
           question: "Does cetra work with existing OpenInference instrumentation?",
@@ -563,6 +619,24 @@ function buildEditorials() {
         ],
         footnote: `LangSmith Plus charges $39/seat/month with 10k base traces/month included and pay-as-you-go trace overages (base retention 14 days, extended 180 days); Enterprise self-hosting is custom-quoted. cetra Starter (${starterBase}/mo, ${starterUnits} units, ${starterPlan.dataAccess}) and Pro (${proBase}/mo, ${proUnits} units, ${proPlan.dataAccess}) both include unlimited seats and ${overageRate} extra units.`,
       },
+      switchReasons: [
+        {
+          title: "Zero per-seat tax",
+          body: `Pay ${starterBase}/mo flat for unlimited seats on cetra Starter instead of $39/seat/mo ($195–$390/mo in seat fees alone for 5–10 engineers).`,
+        },
+        {
+          title: "Free MIT single-binary self-hosting",
+          body: "Run everything on your own server for $0 without an Enterprise contract, licence key, or 5-store Kubernetes cluster.",
+        },
+        {
+          title: "20× larger free tier & full SQL",
+          body: `${freeUnits} free spans/mo (30-day history) vs 5k traces (14 days), plus full SQL analytics in UI, API and MCP.`,
+        },
+        {
+          title: "Zero vendor SDK lock-in",
+          body: "Standard OTLP HTTP & gRPC ingestion plus first-class LangChain/LangGraph instrumentation so you stay portable across frameworks.",
+        },
+      ],
       faqs: [
         {
           question: "Can I trace LangChain and LangGraph apps in cetra without LangSmith?",
@@ -668,6 +742,24 @@ function buildEditorials() {
         ],
         footnote: `Braintrust Pro includes 5 GB data and 50k scores for $249/mo, then $3/GB and $1.50 per 1k scores. At 1M spans (~7.4 GB using our 7.4 KiB/span corpus) plus 50k scores, cetra Starter is ${starter105M}/mo vs ~${braintrust1M50k}/mo on Braintrust Pro.`,
       },
+      switchReasons: [
+        {
+          title: "Truly self-hosted—control plane & data plane",
+          body: "Run UI, auth, metadata, columnar storage and evals inside your own VPC in one $0 MIT binary with zero hosted vendor dependency.",
+        },
+        {
+          title: `${formatRatio(braintrustProBase / starterBaseNum)} lower Cloud entry price`,
+          body: `Start at ${starterBase}/mo Starter (${starterPlan.dataAccess} history) instead of jumping straight to $249/mo Pro (30-day retention), saving ${formatMoney(Math.floor(braintrust1M50kNum) - starter105MNum)}/mo at 1M spans + 50k scores.`,
+        },
+        {
+          title: "Native OTLP HTTP & gRPC + SQL + MCP",
+          body: "Full SQL console, API and MCP plus OTLP gRPC and instant zero-LLM error fingerprinting in one binary.",
+        },
+        {
+          title: "Fast OTLP or SDK switch",
+          body: 'Repoint Braintrust OTLP spans directly to cetra or swap wrap_openai for cetra.init(instrument=["openai"]).',
+        },
+      ],
       faqs: [
         {
           question: "Does self-hosted Braintrust keep everything inside my infrastructure?",
@@ -776,6 +868,24 @@ function buildEditorials() {
         ],
         footnote: `Helicone Pro is priced at $79/mo plus usage-based charges (7-day trial). cetra Starter is ${starterBase}/mo including ${starterUnits} units and ${starterPlan.dataAccess} of history, with extra units at ${overageRate}.`,
       },
+      switchReasons: [
+        {
+          title: "Zero proxy in your LLM request path",
+          body: "Send spans asynchronously over OpenTelemetry or SDK hooks so model calls go straight to OpenAI or Anthropic with no proxy hop.",
+        },
+        {
+          title: "Built-in online evaluation & experiments",
+          body: "Run budgeted LLM judges, deterministic checks, annotation queues and dataset experiments instead of API-only score logging.",
+        },
+        {
+          title: "1 binary instead of 8 services",
+          body: `Self-host with zero Kafka, ClickHouse, Postgres or Enterprise-gated Helm charts—and start Cloud at ${starterBase}/mo vs $79/mo Pro.`,
+        },
+        {
+          title: "Full SQL & 10× larger free tier",
+          body: `${freeUnits} free spans/mo (${freePlan.dataAccess}) vs 10k requests (7 days), with full SQL across UI, API and MCP.`,
+        },
+      ],
       faqs: [
         {
           question: "How do I trace LLM and agent apps without routing through an inline proxy?",
@@ -891,6 +1001,24 @@ function buildEditorials() {
         ],
         footnote: `Opik Pro charges $19/mo for 100k spans and $5 per 100k extra; cetra Starter is ${starterBase}/mo for ${starterUnits} units and ${overageRate} extra (cetra Pro is ${pro5M}/mo at 5M for ${proPlan.dataAccess} history).`,
       },
+      switchReasons: [
+        {
+          title: "Real self-hosted auth in one binary",
+          body: "Built-in user accounts, orgs, projects, API keys and instance-level OIDC out of the box—Opik's 8-service self-host has no user management.",
+        },
+        {
+          title: "1 executable vs 8 services",
+          body: "Skip managing Java, Python, ClickHouse, MySQL, Redis, MinIO and ZooKeeper just to inspect LLM traces.",
+        },
+        {
+          title: "Full SQL & OTLP gRPC",
+          body: "Query spans, traces and scores with standard SQL in UI, API and MCP (instead of OQL filters) and ingest over OTLP HTTP or gRPC.",
+        },
+        {
+          title: "Lower bills at scale & 4× free tier",
+          body: `${freeUnits} free spans/mo vs 25k, and ${formatMoney(opik5MNum - starter5MNum)}/mo less at 5M spans/mo on cetra Starter.`,
+        },
+      ],
       faqs: [
         {
           question: "Why does cetra eliminate ZooKeeper, MySQL, ClickHouse and Java?",
@@ -996,6 +1124,24 @@ function buildEditorials() {
         ],
         footnote: `LangWatch Growth is billed in EUR (€29 per core-seat/month incl. 200k events, then €5 per 100k, 30-day retention). cetra Starter (${starterBase}/mo) and Pro (${proBase}/mo) bill in USD with unlimited seats and ${overageRate} extra units.`,
       },
+      switchReasons: [
+        {
+          title: `Unlimited seats from ${starterBase}/mo`,
+          body: `Eliminate €29/core-seat/mo billing (€145–€290/mo before overages for 5–10 engineers) and double the free tier (${freeUnits} vs 50k events).`,
+        },
+        {
+          title: "1 Rust binary vs 8 services",
+          body: "Replace ClickHouse, Postgres, Redis, Elasticsearch/OpenSearch, NLP and LangEvals containers with a single static binary.",
+        },
+        {
+          title: "SQL console in the UI + OTLP gRPC",
+          body: "Run interactive SQL directly in the browser (not just CLI/API/MCP) and stream traces over OTLP gRPC as well as HTTP.",
+        },
+        {
+          title: "Zero-LLM issue detection & coding agents",
+          body: "Fingerprint production errors automatically and track 10 coding agents with one CLI command.",
+        },
+      ],
       faqs: [
         {
           question: "How does cetra's Cloud pricing differ from LangWatch's per-seat model?",
@@ -1100,6 +1246,24 @@ function buildEditorials() {
         footnote:
           "mlflow.org publishes no managed Cloud pricing and directs visitors to Databricks for hosted MLflow. Both cetra's MIT core and MLflow's Apache-2.0 OSS server are free to self-host.",
       },
+      switchReasons: [
+        {
+          title: "Purpose-built for LLM agents—zero external DB",
+          body: `Skip FastAPI, SQL backends and artifact stores; get native columnar storage, ${lf.searchCetra} full-text search and ${lf.idleCetra} idle RAM in one binary.`,
+        },
+        {
+          title: "Self-serve Cloud without Databricks",
+          body: `Start free (${freeUnits} spans/mo) or ${starterBase}/mo Starter with transparent public pricing, or self-host the exact same MIT binary.`,
+        },
+        {
+          title: "Built-in trace alerts & standalone online judges",
+          body: "Alert on spend, latency, error rate and scores and run budgeted LLM judges without deploying an MLflow AI Gateway.",
+        },
+        {
+          title: "Full SQL console, MCP & coding-agent tracking",
+          body: "Query traces with SQL, let Claude Code and Cursor debug via /mcp, and track team coding-agent spend out of the box.",
+        },
+      ],
       faqs: [
         {
           question: "How is cetra different from MLflow for LLM observability?",
@@ -1132,11 +1296,13 @@ function buildEditorials() {
  *   `verdict.{headline,summary,wedges[].{label,cetra,them}}`,
  *   `architecture.{title,summary,cetraPoints[],themPoints[],day2Ops}`,
  *   `cost.{title,summary,basisNote?,rows[].{tier,cetra,them,delta},footnote}`,
+ *   `switchReasons[].{title,body}`,
  *   `faqs[].{question,answerText}`
  * - `[...entry.metaDescription].length <= 160`
  * - `!entry.metaTitle.includes("· cetra")`
  * - `[...entry.ogTagline].length <= 120` (fits inside the 1200×630 OG card without overflow)
- * - `verdict.wedges.length === 3`, `cost.rows.length >= 3`, `faqs.length >= 3 && faqs.length <= 4`
+ * - `verdict.wedges.length === 3`, `cost.rows.length >= 3`, `switchReasons.length === 4`,
+ *   `faqs.length >= 3 && faqs.length <= 4`
  * @param {string} slug
  * @param {CompetitorEditorial} entry
  * @returns {string[]}
@@ -1245,6 +1411,15 @@ export function validateEditorial(slug, entry) {
         checkText(`cost.rows[${i}].delta`, r?.delta);
       });
     }
+  }
+
+  if (!Array.isArray(entry.switchReasons) || entry.switchReasons.length !== 4) {
+    problems.push(`${slug}.switchReasons: must have exactly 4 items`);
+  } else {
+    entry.switchReasons.forEach((r, i) => {
+      checkText(`switchReasons[${i}].title`, r?.title);
+      checkText(`switchReasons[${i}].body`, r?.body);
+    });
   }
 
   if (!Array.isArray(entry.faqs) || entry.faqs.length < 3 || entry.faqs.length > 4) {

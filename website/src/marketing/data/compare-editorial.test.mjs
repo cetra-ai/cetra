@@ -60,6 +60,10 @@ function allTextFields(entry) {
     fields.push([`cost.rows[${i}].them`, r.them]);
     fields.push([`cost.rows[${i}].delta`, r.delta]);
   });
+  entry.switchReasons.forEach((r, i) => {
+    fields.push([`switchReasons[${i}].title`, r.title]);
+    fields.push([`switchReasons[${i}].body`, r.body]);
+  });
   entry.faqs.forEach((f, i) => {
     fields.push([`faqs[${i}].question`, f.question]);
     fields.push([`faqs[${i}].answerText`, f.answerText]);
@@ -81,6 +85,7 @@ test("every competitor passes validateEditorial and structural limits", () => {
     assert.ok([...entry.ogTagline].length <= 120, `${slug} ogTagline <= 120`);
     assert.equal(entry.verdict.wedges.length, 3, `${slug} has 3 wedges`);
     assert.ok(entry.cost.rows.length >= 3, `${slug} has >= 3 cost rows`);
+    assert.equal(entry.switchReasons.length, 4, `${slug} has 4 switchReasons`);
     assert.ok(entry.faqs.length >= 3 && entry.faqs.length <= 4, `${slug} has 3-4 FAQs`);
   }
 });
