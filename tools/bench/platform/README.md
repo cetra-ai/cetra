@@ -1,4 +1,4 @@
-# Competitor Benchmark Harness (`tools/bench`)
+# Competitor Benchmark Harness (`tools/bench/platform`)
 
 Reproducible OTLP/HTTP protobuf benchmark suite comparing **cetra** against **Langfuse**, **Laminar**, and **Arize Phoenix** on identical hardware, dataset, and self-hosted configurations.
 
@@ -35,12 +35,12 @@ Reproducible OTLP/HTTP protobuf benchmark suite comparing **cetra** against **La
    ```
 
 3. Install Docker Engine with Compose plugin (`docker compose`) and [`uv`](https://docs.astral.sh/uv/).
-4. Pull or build the setup images as needed (for the optional `cetra-docker` profile, copy `target/release/cetra` into `tools/bench/setups/cetra-docker/` because its `Dockerfile` copies `cetra` from the build context, then build `cetra-bench:local` from `tools/bench/setups/cetra-docker/`).
+4. Pull or build the setup images as needed (for the optional `cetra-docker` profile, copy `target/release/cetra` into `tools/bench/platform/setups/cetra-docker/` because its `Dockerfile` copies `cetra` from the build context, then build `cetra-bench:local` from `tools/bench/platform/setups/cetra-docker/`).
 
 ## Quick Smoke Check
 
 ```bash
-uv --project tools/bench/driver run python tools/bench/driver/bench.py smoke cetra --spans 200
+uv --project tools/bench/platform/driver run python tools/bench/platform/driver/bench.py smoke cetra --spans 200
 ```
 
 ## Running the Suites
@@ -51,11 +51,11 @@ Run one product at a time on an otherwise idle machine.
 
 ```bash
 # Sustained ingest + 50k core suite
-uv --project tools/bench/driver run python tools/bench/driver/bench.py run cetra \
+uv --project tools/bench/platform/driver run python tools/bench/platform/driver/bench.py run cetra \
   --out target/bench-results/run --runs 3
 
 # 1M-span settled disk + search + mixed load (with reusable settled snapshot)
-uv --project tools/bench/driver run python tools/bench/driver/bench.py wow cetra \
+uv --project tools/bench/platform/driver run python tools/bench/platform/driver/bench.py wow cetra \
   --out target/bench-results/wow-1m --runs 3 \
   --snapshot-dir target/bench-snapshots
 ```
@@ -63,7 +63,7 @@ uv --project tools/bench/driver run python tools/bench/driver/bench.py wow cetra
 ### Suite 1: 600s Sustained Ingest Ceiling & 50k Core Suite (3 runs)
 
 ```bash
-uv --project tools/bench/driver run python tools/bench/driver/run_equal_truemax_600s.py \
+uv --project tools/bench/platform/driver run python tools/bench/platform/driver/run_equal_truemax_600s.py \
   --tools cetra,langfuse,laminar,phoenix \
   --runs 3 \
   --out target/bench-results/equal-truemax-600s
@@ -72,7 +72,7 @@ uv --project tools/bench/driver run python tools/bench/driver/run_equal_truemax_
 ### Suites 2 & 3: 1M-Span Settled, Mixed Load, Search Matrix & 4-User Concurrency (3 runs)
 
 ```bash
-uv --project tools/bench/driver run python tools/bench/driver/run_equal_1m_suites.py \
+uv --project tools/bench/platform/driver run python tools/bench/platform/driver/run_equal_1m_suites.py \
   --tools cetra,langfuse,laminar,phoenix \
   --runs 3 \
   --snapshots-dir target/bench-snapshots \
@@ -84,7 +84,7 @@ uv --project tools/bench/driver run python tools/bench/driver/run_equal_1m_suite
 ### Equal-Rate 120 s Burst Visibility Sweep (`100` to `40,000` spans/s)
 
 ```bash
-uv --project tools/bench/driver run python tools/bench/driver/run_visibility_sweep.py \
+uv --project tools/bench/platform/driver run python tools/bench/platform/driver/run_visibility_sweep.py \
   --tools cetra phoenix laminar langfuse \
   --hold-secs 120 \
   --timeout-secs 0 \
@@ -102,6 +102,6 @@ A candidate rate passes the `600 s` sustained ingest hold only when all three ho
 ## Driver Checks
 
 ```bash
-uv --project tools/bench/driver run --frozen ruff check tools/bench/driver
-uv --directory tools/bench/driver run --frozen mypy
+uv --project tools/bench/platform/driver run --frozen ruff check tools/bench/platform/driver
+uv --directory tools/bench/platform/driver run --frozen mypy
 ```

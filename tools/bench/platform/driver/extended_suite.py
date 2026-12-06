@@ -31,7 +31,7 @@ from adapters import (
 from target import LocalTarget
 
 DRIVER_DIR = Path(__file__).resolve().parent
-REPO_ROOT = DRIVER_DIR.parents[2]
+REPO_ROOT = DRIVER_DIR.parents[3]
 
 SEARCH_MATRIX: list[tuple[str, str, str]] = [
     ("selective_ascii", "photosynthesis", "0.04% selective ASCII"),
@@ -355,8 +355,7 @@ def langfuse_trace_search(
         "filter": json.dumps(filt),
     }
     url = (
-        f"http://{ad.target.host}:3000/api/public/v2/observations"
-        f"?{urllib.parse.urlencode(params)}"
+        f"http://{ad.target.host}:3000/api/public/v2/observations?{urllib.parse.urlencode(params)}"
     )
     st, ms, data, err = http_json(
         "GET", url, headers={"Authorization": ad._auth_header}, timeout=timeout
@@ -409,8 +408,7 @@ def langfuse_obs_query(
     }
     params.update(extra)
     url = (
-        f"http://{ad.target.host}:3000/api/public/v2/observations"
-        f"?{urllib.parse.urlencode(params)}"
+        f"http://{ad.target.host}:3000/api/public/v2/observations?{urllib.parse.urlencode(params)}"
     )
     st, ms, data, err = http_json(
         "GET", url, headers={"Authorization": ad._auth_header}, timeout=timeout
@@ -742,9 +740,7 @@ def run_tool(
             f"[{tool}] --- {conc_workers}-User Concurrent Mixed Load ({conc_secs:.0f}s) ---",
             flush=True,
         )
-        conc = run_concurrency_test(
-            ad, trace_ids, workers=conc_workers, duration_secs=conc_secs
-        )
+        conc = run_concurrency_test(ad, trace_ids, workers=conc_workers, duration_secs=conc_secs)
         result["concurrency"] = conc
         print(
             f"  conc({conc_workers}w/{conc_secs:.0f}s): rps={conc['rps']} "
