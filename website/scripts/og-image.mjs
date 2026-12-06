@@ -11,6 +11,7 @@ import {
   lead,
   loadBenchmarks,
 } from "../src/marketing/data/benchmarks.mjs";
+import { loadBlogPosts } from "../src/marketing/data/blog.mjs";
 import { COMPETITORS, loadProduct } from "../src/marketing/data/compare.mjs";
 import { editorialFor } from "../src/marketing/data/compare-editorial.mjs";
 import { loadIntegrations, MIGRATING_GROUP } from "../src/marketing/data/integrations.mjs";
@@ -128,6 +129,21 @@ const CARDS = [
       domain: `cetra.sh/compare/${slug}`,
     };
   }),
+  {
+    file: "public/og/blog.png",
+    eyebrow: "ENGINEERING BLOG",
+    title: "Engineering notes from cetra.",
+    tagline:
+      "Reproducible benchmarks, Rust columnar storage, coding-agent spend and OpenTelemetry.",
+    domain: "cetra.sh/blog",
+  },
+  ...loadBlogPosts().map((post) => ({
+    file: `public/og/blog-${post.slug}.png`,
+    eyebrow: `BLOG · ${post.category.toUpperCase()}`,
+    title: post.title,
+    tagline: post.ogTagline,
+    domain: `cetra.sh/blog/${post.slug}`,
+  })),
 ];
 
 function escapeHtml(text) {
@@ -135,6 +151,7 @@ function escapeHtml(text) {
 }
 
 function renderCard({ eyebrow, title, tagline, domain }) {
+  const h1Size = title.length > 68 ? 44 : title.length > 48 ? 52 : 66;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -162,7 +179,7 @@ body {
   margin: 0 0 18px;
 }
 h1 {
-  font: 600 66px/1.05 "Space Grotesk";
+  font: 600 ${h1Size}px/1.05 "Space Grotesk";
   letter-spacing: -0.03em;
   color: #f5f5f4;
   margin: 0;

@@ -98,6 +98,7 @@ export const FOOTER: FooterColumn[] = [
       { label: "Quick start", href: "/docs/get-started/quickstart/" },
       { label: "Self-hosting guide", href: "/docs/self-hosting/deploy/" },
       { label: "API reference", href: "/docs/reference/api/overview/" },
+      { label: "Blog", href: "/blog/", route: "/blog/" },
       { label: "GitHub", href: GITHUB_URL },
     ],
   },

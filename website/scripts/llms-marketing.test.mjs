@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { findResult, formatEntry, loadBenchmarks } from "../src/marketing/data/benchmarks.mjs";
+import { loadBlogPosts } from "../src/marketing/data/blog.mjs";
 import { COMPETITORS, loadProduct, textProblems } from "../src/marketing/data/compare.mjs";
 import { editorialFor } from "../src/marketing/data/compare-editorial.mjs";
 import { loadIntegrations, MIGRATING_GROUP } from "../src/marketing/data/integrations.mjs";
@@ -34,6 +35,7 @@ function liveData() {
       name: loadProduct(slug).name,
       hubSummary: editorialFor(slug).hubSummary,
     })),
+    posts: loadBlogPosts(),
   };
 }
 
@@ -80,6 +82,7 @@ describe("buildLlmsIndexBlock", () => {
     for (const c of data.comparisons) {
       assert.ok(block.includes(c.name), `missing competitor name ${c.name}`);
     }
+    assert.ok(block.includes("https://cetra.sh/blog/"));
   });
 
   it("has zero banned marketing words and keeps cetra lowercase", () => {
@@ -148,6 +151,17 @@ describe("buildLlmsFullBlock", () => {
     }
   });
 
+  it("includes all 4 blog post entries", () => {
+    assert.ok(block.includes("### Blog (https://cetra.sh/blog/)"));
+    for (const post of data.posts) {
+      assert.ok(
+        block.includes(`https://cetra.sh/blog/${post.slug}/`),
+        `missing https://cetra.sh/blog/${post.slug}/`,
+      );
+      assert.ok(block.includes(post.title), `missing blog title ${post.title}`);
+    }
+  });
+
   it("has zero banned marketing words and keeps cetra lowercase", () => {
     assert.deepEqual(textProblems("llms-full", block), []);
   });
@@ -181,8 +195,12 @@ describe("main", () => {
       assert.ok(indexOut.includes(MARKER));
       assert.ok(fullOut.includes(MARKER));
       assert.ok(indexOut.includes("https://cetra.sh/compare/"));
+      assert.ok(indexOut.includes("https://cetra.sh/blog/"));
       for (const slug of COMPETITORS) {
         assert.ok(fullOut.includes(`https://cetra.sh/compare/${slug}/`));
+      }
+      for (const post of loadBlogPosts()) {
+        assert.ok(fullOut.includes(`https://cetra.sh/blog/${post.slug}/`));
       }
       assert.equal(smallOut, smallInitial);
 

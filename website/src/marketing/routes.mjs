@@ -1,5 +1,6 @@
 // The marketing pages (design §5) and the launch switch (design §10 M7).
 // check-marketing.mjs and the layout read this file; each milestone adds its routes.
+import { listBlogSlugs } from "./data/blog.mjs";
 import { COMPETITORS } from "./data/compare.mjs";
 
 /** True since M7: marketing pages are indexable and / is the homepage. */
@@ -22,6 +23,8 @@ export const MARKETING_ROUTES = [
   "/contact/",
   "/compare/",
   ...COMPETITORS.map((slug) => `/compare/${slug}/`),
+  "/blog/",
+  ...listBlogSlugs().map((slug) => `/blog/${slug}/`),
 ];
 
 /** @param {string} route */

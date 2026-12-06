@@ -5,7 +5,7 @@ import starlightLinksValidator from "starlight-links-validator";
 import starlightLlmsTxt from "starlight-llms-txt";
 import starlightOpenAPI, { openAPISidebarGroups } from "starlight-openapi";
 import starlightSidebarTopics from "starlight-sidebar-topics";
-import { ALWAYS_NOINDEX } from "./src/marketing/routes.mjs";
+import { ALWAYS_NOINDEX, MARKETING_ROUTES } from "./src/marketing/routes.mjs";
 
 // The site is cetra.sh: the landing page at `/` (src/pages/index.astro) and the
 // documentation under `/docs/` (src/content/docs/docs/), D-W-2.
@@ -55,7 +55,12 @@ export default defineConfig({
       // CI checks out one commit; git dates would all be the same.
       lastUpdated: false,
       plugins: [
-        starlightLinksValidator(),
+        starlightLinksValidator({
+          exclude: ({ link }) => {
+            const pathname = link.split(/[?#]/, 1)[0];
+            return pathname === "/rss.xml" || MARKETING_ROUTES.includes(pathname);
+          },
+        }),
         starlightLlmsTxt({
           projectName: "cetra",
           description:

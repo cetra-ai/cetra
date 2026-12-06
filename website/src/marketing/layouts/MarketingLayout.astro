@@ -19,6 +19,8 @@ interface Props {
   route: string;
   /** Site-relative OG image path, e.g. "/og/benchmarks.png". Defaults to "/og.png". */
   ogImage?: string;
+  /** Open Graph type (`"website"` or `"article"`). Defaults to `"website"`. */
+  ogType?: "website" | "article";
   /** Alt text for the OG image. Defaults to "cetra: LLM observability you run yourself." */
   ogAlt?: string;
   /** Optional JSON-LD object or array of objects emitted in <head>. */
@@ -33,6 +35,7 @@ const {
   description,
   route,
   ogImage = "/og.png",
+  ogType = "website",
   ogAlt = "cetra: LLM observability you run yourself.",
   jsonLd,
   noindex = false,
@@ -47,7 +50,7 @@ const serializedJsonLd =
 const robotsNoindex = noindex || isNoindex(route);
 ---
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -58,11 +61,12 @@ const robotsNoindex = noindex || isNoindex(route);
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="icon" href="/favicon-48x48.png" type="image/png" sizes="48x48" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180" />
+    <link rel="alternate" type="application/rss+xml" title="cetra blog" href="/rss.xml" />
     <meta name="theme-color" content="#141414" />
     <!-- The site is dark by design: Dark Reader turns itself off, and browsers' automatic dark mode skips the page. -->
     <meta name="darkreader-lock" />
     <meta name="color-scheme" content="dark" />
-    <meta property="og:type" content="website" />
+    <meta property="og:type" content={ogType} />
     <meta property="og:site_name" content="cetra" />
     <meta property="og:title" content={fullTitle} />
     <meta property="og:description" content={description} />
