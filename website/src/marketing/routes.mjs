@@ -20,6 +20,7 @@ export const MARKETING_ROUTES = [
   "/security/",
   "/integrations/",
   "/benchmarks/",
+  "/contact/",
 ];
 
 /** @param {string} route */

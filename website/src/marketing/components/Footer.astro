@@ -1,6 +1,6 @@
 ---
 import { MARKETING_ROUTES } from "../routes.mjs";
-import { CONTACT_EMAIL, FOOTER } from "../site";
+import { FOOTER } from "../site";
 import Logo from "./Logo.astro";
 
 const columns = FOOTER.map((column) => ({
@@ -37,7 +37,7 @@ const columns = FOOTER.map((column) => ({
         © {new Date().getFullYear()} cetra. The cetra core is MIT; enterprise features are under
         the Elastic License 2.0.
       </p>
-      <a href={`mailto:${CONTACT_EMAIL}`}>{CONTACT_EMAIL}</a>
+      <a href="/contact/">Contact us</a>
     </div>
   </div>
 </footer>

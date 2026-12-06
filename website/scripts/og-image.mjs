@@ -1,5 +1,5 @@
 // Renders public/og.png, public/og/*.png (1200x630), public/favicon-48x48.png, and public/apple-touch-icon.png.
-// Usage: pnpm --dir website exec node scripts/og-image.mjs [--icons-only]
+// Usage: pnpm --dir website exec node scripts/og-image.mjs [--icons-only | --only <filter>]
 // Needs Chromium: `pnpm --dir website exec playwright install chromium` once.
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -100,6 +100,14 @@ const CARDS = [
     tagline: "Quickstart, OpenTelemetry integrations, evaluation, SQL analytics and self-hosting.",
     domain: "cetra.sh/docs",
   },
+  {
+    file: "public/og/contact.png",
+    eyebrow: "CONTACT",
+    title: "Talk to the cetra team.",
+    tagline:
+      "Self-hosted commercial licences, Cloud Enterprise, volume pricing and security reviews.",
+    domain: "cetra.sh/contact",
+  },
 ];
 
 function escapeHtml(text) {
@@ -166,8 +174,18 @@ ${logo}
 </html>`;
 }
 
-const browser = await chromium.launch();
 const iconsOnly = process.argv.includes("--icons-only");
+const onlyIdx = process.argv.indexOf("--only");
+const onlyEq = process.argv.find((arg) => arg.startsWith("--only="));
+const onlyFilter = onlyEq
+  ? onlyEq.slice("--only=".length)
+  : onlyIdx >= 0
+    ? process.argv[onlyIdx + 1]
+    : undefined;
+if ((onlyIdx >= 0 || onlyEq !== undefined) && !onlyFilter) {
+  throw Error("og-image: --only requires a non-empty filter");
+}
+const browser = await chromium.launch();
 const faviconSvg = readFileSync(join(SITE, "public/favicon.svg"), "utf8");
 const faviconDataUri = `data:image/svg+xml;base64,${Buffer.from(faviconSvg).toString("base64")}`;
 
@@ -189,11 +207,17 @@ img { display: block; width: ${size}px; height: ${size}px; }
 
 try {
   if (!iconsOnly) {
+    const selectedCards = onlyFilter
+      ? CARDS.filter((card) => card.file.includes(onlyFilter))
+      : CARDS;
+    if (onlyFilter && selectedCards.length === 0) {
+      throw Error(`og-image: no cards matched --only ${onlyFilter}`);
+    }
     const page = await browser.newPage({
       viewport: { width: 1200, height: 630 },
       deviceScaleFactor: 1,
     });
-    for (const card of CARDS) {
+    for (const card of selectedCards) {
       const outPath = join(SITE, card.file);
       mkdirSync(dirname(outPath), { recursive: true });
       await page.setContent(renderCard(card));
@@ -211,16 +235,18 @@ try {
     await page.close();
   }
 
-  for (const icon of ICONS) {
-    const page = await browser.newPage({
-      viewport: { width: icon.size, height: icon.size },
-      deviceScaleFactor: 1,
-    });
-    await page.setContent(renderIcon(icon.size, icon.background));
-    const outPath = join(SITE, icon.file);
-    await page.screenshot({ path: outPath, type: "png", omitBackground: icon.omitBackground });
-    await page.close();
-    console.log(`wrote ${icon.file}`);
+  if (!onlyFilter) {
+    for (const icon of ICONS) {
+      const page = await browser.newPage({
+        viewport: { width: icon.size, height: icon.size },
+        deviceScaleFactor: 1,
+      });
+      await page.setContent(renderIcon(icon.size, icon.background));
+      const outPath = join(SITE, icon.file);
+      await page.screenshot({ path: outPath, type: "png", omitBackground: icon.omitBackground });
+      await page.close();
+      console.log(`wrote ${icon.file}`);
+    }
   }
 } finally {
   await browser.close();

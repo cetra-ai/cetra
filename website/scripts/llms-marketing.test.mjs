@@ -64,6 +64,7 @@ describe("buildLlmsIndexBlock", () => {
       "/self-hosting/",
       "/security/",
       "/integrations/",
+      "/contact/",
     ]) {
       assert.match(block, new RegExp(route));
     }
@@ -107,6 +108,21 @@ describe("buildLlmsFullBlock", () => {
       const cetraFormatted = formatEntry(result.values.cetra, result.unit);
       assert.ok(block.includes(result.label), `missing label ${result.label}`);
       assert.ok(block.includes(cetraFormatted), `missing value ${cetraFormatted}`);
+    }
+  });
+
+  it("includes confirmed sub-processors, DPA availability, contact URL, and security.txt disclosure", () => {
+    for (const term of [
+      "Hetzner",
+      "OVH",
+      "Cloudflare",
+      "Stripe",
+      "Data Processing Agreement (DPA)",
+      "https://cetra.sh/contact/",
+      "security@cetra.sh",
+      "/.well-known/security.txt",
+    ]) {
+      assert.ok(block.includes(term), `missing ${term}`);
     }
   });
 

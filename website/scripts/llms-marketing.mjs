@@ -62,6 +62,7 @@ export function buildLlmsIndexBlock(data) {
     `- [Self-hosting](${SITE_URL}/self-hosting/): One Rust binary on one machine (binary, Docker, docker-compose or Helm), optional S3-compatible object storage, ports 8080 (UI/API) and 4317/4318 (OTLP).`,
     `- [Security](${SITE_URL}/security/): EU (eu1, Hetzner) and US (us1, OVH Virginia) Cloud cells, Argon2id passwords, SHA-256 API keys, encrypted stored LLM keys and webhook secrets, OIDC/SAML 2.0 SSO, SCIM 2.0 and audit log with SIEM streaming.`,
     `- [Integrations](${SITE_URL}/integrations/): ${integrationCount} integrations with setup guides across LLM providers, frameworks, gateways, coding agents and instrumentation libraries, plus any OpenTelemetry OTLP exporter.`,
+    `- [Contact](${SITE_URL}/contact/): Self-hosted commercial licences, cetra Cloud Enterprise, volume pricing, security reviews and DPAs (or email hello@cetra.sh).`,
   ];
 
   return lines.join("\n");
@@ -135,7 +136,8 @@ export function buildLlmsFullBlock(data) {
     "- **Self-hosted residency:** traces stay on your infrastructure; optional anonymous daily heartbeat can be turned off, and commercial licence keys verify offline.",
     "- **cetra Cloud residency:** EU (`eu1`, Hetzner EU) and US (`us1`, OVH Virginia) cells, with backups kept in the same region.",
     "- **Controls:** Argon2id password hashing, SHA-256 hashed API keys with optional expiry, write-only public keys for browser feedback, RBAC roles (`owner`, `admin`, `member`, `viewer`), encrypted stored LLM keys and webhook secrets, default SSRF protection blocking private network addresses for LLM judges and webhooks, and privacy-safe logs (IDs and sizes only, never prompts, outputs or secrets).",
-    "- **Enterprise & compliance:** OIDC and SAML 2.0 SSO with DNS domain verification, SCIM 2.0 provisioning (Okta, Entra ID), audit logs (CSV/NDJSON export and signed HTTPS SIEM streaming), deletion by user/trace/filter/project/org and per-project retention. cetra is not SOC 2 or ISO 27001 certified yet; security questionnaires are answered via `hello@cetra.sh`.",
+    "- **Sub-processors & DPA:** cetra Cloud uses Hetzner (EU Cloud compute and object storage, `eu1`), OVH (US Cloud compute and object storage, `us1` Virginia), Cloudflare (DNS, CDN and `cetra.sh` site hosting) and Stripe (Cloud billing and invoicing). Self-hosted cetra uses none of these sub-processors. A Data Processing Agreement (DPA) is available on request for cetra Cloud customers.",
+    `- **Enterprise & compliance:** OIDC and SAML 2.0 SSO with DNS domain verification, SCIM 2.0 provisioning (Okta, Entra ID), audit logs (CSV/NDJSON export and signed HTTPS SIEM streaming), deletion by user/trace/filter/project/org and per-project retention. cetra is not SOC 2 or ISO 27001 certified yet; security questionnaires and DPA requests are handled via ${SITE_URL}/contact/ (or \`hello@cetra.sh\`), and vulnerabilities can be reported to \`security@cetra.sh\` (\`${SITE_URL}/.well-known/security.txt\`).`,
     "",
     `### Integrations (${SITE_URL}/integrations/)`,
     "",

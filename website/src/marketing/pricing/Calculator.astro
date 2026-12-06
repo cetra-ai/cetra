@@ -11,7 +11,7 @@ import {
   PLANS,
   suggestedPlan,
 } from "../data/pricing.mjs";
-import { CONTACT_EMAIL, signupUrl } from "../site";
+import { signupUrl } from "../site";
 
 const PRESETS = [
   { id: "side", label: "Side project", detail: "100k", spans: 90_000, scores: 10_000 },
@@ -166,7 +166,7 @@ const PLAN_FIT: Record<string, string> = {
   <p class="visually-hidden" role="status" id="calc-status"></p>
   <p class="muted note" id="calc-note">
     Set a spend cap on any paid plan: ingestion stops at the cap. Usage over the included amount is
-    billed per unit. Above 25M units/month? <a href={`mailto:${CONTACT_EMAIL}`}>Talk to us</a> for
+    billed per unit. Above 25M units/month? <a href="/contact/?topic=cloud-enterprise">Talk to us</a> for
     volume pricing.
   </p>
 </div>

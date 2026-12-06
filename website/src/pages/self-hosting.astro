@@ -7,7 +7,7 @@ import SectionHeading from "../marketing/components/SectionHeading.astro";
 import { SELF_HOSTED } from "../marketing/data/pricing.mjs";
 import MarketingLayout from "../marketing/layouts/MarketingLayout.astro";
 import { breadcrumbSchema, webPageSchema } from "../marketing/lib/seo.mjs";
-import { CONTACT_EMAIL, INSTALL_COMMANDS } from "../marketing/site";
+import { INSTALL_COMMANDS } from "../marketing/site";
 
 const description =
   "Run cetra on one machine: one binary, Docker or Helm. What it needs, how to upgrade and back up, and what a licence adds.";
@@ -117,7 +117,7 @@ const needs = [
       <li>{SELF_HOSTED.licence.support}</li>
     </ul>
     <div class="actions">
-      <Button href={`mailto:${CONTACT_EMAIL}`}>Talk to us</Button>
+      <Button href="/contact/?topic=self-hosted-licence">Talk to us</Button>
       <Button href="/pricing/#self-hosted" variant="secondary">See pricing</Button>
     </div>
   </Section>
