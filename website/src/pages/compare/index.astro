@@ -12,6 +12,7 @@ import {
 } from "../../marketing/data/benchmarks.mjs";
 import { COMPETITORS, formatDate, loadProduct } from "../../marketing/data/compare.mjs";
 import { editorialFor, isMeasuredCompetitor } from "../../marketing/data/compare-editorial.mjs";
+import { formatMoney, PLANS } from "../../marketing/data/pricing.mjs";
 import ClosingCta from "../../marketing/home/ClosingCta.astro";
 import MarketingLayout from "../../marketing/layouts/MarketingLayout.astro";
 import { breadcrumbSchema, webPageSchema } from "../../marketing/lib/seo.mjs";
@@ -22,14 +23,24 @@ const benchmarks = loadBenchmarks();
 const ingestResult = findResult(benchmarks, "ingest-rate");
 const cetraIngest = ingestResult.values.cetra?.value ?? 0;
 
+const starterPlan = PLANS.find((p) => p.id === "starter");
+if (!starterPlan) throw new Error("Compare hub: missing starter plan");
+const starterMonthly = formatMoney(starterPlan.priceMonthly);
+
 const rows = COMPETITORS.map((slug) => {
   const product = loadProduct(slug);
   const editorial = editorialFor(slug);
   const measured = isMeasuredCompetitor(slug);
   const themIngest = measured ? ingestResult.values[slug]?.value : undefined;
   const ingestRatio = themIngest ? formatRatio(cetraIngest / themIngest) : null;
-  return { product, editorial, measured, ingestRatio };
+  return { product, editorial, measured, themIngest, ingestRatio };
 });
+
+const measuredIngests = rows
+  .map((r) => r.themIngest)
+  .filter((v): v is number => typeof v === "number" && v > 0);
+const minIngestMultiple = Math.round(cetraIngest / Math.max(...measuredIngests));
+const maxIngestMultiple = Math.round(cetraIngest / Math.min(...measuredIngests));
 
 const description =
   "Compare cetra with Langfuse, Arize Phoenix, LangSmith, Braintrust, Helicone, Opik, LangWatch, Laminar and MLflow on benchmarks, stack, SQL and pricing.";
@@ -66,6 +77,23 @@ const jsonLd = [
   </Section>
 
   <Section tone="ink" divider labelledby="compare-matrix-title">
+    <div class="short-version">
+      <p class="eyebrow">The short version</p>
+      <p class="short-version-copy">
+        Most LLM observability tools either lock you into a steep cloud bill, charge per seat as
+        your team grows, or ask you to run seven or eight separate services just to self-host.{" "}
+        <strong>cetra is one small program you can run on a single machine for free</strong>—or use
+        in our cloud starting at {starterMonthly}/month with unlimited seats, at least twice the
+        free tier of most alternatives, and pricing that stays 2× to 8× cheaper at scale. On the
+        same hardware, it handles{" "}
+        <strong>
+          {minIngestMultiple}× to {maxIngestMultiple}× more traffic
+        </strong>{" "}
+        using a fraction of the memory and disk space, and it plugs into standard OpenTelemetry so
+        you can switch without rewriting your code.
+      </p>
+    </div>
+
     <SectionHeading
       eyebrow="Overview"
       title="At a glance"
@@ -174,6 +202,25 @@ const jsonLd = [
 <style>
   .hero-actions {
     margin-top: var(--space-6);
+  }
+  .short-version {
+    margin-bottom: var(--space-8);
+    padding: var(--space-5) var(--space-6);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--accent);
+    background: var(--surface);
+  }
+  .short-version-copy {
+    margin-top: var(--space-2);
+    max-width: 74ch;
+    font-size: var(--text-md);
+    line-height: 1.65;
+    color: var(--fg-muted);
+  }
+  .short-version-copy strong {
+    color: var(--fg);
+    font-weight: 600;
   }
   .baseline {
     margin-top: var(--space-6);
