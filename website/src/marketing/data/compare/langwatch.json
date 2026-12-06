@@ -2,7 +2,7 @@
   "slug": "langwatch",
   "name": "LangWatch",
   "url": "https://langwatch.ai",
-  "checkedOn": "2026-11-20",
+  "checkedOn": "2026-12-05",
   "oneLine": "Platform for LLM and agent tracing, evaluations, agent simulations and an AI gateway; open core, self-hostable.",
   "facts": {
     "selfHostStack": {

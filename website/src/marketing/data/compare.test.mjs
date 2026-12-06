@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { findResult, loadBenchmarks } from "./benchmarks.mjs";
 import {
   COMPETITORS,
   formatDate,
@@ -200,4 +201,16 @@ test("a strength where the competitor is as good, or a small stack, is reported"
     "langfuse: selfHostStack is a strength only against 3 or more services",
     "langfuse: otel is not a strength: their status is yes too",
   ]);
+});
+
+test("measured competitors' stack counts match benchmarks.json services", () => {
+  const benchmarks = loadBenchmarks();
+  const services = findResult(benchmarks, "services");
+  for (const product of benchmarks.products) {
+    assert.equal(
+      loadProduct(product.id).stack.length,
+      services.values[product.id].value,
+      product.id,
+    );
+  }
 });

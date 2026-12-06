@@ -2,17 +2,17 @@
   "slug": "laminar",
   "name": "Laminar",
   "url": "https://laminar.sh",
-  "checkedOn": "2026-11-20",
+  "checkedOn": "2026-12-05",
   "oneLine": "Open-source agent observability platform: traces, evaluations, SQL access and LLM-based failure detection (Signals).",
   "facts": {
     "selfHostStack": {
-      "value": "Docker Compose: frontend, app server, PostgreSQL, ClickHouse, Quickwit. Helm adds RabbitMQ, Redis, a consumer",
+      "value": "7 containers: frontend, app server, PostgreSQL, ClickHouse, Quickwit, RabbitMQ and Valkey",
       "sources": [
         "https://laminar.sh/docs/hosting-options",
         "https://github.com/lmnr-ai/lmnr/blob/main/docker-compose.yml"
       ],
       "status": "yes",
-      "short": "5 services incl. ClickHouse"
+      "short": "7 containers incl. ClickHouse"
     },
     "selfHostLicence": {
       "value": "Apache 2.0. Signals, clusters, email and Slack alerts need an enterprise licence key when self-hosted",
@@ -117,7 +117,7 @@
       "short": "Claude Code plugin; 3 more"
     }
   },
-  "stack": ["Frontend", "App server", "PostgreSQL", "ClickHouse", "Quickwit"],
+  "stack": ["Frontend", "App server", "PostgreSQL", "ClickHouse", "Quickwit", "RabbitMQ", "Valkey"],
   "strengths": ["selfHostStack", "issueDetection", "onlineEvals"],
   "chooseThem": [
     "Failure signals written as plain-language instructions, with triggers, trace filters, sampling and alerts",

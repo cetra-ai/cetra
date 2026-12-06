@@ -2,7 +2,7 @@
   "slug": "helicone",
   "name": "Helicone",
   "url": "https://www.helicone.ai",
-  "checkedOn": "2026-11-20",
+  "checkedOn": "2026-12-05",
   "oneLine": "Open-source AI gateway and LLM observability platform that logs requests via proxy or async SDK.",
   "facts": {
     "selfHostStack": {
