@@ -17,7 +17,7 @@ fmt-check:
 # Lint (warnings are errors)
 lint:
     # `--all-targets` skips `test = false` targets (benchmarks, S3 probes); name them.
-    cargo clippy --workspace --all-targets --all-features --test ingest_bench --test trace_bench --test s3_chaos --test s3_probe --test cetra_bench -- -D warnings
+    cargo clippy --workspace --all-targets --all-features --test ingest_bench --test trace_bench --test s3_chaos --test s3_probe -- -D warnings
 
 # The ignored tests that `just test` runs too, as a nextest filterset: the storage crash harness
 # (each crash test re-runs its own test binary as the child it kills).
