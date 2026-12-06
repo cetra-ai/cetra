@@ -92,6 +92,15 @@ export const FOOTER: FooterColumn[] = [
     ],
   },
   {
+    title: "Solutions",
+    links: [
+      { label: "Coding agents", href: "/coding-agents/", route: "/coding-agents/" },
+      { label: "OpenTelemetry", href: "/opentelemetry/", route: "/opentelemetry/" },
+      { label: "LLM evaluation", href: "/llm-evaluation/", route: "/llm-evaluation/" },
+      { label: "MCP server", href: "/mcp-server/", route: "/mcp-server/" },
+    ],
+  },
+  {
     title: "Developers",
     links: [
       { label: "Docs", href: DOCS_URL },

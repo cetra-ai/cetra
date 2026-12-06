@@ -144,6 +144,34 @@ const CARDS = [
     tagline: post.ogTagline,
     domain: `cetra.sh/blog/${post.slug}`,
   })),
+  {
+    file: "public/og/solution-coding-agents.png",
+    eyebrow: "SOLUTION · CODING AGENTS",
+    title: "Coding-agent cost & trace tracking.",
+    tagline: "Track Claude Code, Codex CLI, Gemini CLI and Copilot spend across your team.",
+    domain: "cetra.sh/coding-agents",
+  },
+  {
+    file: "public/og/solution-opentelemetry.png",
+    eyebrow: "SOLUTION · OPENTELEMETRY",
+    title: "OpenTelemetry-native LLM tracing.",
+    tagline: "OTLP over HTTP & gRPC. GenAI, OpenInference and OpenLLMetry with zero lock-in.",
+    domain: "cetra.sh/opentelemetry",
+  },
+  {
+    file: "public/og/solution-llm-evaluation.png",
+    eyebrow: "SOLUTION · EVALUATION",
+    title: "Online LLM judges & experiments.",
+    tagline: "Score live traffic with spend caps, cluster issues, test prompts and gate CI.",
+    domain: "cetra.sh/llm-evaluation",
+  },
+  {
+    file: "public/og/solution-mcp-server.png",
+    eyebrow: "SOLUTION · MCP SERVER",
+    title: "Debug production traces over MCP.",
+    tagline: "Read-only Streamable HTTP MCP with SQL, trace search and issues for coding agents.",
+    domain: "cetra.sh/mcp-server",
+  },
 ];
 
 function escapeHtml(text) {

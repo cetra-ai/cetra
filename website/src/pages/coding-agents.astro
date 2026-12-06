@@ -1,0 +1,347 @@
+---
+import { Code } from "astro:components";
+import CompareFaq from "../marketing/compare/CompareFaq.astro";
+import Button from "../marketing/components/Button.astro";
+import Card from "../marketing/components/Card.astro";
+import CopyCommand from "../marketing/components/CopyCommand.astro";
+import Section from "../marketing/components/Section.astro";
+import SectionHeading from "../marketing/components/SectionHeading.astro";
+import { findResult, formatEntry, loadBenchmarks } from "../marketing/data/benchmarks.mjs";
+import { loadIntegrations } from "../marketing/data/integrations.mjs";
+import ClosingCta from "../marketing/home/ClosingCta.astro";
+import MarketingLayout from "../marketing/layouts/MarketingLayout.astro";
+import { breadcrumbSchema, faqPageSchema, webPageSchema } from "../marketing/lib/seo.mjs";
+import { signupUrl } from "../marketing/site";
+
+const benchmarks = loadBenchmarks();
+const idleRam = formatEntry(findResult(benchmarks, "idle-memory").values.cetra, "MiB");
+
+const SETUP_COMMANDS = [
+  { label: "Claude Code", command: "cetra agents setup claude-code" },
+  { label: "Codex CLI", command: "cetra agents setup codex" },
+  { label: "Gemini CLI", command: "cetra agents setup gemini-cli" },
+  { label: "GitHub Copilot", command: "cetra agents setup copilot" },
+] as const;
+
+const CLI_AGENTS = [
+  "claude-code",
+  "codex",
+  "gemini-cli",
+  "copilot",
+  "qwen-code",
+  "pi",
+  "openclaw",
+  "opencode",
+  "goose",
+  "oh-my-pi",
+] as const;
+
+const featuredAgents = loadIntegrations().filter((item) => item.group === "Coding agents");
+const extraAgents = [
+  {
+    title: "Augment Code",
+    description: "Auggie CLI OpenTelemetry extension variables and message content controls.",
+    href: "/docs/integrations/augment-code/",
+  },
+  {
+    title: "Devin SDK",
+    description: "Session turns, model requests and tool spans via @cognition-ai/sdk/tracing.",
+    href: "/docs/integrations/devin-sdk/",
+  },
+  {
+    title: "Omnigent",
+    description: "Turn and tool spans across Claude Code, Codex and Pi runtimes.",
+    href: "/docs/integrations/omnigent/",
+  },
+] as const;
+
+const allCodingAgents = [...featuredAgents, ...extraAgents];
+
+const SQL_SNIPPET = `SELECT
+  metadata['coding_agent'] AS agent,
+  metadata['repository'] AS repository,
+  count(DISTINCT trace_id) AS turns,
+  sum(input_tokens) AS input_tokens,
+  sum(cache_read_tokens) AS cache_read_tokens,
+  round(sum(cost_total), 2) AS api_equiv_usd
+FROM spans
+WHERE span_kind = 'llm'
+  AND metadata['coding_agent'] IS NOT NULL
+  AND start_time > now() - INTERVAL '7 days'
+GROUP BY agent, repository
+ORDER BY api_equiv_usd DESC
+LIMIT 25;`;
+
+const FAQS = [
+  {
+    question: "How does API-equivalent token pricing work with seat subscriptions?",
+    answerText:
+      "When engineers run Claude Code on a Max seat, Codex under a ChatGPT plan or GitHub Copilot with seat multipliers, vendors do not bill per token directly. cetra prices each llm span from its catalog of 3,200+ models (or your custom organization rates) into cost_total so you can compare model mixes, measure prompt-cache hit rates and catch runaway tool loops.",
+  },
+  {
+    question: "How do we keep source code and prompts off third-party servers?",
+    answerText:
+      "You can combine two controls: pass --no-content to cetra agents setup so prompt text and tool payloads never leave developer laptops while tokens, cost_total, repository and branch still report, or run the single MIT Rust binary inside your own VPC so full transcripts stay on your server.",
+  },
+  {
+    question: "How does one-command setup work across 10 coding agents?",
+    answerText:
+      "Run cetra login once, export CETRA_INGEST_KEY, and run cetra agents setup <agent>. The CLI writes the agent's hooks, extension or OTLP configuration (0600 credentials in agents.toml), reads git user.email for attribution, supports --print for dry runs and reverses cleanly with cetra agents remove <agent>.",
+  },
+] as const;
+
+const title = "Coding agent observability";
+const description =
+  "Track Claude Code, Codex CLI, Gemini CLI and GitHub Copilot spend, tool calls and sessions across your team in one MIT Rust binary or cetra Cloud.";
+const jsonLd = [
+  webPageSchema({ name: `${title} · cetra`, description, path: "/coding-agents/" }),
+  breadcrumbSchema([
+    { name: "Home", path: "/" },
+    { name: "Coding agents", path: "/coding-agents/" },
+  ]),
+  faqPageSchema(FAQS),
+];
+---
+
+<MarketingLayout
+  title={title}
+  description={description}
+  route="/coding-agents/"
+  ogImage="/og/solution-coding-agents.png"
+  ogAlt="cetra coding agent observability: track Claude Code, Codex CLI, Gemini CLI and Copilot spend across your team."
+  jsonLd={jsonLd}
+>
+  <div class="hero-wrap">
+    <Section tone="ink" pad="md" labelledby="ca-hero-title">
+      <div class="hero-grid">
+        <div>
+          <SectionHeading
+            level={1}
+            eyebrow="Solution · Coding agents"
+            title="Track coding-agent spend and tool calls across your team."
+            id="ca-hero-title"
+            lede="Instrument 10 coding agents with one CLI command, query API-equivalent spend by repository and branch in SQL, and alert on runaway loops without leaking source code."
+          />
+          <div class="actions hero-actions">
+            <Button href={signupUrl("solution-coding-agents")} external>Start free</Button>
+            <Button href="/docs/integrations/claude-code/" variant="secondary">
+              Claude Code guide
+            </Button>
+          </div>
+        </div>
+        <div class="hero-setup">
+          <CopyCommand
+            id="ca-setup"
+            commands={SETUP_COMMANDS}
+            note="Pass --url http://localhost:8080 for self-hosted servers."
+            noteHref="/docs/integrations/claude-code/"
+          />
+          <p class="cli-note muted">
+            After <code>cetra login</code> and <code>export CETRA_INGEST_KEY=sk-cetra-…</code>.
+          </p>
+        </div>
+      </div>
+    </Section>
+  </div>
+
+  <Section tone="raised" pad="md" divider labelledby="ca-agents-title">
+    <SectionHeading
+      eyebrow="14 coding-agent docs"
+      title="10 agents in cetra agents setup, plus 4 more guides."
+      id="ca-agents-title"
+      lede="Wire hooks, plugins and OTLP telemetry in one CLI command, or connect any OpenTelemetry-capable coding harness."
+    />
+    <ul class="slug-strip" role="list" aria-label="10 agents supported by cetra agents setup">
+      {CLI_AGENTS.map((slug) => <li class="slug-pill">{slug}</li>)}
+    </ul>
+    <div class="cards cards--three agent-grid">
+      {
+        allCodingAgents.map((agent) => (
+          <Card title={agent.title} href={agent.href}>
+            <p>{agent.description}</p>
+          </Card>
+        ))
+      }
+    </div>
+  </Section>
+
+  <Section tone="ink" pad="md" divider labelledby="ca-sql-title">
+    <SectionHeading
+      eyebrow="Team visibility & SQL"
+      title="Query spend, cache hit rate and tool loops in SQL."
+      id="ca-sql-title"
+      lede="Every turn lands in the standard traces and spans tables with metadata['coding_agent'], metadata['repository'] and cost_total."
+    />
+    <div class="cards cards--three">
+      <Card title="Per-engineer & per-repo spend" href="/docs/tracing/dashboards/">
+        <p>
+          Break down API-equivalent <code>cost_total</code> by <code>user_id</code>,{" "}
+          <code>metadata['coding_agent']</code>, <code>metadata['repository']</code> and{" "}
+          <code>metadata['branch']</code> in the built-in Coding agents dashboard or SQL console.
+        </p>
+      </Card>
+      <Card title="Tool-call & session trees" href="/docs/tracing/inspecting-traces/">
+        <p>
+          Inspect nested <code>agent</code>, <code>llm</code> and <code>tool</code> spans grouped by{" "}
+          <code>session_id</code>, and verify <code>cache_read_tokens</code> against inclusive{" "}
+          <code>input_tokens</code>.
+        </p>
+      </Card>
+      <Card title="Spend-window alerts" href="/docs/platform/alerts/">
+        <p>
+          Send Slack, signed webhook or email alerts when rolling 1m to 24h <code>cost</code> or{" "}
+          <code>error_rate</code> thresholds breach on <code>metadata['coding_agent'] != ''</code>.
+        </p>
+      </Card>
+    </div>
+
+    <div class="code-card">
+      <div class="code-bar">
+        <span class="code-caption">SQL analytics · API-equivalent spend by agent and repository (last 7 days)</span>
+      </div>
+      <div class="code">
+        <Code code={SQL_SNIPPET} lang="sql" theme="css-variables" />
+      </div>
+    </div>
+  </Section>
+
+  <Section tone="teal" pad="md" divider labelledby="ca-privacy-title">
+    <div class="callout">
+      <SectionHeading
+        eyebrow="Self-hosted privacy"
+        title="Keep source code inside your own infrastructure."
+        id="ca-privacy-title"
+        lede={`Run one MIT Rust binary (${idleRam} idle RAM) inside your VPC so prompts and tool diffs never leave your network—or pass --no-content to send only token counts and cost_total.`}
+      />
+      <div class="actions">
+        <Button href="/self-hosting/">Self-host cetra</Button>
+        <Button
+          href="/blog/tracking-coding-agent-spend-across-engineering-teams/"
+          variant="secondary"
+        >
+          Read team spend guide
+        </Button>
+      </div>
+    </div>
+  </Section>
+
+  <CompareFaq
+    tone="raised"
+    id="ca-faq-title"
+    eyebrow="Questions"
+    title="Questions about coding-agent tracking"
+    faqs={FAQS}
+  />
+
+  <ClosingCta ref="solution-coding-agents-bottom" />
+</MarketingLayout>
+
+<style>
+  .hero-wrap :global(.section) {
+    background:
+      radial-gradient(55% 85% at 80% 10%, rgb(45 212 191 / 0.08), transparent 72%),
+      var(--band-bg);
+  }
+  .hero-grid {
+    display: grid;
+    gap: var(--space-7);
+    align-items: center;
+  }
+  @media (min-width: 960px) {
+    .hero-grid {
+      grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
+    }
+  }
+  .hero-actions {
+    margin-top: var(--space-6);
+  }
+  .hero-setup {
+    min-width: 0;
+  }
+  .cli-note {
+    margin-top: var(--space-2);
+    font-size: var(--text-xs);
+  }
+  .slug-strip {
+    list-style: none;
+    margin: var(--space-6) 0 0;
+    padding: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+  .slug-pill {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--accent);
+    background: var(--c-ink);
+    border: 1px solid var(--line-strong);
+    border-radius: 999px;
+    padding: 0.25rem 0.7rem;
+  }
+  .cards {
+    display: grid;
+    gap: var(--space-4);
+    margin-top: var(--space-6);
+  }
+  .cards--three {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .agent-grid {
+    margin-top: var(--space-5);
+  }
+  .code-card {
+    margin-top: var(--space-6);
+    background: var(--c-ink-0);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow-panel);
+    overflow: hidden;
+  }
+  .code-bar {
+    padding: 0.55rem var(--space-4);
+    background: var(--c-ink-2);
+    border-bottom: 1px solid var(--line);
+  }
+  .code-caption {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--fg-muted);
+  }
+  .code {
+    padding: var(--space-4);
+    overflow-x: auto;
+    font-size: var(--text-sm);
+    line-height: 1.65;
+    --astro-code-foreground: var(--c-paper);
+    --astro-code-background: transparent;
+    --astro-code-token-keyword: var(--c-teal-light);
+    --astro-code-token-string: var(--c-code-string);
+    --astro-code-token-string-expression: var(--c-code-string);
+    --astro-code-token-constant: var(--c-code-constant);
+    --astro-code-token-function: var(--c-code-function);
+    --astro-code-token-parameter: var(--c-stone-300);
+    --astro-code-token-punctuation: var(--c-stone-400);
+    --astro-code-token-comment: var(--c-stone-400);
+    --astro-code-token-link: var(--c-teal-light);
+  }
+  .code :global(pre) {
+    margin: 0;
+    font-family: var(--font-mono);
+    white-space: pre;
+  }
+  .callout {
+    display: grid;
+    gap: var(--space-5);
+  }
+  @media (max-width: 960px) {
+    .cards--three {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (max-width: 640px) {
+    .cards--three {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>

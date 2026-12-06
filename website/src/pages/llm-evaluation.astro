@@ -1,0 +1,195 @@
+---
+import CompareFaq from "../marketing/compare/CompareFaq.astro";
+import Button from "../marketing/components/Button.astro";
+import Card from "../marketing/components/Card.astro";
+import Section from "../marketing/components/Section.astro";
+import SectionHeading from "../marketing/components/SectionHeading.astro";
+import ClosingCta from "../marketing/home/ClosingCta.astro";
+import MarketingLayout from "../marketing/layouts/MarketingLayout.astro";
+import { breadcrumbSchema, faqPageSchema, webPageSchema } from "../marketing/lib/seo.mjs";
+import { signupUrl } from "../marketing/site";
+
+const FAQS = [
+  {
+    question: "How do online rules prevent runaway LLM judge spend?",
+    answerText:
+      "Every online rule supports deterministic trace/span sampling (0–100%), Filter DSL targeting and an optional daily or monthly budget_usd cap. When spend reaches the cap, the rule pauses automatically and resumes on the next UTC day or month rollover—and internal cetra-eval, cetra-playground and cetra-assistant traces are always excluded.",
+  },
+  {
+    question: "Can we run automated checks without calling an LLM judge?",
+    answerText:
+      "Yes. Six deterministic checks run in-process with zero network calls: exact_match, contains, regex, json_valid, json_schema (Draft 2020-12) and levenshtein similarity. You can also connect signed HMAC-SHA256 webhook evaluators for domain validators.",
+  },
+  {
+    question: "How do production failures become regression tests in CI?",
+    answerText:
+      "Export up to 100 occurrence traces straight from any triaged Issue (or Traces) into an immutable dataset version, iterate on variants in the 4-column Playground, and run cetra.evaluate() or TypeScript evaluate() against the pinned dataset version with result.assert_min() in CI.",
+  },
+] as const;
+
+const title = "LLM evaluation and online judges";
+const description =
+  "Score live LLM traffic with budgeted judges and deterministic checks, cluster recurring issues, manage versioned prompts and run dataset experiments.";
+const jsonLd = [
+  webPageSchema({ name: `${title} · cetra`, description, path: "/llm-evaluation/" }),
+  breadcrumbSchema([
+    { name: "Home", path: "/" },
+    { name: "LLM evaluation", path: "/llm-evaluation/" },
+  ]),
+  faqPageSchema(FAQS),
+];
+---
+
+<MarketingLayout
+  title={title}
+  description={description}
+  route="/llm-evaluation/"
+  ogImage="/og/solution-llm-evaluation.png"
+  ogAlt="cetra LLM evaluation: online judges with USD spend caps, issue clustering, prompt versions and experiments."
+  jsonLd={jsonLd}
+>
+  <div class="hero-wrap">
+    <Section tone="ink" pad="md" labelledby="eval-hero-title">
+      <SectionHeading
+        level={1}
+        eyebrow="Solution · LLM evaluation"
+        title="Score live LLM traffic. Ship prompt changes with proof."
+        id="eval-hero-title"
+        lede="Connect online rules with USD spend caps, automatic issue clustering and human annotation queues directly to versioned prompts and SDK evaluate() experiments."
+      />
+      <div class="actions hero-actions">
+        <Button href={signupUrl("solution-llm-evaluation")} external>Start free</Button>
+        <Button href="/docs/evaluation/" variant="secondary">Evaluation overview</Button>
+      </div>
+    </Section>
+  </div>
+
+  <Section tone="raised" pad="md" divider labelledby="eval-loop-title">
+    <SectionHeading
+      eyebrow="Closed quality loop"
+      title="Six building blocks from production traffic to CI gates."
+      id="eval-loop-title"
+      lede="Collect quality signals automatically, curate real failures into immutable datasets, and verify every prompt or model change before updating your production label."
+    />
+    <div class="cards cards--three">
+      <Card title="Online rules with sampling & USD caps" href="/docs/evaluation/online-evaluation-and-issues/">
+        <p>
+          Attach evaluators to live <code>traces</code> or <code>spans</code> with Filter DSL
+          conditions, deterministic <code>sample_rate</code>, daily or monthly{" "}
+          <code>budget_usd</code> limits and up to 30-day historical backfills.
+        </p>
+      </Card>
+      <Card title="Deterministic checks & MiniJinja judges" href="/docs/evaluation/evaluators/">
+        <p>
+          Combine six zero-cost in-process checks (<code>json_schema</code>, <code>regex</code>,{" "}
+          <code>levenshtein</code>, <code>contains</code>, <code>exact_match</code>,{" "}
+          <code>json_valid</code>), MiniJinja LLM judges with rationale and signed webhooks.
+        </p>
+      </Card>
+      <Card title="Error fingerprinting & topic clustering" href="/docs/evaluation/online-evaluation-and-issues/">
+        <p>
+          Group error spans deterministically at zero LLM cost, or cluster bad scores, negative user
+          feedback and topics into triaged issues with automatic regression reopening.
+        </p>
+      </Card>
+      <Card title="Annotation queues with reviewer leases" href="/docs/evaluation/scores-and-annotation/">
+        <p>
+          Queue traces from search filters or issues for team review with ordered score definitions
+          and automatic 5-minute item leases so teammates never duplicate work.
+        </p>
+      </Card>
+      <Card title="Versioned prompts & 4-model Playground" href="/docs/evaluation/prompts-and-playground/">
+        <p>
+          Store immutable prompt versions with protected <code>production</code> labels, 60-second
+          cached SDK resolution with fallbacks, and side-by-side 4-column model comparison.
+        </p>
+      </Card>
+      <Card title="Versioned datasets & SDK evaluate()" href="/docs/evaluation/datasets-and-experiments/">
+        <p>
+          Pin immutable dataset versions from issues or CSV/JSONL imports, run Python or TypeScript{" "}
+          <code>evaluate()</code> experiments and compare regressions against your baseline.
+        </p>
+      </Card>
+    </div>
+  </Section>
+
+  <Section tone="ink" pad="md" divider labelledby="eval-freedom-title">
+    <SectionHeading
+      eyebrow="MIT self-hosted & Cloud"
+      title="Budgeted judges and alerts without commercial feature gates."
+      id="eval-freedom-title"
+      lede="Self-hosted cetra includes online rules, deterministic checks, MiniJinja LLM judges, signed webhooks and Slack/email alerts in the MIT binary."
+    />
+    <div class="cards cards--two">
+      <Card title="Arize Phoenix" href="/compare/phoenix/">
+        <p>
+          Dataset evaluators run in Phoenix, while continuous online evaluation and monitors are
+          documented under Arize AX—a separate commercial product—and self-hosted Phoenix uses
+          Elastic License 2.0.
+        </p>
+      </Card>
+      <Card title="Helicone" href="/compare/helicone/">
+        <p>
+          Focuses on gateway logging: Helicone docs state it does not run evaluations itself and
+          deprecated its Experiments feature, leaving scoring to external scripts.
+        </p>
+      </Card>
+      <Card title="Laminar" href="/compare/laminar/">
+        <p>
+          Laminar Signals, clustering and email/Slack alerts require an enterprise licence key when
+          self-hosted; cetra ships online rules, clustering and alerts in the MIT core.
+        </p>
+      </Card>
+      <Card title="cetra evaluation stack" href="/docs/evaluation/">
+        <p>
+          Every evaluator trace records to <code>cetra-eval</code> for cost transparency, online
+          judges enforce hard <code>budget_usd</code> caps, and self-hosting has zero limits on rules
+          or queues.
+        </p>
+      </Card>
+    </div>
+  </Section>
+
+  <CompareFaq
+    tone="raised"
+    id="eval-faq-title"
+    eyebrow="Questions"
+    title="Questions about LLM evaluation"
+    faqs={FAQS}
+  />
+
+  <ClosingCta ref="solution-llm-evaluation-bottom" />
+</MarketingLayout>
+
+<style>
+  .hero-wrap :global(.section) {
+    background:
+      radial-gradient(55% 85% at 78% 12%, rgb(45 212 191 / 0.08), transparent 72%),
+      var(--band-bg);
+  }
+  .hero-actions {
+    margin-top: var(--space-6);
+  }
+  .cards {
+    display: grid;
+    gap: var(--space-4);
+    margin-top: var(--space-6);
+  }
+  .cards--three {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .cards--two {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  @media (max-width: 960px) {
+    .cards--three {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (max-width: 640px) {
+    .cards--three,
+    .cards--two {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>

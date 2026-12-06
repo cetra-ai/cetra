@@ -49,7 +49,7 @@ const columns = FOOTER.map((column) => ({
   }
   .grid {
     display: grid;
-    grid-template-columns: 1.4fr repeat(3, 1fr);
+    grid-template-columns: 1.4fr repeat(4, 1fr);
     gap: var(--space-6);
   }
   .brand {
@@ -89,7 +89,7 @@ const columns = FOOTER.map((column) => ({
   .legal a {
     color: var(--fg-muted);
   }
-  @media (max-width: 859px) {
+  @media (max-width: 960px) {
     .grid {
       grid-template-columns: repeat(2, 1fr);
     }
