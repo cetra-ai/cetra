@@ -1,5 +1,7 @@
 # `cetra-format` & `cetra-storage` — Complete S3 & Local NVMe Benchmark Report (`M1`–`M7`)
 
+> **Note:** This is a point-in-time snapshot (`2026-12-05`, commit `2c03cb5`); the current format benchmark harness lives at [`tools/bench/format/`](../../tools/bench/format/README.md).
+
 - **Date:** 2026-12-05
 - **Branch / Commit:** `perf/s3-format-opt` @ `2c03cb5` (49 linear commits on top of PR #349 `eb8cbdc`, covering Phase 1 `M1`–`M4b` + Phase 2 `M5`–`M7`)
 - **Benchmark Host (`big-server-vm`):** Linux `x86_64`, Intel Core i7-8700 (6C/12T), 94 GiB RAM, `--release` (`STATAM_BENCH_SCALE=full`, `frame16` default pack posting mode)

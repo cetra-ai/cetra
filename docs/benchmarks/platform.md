@@ -2,8 +2,7 @@
 
 **Date:** 2026-12-02  
 **Machine:** `big-server-vm` (`Intel Core i7-8700 @ 3.20 GHz`, 6C/12T, 94.3 GiB RAM, `vda` virtio SSD, Linux x86_64)  
-**Cetra Build:** `4bcb79d` (PR #329 `perf/traces-l0-visibility` on top of PR #327 pure-Rust LZ4, PR #319 ingest pipeline Rounds 1–10, `V11 frame16`, and `D1–D4` dashboard vectorization; `--release`, `lto = "thin"`, `codegen-units = 1`, full L0 trigram blooms preserved bit-exact)  
-**Interactive Dashboard:** [benchmark-report-v11.html](./benchmark-report-v11.html)
+**Cetra Build:** `4bcb79d` (PR #329 `perf/traces-l0-visibility` on top of PR #327 pure-Rust LZ4, PR #319 ingest pipeline Rounds 1–10, `V11 frame16`, and `D1–D4` dashboard vectorization; `--release`, `lto = "thin"`, `codegen-units = 1`, full L0 trigram blooms preserved bit-exact)
 
 > [!IMPORTANT]
 > **Headline Result (3× Repeated Equal-Runs Campaign, All 4 Platforms at Full 1M Spans):** Across three fresh, strictly equal benchmark suites on `big-server-vm` (3 repeated trials per platform per suite, identical `fastgen` 600 s sustained holds, identical 1,000,000-span `oasst2` settled snapshots — including **Phoenix PG17 at full 1,000,106 spans**):
