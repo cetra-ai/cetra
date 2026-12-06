@@ -9,6 +9,7 @@ import {
 
 const TOAST_DURATION_MS = 5000;
 const SWITCH_FALLBACK_MS = 900;
+const POSTER_FALLBACK_MS = 6000;
 /** Share of the preview that must be on screen before a phone loads it. */
 const BOOT_RATIO_PHONE = 0.4;
 
@@ -57,6 +58,14 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
   let toastTimer: number | null = null;
   let toastPaused = false;
   let switchTimer: number | null = null;
+  let fallbackTimer: number | null = null;
+
+  const clearFallbackTimer = () => {
+    if (fallbackTimer !== null) {
+      window.clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    }
+  };
 
   const clearSwitching = () => {
     if (switchTimer !== null) {
@@ -147,6 +156,11 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
     if (started || !iframe) return;
     started = true;
     iframe.src = buildEmbedSrc(origin, current.path);
+    if (posterImg) {
+      fallbackTimer = window.setTimeout(() => {
+        if (!ready) root.dataset.embedFallback = "true";
+      }, POSTER_FALLBACK_MS);
+    }
   };
 
   const stripEmbedParam = (href: unknown): string => {
@@ -186,6 +200,8 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
     }
 
     ready = true;
+    clearFallbackTimer();
+    delete root.dataset.embedFallback;
     root.dataset.embedReady = "true";
     clearSwitching();
     notifyVisible();

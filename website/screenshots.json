@@ -557,5 +557,127 @@
       "height": 780
     },
     "clip": "main"
+  },
+  {
+    "name": "embed-hero-support",
+    "path": "/acme/support-bot/traces/a000000000000000000000000000000b?mode=timeline&span=0000000b00000009&embed=1",
+    "waitFor": "Input / Output",
+    "theme": "dark",
+    "viewport": {
+      "width": 1152,
+      "height": 520
+    }
+  },
+  {
+    "name": "embed-showcase-trace-coding",
+    "path": "/acme/code-agent/traces/a0000000000000000000000000000004?mode=tree&span=0000000400000008&metrics=cost&focus=tree&collapse=000000040000000b&tab=scores&embed=1",
+    "waitFor": "Scores",
+    "theme": "dark",
+    "viewport": {
+      "width": 730,
+      "height": 540
+    }
+  },
+  {
+    "name": "embed-showcase-trace-voice",
+    "path": "/acme/voice-desk/traces/a000000000000000000000000000006e?mode=timeline&span=0000006e00000008&focus=tree&tab=chat&embed=1",
+    "waitFor": "Friday at 9:30 is free",
+    "theme": "dark",
+    "viewport": {
+      "width": 730,
+      "height": 540
+    }
+  },
+  {
+    "name": "embed-showcase-trace-support",
+    "path": "/acme/support-bot/sessions/sess-0142?focus=conversation&embed=1",
+    "waitFor": "Can I schedule it every week?",
+    "theme": "dark",
+    "viewport": {
+      "width": 730,
+      "height": 540
+    }
+  },
+  {
+    "name": "embed-showcase-explore-ask",
+    "path": "/acme/support-bot/embed/assistant?conversation=01900000-0000-7000-8000-000000570801&embed=1",
+    "waitFor": "Build a quality dashboard",
+    "theme": "dark",
+    "viewport": {
+      "width": 730,
+      "height": 540
+    }
+  },
+  {
+    "name": "embed-showcase-explore-sql",
+    "path": "/acme/support-bot/sql?range=7d&autorun=1&query=SELECT%0A++CASE+WHEN+release+%3D+%27v2.14%27+THEN+%27v2.14%27+ELSE+%27before+v2.14%27+END+AS+release%2C%0A++count%28*%29+AS+answers%2C%0A++round%28avg%28score%28%27correctness%27%29%29%2C+2%29+AS+correctness%2C%0A++round%28avg%28cost_total%29%2C+4%29+AS+cost_per_answer%0AFROM+traces%0AGROUP+BY+1%0AORDER+BY+1+DESC&embed=1",
+    "waitFor": "before v2.14",
+    "theme": "dark",
+    "viewport": {
+      "width": 730,
+      "height": 540
+    }
+  },
+  {
+    "name": "embed-showcase-explore-search",
+    "path": "/acme/support-bot/traces?range=7d&search=password&cols=name%2Cinput%2Coutput&embed=1",
+    "waitFor": "password",
+    "theme": "dark",
+    "viewport": {
+      "width": 730,
+      "height": 540
+    }
+  },
+  {
+    "name": "embed-showcase-issues",
+    "path": "/acme/support-bot/issues/01900000-0000-7000-8000-000000570105?embed=1",
+    "waitFor": "Answer contradicts its sources",
+    "theme": "dark",
+    "viewport": {
+      "width": 730,
+      "height": 540
+    }
+  },
+  {
+    "name": "embed-showcase-evaluate",
+    "path": "/acme/invoice-pipeline/experiments/compare?ids=01900000-0000-7000-8000-000000570931%2C01900000-0000-7000-8000-000000570932&only=changed&embed=1",
+    "waitFor": "vat_number",
+    "theme": "dark",
+    "viewport": {
+      "width": 730,
+      "height": 540
+    }
+  },
+  {
+    "name": "embed-showcase-prompts",
+    "path": "/acme/support-bot/playground?prompt=support-reply&version=2&compare=3&vars=%7B%22product%22%3A%22cetra%22%2C%22language%22%3A%22English%22%2C%22question%22%3A%22Can+I+schedule+it+every+week%3F%22%7D&autorun=1&layout=runs&verdicts=%5B%22-Misses+the+scheduling+question%22%2C%22%2BSays+what%27s+missing%2C+offers+the+workaround%22%5D&embed=1",
+    "waitFor": "can't schedule exports yet",
+    "waitAfter": "Misses the scheduling question",
+    "theme": "dark",
+    "viewport": {
+      "width": 1088,
+      "height": 540
+    }
+  },
+  {
+    "name": "embed-showcase-alert",
+    "path": "/acme/support-bot/alerts?embed=1",
+    "waitFor": "Error rate above 15%",
+    "theme": "dark",
+    "viewport": {
+      "width": 1088,
+      "height": 540
+    }
+  },
+  {
+    "name": "embed-cost-by-feature",
+    "path": "/acme/support-bot/dashboard/01900000-0000-7000-8000-000000570406?range=7d&widget=cost-by-feature&embed=1",
+    "waitFor": "Cost by feature",
+    "waitAfter": "%",
+    "theme": "dark",
+    "viewport": {
+      "width": 512,
+      "height": 296
+    }
   }
 ]

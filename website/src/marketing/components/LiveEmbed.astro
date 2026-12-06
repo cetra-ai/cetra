@@ -86,13 +86,9 @@ const styleVars = [
       </span>
     </div>
     <div class="embed-stage-wrap">
-      {
-        !poster && (
-          <div class="embed-loader" aria-hidden="true">
-            <span class="embed-pulse"></span>
-          </div>
-        )
-      }
+      <div class="embed-loader" aria-hidden="true">
+        <span class="embed-pulse"></span>
+      </div>
       <div class="embed-stage">
         {
           poster && (
@@ -160,6 +156,22 @@ const styleVars = [
   {
     serializedPosterMap && (
       <script type="application/json" data-embed-posters is:inline set:html={serializedPosterMap} />
+    )
+  }
+  {
+    poster && (
+      <noscript>
+        <style is:inline>
+          .live-embed .embed-poster {
+            opacity: 1 !important;
+            filter: none !important;
+            transform: none !important;
+          }
+          .live-embed .embed-loader {
+            display: none !important;
+          }
+        </style>
+      </noscript>
     )
   }
 </div>
@@ -320,7 +332,8 @@ const styleVars = [
       box-shadow: 0 0 0 8px rgb(45 212 191 / 0);
     }
   }
-  .live-embed[data-embed-ready="true"] .embed-loader {
+  .live-embed[data-embed-ready="true"] .embed-loader,
+  .live-embed[data-embed-fallback="true"] .embed-loader {
     opacity: 0;
     visibility: hidden;
   }
@@ -337,9 +350,21 @@ const styleVars = [
     height: 100%;
     object-fit: cover;
     object-position: top left;
-    transition: opacity 0.22s ease, visibility 0.22s ease;
+    opacity: 0.52;
+    filter: blur(2px) saturate(0.85);
+    transform: scale(1.005);
+    transition:
+      opacity 0.28s ease,
+      filter 0.28s ease,
+      transform 0.28s ease,
+      visibility 0.28s ease;
     pointer-events: none;
     z-index: 0;
+  }
+  .live-embed[data-embed-fallback="true"] .embed-poster {
+    opacity: 1;
+    filter: none;
+    transform: none;
   }
   .live-embed[data-embed-ready="true"] .embed-poster {
     opacity: 0;
@@ -356,7 +381,7 @@ const styleVars = [
     opacity: 0;
     visibility: hidden;
     pointer-events: none;
-    transition: opacity 0.22s ease;
+    transition: opacity 0.28s ease;
   }
   .live-embed[data-embed-ready="true"] .embed-iframe {
     opacity: 1;
