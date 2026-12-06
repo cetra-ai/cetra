@@ -67,7 +67,7 @@ const MCP_PRESETS = [
       { kind: "tool", text: "cetra · query_sql" },
       {
         kind: "out",
-        text: "SELECT name, quantile(0.95)(duration_ns / 1e6) AS p95_ms FROM spans WHERE span_kind = 'tool' AND start_time > now() - INTERVAL '6 hours' GROUP BY name ORDER BY p95_ms DESC LIMIT 3",
+        text: "SELECT name, round(approx_percentile_cont(duration_ms, 0.95), 0) AS p95_ms FROM spans WHERE span_kind = 'tool' AND start_time > now() - INTERVAL '6 hours' GROUP BY name ORDER BY p95_ms DESC LIMIT 3",
       },
       { kind: "out", text: "check_availability 1840 ms · lookup_caller 120 ms · book_slot 95 ms" },
       { kind: "tool", text: "cetra · get_trace" },

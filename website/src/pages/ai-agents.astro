@@ -95,8 +95,8 @@ const CETRA_OUTCOMES = [
 const SQL_SNIPPET = `SELECT
   metadata['feature'] AS feature,
   count(*) AS runs,
-  round(countIf(status = 'error') * 100.0 / count(*), 2) AS error_pct,
-  round(quantile(0.95)(duration_ns / 1e6), 0) AS p95_ms,
+  round(count(*) FILTER (WHERE status = 'error') * 100.0 / count(*), 2) AS error_pct,
+  round(approx_percentile_cont(duration_ms, 0.95), 0) AS p95_ms,
   round(sum(cost_total), 2) AS total_usd
 FROM traces
 WHERE start_time > now() - INTERVAL '7 days'

@@ -61,7 +61,7 @@ const MCP_PRESETS = [
       { kind: "tool", text: "cetra · query_sql" },
       {
         kind: "out",
-        text: "SELECT name, round(sum(total_cost), 2) AS usd, count(*) AS calls FROM spans WHERE start_time > now() - INTERVAL '4 hours' GROUP BY name ORDER BY usd DESC LIMIT 3",
+        text: "SELECT name, round(sum(cost_total), 2) AS usd, count(*) AS calls FROM spans WHERE start_time > now() - INTERVAL '4 hours' GROUP BY name ORDER BY usd DESC LIMIT 3",
       },
       { kind: "out", text: "extract-invoice $84.20 (14,120) · classify $6.10 · summarize $3.40" },
       { kind: "tool", text: "cetra · get_issue" },
@@ -84,7 +84,7 @@ const MCP_PRESETS = [
       { kind: "tool", text: "cetra · query_sql" },
       {
         kind: "out",
-        text: "SELECT name, quantile(0.95)(duration_ms) AS p95_ms FROM spans WHERE kind = 'tool' AND start_time > now() - INTERVAL '6 hours' GROUP BY name ORDER BY p95_ms DESC LIMIT 3",
+        text: "SELECT name, round(approx_percentile_cont(duration_ms, 0.95), 0) AS p95_ms FROM spans WHERE span_kind = 'tool' AND start_time > now() - INTERVAL '6 hours' GROUP BY name ORDER BY p95_ms DESC LIMIT 3",
       },
       { kind: "out", text: "check_availability 1840 ms · lookup_caller 120 ms · book_slot 95 ms" },
       { kind: "tool", text: "cetra · get_trace" },
