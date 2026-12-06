@@ -4,7 +4,7 @@ import {
   EMBED_NAVIGATE_EVENT,
   EMBED_READY_EVENT,
   EMBED_VISIBLE_EVENT,
-  resolveDemoOrigin,
+  resolveDemoBase,
 } from "../data/embeds.mjs";
 
 const TOAST_DURATION_MS = 5000;
@@ -110,7 +110,10 @@ function safePosterSrc(raw: unknown): string | null {
  * `cetra:embed-ready` and `cetra:embed-blocked`, and exposes `select()` for zero-reload switches.
  */
 export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHostHandle {
-  const origin = resolveDemoOrigin(window.location.href, root.dataset.demoOrigin || undefined);
+  const demoBase = resolveDemoBase(window.location.href, root.dataset.demoBase || undefined);
+  const origin = new URL(demoBase, window.location.href).origin;
+  const lite: boolean | "trace" =
+    root.dataset.embedLite === "trace" ? "trace" : root.dataset.embedLite === "true";
   const iframe = root.querySelector<HTMLIFrameElement>("[data-embed-iframe]");
   const labelEl = root.querySelector<HTMLElement>("[data-embed-label]");
   const captionEl = root.querySelector<HTMLElement>("[data-embed-caption]");
@@ -250,19 +253,26 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
     }
   };
 
-  const bootIframe = () => {
-    if (started || !iframe) return;
-    started = true;
-    bootObserver?.disconnect();
-    bootObserver = null;
-    activeBoots += 1;
-    iframe.src = buildEmbedSrc(origin, current.path);
+  const startFallbackTimer = () => {
+    clearFallbackTimer();
     fallbackTimer = window.setTimeout(() => {
       if (!ready) {
         if (posterImg) root.dataset.embedFallback = "true";
         markSettled();
       }
     }, POSTER_FALLBACK_MS);
+  };
+
+  const bootIframe = () => {
+    if (started || !iframe) return;
+    started = true;
+    bootObserver?.disconnect();
+    bootObserver = null;
+    activeBoots += 1;
+    const src = buildEmbedSrc(demoBase, current.path, { lite });
+    iframe.dataset.embedBootedSrc = src;
+    iframe.src = src;
+    startFallbackTimer();
   };
 
   const stripEmbedParam = (href: unknown): string => {
@@ -324,12 +334,30 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
     viewObserver.observe(root);
   }
 
-  // Eager hero embeds boot immediately on desktop; below-the-fold embeds queue 1-by-1 after the
-  // hero is ready (with scroll/click promotion so fast scrollers never wait). Phones and Save-Data
-  // stay strictly scroll-triggered.
+  // Eager hero embeds boot immediately on desktop (often already kicked off by LiveEmbed's inline
+  // script during HTML parse); below-the-fold embeds queue 1-by-1 after the hero is ready (with
+  // scroll/click promotion so fast scrollers never wait). Phones and Save-Data stay strictly
+  // scroll-triggered.
   const eager = root.dataset.embedEager === "true";
   const isPhone = window.matchMedia("(width < 768px)").matches;
-  if ("IntersectionObserver" in window && (isPhone || !eager)) {
+  const initialSrc = buildEmbedSrc(demoBase, current.path, { lite });
+  const bootedHref = iframe?.dataset.embedBootedSrc
+    ? new URL(iframe.dataset.embedBootedSrc, window.location.href).href
+    : null;
+  if (bootedHref === new URL(initialSrc, window.location.href).href) {
+    started = true;
+    if (root.dataset.embedReady === "true") {
+      ready = true;
+      settled = true;
+      delete root.dataset.embedFallback;
+      clearSwitching();
+      notifyVisible();
+      scheduleNextPreload();
+    } else {
+      activeBoots += 1;
+      startFallbackTimer();
+    }
+  } else if ("IntersectionObserver" in window && (isPhone || !eager)) {
     bootObserver = new IntersectionObserver(
       (entries) => {
         const shouldBoot = isPhone

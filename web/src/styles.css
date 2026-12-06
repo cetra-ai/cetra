@@ -976,6 +976,13 @@
   animation: detail-swap 150ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+/* Pre-rendered embed-trace HTML paints finished bars immediately; suppress mount entrance replay. */
+html[data-ssr="true"] .timeline-bar-enter,
+html[data-ssr="true"] .timeline-label-enter,
+html[data-ssr="true"] .detail-swap {
+  animation: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .skeleton {
     animation: skeleton-wait 300ms step-end;
@@ -1013,6 +1020,16 @@
 [data-fast] .page-in,
 [data-fast] .page-out {
   animation-duration: 100ms;
+}
+
+/* Marketing previews fade in over a sharp poster (or pre-rendered SSR HTML), so mount entrance
+   animations like bars growing from zero would visually clash with the finished chart/waterfall. */
+html[data-embed="true"] .timeline-bar-enter,
+html[data-embed="true"] .timeline-label-enter,
+html[data-embed="true"] .detail-swap,
+html[data-embed="true"] .trace-swap,
+html[data-embed="true"] .page-in {
+  animation: none;
 }
 
 /* Code colours come from the palette tokens, so every palette and theme styles code. */

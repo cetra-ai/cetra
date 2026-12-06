@@ -2,6 +2,7 @@
 import heroPoster from "../../assets/screenshots/embed-hero-support.png";
 import Button from "../components/Button.astro";
 import LiveEmbed from "../components/LiveEmbed.astro";
+import { HERO_EMBED_ROUTES } from "../data/embeds.mjs";
 import { formatUnits, PLANS } from "../data/pricing.mjs";
 import { panelsOf } from "../data/stories.mjs";
 import { signupUrl } from "../site";
@@ -48,6 +49,8 @@ if (!initialHero) throw new Error('Hero: missing "support" panel');
         poster={heroPoster}
         posterAlt={initialHero.alt}
         posterPriority={true}
+        lite="trace"
+        eagerPath={HERO_EMBED_ROUTES.support.path}
         ref="hero-embed"
       />
     </div>

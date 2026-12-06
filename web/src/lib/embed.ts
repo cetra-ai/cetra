@@ -32,12 +32,15 @@ export type EmbedChildMessage =
 export type EmbedFocus = "conversation" | "transcript" | "table" | "tree";
 
 /**
- * Compile-time guard: true only in `demo` builds and local dev/test runs (`MODE !== "server"`).
+ * Compile-time guard: true only in `demo`/`embed` builds and local dev/test runs (`MODE !== "server"`).
  * Statically `false` in `vite build` (`MODE === "production"`), so Vite dead-code-eliminates
  * embed-only branches from `web/dist/`.
  */
 export const EMBED_ALLOWED: boolean =
-  import.meta.env.MODE === "demo" || (import.meta.env.DEV && import.meta.env.MODE !== "server");
+  import.meta.env.MODE === "demo" ||
+  import.meta.env.MODE === "embed" ||
+  import.meta.env.MODE === "embed-trace" ||
+  (import.meta.env.DEV && import.meta.env.MODE !== "server");
 
 let latched: boolean | undefined;
 
@@ -48,6 +51,9 @@ let latched: boolean | undefined;
 export function isEmbedMode(): boolean {
   if (!EMBED_ALLOWED) {
     return false;
+  }
+  if (import.meta.env.MODE === "embed-trace") {
+    return true;
   }
   if (latched === undefined) {
     latched =

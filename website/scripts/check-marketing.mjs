@@ -341,10 +341,13 @@ function assetPath(href = "") {
   return href.replace(/[?#].*$/, "");
 }
 
-/** The routes of the built pages outside /docs/. Before launch "/" is the holding page and is left out. */
+/** The routes of the built pages outside /docs/ and /demo/. Before launch "/" is the holding page and is left out. */
 export function listedRoutes(distFiles, launched) {
   return [...distFiles]
-    .filter((file) => file.endsWith("/index.html") && !file.startsWith("/docs/"))
+    .filter(
+      (file) =>
+        file.endsWith("/index.html") && !file.startsWith("/docs/") && !file.startsWith("/demo/"),
+    )
     .map((file) => file.slice(0, -"index.html".length))
     .filter((route) => launched || route !== "/");
 }

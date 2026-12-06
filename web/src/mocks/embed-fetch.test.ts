@@ -1,6 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Schema } from "@/api/types";
 import { postEventStream, type StreamBlock } from "@/lib/event-stream";
+import {
+  canonicalShowcaseQueryKey,
+  type EmbedDashboardsSnapshot,
+  modelRankingWidgetBody,
+  SEVEN_DAYS_MS,
+} from "./embed-dashboard-snapshot";
 import { VOICE_AUDIO_TRACE_ID } from "./generated/story-voice";
+import { STORY_DASHBOARD_IDS, storyDashboards } from "./story-dashboards";
 
 const datasetSpies = vi.hoisted(() => ({
   calls: [] as string[],
@@ -158,6 +166,88 @@ describe("installEmbedFetch", () => {
     expect(voiceBody.trace.trace_id).toBe(VOICE_AUDIO_TRACE_ID);
 
     expect(datasetSpies.calls).toHaveLength(2);
+    expect(baseFetch).not.toHaveBeenCalled();
+  });
+
+  it("fast-paths precomputed 7d showcase dashboards and falls back cleanly for non-7d ranges", async () => {
+    const baseFetch = vi.fn<typeof fetch>();
+    const codingDashboard = storyDashboards().find(
+      (d) => d.id === STORY_DASHBOARD_IDS.codingAgents,
+    );
+    if (!codingDashboard) {
+      throw new Error("missing codingAgents showcase dashboard");
+    }
+
+    const from7d = new Date(FIXED_NOW - SEVEN_DAYS_MS).toISOString();
+    const to7d = new Date(FIXED_NOW).toISOString();
+    const rankingBody = modelRankingWidgetBody(from7d, to7d);
+    const rankingKey = canonicalShowcaseQueryKey("coding", rankingBody);
+    if (!rankingKey) {
+      throw new Error("missing canonical key for coding model ranking");
+    }
+
+    const precomputedRanking: Schema<"WidgetQueryResponse"> = {
+      shape: "total",
+      rows: [{ group: "claude-sonnet-4-5", other: false, values: [42.5] }],
+    };
+    const snapshot: EmbedDashboardsSnapshot = {
+      dashboards: {
+        [`coding:${STORY_DASHBOARD_IDS.codingAgents}`]: codingDashboard,
+      },
+      queries: {
+        [rankingKey]: precomputedRanking,
+      },
+      schema: { tables: [] } as unknown as Schema<"SchemaResponse">,
+      entitlements: {
+        limits: { data_access_days: 90 },
+      } as unknown as Schema<"OrgEntitlements">,
+    };
+
+    restoreFetch = installEmbedFetch({
+      now: FIXED_NOW,
+      baseFetch,
+      dashboardSnapshot: snapshot,
+    });
+
+    const dashRes = await fetch(
+      `/api/v1/projects/acme%2Fcode-agent/dashboards/${STORY_DASHBOARD_IDS.codingAgents}`,
+    );
+    expect(dashRes.status).toBe(200);
+    expect(((await dashRes.json()) as { id: string }).id).toBe(STORY_DASHBOARD_IDS.codingAgents);
+
+    const schemaRes = await fetch("/api/v1/projects/acme%2Fcode-agent/schema");
+    expect(schemaRes.status).toBe(200);
+
+    // Slightly shifted 7d anchor (like minuteAnchor()) still hits the snapshot without createDataset.
+    const shiftedTo = FIXED_NOW - 30_000;
+    const shiftedBody = modelRankingWidgetBody(
+      new Date(shiftedTo - SEVEN_DAYS_MS).toISOString(),
+      new Date(shiftedTo).toISOString(),
+    );
+    const query7dRes = await fetch("/api/v1/projects/acme%2Fcode-agent/dashboards/query", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(shiftedBody),
+    });
+    expect(query7dRes.status).toBe(200);
+    expect(await query7dRes.json()).toEqual(precomputedRanking);
+    expect(datasetSpies.calls).toEqual([]);
+
+    // Switching to a 24h range misses the 7d snapshot and falls back to the full mock without consuming body.
+    const query24hBody = modelRankingWidgetBody(
+      new Date(FIXED_NOW - 24 * 60 * 60 * 1000).toISOString(),
+      to7d,
+    );
+    const query24hRes = await fetch("/api/v1/projects/acme%2Fcode-agent/dashboards/query", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(query24hBody),
+    });
+    expect(query24hRes.status).toBe(200);
+    const body24h = (await query24hRes.json()) as { shape: string; rows: unknown[] };
+    expect(body24h.shape).toBe("total");
+    expect(body24h.rows.length).toBeGreaterThan(0);
+    expect(datasetSpies.calls).toHaveLength(1);
     expect(baseFetch).not.toHaveBeenCalled();
   });
 

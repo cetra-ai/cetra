@@ -1,10 +1,9 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { problemOf } from "@/api/problem";
 import { spanDetailQuery } from "@/api/queries";
 import type { Schema } from "@/api/types";
 import { useProject } from "@/components/shell/project-context";
-import { AnnotateTab } from "@/components/trace/annotate-tab";
 import { AttributesTab } from "@/components/trace/attributes-tab";
 import { ChatTab } from "@/components/trace/chat-tab";
 import { IoTab } from "@/components/trace/io-tab";
@@ -18,6 +17,10 @@ import { isEmbedMode } from "@/lib/embed";
 import { SPAN_TABS, type SpanTab } from "@/lib/search/traces";
 import { useDelayedFlag } from "@/lib/use-delayed-flag";
 import { STORAGE_PREFIX } from "@/product";
+
+const LazyAnnotateTab = lazy(async () => ({
+  default: (await import("@/components/trace/annotate-tab")).AnnotateTab,
+}));
 
 const TAB_KEY = `${STORAGE_PREFIX}span-tab`;
 
@@ -149,7 +152,9 @@ export function SpanDetail({
           </TabsContent>
           <TabsContent value="annotate" className="min-h-0 overflow-auto px-4 pb-4 pt-3">
             <div key={`${detail.span_id}:${tab}`} className="detail-swap">
-              <AnnotateTab traceId={traceId} spanId={spanId} />
+              <Suspense fallback={null}>
+                <LazyAnnotateTab traceId={traceId} spanId={spanId} />
+              </Suspense>
             </div>
           </TabsContent>
         </Tabs>

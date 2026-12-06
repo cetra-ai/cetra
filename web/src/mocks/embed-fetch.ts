@@ -1,3 +1,4 @@
+import type { EmbedDashboardsSnapshot } from "./embed-dashboard-snapshot";
 import { createEmbedDispatcherCore, type EmbedDispatch } from "./embed-fetch-core";
 
 export type { EmbedDispatch };
@@ -7,18 +8,26 @@ export type EmbedFetchOptions = {
   now?: number;
   /** Override base fetch implementation (primarily for tests). Defaults to `globalThis.fetch`. */
   baseFetch?: typeof fetch;
+  /** Precomputed showcase dashboard snapshot (defaults to `window.__CETRA_EMBED_DASHBOARDS__`). */
+  dashboardSnapshot?: EmbedDashboardsSnapshot;
 };
 
 /**
  * The demo.cetra.sh mock layer as one function:
  * - Fast-path for standalone showcase traces (`/api/auth/me`, project metadata, score definitions,
- *   showcase trace/span detail and scores) with zero background-trace generation and without
- *   eagerly importing the full MSW/fixture handler chunk.
+ *   showcase trace/span detail and scores) and precomputed showcase dashboards with zero
+ *   background-trace generation and without eagerly importing the full MSW/fixture handler chunk.
  * - Lazy full-mock fallback (code-split into `embed-fetch-full`) for aggregate/list/dashboard/SSE routes.
  */
-export function createEmbedDispatcher(now: number): EmbedDispatch {
-  return createEmbedDispatcherCore(now, () =>
-    import("./embed-fetch-full").then(({ createFullMockModules }) => createFullMockModules(now)),
+export function createEmbedDispatcher(
+  now: number,
+  dashboardSnapshot?: EmbedDashboardsSnapshot,
+): EmbedDispatch {
+  return createEmbedDispatcherCore(
+    now,
+    () =>
+      import("./embed-fetch-full").then(({ createFullMockModules }) => createFullMockModules(now)),
+    dashboardSnapshot,
   );
 }
 
@@ -30,7 +39,7 @@ export function createEmbedDispatcher(now: number): EmbedDispatch {
 export function installEmbedFetch(options?: EmbedFetchOptions): () => void {
   const originalFetch = options?.baseFetch ?? globalThis.fetch.bind(globalThis);
   const previousGlobalFetch = globalThis.fetch;
-  const dispatch = createEmbedDispatcher(options?.now ?? Date.now());
+  const dispatch = createEmbedDispatcher(options?.now ?? Date.now(), options?.dashboardSnapshot);
 
   globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const rawUrl =

@@ -107,6 +107,9 @@ export function readStoredTheme(): Theme {
 }
 
 export function systemPrefersDark(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return true;
+  }
   return window.matchMedia(COLOR_SCHEME_QUERY).matches;
 }
 

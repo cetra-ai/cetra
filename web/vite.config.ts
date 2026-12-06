@@ -52,45 +52,66 @@ function mockServiceWorker(mode: string): Plugin {
   };
 }
 
-export default defineConfig(({ mode }) => ({
-  plugins: [
-    mockServiceWorker(mode),
-    tanstackRouter({ target: "react", autoCodeSplitting: true }),
-    react(),
-    tailwindcss(),
-  ],
-  define: {
-    __CETRA_VERSION__: JSON.stringify(cetraVersion),
-  },
-  build: {
-    // The `demo` build (D-C-22) goes beside `dist/`, so it can never be the one the binary embeds.
-    outDir: mode === "demo" ? "dist-demo" : "dist",
-    // The UI's CSP (spec 12) has no `data:` source for fonts or scripts: every asset is a file.
-    assetsInlineLimit: 0,
-  },
-  resolve: {
-    alias: {
-      "@": fileURLToPath(new URL("./src", import.meta.url)),
+export default defineConfig(({ mode, isSsrBuild }) => {
+  const isEmbedBuild = mode === "embed" || mode === "embed-trace";
+  const isDemoOut = mode === "demo" || isEmbedBuild;
+  const embedEntry = mode === "embed-trace" ? "./embed-trace.html" : "./embed.html";
+  const embedAssetsDir = mode === "embed-trace" ? "embed-trace-assets" : "embed-assets";
+  return {
+    base: isDemoOut ? (process.env.CETRA_DEMO_BASE ?? "/") : "/",
+    plugins: [
+      ...(isEmbedBuild || isSsrBuild
+        ? []
+        : [mockServiceWorker(mode), tanstackRouter({ target: "react", autoCodeSplitting: true })]),
+      react(),
+      tailwindcss(),
+    ],
+    define: {
+      __CETRA_VERSION__: JSON.stringify(cetraVersion),
     },
-  },
-  server: {
-    fs: {
-      allow: [repoRoot],
+    build: {
+      // The `demo`, `embed`, and `embed-trace` builds (D-C-22) go into `dist-demo/`, never `dist/`.
+      // Building each embed entry in its own pass isolates it from the 50-route `index.html` graph
+      // so Hero traces load 1 JS file + 1 CSS file with zero waterfall.
+      outDir: isDemoOut ? "dist-demo" : "dist",
+      emptyOutDir: isSsrBuild ? true : !isEmbedBuild,
+      ...(isEmbedBuild && !isSsrBuild ? { assetsDir: embedAssetsDir } : {}),
+      // The UI's CSP (spec 12) has no `data:` source for fonts or scripts: every asset is a file.
+      assetsInlineLimit: 0,
+      ...(isEmbedBuild && !isSsrBuild
+        ? {
+            rollupOptions: {
+              input: {
+                [mode]: fileURLToPath(new URL(embedEntry, import.meta.url)),
+              },
+            },
+          }
+        : {}),
     },
-    ...(mode === "server"
-      ? {
-          proxy: {
-            "/api": "http://localhost:8080",
-            "/v1": "http://localhost:8080",
-          },
-        }
-      : {}),
-  },
-  test: {
-    environment: "jsdom",
-    setupFiles: ["./src/test/setup.ts"],
-    restoreMocks: true,
-    testTimeout: 15_000,
-    hookTimeout: 30_000,
-  },
-}));
+    resolve: {
+      alias: {
+        "@": fileURLToPath(new URL("./src", import.meta.url)),
+      },
+    },
+    server: {
+      fs: {
+        allow: [repoRoot],
+      },
+      ...(mode === "server"
+        ? {
+            proxy: {
+              "/api": "http://localhost:8080",
+              "/v1": "http://localhost:8080",
+            },
+          }
+        : {}),
+    },
+    test: {
+      environment: "jsdom",
+      setupFiles: ["./src/test/setup.ts"],
+      restoreMocks: true,
+      testTimeout: 15_000,
+      hookTimeout: 30_000,
+    },
+  };
+});

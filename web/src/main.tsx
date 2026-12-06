@@ -43,6 +43,14 @@ async function main(): Promise<void> {
     (import.meta.env.DEV && import.meta.env.MODE !== "server")
   ) {
     if (embed) {
+      document.documentElement.dataset.embed = "true";
+      const current = new URL(window.location.href);
+      const to = current.searchParams.get("to");
+      if (to?.startsWith("/") && !to.startsWith("//")) {
+        const target = new URL(to, window.location.origin);
+        target.searchParams.set("embed", "1");
+        window.history.replaceState(null, "", `${target.pathname}${target.search}${target.hash}`);
+      }
       const [{ installEmbedFetch }, { installEmbedBridge }] = await Promise.all([
         import("./mocks/embed-fetch"),
         import("./lib/embed-bridge"),
