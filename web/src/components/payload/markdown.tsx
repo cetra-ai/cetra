@@ -1,20 +1,61 @@
-import { isValidElement, type ReactNode } from "react";
+import { type ComponentProps, isValidElement, type ReactNode, useEffect, useState } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
-import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
 import { CopyButton } from "@/components/copy-button";
 import { cn } from "@/lib/cn";
 
+type RehypePlugin = NonNullable<ComponentProps<typeof ReactMarkdown>["rehypePlugins"]>[number];
+
+let loadedHighlight: RehypePlugin | null = null;
+let pendingHighlight: Promise<RehypePlugin> | null = null;
+
+function loadRehypeHighlight(): Promise<RehypePlugin> {
+  if (loadedHighlight) {
+    return Promise.resolve(loadedHighlight);
+  }
+  if (!pendingHighlight) {
+    pendingHighlight = import("rehype-highlight").then((mod) => {
+      loadedHighlight = mod.default;
+      return mod.default;
+    });
+  }
+  return pendingHighlight;
+}
+
+/** True when `text` has a fenced code block with a language tag that benefits from syntax highlighting. */
+const FENCED_CODE_WITH_LANG = /(?:^|\n)[ \t]*(?:`{3,}|~{3,})[ \t]*\S/;
+
 /**
- * GitHub-flavoured Markdown with highlighted code. Raw HTML is never parsed: there is no
- * rehype-raw, so HTML in the text is shown as text. Code without a language is not guessed.
+ * GitHub-flavoured Markdown with lazily loaded syntax highlighting. Raw HTML is never parsed:
+ * there is no rehype-raw, so HTML in the text is shown as text. Code without a language is not
+ * guessed, and plain prose never downloads `rehype-highlight` (~250 KB of highlight.js grammars).
  */
 export function Markdown({ text }: { text: string }) {
+  const needsHighlight = FENCED_CODE_WITH_LANG.test(text);
+  const [highlight, setHighlight] = useState<RehypePlugin | null>(() =>
+    needsHighlight ? loadedHighlight : null,
+  );
+
+  useEffect(() => {
+    if (!needsHighlight || highlight !== null) {
+      return;
+    }
+    let cancelled = false;
+    void loadRehypeHighlight().then((plugin) => {
+      if (!cancelled) {
+        setHighlight(() => plugin);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [needsHighlight, highlight]);
+
   return (
     <div className="min-w-0 max-w-full break-words">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
-        rehypePlugins={[rehypeHighlight]}
+        rehypePlugins={highlight ? [highlight] : undefined}
         components={markdownComponents}
       >
         {text}

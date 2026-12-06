@@ -5,7 +5,7 @@ import { useState } from "react";
 import { issueOccurrencesQuery, traceIssuesQuery } from "@/api/queries-issues";
 import type { Schema } from "@/api/types";
 import { IssueStateBadge } from "@/components/issues/issue-state-badge";
-import { occurrenceBuckets, occurrenceWindow } from "@/components/issues/occurrence-chart";
+import { occurrenceBuckets, occurrenceWindow } from "@/components/issues/occurrence-window";
 import { useProject } from "@/components/shell/project-context";
 import { formatRelative } from "@/lib/format";
 

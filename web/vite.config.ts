@@ -52,56 +52,63 @@ function mockServiceWorker(mode: string): Plugin {
   };
 }
 
-export default defineConfig(({ mode }) => ({
-  plugins: [
-    mockServiceWorker(mode),
-    tanstackRouter({ target: "react", autoCodeSplitting: true }),
-    react(),
-    tailwindcss(),
-  ],
-  define: {
-    __CETRA_VERSION__: JSON.stringify(cetraVersion),
-  },
-  build: {
-    // The `demo` build (D-C-22) goes beside `dist/`, so it can never be the one the binary embeds.
-    // It also emits a lightweight `embed.html` entry for trace/dashboard embeds (zero routeTree.gen).
-    outDir: mode === "demo" ? "dist-demo" : "dist",
-    // The UI's CSP (spec 12) has no `data:` source for fonts or scripts: every asset is a file.
-    assetsInlineLimit: 0,
-    ...(mode === "demo"
-      ? {
-          rollupOptions: {
-            input: {
-              main: fileURLToPath(new URL("./index.html", import.meta.url)),
-              embed: fileURLToPath(new URL("./embed.html", import.meta.url)),
+export default defineConfig(({ mode }) => {
+  const isEmbedBuild = mode === "embed";
+  const isDemoOut = mode === "demo" || isEmbedBuild;
+  return {
+    plugins: [
+      ...(isEmbedBuild
+        ? []
+        : [mockServiceWorker(mode), tanstackRouter({ target: "react", autoCodeSplitting: true })]),
+      react(),
+      tailwindcss(),
+    ],
+    define: {
+      __CETRA_VERSION__: JSON.stringify(cetraVersion),
+    },
+    build: {
+      // The `demo` and `embed` builds (D-C-22) go into `dist-demo/`, never `dist/` (the binary's UI).
+      // Building `embed.html` in its own `--mode embed` pass keeps it isolated from the 50+ routes
+      // in `index.html`, collapsing ~147 micro-chunks into ~3 files under `dist-demo/embed-assets/`.
+      outDir: isDemoOut ? "dist-demo" : "dist",
+      emptyOutDir: !isEmbedBuild,
+      ...(isEmbedBuild ? { assetsDir: "embed-assets" } : {}),
+      // The UI's CSP (spec 12) has no `data:` source for fonts or scripts: every asset is a file.
+      assetsInlineLimit: 0,
+      ...(isEmbedBuild
+        ? {
+            rollupOptions: {
+              input: {
+                embed: fileURLToPath(new URL("./embed.html", import.meta.url)),
+              },
             },
-          },
-        }
-      : {}),
-  },
-  resolve: {
-    alias: {
-      "@": fileURLToPath(new URL("./src", import.meta.url)),
+          }
+        : {}),
     },
-  },
-  server: {
-    fs: {
-      allow: [repoRoot],
+    resolve: {
+      alias: {
+        "@": fileURLToPath(new URL("./src", import.meta.url)),
+      },
     },
-    ...(mode === "server"
-      ? {
-          proxy: {
-            "/api": "http://localhost:8080",
-            "/v1": "http://localhost:8080",
-          },
-        }
-      : {}),
-  },
-  test: {
-    environment: "jsdom",
-    setupFiles: ["./src/test/setup.ts"],
-    restoreMocks: true,
-    testTimeout: 15_000,
-    hookTimeout: 30_000,
-  },
-}));
+    server: {
+      fs: {
+        allow: [repoRoot],
+      },
+      ...(mode === "server"
+        ? {
+            proxy: {
+              "/api": "http://localhost:8080",
+              "/v1": "http://localhost:8080",
+            },
+          }
+        : {}),
+    },
+    test: {
+      environment: "jsdom",
+      setupFiles: ["./src/test/setup.ts"],
+      restoreMocks: true,
+      testTimeout: 15_000,
+      hookTimeout: 30_000,
+    },
+  };
+});

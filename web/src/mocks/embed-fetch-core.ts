@@ -166,6 +166,9 @@ export function createEmbedDispatcherCore(
       if (!showcase) {
         return undefined;
       }
+      if (url.searchParams.get("source") === "issue") {
+        return jsonResponse({ data: [], next_cursor: null });
+      }
       const scores = buildTraceScores(
         showcase.detail,
         url.searchParams.get("target"),
