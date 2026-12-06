@@ -8,7 +8,7 @@ Instructions for any agent (Claude, Cursor, Codex, …) working in this reposito
 
 What sets it apart is that it runs as **one binary on one machine**, while staying fast at volume:
 - OTLP ingestion;
-- a custom columnar format (`cetra-column`), storage engine (WAL → memtable → Parquet files), and pure-Rust analytical query engine (`cetra-query`);
+- a custom in-memory columnar format (`cetra-column`), native storage format (`cetra-format`: `.cetra`/`.ctpk` files), storage engine (WAL → memtable → `.cetra`/`.ctpk` files with `.parquet` SQL export), and pure-Rust analytical query engine (`cetra-query`);
 - a SQLite metadata DB;
 - a React UI embedded in the binary;
 - Python and TypeScript SDKs built on OpenTelemetry.
@@ -44,7 +44,7 @@ If the code has to deviate from the spec, update the spec **in the same change**
 
 **Dependencies.**
 - Every version is declared once in the root `Cargo.toml` `[workspace.dependencies]`; crates use `dep = { workspace = true }`.
-- `arrow`, `parquet` and `object_store` are a pinned family (used inside `cetra-storage`): never bump one family crate without the others. Dependabot moves the `arrow-parquet-family` group together. `cargo deny` fails on two versions of a family crate.
+- `arrow`, `parquet` and `object_store` are a pinned family (`cetra-storage` uses `object_store` and `parquet` without `arrow`; `arrow` and `parquet` with `arrow` are dev-dependencies of `cetra-format` benchmarks only): never bump one family crate without the others. Dependabot moves the `arrow-parquet-family` group together. `cargo deny` fails on two versions of a family crate.
 - Look up real versions (`cargo search`, `cargo info`); never guess one.
 - JS packages use exact versions and respect `minimumReleaseAge`; Python dev tools are pinned by `uv.lock`.
 - `typescript` stays on 5.x while `openapi-typescript` requires it (`.github/dependabot.yml` ignores TypeScript majors).
@@ -53,7 +53,7 @@ If the code has to deviate from the spec, update the spec **in the same change**
 **Errors.** Each library crate defines its own error enum(s) with `thiserror`. `anyhow` is only allowed in `cetra-cli`.
 
 **Safety and robustness.**
-- `unsafe` is forbidden workspace-wide.
+- `unsafe` is forbidden workspace-wide, except controlled, documented SIMD intrinsics inside `crates/format/src/simd/` (`crates/format` sets `unsafe_code = "deny"`).
 - No `unwrap()` / `expect()` outside tests, unless a comment next to it states the invariant that makes it infallible.
 - Never panic on input coming from the network or from disk; return an error.
 
@@ -118,8 +118,11 @@ crates/
                              webhooks, judge traces                                   (spec 06)
   query/     cetra-query    pure-Rust SQL & Filter DSL parser, vectorized expressions,
                              Shape B SQL planner, and push-pipeline executor          (specs 03, 05)
-  storage/   cetra-storage  WAL, memtable, Parquet, catalog (catalog.db), compaction,
-                             deletion, ScanSource adapters, product reads, SQL execution (specs 03, 05)
+  format/    cetra-format   pure-Rust columnar storage format (.cetra files, .ctpk chunk
+                             packs, Apache-2.0, publish = true, MSRV 1.88, D-CF-3)    (spec 03)
+  storage/   cetra-storage  WAL, memtable, .cetra/.ctpk files (.parquet SQL export),
+                             catalog (catalog.db), compaction, deletion, ScanSource
+                             adapters, product reads, SQL execution                 (specs 03, 05)
   token/     cetra-token    signed licence, org and control-plane tokens (Elastic-2.0, D-P-26)
   saml/      cetra-saml     SAML 2.0 SP: IdP metadata, AuthnRequest, response validation (Elastic-2.0, D-SA-14)
   server/    cetra-server   API, auth, metadata DB, evaluation, alerts, email, MCP   (specs 04, 06–09)
@@ -149,9 +152,10 @@ docs/                        decisions, specs, plans, research
 
 **Crate dependency graph (enforced):**
 - `column` depends on no workspace crate.
+- `format` depends on no workspace crate.
 - `core` depends only on `column`.
 - `query` depends only on `column`.
-- `otel` depends only on `core`; `storage` depends on `core`, `column` and `query`. **They never depend on each other**, so they can be built in parallel; `server` connects them.
+- `otel` depends only on `core`; `storage` depends on `core`, `column`, `query` and `format`. **They never depend on each other**, so they can be built in parallel; `server` connects them.
 - `eval` depends on `core` and `otel`.
 - `token` depends on no workspace crate. `server` and `tools/license` use it, and so does the control plane (by git commit).
 - `saml` depends on no workspace crate. `server` uses it from track SA's M2, and so does the control plane (by git commit).
@@ -176,7 +180,7 @@ Run everything through `just`:
 | Command | What it does |
 |---|---|
 | `just check` | Rust, web, Python SDK, TypeScript SDK, cetra-cli and the docs site (D79); **must pass before every commit** |
-| `just check-rust` | format check, clippy (`-D warnings`), tests, `ee` licence headers, golden directories, cargo-deny's bans, licences and sources (D196) |
+| `just check-rust` | format check, clippy (`-D warnings`), tests, `ee` licence headers, format boundary, golden directories, cargo-deny's bans, licences and sources (D196) |
 | `just check-web` | web lint, types, tests, production build |
 | `just check-web-static` · `just test-web-shard <k> <n>` | `check-web` without the tests (CI's `web` job) · shard `k` of `n` of the web tests (CI's `web-test` matrix) |
 | `just check-docs` | docs site: lint, script tests, types, content checks, build with link validation |
@@ -200,6 +204,8 @@ Run everything through `just`:
 | `just deny` | supply-chain checks (advisories, bans, licences, sources; D-P-3); the release workflow runs it before publishing (D196) |
 | `just deny-policy` | cargo-deny's bans, licences and sources only; in `just check-rust` and CI (D196) |
 | `just check-ee` | the `ee` licence files and SPDX headers (D-P-2) |
+| `just check-format-boundary` | verify `cetra-format`'s `Apache-2.0` boundary, zero workspace deps, and zero `arrow` in default-feature `cetra-cli` (D-CF-3, D-ST-1) |
+| `just format-msrv-toolchain` · `just check-format-msrv` | install Rust `1.88.0` and check `cetra-format` compiles on its published MSRV |
 | `just deny-advisories` | RustSec advisories only; CI's nightly `advisories` job (D196) |
 | `just assert-clean` | fail if the working tree changed; CI runs it after each job |
 | `just ts-smoke <tarball>` | load a packed TS SDK from ESM and CommonJS |

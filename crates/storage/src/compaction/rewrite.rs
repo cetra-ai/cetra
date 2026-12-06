@@ -26,11 +26,11 @@ use crate::compaction::job::{ClaimGuard, Compactor};
 use crate::compaction::merge::MergeContext;
 use crate::compaction::plan::{Job, JobKind, Policy};
 use crate::deletion::{PendingDeletion, Tombstones, applicable, to_tombstone_specs};
-use crate::engine::statam_source::StatamSource;
+use crate::engine::cetra_source::CetraSource;
 use crate::error::{CommitError, CompactionError};
+use crate::format_io::ingest_column;
 use crate::memtable::MemSnapshot;
 use crate::read_state::{ReadState, publish_catalog, publish_tombstones};
-use crate::statam_io::ingest_column;
 use crate::verify::{Suspects, may_be_corrupt};
 
 /// What one deletion pass did.
@@ -565,7 +565,7 @@ async fn holds_covered(
 
     // Inline tombstones MUST be disabled (`Arc::from([])`) so covered rows
     // are not stripped before `spec.filters` sees them.
-    let mut streams = StatamSource::new(
+    let mut streams = CetraSource::new(
         ctx.io.clone(),
         file.table,
         Arc::clone(col_schema),
@@ -1348,11 +1348,11 @@ mod tests {
         );
         let bytes = std::fs::read(dir.path().join("objects").join(&spans_files[0].path)).unwrap();
         let meta =
-            cetra_statam::StatamFileMeta::read_from(&cetra_statam::SliceReader::new(bytes), None)
+            cetra_format::CetraFileMeta::read_from(&cetra_format::SliceReader::new(bytes), None)
                 .unwrap();
         assert_eq!(
             meta.postscript.format_version,
-            cetra_statam::FORMAT_VERSION,
+            cetra_format::FORMAT_VERSION,
             "the rewritten file carries the Statam format version"
         );
         let stored = score_file_rows(dir.path(), &storage);

@@ -1851,8 +1851,8 @@ mod tests {
 
         let links_data = LinksData::try_new(
             vec![0, 0, 1, 1],
-            vec![[1_u8; 16]],
-            vec![[2_u8; 8]],
+            cetra_column::FixedBytes::from(vec![[1_u8; 16]]),
+            cetra_column::FixedBytes::from(vec![[2_u8; 8]]),
             Utf8Data::try_from_slices([""]).unwrap(),
             Some(Bitmap::new_zeroed(1)),
         )

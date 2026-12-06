@@ -1005,12 +1005,15 @@ fn build_col_column(column: Column, traces: &[(TraceId, TraceAcc)]) -> Result<Co
                     vals.push(*trace_id.as_bytes());
                 }
             }
-            FlatColumn::try_new(FlatData::FixedBytes16(vals), None)
-                .map_err(PartialsError::from_column)?
+            FlatColumn::try_new(
+                FlatData::FixedBytes16(cetra_column::FixedBytes::from(vals)),
+                None,
+            )
+            .map_err(PartialsError::from_column)?
         }
         Column::RootSpanId => {
             let mut nulls = Bitmap::new_ones(n);
-            let mut vals = Vec::with_capacity(n);
+            let mut vals = cetra_column::FixedBytes::<8>::with_capacity(n);
             for (i, (_, acc)) in traces.iter().enumerate() {
                 if let Some(Acc::RankedBytes(ranked)) = &acc.values[slot_idx]
                     && let Ok(arr) = <[u8; 8]>::try_from(ranked.value.as_slice())

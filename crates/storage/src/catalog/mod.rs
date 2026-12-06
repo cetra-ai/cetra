@@ -109,12 +109,12 @@ impl FileState {
     }
 }
 
-/// Sibling `.stpk` payload pack owned 1:1 by an L1 `spans` file.
+/// Sibling `.ctpk` payload pack owned 1:1 by an L1 `spans` file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PackMeta {
     /// 16-byte UUIDv7 pack identifier.
     pub(crate) id: [u8; 16],
-    /// Store-relative object key (`tables/spans/project=.../day=.../<level>-<pack_id>.stpk`).
+    /// Store-relative object key (`tables/spans/project=.../day=.../<pack_id>.ctpk`).
     pub(crate) path: String,
     /// Pack object size in bytes.
     pub(crate) size: u64,
@@ -156,12 +156,12 @@ pub(crate) struct FileMeta {
     /// No row of a deletion with `deletion_seq` at or below this remains in the
     /// file (spec 03 §7).
     pub(crate) deletions_applied_seq: u64,
-    /// Optional sibling `.stpk` payload pack owned 1:1 by this file.
+    /// Optional sibling `.ctpk` payload pack owned 1:1 by this file.
     pub(crate) pack: Option<PackMeta>,
 }
 
 impl FileMeta {
-    /// Total bytes owned by this entry: the table file plus its sibling `.stpk`
+    /// Total bytes owned by this entry: the table file plus its sibling `.ctpk`
     /// pack, if any.
     pub(crate) fn total_bytes(&self) -> u64 {
         self.size

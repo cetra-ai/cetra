@@ -46,8 +46,8 @@ pub(super) const DELETION_USER: Uuid = Uuid::from_u128(0x018f_6b4e_7c1a_7c1a_8c1
 pub(super) const MEDIA: &[u8] = b"cetra golden 16";
 
 /// The read cache entry the scenario writes (step 7 of the scenario).
-pub(super) const CACHE_NAME: &str = "golden-cache.statam";
-pub(super) const CACHE_LOCATION: &str = "tables/spans/golden-cache.statam";
+pub(super) const CACHE_NAME: &str = "golden-cache.cetra";
+pub(super) const CACHE_LOCATION: &str = "tables/spans/golden-cache.cetra";
 pub(super) const CACHE_SIZE: u64 = 4096;
 
 /// Nanoseconds since the Unix epoch at `seconds` after midnight UTC of `day` (`YYYY-MM-DD`).
@@ -216,11 +216,11 @@ fn build_leaves_the_expected_shape() {
     for file in statam_files(&dir.join("objects").join("tables")) {
         let bytes = fs::read(&file).expect("read a Statam file");
         let meta =
-            cetra_statam::StatamFileMeta::read_from(&cetra_statam::SliceReader::new(bytes), None)
+            cetra_format::CetraFileMeta::read_from(&cetra_format::SliceReader::new(bytes), None)
                 .expect("read a Statam Hot Tail");
         assert_eq!(
             meta.postscript.format_version,
-            cetra_statam::FORMAT_VERSION,
+            cetra_format::FORMAT_VERSION,
             "the format version of {}",
             file.display()
         );
@@ -270,7 +270,7 @@ fn wal_segments(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// Every `.statam` file under `dir`, sorted.
+/// Every `.cetra` file under `dir`, sorted.
 fn statam_files(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut pending = vec![dir.to_path_buf()];
@@ -279,7 +279,7 @@ fn statam_files(dir: &Path) -> Vec<PathBuf> {
             let path = entry.expect("read an objects directory entry").path();
             if path.is_dir() {
                 pending.push(path);
-            } else if path.extension().is_some_and(|ext| ext == "statam") {
+            } else if path.extension().is_some_and(|ext| ext == "cetra") {
                 found.push(path);
             }
         }
@@ -548,7 +548,7 @@ async fn check_dir(dir: &Path) {
         "{name}: step 4: the catalog summary differs from expected.json"
     );
 
-    // 5. The data files: every active or obsolete object (and sibling `.stpk` pack, if any)
+    // 5. The data files: every active or obsolete object (and sibling `.ctpk` pack, if any)
     // is present, and every active Statam file's Hot Tail carries the format version.
     let files = catalog_rows_of(
         copy.join("catalog.db"),
@@ -573,23 +573,23 @@ async fn check_dir(dir: &Path) {
             continue;
         }
         if row[1] == "active" {
-            let rr = cetra_statam::FileReader::open(&path).unwrap_or_else(|error| {
+            let rr = cetra_format::FileReader::open(&path).unwrap_or_else(|error| {
                 panic!("{name}: step 5: open an active Statam file: {error}")
             });
-            let meta = cetra_statam::StatamFileMeta::read_from(&rr, None).unwrap_or_else(|error| {
+            let meta = cetra_format::CetraFileMeta::read_from(&rr, None).unwrap_or_else(|error| {
                 panic!("{name}: step 5: read an active Statam Hot Tail: {error}")
             });
             assert_eq!(
                 meta.postscript.format_version,
-                cetra_statam::FORMAT_VERSION,
+                cetra_format::FORMAT_VERSION,
                 "{name}: step 5: the format version of an active Statam file"
             );
             if let Some(ref pp) = pack_path {
-                let pack_rr = cetra_statam::FileReader::open(pp).unwrap_or_else(|error| {
-                    panic!("{name}: step 5: open an active sibling .stpk pack: {error}")
+                let pack_rr = cetra_format::FileReader::open(pp).unwrap_or_else(|error| {
+                    panic!("{name}: step 5: open an active sibling .ctpk pack: {error}")
                 });
-                let _ = cetra_statam::PackToc::read_from_with_hint(&pack_rr, None).unwrap_or_else(
-                    |error| panic!("{name}: step 5: read an active .stpk pack TOC: {error}"),
+                let _ = cetra_format::PackToc::read_from_with_hint(&pack_rr, None).unwrap_or_else(
+                    |error| panic!("{name}: step 5: read an active .ctpk pack TOC: {error}"),
                 );
             }
             footers += 1;

@@ -10,6 +10,11 @@ contents of these directories, which are licensed under the Elastic License 2.0
 
 The licensor of those directories under the Elastic License 2.0 is sebastiencs.
 
+The contents of these directories are licensed under the Apache License, Version 2.0
+(see the LICENSE and NOTICE files in each of them):
+
+- crates/format/
+
 MIT License
 
 Copyright (c) 2026 sebastiencs

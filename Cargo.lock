@@ -1056,6 +1056,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "cetra-format"
+version = "0.1.0"
+dependencies = [
+ "arrow",
+ "arrow-array",
+ "arrow-buffer",
+ "arrow-data",
+ "arrow-ipc",
+ "arrow-schema",
+ "async-trait",
+ "blake3",
+ "bytes",
+ "crc32c",
+ "flatbuffers",
+ "flate2",
+ "foldhash",
+ "futures",
+ "lz4_flex",
+ "memchr",
+ "object_store",
+ "parquet",
+ "proptest",
+ "rand 0.10.4",
+ "ruzstd",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+ "zstd 0.14.4",
+]
+
+[[package]]
 name = "cetra-license-tool"
 version = "0.1.0-rc.4"
 dependencies = [
@@ -1189,28 +1222,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cetra-statam"
-version = "0.1.0-rc.4"
-dependencies = [
- "arrow",
- "blake3",
- "bytes",
- "cetra-column",
- "crc32c",
- "flate2",
- "foldhash",
- "lz4_flex",
- "memchr",
- "parquet",
- "proptest",
- "rand 0.10.4",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "zstd 0.14.4",
-]
-
-[[package]]
 name = "cetra-storage"
 version = "0.1.0-rc.4"
 dependencies = [
@@ -1220,8 +1231,8 @@ dependencies = [
  "bytesize",
  "cetra-column",
  "cetra-core",
+ "cetra-format",
  "cetra-query",
- "cetra-statam",
  "chrono",
  "crc32c",
  "flate2",
@@ -5162,6 +5173,15 @@ dependencies = [
  "quick-error",
  "tempfile",
  "wait-timeout",
+]
+
+[[package]]
+name = "ruzstd"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
+dependencies = [
+ "twox-hash",
 ]
 
 [[package]]

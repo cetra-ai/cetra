@@ -11717,7 +11717,9 @@ mod tests {
                 ),
                 Column::Flat(
                     FlatColumn::try_new(
-                        FlatData::FixedBytes16(vec![[3; 16], [1; 16], [2; 16]]),
+                        FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![
+                            [3; 16], [1; 16], [2; 16],
+                        ])),
                         None,
                     )
                     .unwrap(),
@@ -11809,8 +11811,13 @@ mod tests {
                     .unwrap(),
                 ),
                 Column::Flat(
-                    FlatColumn::try_new(FlatData::FixedBytes16(vec![[1; 16], [2; 16]]), None)
-                        .unwrap(),
+                    FlatColumn::try_new(
+                        FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![
+                            [1; 16], [2; 16],
+                        ])),
+                        None,
+                    )
+                    .unwrap(),
                 ),
                 Column::Flat(
                     FlatColumn::try_new(
@@ -12510,7 +12517,11 @@ mod tests {
             .unwrap(),
             Column::Dict(
                 DictColumn::try_new(
-                    FlatColumn::try_new(FlatData::FixedBytes8(vec![[1; 8], [2; 8]]), None).unwrap(),
+                    FlatColumn::try_new(
+                        FlatData::FixedBytes8(cetra_column::FixedBytes::from(vec![[1; 8], [2; 8]])),
+                        None,
+                    )
+                    .unwrap(),
                     vec![0, 1, 0],
                     Some(Bitmap::from_bools(&[true, false, true])),
                 )
@@ -12518,8 +12529,13 @@ mod tests {
             ),
             Column::Rle(
                 RleColumn::try_new(
-                    FlatColumn::try_new(FlatData::FixedBytes16(vec![[3; 16], [4; 16]]), None)
-                        .unwrap(),
+                    FlatColumn::try_new(
+                        FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![
+                            [3; 16], [4; 16],
+                        ])),
+                        None,
+                    )
+                    .unwrap(),
                     vec![2, 4],
                 )
                 .unwrap(),
@@ -12557,8 +12573,13 @@ mod tests {
             .collect();
 
         let i64_col = Column::Flat(FlatColumn::try_new(FlatData::I64(i64_vals), None).unwrap());
-        let fixed16_col =
-            Column::Flat(FlatColumn::try_new(FlatData::FixedBytes16(fixed16_vals), None).unwrap());
+        let fixed16_col = Column::Flat(
+            FlatColumn::try_new(
+                FlatData::FixedBytes16(cetra_column::FixedBytes::from(fixed16_vals)),
+                None,
+            )
+            .unwrap(),
+        );
 
         for (label, col) in [("I64", &i64_col), ("FixedBytes16", &fixed16_col)] {
             let mut per_key_seen = vec![HashSet::with_capacity(8); N];
@@ -12620,7 +12641,11 @@ mod tests {
                     Arc::clone(&schema),
                     vec![
                         Column::Flat(
-                            FlatColumn::try_new(FlatData::FixedBytes16(tids), None).unwrap(),
+                            FlatColumn::try_new(
+                                FlatData::FixedBytes16(cetra_column::FixedBytes::from(tids)),
+                                None,
+                            )
+                            .unwrap(),
                         ),
                         Column::Flat(FlatColumn::try_new(FlatData::I64(vals), None).unwrap()),
                     ],
@@ -13649,7 +13674,11 @@ mod tests {
                     vec![
                         Column::try_new_const(ScalarValue::I64(1), len).unwrap(),
                         Column::Flat(
-                            FlatColumn::try_new(FlatData::FixedBytes16(vals), None).unwrap(),
+                            FlatColumn::try_new(
+                                FlatData::FixedBytes16(cetra_column::FixedBytes::from(vals)),
+                                None,
+                            )
+                            .unwrap(),
                         ),
                     ],
                     len,
@@ -14080,7 +14109,7 @@ mod tests {
                         ),
                         Column::Flat(
                             FlatColumn::try_new(
-                                FlatData::FixedBytes16(tids),
+                                FlatData::FixedBytes16(cetra_column::FixedBytes::from(tids)),
                                 Some(Bitmap::from_bools(&tid_valid)),
                             )
                             .unwrap(),
@@ -14312,7 +14341,11 @@ mod tests {
                                 .unwrap(),
                         ),
                         Column::Flat(
-                            FlatColumn::try_new(FlatData::FixedBytes16(tids), None).unwrap(),
+                            FlatColumn::try_new(
+                                FlatData::FixedBytes16(cetra_column::FixedBytes::from(tids)),
+                                None,
+                            )
+                            .unwrap(),
                         ),
                         Column::Flat(
                             FlatColumn::try_new(
@@ -14593,7 +14626,11 @@ mod tests {
                             .unwrap(),
                         ),
                         Column::Flat(
-                            FlatColumn::try_new(FlatData::FixedBytes16(tids), None).unwrap(),
+                            FlatColumn::try_new(
+                                FlatData::FixedBytes16(cetra_column::FixedBytes::from(tids)),
+                                None,
+                            )
+                            .unwrap(),
                         ),
                         Column::Flat(FlatColumn::try_new(FlatData::I64(vals), None).unwrap()),
                     ],
@@ -15069,7 +15106,13 @@ mod tests {
                         )
                         .unwrap(),
                     ),
-                    Column::Flat(FlatColumn::try_new(FlatData::FixedBytes16(tids), None).unwrap()),
+                    Column::Flat(
+                        FlatColumn::try_new(
+                            FlatData::FixedBytes16(cetra_column::FixedBytes::from(tids)),
+                            None,
+                        )
+                        .unwrap(),
+                    ),
                 ],
                 n,
             )
@@ -15106,7 +15149,10 @@ mod tests {
                     ),
                     Column::Flat(
                         FlatColumn::try_new(
-                            FlatData::FixedBytes16(vec![[0u8; 16]; n]),
+                            FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![
+                                [0u8; 16];
+                                n
+                            ])),
                             Some(Bitmap::new_zeroed(n)),
                         )
                         .unwrap(),

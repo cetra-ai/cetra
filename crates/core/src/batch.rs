@@ -6,8 +6,8 @@
 use std::collections::BTreeMap;
 
 use cetra_column::{
-    Batch, Bitmap, Column, ColumnError, DataType, EventsData, FlatColumn, FlatData, LinksData,
-    MapData, Utf8Data, Utf8DataBuilder,
+    Batch, Bitmap, Column, ColumnError, DataType, EventsData, FixedBytes, FlatColumn, FlatData,
+    LinksData, MapData, Utf8Data, Utf8DataBuilder,
 };
 use uuid::Uuid;
 
@@ -666,14 +666,14 @@ impl Utf8Builder {
 }
 
 struct FixedBytes8Builder {
-    values: Vec<[u8; 8]>,
+    values: FixedBytes<8>,
     nulls: Option<Bitmap>,
 }
 
 impl FixedBytes8Builder {
     fn new(rows: usize, nullable: bool) -> Self {
         Self {
-            values: Vec::with_capacity(rows),
+            values: FixedBytes::with_capacity(rows),
             nulls: nullable.then(|| Bitmap::with_capacity(rows)),
         }
     }
@@ -707,14 +707,14 @@ impl FixedBytes8Builder {
 }
 
 struct FixedBytes16Builder {
-    values: Vec<[u8; 16]>,
+    values: FixedBytes<16>,
     nulls: Option<Bitmap>,
 }
 
 impl FixedBytes16Builder {
     fn new(rows: usize, nullable: bool) -> Self {
         Self {
-            values: Vec::with_capacity(rows),
+            values: FixedBytes::with_capacity(rows),
             nulls: nullable.then(|| Bitmap::with_capacity(rows)),
         }
     }
@@ -996,8 +996,8 @@ impl EventsBuilder {
 
 struct LinksBuilder {
     offsets: Vec<u32>,
-    trace_ids: Vec<[u8; 16]>,
-    span_ids: Vec<[u8; 8]>,
+    trace_ids: FixedBytes<16>,
+    span_ids: FixedBytes<8>,
     attributes: Utf8Builder,
 }
 
@@ -1007,8 +1007,8 @@ impl LinksBuilder {
         offsets.push(0);
         Self {
             offsets,
-            trace_ids: Vec::with_capacity(link_cap),
-            span_ids: Vec::with_capacity(link_cap),
+            trace_ids: FixedBytes::with_capacity(link_cap),
+            span_ids: FixedBytes::with_capacity(link_cap),
             attributes: Utf8Builder::new(link_cap, attr_bytes, true),
         }
     }

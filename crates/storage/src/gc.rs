@@ -1566,10 +1566,10 @@ mod tests {
         let (spans_path, spans_id) =
             Objects::table_file_path(FileTable::Spans, project(), day(), 1);
         let pack_uuid = uuid::Uuid::now_v7();
-        let pack_path = Objects::pack_file_path(project(), day(), 1, pack_uuid);
+        let pack_path = Objects::pack_file_path(project(), day(), pack_uuid);
         let (traces_path, traces_id) =
             Objects::table_file_path(FileTable::Traces, project(), day(), 1);
-        let pack_bytes = b"sibling-stpk-payload-bytes";
+        let pack_bytes = b"sibling-ctpk-payload-bytes";
 
         let mut spans = meta(FileTable::Spans, spans_id, spans_path.clone());
         spans.level = 1;
@@ -1663,7 +1663,7 @@ mod tests {
         // Clean (unfaulted) obsolete collection sums both table-file and sibling-pack bytes.
         let (s2_path, s2_id) = Objects::table_file_path(FileTable::Spans, project(), day(), 1);
         let p2_uuid = uuid::Uuid::now_v7();
-        let p2_path = Objects::pack_file_path(project(), day(), 1, p2_uuid);
+        let p2_path = Objects::pack_file_path(project(), day(), p2_uuid);
         let mut s2 = meta(FileTable::Spans, s2_id, s2_path.clone());
         s2.level = 1;
         s2.size = u64::try_from(SPANS_BYTES.len()).unwrap();
@@ -1724,7 +1724,7 @@ mod tests {
         let (spans_path, spans_id) =
             Objects::table_file_path(FileTable::Spans, project(), day(), 1);
         let pack_uuid = uuid::Uuid::now_v7();
-        let pack_path = Objects::pack_file_path(project(), day(), 1, pack_uuid);
+        let pack_path = Objects::pack_file_path(project(), day(), pack_uuid);
         let (traces_path, traces_id) =
             Objects::table_file_path(FileTable::Traces, project(), day(), 1);
         let pack_bytes = b"orphan-check-pack";

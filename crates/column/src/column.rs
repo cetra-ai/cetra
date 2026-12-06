@@ -246,6 +246,18 @@ impl Utf8Data {
         Ok(Self { offsets, bytes: s })
     }
 
+    /// Validates offset monotonicity, exact end byte length, and UTF-8 char boundaries on every
+    /// offset for an already-validated [`String`] (skipping redundant full-buffer UTF-8 scanning).
+    pub fn try_from_string(offsets: Vec<u32>, bytes: String) -> Result<Self, ColumnError> {
+        validate_offsets(&offsets, bytes.len())?;
+        for &o in &offsets {
+            if !bytes.is_char_boundary(o as usize) {
+                return Err(ColumnError::InvalidUtf8);
+            }
+        }
+        Ok(Self { offsets, bytes })
+    }
+
     /// Empty string buffer (0 rows).
     pub fn empty() -> Self {
         Self {
@@ -275,21 +287,25 @@ impl Utf8Data {
     }
 
     /// Number of rows (`offsets.len() - 1`).
+    #[inline(always)]
     pub fn len(&self) -> usize {
         self.offsets.len().saturating_sub(1)
     }
 
     /// True when `len() == 0`.
+    #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
     /// Row offsets (`len + 1` elements).
+    #[inline(always)]
     pub fn offsets(&self) -> &[u32] {
         &self.offsets
     }
 
     /// Contiguous UTF-8 bytes.
+    #[inline(always)]
     pub fn bytes(&self) -> &[u8] {
         self.bytes.as_bytes()
     }
@@ -298,8 +314,18 @@ impl Utf8Data {
         self.bytes
     }
 
+    /// Consumes `Utf8Data` into raw `(offsets, utf8_bytes)` zero-copy.
+    pub fn into_parts(self) -> (Vec<u32>, Vec<u8>) {
+        (self.offsets, self.bytes.into_bytes())
+    }
+
+    /// Consumes `Utf8Data` into validated `(offsets, String)` zero-copy.
+    pub fn into_string_parts(self) -> (Vec<u32>, String) {
+        (self.offsets, self.bytes)
+    }
+
     /// String slice at `row`, or `None` if out of bounds. O(1) without UTF-8 re-scan.
-    #[inline]
+    #[inline(always)]
     pub fn get(&self, row: usize) -> Option<&str> {
         let start = *self.offsets.get(row)? as usize;
         let end = *self.offsets.get(row + 1)? as usize;
@@ -559,21 +585,25 @@ impl BinaryData {
     }
 
     /// Number of rows.
+    #[inline(always)]
     pub fn len(&self) -> usize {
         self.offsets.len().saturating_sub(1)
     }
 
     /// True when `len() == 0`.
+    #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
     /// Row offsets (`len + 1` elements).
+    #[inline(always)]
     pub fn offsets(&self) -> &[u32] {
         &self.offsets
     }
 
     /// Contiguous raw bytes.
+    #[inline(always)]
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
@@ -582,7 +612,13 @@ impl BinaryData {
         self.bytes
     }
 
+    /// Consumes `BinaryData` into `(offsets, bytes)` zero-copy.
+    pub fn into_parts(self) -> (Vec<u32>, Vec<u8>) {
+        (self.offsets, self.bytes)
+    }
+
     /// Byte slice at `row`, or `None` if out of bounds.
+    #[inline(always)]
     pub fn get(&self, row: usize) -> Option<&[u8]> {
         if row >= self.len() {
             return None;
@@ -715,6 +751,165 @@ impl BinaryData {
     }
 }
 
+/// Contiguous flat-byte storage for fixed-width `N`-byte values (`bytes.len() % N == 0`).
+///
+/// Derefs safely to `&[[u8; N]]` via `slice::as_chunks` (zero `unsafe`) and converts
+/// zero-copy to/from `Vec<u8>`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct FixedBytes<const N: usize> {
+    bytes: Vec<u8>,
+}
+
+impl<const N: usize> Default for FixedBytes<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const N: usize> fmt::Debug for FixedBytes<N> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FixedBytes")
+            .field("width", &N)
+            .field("len", &self.len())
+            .finish()
+    }
+}
+
+impl<const N: usize> FixedBytes<N> {
+    /// Creates an empty fixed-bytes buffer.
+    pub const fn new() -> Self {
+        const {
+            assert!(N > 0, "FixedBytes width must be > 0");
+        }
+        Self { bytes: Vec::new() }
+    }
+
+    /// Creates an empty buffer pre-allocated for `count` fixed-width entries.
+    pub fn with_capacity(count: usize) -> Self {
+        const {
+            assert!(N > 0, "FixedBytes width must be > 0");
+        }
+        Self {
+            bytes: Vec::with_capacity(count.saturating_mul(N)),
+        }
+    }
+
+    /// Wraps raw flat bytes zero-copy, rejecting lengths not divisible by `N`.
+    pub fn try_from_bytes(bytes: Vec<u8>) -> Result<Self, ColumnError> {
+        const {
+            assert!(N > 0, "FixedBytes width must be > 0");
+        }
+        if !bytes.len().is_multiple_of(N) {
+            return Err(ColumnError::InvalidBatch {
+                reason: "fixed-bytes length is not a multiple of width",
+            });
+        }
+        Ok(Self { bytes })
+    }
+
+    /// Copies a slice of `[u8; N]` chunks into contiguous flat storage.
+    pub fn from_chunks(chunks: &[[u8; N]]) -> Self {
+        const {
+            assert!(N > 0, "FixedBytes width must be > 0");
+        }
+        Self {
+            bytes: chunks.as_flattened().to_vec(),
+        }
+    }
+
+    /// Appends one `N`-byte value.
+    pub fn push(&mut self, value: [u8; N]) {
+        self.bytes.extend_from_slice(&value);
+    }
+
+    /// Appends a slice of `N`-byte values.
+    pub fn extend_from_chunks(&mut self, chunks: &[[u8; N]]) {
+        self.bytes.extend_from_slice(chunks.as_flattened());
+    }
+
+    /// Underlying flat byte slice.
+    #[inline(always)]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// Consumes the buffer and returns the flat `Vec<u8>` zero-copy.
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+
+    /// Safe `&[[u8; N]]` view via `slice::as_chunks`.
+    #[inline(always)]
+    pub fn as_chunks(&self) -> &[[u8; N]] {
+        const {
+            assert!(N > 0, "FixedBytes width must be > 0");
+        }
+        self.bytes.as_chunks::<N>().0
+    }
+
+    /// Alias for [`Self::as_chunks`] matching `Vec::as_slice`.
+    #[inline(always)]
+    pub fn as_slice(&self) -> &[[u8; N]] {
+        self.as_chunks()
+    }
+
+    /// Number of `N`-byte entries.
+    #[inline(always)]
+    pub fn len(&self) -> usize {
+        const {
+            assert!(N > 0, "FixedBytes width must be > 0");
+        }
+        self.bytes.len() / N
+    }
+
+    /// True when `len() == 0`.
+    #[inline(always)]
+    pub fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
+    }
+
+    /// Heap bytes owned by this buffer.
+    pub fn memory_bytes(&self) -> usize {
+        self.bytes.len()
+    }
+}
+
+impl<const N: usize> std::ops::Deref for FixedBytes<N> {
+    type Target = [[u8; N]];
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        self.as_chunks()
+    }
+}
+
+impl<const N: usize> From<Vec<[u8; N]>> for FixedBytes<N> {
+    fn from(values: Vec<[u8; N]>) -> Self {
+        Self::from_chunks(&values)
+    }
+}
+
+impl<const N: usize> FromIterator<[u8; N]> for FixedBytes<N> {
+    fn from_iter<T: IntoIterator<Item = [u8; N]>>(iter: T) -> Self {
+        let iter = iter.into_iter();
+        let (lower, _) = iter.size_hint();
+        let mut out = Self::with_capacity(lower);
+        for item in iter {
+            out.push(item);
+        }
+        out
+    }
+}
+
+impl<'a, const N: usize> IntoIterator for &'a FixedBytes<N> {
+    type Item = &'a [u8; N];
+    type IntoIter = std::slice::Iter<'a, [u8; N]>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.as_chunks().iter()
+    }
+}
+
 /// Contiguous string-to-nullable-string map column (`offsets.len() == len + 1`,
 /// `*offsets.last() as usize == keys.len() == values.len()`). `Debug` prints only counts.
 #[derive(Clone, PartialEq, Eq)]
@@ -803,6 +998,11 @@ impl MapData {
     /// Validity bitmap for `values` (`1` = valid, `0` = null).
     pub fn value_nulls(&self) -> Option<&Bitmap> {
         self.value_nulls.as_ref()
+    }
+
+    /// Consumes `MapData` into `(offsets, keys, values, value_nulls)` zero-copy.
+    pub fn into_parts(self) -> (Vec<u32>, Utf8Data, Utf8Data, Option<Bitmap>) {
+        (self.offsets, self.keys, self.values, self.value_nulls)
     }
 
     /// Entries `(key, Option<value>)` for `row`.
@@ -1064,6 +1264,17 @@ impl EventsData {
         self.attribute_nulls.as_ref()
     }
 
+    /// Consumes `EventsData` into `(offsets, times, names, attributes, attribute_nulls)` zero-copy.
+    pub fn into_parts(self) -> (Vec<u32>, Vec<i64>, Utf8Data, Utf8Data, Option<Bitmap>) {
+        (
+            self.offsets,
+            self.times,
+            self.names,
+            self.attributes,
+            self.attribute_nulls,
+        )
+    }
+
     /// Event items for `row`.
     pub fn get(&self, row: usize) -> Option<Vec<EventItem>> {
         if row >= self.len() {
@@ -1247,8 +1458,8 @@ impl EventsData {
 #[derive(Clone, PartialEq, Eq)]
 pub struct LinksData {
     offsets: Vec<u32>,
-    trace_ids: Vec<[u8; 16]>,
-    span_ids: Vec<[u8; 8]>,
+    trace_ids: FixedBytes<16>,
+    span_ids: FixedBytes<8>,
     attributes: Utf8Data,
     attribute_nulls: Option<Bitmap>,
 }
@@ -1268,8 +1479,8 @@ impl LinksData {
     /// Validates offsets, equal child lengths, and optional `attribute_nulls` (normalizing all-ones to `None`).
     pub fn try_new(
         offsets: Vec<u32>,
-        trace_ids: Vec<[u8; 16]>,
-        span_ids: Vec<[u8; 8]>,
+        trace_ids: FixedBytes<16>,
+        span_ids: FixedBytes<8>,
         attributes: Utf8Data,
         attribute_nulls: Option<Bitmap>,
     ) -> Result<Self, ColumnError> {
@@ -1293,8 +1504,8 @@ impl LinksData {
     pub fn empty() -> Self {
         Self {
             offsets: vec![0],
-            trace_ids: Vec::new(),
-            span_ids: Vec::new(),
+            trace_ids: FixedBytes::new(),
+            span_ids: FixedBytes::new(),
             attributes: Utf8Data::empty(),
             attribute_nulls: None,
         }
@@ -1322,12 +1533,12 @@ impl LinksData {
 
     /// Linked 16-byte trace IDs.
     pub fn trace_ids(&self) -> &[[u8; 16]] {
-        &self.trace_ids
+        self.trace_ids.as_chunks()
     }
 
     /// Linked 8-byte span IDs.
     pub fn span_ids(&self) -> &[[u8; 8]] {
-        &self.span_ids
+        self.span_ids.as_chunks()
     }
 
     /// Link attributes JSON strings.
@@ -1338,6 +1549,17 @@ impl LinksData {
     /// Validity bitmap for `attributes`.
     pub fn attribute_nulls(&self) -> Option<&Bitmap> {
         self.attribute_nulls.as_ref()
+    }
+
+    /// Consumes `LinksData` into `(offsets, trace_id_bytes, span_id_bytes, attributes, attribute_nulls)` zero-copy.
+    pub fn into_parts(self) -> (Vec<u32>, Vec<u8>, Vec<u8>, Utf8Data, Option<Bitmap>) {
+        (
+            self.offsets,
+            self.trace_ids.into_bytes(),
+            self.span_ids.into_bytes(),
+            self.attributes,
+            self.attribute_nulls,
+        )
     }
 
     /// Link items for `row`.
@@ -1378,8 +1600,12 @@ impl LinksData {
             .iter()
             .map(|&o| o - base)
             .collect();
-        let trace_ids = self.trace_ids[start..end].to_vec();
-        let span_ids = self.span_ids[start..end].to_vec();
+        let trace_ids = FixedBytes {
+            bytes: self.trace_ids.bytes[start * 16..end * 16].to_vec(),
+        };
+        let span_ids = FixedBytes {
+            bytes: self.span_ids.bytes[start * 8..end * 8].to_vec(),
+        };
         let attributes = self.attributes.slice(start, count)?;
         let attribute_nulls = slice_optional_bitmap(self.attribute_nulls.as_ref(), start, count)?;
         Ok(Self {
@@ -1423,8 +1649,8 @@ impl LinksData {
         let mut offsets = Vec::with_capacity(indices.len() + 1);
         offsets.push(0);
         let mut item_indices = Vec::with_capacity(total_links);
-        let mut trace_ids = Vec::with_capacity(total_links);
-        let mut span_ids = Vec::with_capacity(total_links);
+        let mut trace_ids = FixedBytes::<16>::with_capacity(total_links);
+        let mut span_ids = FixedBytes::<8>::with_capacity(total_links);
         let mut attr_nulls = self
             .attribute_nulls
             .as_ref()
@@ -1469,8 +1695,8 @@ impl LinksData {
     /// Deterministic logical bytes.
     pub fn memory_bytes(&self) -> usize {
         self.offsets.len() * 4
-            + self.trace_ids.len() * 16
-            + self.span_ids.len() * 8
+            + self.trace_ids.memory_bytes()
+            + self.span_ids.memory_bytes()
             + self.attributes.memory_bytes()
             + self
                 .attribute_nulls
@@ -1490,16 +1716,16 @@ impl LinksData {
 
         let mut offsets = Vec::with_capacity(total_rows + 1);
         offsets.push(0);
-        let mut trace_ids = Vec::with_capacity(total_links);
-        let mut span_ids = Vec::with_capacity(total_links);
+        let mut trace_ids = FixedBytes::<16>::with_capacity(total_links);
+        let mut span_ids = FixedBytes::<8>::with_capacity(total_links);
         let mut running = 0u32;
         for part in parts {
             for &o in &part.offsets[1..] {
                 offsets.push(running + o);
             }
             running += part.link_count() as u32;
-            trace_ids.extend_from_slice(&part.trace_ids);
-            span_ids.extend_from_slice(&part.span_ids);
+            trace_ids.bytes.extend_from_slice(part.trace_ids.as_bytes());
+            span_ids.bytes.extend_from_slice(part.span_ids.as_bytes());
         }
         let attr_parts: Vec<&Utf8Data> = parts.iter().map(|p| &p.attributes).collect();
         let null_parts: Vec<(usize, Option<&Bitmap>)> = parts
@@ -1555,9 +1781,9 @@ pub enum FlatData {
     /// Variable-width binary.
     Binary(BinaryData),
     /// 8-byte fixed binary (`SpanId`).
-    FixedBytes8(Vec<[u8; 8]>),
+    FixedBytes8(FixedBytes<8>),
     /// 16-byte fixed binary (`TraceId`).
-    FixedBytes16(Vec<[u8; 16]>),
+    FixedBytes16(FixedBytes<16>),
     /// Homogeneous list (`offsets.len() == len + 1`, `values.len() == *offsets.last() as usize`).
     List {
         /// Element type.
@@ -1628,7 +1854,7 @@ impl fmt::Debug for FlatData {
 
 impl FlatData {
     /// Logical row count.
-    #[inline]
+    #[inline(always)]
     pub fn len(&self) -> usize {
         match self {
             Self::Null(n) => *n,
@@ -1651,6 +1877,7 @@ impl FlatData {
     }
 
     /// True when `len() == 0`.
+    #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -1702,8 +1929,8 @@ impl FlatData {
             DataType::Interval => Self::Interval(Vec::new()),
             DataType::Utf8 => Self::Utf8(Utf8Data::empty()),
             DataType::Binary => Self::Binary(BinaryData::empty()),
-            DataType::FixedBytes8 => Self::FixedBytes8(Vec::new()),
-            DataType::FixedBytes16 => Self::FixedBytes16(Vec::new()),
+            DataType::FixedBytes8 => Self::FixedBytes8(FixedBytes::new()),
+            DataType::FixedBytes16 => Self::FixedBytes16(FixedBytes::new()),
             DataType::List(inner) => Self::List {
                 item_type: (**inner).clone(),
                 offsets: vec![0],
@@ -1728,8 +1955,8 @@ impl FlatData {
             Self::Interval(v) => v.len() * size_of::<Interval>(),
             Self::Utf8(u) => u.memory_bytes(),
             Self::Binary(b) => b.memory_bytes(),
-            Self::FixedBytes8(v) => v.len() * 8,
-            Self::FixedBytes16(v) => v.len() * 16,
+            Self::FixedBytes8(v) => v.memory_bytes(),
+            Self::FixedBytes16(v) => v.memory_bytes(),
             Self::List {
                 offsets, values, ..
             } => offsets.len() * 4 + values.memory_bytes(),
@@ -1818,23 +2045,30 @@ impl FlatColumn {
     }
 
     /// Underlying flat values buffer.
+    #[inline(always)]
     pub fn data(&self) -> &FlatData {
         &self.data
     }
 
     /// Optional validity bitmap (`1` = valid, `0` = null).
-    #[inline]
+    #[inline(always)]
     pub fn nulls(&self) -> Option<&Bitmap> {
         self.nulls.as_ref()
     }
 
+    /// Consumes `FlatColumn` into `(data, nulls)` zero-copy.
+    pub fn into_parts(self) -> (FlatData, Option<Bitmap>) {
+        (self.data, self.nulls)
+    }
+
     /// Row count.
-    #[inline]
+    #[inline(always)]
     pub fn len(&self) -> usize {
         self.data.len()
     }
 
     /// True when `len() == 0`.
+    #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.data.is_empty()
     }
@@ -1845,18 +2079,16 @@ impl FlatColumn {
     }
 
     /// True iff `row < self.len()` and that row is null (`FlatData::Null` is null for all `row < len`).
-    #[inline]
+    #[inline(always)]
     pub fn is_null(&self, row: usize) -> bool {
-        if row >= self.len() {
-            return false;
+        if let Some(bm) = &self.nulls {
+            return row < bm.len() && !bm.get(row);
         }
-        if matches!(self.data, FlatData::Null(_)) {
-            return true;
-        }
-        self.nulls.as_ref().is_some_and(|bm| !bm.get(row))
+        matches!(self.data, FlatData::Null(n) if row < n)
     }
 
     /// True if at least one row in `0..len` is null.
+    #[inline(always)]
     pub fn has_nulls(&self) -> bool {
         if matches!(self.data, FlatData::Null(n) if n > 0) {
             return true;
@@ -2153,8 +2385,12 @@ impl FlatColumn {
             FlatData::Interval(v) => FlatData::Interval(v[offset..offset + len].to_vec()),
             FlatData::Utf8(u) => FlatData::Utf8(u.slice(offset, len)?),
             FlatData::Binary(b) => FlatData::Binary(b.slice(offset, len)?),
-            FlatData::FixedBytes8(v) => FlatData::FixedBytes8(v[offset..offset + len].to_vec()),
-            FlatData::FixedBytes16(v) => FlatData::FixedBytes16(v[offset..offset + len].to_vec()),
+            FlatData::FixedBytes8(v) => FlatData::FixedBytes8(FixedBytes {
+                bytes: v.bytes[offset * 8..(offset + len) * 8].to_vec(),
+            }),
+            FlatData::FixedBytes16(v) => FlatData::FixedBytes16(FixedBytes {
+                bytes: v.bytes[offset * 16..(offset + len) * 16].to_vec(),
+            }),
             FlatData::MapUtf8(m) => FlatData::MapUtf8(Box::new(m.slice(offset, len)?)),
             FlatData::Events(e) => FlatData::Events(Box::new(e.slice(offset, len)?)),
             FlatData::Links(l) => FlatData::Links(Box::new(l.slice(offset, len)?)),
@@ -2359,12 +2595,12 @@ impl FlatColumn {
             FlatData::FixedBytes8(src) => {
                 let out_bytes = fixed_take_bytes(indices.len(), 8, nulls_bytes)?;
                 reconcile_reservation(pool.as_deref_mut(), before, out_bytes)?;
-                FlatData::FixedBytes8(gather_fixed(src, indices, out_nulls.as_ref(), [0u8; 8]))
+                FlatData::FixedBytes8(gather_fixed_bytes(src, indices, out_nulls.as_ref()))
             }
             FlatData::FixedBytes16(src) => {
                 let out_bytes = fixed_take_bytes(indices.len(), 16, nulls_bytes)?;
                 reconcile_reservation(pool.as_deref_mut(), before, out_bytes)?;
-                FlatData::FixedBytes16(gather_fixed(src, indices, out_nulls.as_ref(), [0u8; 16]))
+                FlatData::FixedBytes16(gather_fixed_bytes(src, indices, out_nulls.as_ref()))
             }
             FlatData::Utf8(u) => {
                 let (out_bytes, total_bytes) = varlen_take_bytes(
@@ -3097,10 +3333,10 @@ impl FlatColumn {
                 }
                 let out_bytes = fixed_take_bytes(total_rows, 8, nulls_bytes)?;
                 reconcile_reservation(pool.as_deref_mut(), before, out_bytes)?;
-                let mut out = Vec::with_capacity(total_rows);
+                let mut out = FixedBytes::<8>::with_capacity(total_rows);
                 for p in parts {
                     if let FlatData::FixedBytes8(v) = p.data() {
-                        out.extend_from_slice(v);
+                        out.bytes.extend_from_slice(v.as_bytes());
                     }
                 }
                 FlatData::FixedBytes8(out)
@@ -3115,10 +3351,10 @@ impl FlatColumn {
                 }
                 let out_bytes = fixed_take_bytes(total_rows, 16, nulls_bytes)?;
                 reconcile_reservation(pool.as_deref_mut(), before, out_bytes)?;
-                let mut out = Vec::with_capacity(total_rows);
+                let mut out = FixedBytes::<16>::with_capacity(total_rows);
                 for p in parts {
                     if let FlatData::FixedBytes16(v) = p.data() {
-                        out.extend_from_slice(v);
+                        out.bytes.extend_from_slice(v.as_bytes());
                     }
                 }
                 FlatData::FixedBytes16(out)
@@ -3407,6 +3643,32 @@ impl FlatColumn {
     }
 }
 
+fn gather_fixed_bytes<const N: usize>(
+    src: &FixedBytes<N>,
+    indices: &[u32],
+    out_nulls: Option<&Bitmap>,
+) -> FixedBytes<N> {
+    let mut out = FixedBytes::<N>::with_capacity(indices.len());
+    let zero = [0u8; N];
+    match out_nulls {
+        None => {
+            for &idx in indices {
+                out.push(src[idx as usize]);
+            }
+        }
+        Some(mask) => {
+            for (out_pos, &idx) in indices.iter().enumerate() {
+                if mask.get(out_pos) {
+                    out.push(src[idx as usize]);
+                } else {
+                    out.push(zero);
+                }
+            }
+        }
+    }
+    out
+}
+
 fn gather_fixed<T: Copy>(
     src: &[T],
     indices: &[u32],
@@ -3486,6 +3748,7 @@ impl DictColumn {
     }
 
     /// Dictionary values table.
+    #[inline(always)]
     pub fn values(&self) -> &FlatColumn {
         &self.values
     }
@@ -3496,21 +3759,30 @@ impl DictColumn {
     }
 
     /// Dictionary codes (one per row).
+    #[inline(always)]
     pub fn codes(&self) -> &[u32] {
         &self.codes
     }
 
     /// Optional code-level validity bitmap (`1` = valid, `0` = null).
+    #[inline(always)]
     pub fn nulls(&self) -> Option<&Bitmap> {
         self.nulls.as_ref()
     }
 
+    /// Consumes `DictColumn` into `(values, codes, nulls)` zero-copy.
+    pub fn into_parts(self) -> (Arc<FlatColumn>, Vec<u32>, Option<Bitmap>) {
+        (self.values, self.codes, self.nulls)
+    }
+
     /// Row count (`codes.len()`).
+    #[inline(always)]
     pub fn len(&self) -> usize {
         self.codes.len()
     }
 
     /// True when `len() == 0`.
+    #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.codes.is_empty()
     }
@@ -3521,6 +3793,7 @@ impl DictColumn {
     }
 
     /// True iff `row < self.len()` and either code is null or `values.is_null(codes[row])`.
+    #[inline(always)]
     pub fn is_null(&self, row: usize) -> bool {
         if row >= self.codes.len() {
             return false;
@@ -3533,6 +3806,7 @@ impl DictColumn {
 
     /// True iff `self.nulls.is_some() || (self.values.has_nulls() && self.codes.iter().any(|&c| self.values.is_null(c as usize)))`.
     /// Does not falsely report nulls when `values` holds an unreferenced null entry after slicing.
+    #[inline(always)]
     pub fn has_nulls(&self) -> bool {
         self.nulls.is_some()
             || (self.values.has_nulls()
@@ -3707,6 +3981,7 @@ impl RleColumn {
     }
 
     /// One value per run (null runs encoded via `values.nulls()`).
+    #[inline(always)]
     pub fn values(&self) -> &FlatColumn {
         &self.values
     }
@@ -3717,16 +3992,24 @@ impl RleColumn {
     }
 
     /// Exclusive end row index of each run.
+    #[inline(always)]
     pub fn run_ends(&self) -> &[u32] {
         &self.run_ends
     }
 
+    /// Consumes `RleColumn` into `(values, run_ends)` zero-copy.
+    pub fn into_parts(self) -> (Arc<FlatColumn>, Vec<u32>) {
+        (self.values, self.run_ends)
+    }
+
     /// Logical row count.
+    #[inline(always)]
     pub fn len(&self) -> usize {
         self.run_ends.last().copied().unwrap_or(0) as usize
     }
 
     /// True when `len() == 0`.
+    #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -3737,6 +4020,7 @@ impl RleColumn {
     }
 
     /// True iff `row < self.len()` and its run value is null.
+    #[inline(always)]
     pub fn is_null(&self, row: usize) -> bool {
         if row >= self.len() {
             return false;
@@ -3746,6 +4030,7 @@ impl RleColumn {
     }
 
     /// True if any run is null (`values.has_nulls()`).
+    #[inline(always)]
     pub fn has_nulls(&self) -> bool {
         self.values.has_nulls()
     }
@@ -3891,6 +4176,7 @@ impl Column {
     }
 
     /// Logical row count.
+    #[inline(always)]
     pub fn len(&self) -> usize {
         match self {
             Self::Flat(f) => f.len(),
@@ -3901,6 +4187,7 @@ impl Column {
     }
 
     /// True when `len() == 0`.
+    #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -3916,6 +4203,7 @@ impl Column {
     }
 
     /// True iff `row < self.len()` and that row is null.
+    #[inline(always)]
     pub fn is_null(&self, row: usize) -> bool {
         match self {
             Self::Flat(f) => f.is_null(row),
@@ -3926,6 +4214,7 @@ impl Column {
     }
 
     /// True if at least one row in `0..len` is null (`Const { value: Null(_), len: 0 }` returns `false`).
+    #[inline(always)]
     pub fn has_nulls(&self) -> bool {
         match self {
             Self::Flat(f) => f.has_nulls(),
@@ -4484,8 +4773,8 @@ fn flat_from_scalar_slice(
         DataType::Links => {
             let mut offsets = Vec::with_capacity(len + 1);
             offsets.push(0);
-            let mut trace_ids = Vec::new();
-            let mut span_ids = Vec::new();
+            let mut trace_ids = FixedBytes::<16>::new();
+            let mut span_ids = FixedBytes::<8>::new();
             let mut attrs = Vec::new();
             let mut attr_valid = Vec::new();
             for v in values {
@@ -4883,8 +5172,8 @@ mod tests {
         .unwrap();
         let links = LinksData::try_new(
             vec![0, 1],
-            vec![[1; 16]],
-            vec![[2; 8]],
+            FixedBytes::from(vec![[1; 16]]),
+            FixedBytes::from(vec![[2; 8]]),
             Utf8Data::try_from_slices([secret]).unwrap(),
             None,
         )
@@ -5095,8 +5384,8 @@ mod tests {
                 FlatData::Links(Box::new(
                     LinksData::try_new(
                         vec![0, 1],
-                        vec![[1u8; 16]],
-                        vec![[2u8; 8]],
+                        FixedBytes::from(vec![[1u8; 16]]),
+                        FixedBytes::from(vec![[2u8; 8]]),
                         Utf8Data::try_from_slices(["attr"]).unwrap(),
                         None,
                     )
@@ -5356,7 +5645,7 @@ mod tests {
         assert!(matches!(i64_out.data(), FlatData::I64(v) if v == &[30, 10, 30]));
 
         let fb16_col = FlatColumn::try_new(
-            FlatData::FixedBytes16(vec![[1u8; 16], [2u8; 16], [3u8; 16]]),
+            FlatData::FixedBytes16(FixedBytes::from(vec![[1u8; 16], [2u8; 16], [3u8; 16]])),
             None,
         )
         .unwrap();
@@ -5368,7 +5657,7 @@ mod tests {
         assert_eq!(fb16_out.memory_bytes(), 48);
         assert_eq!(res.size(), 48);
         assert!(
-            matches!(fb16_out.data(), FlatData::FixedBytes16(v) if v == &[[2u8; 16], [3u8; 16], [1u8; 16]])
+            matches!(fb16_out.data(), FlatData::FixedBytes16(v) if v.as_slice() == [[2u8; 16], [3u8; 16], [1u8; 16]])
         );
 
         let utf8_col = FlatColumn::try_new(
@@ -5603,5 +5892,190 @@ mod tests {
             Utf8Data::try_new(built.offsets().to_vec(), built.bytes().to_vec()).unwrap(),
             built
         );
+    }
+
+    #[test]
+    fn fixed_bytes_try_from_bytes_rejects_misaligned_length() {
+        for bad_len in [1usize, 7, 9] {
+            let err = FixedBytes::<8>::try_from_bytes(vec![0u8; bad_len]).unwrap_err();
+            assert_eq!(
+                err,
+                ColumnError::InvalidBatch {
+                    reason: "fixed-bytes length is not a multiple of width",
+                }
+            );
+        }
+        for bad_len in [15usize, 17] {
+            let err = FixedBytes::<16>::try_from_bytes(vec![0u8; bad_len]).unwrap_err();
+            assert_eq!(
+                err,
+                ColumnError::InvalidBatch {
+                    reason: "fixed-bytes length is not a multiple of width",
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn fixed_bytes_zero_copy_roundtrip_and_deref() {
+        let raw = (0..32u8).collect::<Vec<u8>>();
+        let orig_ptr = raw.as_ptr();
+        let fb = FixedBytes::<16>::try_from_bytes(raw).unwrap();
+        assert_eq!(fb.len(), 2);
+        assert!(!fb.is_empty());
+        assert_eq!(fb.memory_bytes(), 32);
+        assert_eq!(fb.as_slice().len(), 2);
+        assert_eq!(fb[0], (0..16u8).collect::<Vec<u8>>().as_slice());
+        assert_eq!(fb[1], (16..32u8).collect::<Vec<u8>>().as_slice());
+
+        let mut seen = Vec::new();
+        for x in &fb {
+            seen.push(*x);
+        }
+        assert_eq!(seen.as_slice(), fb.as_slice());
+
+        let collected: FixedBytes<16> = seen.into_iter().collect();
+        assert_eq!(collected, fb);
+
+        let dbg = format!("{fb:?}");
+        assert!(dbg.contains("width: 16"));
+        assert!(dbg.contains("len: 2"));
+        assert!(!dbg.contains("31"));
+
+        let out = fb.into_bytes();
+        assert_eq!(out.as_ptr(), orig_ptr);
+    }
+
+    #[test]
+    fn bitmap_and_column_into_parts_preserve_pointer_identity() {
+        let words = vec![0b1011u64];
+        let words_ptr = words.as_ptr();
+        let bm = Bitmap::from_words(words, 4).unwrap();
+        let bm_out = bm.into_words();
+        assert_eq!(bm_out.as_ptr(), words_ptr);
+
+        let utf8 = Utf8Data::try_from_slices(["a", "bc"]).unwrap();
+        let utf8_off_ptr = utf8.offsets().as_ptr();
+        let utf8_bytes_ptr = utf8.bytes().as_ptr();
+        let (u_off, u_bytes) = utf8.into_parts();
+        assert_eq!(u_off.as_ptr(), utf8_off_ptr);
+        assert_eq!(u_bytes.as_ptr(), utf8_bytes_ptr);
+
+        let utf8_s = Utf8Data::try_from_slices(["d", "ef"]).unwrap();
+        let utf8_s_off_ptr = utf8_s.offsets().as_ptr();
+        let utf8_s_bytes_ptr = utf8_s.bytes().as_ptr();
+        let (u_off_s, u_str) = utf8_s.into_string_parts();
+        assert_eq!(u_off_s.as_ptr(), utf8_s_off_ptr);
+        assert_eq!(u_str.as_ptr(), utf8_s_bytes_ptr);
+
+        let bin = BinaryData::try_from_slices([b"xy".as_slice(), b"z".as_slice()]).unwrap();
+        let bin_off_ptr = bin.offsets().as_ptr();
+        let bin_bytes_ptr = bin.bytes().as_ptr();
+        let (b_off, b_bytes) = bin.into_parts();
+        assert_eq!(b_off.as_ptr(), bin_off_ptr);
+        assert_eq!(b_bytes.as_ptr(), bin_bytes_ptr);
+
+        let map = MapData::try_new(
+            vec![0, 1],
+            Utf8Data::try_from_slices(["k"]).unwrap(),
+            Utf8Data::try_from_slices(["v"]).unwrap(),
+            Some(Bitmap::from_bools(&[true])),
+        )
+        .unwrap();
+        let map_off_ptr = map.offsets().as_ptr();
+        let map_keys_ptr = map.keys().bytes().as_ptr();
+        let (m_off, m_keys, m_vals, m_nulls) = map.into_parts();
+        assert_eq!(m_off.as_ptr(), map_off_ptr);
+        assert_eq!(m_keys.bytes().as_ptr(), map_keys_ptr);
+        assert_eq!(m_vals.len(), 1);
+        assert!(m_nulls.is_none());
+
+        let ev = EventsData::try_new(
+            vec![0, 1],
+            vec![42],
+            Utf8Data::try_from_slices(["ev"]).unwrap(),
+            Utf8Data::try_from_slices([""]).unwrap(),
+            Some(Bitmap::from_bools(&[false])),
+        )
+        .unwrap();
+        let ev_off_ptr = ev.offsets().as_ptr();
+        let ev_times_ptr = ev.times().as_ptr();
+        let (e_off, e_times, e_names, e_attrs, e_nulls) = ev.into_parts();
+        assert_eq!(e_off.as_ptr(), ev_off_ptr);
+        assert_eq!(e_times.as_ptr(), ev_times_ptr);
+        assert_eq!(e_names.len(), 1);
+        assert_eq!(e_attrs.len(), 1);
+        assert!(e_nulls.is_some());
+
+        let tid_bytes = vec![0x11u8; 16];
+        let tid_ptr = tid_bytes.as_ptr();
+        let sid_bytes = vec![0x22u8; 8];
+        let sid_ptr = sid_bytes.as_ptr();
+        let lk = LinksData::try_new(
+            vec![0, 1],
+            FixedBytes::try_from_bytes(tid_bytes).unwrap(),
+            FixedBytes::try_from_bytes(sid_bytes).unwrap(),
+            Utf8Data::try_from_slices(["{}"]).unwrap(),
+            None,
+        )
+        .unwrap();
+        let lk_off_ptr = lk.offsets().as_ptr();
+        let (l_off, l_tids, l_sids, l_attrs, l_nulls) = lk.into_parts();
+        assert_eq!(l_off.as_ptr(), lk_off_ptr);
+        assert_eq!(l_tids.as_ptr(), tid_ptr);
+        assert_eq!(l_sids.as_ptr(), sid_ptr);
+        assert_eq!(l_attrs.len(), 1);
+        assert!(l_nulls.is_none());
+
+        let fc_parts = FlatColumn::try_new(
+            FlatData::I64(vec![10, 20]),
+            Some(Bitmap::from_bools(&[true, false])),
+        )
+        .unwrap();
+        let fc_nulls_ptr = fc_parts.nulls().unwrap().words().as_ptr();
+        let (fc_data, fc_nulls) = fc_parts.into_parts();
+        assert_eq!(fc_nulls.unwrap().words().as_ptr(), fc_nulls_ptr);
+        assert_eq!(fc_data.len(), 2);
+
+        let fc = FlatColumn::try_new(
+            FlatData::I64(vec![10, 20]),
+            Some(Bitmap::from_bools(&[true, false])),
+        )
+        .unwrap();
+
+        let dict = DictColumn::try_new(fc.clone(), vec![0, 1], None).unwrap();
+        let dict_codes_ptr = dict.codes().as_ptr();
+        let dict_vals_ptr = Arc::as_ptr(dict.values_arc());
+        let (d_vals, d_codes, d_nulls) = dict.into_parts();
+        assert_eq!(Arc::as_ptr(&d_vals), dict_vals_ptr);
+        assert_eq!(d_codes.as_ptr(), dict_codes_ptr);
+        assert!(d_nulls.is_none());
+
+        let rle = RleColumn::try_new(fc, vec![1, 2]).unwrap();
+        let rle_ends_ptr = rle.run_ends().as_ptr();
+        let rle_vals_ptr = Arc::as_ptr(rle.values_arc());
+        let (r_vals, r_ends) = rle.into_parts();
+        assert_eq!(Arc::as_ptr(&r_vals), rle_vals_ptr);
+        assert_eq!(r_ends.as_ptr(), rle_ends_ptr);
+    }
+
+    #[test]
+    fn utf8_data_try_from_string_validates_offsets_and_char_boundaries() {
+        let s = "héllo🦀".to_owned();
+        let bytes_ptr = s.as_ptr();
+        let u = Utf8Data::try_from_string(vec![0, 6, s.len() as u32], s).unwrap();
+        assert_eq!(u.bytes().as_ptr(), bytes_ptr);
+        assert_eq!(u.get(0), Some("héllo"));
+        assert_eq!(u.get(1), Some("🦀"));
+
+        // Offset landing inside a multi-byte UTF-8 sequence must be rejected.
+        assert!(matches!(
+            Utf8Data::try_from_string(vec![0, 2, 6], "héllo".to_owned()),
+            Err(ColumnError::InvalidUtf8)
+        ));
+        // Non-monotonic offsets must be rejected.
+        assert!(Utf8Data::try_from_string(vec![0, 3, 2, 5], "hello".to_owned()).is_err());
+        // Mismatched terminal offset must be rejected.
+        assert!(Utf8Data::try_from_string(vec![0, 4], "hello".to_owned()).is_err());
     }
 }

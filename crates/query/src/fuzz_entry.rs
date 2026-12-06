@@ -5,8 +5,8 @@ use std::sync::{Arc, OnceLock};
 
 use cetra_column::{
     Batch, BinaryData, Bitmap, COST_DECIMAL_PRECISION, COST_DECIMAL_SCALE, CancelToken, Column,
-    DataType, DictColumn, EventItem, Field, FlatColumn, FlatData, GlobalPool, Interval, LinkItem,
-    MapData, RleColumn, ScalarValue, Schema, Selection, Utf8Data,
+    DataType, DictColumn, EventItem, Field, FixedBytes, FlatColumn, FlatData, GlobalPool, Interval,
+    LinkItem, MapData, RleColumn, ScalarValue, Schema, Selection, Utf8Data,
 };
 use serde_json::{Map, Value};
 
@@ -314,7 +314,9 @@ fn try_build_fuzz_batches() -> Result<(Batch, Batch), cetra_column::ColumnError>
     let nulls = Some(Bitmap::from_bools(&[true, false, true, true]));
 
     let trace_id = Column::Flat(FlatColumn::try_new(
-        FlatData::FixedBytes16(vec![[0x11; 16], [0x00; 16], [0x22; 16], [0x33; 16]]),
+        FlatData::FixedBytes16(FixedBytes::from(vec![
+            [0x11; 16], [0x00; 16], [0x22; 16], [0x33; 16],
+        ])),
         nulls.clone(),
     )?);
 
@@ -452,7 +454,7 @@ fn try_build_fuzz_batches() -> Result<(Batch, Batch), cetra_column::ColumnError>
     )?);
 
     let fb8_col = Column::Flat(FlatColumn::try_new(
-        FlatData::FixedBytes8(vec![[1; 8], [0; 8], [2; 8], [3; 8]]),
+        FlatData::FixedBytes8(FixedBytes::from(vec![[1; 8], [0; 8], [2; 8], [3; 8]])),
         nulls,
     )?);
 
@@ -813,12 +815,15 @@ fn build_synthetic_2row_batch(schema: &Arc<Schema>) -> Result<Batch, cetra_colum
     for field in schema.fields() {
         let col = match (field.name.as_str(), &field.data_type) {
             ("trace_id", DataType::FixedBytes16) => Column::Flat(FlatColumn::try_new(
-                FlatData::FixedBytes16(vec![tid1, tid2]),
+                FlatData::FixedBytes16(FixedBytes::from(vec![tid1, tid2])),
                 None,
             )?),
-            ("span_id" | "root_span_id", DataType::FixedBytes8) => Column::Flat(
-                FlatColumn::try_new(FlatData::FixedBytes8(vec![sid1, sid2]), None)?,
-            ),
+            ("span_id" | "root_span_id", DataType::FixedBytes8) => {
+                Column::Flat(FlatColumn::try_new(
+                    FlatData::FixedBytes8(FixedBytes::from(vec![sid1, sid2])),
+                    None,
+                )?)
+            }
             ("span_kind", DataType::Utf8) => Column::Flat(FlatColumn::try_new(
                 FlatData::Utf8(Utf8Data::try_from_slices(["llm", "tool"])?),
                 None,
@@ -889,11 +894,11 @@ fn build_synthetic_2row_batch(schema: &Arc<Schema>) -> Result<Batch, cetra_colum
                 None,
             )?),
             (_, DataType::FixedBytes8) => Column::Flat(FlatColumn::try_new(
-                FlatData::FixedBytes8(vec![sid1, sid2]),
+                FlatData::FixedBytes8(FixedBytes::from(vec![sid1, sid2])),
                 None,
             )?),
             (_, DataType::FixedBytes16) => Column::Flat(FlatColumn::try_new(
-                FlatData::FixedBytes16(vec![tid1, tid2]),
+                FlatData::FixedBytes16(FixedBytes::from(vec![tid1, tid2])),
                 None,
             )?),
             (_, DataType::List(inner)) => {

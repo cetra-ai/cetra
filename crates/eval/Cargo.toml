@@ -45,7 +45,7 @@ axum.workspace = true
 # The chat layer's streams are tested against the capture mock provider (D-I-43).
 cetra-capture.workspace = true
 insta.workspace = true
-proptest = { workspace = true, default-features = false, features = ["std"] }
+proptest.workspace = true
 # Integration tests name `Url` and JSON values directly.
 reqwest.workspace = true
 serde_json.workspace = true
