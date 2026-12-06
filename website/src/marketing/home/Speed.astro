@@ -5,20 +5,22 @@ import Section from "../components/Section.astro";
 import SectionHeading from "../components/SectionHeading.astro";
 import {
   barPercent,
-  competitorNames,
+  featuredProducts,
   findResult,
+  formatCompactCount,
   formatSweepDuration,
   loadBenchmarks,
 } from "../data/benchmarks.mjs";
 import { formatDate } from "../data/compare.mjs";
 
 const b = loadBenchmarks();
-const names = competitorNames(b);
+const featured = featuredProducts(b);
+const competitorCount = b.products.length - 1;
 const shown = b.home.map((id) => findResult(b, id));
 const sweep = b.visibilitySweep;
 const raceRate = sweep.defaultRate;
 
-const rawLanes = b.products
+const rawLanes = featured
   .map((product) => {
     const pt = (sweep.series[product.id] ?? []).find((p) => p.rate === raceRate);
     if (!pt || pt.rejected || pt.ms === undefined) return null;
@@ -39,6 +41,36 @@ const raceLanes = rawLanes.map((lane) => ({
   width: barPercent(lane.ms, raceMax),
   badge: lane.ours ? "instant" : "lagging",
 }));
+
+const rejectedFeatured = featured
+  .map((product) => {
+    const pt = (sweep.series[product.id] ?? []).find((p) => p.rate === raceRate);
+    if (!pt || !pt.rejected) return null;
+    return { name: product.name, errors: pt.errors };
+  })
+  .filter((item): item is NonNullable<typeof item> => item !== null);
+
+const raceRateText = `${new Intl.NumberFormat("en-US").format(raceRate)} spans/s`;
+const holdDurationText =
+  sweep.holdSecs % 60 === 0
+    ? `${sweep.holdSecs / 60} ${sweep.holdSecs / 60 === 1 ? "minute" : "minutes"}`
+    : `${sweep.holdSecs} seconds`;
+
+let rejectedNote = "";
+if (rejectedFeatured.length === 1) {
+  const item = rejectedFeatured[0];
+  const errSuffix = item.errors > 0 ? ` (${formatCompactCount(item.errors)} errors)` : "";
+  rejectedNote = ` ${item.name} is omitted because it rejected spans at this rate${errSuffix}.`;
+} else if (rejectedFeatured.length >= 2) {
+  const items = rejectedFeatured.map((item) =>
+    item.errors > 0 ? `${item.name} (${formatCompactCount(item.errors)} errors)` : item.name,
+  );
+  const joined =
+    items.length === 2
+      ? `${items[0]} and ${items[1]}`
+      : `${items.slice(0, -1).join(", ")}, and ${items.at(-1)}`;
+  rejectedNote = ` ${joined} are omitted because they rejected spans at this rate.`;
+}
 ---
 
 <Section tone="teal" pad="md" labelledby="speed-title">
@@ -47,7 +79,7 @@ const raceLanes = rawLanes.map((lane) => ({
       eyebrow="Benchmarks"
       title="Handcrafted engine. Faster than entire clusters."
       id="speed-title"
-      lede={`One binary against ${names}, on the same machine with the same traces.`}
+      lede={`One binary against ${competitorCount} open-source LLM observability platforms, on the same machine with the same traces.`}
     />
     <div class="head-actions">
       <Button href="/benchmarks/" variant="secondary">All {b.results.length} benchmarks</Button>
@@ -90,13 +122,13 @@ const raceLanes = rawLanes.map((lane) => ({
       }
     </ul>
     <p class="race-note muted">
-      Measured while receiving 1,500 spans/s for 2 minutes. Phoenix is omitted because it rejected spans at this rate (146k errors). Full curve on the{" "}
+      Measured while receiving {raceRateText} for {holdDurationText}.{rejectedNote} Full curve on the{" "}
       <a href="/benchmarks/#visibility-sweep">benchmarks page</a>.
     </p>
   </div>
 
   <div class="cards" data-bench-animate>
-    {shown.map((r) => <BenchmarkCard result={r} products={b.products} />)}
+    {shown.map((r) => <BenchmarkCard result={r} products={featured} interactive={false} />)}
   </div>
 
   <p class="muted run">

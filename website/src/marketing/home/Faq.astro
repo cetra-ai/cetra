@@ -13,7 +13,7 @@ const lag = findResult(b, "visibility-lag");
   <div class="faq">
     <details>
       <summary><span class="question">Will one machine handle my traffic?</span></summary>
-      <p class="muted">cetra is built for analytical queries over many spans. Recent spans stay in memory; older ones go to compressed columnar files that queries scan in parallel, on local disk or in S3. On the benchmark machine it took in {formatEntry(ingest.values.cetra, ingest.unit)} with no rejected span, and new spans showed in the trace list after about {formatEntry(lag.values.cetra, lag.unit)} while ingesting at 21,000 spans/s. <a href="/benchmarks/">See the benchmarks</a></p>
+      <p class="muted">cetra is built for analytical queries over many spans. Recent spans stay in memory; older ones go to compressed columnar files that queries scan in parallel, on local disk or in S3. On the benchmark machine it took in {formatEntry(ingest.values.cetra, ingest.unit)} with no rejected span, and new spans showed in the trace list after about {formatEntry(lag.values.cetra, lag.unit)} while ingesting {lag.values.cetra.context ? lag.values.cetra.context.replace("/s", " spans/s") : "under load"}. <a href="/benchmarks/">See the benchmarks</a></p>
     </details>
     <details>
       <summary><span class="question">What's included in the single binary?</span></summary>

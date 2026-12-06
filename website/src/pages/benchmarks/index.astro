@@ -7,79 +7,371 @@ import SearchChart from "../../marketing/components/SearchChart.astro";
 import Section from "../../marketing/components/Section.astro";
 import SectionHeading from "../../marketing/components/SectionHeading.astro";
 import VisibilityCurve from "../../marketing/components/VisibilityCurve.astro";
-import { findResult, loadBenchmarks } from "../../marketing/data/benchmarks.mjs";
+import {
+  comparable,
+  featuredProducts,
+  findResult,
+  formatCompactCount,
+  formatRange,
+  formatRateLabel,
+  formatRatio,
+  formatSweepDuration,
+  formatValue,
+  lead,
+  loadBenchmarks,
+  MIN_HEADLINE_LEAD,
+} from "../../marketing/data/benchmarks.mjs";
 import { formatDate } from "../../marketing/data/compare.mjs";
 import MarketingLayout from "../../marketing/layouts/MarketingLayout.astro";
+import { productColor } from "../../marketing/lib/bench-focus.mjs";
 
 const b = loadBenchmarks();
+const featured = featuredProducts(b);
+const featuredIds = featured.map((p) => p.id);
+const featuredRivals = featured.slice(1);
 const headline = b.headline.map((id) => findResult(b, id));
 
-const HERO_PROFILES = {
-  all: {
-    label: "vs. All",
-    stats: [
-      {
-        num: "40× – 268×",
+const formatMib1 = (n: number) =>
+  new Intl.NumberFormat("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(n);
+
+const formatRatioRange = (ratios: number[]): string => {
+  const lo = formatRatio(Math.min(...ratios));
+  const hi = formatRatio(Math.max(...ratios));
+  return lo === hi ? lo : `${lo} – ${hi}`;
+};
+
+const ingestResult = findResult(b, "ingest-rate");
+const cetraIngest = ingestResult.values.cetra?.value;
+const ingestLead = lead(ingestResult, featuredIds);
+const heroRatio = ingestLead ? formatRatio(ingestLead.ratio) : "";
+
+const servicesResult = findResult(b, "services");
+const maxServices = Math.max(
+  1,
+  ...Object.values(servicesResult.values).flatMap((v) => (v.value !== undefined ? [v.value] : [])),
+);
+const competitorCount = b.products.length - 1;
+const metaDescription = `cetra benchmarked against ${competitorCount} open-source LLM observability platforms on identical hardware, traces, and self-hosted setups.`;
+
+const sweep = b.visibilitySweep;
+const defaultRate = sweep.defaultRate;
+const defaultRateLabel = formatRateLabel(defaultRate);
+const cetraSweepPt = (sweep.series.cetra ?? []).find((pt) => pt.rate === defaultRate);
+const cetraSweepMs = cetraSweepPt?.ms;
+
+const searchResult = findResult(b, "search-phrase");
+const cetraSearch = searchResult.values.cetra;
+const cetraSearchMs = cetraSearch?.value;
+
+const memResult = findResult(b, "settled-memory");
+const cetraMem = memResult.values.cetra;
+const cetraMemVal = cetraMem?.value;
+
+interface HeroStat {
+  num: string;
+  label: string;
+  detail: string;
+}
+interface HeroProfile {
+  label: string;
+  stats: HeroStat[];
+}
+
+const buildAllProfile = (): HeroProfile => {
+  const allIngestVals = featuredRivals
+    .map((p) => ingestResult.values[p.id]?.value)
+    .filter((v): v is number => v !== undefined && v > 0);
+  const allIngestRatios =
+    cetraIngest !== undefined ? allIngestVals.map((v) => cetraIngest / v) : [];
+  const ingestStat: HeroStat = {
+    num: allIngestRatios.length > 0 ? formatRatioRange(allIngestRatios) : "—",
+    label: "Sustained ingest",
+    detail:
+      cetraIngest !== undefined && allIngestVals.length > 0
+        ? `${formatValue(cetraIngest, "spans/s")} vs. ${
+            formatRange(Math.min(...allIngestVals), Math.max(...allIngestVals), "spans/s") ??
+            formatValue(Math.min(...allIngestVals), "spans/s")
+          }`
+        : "—",
+  };
+
+  const allSweepMeasured = featuredRivals
+    .map((p) => ({
+      p,
+      pt: (sweep.series[p.id] ?? []).find((pt) => pt.rate === defaultRate),
+    }))
+    .filter(
+      (
+        x,
+      ): x is {
+        p: (typeof featuredRivals)[number];
+        pt: NonNullable<typeof x.pt> & { ms: number };
+      } => Boolean(x.pt && !x.pt.rejected && x.pt.ms !== undefined && x.pt.ms > 0),
+    )
+    .sort((a, z) => a.pt.ms - z.pt.ms);
+  const allVisRatios =
+    cetraSweepMs !== undefined && cetraSweepMs > 0
+      ? allSweepMeasured.map((x) => x.pt.ms / cetraSweepMs)
+      : [];
+  const visDetail = (() => {
+    if (cetraSweepMs === undefined) return "—";
+    if (allSweepMeasured.length === 0) {
+      return `${formatSweepDuration(cetraSweepMs)} vs. featured rejected at ${defaultRateLabel}`;
+    }
+    if (allSweepMeasured.length === 1) {
+      const only = allSweepMeasured[0];
+      return `${formatSweepDuration(cetraSweepMs)} vs. ${formatSweepDuration(only.pt.ms)} ${only.p.name} at ${defaultRateLabel}`;
+    }
+    if (allSweepMeasured.length === 2) {
+      const [first, second] = allSweepMeasured;
+      return `${formatSweepDuration(cetraSweepMs)} vs. ${formatSweepDuration(first.pt.ms)} ${first.p.name} & ${formatSweepDuration(second.pt.ms)} ${second.p.name} at ${defaultRateLabel}`;
+    }
+    const minMs = allSweepMeasured[0].pt.ms;
+    const maxMs = allSweepMeasured[allSweepMeasured.length - 1].pt.ms;
+    return `${formatSweepDuration(cetraSweepMs)} vs. ${formatSweepDuration(minMs)}–${formatSweepDuration(maxMs)} at ${defaultRateLabel}`;
+  })();
+  const visStat: HeroStat = {
+    num: allVisRatios.length > 0 ? formatRatioRange(allVisRatios) : "Rejected",
+    label: "Faster live visibility",
+    detail: visDetail,
+  };
+
+  const allSearchVals = featuredRivals
+    .map((p) => searchResult.values[p.id])
+    .filter((v): v is NonNullable<typeof v> & { value: number } =>
+      Boolean(v && comparable(cetraSearch, v) && (v.value ?? 0) > 0),
+    )
+    .map((v) => v.value);
+  const allSearchRatios =
+    cetraSearchMs !== undefined && cetraSearchMs > 0
+      ? allSearchVals.map((v) => v / cetraSearchMs)
+      : [];
+  const timedOutNames = featuredRivals
+    .filter((p) => searchResult.values[p.id]?.timeoutSecs !== undefined)
+    .map((p) => p.name);
+  const searchStat: HeroStat = {
+    num: allSearchRatios.length > 0 ? formatRatioRange(allSearchRatios) : "Timed out",
+    label: "Faster 1M-span search",
+    detail:
+      cetraSearchMs !== undefined && allSearchVals.length > 0
+        ? `${formatValue(cetraSearchMs, "ms")} vs. ${
+            formatRange(Math.min(...allSearchVals), Math.max(...allSearchVals), "ms") ??
+            formatValue(Math.min(...allSearchVals), "ms")
+          }${timedOutNames.length > 0 ? ` (${timedOutNames.join(", ")} timed out)` : ""}`
+        : cetraSearchMs !== undefined
+          ? `${formatValue(cetraSearchMs, "ms")} (“machine learning”)`
+          : "—",
+  };
+
+  const allMemVals = featuredRivals
+    .map((p) => memResult.values[p.id])
+    .filter((v): v is NonNullable<typeof v> & { value: number } =>
+      Boolean(v && comparable(cetraMem, v) && (v.value ?? 0) > 0),
+    )
+    .map((v) => v.value);
+  const allMemRatios =
+    cetraMemVal !== undefined && cetraMemVal > 0 ? allMemVals.map((v) => v / cetraMemVal) : [];
+  const memRange =
+    allMemVals.length > 0
+      ? (formatRange(Math.min(...allMemVals), Math.max(...allMemVals), "MiB") ??
+        formatValue(Math.min(...allMemVals), "MiB"))
+      : null;
+  const memStat: HeroStat = (() => {
+    if (cetraMemVal === undefined || allMemRatios.length === 0 || !memRange) {
+      return {
+        num: cetraMemVal !== undefined ? formatValue(cetraMemVal, "MiB") : "—",
+        label: "Memory on 1M spans",
+        detail: "Whole-stack RSS",
+      };
+    }
+    const minRatio = Math.min(...allMemRatios);
+    const maxRatio = Math.max(...allMemRatios);
+    if (minRatio >= MIN_HEADLINE_LEAD) {
+      return {
+        num: formatRatioRange(allMemRatios),
+        label: "Less memory on 1M spans",
+        detail: `${formatValue(cetraMemVal, "MiB")} vs. ${memRange} whole-stack RSS`,
+      };
+    }
+    return {
+      num:
+        maxRatio >= MIN_HEADLINE_LEAD
+          ? `up to ${formatRatio(maxRatio)}`
+          : formatValue(cetraMemVal, "MiB"),
+      label: "Memory on 1M spans",
+      detail: `${formatValue(cetraMemVal, "MiB")} vs. ${memRange} whole-stack RSS`,
+    };
+  })();
+
+  return {
+    label: `vs. Featured (${featured.length})`,
+    stats: [ingestStat, visStat, searchStat, memStat],
+  };
+};
+
+const buildRivalProfile = (p: (typeof b.products)[number]): HeroProfile => {
+  const ing = ingestResult.values[p.id];
+  const ingestStat: HeroStat = (() => {
+    if (ing?.timeoutSecs !== undefined) {
+      return { num: "Timed out", label: "Sustained ingest", detail: `> ${ing.timeoutSecs} s` };
+    }
+    if (ing?.value !== undefined && cetraIngest !== undefined && ing.value > 0) {
+      const ratio = cetraIngest / ing.value;
+      const inv = ing.value / cetraIngest;
+      if (ratio >= MIN_HEADLINE_LEAD) {
+        return {
+          num: formatRatio(ratio),
+          label: "Sustained ingest",
+          detail: `${formatValue(cetraIngest, "spans/s")} vs. ${formatValue(ing.value, "spans/s")}`,
+        };
+      }
+      if (inv >= MIN_HEADLINE_LEAD) {
+        return {
+          num: `${p.name} ${formatRatio(inv)} more`,
+          label: "Sustained ingest",
+          detail: `${formatValue(cetraIngest, "spans/s")} vs. ${formatValue(ing.value, "spans/s")}`,
+        };
+      }
+      return {
+        num: formatValue(cetraIngest, "spans/s"),
         label: "Sustained ingest",
-        detail: "40,281 spans/s vs. 150–1,000/s over 10 min",
-      },
-      {
-        num: "3,079×",
-        label: "Faster live visibility",
-        detail: "13.6 ms vs. 41.9 s Langfuse & 1m 54s Laminar at 1,500/s",
-      },
-      {
-        num: "26× – 40×",
-        label: "Faster 1M-span search",
-        detail: "13.5 ms vs. 353–541 ms (Phoenix timed out > 120 s)",
-      },
-      {
-        num: "10× – 28×",
-        label: "Less disk on 1M spans",
-        detail: "870 MiB vs. 8.6–24.0 GiB settled on disk",
-      },
-    ],
-  },
-  langfuse: {
-    label: "vs. Langfuse",
-    stats: [
-      { num: "40.3×", label: "Sustained ingest", detail: "40,281 spans/s vs. 1,000 spans/s" },
-      { num: "3,079×", label: "Faster visibility", detail: "13.6 ms vs. 41.9 s at 1,500 spans/s" },
-      {
-        num: "40.2×",
-        label: "Faster 1M-span search",
-        detail: "13.5 ms vs. 541 ms (“machine learning”)",
-      },
-      { num: "12.6×", label: "Less disk on 1M spans", detail: "870 MiB vs. 10.7 GiB settled" },
-    ],
-  },
-  laminar: {
-    label: "vs. Laminar",
-    stats: [
-      { num: "80.6×", label: "Sustained ingest", detail: "40,281 spans/s vs. 500 spans/s" },
-      { num: "8,410×", label: "Faster visibility", detail: "13.6 ms vs. 1m 54s at 1,500 spans/s" },
-      {
-        num: "26.2×",
-        label: "Faster 1M-span search",
-        detail: "13.5 ms vs. 353 ms (“machine learning”)",
-      },
-      { num: "28.2×", label: "Less disk on 1M spans", detail: "870 MiB vs. 24.0 GiB settled" },
-    ],
-  },
-  phoenix: {
-    label: "vs. Phoenix",
-    stats: [
-      { num: "268×", label: "Sustained ingest", detail: "40,281 spans/s vs. 150 spans/s" },
-      { num: "173×", label: "4-user throughput", detail: "179 req/s vs. 1.0 req/s on 1M spans" },
-      {
-        num: "66.4×",
-        label: "Faster 1M-span restart",
-        detail: "0.5 s vs. 31.9 s (search timed out > 120 s)",
-      },
-      { num: "10.2×", label: "Less disk on 1M spans", detail: "870 MiB vs. 8.6 GiB settled" },
-    ],
-  },
-} as const;
+        detail: `${formatValue(cetraIngest, "spans/s")} vs. ${formatValue(ing.value, "spans/s")}`,
+      };
+    }
+    return { num: "—", label: "Sustained ingest", detail: ing?.note ?? "Not measured" };
+  })();
+
+  const pt = (sweep.series[p.id] ?? []).find((x) => x.rate === defaultRate);
+  const visStat: HeroStat = (() => {
+    if (pt?.rejected) {
+      return {
+        num: "Rejected",
+        label: `Live visibility at ${defaultRateLabel}`,
+        detail: `${formatCompactCount(pt.errors)} errors at ${defaultRateLabel}`,
+      };
+    }
+    if (pt?.ms !== undefined && cetraSweepMs !== undefined && cetraSweepMs > 0) {
+      const ratio = pt.ms / cetraSweepMs;
+      const inv = cetraSweepMs / pt.ms;
+      if (ratio >= MIN_HEADLINE_LEAD) {
+        return {
+          num: formatRatio(ratio),
+          label: "Faster visibility",
+          detail: `${formatSweepDuration(cetraSweepMs)} vs. ${formatSweepDuration(pt.ms)} at ${defaultRateLabel}`,
+        };
+      }
+      if (inv >= MIN_HEADLINE_LEAD) {
+        return {
+          num: `${p.name} ${formatRatio(inv)} faster`,
+          label: "Live visibility",
+          detail: `${formatSweepDuration(cetraSweepMs)} vs. ${formatSweepDuration(pt.ms)} at ${defaultRateLabel}`,
+        };
+      }
+      return {
+        num: formatSweepDuration(cetraSweepMs),
+        label: "Live visibility",
+        detail: `${formatSweepDuration(cetraSweepMs)} vs. ${formatSweepDuration(pt.ms)} at ${defaultRateLabel}`,
+      };
+    }
+    return { num: "—", label: "Live visibility", detail: "Not measured" };
+  })();
+
+  const sr = searchResult.values[p.id];
+  const searchStat: HeroStat = (() => {
+    if (sr?.timeoutSecs !== undefined) {
+      return { num: "Timed out", label: "1M-span search", detail: `> ${sr.timeoutSecs} s` };
+    }
+    if (sr?.value !== undefined && cetraSearchMs !== undefined) {
+      if (!comparable(cetraSearch, sr)) {
+        const notePart =
+          sr.note ??
+          (sr.hits !== undefined && cetraSearch.hits !== undefined
+            ? `${sr.hits} of ${cetraSearch.hits} hits`
+            : "non-comparable");
+        return {
+          num: formatValue(sr.value, "ms"),
+          label: `1M-span search (${p.name})`,
+          detail: `${formatValue(cetraSearchMs, "ms")} cetra · ${notePart}`,
+        };
+      }
+      const ratio = sr.value / cetraSearchMs;
+      const inv = cetraSearchMs / sr.value;
+      if (ratio >= MIN_HEADLINE_LEAD) {
+        return {
+          num: formatRatio(ratio),
+          label: "Faster 1M-span search",
+          detail: `${formatValue(cetraSearchMs, "ms")} vs. ${formatValue(sr.value, "ms")} (“machine learning”)`,
+        };
+      }
+      if (inv >= MIN_HEADLINE_LEAD) {
+        return {
+          num: `${p.name} ${formatRatio(inv)} faster`,
+          label: "1M-span search",
+          detail: `${formatValue(cetraSearchMs, "ms")} vs. ${formatValue(sr.value, "ms")} (“machine learning”)`,
+        };
+      }
+      return {
+        num: formatValue(cetraSearchMs, "ms"),
+        label: "1M-span search",
+        detail: `${formatValue(cetraSearchMs, "ms")} vs. ${formatValue(sr.value, "ms")} (“machine learning”)`,
+      };
+    }
+    return { num: "—", label: "1M-span search", detail: sr?.note ?? "Not measured" };
+  })();
+
+  const mm = memResult.values[p.id];
+  const memStat: HeroStat = (() => {
+    if (
+      mm?.value !== undefined &&
+      cetraMemVal !== undefined &&
+      comparable(cetraMem, mm) &&
+      mm.value > 0 &&
+      cetraMemVal > 0
+    ) {
+      const ratio = mm.value / cetraMemVal;
+      const inv = cetraMemVal / mm.value;
+      if (ratio >= MIN_HEADLINE_LEAD) {
+        return {
+          num: formatRatio(ratio),
+          label: "Less memory on 1M spans",
+          detail: `${formatValue(cetraMemVal, "MiB")} vs. ${formatValue(mm.value, "MiB")} RSS`,
+        };
+      }
+      if (inv >= MIN_HEADLINE_LEAD) {
+        return {
+          num: `${p.name} ${formatRatio(inv)} less`,
+          label: "Memory on 1M spans",
+          detail: `${formatValue(cetraMemVal, "MiB")} vs. ${formatValue(mm.value, "MiB")} RSS`,
+        };
+      }
+      return {
+        num: formatValue(cetraMemVal, "MiB"),
+        label: "Memory on 1M spans",
+        detail: `${formatValue(cetraMemVal, "MiB")} vs. ${formatValue(mm.value, "MiB")} RSS`,
+      };
+    }
+    if (mm?.value !== undefined && cetraMemVal !== undefined) {
+      return {
+        num: formatValue(mm.value, "MiB"),
+        label: "Memory on 1M spans",
+        detail: mm.note
+          ? `${formatValue(cetraMemVal, "MiB")} cetra · ${mm.note}`
+          : `${formatValue(cetraMemVal, "MiB")} vs. ${formatValue(mm.value, "MiB")}`,
+      };
+    }
+    return { num: "—", label: "Memory on 1M spans", detail: mm?.note ?? "Not measured" };
+  })();
+
+  return {
+    label: `vs. ${p.name}`,
+    stats: [ingestStat, visStat, searchStat, memStat],
+  };
+};
+
+const HERO_PROFILES: Record<string, HeroProfile> = {
+  all: buildAllProfile(),
+  ...Object.fromEntries(b.products.slice(1).map((p) => [p.id, buildRivalProfile(p)])),
+};
 
 const NAV_ITEMS = [
   { href: "#bench-headline-title", label: "Headline" },
@@ -97,63 +389,39 @@ const NAV_ITEMS = [
               ? "Resources"
               : g.title,
   })),
+  { href: "#where-others-lead", label: "Caveats" },
   { href: "#bench-setup-title", label: "Setup" },
 ];
 
-const FAILED_PROBES = [
-  {
-    product: "cetra",
-    target: "42,000 spans/s (2 of 3 passed)",
-    probe: "43,000 spans/s",
-    outcome: "Achieved 39,693 spans/s (92.3%, below the 95% bar); 0 errors, 82.8 ms visibility",
-  },
-  {
-    product: "Langfuse",
-    target: "1,000 spans/s (3 of 3 passed)",
-    probe: "1,250 and 1,500 spans/s",
-    outcome:
-      "0 HTTP errors, but the hold's final trace did not appear within 60 s (visibility timed out)",
-  },
-  {
-    product: "Laminar",
-    target: "500 spans/s (3 of 3 passed)",
-    probe: "750 and 850 spans/s",
-    outcome:
-      "0 HTTP errors, but the hold's final trace did not appear within 60 s (visibility timed out)",
-  },
-  {
-    product: "Phoenix",
-    target: "150 spans/s (3 of 3 passed)",
-    probe: "200 spans/s",
-    outcome: "174 ingest errors (171 rejected spans, 3 HTTP 5xx) and visibility timed out (> 60 s)",
-  },
-] as const;
+const FAILED_PROBES = b.failedProbes ?? [];
+const DISK_BREAKDOWN = b.diskBreakdown ?? {};
+const diskResult = findResult(b, "disk");
+const cetraDiskMib = diskResult.values.cetra?.value;
+const diskRows = b.products
+  .flatMap((p) => {
+    const items = DISK_BREAKDOWN[p.id];
+    if (!items || items.length === 0) return [];
+    const settledMib =
+      diskResult.values[p.id]?.value ?? items.reduce((sum, item) => sum + item.mib, 0);
+    const ratioSuffix =
+      p.id !== "cetra" && cetraDiskMib !== undefined && cetraDiskMib > 0
+        ? ` (${formatRatio(settledMib / cetraDiskMib)})`
+        : "";
+    return [
+      {
+        product: p.name,
+        settledMib,
+        total: `${formatMib1(settledMib)} MiB${ratioSuffix}`,
+        components: items.map((item) => `${formatMib1(item.mib)} MiB ${item.label}`).join(", "),
+      },
+    ];
+  })
+  .sort((a, z) => a.settledMib - z.settledMib);
 
-const DISK_BREAKDOWN = [
-  {
-    product: "cetra",
-    total: "869.8 MiB",
-    components:
-      "864.3 MiB compressed columnar objects (with embedded UTF-8 byte-trigram posting indexes and bloom filters), 3.3 MiB catalog SQLite DB, 2.2 MiB metadata SQLite DB, 0.0 MiB WAL",
-  },
-  {
-    product: "Phoenix",
-    total: "8,844.4 MiB (10.2×)",
-    components: "8,845.3 MiB PostgreSQL 17 tables and B-tree indexes (no full-text search index)",
-  },
-  {
-    product: "Langfuse",
-    total: "10,965.3 MiB (12.6×)",
-    components:
-      "7,675.1 MiB MinIO object blobs, 3,161.2 MiB ClickHouse data, 84.4 MiB ClickHouse logs, 45.1 MiB Postgres, 0.2 MiB Redis",
-  },
-  {
-    product: "Laminar",
-    total: "24,541.9 MiB (28.2×)",
-    components:
-      "17,500.0 MiB Quickwit search index, 3,535.8 MiB Valkey dump, 3,110.6 MiB ClickHouse data, 329.5 MiB ClickHouse logs, 66.2 MiB Postgres",
-  },
-] as const;
+const toolIdsCsv = b.products.map((p) => p.id).join(",");
+const toolIdsSpace = b.products.map((p) => p.id).join(" ");
+const firstSweepRate = new Intl.NumberFormat("en-US").format(sweep.rates[0]);
+const lastSweepRate = new Intl.NumberFormat("en-US").format(sweep.rates.at(-1) ?? 40000);
 
 const REPRODUCE_CMD = `# 1. Download the pinned OpenAssistant oasst2 corpus
 just fetch-corpus
@@ -161,38 +429,82 @@ just fetch-corpus
 # 2. Build cetra and the OTLP/HTTP load generator in release mode
 cargo build --release -p cetra-cli -p cetra-bench-gen
 
-# 3. Suite 1: 600 s sustained ingest, visibility lag and 50k core (3 runs)
+# 3. Suite 1: 600 s sustained ingest, visibility lag and 50k core (${b.runs} runs)
 uv --project tools/bench/platform/driver run python tools/bench/platform/driver/run_equal_truemax_600s.py \\
-  --tools cetra,langfuse,laminar,phoenix \\
-  --runs 3 \\
+  --tools ${toolIdsCsv} \\
+  --runs ${b.runs} \\
   --out target/bench-results/equal-truemax-600s
 
-# 4. Suites 2 and 3: 1M settled disk, mixed load, search and 4-user concurrency (3 runs)
+# 4. Suites 2 and 3: 1M settled disk, mixed load, search and 4-user concurrency (${b.runs} runs)
 uv --project tools/bench/platform/driver run python tools/bench/platform/driver/run_equal_1m_suites.py \\
-  --tools cetra,langfuse,laminar,phoenix \\
-  --runs 3 \\
+  --tools ${toolIdsCsv} \\
+  --runs ${b.runs} \\
   --snapshots-dir target/bench-snapshots \\
   --wow-out target/bench-results/equal-wow-1m \\
   --ext-out target/bench-results/equal-extended-1m \\
   --limit 500
 
-# 5. Equal-rate 120 s burst visibility sweep (100 to 40,000 spans/s, no visibility timeout)
+# 5. Equal-rate ${sweep.holdSecs} s burst visibility sweep (${firstSweepRate} to ${lastSweepRate} spans/s, no visibility timeout)
 uv --project tools/bench/platform/driver run python tools/bench/platform/driver/run_visibility_sweep.py \\
-  --tools cetra phoenix laminar langfuse \\
-  --hold-secs 120 \\
+  --tools ${toolIdsSpace} \\
+  --hold-secs ${sweep.holdSecs} \\
   --timeout-secs 0 \\
   --out-dir target/bench-results/visibility-sweep-120s`;
 
 // Band alternation after Hero (teal), Headline (ink), Visibility curve (raised):
 const tones = ["ink", "raised"] as const;
-const setupTone = tones[b.groups.length % 2];
+const caveatsTone = tones[b.groups.length % 2];
+const setupTone = tones[(b.groups.length + 1) % 2];
+const methodologyNotes = b.methodologyNotes ?? [];
+const exclusions = b.exclusions ?? [];
+
+const pageResultIds = [
+  ...new Set([
+    ...b.headline,
+    "disk",
+    "restore",
+    "settled-memory",
+    "search-phrase",
+    "search-error",
+    "search-python",
+    "search-short",
+    "search-rare",
+    "search-chinese",
+  ]),
+];
+
+const pageDataJson = JSON.stringify({
+  featuredIds: b.featuredProducts,
+  products: Object.fromEntries(
+    b.products.map((p) => [p.id, { id: p.id, name: p.name, color: productColor(p) }]),
+  ),
+  results: Object.fromEntries(
+    pageResultIds.map((id) => {
+      const r = findResult(b, id);
+      const values = Object.fromEntries(
+        Object.entries(r.values).map(([pid, v]) => [
+          pid,
+          {
+            ...(v.value !== undefined ? { value: v.value } : {}),
+            ...(v.p95 !== undefined ? { p95: v.p95 } : {}),
+            ...(v.timeoutSecs !== undefined ? { timeoutSecs: v.timeoutSecs } : {}),
+            ...(v.hits !== undefined ? { hits: v.hits } : {}),
+            ...(v.context !== undefined ? { context: v.context } : {}),
+            ...(v.note !== undefined ? { note: v.note } : {}),
+          },
+        ]),
+      );
+      return [id, { id: r.id, unit: r.unit, better: r.better, values }];
+    }),
+  ),
+});
 
 const heroProfilesJson = JSON.stringify(HERO_PROFILES);
 ---
 
 <MarketingLayout
   title="Benchmarks"
-  description="cetra against Langfuse, Laminar and Phoenix on the same machine with the same traces: ingest, search, browsing, memory, disk and start-up."
+  description={metaDescription}
   route="/benchmarks/"
 >
   <div class="bench-page" data-bench-page>
@@ -201,9 +513,11 @@ const heroProfilesJson = JSON.stringify(HERO_PROFILES);
         <SectionHeading
           level={1}
           eyebrow="Benchmarks"
-          title="One binary, 40× the ingest of the usual stack."
+          title={heroRatio
+            ? `One binary, ${heroRatio} the ingest of the usual stack.`
+            : "One binary, built for high-volume trace ingest."}
           id="bench-hero-title"
-          lede="Most LLM observability tools need up to seven containers to store your traces. cetra needs one process: a Rust engine built from scratch, tested head-to-head against Langfuse, Laminar and Phoenix on the same 6-core machine and 1 million real traces."
+          lede={`Most LLM observability tools need up to ${maxServices} containers to store your traces. cetra needs one process: a Rust engine built from scratch, tested head-to-head against ${competitorCount} open-source platforms on the same machine and 1 million real traces.`}
         />
         <div class="hero-actions">
           <Button href="#bench-setup-title" variant="secondary">How it was run</Button>
@@ -216,10 +530,16 @@ const heroProfilesJson = JSON.stringify(HERO_PROFILES);
           Results as of {formatDate(b.date)} · Medians of {b.runs} runs · {b.machine}
         </p>
         <div class="focus-toggle" role="group" aria-label="Compare against competitor">
-          <button type="button" class="focus-btn" data-focus-btn="all" aria-pressed="true">vs. All</button>
-          <button type="button" class="focus-btn" data-focus-btn="langfuse" aria-pressed="false">vs. Langfuse</button>
-          <button type="button" class="focus-btn" data-focus-btn="laminar" aria-pressed="false">vs. Laminar</button>
-          <button type="button" class="focus-btn" data-focus-btn="phoenix" aria-pressed="false">vs. Phoenix</button>
+          <button type="button" class="focus-btn" data-focus-btn="all" aria-pressed="true">
+            vs. Featured ({featured.length})
+          </button>
+          {
+            b.products.slice(1).map((p) => (
+              <button type="button" class="focus-btn" data-focus-btn={p.id} aria-pressed="false">
+                vs. {p.name}
+              </button>
+            ))
+          }
         </div>
       </div>
 
@@ -235,6 +555,7 @@ const heroProfilesJson = JSON.stringify(HERO_PROFILES);
         }
       </div>
       <script type="application/json" data-hero-profiles set:html={heroProfilesJson} />
+      <script type="application/json" id="bench-page-data" set:html={pageDataJson} />
     </Section>
 
     <nav class="jump-bar" aria-label="Benchmark sections" data-jump-bar>
@@ -250,11 +571,11 @@ const heroProfilesJson = JSON.stringify(HERO_PROFILES);
             ))
           }
         </ul>
-        <div class="jump-focus" role="group" aria-label="Focus competitor">
-          <button type="button" class="jump-focus-btn" data-focus-btn="all" aria-pressed="true">All</button>
-          <button type="button" class="jump-focus-btn" data-focus-btn="langfuse" aria-pressed="false">Langfuse</button>
-          <button type="button" class="jump-focus-btn" data-focus-btn="laminar" aria-pressed="false">Laminar</button>
-          <button type="button" class="jump-focus-btn" data-focus-btn="phoenix" aria-pressed="false">Phoenix</button>
+        <div class="jump-focus">
+          <select class="jump-select" aria-label="Compare against competitor" data-focus-select>
+            <option value="all">Featured ({featured.length})</option>
+            {b.products.slice(1).map((p) => <option value={p.id}>vs. {p.name}</option>)}
+          </select>
         </div>
       </div>
     </nav>
@@ -266,7 +587,7 @@ const heroProfilesJson = JSON.stringify(HERO_PROFILES);
         lede="Six core dimensions across write throughput, 1M-span search, multi-user concurrency, cold restart, disk, and idle memory."
       />
       <div class="cards" data-bench-cards>
-        {headline.map((r) => <BenchmarkCard result={r} products={b.products} />)}
+        {headline.map((r) => <BenchmarkCard result={r} products={featured} interactive={true} />)}
       </div>
     </Section>
 
@@ -275,9 +596,9 @@ const heroProfilesJson = JSON.stringify(HERO_PROFILES);
         eyebrow="Saturation curve"
         title="Visibility lag across ingest rates."
         id="visibility-sweep"
-        lede="Every competitor falls minutes behind or rejects spans between 200 and 1,500 spans/s. cetra stays under 29 ms all the way to 40,000 spans/s."
+        lede="Sustained load reveals where background queues fall behind."
       />
-      <VisibilityCurve sweep={b.visibilitySweep} products={b.products} />
+      <VisibilityCurve sweep={b.visibilitySweep} products={b.products} featuredIds={b.featuredProducts} />
     </Section>
 
     {
@@ -288,14 +609,14 @@ const heroProfilesJson = JSON.stringify(HERO_PROFILES);
             lede={group.lede}
             id={`bench-${group.id}-title`}
           />
-          {group.id === "search" && <SearchChart benchmarks={b} />}
-          {group.id === "resources" && <FootprintChart benchmarks={b} />}
+          {group.id === "search" && <SearchChart benchmarks={b} featuredIds={b.featuredProducts} />}
+          {group.id === "resources" && <FootprintChart benchmarks={b} featuredIds={b.featuredProducts} />}
           <BenchmarkTable
             group={group}
             results={b.results.filter((r) => r.group === group.id)}
             products={b.products}
           />
-          {group.id === "ingest" && (
+          {group.id === "ingest" && FAILED_PROBES.length > 0 && (
             <details class="proof-box">
               <summary class="proof-summary">600 s pass rules and failed next-rung probes</summary>
               <div class="proof-body">
@@ -327,7 +648,7 @@ const heroProfilesJson = JSON.stringify(HERO_PROFILES);
               </div>
             </details>
           )}
-          {group.id === "resources" && (
+          {group.id === "resources" && diskRows.length > 0 && (
             <details class="proof-box">
               <summary class="proof-summary">Per-component disk breakdown on 1 million spans</summary>
               <div class="proof-body">
@@ -341,7 +662,7 @@ const heroProfilesJson = JSON.stringify(HERO_PROFILES);
                       </tr>
                     </thead>
                     <tbody>
-                      {DISK_BREAKDOWN.map((row) => (
+                      {diskRows.map((row) => (
                         <tr>
                           <th scope="row">{row.product}</th>
                           <td class="mono">{row.total}</td>
@@ -357,6 +678,59 @@ const heroProfilesJson = JSON.stringify(HERO_PROFILES);
         </Section>
       ))
     }
+
+    <Section tone={caveatsTone} divider id="where-others-lead" labelledby="where-others-lead-title">
+      <SectionHeading
+        title="Where others lead & methodology"
+        id="where-others-lead-title"
+        lede="Honest caveats, measurement notes, and why closed-source platforms are excluded."
+      />
+      <div class="caveat-groups">
+        <div>
+          <h3 class="caveat-subhead">Where competitors lead or match</h3>
+          <div class="caveat-grid">
+            {
+              b.whereOthersLead.map((item) => (
+                <div class="caveat-card">
+                  <p class="caveat-title">{item.title}</p>
+                  <p class="caveat-detail muted">{item.detail}</p>
+                </div>
+              ))
+            }
+          </div>
+        </div>
+        {
+          methodologyNotes.length > 0 && (
+            <div>
+              <h3 class="caveat-subhead">Methodology notes</h3>
+              <div class="caveat-grid">
+                {methodologyNotes.map((note) => (
+                  <div class="caveat-card">
+                    <p class="caveat-title">{note.title}</p>
+                    <p class="caveat-detail muted">{note.detail}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )
+        }
+        {
+          exclusions.length > 0 && (
+            <div>
+              <h3 class="caveat-subhead">Excluded platforms</h3>
+              <dl class="exclusions">
+                {exclusions.map((ex) => (
+                  <>
+                    <dt>{ex.name}</dt>
+                    <dd class="muted">{ex.reason}</dd>
+                  </>
+                ))}
+              </dl>
+            </div>
+          )
+        }
+      </div>
+    </Section>
 
     <Section tone={setupTone} divider labelledby="bench-setup-title">
       <SectionHeading
@@ -401,7 +775,7 @@ const heroProfilesJson = JSON.stringify(HERO_PROFILES);
       <pre class="repro-code" tabindex="0"><code>{REPRODUCE_CMD}</code></pre>
 
       <div class="actions">
-        <Button href={b.reproduce} variant="secondary" external>Browse tools/bench on GitHub</Button>
+        <Button href={b.reproduce} variant="secondary" external>Browse tools/bench/platform on GitHub</Button>
       </div>
     </Section>
   </div>
@@ -435,17 +809,16 @@ const heroProfilesJson = JSON.stringify(HERO_PROFILES);
   .run {
     font-size: var(--text-xs);
   }
-  .focus-toggle,
-  .jump-focus {
+  .focus-toggle {
     display: inline-flex;
     flex-wrap: wrap;
+    gap: 2px;
     padding: 2px;
-    border-radius: 999px;
+    border-radius: 1.15rem;
     border: 1px solid var(--line-strong);
     background: var(--band-bg);
   }
-  .focus-btn,
-  .jump-focus-btn {
+  .focus-btn {
     font: inherit;
     font-family: var(--font-mono);
     font-size: var(--text-xs);
@@ -457,8 +830,7 @@ const heroProfilesJson = JSON.stringify(HERO_PROFILES);
     cursor: pointer;
     transition: background-color 0.15s ease, color 0.15s ease;
   }
-  .focus-btn[aria-pressed="true"],
-  .jump-focus-btn[aria-pressed="true"] {
+  .focus-btn[aria-pressed="true"] {
     background: var(--accent);
     color: var(--accent-fg);
     font-weight: 700;
@@ -547,12 +919,18 @@ const heroProfilesJson = JSON.stringify(HERO_PROFILES);
   }
   .jump-focus {
     flex-shrink: 0;
-    background: var(--c-ink);
-    border-color: var(--c-line-strong);
   }
-  .jump-focus-btn {
-    padding: 0.22rem 0.6rem;
+  .jump-select {
+    color-scheme: dark;
+    font: inherit;
+    font-family: var(--font-mono);
     font-size: 0.74rem;
+    color: var(--c-paper);
+    background: var(--c-ink);
+    border: 1px solid var(--c-line-strong);
+    border-radius: 999px;
+    padding: 0.28rem 0.75rem;
+    cursor: pointer;
   }
 
   /* Headline 3x2 grid + scroll-triggered bar grow */
@@ -576,35 +954,61 @@ const heroProfilesJson = JSON.stringify(HERO_PROFILES);
     transition-delay: var(--bar-delay, 0ms);
   }
 
-  /* Competitor Focus spotlighting across tables, cards, and charts */
-  .bench-page[data-focus-product="langfuse"] :global([data-col="laminar"]),
-  .bench-page[data-focus-product="langfuse"] :global([data-col="phoenix"]),
-  .bench-page[data-focus-product="langfuse"] :global([data-product="laminar"]),
-  .bench-page[data-focus-product="langfuse"] :global([data-product="phoenix"]),
-  .bench-page[data-focus-product="langfuse"] :global([data-series-id="laminar"]),
-  .bench-page[data-focus-product="langfuse"] :global([data-series-id="phoenix"]),
-  .bench-page[data-focus-product="laminar"] :global([data-col="langfuse"]),
-  .bench-page[data-focus-product="laminar"] :global([data-col="phoenix"]),
-  .bench-page[data-focus-product="laminar"] :global([data-product="langfuse"]),
-  .bench-page[data-focus-product="laminar"] :global([data-product="phoenix"]),
-  .bench-page[data-focus-product="laminar"] :global([data-series-id="langfuse"]),
-  .bench-page[data-focus-product="laminar"] :global([data-series-id="phoenix"]),
-  .bench-page[data-focus-product="phoenix"] :global([data-col="langfuse"]),
-  .bench-page[data-focus-product="phoenix"] :global([data-col="laminar"]),
-  .bench-page[data-focus-product="phoenix"] :global([data-product="langfuse"]),
-  .bench-page[data-focus-product="phoenix"] :global([data-product="laminar"]),
-  .bench-page[data-focus-product="phoenix"] :global([data-series-id="langfuse"]),
-  .bench-page[data-focus-product="phoenix"] :global([data-series-id="laminar"]) {
+  /* Competitor Focus spotlighting across tables */
+  .bench-page[data-focus-product] :global(th[data-col]:not(.ours):not(.is-focused)),
+  .bench-page[data-focus-product] :global(td[data-col]:not(.ours):not(.is-focused)) {
     opacity: 0.28;
   }
-
-  .bench-page[data-focus-product="langfuse"] :global(th[data-col="langfuse"]),
-  .bench-page[data-focus-product="langfuse"] :global(td[data-col="langfuse"]),
-  .bench-page[data-focus-product="laminar"] :global(th[data-col="laminar"]),
-  .bench-page[data-focus-product="laminar"] :global(td[data-col="laminar"]),
-  .bench-page[data-focus-product="phoenix"] :global(th[data-col="phoenix"]),
-  .bench-page[data-focus-product="phoenix"] :global(td[data-col="phoenix"]) {
+  .bench-page[data-focus-product] :global(th[data-col].is-focused),
+  .bench-page[data-focus-product] :global(td[data-col].is-focused) {
     background: rgb(255 255 255 / 0.035);
+  }
+
+  .caveat-groups {
+    display: grid;
+    gap: var(--space-7);
+    margin-top: var(--space-6);
+  }
+  .caveat-subhead {
+    font-size: var(--text-lg);
+    margin-bottom: var(--space-4);
+  }
+  .caveat-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-4);
+  }
+  .caveat-card {
+    padding: var(--space-5);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+  }
+  .caveat-title {
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+  .caveat-detail {
+    margin-top: var(--space-2);
+    font-size: var(--text-xs);
+    line-height: 1.55;
+  }
+  .exclusions {
+    display: grid;
+    grid-template-columns: 10rem 1fr;
+    gap: var(--space-2) var(--space-5);
+    padding: var(--space-5);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+  }
+  .exclusions dt {
+    font-weight: 600;
+    font-size: var(--text-sm);
+  }
+  .exclusions dd {
+    margin: 0;
+    font-size: var(--text-sm);
   }
 
   .proof-box {
@@ -716,8 +1120,14 @@ const heroProfilesJson = JSON.stringify(HERO_PROFILES);
     .cards {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
+  }
+  @media (max-width: 760px) {
     .jump-focus {
       display: none;
+    }
+    .caveat-grid,
+    .exclusions {
+      grid-template-columns: minmax(0, 1fr);
     }
   }
   @media (max-width: 640px) {
@@ -730,6 +1140,8 @@ const heroProfilesJson = JSON.stringify(HERO_PROFILES);
 </style>
 
 <script>
+  import { escapeHtml } from "../../marketing/lib/bench-focus.mjs";
+
   interface HeroStat {
     num: string;
     label: string;
@@ -748,15 +1160,16 @@ const heroProfilesJson = JSON.stringify(HERO_PROFILES);
   if (page && profilesEl?.textContent && shockGrid) {
     const profiles = JSON.parse(profilesEl.textContent) as Record<string, HeroProfile>;
     const focusBtns = Array.from(page.querySelectorAll<HTMLButtonElement>("[data-focus-btn]"));
+    const focusSelect = page.querySelector<HTMLSelectElement>("[data-focus-select]");
 
     const renderShock = (key: string) => {
       const prof = profiles[key] ?? profiles.all;
       shockGrid.innerHTML = prof.stats
         .map(
           (s) => `<div class="shock-card">
-            <p class="shock-num">${s.num}</p>
-            <p class="shock-label">${s.label}</p>
-            <p class="shock-detail muted">${s.detail}</p>
+            <p class="shock-num">${escapeHtml(s.num)}</p>
+            <p class="shock-label">${escapeHtml(s.label)}</p>
+            <p class="shock-detail muted">${escapeHtml(s.detail)}</p>
           </div>`,
         )
         .join("");
@@ -771,7 +1184,14 @@ const heroProfilesJson = JSON.stringify(HERO_PROFILES);
       for (const btn of focusBtns) {
         btn.setAttribute("aria-pressed", String(btn.dataset.focusBtn === key));
       }
+      if (focusSelect) {
+        focusSelect.value = key;
+      }
+      for (const cell of page.querySelectorAll<HTMLElement>("[data-col]")) {
+        cell.classList.toggle("is-focused", key !== "all" && cell.dataset.col === key);
+      }
       renderShock(key);
+      page.dispatchEvent(new CustomEvent("bench:focus", { detail: { product: key } }));
     };
 
     for (const btn of focusBtns) {
@@ -779,6 +1199,10 @@ const heroProfilesJson = JSON.stringify(HERO_PROFILES);
         setFocus(btn.dataset.focusBtn ?? "all");
       });
     }
+
+    focusSelect?.addEventListener("change", () => {
+      setFocus(focusSelect.value || "all");
+    });
   }
 
   // Scroll-triggered animations for headline cards, visual charts, and inline table micro-bars.
