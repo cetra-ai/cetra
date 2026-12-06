@@ -175,88 +175,71 @@ const jsonLd = [
 >
   <div class="hero-wrap">
     <Section tone="ink" pad="md" labelledby="ca-hero-title">
-      <div class="hero-grid">
-        <div>
-          <SectionHeading
-            level={1}
-            eyebrow="Solution · Coding agents"
-            title="See what Claude Code, Codex and Copilot are doing—and spending—across your team."
-            id="ca-hero-title"
-            lede="Track API spend, catch failing MCP tools and context bloat, measure adoption by repo, and audit sessions across 14 coding agents—in one MIT Rust binary or cetra Cloud."
-          />
-          <div class="actions hero-actions">
-            <Button href={signupUrl("solution-coding-agents")} external>Start free</Button>
-            <Button href="/self-hosting/" variant="secondary">Self-host free</Button>
-            <Button href="/docs/integrations/claude-code/" variant="ghost">
-              Claude Code setup →
-            </Button>
-          </div>
-          <ul class="hero-proof" role="list">
-            <li><strong>14</strong> coding agents</li>
-            <li><strong>1-command</strong> CLI rollout</li>
-            <li><strong>$0</strong> MIT self-hosted or <strong>{starterMonthly}/mo</strong> Cloud (unlimited seats)</li>
-          </ul>
+      <div class="hero-centered">
+        <p class="hero-badge">
+          <span class="hero-badge-dot" aria-hidden="true"></span>
+          Solution · Coding agents
+        </p>
+        <h1 id="ca-hero-title" class="hero-title">
+          See what your coding agents<br />
+          <span class="hero-accent">are doing—and spending.</span>
+        </h1>
+        <p class="hero-lede">
+          Track API spend, catch failing MCP tools and context bloat, measure adoption by repo, and
+          audit sessions across Claude Code, Codex CLI, Gemini CLI, Copilot and 10 more agents—in
+          one MIT Rust binary or cetra Cloud.
+        </p>
+        <div class="actions hero-actions">
+          <Button href={signupUrl("solution-coding-agents")} size="lg" external>Start free</Button>
+          <Button href="/self-hosting/" size="lg" variant="secondary">Self-host free</Button>
+          <Button href="/docs/integrations/claude-code/" size="lg" variant="ghost">
+            Claude Code setup →
+          </Button>
         </div>
-        <div class="hero-setup">
-          <CopyCommand
-            id="ca-setup"
-            commands={SETUP_COMMANDS}
-            note="Pass --no-content for zero prompt capture, or --url for self-hosted servers."
-            noteHref="/docs/integrations/claude-code/"
-          />
-          <p class="cli-note muted">
-            After <code>cetra login</code> and <code>export CETRA_INGEST_KEY=sk-cetra-…</code> ·
-            reverses cleanly with <code>cetra agents remove</code>.
-          </p>
+        <ul class="hero-proof" role="list">
+          <li><strong>14</strong> coding agents</li>
+          <li><strong>1-command</strong> CLI rollout</li>
+          <li><strong>$0</strong> MIT self-hosted or <strong>{starterMonthly}/mo</strong> Cloud (unlimited seats)</li>
+        </ul>
+
+        <div class="hero-visual">
+          <div class="preview-tabs" role="tablist" aria-label="Coding agent views">
+            {
+              PREVIEW_TABS.map((item, i) => (
+                <button
+                  type="button"
+                  role="tab"
+                  class="preview-tab"
+                  data-ca-tab={item.key}
+                  aria-selected={i === 0 ? "true" : "false"}
+                >
+                  {item.tab}
+                </button>
+              ))
+            }
+          </div>
+          <div class="preview-stage">
+            <LiveEmbed
+              id="ca-live-embed"
+              iframeTitle="Interactive cetra coding-agent analytics"
+              label={PREVIEW_TABS[0].label}
+              caption={PREVIEW_TABS[0].caption}
+              height={520}
+              mobileHeight={460}
+              mobileMinWidth={760}
+              poster={codingDashboardPoster}
+              posterAlt={PREVIEW_TABS[0].alt}
+              posterPriority={true}
+              posterMap={previewPosterMap}
+              ref="solution-coding-agents-embed"
+            />
+          </div>
         </div>
       </div>
     </Section>
   </div>
 
-  <Section tone="raised" pad="md" divider labelledby="ca-preview-title">
-    <div class="preview-header">
-      <SectionHeading
-        eyebrow="Live product preview"
-        title="See team spend by repo—and catch runaway loops before they burn budget."
-        id="ca-preview-title"
-        lede="Interactive views of the real cetra UI. Switch tabs to inspect 7-day spend across repos and agents, or drill into a 95.4k-token coding trace."
-      />
-      <div class="preview-tabs" role="tablist" aria-label="Coding agent views">
-        {
-          PREVIEW_TABS.map((item, i) => (
-            <button
-              type="button"
-              role="tab"
-              class="preview-tab"
-              data-ca-tab={item.key}
-              aria-selected={i === 0 ? "true" : "false"}
-            >
-              {item.tab}
-            </button>
-          ))
-        }
-      </div>
-    </div>
-
-    <div class="preview-stage">
-      <LiveEmbed
-        id="ca-live-embed"
-        iframeTitle="Interactive cetra coding-agent analytics"
-        label={PREVIEW_TABS[0].label}
-        caption={PREVIEW_TABS[0].caption}
-        height={540}
-        mobileHeight={480}
-        mobileMinWidth={760}
-        poster={codingDashboardPoster}
-        posterAlt={PREVIEW_TABS[0].alt}
-        posterPriority={true}
-        posterMap={previewPosterMap}
-        ref="solution-coding-agents-embed"
-      />
-    </div>
-  </Section>
-
-  <Section tone="ink" pad="md" divider labelledby="ca-why-title">
+  <Section tone="raised" pad="md" divider labelledby="ca-why-title">
     <SectionHeading
       eyebrow="Why cetra"
       title="Built for DevEx, FinOps and security—not just seat invoices."
@@ -355,14 +338,29 @@ const jsonLd = [
   </Section>
 
   <Section tone="ink" pad="md" divider labelledby="ca-agents-title">
-    <div class="agents-header">
-      <SectionHeading
-        eyebrow="14 coding agents supported"
-        title="Roll out across every agent your engineers use."
-        id="ca-agents-title"
-        lede="10 agents configure in one command via cetra agents setup, plus 4 more OpenTelemetry and SDK guides. Click any agent for setup instructions."
-      />
-      <Button href="/integrations/" variant="secondary">All 80+ integrations →</Button>
+    <div class="rollout-grid">
+      <div>
+        <SectionHeading
+          eyebrow="60-second rollout · 14 coding agents"
+          title="Roll out across every agent your engineers use."
+          id="ca-agents-title"
+          lede="10 agents configure in one command via cetra agents setup (reversible with cetra agents remove), plus 4 more OpenTelemetry and SDK guides."
+        />
+        <div class="actions rollout-actions">
+          <Button href="/integrations/" variant="secondary">All 80+ integrations →</Button>
+        </div>
+      </div>
+      <div class="rollout-setup">
+        <CopyCommand
+          id="ca-setup"
+          commands={SETUP_COMMANDS}
+          note="Pass --no-content for zero prompt capture, or --url for self-hosted servers."
+          noteHref="/docs/integrations/claude-code/"
+        />
+        <p class="cli-note muted">
+          After <code>cetra login</code> and <code>export CETRA_INGEST_KEY=sk-cetra-…</code>.
+        </p>
+      </div>
     </div>
 
     <ul class="agent-directory" role="list">
@@ -425,29 +423,66 @@ const jsonLd = [
 <style>
   .hero-wrap :global(.section) {
     background:
-      radial-gradient(55% 85% at 80% 10%, rgb(45 212 191 / 0.1), transparent 72%),
+      radial-gradient(60% 55% at 50% 0%, rgb(45 212 191 / 0.12), transparent 70%),
       var(--band-bg);
   }
-  .hero-grid {
-    display: grid;
-    gap: var(--space-7);
+  .hero-centered {
+    display: flex;
+    flex-direction: column;
     align-items: center;
+    text-align: center;
   }
-  @media (min-width: 960px) {
-    .hero-grid {
-      grid-template-columns: minmax(0, 1.12fr) minmax(0, 0.88fr);
-    }
+  .hero-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.3rem 0.85rem;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
+    background: color-mix(in srgb, var(--accent) 8%, var(--c-ink-2));
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    letter-spacing: 0.04em;
+    color: var(--accent);
+  }
+  .hero-badge-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 8px var(--accent);
+  }
+  .hero-title {
+    margin-top: var(--space-4);
+    font-family: var(--font-display);
+    font-size: clamp(2.2rem, 1.35rem + 3.1vw, 3.85rem);
+    font-weight: 700;
+    line-height: 1.06;
+    letter-spacing: -0.035em;
+    max-width: 24ch;
+    color: var(--fg);
+  }
+  .hero-accent {
+    color: var(--accent);
+  }
+  .hero-lede {
+    margin-top: var(--space-4);
+    max-width: 60ch;
+    font-size: var(--text-lg);
+    line-height: 1.55;
+    color: var(--c-stone-300);
   }
   .hero-actions {
     margin-top: var(--space-6);
+    justify-content: center;
   }
   .hero-proof {
     list-style: none;
     margin: var(--space-5) 0 0;
-    padding: var(--space-4) 0 0;
-    border-top: 1px solid var(--line);
+    padding: 0;
     display: flex;
     flex-wrap: wrap;
+    justify-content: center;
     gap: var(--space-2) var(--space-5);
     font-size: var(--text-xs);
     color: var(--fg-muted);
@@ -456,27 +491,19 @@ const jsonLd = [
     color: var(--fg);
     font-weight: 600;
   }
-  .hero-setup {
-    min-width: 0;
-  }
-  .cli-note {
-    margin-top: var(--space-2);
-    font-size: var(--text-xs);
-  }
-
-  .preview-header {
+  .hero-visual {
+    width: 100%;
+    margin-top: var(--space-7);
     display: flex;
-    flex-wrap: wrap;
-    align-items: flex-end;
-    justify-content: space-between;
-    gap: var(--space-5);
+    flex-direction: column;
+    align-items: center;
   }
   .preview-tabs {
     display: inline-flex;
     padding: 0.25rem;
     border-radius: 999px;
     border: 1px solid var(--line-strong);
-    background: var(--c-ink);
+    background: var(--c-ink-2);
     gap: 0.2rem;
     flex-shrink: 0;
   }
@@ -508,7 +535,25 @@ const jsonLd = [
     outline-offset: 1px;
   }
   .preview-stage {
-    margin-top: var(--space-6);
+    width: 100%;
+    margin-top: var(--space-4);
+    text-align: left;
+  }
+  .rollout-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+    gap: var(--space-6);
+    align-items: center;
+  }
+  .rollout-actions {
+    margin-top: var(--space-5);
+  }
+  .rollout-setup {
+    min-width: 0;
+  }
+  .cli-note {
+    margin-top: var(--space-2);
+    font-size: var(--text-xs);
   }
 
   .contrast-grid {
@@ -755,6 +800,7 @@ const jsonLd = [
   }
 
   @media (max-width: 960px) {
+    .rollout-grid,
     .contrast-grid,
     .privacy-grid {
       grid-template-columns: minmax(0, 1fr);
