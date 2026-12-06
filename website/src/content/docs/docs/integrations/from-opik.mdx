@@ -1,0 +1,108 @@
+---
+title: Migrating from Opik
+description: "Migrate from Opik to cetra by repointing OTLP export from /api/v1/private/otel or swapping track_openai and @opik.track for the cetra SDK."
+---
+
+import { Tabs, TabItem } from "@astrojs/starlight/components";
+
+Move traces from Opik to cetra either by redirecting an existing OpenTelemetry exporter or by replacing `track_openai` and `@opik.track` with the cetra SDK.
+
+## Option A: Redirect existing OpenTelemetry spans
+
+If you export OpenTelemetry spans to Opik's `` `/api/v1/private/otel` `` endpoint, point your exporter at cetra's base URL (HTTP on `8080`/`4318`, or gRPC on `4317`) and replace `Comet-Api-Key` and `projectName` headers with your cetra bearer token:
+
+```bash
+# HTTP — OTLP/HTTP SDKs append /v1/traces automatically
+export OTEL_EXPORTER_OTLP_ENDPOINT="<CETRA_URL>"
+export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer <SK_CETRA_KEY>"
+```
+
+Explicit exporter constructors (`OTLPSpanExporter(endpoint="<CETRA_URL>/v1/traces")`) work identically, or use OTLP/gRPC on port `4317` (see [OTLP endpoint](/docs/reference/otlp/)).
+
+## Option B: Switch from the Opik SDK
+
+Replace `track_openai` and `@opik.track` with `cetra.init(instrument=[...])` and `@cetra.observe` in Python, or `init(...)`, `openai(OpenAI)`, and `observe()` / `withSpan()` in TypeScript. Set `CETRA_API_KEY` and `CETRA_BASE_URL`.
+
+<Tabs syncKey="lang">
+  <TabItem label="Python">
+
+```bash
+pip install "cetra-sdk[openai]" openai
+```
+
+{/* untested: needs cetra-sdk[openai] and an OpenAI API key */}
+```python
+import cetra
+from openai import OpenAI
+
+cetra.init(instrument=["openai"])
+client = OpenAI()
+
+
+@cetra.observe(kind="agent", name="answer_question")
+def answer_question(question: str) -> str:
+    response = client.chat.completions.create(
+        model="gpt-4o-mini",
+        messages=[{"role": "user", "content": question}],
+    )
+    return response.choices[0].message.content or ""
+
+
+answer_question("How do I export Parquet?")
+cetra.flush()
+```
+
+  </TabItem>
+  <TabItem label="TypeScript">
+
+```bash
+npm install @cetra-ai/sdk @arizeai/openinference-instrumentation-openai openai
+```
+
+{/* untested: needs @arizeai/openinference-instrumentation-openai and an OpenAI API key */}
+```ts
+import { flush, init, observe, withSpan } from "@cetra-ai/sdk";
+import { openai } from "@cetra-ai/sdk/openai";
+import OpenAI from "openai";
+
+init({ apiKey: process.env.CETRA_API_KEY, instrument: [openai(OpenAI)] });
+const client = new OpenAI();
+
+const answerQuestion = observe(
+  async (question: string) => {
+    const response = await client.chat.completions.create({
+      model: "gpt-4o-mini",
+      messages: [{ role: "user", content: question }],
+    });
+    return response.choices[0].message.content ?? "";
+  },
+  { kind: "agent", name: "answer_question" },
+);
+
+withSpan("request", { input: "How do I export Parquet?" }, (span) => {
+  span.setMetadata({ route: "/ask" });
+});
+
+await answerQuestion("How do I export Parquet?");
+await flush();
+```
+
+  </TabItem>
+</Tabs>
+
+## What carries over
+
+- OpenTelemetry GenAI (`gen_ai.*`) and OpenInference spans carry over with messages, tool definitions, token counts, and USD cost ([Span attributes](/docs/reference/attributes/)).
+- Nested traces, sessions, users, tags, and metadata carry over via `cetra.context` (Python) or `withContext` (TypeScript).
+
+## What changes
+
+- **Single key, HTTP and gRPC:** cetra accepts OTLP over both HTTP (`/v1/traces`) and gRPC (`:4317`), and your `sk-cetra-…` key selects the project without workspace or project headers.
+- **Queries (OQL to SQL):** Replace Opik Query Language (OQL) filters with Filter DSL or full read-only SQL across traces, spans, sessions, and scores in the UI, CLI, REST API, and `/mcp` server ([SQL analytics](/docs/tracing/sql-analytics/)).
+- **Datasets, online rules, and prompts:** Move datasets and experiments to [Datasets & experiments](/docs/evaluation/datasets-and-experiments/), online deterministic checks and LLM judges to [Online rules](/docs/evaluation/online-evaluation-and-issues/), and versioned prompts to [Prompts & Playground](/docs/evaluation/prompts-and-playground/).
+
+## Next
+
+- [Compare cetra vs Opik](/compare/opik/): architecture, pricing and feature comparison.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
+- [Online rules](/docs/evaluation/online-evaluation-and-issues/): score production traces automatically with spend caps.

@@ -47,6 +47,7 @@ Replace `<CETRA_URL>` with your cetra server URL (e.g. `https://eu1.cetra.sh` on
 
 ## Next
 
+- [Compare cetra vs Langfuse](https://cetra.sh/compare/langfuse/): architecture, pricing and feature comparison.
 - [Traces](https://cetra.sh/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](https://cetra.sh/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
 - [Online rules](https://cetra.sh/docs/evaluation/online-evaluation-and-issues/): score these traces automatically.

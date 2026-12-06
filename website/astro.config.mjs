@@ -401,8 +401,13 @@ export default defineConfig({
                 {
                   label: "Migrating",
                   items: [
-                    { label: "From Langfuse", link: "/docs/integrations/from-langfuse/" },
+                    { label: "From Arize Phoenix", link: "/docs/integrations/from-phoenix/" },
+                    { label: "From Braintrust", link: "/docs/integrations/from-braintrust/" },
+                    { label: "From Helicone", link: "/docs/integrations/from-helicone/" },
                     { label: "From Laminar", link: "/docs/integrations/from-laminar/" },
+                    { label: "From Langfuse", link: "/docs/integrations/from-langfuse/" },
+                    { label: "From LangSmith", link: "/docs/integrations/from-langsmith/" },
+                    { label: "From Opik", link: "/docs/integrations/from-opik/" },
                   ],
                 },
               ],

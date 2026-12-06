@@ -144,10 +144,10 @@ test("faqPageSchema, webPageSchema, techArticleSchema, and breadcrumbSchema emit
   );
 });
 
-test("parseIntegrationGroups covers all 136 routes with exact groups", () => {
+test("parseIntegrationGroups covers all 141 routes with exact groups", () => {
   const mdx = readFileSync("src/content/docs/docs/integrations/index.mdx", "utf8");
   const groups = parseIntegrationGroups(mdx);
-  assert.equal(groups.size, 136);
+  assert.equal(groups.size, 141);
   assert.equal(groups.get("/docs/integrations/openai/"), "Providers");
   assert.equal(groups.get("/docs/integrations/litellm-proxy/"), "Gateways");
   assert.equal(groups.get("/docs/integrations/langgraph/"), "Frameworks");
@@ -155,6 +155,8 @@ test("parseIntegrationGroups covers all 136 routes with exact groups", () => {
   assert.equal(groups.get("/docs/integrations/claude-code/"), "Coding agents");
   assert.equal(groups.get("/docs/integrations/openinference/"), "Instrumentation libraries");
   assert.equal(groups.get("/docs/integrations/from-langfuse/"), "Migrating");
+  assert.equal(groups.get("/docs/integrations/from-phoenix/"), "Migrating");
+  assert.equal(groups.get("/docs/integrations/from-langsmith/"), "Migrating");
 });
 
 test("integrationSeoTitle formats each group and ignores non-subpage routes", () => {
@@ -193,6 +195,22 @@ test("integrationSeoTitle formats each group and ignores non-subpage routes", ()
       "Migrating",
     ),
     "Migrate from Langfuse to cetra",
+  );
+  assert.equal(
+    integrationSeoTitle(
+      "/docs/integrations/from-phoenix/",
+      "Migrating from Arize Phoenix",
+      "Migrating",
+    ),
+    "Migrate from Arize Phoenix to cetra",
+  );
+  assert.equal(
+    integrationSeoTitle(
+      "/docs/integrations/from-langsmith/",
+      "Migrating from LangSmith",
+      "Migrating",
+    ),
+    "Migrate from LangSmith to cetra",
   );
   assert.equal(integrationSeoTitle("/docs/integrations/", "Integrations", "Providers"), null);
   assert.equal(integrationSeoTitle("/docs/integrations/openai/", "OpenAI", undefined), null);

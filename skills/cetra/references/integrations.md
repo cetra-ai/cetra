@@ -260,11 +260,21 @@ Use this page to find how to connect your framework, provider or instrumentation
 
 | Integration | Python | TypeScript | How |
 |---|---|---|---|
+| [From Arize Phoenix](https://cetra.sh/docs/integrations/from-phoenix/) | ✓ | ✓ | point OpenInference's OTLP exporter at cetra |
+| [From Braintrust](https://cetra.sh/docs/integrations/from-braintrust/) | ✓ | ✓ | redirect OTLP export or swap in the cetra SDK |
+| [From Helicone](https://cetra.sh/docs/integrations/from-helicone/) | ✓ | ✓ | drop the proxy for the cetra SDK or redirect OpenLLMetry |
 | [From Laminar](https://cetra.sh/docs/integrations/from-laminar/) | ✓ | — | keep the Laminar SDK, export its spans to cetra |
 | [From Langfuse](https://cetra.sh/docs/integrations/from-langfuse/) | ✓ | — | keep the Langfuse SDK, export its spans to cetra |
+| [From LangSmith](https://cetra.sh/docs/integrations/from-langsmith/) | ✓ | ✓ | swap in the cetra SDK or redirect OpenTelemetry export |
+| [From Opik](https://cetra.sh/docs/integrations/from-opik/) | ✓ | ✓ | redirect OTLP export or swap in the cetra SDK |
 
+- [From Arize Phoenix](https://cetra.sh/docs/integrations/from-phoenix/): Keep OpenInference and point its OTLP exporter at cetra.
+- [From Braintrust](https://cetra.sh/docs/integrations/from-braintrust/): Redirect OTLP export or replace wrap_openai with the cetra SDK.
+- [From Helicone](https://cetra.sh/docs/integrations/from-helicone/): Drop the inline proxy for the cetra SDK or redirect OpenLLMetry.
 - [From Laminar](https://cetra.sh/docs/integrations/from-laminar/): Keep the Laminar SDK and send its spans to cetra.
 - [From Langfuse](https://cetra.sh/docs/integrations/from-langfuse/): Keep the Langfuse SDK and send its spans to cetra.
+- [From LangSmith](https://cetra.sh/docs/integrations/from-langsmith/): Move LangChain and LangGraph traces via the cetra SDK or OTLP.
+- [From Opik](https://cetra.sh/docs/integrations/from-opik/): Redirect OTLP export or replace track_openai with the cetra SDK.
 
 A ✓ for TypeScript means a helper in `@cetra-ai/sdk` or native OpenTelemetry support. A — means no SDK helper exists for that language: you can still use the library's own OpenTelemetry instrumentation with [Instrument your app](https://cetra.sh/docs/get-started/instrument/#sending-plain-opentelemetry). A dash in both language columns means the page is for another language, named in the How column (Java, Kotlin, .NET, Go, Ruby, Rust).
 

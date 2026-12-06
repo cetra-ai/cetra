@@ -383,7 +383,9 @@ const jsonLd = [
           <h3>Migration guides</h3>
           <span class="group-count" data-migration-count>{migrationItems.length}</span>
         </div>
-        <p class="group-blurb">Keep your existing SDK and forward its spans to cetra.</p>
+        <p class="group-blurb">
+          Move traces from another observability tool to cetra over OpenTelemetry or the cetra SDK.
+        </p>
       </div>
       <ul class="tiles" role="list">
         {migrationItems.map((item, index) => (
@@ -432,9 +434,9 @@ const jsonLd = [
   <Section tone="ink" pad="md" hairline labelledby="migrating-title">
     <SectionHeading
       eyebrow="Migrating"
-      title="Switching from Langfuse or Laminar?"
+      title="Switching from another observability tool?"
       id="migrating-title"
-      lede="Keep your existing SDK instrumentation and point its OTLP export at cetra. No rewrite needed."
+      lede="Point your OpenTelemetry exporter at cetra or swap in the cetra SDK. Each guide covers what carries over and what changes."
     />
     <div class="migration-grid">
       {migrationItems.map((item) => (
