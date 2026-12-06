@@ -1,5 +1,5 @@
 // The benchmark results (design §7, §14; D-W-29). One file, ./benchmarks.json, written by the
-// harness in tools/bench/ (copied by hand from docs/research/benchmarks/ until it does).
+// harness in tools/bench/platform/ (copied by hand from docs/research/benchmarks/ until it does).
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { textProblems } from "./compare.mjs";

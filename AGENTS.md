@@ -142,12 +142,12 @@ fixtures/api/                example API responses (UI mocks), checked against t
 fixtures/saml/               test IdP keys and certificates for cetra-saml (track SA)
 fixtures/scim/               SCIM requests in the shape Okta and Entra ID send, replayed in tests (track EA M6; written from the vendors' documentation, not validator runs)
 tools/                       dev tools (fixture capture, benchmarks); not shipped
-tools/bench/                 competitor benchmark harness: cetra-bench-gen, setups, driver
+tools/bench/                 benchmark harnesses: `platform/` (`cetra-bench-gen`, setups, driver), `format/` (standalone `cetra-format-bench`), and `compare.py`
 tools/soak/                  soak plots (uv)
 tools/capture/               fixture capture: mock provider, OTLP receiver, scenarios (B2); `harness/` (the Python harness package), `envs/<env>/` (scenario environments), the Java scenario reactor `java/` and .NET projects `dotnet/` (M8), and the tool projects `litellm-proxy/`, `langflow/`, `n8n/`, `promptfoo/` (D-IN-26)
 tools/e2e/                   run.sh for just e2e: a real cetra serve and both SDK suites (D-G-20)
 fuzz/                        cargo-fuzz targets (nightly only), committed corpus and regressions (track R M3)
-docs/                        decisions, specs, plans, research
+docs/                        decisions, specs, benchmarks, plans, research
 ```
 
 **Crate dependency graph (enforced):**
@@ -229,6 +229,11 @@ Run everything through `just`:
 | `just check-capture` | lint and type-check the capture scenarios, then recapture every scenario in the loopback-only namespace and compare (timing excluded) |
 | `just capture-tools` | download the pinned gateway binaries and install the LiteLLM Proxy, Langflow, n8n and Promptfoo tools and the scenario environments into `target/capture-tools` (checksummed; Linux x86_64) |
 | `just fetch-corpus` | download the pinned benchmark corpus (OpenAssistant oasst2, Apache-2.0) into `target/bench-corpus` |
+| `just bench-format [suite] [mode]` | run columnar format benchmarks (`suite`: `core`, `external`, `lance`, `peak_mem`, `all`; `mode`: `local`, `r2-direct`, `r2-cache`) |
+| `just bench-storage [which]` | run `cetra-storage` benchmarks (`ingest`, `trace`, `all`) in release mode |
+| `just bench-platform-smoke [spans]` | run a fast local `cetra serve` benchmark smoke test |
+| `just bench-compare <base> <head> [suites]` | compare two git refs across benchmark suites (`tools/bench/compare.py`) |
+| `just check-bench` | lint, type-check, and unit-test benchmark tooling (manual, like `check-soak-plot`, outside `just check`) |
 | `just soak` | the storage soak (D-R-11), configured by `CETRA_SOAK_*` |
 | `just soak-plot <out>` | plots and a summary table of a soak run |
 | `just check-soak-plot` | lint and type-check `tools/soak` |

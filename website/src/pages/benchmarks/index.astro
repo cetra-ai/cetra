@@ -162,13 +162,13 @@ just fetch-corpus
 cargo build --release -p cetra-cli -p cetra-bench-gen
 
 # 3. Suite 1: 600 s sustained ingest, visibility lag and 50k core (3 runs)
-uv --project tools/bench/driver run python tools/bench/driver/run_equal_truemax_600s.py \\
+uv --project tools/bench/platform/driver run python tools/bench/platform/driver/run_equal_truemax_600s.py \\
   --tools cetra,langfuse,laminar,phoenix \\
   --runs 3 \\
   --out target/bench-results/equal-truemax-600s
 
 # 4. Suites 2 and 3: 1M settled disk, mixed load, search and 4-user concurrency (3 runs)
-uv --project tools/bench/driver run python tools/bench/driver/run_equal_1m_suites.py \\
+uv --project tools/bench/platform/driver run python tools/bench/platform/driver/run_equal_1m_suites.py \\
   --tools cetra,langfuse,laminar,phoenix \\
   --runs 3 \\
   --snapshots-dir target/bench-snapshots \\
@@ -177,7 +177,7 @@ uv --project tools/bench/driver run python tools/bench/driver/run_equal_1m_suite
   --limit 500
 
 # 5. Equal-rate 120 s burst visibility sweep (100 to 40,000 spans/s, no visibility timeout)
-uv --project tools/bench/driver run python tools/bench/driver/run_visibility_sweep.py \\
+uv --project tools/bench/platform/driver run python tools/bench/platform/driver/run_visibility_sweep.py \\
   --tools cetra phoenix laminar langfuse \\
   --hold-secs 120 \\
   --timeout-secs 0 \\

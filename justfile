@@ -17,7 +17,7 @@ fmt-check:
 # Lint (warnings are errors)
 lint:
     # `--all-targets` skips `test = false` targets (benchmarks, S3 probes); name them.
-    cargo clippy --workspace --all-targets --all-features --test ingest_bench --test trace_bench --test s3_chaos --test s3_probe --test cetra_bench -- -D warnings
+    cargo clippy --workspace --all-targets --all-features --test ingest_bench --test trace_bench --test s3_chaos --test s3_probe -- -D warnings
 
 # The ignored tests that `just test` runs too, as a nextest filterset: the storage crash harness
 # (each crash test re-runs its own test binary as the child it kills).
@@ -156,6 +156,87 @@ soak-plot out:
 # Lint and type-check the soak plot script (not part of `just check`)
 check-soak-plot:
     cd tools/soak && uv sync --locked && uv run ruff format --check && uv run ruff check && uv run mypy plot.py
+
+# Run columnar format benchmarks (`suite`: core|external|lance|peak_mem|all; `mode`: local|r2-direct|r2-cache)
+bench-format suite="core" mode="local":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    unset STATAM_SWE_DIR STATAM_OASST2 CETRA_PACK_POSTING_MODE || true
+    export STATAM_BENCH_SCALE="${STATAM_BENCH_SCALE:-full}"
+    case "{{mode}}" in
+        local)
+            unset STATAM_REAL_S3 STATAM_S3_ONLY CETRA_ASYNC_READER || true
+            ;;
+        r2-direct)
+            export STATAM_REAL_S3=direct STATAM_S3_ONLY=1 CETRA_ASYNC_READER=1
+            ;;
+        r2-cache)
+            export STATAM_REAL_S3=readcache STATAM_S3_ONLY=1
+            unset CETRA_ASYNC_READER || true
+            ;;
+        *)
+            echo "bench-format: unknown mode '{{mode}}' (expected local|r2-direct|r2-cache)" >&2; exit 1
+            ;;
+    esac
+    bins=()
+    case "{{suite}}" in
+        core) bins=(core_bench) ;;
+        external) bins=(external_bench) ;;
+        lance) bins=(lance_suites_bench) ;;
+        peak_mem) bins=(peak_mem_bench) ;;
+        all) bins=(core_bench external_bench lance_suites_bench) ;;
+        *) echo "bench-format: unknown suite '{{suite}}' (expected core|external|lance|peak_mem|all)" >&2; exit 1 ;;
+    esac
+    target_dir="${CARGO_TARGET_DIR:-tools/bench/format/target}"
+    build_args=()
+    for b in "${bins[@]}"; do build_args+=(--bin "$b"); done
+    cargo build --release --manifest-path tools/bench/format/Cargo.toml "${build_args[@]}"
+    for b in "${bins[@]}"; do
+        "$target_dir/release/$b"
+    done
+
+# Run cetra-storage benchmarks (`which`: ingest|trace|all)
+bench-storage which="all":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    root="{{justfile_directory()}}"
+    case "{{which}}" in
+        ingest)
+            CETRA_INGEST_BENCH_DIR="${CETRA_INGEST_BENCH_DIR:-$root/target/bench-data/ingest}" \
+                cargo test --release -p cetra-storage --test ingest_bench -- --ignored --nocapture
+            ;;
+        trace)
+            CETRA_TRACE_BENCH_DIR="${CETRA_TRACE_BENCH_DIR:-$root/target/bench-data/trace}" \
+                cargo test --release -p cetra-storage --test trace_bench -- --ignored --nocapture
+            ;;
+        all)
+            CETRA_INGEST_BENCH_DIR="${CETRA_INGEST_BENCH_DIR:-$root/target/bench-data/ingest}" \
+                cargo test --release -p cetra-storage --test ingest_bench -- --ignored --nocapture
+            CETRA_TRACE_BENCH_DIR="${CETRA_TRACE_BENCH_DIR:-$root/target/bench-data/trace}" \
+                cargo test --release -p cetra-storage --test trace_bench -- --ignored --nocapture
+            ;;
+        *)
+            echo "bench-storage: unknown target '{{which}}' (expected ingest|trace|all)" >&2; exit 1
+            ;;
+    esac
+
+# Run a fast local cetra serve benchmark smoke test
+bench-platform-smoke spans="200":
+    uv --project tools/bench/platform/driver run --frozen python tools/bench/platform/driver/bench.py smoke cetra --spans {{spans}}
+
+# Compare two or more git refs across benchmark suites (isolated worktrees + target dirs)
+bench-compare base head suites="format-local,storage":
+    uv --project tools/bench/platform/driver run --frozen python tools/bench/compare.py --refs {{base}} {{head}} --suites {{suites}}
+
+# Lint, type-check, and unit-test benchmark tooling (manual, like check-soak-plot, not in `just check`)
+check-bench:
+    cargo fmt --manifest-path tools/bench/format/Cargo.toml -- --check
+    uv --project tools/bench/platform/driver run --frozen ruff format --check --config tools/bench/platform/driver/pyproject.toml tools/bench/platform/driver tools/bench/compare.py tools/bench/test_compare.py
+    uv --project tools/bench/platform/driver run --frozen ruff check --config tools/bench/platform/driver/pyproject.toml tools/bench/platform/driver tools/bench/compare.py tools/bench/test_compare.py
+    uv --directory tools/bench/platform/driver run --frozen mypy
+    uv --project tools/bench/platform/driver run --frozen mypy --strict tools/bench/compare.py tools/bench/test_compare.py
+    uv --project tools/bench/platform/driver run --frozen python -m unittest discover -s tools/bench/platform/driver -p 'test_*.py'
+    PYTHONPATH=tools/bench uv --project tools/bench/platform/driver run --frozen python -m unittest test_compare
 
 # Write the fuzz seed corpus from the test fixtures (track R M3)
 fuzz-seed:

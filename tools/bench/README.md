@@ -1,107 +1,33 @@
-# Competitor Benchmark Harness (`tools/bench`)
+# Cetra Benchmark Harnesses (`tools/bench/`)
 
-Reproducible OTLP/HTTP protobuf benchmark suite comparing **cetra** against **Langfuse**, **Laminar**, and **Arize Phoenix** on identical hardware, dataset, and self-hosted configurations.
+Cetra's benchmarks are organized into three layers under `tools/bench/` (plus `cetra-storage` integration benchmarks in `crates/storage/tests/`):
 
-## Components
+| Layer | Location | Purpose |
+|---|---|---|
+| **Platform** | [`platform/`](platform/README.md) | End-to-end `cetra serve` vs Langfuse, Laminar, and Arize Phoenix (`cetra-bench-gen` load generator, Docker Compose `setups/`, Python 3.12 `driver/` suites, and `export_site.py` site JSON exporter). |
+| **Format** | [`format/`](format/README.md) | Standalone Cargo workspace (`cetra-format-bench`) comparing `cetra-format` against Parquet, Vortex, and Lance across local NVMe, simulated/real S3 (`core_bench`, `external_bench`, `lance_suites_bench`), and peak heap (`peak_mem_bench`). |
+| **Compare** | [`compare.py`](compare.py) | Reusable multi-ref comparison & regression harness: builds each ref in an isolated git worktree + `CARGO_TARGET_DIR`, verifies distinct binary SHA-256 digests, runs under `MemoryMax`, and emits `comparison.json` + `comparison.md`. |
 
-- **`src/` (`cetra-bench-gen`)**: Deterministic Rust OTLP/HTTP protobuf load generator seeded from the pinned OpenAssistant `oasst2` corpus (`40%` single-span chat, `30%` 3-span RAG, `30%` 5–30-span agent traces, `10–50 KiB` per LLM span).
-  - `--pool-batches 0` (default): encodes every batch fresh for unique preloads (`50k` / `1M` spans).
-  - `--pool-batches N` (for example `512`): cycles pre-encoded batch templates while patching unique trace IDs, span IDs, and timestamps in place for sustained high-rate holds and live-visibility background traffic.
-- **`setups/`**: Documented self-hosted setups with pinned container digests:
-  - `cetra/small.toml`: Small-machine cetra configuration (`2–4 GiB` RAM profile).
-  - `cetra-docker/`: Single-container cetra image + Compose definition.
-  - `langfuse/docker-compose.yml`: Langfuse `4.86` (web, worker, AI gateway, ClickHouse, Postgres, Redis, MinIO).
-  - `laminar/`: Laminar (app server, frontend, ClickHouse, Postgres, Quickwit, RabbitMQ, Valkey + ClickHouse XML configs).
-  - `phoenix/docker-compose.yml`: Arize Phoenix `22.0.1` + PostgreSQL 17.
-- **`driver/`**: Python `3.12` benchmark runner (`uv` project, stdlib runtime only; `ruff` + `mypy --strict` dev tools):
-  - `bench.py`: Single-tool `smoke`, `run`, `wow`, and `summarize` commands.
-  - `run_equal_truemax_600s.py`: Suite 1 — 3-run `600 s` sustained ingest ceiling, half-rate live visibility, `50k`-span core queries, idle memory, and cold startup.
-  - `run_equal_1m_suites.py`: Suites 2 & 3 — 3-run `1M`-span settled disk, mixed read+write load, 12-query `limit=500` search matrix, UI/API endpoints, and 4-user concurrency.
-  - `run_visibility_sweep.py`: Equal-rate `120 s` burst visibility-lag sweep across `100` to `40,000` spans/s on all four products with no visibility timeout (`--timeout-secs 0`).
-  - `extended_suite.py`: Standalone `1M`-span search matrix, UI endpoints, and 4-user concurrency runner.
-
-## Prerequisites
-
-1. Download the pinned OpenAssistant `oasst2` corpus (verified by SHA-256 into `target/bench-corpus/`):
-
-   ```bash
-   just fetch-corpus
-   ```
-
-2. Build release binaries for `cetra` and `cetra-bench-gen`:
-
-   ```bash
-   cargo build --release -p cetra-cli -p cetra-bench-gen
-   ```
-
-3. Install Docker Engine with Compose plugin (`docker compose`) and [`uv`](https://docs.astral.sh/uv/).
-4. Pull or build the setup images as needed (for the optional `cetra-docker` profile, copy `target/release/cetra` into `tools/bench/setups/cetra-docker/` because its `Dockerfile` copies `cetra` from the build context, then build `cetra-bench:local` from `tools/bench/setups/cetra-docker/`).
-
-## Quick Smoke Check
+## Quick Commands (`just`)
 
 ```bash
-uv --project tools/bench/driver run python tools/bench/driver/bench.py smoke cetra --spans 200
+# 1. Fetch the pinned OpenAssistant oasst2 corpus into target/bench-corpus/
+just fetch-corpus
+
+# 2. Columnar format benchmarks (suite: core|external|lance|peak_mem|all; mode: local|r2-direct|r2-cache)
+just bench-format core local
+
+# 3. Storage engine benchmarks (which: ingest|trace|all)
+just bench-storage all
+
+# 4. Fast local cetra serve benchmark smoke test
+just bench-platform-smoke 200
+
+# 5. Compare two git refs across benchmark suites (isolated worktrees + target dirs)
+just bench-compare origin/main HEAD format-local,storage
+
+# 6. Lint, type-check, and unit-test benchmark tooling (manual, outside `just check`)
+just check-bench
 ```
 
-## Running the Suites
-
-Run one product at a time on an otherwise idle machine.
-
-### Single-Tool Runs (`bench.py`)
-
-```bash
-# Sustained ingest + 50k core suite
-uv --project tools/bench/driver run python tools/bench/driver/bench.py run cetra \
-  --out target/bench-results/run --runs 3
-
-# 1M-span settled disk + search + mixed load (with reusable settled snapshot)
-uv --project tools/bench/driver run python tools/bench/driver/bench.py wow cetra \
-  --out target/bench-results/wow-1m --runs 3 \
-  --snapshot-dir target/bench-snapshots
-```
-
-### Suite 1: 600s Sustained Ingest Ceiling & 50k Core Suite (3 runs)
-
-```bash
-uv --project tools/bench/driver run python tools/bench/driver/run_equal_truemax_600s.py \
-  --tools cetra,langfuse,laminar,phoenix \
-  --runs 3 \
-  --out target/bench-results/equal-truemax-600s
-```
-
-### Suites 2 & 3: 1M-Span Settled, Mixed Load, Search Matrix & 4-User Concurrency (3 runs)
-
-```bash
-uv --project tools/bench/driver run python tools/bench/driver/run_equal_1m_suites.py \
-  --tools cetra,langfuse,laminar,phoenix \
-  --runs 3 \
-  --snapshots-dir target/bench-snapshots \
-  --wow-out target/bench-results/equal-wow-1m \
-  --ext-out target/bench-results/equal-extended-1m \
-  --limit 500
-```
-
-### Equal-Rate 120 s Burst Visibility Sweep (`100` to `40,000` spans/s)
-
-```bash
-uv --project tools/bench/driver run python tools/bench/driver/run_visibility_sweep.py \
-  --tools cetra phoenix laminar langfuse \
-  --hold-secs 120 \
-  --timeout-secs 0 \
-  --out-dir target/bench-results/visibility-sweep-120s
-```
-
-## Pass / Fail Rules (600 s Hold)
-
-A candidate rate passes the `600 s` sustained ingest hold only when all three hold:
-
-- `0` rejected spans and `0` HTTP `4xx` / `5xx` or transport errors;
-- achieved throughput `>= 95%` of the target rate;
-- the final trace becomes visible in trace list/detail within `60 s` after the hold completes.
-
-## Driver Checks
-
-```bash
-uv --project tools/bench/driver run --frozen ruff check tools/bench/driver
-uv --directory tools/bench/driver run --frozen mypy
-```
+Living benchmark reports live in [`docs/benchmarks/`](../../docs/benchmarks/README.md).

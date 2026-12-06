@@ -71,15 +71,7 @@ ruzstd = { workspace = true }
 [dev-dependencies]
 arrow = { workspace = true, features = ["prettyprint"] }
 ruzstd = { workspace = true }
-flate2.workspace = true
-parquet = { workspace = true, features = ["arrow", "zstd", "lz4", "snap", "flate2-zlib-rs"] }
 proptest.workspace = true
-rand.workspace = true
-serde_json.workspace = true
 tokio = { workspace = true }
 async-trait = { workspace = true }
 futures = { workspace = true }
-
-[[test]]
-name = "cetra_bench"
-test = false
