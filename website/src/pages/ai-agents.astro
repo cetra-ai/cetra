@@ -294,40 +294,40 @@ const jsonLd = [
 
   <Section tone="teal" pad="md" divider labelledby="aa-deploy-title">
     <SectionHeading
-      eyebrow="Self-hosted or Cloud"
-      title="Zero seven-container ops tax."
+      eyebrow="Cloud or self-hosted"
+      title="Start on cetra Cloud in 30 seconds—or self-host in one binary."
       id="aa-deploy-title"
-      lede="Run the full observability, SQL and evaluation stack in one static MIT Rust binary inside your VPC, or start free on EU/US cetra Cloud with unlimited seats on paid plans."
+      lede="Get managed EU or US observability with unlimited seats on paid plans and hard monthly spend caps—or run the exact same MIT Rust binary inside your own VPC."
     />
 
     <div class="deploy-grid">
       <article class="deploy-card deploy-card--ours">
-        <span class="deploy-pill deploy-pill--ours">MIT · {idleRam} idle RAM</span>
-        <h3>Self-host in 60 seconds</h3>
+        <span class="deploy-pill deploy-pill--ours">
+          Recommended · EU &amp; US Cloud · {starterMonthly}/mo Starter
+        </span>
+        <h3>Managed cetra Cloud</h3>
         <p>
-          One binary, one data directory—no ClickHouse, Postgres, Kafka or Redis to operate. Scales
-          to {ingestRate} on a single host with optional S3 object storage and offline-verified
-          enterprise SSO/SCIM/audit licences when needed.
+          Zero infrastructure to manage. Pick EU (<code>eu1</code>) or US (<code>us1</code>) data
+          residency, invite your entire team with unlimited seats on paid plans, and cap monthly
+          bills automatically. Start free with 50k units/month and no credit card.
         </p>
         <div class="actions">
-          <Button href="/self-hosting/">Self-hosting guide</Button>
-          <Button href="/benchmarks/" variant="ghost">See 1M-span benchmarks →</Button>
+          <Button href={signupUrl("solution-ai-agents-cloud")} external>Start free on Cloud</Button>
+          <Button href="/pricing/" variant="ghost">See pricing →</Button>
         </div>
       </article>
 
       <article class="deploy-card">
-        <span class="deploy-pill">EU &amp; US Cloud · {starterMonthly}/mo Starter</span>
-        <h3>Managed cetra Cloud</h3>
+        <span class="deploy-pill">MIT · {idleRam} idle RAM</span>
+        <h3>Self-host in one binary</h3>
         <p>
-          Pick EU (<code>eu1</code>) or US (<code>us1</code>) data residency with hard monthly spend
-          caps and unlimited seats on paid plans. Start free with 50k units/month and zero credit card
-          required.
+          Need full VPC residency? Run one static MIT Rust binary with one data directory—no
+          ClickHouse, Postgres, Kafka or Redis to operate. Scales to {ingestRate} on a single host,
+          with optional offline-verified SSO, SCIM and audit licences.
         </p>
         <div class="actions">
-          <Button href={signupUrl("solution-ai-agents-cloud")} variant="secondary" external>
-            Start free on Cloud
-          </Button>
-          <Button href="/pricing/" variant="ghost">See pricing →</Button>
+          <Button href="/self-hosting/" variant="secondary">Self-hosting guide</Button>
+          <Button href="/contact/?topic=self-hosted" variant="ghost">Enterprise licences →</Button>
         </div>
       </article>
     </div>
