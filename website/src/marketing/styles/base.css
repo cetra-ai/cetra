@@ -159,6 +159,15 @@ pre {
     z-index: 1;
   }
 }
+/* Ambient hero spotlight: top-center radial glow on every marketing page's opening band. */
+#main > .section:first-child,
+#main > .pricing-hero:first-child > .section:first-child,
+#main > .bench-page:first-child > .section:first-child,
+#main > .hero-wrap:first-child > .section:first-child,
+#main > .integrations-hero:first-child > .section:first-child {
+  background:
+    radial-gradient(60% 55% at 50% 0%, rgb(45 212 191 / 0.12), transparent 70%), var(--band-bg);
+}
 .visually-hidden {
   position: absolute;
   width: 1px;
