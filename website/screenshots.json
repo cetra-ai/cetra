@@ -385,6 +385,66 @@
     "clip": "main"
   },
   {
+    "name": "dashboard-template-cost",
+    "path": "/acme/support-bot/dashboard",
+    "waitFor": "Traces & errors",
+    "actions": [
+      {
+        "click": "button[aria-label=\"Switch dashboard\"]"
+      },
+      {
+        "click": "[role=\"menuitem\"]:has-text(\"New dashboard\")"
+      },
+      {
+        "click": "#dashboard-name",
+        "type": "Cost analytics"
+      },
+      {
+        "click": "#dashboard-start-cost"
+      },
+      {
+        "click": "button:has-text(\"Create dashboard\")"
+      }
+    ],
+    "waitAfter": "billing-agent",
+    "theme": "dark",
+    "viewport": {
+      "width": 1440,
+      "height": 1500
+    },
+    "clip": "main"
+  },
+  {
+    "name": "dashboard-template-latency",
+    "path": "/acme/support-bot/dashboard",
+    "waitFor": "Traces & errors",
+    "actions": [
+      {
+        "click": "button[aria-label=\"Switch dashboard\"]"
+      },
+      {
+        "click": "[role=\"menuitem\"]:has-text(\"New dashboard\")"
+      },
+      {
+        "click": "#dashboard-name",
+        "type": "Latency overview"
+      },
+      {
+        "click": "#dashboard-start-latency"
+      },
+      {
+        "click": "button:has-text(\"Create dashboard\")"
+      }
+    ],
+    "waitAfter": "billing-agent",
+    "theme": "dark",
+    "viewport": {
+      "width": 1440,
+      "height": 1080
+    },
+    "clip": "main"
+  },
+  {
     "name": "model-prices",
     "path": "/acme/support-bot/settings/models",
     "waitFor": "gpt-4o (negotiated)",

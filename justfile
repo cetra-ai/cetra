@@ -16,7 +16,7 @@ fmt-check:
 
 # Lint (warnings are errors)
 lint:
-    # `--all-targets` skips the storage `test = false` targets (benchmarks, S3 probes); name them.
+    # `--all-targets` skips `test = false` targets (benchmarks, S3 probes); name them.
     cargo clippy --workspace --all-targets --all-features --test ingest_bench --test trace_bench --test s3_chaos --test s3_probe -- -D warnings
 
 # The ignored tests that `just test` runs too, as a nextest filterset: the storage crash harness
@@ -157,13 +157,94 @@ soak-plot out:
 check-soak-plot:
     cd tools/soak && uv sync --locked && uv run ruff format --check && uv run ruff check && uv run mypy plot.py
 
+# Run columnar format benchmarks (`suite`: core|external|lance|peak_mem|all; `mode`: local|r2-direct|r2-cache)
+bench-format suite="core" mode="local":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    unset STATAM_SWE_DIR STATAM_OASST2 CETRA_PACK_POSTING_MODE || true
+    export STATAM_BENCH_SCALE="${STATAM_BENCH_SCALE:-full}"
+    case "{{mode}}" in
+        local)
+            unset STATAM_REAL_S3 STATAM_S3_ONLY CETRA_ASYNC_READER || true
+            ;;
+        r2-direct)
+            export STATAM_REAL_S3=direct STATAM_S3_ONLY=1 CETRA_ASYNC_READER=1
+            ;;
+        r2-cache)
+            export STATAM_REAL_S3=readcache STATAM_S3_ONLY=1
+            unset CETRA_ASYNC_READER || true
+            ;;
+        *)
+            echo "bench-format: unknown mode '{{mode}}' (expected local|r2-direct|r2-cache)" >&2; exit 1
+            ;;
+    esac
+    bins=()
+    case "{{suite}}" in
+        core) bins=(core_bench) ;;
+        external) bins=(external_bench) ;;
+        lance) bins=(lance_suites_bench) ;;
+        peak_mem) bins=(peak_mem_bench) ;;
+        all) bins=(core_bench external_bench lance_suites_bench) ;;
+        *) echo "bench-format: unknown suite '{{suite}}' (expected core|external|lance|peak_mem|all)" >&2; exit 1 ;;
+    esac
+    target_dir="${CARGO_TARGET_DIR:-tools/bench/format/target}"
+    build_args=()
+    for b in "${bins[@]}"; do build_args+=(--bin "$b"); done
+    cargo build --release --manifest-path tools/bench/format/Cargo.toml "${build_args[@]}"
+    for b in "${bins[@]}"; do
+        "$target_dir/release/$b"
+    done
+
+# Run cetra-storage benchmarks (`which`: ingest|trace|all)
+bench-storage which="all":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    root="{{justfile_directory()}}"
+    case "{{which}}" in
+        ingest)
+            CETRA_INGEST_BENCH_DIR="${CETRA_INGEST_BENCH_DIR:-$root/target/bench-data/ingest}" \
+                cargo test --release -p cetra-storage --test ingest_bench -- --ignored --nocapture
+            ;;
+        trace)
+            CETRA_TRACE_BENCH_DIR="${CETRA_TRACE_BENCH_DIR:-$root/target/bench-data/trace}" \
+                cargo test --release -p cetra-storage --test trace_bench -- --ignored --nocapture
+            ;;
+        all)
+            CETRA_INGEST_BENCH_DIR="${CETRA_INGEST_BENCH_DIR:-$root/target/bench-data/ingest}" \
+                cargo test --release -p cetra-storage --test ingest_bench -- --ignored --nocapture
+            CETRA_TRACE_BENCH_DIR="${CETRA_TRACE_BENCH_DIR:-$root/target/bench-data/trace}" \
+                cargo test --release -p cetra-storage --test trace_bench -- --ignored --nocapture
+            ;;
+        *)
+            echo "bench-storage: unknown target '{{which}}' (expected ingest|trace|all)" >&2; exit 1
+            ;;
+    esac
+
+# Run a fast local cetra serve benchmark smoke test
+bench-platform-smoke spans="200":
+    uv --project tools/bench/platform/driver run --frozen python tools/bench/platform/driver/bench.py smoke cetra --spans {{spans}}
+
+# Compare two or more git refs across benchmark suites (isolated worktrees + target dirs)
+bench-compare base head suites="format-local,storage":
+    uv --project tools/bench/platform/driver run --frozen python tools/bench/compare.py --refs {{base}} {{head}} --suites {{suites}}
+
+# Lint, type-check, and unit-test benchmark tooling (manual, like check-soak-plot, not in `just check`)
+check-bench:
+    cargo fmt --manifest-path tools/bench/format/Cargo.toml -- --check
+    uv --project tools/bench/platform/driver run --frozen ruff format --check --config tools/bench/platform/driver/pyproject.toml tools/bench/platform/driver tools/bench/compare.py tools/bench/test_compare.py
+    uv --project tools/bench/platform/driver run --frozen ruff check --config tools/bench/platform/driver/pyproject.toml tools/bench/platform/driver tools/bench/compare.py tools/bench/test_compare.py
+    uv --directory tools/bench/platform/driver run --frozen mypy
+    uv --project tools/bench/platform/driver run --frozen mypy --strict tools/bench/compare.py tools/bench/test_compare.py
+    uv --project tools/bench/platform/driver run --frozen python -m unittest discover -s tools/bench/platform/driver -p 'test_*.py'
+    PYTHONPATH=tools/bench uv --project tools/bench/platform/driver run --frozen python -m unittest test_compare
+
 # Write the fuzz seed corpus from the test fixtures (track R M3)
 fuzz-seed:
     cargo test --workspace --all-features -- --ignored --exact fuzz_entry::tests::write_seed_corpus
 
 # The fuzzing toolchain, updated by hand like rust-toolchain.toml (track R M3)
 fuzz_toolchain := "nightly-2026-11-03"
-fuzz_targets := "wal_record wal_replay parquet_file read_cache_block catalog_rows filter_dsl otlp_http_protobuf otlp_http_json otlp_grpc saml_response saml_metadata saml_assertion column_frame query_expr sql statam_file"
+fuzz_targets := "wal_record wal_replay parquet_file read_cache_block catalog_rows filter_dsl otlp_http_protobuf otlp_http_json otlp_grpc saml_response saml_metadata saml_assertion column_frame query_expr sql cetra_file"
 
 # Install the fuzzing toolchain and cargo-fuzz (track R M3)
 # Install the fuzzing toolchain (track R M3); CI installs cargo-fuzz with taiki-e instead
@@ -228,7 +309,7 @@ fuzz-cmin: fuzz-lock
 _fuzz-max-len target:
     #!/usr/bin/env bash
     case "{{target}}" in
-        parquet_file|statam_file) echo 1048576 ;;
+        parquet_file|cetra_file) echo 1048576 ;;
         wal_replay|otlp_http_protobuf|otlp_http_json|otlp_grpc|saml_response|saml_metadata|saml_assertion) echo 262144 ;;
         *) echo 65536 ;;
     esac
@@ -238,7 +319,7 @@ _fuzz-max-len target:
 _fuzz-max-files target:
     #!/usr/bin/env bash
     case "{{target}}" in
-        parquet_file|filter_dsl|catalog_rows|sql|statam_file) echo 300 ;;
+        parquet_file|filter_dsl|catalog_rows|sql|cetra_file) echo 300 ;;
         *) echo 2000 ;;
     esac
 
@@ -285,8 +366,8 @@ check-release: build-release
 run *args:
     cargo run -p cetra-cli -- {{args}}
 
-# Rust checks: format, lint, tests, licence headers, golden directories, cargo deny's bans, licences and sources (D196)
-check-rust: fmt-check lint test check-ee check-golden deny-policy
+# Rust checks: format, lint, tests, licence headers, format boundary, golden directories, cargo deny's bans, licences and sources (D196)
+check-rust: fmt-check lint test check-ee check-format-boundary check-golden deny-policy
 
 # Install JS dependencies from the lockfile
 js-install:
@@ -418,6 +499,89 @@ check-ee:
         esac
     done < <(git grep -l -F 'SPDX-License-Identifier: Elastic-2.0' -- '*.rs' '*.ts' '*.tsx' || true)
     exit "$status"
+
+# Check cetra-format Apache-2.0 boundary, zero workspace deps, and zero arrow in default-feature cetra-cli (D-CF-3, D-ST-1)
+check-format-boundary:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    grep -q 'Apache License' crates/format/LICENSE
+    grep -q 'Version 2.0' crates/format/LICENSE
+    test -s crates/format/NOTICE
+    grep -q '^license = "Apache-2.0"$' crates/format/Cargo.toml
+    grep -q '^publish = true$' crates/format/Cargo.toml
+    grep -q '^rust-version = "1.88"$' crates/format/Cargo.toml
+    ws_tree=$(cargo tree --locked -p cetra-format --edges normal,build --prefix none)
+    ws_deps=$(printf '%s\n' "$ws_tree" | awk '{print $1}' | grep -E '^cetra-' | grep -vx 'cetra-format' || true)
+    if [ -n "$ws_deps" ]; then
+      echo "cetra-format must not depend on workspace crates: $ws_deps" >&2
+      exit 1
+    fi
+    ee_files=$(git grep -l 'SPDX-License-Identifier: Elastic-2.0' -- crates/format/ || true)
+    if [ -n "$ee_files" ]; then
+      echo "Elastic-2.0 file found inside crates/format/: $ee_files" >&2
+      exit 1
+    fi
+    cli_tree=$(cargo tree --locked -p cetra-cli --edges normal --prefix none)
+    cli_arrow=$(printf '%s\n' "$cli_tree" | awk '{print $1}' | grep -E '^(arrow|flatbuffers)(-|$)' || true)
+    if [ -n "$cli_arrow" ]; then
+      echo "cetra-cli default features must not pull arrow or flatbuffers crates (D-ST-1): $cli_arrow" >&2
+      exit 1
+    fi
+    native_tree=$(cargo tree --locked -p cetra-format --edges normal --prefix none)
+    native_ruzstd=$(printf '%s\n' "$native_tree" | awk '{print $1}' | grep -x 'ruzstd' || true)
+    if [ -n "$native_ruzstd" ]; then
+      echo "cetra-format must not pull ruzstd on native targets (wasm32-only decoder)" >&2
+      exit 1
+    fi
+    native_arrow=$(printf '%s\n' "$native_tree" | awk '{print $1}' | grep -E '^(arrow|flatbuffers)(-|$)' || true)
+    if [ -n "$native_arrow" ]; then
+      echo "cetra-format default features must not pull arrow or flatbuffers crates (D-CF-7): $native_arrow" >&2
+      exit 1
+    fi
+    arrow_tree=$(cargo tree --locked -p cetra-format --features arrow --edges normal --prefix none)
+    arrow_umbrella=$(printf '%s\n' "$arrow_tree" | awk '{print $1}' | grep -E '^(arrow|parquet)$' || true)
+    if [ -n "$arrow_umbrella" ]; then
+      echo "cetra-format's arrow feature must depend on arrow-{array,buffer,data,ipc,schema}, never the umbrella arrow or parquet (D-CF-7): $arrow_umbrella" >&2
+      exit 1
+    fi
+    object_store_tree=$(cargo tree --locked -p cetra-format --features object_store --edges normal --prefix none)
+    object_store_cloud=$(printf '%s\n' "$object_store_tree" | awk '{print $1}' | grep -E '^(tokio|reqwest|walkdir|rustls)(-|$)' || true)
+    if [ -n "$object_store_cloud" ]; then
+      echo "cetra-format's object_store feature must not pull tokio, reqwest, walkdir or rustls (00-design.md § 2.1): $object_store_cloud" >&2
+      exit 1
+    fi
+
+# Install the Rust 1.88.0 MSRV toolchain (and its wasm32 target) for cetra-format checks.
+format-msrv-toolchain:
+    rustup toolchain install 1.88.0 --profile minimal --no-self-update
+    rustup target add --toolchain 1.88.0 wasm32-unknown-unknown
+
+# Install the wasm32 target used by the read-only cetra-format build.
+format-wasm-toolchain:
+    rustup target add wasm32-unknown-unknown
+
+# Check cetra-format compiles cleanly on its published MSRV (Rust 1.88.0), native and wasm32 read-only.
+check-format-msrv:
+    RUSTFLAGS="" cargo +1.88.0 check --locked -p cetra-format --lib --tests
+    RUSTFLAGS="" cargo +1.88.0 check --locked -p cetra-format --no-default-features --lib
+    RUSTFLAGS="" cargo +1.88.0 check --locked -p cetra-format --features object_store --lib --tests
+    RUSTFLAGS="" cargo +1.88.0 check --locked -p cetra-format --no-default-features --features object_store --lib
+    RUSTFLAGS="" cargo +1.88.0 check --locked --target wasm32-unknown-unknown -p cetra-format --no-default-features --lib
+    RUSTFLAGS="" cargo +1.88.0 check --locked -p cetra-format --features arrow --lib --tests
+    RUSTFLAGS="" cargo +1.88.0 check --locked -p cetra-format --no-default-features --features arrow --lib
+    RUSTFLAGS="" cargo +1.88.0 check --locked -p cetra-format --features arrow,object_store --lib --tests
+    RUSTFLAGS="" cargo +1.88.0 check --locked --target wasm32-unknown-unknown -p cetra-format --no-default-features --features arrow --lib
+    RUSTFLAGS="" cargo +1.88.0 check --locked -p cetra-format --no-default-features --features arrow,object_store --lib
+    RUSTFLAGS="" cargo +1.88.0 check --locked --target wasm32-unknown-unknown -p cetra-format --no-default-features --features arrow,object_store --lib
+
+# Check cetra-format's read-only wasm32 build and its native no-write build with warnings denied.
+check-format-wasm:
+    RUSTFLAGS="-D warnings" cargo check --locked --target wasm32-unknown-unknown -p cetra-format --no-default-features --lib
+    RUSTFLAGS="-D warnings" cargo check --locked -p cetra-format --no-default-features --lib
+    RUSTFLAGS="-D warnings" cargo check --locked --target wasm32-unknown-unknown -p cetra-format --no-default-features --features arrow --lib
+    RUSTFLAGS="-D warnings" cargo check --locked -p cetra-format --no-default-features --features arrow --lib
+    RUSTFLAGS="-D warnings" cargo check --locked --target wasm32-unknown-unknown -p cetra-format --no-default-features --features arrow,object_store --lib
+    RUSTFLAGS="-D warnings" cargo check --locked -p cetra-format --no-default-features --features arrow,object_store --lib
 
 # Re-sign fixtures/license/payloads with the dev key (D-P-6)
 license-fixtures:

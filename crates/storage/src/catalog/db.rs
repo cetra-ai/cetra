@@ -985,7 +985,7 @@ mod tests {
     #[tokio::test]
     async fn pack_metadata_round_trips_and_rejects_corrupt_rows() {
         let valid_pack_id = vec![0xab_u8; 16];
-        let valid_path = "tables/spans/project=p/day=2024-06-01/1-pack.stpk";
+        let valid_path = "tables/spans/project=p/day=2024-06-01/pack.ctpk";
 
         // Valid populated pack loads cleanly.
         {

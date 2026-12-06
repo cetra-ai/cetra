@@ -8,21 +8,31 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { type ChartBucket, chooseBucket } from "@/lib/chart-scale";
 import { cn } from "@/lib/cn";
+import { fieldKind } from "@/lib/dashboards/fields";
 import { formatValue, measureKind } from "@/lib/dashboards/format";
 import {
+  binClause,
   groupClause,
   isErrorMeasure,
   type PlotColumn,
+  sankeyLinkClause,
   seriesPlot,
   splitField,
   totalTable,
 } from "@/lib/dashboards/plot";
 import type { Chart, Measure, Widget as WidgetModel, WidgetQuery } from "@/lib/dashboards/types";
 import { bucketRange, groupColorIndex, PALETTE } from "@/lib/metrics";
+import { WidgetBand } from "./widget-band";
 import { WidgetBarH } from "./widget-bar-h";
+import { WidgetBubble } from "./widget-bubble";
+import { WidgetDonut } from "./widget-donut";
+import { WidgetHeatmap } from "./widget-heatmap";
 import { WidgetNumber } from "./widget-number";
 import { WidgetPlot } from "./widget-plot";
+import { WidgetRadar } from "./widget-radar";
+import { WidgetSankey } from "./widget-sankey";
 import { WidgetTable } from "./widget-table";
+import { WidgetTreemap } from "./widget-treemap";
 
 type Groups = Schema<"MetricsGroupBy">;
 
@@ -58,6 +68,8 @@ type WidgetProps = {
   onBucket?: (target: BucketTarget) => void;
   onZoom?: (fromMs: number, toMs: number) => void;
   onModel?: (model: string) => void;
+  /** Full-range drill-down clause (from radar, treemap, donut, bubble). */
+  onGroup?: (clause: string) => void;
 };
 
 /**
@@ -65,10 +77,10 @@ type WidgetProps = {
  * change (a drop, a save, its answer), and its callbacks are new each time; the widget keeps the
  * latest ones in a ref, so a move or a save does not redraw every chart.
  */
-export function Widget({ onBucket, onZoom, onModel, ...props }: WidgetProps) {
-  const latest = useRef({ onBucket, onZoom, onModel });
+export function Widget({ onBucket, onZoom, onModel, onGroup, ...props }: WidgetProps) {
+  const latest = useRef({ onBucket, onZoom, onModel, onGroup });
   useLayoutEffect(() => {
-    latest.current = { onBucket, onZoom, onModel };
+    latest.current = { onBucket, onZoom, onModel, onGroup };
   });
   const bucket = useCallback((target: BucketTarget) => latest.current.onBucket?.(target), []);
   const zoom = useCallback(
@@ -76,12 +88,14 @@ export function Widget({ onBucket, onZoom, onModel, ...props }: WidgetProps) {
     [],
   );
   const model = useCallback((name: string) => latest.current.onModel?.(name), []);
+  const group = useCallback((clause: string) => latest.current.onGroup?.(clause), []);
   return (
     <MemoWidgetCard
       {...props}
       onBucket={onBucket ? bucket : undefined}
       onZoom={onZoom ? zoom : undefined}
       onModel={onModel ? model : undefined}
+      onGroup={onGroup ? group : undefined}
     />
   );
 }
@@ -117,16 +131,16 @@ const MemoWidgetCard = memo(
     prev.actions === next.actions &&
     prev.onBucket === next.onBucket &&
     prev.onZoom === next.onZoom &&
-    prev.onModel === next.onModel,
+    prev.onModel === next.onModel &&
+    prev.onGroup === next.onGroup,
 );
 
 /**
- * One widget of a dashboard: a card with a time chart, a horizontal bar chart, a number, or a
- * table, or a heading. A chart fetches its answer and shows a skeleton while it loads, the error
- * with a retry when the query fails, and the reason when there is no data. `actions` sits in the
- * title bar, at its end.
+ * One widget of a dashboard: a card with a chart or a heading. A chart fetches its answer and
+ * shows a skeleton while it loads, the error with a retry when the query fails, and the reason
+ * when there is no data. `actions` sits in the title bar, at its end.
  */
-function WidgetCard({ widget, context, actions, onBucket, onZoom, onModel }: WidgetProps) {
+function WidgetCard({ widget, context, actions, onBucket, onZoom, onModel, onGroup }: WidgetProps) {
   if (widget.kind === "heading") {
     return (
       <TitleBar actions={actions}>
@@ -151,6 +165,7 @@ function WidgetCard({ widget, context, actions, onBucket, onZoom, onModel }: Wid
       onBucket={onBucket}
       onZoom={onZoom}
       onModel={onModel}
+      onGroup={onGroup}
     />
   );
 }
@@ -177,6 +192,7 @@ function ChartWidget({
   onBucket,
   onZoom,
   onModel,
+  onGroup,
 }: {
   title: string;
   chart: Chart;
@@ -186,16 +202,46 @@ function ChartWidget({
   onBucket?: (target: BucketTarget) => void;
   onZoom?: (fromMs: number, toMs: number) => void;
   onModel?: (model: string) => void;
+  onGroup?: (clause: string) => void;
 }) {
   const { org, project } = context;
-  const totalShape = chart.type === "bar_h" || chart.type === "table" || chart.type === "number";
+  const totalShape =
+    chart.type === "bar_h" ||
+    chart.type === "table" ||
+    chart.type === "number" ||
+    chart.type === "radar" ||
+    chart.type === "treemap" ||
+    chart.type === "donut" ||
+    chart.type === "bubble";
+  const shape =
+    chart.type === "sankey"
+      ? "sankey"
+      : chart.type === "heatmap" && query.bins !== undefined
+        ? "heatmap"
+        : totalShape
+          ? "total"
+          : "series";
   const isNumber = chart.type === "number";
+  const suppressGroupBy =
+    isNumber || chart.type === "band" || shape === "heatmap" || shape === "sankey";
+  const requestCompare = isNumber || (chart.type === "radar" && chart.compare === true);
   const answer = useQuery(
-    widgetQuery(org, project, bodyOf(context, totalShape ? "total" : "series", query, isNumber)),
+    widgetQuery(
+      org,
+      project,
+      bodyOf(context, shape, query, {
+        suppressGroupBy,
+        compare: requestCompare,
+      }),
+    ),
   );
   // A number's sparkline is the series of the same query.
   const sparkline = useQuery({
-    ...widgetQuery(org, project, bodyOf(context, "series", query, isNumber)),
+    ...widgetQuery(
+      org,
+      project,
+      bodyOf(context, "series", query, { suppressGroupBy: isNumber, compare: false }),
+    ),
     enabled: isNumber,
   });
   const data = answer.data;
@@ -249,6 +295,80 @@ function ChartWidget({
       />,
     );
   }
+  if (data.shape === "heatmap") {
+    if (data.y_edges.length < 2 || data.cells.length === 0) {
+      return card(empty);
+    }
+    const yKind = fieldKind(data.y_field);
+    const clickable = query.source !== "scores";
+    return card(
+      <WidgetHeatmap
+        mode="distribution"
+        title={title}
+        answer={data}
+        yKind={yKind}
+        onCell={
+          onBucket && clickable
+            ? (cell) =>
+                onBucket({
+                  ...bucketRange(cell.timeMs, data.bucket_ns),
+                  clause: binClause(data.y_field, cell.low, cell.high, {
+                    isLast: cell.isLast,
+                    overflow: cell.overflow,
+                  }),
+                })
+            : undefined
+        }
+        onZoom={clickable ? onZoom : undefined}
+      />,
+    );
+  }
+  if (data.shape === "sankey") {
+    if (data.links.length === 0) {
+      return card(empty);
+    }
+    const kind = query.measures[0] ? measureKind(query.measures[0]) : "count";
+    const clickable = query.source !== "scores" && Boolean(onGroup);
+    const modelColors = groupColorIndex(context.ranking ?? [], []);
+    const onNode =
+      clickable && onGroup
+        ? (target: { field: string; label: string }) =>
+            onGroup(groupClause(query.source, target.field, target.label))
+        : undefined;
+    const onLink =
+      clickable && onGroup
+        ? (target: {
+            sourceField: string;
+            sourceLabel: string;
+            targetField: string;
+            targetLabel: string;
+          }) =>
+            onGroup(
+              sankeyLinkClause(
+                query.source,
+                target.sourceField,
+                target.sourceLabel,
+                target.targetField,
+                target.targetLabel,
+              ),
+            )
+        : undefined;
+    const sankeyColor = (label: string | null | undefined, other: boolean, index: number) => {
+      if (other) return "var(--muted-foreground)";
+      const slot = label && modelColors.has(label) ? (modelColors.get(label) ?? index) : index;
+      return PALETTE[slot % PALETTE.length] ?? PALETTE[0];
+    };
+    return card(
+      <WidgetSankey
+        title={title}
+        answer={data}
+        kind={kind}
+        colorOf={sankeyColor}
+        onNode={onNode}
+        onLink={onLink}
+      />,
+    );
+  }
   if (chart.type === "number") {
     const measure = query.measures[0];
     const value = data.rows[0]?.values[0] ?? null;
@@ -271,9 +391,19 @@ function ChartWidget({
   if (table.rows.every((row) => row.values.every((value) => value === null))) {
     return card(empty);
   }
+  const field = splitField(query, context.groupBy);
   const groups = table.rows.flatMap((row) => (row.group ? [row.group] : []));
   const colors = groupColorIndex(context.ranking ?? groups, groups);
-  const byModel = isModelField(splitField(query, context.groupBy));
+  const byModel = isModelField(field);
+  const openGroup =
+    onGroup && field && query.source !== "scores"
+      ? (group: string) => onGroup(groupClause(query.source, field, group))
+      : undefined;
+  const groupColor = (group: string | null | undefined, other: boolean, index: number) => {
+    if (other) return "var(--muted-foreground)";
+    const slot = group && byModel ? (colors.get(group) ?? index) : index;
+    return PALETTE[slot % PALETTE.length] ?? PALETTE[0];
+  };
   if (chart.type === "bar_h") {
     const first = query.measures[0];
     return card(
@@ -286,6 +416,31 @@ function ChartWidget({
           return PALETTE[(colors.get(group) ?? 0) % PALETTE.length] ?? PALETTE[0];
         }}
       />,
+    );
+  }
+  if (chart.type === "radar") {
+    return card(
+      <WidgetRadar
+        title={title}
+        plot={table}
+        compare={chart.compare === true}
+        onGroup={openGroup}
+      />,
+    );
+  }
+  if (chart.type === "treemap") {
+    return card(
+      <WidgetTreemap title={title} plot={table} colorOf={groupColor} onGroup={openGroup} />,
+    );
+  }
+  if (chart.type === "donut") {
+    return card(
+      <WidgetDonut title={title} plot={table} colorOf={groupColor} onGroup={openGroup} />,
+    );
+  }
+  if (chart.type === "bubble") {
+    return card(
+      <WidgetBubble title={title} plot={table} colorOf={groupColor} onGroup={openGroup} />,
     );
   }
   return card(
@@ -348,6 +503,39 @@ function SeriesBody({
         }
       : undefined;
   const zoom = clickable ? onZoom : undefined;
+  if (chart.type === "band") {
+    const openBand = open ? (timeMs: number) => open(timeMs, undefined) : undefined;
+    return (
+      <WidgetBand
+        title={title}
+        measures={query.measures}
+        plot={plot}
+        bucketNs={answer.bucket_ns}
+        onBucket={openBand}
+        onZoom={zoom}
+      />
+    );
+  }
+  if (chart.type === "heatmap") {
+    return (
+      <WidgetHeatmap
+        mode="matrix"
+        title={title}
+        plot={plot}
+        bucketNs={answer.bucket_ns}
+        onCell={
+          open
+            ? (cell) => {
+                if (!cell.other && cell.group !== null) {
+                  open(cell.timeMs, cell.group);
+                }
+              }
+            : undefined
+        }
+        onZoom={zoom}
+      />
+    );
+  }
   if (chart.type === "line" && chart.split) {
     const groups = sortedGroups(plot.columns);
     const shown = groups.slice(0, SPLIT_CHARTS);
@@ -427,14 +615,15 @@ function bucketOf(context: WidgetContext): ChartBucket {
 }
 
 /**
- * The request of a widget. A number ignores the dashboard's split: it is the total, with the
- * previous period, and its sparkline is the series of the same query without a split.
+ * The request of a widget. `suppressGroupBy` omits the dashboard's split (numbers, percentile
+ * bands, distribution heatmaps, and sankey charts ignore `group_by`); `compare` requests the
+ * previous period on `total` queries.
  */
 function bodyOf(
   context: WidgetContext,
-  shape: "series" | "total",
+  shape: "series" | "total" | "heatmap" | "sankey",
   query: WidgetQuery,
-  number: boolean,
+  options: { suppressGroupBy: boolean; compare: boolean },
 ): Schema<"WidgetQueryRequest"> {
   const base = {
     from: context.from,
@@ -444,12 +633,12 @@ function bodyOf(
     include_eval: context.includeEval,
     include_experiments: context.includeExperiments,
     ...(context.filter ? { filter: context.filter } : {}),
-    ...(context.groupBy && !number ? { group_by: context.groupBy } : {}),
+    ...(context.groupBy && !options.suppressGroupBy ? { group_by: context.groupBy } : {}),
   } satisfies Partial<Schema<"WidgetQueryRequest">>;
-  if (shape === "series") {
+  if (shape === "series" || shape === "heatmap") {
     return { ...base, bucket: bucketOf(context) };
   }
-  return number ? { ...base, compare: true } : base;
+  return shape === "total" && options.compare ? { ...base, compare: true } : base;
 }
 
 /** A number's tone: a rise of an error rate, a duration or a cost is bad news. */

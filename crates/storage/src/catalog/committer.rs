@@ -58,7 +58,7 @@ pub(crate) struct CatalogEdit {
     /// come with its active `traces` file, like a removal.
     pub quarantine: Vec<FileId>,
     /// Staged paths to remove from `staged_objects` without inserting into
-    /// `data_files` (for example, a 0-chunk `.stpk` pack discarded before commit).
+    /// `data_files` (for example, a 0-chunk `.ctpk` pack discarded before commit).
     pub unstage: Vec<String>,
 }
 
@@ -1188,7 +1188,7 @@ impl Committer {
     // ---- Orphan collection (N M2, D-N-21) ----
 
     /// Store keys the catalog needs: active data files (including sibling
-    /// `.stpk` packs), and media of projects that are not dropping or dropped.
+    /// `.ctpk` packs), and media of projects that are not dropping or dropped.
     /// Read before the store is listed.
     pub(crate) async fn needed_keys(&self) -> Result<HashSet<String>, OrphanError> {
         let mut inner = self.inner.lock().await;
@@ -1218,7 +1218,7 @@ impl Committer {
     }
 
     /// Store keys the catalog knows in any state: every data file (including
-    /// sibling `.stpk` packs), every media blob of every project, and every
+    /// sibling `.ctpk` packs), every media blob of every project, and every
     /// staged path. Read after the store is listed, so an object published
     /// during the listing is found here.
     pub(crate) async fn known_keys(&self) -> Result<HashSet<String>, OrphanError> {
@@ -1446,7 +1446,7 @@ pub(crate) struct ObsoleteFile {
     pub(crate) id: FileId,
     /// Object key relative to the store root.
     pub(crate) path: String,
-    /// Optional sibling `.stpk` pack object key relative to the store root.
+    /// Optional sibling `.ctpk` pack object key relative to the store root.
     pub(crate) pack_path: Option<String>,
     /// When the commit that replaced the file marked it obsolete, ns.
     pub(crate) obsoleted_at: i64,
@@ -3825,8 +3825,8 @@ mod tests {
         let (dir, committer) = opened().await;
         let p = project("018f6b4e-7c1a-7c1a-8c1a-000000000090");
         let pack_uuid = Uuid::now_v7();
-        let pack_path = Objects::pack_file_path(p, day(1), 1, pack_uuid);
-        let unused_pack = Objects::pack_file_path(p, day(1), 1, Uuid::now_v7());
+        let pack_path = Objects::pack_file_path(p, day(1), pack_uuid);
+        let unused_pack = Objects::pack_file_path(p, day(1), Uuid::now_v7());
         let mut spans = file(FileTable::Spans, p, day(1), 10, "spans/packed");
         spans.level = 1;
         spans.size = 200;

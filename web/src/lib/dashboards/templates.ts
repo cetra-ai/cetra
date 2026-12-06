@@ -1,5 +1,5 @@
 /** Templates of "New dashboard" (D-C-21): their widgets are copied into the new dashboard. */
-import { CHART_HEIGHT, chartAt, ERROR, HALF, LLM, LLM_TTFT, numberAt, query } from "./preset";
+import { CHART_HEIGHT, chartAt, ERROR, FULL, HALF, LLM, LLM_TTFT, numberAt, query } from "./preset";
 import type { Definition } from "./types";
 
 export type TemplateId = "cost" | "latency" | "quality" | "coding_agents";
@@ -22,7 +22,8 @@ export const TEMPLATES: readonly DashboardTemplate[] = [
   {
     id: "cost",
     name: "Cost",
-    description: "Cost by model, environment, user and trace name, and p95 cost.",
+    description:
+      "Spend breakdown, model efficiency, cost flow across traces and models, and top spenders.",
     definition: {
       widgets: [
         numberAt(
@@ -66,70 +67,87 @@ export const TEMPLATES: readonly DashboardTemplate[] = [
         ),
         chartAt(
           "cost-6",
-          "Cost by environment",
+          "Spend share by model",
           HALF,
           4,
+          { type: "donut" },
+          query("spans", [{ agg: "sum", field: "cost_total", label: "Cost" }], {
+            filter: LLM,
+            breakdown: { field: "model", limit: 8, other: true },
+          }),
+        ),
+        chartAt(
+          "cost-7",
+          "Spend by trace name",
+          0,
+          4 + CHART_HEIGHT,
+          { type: "treemap" },
+          query(
+            "traces",
+            [
+              { agg: "sum", field: "cost_total", label: "Cost" },
+              { agg: "count", label: "Traces" },
+            ],
+            {
+              breakdown: { field: "name", limit: 12, other: true },
+            },
+          ),
+        ),
+        chartAt(
+          "cost-8",
+          "Cost vs latency by model",
+          HALF,
+          4 + CHART_HEIGHT,
+          { type: "bubble" },
+          query(
+            "spans",
+            [
+              { agg: "avg", field: "duration_ns", label: "Avg latency" },
+              { agg: "avg", field: "cost_total", label: "Avg cost" },
+              { agg: "count", label: "Calls" },
+            ],
+            {
+              filter: LLM,
+              breakdown: { field: "model", limit: 12, other: false },
+            },
+          ),
+        ),
+        chartAt(
+          "cost-9",
+          "Cost flow (span → model → status)",
+          0,
+          4 + 2 * CHART_HEIGHT,
+          { type: "sankey" },
+          query("spans", [{ agg: "sum", field: "cost_total", label: "Cost" }], {
+            filter: LLM,
+            stages: [
+              { field: "name", limit: 6 },
+              { field: "model", limit: 6 },
+              { field: "status", limit: 4 },
+            ],
+          }),
+          { w: FULL, h: 8 },
+        ),
+        chartAt(
+          "cost-10",
+          "Cost by environment",
+          0,
+          4 + 2 * CHART_HEIGHT + 8,
           { type: "bar_h" },
           query("traces", [{ agg: "sum", field: "cost_total", label: "Cost" }], {
             breakdown: { field: "environment", limit: 10, other: false },
           }),
         ),
         chartAt(
-          "cost-7",
+          "cost-11",
           "Top users by cost",
-          0,
-          4 + CHART_HEIGHT,
+          HALF,
+          4 + 2 * CHART_HEIGHT + 8,
           { type: "bar_h" },
           query("traces", [{ agg: "sum", field: "cost_total", label: "Cost" }], {
             filter: "user_id IS NOT NULL",
             breakdown: { field: "user_id", limit: 20, other: false },
           }),
-        ),
-        chartAt(
-          "cost-8",
-          "Top trace names by cost",
-          HALF,
-          4 + CHART_HEIGHT,
-          { type: "bar_h" },
-          query("traces", [{ agg: "sum", field: "cost_total", label: "Cost" }], {
-            breakdown: { field: "name", limit: 20, other: false },
-          }),
-        ),
-        chartAt(
-          "cost-9",
-          "Top span names by cost",
-          0,
-          4 + 2 * CHART_HEIGHT,
-          { type: "bar_h" },
-          query("spans", [{ agg: "sum", field: "cost_total", label: "Cost" }], {
-            filter: "cost_total IS NOT NULL",
-            breakdown: { field: "name", limit: 20, other: false },
-          }),
-        ),
-        chartAt(
-          "cost-10",
-          "p95 cost per trace by name",
-          HALF,
-          4 + 2 * CHART_HEIGHT,
-          { type: "line" },
-          query("traces", [{ agg: "p95", field: "cost_total", label: "p95" }], {
-            breakdown: { field: "name", limit: 5, other: false },
-          }),
-        ),
-        chartAt(
-          "cost-11",
-          "p95 cost per LLM call",
-          0,
-          4 + 3 * CHART_HEIGHT,
-          { type: "line" },
-          query(
-            "spans",
-            [
-              { agg: "p95", field: "cost_input", label: "Input" },
-              { agg: "p95", field: "cost_output", label: "Output" },
-            ],
-            { filter: LLM },
-          ),
         ),
       ],
     },
@@ -137,7 +155,8 @@ export const TEMPLATES: readonly DashboardTemplate[] = [
   {
     id: "latency",
     name: "Latency",
-    description: "Trace and LLM latency percentiles, slowest traces and time to first token.",
+    description:
+      "Latency percentile bands, bimodal distributions, per-model heatmaps, slowest traces and TTFT.",
     definition: {
       widgets: [
         numberAt(
@@ -163,22 +182,24 @@ export const TEMPLATES: readonly DashboardTemplate[] = [
         ),
         chartAt(
           "lat-4",
-          "p95 duration by trace name",
+          "Trace latency percentiles",
           0,
           4,
-          { type: "line" },
-          query("traces", [{ agg: "p95", field: "duration_ns", label: "p95" }], {
-            breakdown: { field: "name", limit: 5, other: false },
-          }),
+          { type: "band" },
+          query("traces", [
+            { agg: "p50", field: "duration_ns", label: "p50" },
+            { agg: "p95", field: "duration_ns", label: "p95" },
+            { agg: "p99", field: "duration_ns", label: "p99" },
+          ]),
         ),
         chartAt(
           "lat-5",
-          "Slowest trace names",
+          "Latency distribution",
           HALF,
           4,
-          { type: "bar_h" },
-          query("traces", [{ agg: "p95", field: "duration_ns", label: "p95" }], {
-            breakdown: { field: "name", limit: 10, other: false },
+          { type: "heatmap" },
+          query("traces", [{ agg: "count", label: "Traces" }], {
+            bins: { field: "duration_ns", count: 12, scale: "log" },
           }),
         ),
         chartAt(
@@ -186,17 +207,27 @@ export const TEMPLATES: readonly DashboardTemplate[] = [
           "LLM latency by model",
           0,
           4 + CHART_HEIGHT,
-          { type: "line" },
+          { type: "heatmap" },
           query("spans", [{ agg: "p95", field: "duration_ns", label: "p95" }], {
             filter: LLM,
-            breakdown: { field: "model", limit: 5, other: false },
+            breakdown: { field: "model", limit: 8, other: false },
           }),
         ),
         chartAt(
           "lat-7",
-          "TTFT by model",
+          "Slowest trace names",
           HALF,
           4 + CHART_HEIGHT,
+          { type: "bar_h" },
+          query("traces", [{ agg: "p95", field: "duration_ns", label: "p95" }], {
+            breakdown: { field: "name", limit: 10, other: false },
+          }),
+        ),
+        chartAt(
+          "lat-8",
+          "TTFT by model",
+          0,
+          4 + 2 * CHART_HEIGHT,
           { type: "line" },
           query("spans", [{ agg: "p95", field: "ttft_ns", label: "p95" }], {
             filter: `${LLM} AND ttft_ns IS NOT NULL`,
@@ -209,7 +240,7 @@ export const TEMPLATES: readonly DashboardTemplate[] = [
   {
     id: "quality",
     name: "Quality",
-    description: "Error rates by trace and span name, and scores over time.",
+    description: "Evaluation score profiles, error rates by trace and span name, and score trends.",
     definition: {
       widgets: [
         numberAt(
@@ -229,42 +260,53 @@ export const TEMPLATES: readonly DashboardTemplate[] = [
         numberAt("qual-3", "Traces", 2 * THIRD, THIRD, query("traces", [{ agg: "count" }])),
         chartAt(
           "qual-4",
-          "Error rate over time",
+          "Score profile",
           0,
           4,
+          { type: "radar", compare: true },
+          query("scores", [{ agg: "avg", field: "value_num", label: "Score" }], {
+            filter: "value_num IS NOT NULL",
+            breakdown: { field: "name", limit: 6, other: false },
+          }),
+        ),
+        chartAt(
+          "qual-5",
+          "Scores over time",
+          HALF,
+          4,
+          { type: "line" },
+          query("scores", [{ agg: "avg", field: "value_num", label: "Score" }], {
+            filter: "value_num IS NOT NULL",
+            breakdown: { field: "name", limit: 6, other: false },
+          }),
+        ),
+        chartAt(
+          "qual-6",
+          "Error rate over time",
+          0,
+          4 + CHART_HEIGHT,
           { type: "line" },
           query("traces", [{ agg: "rate", where: ERROR, label: "Error rate" }]),
         ),
         chartAt(
-          "qual-5",
+          "qual-7",
           "Error rate by trace name",
           HALF,
-          4,
+          4 + CHART_HEIGHT,
           { type: "bar_h" },
           query("traces", [{ agg: "rate", where: ERROR, label: "Error rate" }], {
             breakdown: { field: "name", limit: 10, other: false },
           }),
         ),
         chartAt(
-          "qual-6",
+          "qual-8",
           "Top failing span names",
           0,
-          4 + CHART_HEIGHT,
+          4 + 2 * CHART_HEIGHT,
           { type: "bar_h" },
           query("spans", [{ agg: "count", label: "Errors" }], {
             filter: ERROR,
             breakdown: { field: "name", limit: 10, other: false },
-          }),
-        ),
-        chartAt(
-          "qual-7",
-          "Scores over time",
-          HALF,
-          4 + CHART_HEIGHT,
-          { type: "line" },
-          query("scores", [{ agg: "avg", field: "value_num" }], {
-            filter: "value_num IS NOT NULL",
-            breakdown: { field: "name", limit: 6, other: false },
           }),
         ),
       ],

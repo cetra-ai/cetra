@@ -7172,8 +7172,11 @@ mod tests {
             Arc::clone(&schema),
             vec![
                 Column::Flat(
-                    FlatColumn::try_new(FlatData::FixedBytes16(l_flat_vals), Some(l_flat_nulls))
-                        .unwrap(),
+                    FlatColumn::try_new(
+                        FlatData::FixedBytes16(cetra_column::FixedBytes::from(l_flat_vals)),
+                        Some(l_flat_nulls),
+                    )
+                    .unwrap(),
                 ),
                 Column::Flat(
                     FlatColumn::try_new(FlatData::I64(vec![0, 1, 2, 3, 4, 5, 6, 7]), None).unwrap(),
@@ -7209,7 +7212,11 @@ mod tests {
 
         // 3. Dict checking BOTH dict.nulls() (row 1) AND dict.values().nulls() (dict entry 1 -> row 2)
         let dict_vals = FlatColumn::try_new(
-            FlatData::FixedBytes16(vec![f16(1), f16(99), f16(42)]),
+            FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![
+                f16(1),
+                f16(99),
+                f16(42),
+            ])),
             Some(Bitmap::from_bools(&[true, false, true])),
         )
         .unwrap();
@@ -7245,7 +7252,10 @@ mod tests {
             vec![
                 Column::Flat(
                     FlatColumn::try_new(
-                        FlatData::FixedBytes16(vec![f16(1), f16(99)]),
+                        FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![
+                            f16(1),
+                            f16(99),
+                        ])),
                         Some(Bitmap::from_bools(&[true, false])),
                     )
                     .unwrap(),
@@ -7270,7 +7280,10 @@ mod tests {
                 Column::Dict(
                     DictColumn::try_new(
                         FlatColumn::try_new(
-                            FlatData::FixedBytes16(vec![f16(7), f16(88)]),
+                            FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![
+                                f16(7),
+                                f16(88),
+                            ])),
                             Some(Bitmap::from_bools(&[true, false])),
                         )
                         .unwrap(),
@@ -7396,7 +7409,11 @@ mod tests {
                         Arc::clone(&schema),
                         vec![
                             Column::Flat(
-                                FlatColumn::try_new(FlatData::FixedBytes16(tids), None).unwrap(),
+                                FlatColumn::try_new(
+                                    FlatData::FixedBytes16(cetra_column::FixedBytes::from(tids)),
+                                    None,
+                                )
+                                .unwrap(),
                             ),
                             Column::Flat(
                                 FlatColumn::try_new(
@@ -7516,7 +7533,13 @@ mod tests {
             Batch::try_new_all(
                 Arc::clone(&schema),
                 vec![
-                    Column::Flat(FlatColumn::try_new(FlatData::FixedBytes16(tids), None).unwrap()),
+                    Column::Flat(
+                        FlatColumn::try_new(
+                            FlatData::FixedBytes16(cetra_column::FixedBytes::from(tids)),
+                            None,
+                        )
+                        .unwrap(),
+                    ),
                     Column::Flat(FlatColumn::try_new(FlatData::I64(vs), None).unwrap()),
                 ],
                 rows.len(),
@@ -7692,7 +7715,13 @@ mod tests {
             Batch::try_new_all(
                 Arc::clone(&schema),
                 vec![
-                    Column::Flat(FlatColumn::try_new(FlatData::FixedBytes16(tids), None).unwrap()),
+                    Column::Flat(
+                        FlatColumn::try_new(
+                            FlatData::FixedBytes16(cetra_column::FixedBytes::from(tids)),
+                            None,
+                        )
+                        .unwrap(),
+                    ),
                     Column::Flat(FlatColumn::try_new(FlatData::I64(vs), None).unwrap()),
                 ],
                 rows.len(),
@@ -7841,7 +7870,11 @@ mod tests {
                         Arc::clone(&schema),
                         vec![
                             Column::Flat(
-                                FlatColumn::try_new(FlatData::FixedBytes16(tids), None).unwrap(),
+                                FlatColumn::try_new(
+                                    FlatData::FixedBytes16(cetra_column::FixedBytes::from(tids)),
+                                    None,
+                                )
+                                .unwrap(),
                             ),
                             Column::Flat(
                                 FlatColumn::try_new(
@@ -8003,7 +8036,11 @@ mod tests {
                 Batch::try_new_all(
                     Arc::clone(&right_schema),
                     vec![Column::Flat(
-                        FlatColumn::try_new(FlatData::FixedBytes16(tids), None).unwrap(),
+                        FlatColumn::try_new(
+                            FlatData::FixedBytes16(cetra_column::FixedBytes::from(tids)),
+                            None,
+                        )
+                        .unwrap(),
                     )],
                     1_000,
                 )
@@ -8029,11 +8066,11 @@ mod tests {
                     vec![
                         Column::Flat(
                             FlatColumn::try_new(
-                                FlatData::FixedBytes16(vec![
+                                FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![
                                     f16_u64(k_match_a),
                                     f16_u64(k_miss),
                                     f16_u64(k_match_b),
-                                ]),
+                                ])),
                                 None,
                             )
                             .unwrap(),
@@ -8135,7 +8172,11 @@ mod tests {
                         Arc::clone(&schema),
                         vec![
                             Column::Flat(
-                                FlatColumn::try_new(FlatData::FixedBytes16(tids), None).unwrap(),
+                                FlatColumn::try_new(
+                                    FlatData::FixedBytes16(cetra_column::FixedBytes::from(tids)),
+                                    None,
+                                )
+                                .unwrap(),
                             ),
                             Column::Flat(
                                 FlatColumn::try_new(

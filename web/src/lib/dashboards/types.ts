@@ -24,6 +24,16 @@ export type Measure = Schema<"MeasureBody">;
 export type Agg = Schema<"AggBody">;
 /** The split of a widget query by one field. */
 export type Breakdown = Schema<"BreakdownBody">;
+/** One column stage of a Sankey flow widget. */
+export type Stage = Schema<"StageBody">;
+/** A Sankey flow answer (`shape: "sankey"`). */
+export type SankeyAnswer = Schema<"WidgetSankeyResponse">;
+/** One ordered stage of a Sankey flow answer. */
+export type SankeyStage = Schema<"SankeyStage">;
+/** One node within a Sankey stage. */
+export type SankeyNode = Schema<"SankeyNode">;
+/** One directed flow link between adjacent Sankey stages. */
+export type SankeyLink = Schema<"SankeyLink">;
 /** The view a widget query reads. */
 export type WidgetSource = Schema<"WidgetSourceBody">;
 /** Body of `POST …/dashboards`. */
@@ -32,3 +42,11 @@ export type CreateDashboard = Schema<"CreateDashboard">;
 export type UpdateDashboard = Schema<"UpdateDashboard">;
 /** Body of `PUT …/dashboards/overview`. */
 export type SaveOverview = Schema<"SaveOverview">;
+/** Scale for a heatmap distribution's Y bins. */
+export type BinScale = Schema<"BinScaleBody">;
+/** Numeric Y-axis binning for a distribution heatmap widget. */
+export type Bins = Schema<"BinsBody">;
+/** A distribution heatmap answer. */
+export type HeatmapAnswer = Schema<"WidgetHeatmapResponse">;
+/** One non-empty cell of a distribution heatmap. */
+export type HeatmapCell = Schema<"HeatmapCell">;

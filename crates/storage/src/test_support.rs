@@ -64,7 +64,7 @@ fn read_text(name: &str) -> String {
     fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
-/// The rows stored in one catalogued file's Statam object (and optional sibling `.stpk` pack),
+/// The rows stored in one catalogued file's Statam object (and optional sibling `.ctpk` pack),
 /// under `objects/`.
 pub(crate) fn object_rows(dir: &Path, file: &crate::catalog::FileMeta) -> Batch {
     let bytes = fs::read(dir.join("objects").join(&file.path)).unwrap();
@@ -72,22 +72,25 @@ pub(crate) fn object_rows(dir: &Path, file: &crate::catalog::FileMeta) -> Batch 
         let pack_bytes = fs::read(dir.join("objects").join(&p.path)).unwrap();
         (p.id, Bytes::from(pack_bytes))
     });
-    statam_rows(Bytes::from(bytes), pack)
+    cetra_rows(Bytes::from(bytes), pack)
 }
 
-/// The rows of one Statam object (and optional sibling `.stpk` pack), given its bytes.
-pub(crate) fn statam_rows(bytes: Bytes, pack: Option<([u8; 16], Bytes)>) -> Batch {
-    let meta = cetra_statam::StatamFileMeta::read_from(
-        &cetra_statam::SliceReader::new(bytes.clone()),
+/// The rows of one Statam object (and optional sibling `.ctpk` pack), given its bytes.
+pub(crate) fn cetra_rows(bytes: Bytes, pack: Option<([u8; 16], Bytes)>) -> Batch {
+    let meta = cetra_format::CetraFileMeta::read_from(
+        &cetra_format::SliceReader::new(bytes.clone()),
         None,
     )
     .unwrap();
-    let schema = match meta.schema_meta.table_kind {
-        cetra_statam::TableKind::Traces => traces_schema(),
-        cetra_statam::TableKind::Scores => scores_schema(),
-        cetra_statam::TableKind::Spans | cetra_statam::TableKind::Generic => spans_schema(),
+    let file_schema = &meta.schema_meta.schema;
+    let schema = if file_schema.index_of("score_id").is_some() {
+        scores_schema()
+    } else if file_schema.index_of("span_count").is_some() {
+        traces_schema()
+    } else {
+        spans_schema()
     };
-    crate::engine::statam_source::tests::read_stored_statam(bytes, pack, schema)
+    crate::engine::cetra_source::tests::read_stored_statam(bytes, pack, schema)
 }
 
 /// The `trace_id` bytes of every row of a stored batch.
@@ -591,6 +594,8 @@ pub(crate) async fn headline_kpis(
             },
         ],
         breakdown: None,
+        bins: None,
+        stages: Vec::new(),
     };
     let data = widget_query(
         ctx,

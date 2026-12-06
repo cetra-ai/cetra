@@ -144,11 +144,24 @@ export function totalTable(query: WidgetQuery, answer: TotalAnswer, share: boole
   return { columns, rows };
 }
 
+const MAP_FIELD = /^(metadata|attributes|resource_attributes)\['([^']+)'\]$/;
+
 /**
  * The filter clause that keeps the rows of one group: `contains` for a list field, `=` otherwise.
  * On traces, a `model` split is the `models` list (a trace counts under each of its models).
  */
 export function groupClause(source: WidgetSource, field: string, value: string): string {
+  const mapMatch = MAP_FIELD.exec(field);
+  if (mapMatch) {
+    const column = mapMatch[1] as "metadata" | "attributes" | "resource_attributes";
+    const key = mapMatch[2] ?? "";
+    return serializeChip({
+      kind: "compare",
+      field: { column, key },
+      op: "=",
+      value: { kind: "string", value },
+    });
+  }
   const column = field === "model" && source === "traces" ? "models" : field;
   if (LIST_FIELDS.includes(column)) {
     return serializeChip({ kind: "contains", field: { column }, values: [value] });
@@ -159,6 +172,51 @@ export function groupClause(source: WidgetSource, field: string, value: string):
     op: "=",
     value: { kind: "string", value },
   });
+}
+
+function numberText(value: number): string {
+  return Object.is(value, -0) ? "0" : String(value);
+}
+
+/**
+ * Filter DSL clause for one heatmap Y bin:
+ * - Overflow final bin: `field >= low`
+ * - Non-overflow final bin: `field >= low AND field <= high`
+ * - All other bins: `field >= low AND field < high`
+ */
+export function binClause(
+  field: string,
+  low: number,
+  high: number,
+  options: { isLast: boolean; overflow: boolean },
+): string {
+  const lower = serializeChip({
+    kind: "compare",
+    field: { column: field },
+    op: ">=",
+    value: { kind: "number", value: low, text: numberText(low) },
+  });
+  if (options.isLast && options.overflow) {
+    return lower;
+  }
+  const upper = serializeChip({
+    kind: "compare",
+    field: { column: field },
+    op: options.isLast ? "<=" : "<",
+    value: { kind: "number", value: high, text: numberText(high) },
+  });
+  return `${lower} AND ${upper}`;
+}
+
+/** Filter DSL clause for a Sankey link between two non-`other` nodes. */
+export function sankeyLinkClause(
+  source: WidgetSource,
+  srcField: string,
+  srcLabel: string,
+  dstField: string,
+  dstLabel: string,
+): string {
+  return `${groupClause(source, srcField, srcLabel)} AND ${groupClause(source, dstField, dstLabel)}`;
 }
 
 /** Whether a measure is an error count: its `where` is exactly `status = 'error'`. */

@@ -7627,7 +7627,9 @@ mod tests {
         let id_zero = [0x00u8; 16];
         let f16_flat_nn = Column::Flat(
             FlatColumn::try_new(
-                FlatData::FixedBytes16(vec![id_c, id_a, id_b, id_a, id_zero]),
+                FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![
+                    id_c, id_a, id_b, id_a, id_zero,
+                ])),
                 None,
             )
             .unwrap(),
@@ -7635,14 +7637,20 @@ mod tests {
         // Underlying buffer at null rows (1, 3) is non-zero (`id_zero`, `id_c`) to catch missing null checks.
         let f16_flat_null = Column::Flat(
             FlatColumn::try_new(
-                FlatData::FixedBytes16(vec![id_b, id_zero, id_a, id_c, id_b]),
+                FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![
+                    id_b, id_zero, id_a, id_c, id_b,
+                ])),
                 Some(Bitmap::from_bools(&[true, false, true, false, true])),
             )
             .unwrap(),
         );
         let f16_dict = Column::Dict(
             DictColumn::try_new(
-                FlatColumn::try_new(FlatData::FixedBytes16(vec![id_c, id_a]), None).unwrap(),
+                FlatColumn::try_new(
+                    FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![id_c, id_a])),
+                    None,
+                )
+                .unwrap(),
                 vec![0, 1, 0],
                 Some(Bitmap::from_bools(&[true, false, true])),
             )
@@ -7883,14 +7891,18 @@ mod tests {
         );
         let f5_nn = Column::Flat(
             FlatColumn::try_new(
-                FlatData::FixedBytes16(vec![id_a, id_b, id_a, id_c, id_b]),
+                FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![
+                    id_a, id_b, id_a, id_c, id_b,
+                ])),
                 None,
             )
             .unwrap(),
         );
         let f5_null = Column::Flat(
             FlatColumn::try_new(
-                FlatData::FixedBytes16(vec![id_zero, id_a, id_c, id_a, id_b]),
+                FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![
+                    id_zero, id_a, id_c, id_a, id_b,
+                ])),
                 Some(Bitmap::from_bools(&[false, true, false, true, true])),
             )
             .unwrap(),

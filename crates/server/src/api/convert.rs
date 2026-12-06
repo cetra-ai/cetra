@@ -22,7 +22,8 @@ use cetra_core::span::{Span, SpanEvent, SpanLink};
 use uuid::Uuid;
 
 use super::dashboards::{
-    TotalRow, WidgetPoint, WidgetQueryResponse, WidgetSeries, WidgetSeriesResponse,
+    HeatmapCell, SankeyLink, SankeyNode, SankeyStage, TotalRow, WidgetHeatmapResponse, WidgetPoint,
+    WidgetQueryResponse, WidgetSankeyResponse, WidgetSeries, WidgetSeriesResponse,
     WidgetTotalResponse,
 };
 use super::payload::Payload;
@@ -1438,6 +1439,54 @@ pub(crate) fn widget_response(data: cetra_storage::WidgetData) -> WidgetQueryRes
                     .collect(),
             })
         }
+        cetra_storage::WidgetData::Heatmap {
+            bucket_ns,
+            y_field,
+            y_edges,
+            overflow,
+            cells,
+        } => WidgetQueryResponse::Heatmap(WidgetHeatmapResponse {
+            bucket_ns,
+            y_field,
+            y_edges,
+            overflow,
+            cells: cells
+                .into_iter()
+                .map(|cell| HeatmapCell {
+                    time: cell.time,
+                    bin: cell.bin,
+                    count: cell.count,
+                })
+                .collect(),
+        }),
+        cetra_storage::WidgetData::Sankey { stages, links } => {
+            WidgetQueryResponse::Sankey(WidgetSankeyResponse {
+                stages: stages
+                    .into_iter()
+                    .map(|stage| SankeyStage {
+                        field: stage.field,
+                        nodes: stage
+                            .nodes
+                            .into_iter()
+                            .map(|node| SankeyNode {
+                                label: node.label,
+                                other: node.other,
+                                total: node.total,
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+                links: links
+                    .into_iter()
+                    .map(|link| SankeyLink {
+                        stage: link.stage,
+                        source: link.source,
+                        target: link.target,
+                        value: link.value,
+                    })
+                    .collect(),
+            })
+        }
     }
 }
 
@@ -1851,8 +1900,8 @@ mod tests {
 
         let links_data = LinksData::try_new(
             vec![0, 0, 1, 1],
-            vec![[1_u8; 16]],
-            vec![[2_u8; 8]],
+            cetra_column::FixedBytes::from(vec![[1_u8; 16]]),
+            cetra_column::FixedBytes::from(vec![[2_u8; 8]]),
             Utf8Data::try_from_slices([""]).unwrap(),
             Some(Bitmap::new_zeroed(1)),
         )

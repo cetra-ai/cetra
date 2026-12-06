@@ -68,7 +68,7 @@ pub(crate) async fn time_values(
     files: &[Arc<FileMeta>],
     column: &str,
 ) -> Result<Vec<i64>, CompactionError> {
-    crate::statam_io::read_time_column(&io, files, column).await
+    crate::format_io::read_time_column(&io, files, column).await
 }
 
 #[cfg(test)]
@@ -82,9 +82,9 @@ mod tests {
 
     use super::{Slice, slice_count, slices, time_values};
     use crate::catalog::{FileMeta, FileTable};
+    use crate::format_io::write_file_batch;
     use crate::objects::StorageIo;
-    use crate::statam_io::write_file_batch;
-    use crate::test_support::{span_row, span_rows, statam_rows};
+    use crate::test_support::{cetra_rows, span_row, span_rows};
 
     fn project() -> cetra_core::ids::ProjectId {
         "018f6b4e-7c1a-7c1a-8c1a-000000000001".parse().unwrap()
@@ -135,7 +135,7 @@ mod tests {
     }
 
     fn read_spans(bytes: bytes::Bytes) -> Batch {
-        statam_rows(bytes, None)
+        cetra_rows(bytes, None)
     }
 
     /// Reads the store back for one file, so the test can see what was written.

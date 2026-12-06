@@ -1701,14 +1701,14 @@ mod tests {
         path
     }
 
-    /// The first `.statam` file under `dir`, searched depth first.
-    fn first_statam_under(dir: &Path) -> Option<PathBuf> {
+    /// The first `.cetra` file under `dir`, searched depth first.
+    fn first_cetra_under(dir: &Path) -> Option<PathBuf> {
         for entry in std::fs::read_dir(dir).ok()? {
             let path = entry.ok()?.path();
             let found = if path.is_dir() {
-                first_statam_under(&path)
+                first_cetra_under(&path)
             } else {
-                Some(path).filter(|file| file.extension().is_some_and(|ext| ext == "statam"))
+                Some(path).filter(|file| file.extension().is_some_and(|ext| ext == "cetra"))
             };
             if found.is_some() {
                 return found;
@@ -1825,8 +1825,8 @@ mod tests {
         let _dir = server.stop().await;
         // The stop flushed the trace to Statam; removing one file makes the catalog need
         // an object the store does not have.
-        let statam = first_statam_under(&data.join("objects").join("tables"))
-            .expect("a flushed Statam file");
+        let statam =
+            first_cetra_under(&data.join("objects").join("tables")).expect("a flushed Statam file");
         std::fs::remove_file(&statam).unwrap();
         let error = run_cli([
             "cetra",

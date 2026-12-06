@@ -1078,7 +1078,13 @@ mod tests {
         let batch = Batch::try_new_all(
             schema,
             vec![
-                Column::Flat(FlatColumn::try_new(FlatData::FixedBytes16(tids), None).unwrap()),
+                Column::Flat(
+                    FlatColumn::try_new(
+                        FlatData::FixedBytes16(cetra_column::FixedBytes::from(tids)),
+                        None,
+                    )
+                    .unwrap(),
+                ),
                 Column::Flat(
                     FlatColumn::try_new(
                         FlatData::Utf8(Utf8Data::try_from_slices(sid_refs).unwrap()),
@@ -1134,7 +1140,13 @@ mod tests {
         let eval_batch = Batch::try_new_all(
             eval_schema,
             vec![
-                Column::Flat(FlatColumn::try_new(FlatData::FixedBytes16(eval_tids), None).unwrap()),
+                Column::Flat(
+                    FlatColumn::try_new(
+                        FlatData::FixedBytes16(cetra_column::FixedBytes::from(eval_tids)),
+                        None,
+                    )
+                    .unwrap(),
+                ),
                 Column::Flat(
                     FlatColumn::try_new(
                         FlatData::Utf8(Utf8Data::try_from_slices(target_vals).unwrap()),

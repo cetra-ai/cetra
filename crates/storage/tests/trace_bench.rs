@@ -533,7 +533,7 @@ fn count_spans_files(dir: &Path) -> usize {
             let p = entry.path();
             if p.is_dir() {
                 walk(&p, count);
-            } else if p.extension().is_some_and(|e| e == "statam")
+            } else if p.extension().is_some_and(|e| e == "cetra")
                 && p.to_string_lossy().contains("tables/spans")
             {
                 *count += 1;
@@ -641,7 +641,7 @@ async fn dataset_files(backend: &Backend) -> (usize, u64) {
                 .iter()
                 .filter(|meta| {
                     let key = meta.location.to_string();
-                    key.contains("tables/spans") && key.ends_with(".statam")
+                    key.contains("tables/spans") && key.ends_with(".cetra")
                 })
                 .count();
             (count, metas.iter().map(|meta| meta.size).sum())
@@ -1337,6 +1337,8 @@ async fn run_benchmark(
             },
         ],
         breakdown: None,
+        bins: None,
+        stages: Vec::new(),
     };
     let info = bench(|| async {
         let data = widget_query(

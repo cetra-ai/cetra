@@ -684,7 +684,7 @@ mod tests {
             let mut file = meta(FileTable::Spans, day(), level, size, max_ingest_time, false);
             file.pack = Some(crate::catalog::PackMeta {
                 id: [1_u8; 16],
-                path: format!("tables/spans/{}.stpk", file.id),
+                path: format!("tables/spans/{}.ctpk", file.id),
                 size: pack_size,
                 toc_size: 112,
             });

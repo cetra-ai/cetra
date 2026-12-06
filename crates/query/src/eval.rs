@@ -6,9 +6,9 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use cetra_column::{
-    Batch, BinaryData, Bitmap, Column, ColumnError, DataType, EventItem, EventsData, FlatColumn,
-    FlatData, Interval, LinkItem, LinksData, MAX_NESTING_DEPTH, MapData, Reservation, ScalarValue,
-    Selection, Utf8Data,
+    Batch, BinaryData, Bitmap, Column, ColumnError, DataType, EventItem, EventsData, FixedBytes,
+    FlatColumn, FlatData, Interval, LinkItem, LinksData, MAX_NESTING_DEPTH, MapData, Reservation,
+    ScalarValue, Selection, Utf8Data,
 };
 
 use crate::error::QueryError;
@@ -3376,9 +3376,9 @@ fn build_flat_from_fn<'a>(
         }
         DataType::FixedBytes8 => {
             try_reserve(pool, checked_fixed_bytes(len, 8, true)?)?;
-            let mut vals = vec![[0u8; 8]; len];
+            let mut vals = FixedBytes::<8>::with_capacity(len);
             let mut nulls = Bitmap::new_zeroed(len);
-            for (i, slot) in vals.iter_mut().enumerate() {
+            for i in 0..len {
                 if (i & CANCEL_CHECK_MASK) == 0 {
                     check_cancel(ctx, pool, before)?;
                 }
@@ -3386,8 +3386,10 @@ fn build_flat_from_fn<'a>(
                     let arr: [u8; 8] = b.try_into().map_err(|_| ColumnError::InvalidBatch {
                         reason: "expected 8-byte binary value",
                     })?;
-                    *slot = arr;
+                    vals.push(arr);
                     let _ = nulls.set(i, true);
+                } else {
+                    vals.push([0u8; 8]);
                 }
             }
             Ok(Column::Flat(FlatColumn::try_new(
@@ -3397,9 +3399,9 @@ fn build_flat_from_fn<'a>(
         }
         DataType::FixedBytes16 => {
             try_reserve(pool, checked_fixed_bytes(len, 16, true)?)?;
-            let mut vals = vec![[0u8; 16]; len];
+            let mut vals = FixedBytes::<16>::with_capacity(len);
             let mut nulls = Bitmap::new_zeroed(len);
-            for (i, slot) in vals.iter_mut().enumerate() {
+            for i in 0..len {
                 if (i & CANCEL_CHECK_MASK) == 0 {
                     check_cancel(ctx, pool, before)?;
                 }
@@ -3407,8 +3409,10 @@ fn build_flat_from_fn<'a>(
                     let arr: [u8; 16] = b.try_into().map_err(|_| ColumnError::InvalidBatch {
                         reason: "expected 16-byte binary value",
                     })?;
-                    *slot = arr;
+                    vals.push(arr);
                     let _ = nulls.set(i, true);
+                } else {
+                    vals.push([0u8; 16]);
                 }
             }
             Ok(Column::Flat(FlatColumn::try_new(
@@ -3856,8 +3860,8 @@ fn build_links_from_refs<'a>(
     let mut offsets = Vec::with_capacity(len + 1);
     offsets.push(0u32);
     let mut nulls = Bitmap::new_zeroed(len);
-    let mut trace_ids = Vec::with_capacity(total_links);
-    let mut span_ids = Vec::with_capacity(total_links);
+    let mut trace_ids = FixedBytes::<16>::with_capacity(total_links);
+    let mut span_ids = FixedBytes::<8>::with_capacity(total_links);
     let mut attr_offsets = Vec::with_capacity(total_links + 1);
     attr_offsets.push(0u32);
     let mut attr_bytes = Vec::with_capacity(attr_bytes_len);
@@ -4310,19 +4314,21 @@ fn eval_cast(
         }
         (DataType::Utf8, DataType::FixedBytes8) => {
             try_reserve(&mut pool, checked_fixed_bytes(raw_len, 8, true)?)?;
-            let mut vals = vec![[0u8; 8]; raw_len];
+            let mut vals = FixedBytes::<8>::with_capacity(raw_len);
             let mut nulls = Bitmap::new_zeroed(raw_len);
-            for (row, slot) in vals.iter_mut().enumerate() {
+            for row in 0..raw_len {
                 if (row & CANCEL_CHECK_MASK) == 0 {
                     check_cancel(ctx, &mut pool, before)?;
                 }
+                let mut pushed = false;
                 if is_active(active, row)
                     && let Some(s) = read_str(&src, row)
                 {
                     match decode_fixed_hex::<8>(s) {
                         Some(arr) => {
-                            *slot = arr;
+                            vals.push(arr);
                             let _ = nulls.set(row, true);
+                            pushed = true;
                         }
                         None => {
                             if mode == CastMode::Strict {
@@ -4330,6 +4336,9 @@ fn eval_cast(
                             }
                         }
                     }
+                }
+                if !pushed {
+                    vals.push([0u8; 8]);
                 }
             }
             Ok(Column::Flat(FlatColumn::try_new(
@@ -4339,19 +4348,21 @@ fn eval_cast(
         }
         (DataType::Utf8, DataType::FixedBytes16) => {
             try_reserve(&mut pool, checked_fixed_bytes(raw_len, 16, true)?)?;
-            let mut vals = vec![[0u8; 16]; raw_len];
+            let mut vals = FixedBytes::<16>::with_capacity(raw_len);
             let mut nulls = Bitmap::new_zeroed(raw_len);
-            for (row, slot) in vals.iter_mut().enumerate() {
+            for row in 0..raw_len {
                 if (row & CANCEL_CHECK_MASK) == 0 {
                     check_cancel(ctx, &mut pool, before)?;
                 }
+                let mut pushed = false;
                 if is_active(active, row)
                     && let Some(s) = read_str(&src, row)
                 {
                     match decode_fixed_hex::<16>(s) {
                         Some(arr) => {
-                            *slot = arr;
+                            vals.push(arr);
                             let _ = nulls.set(row, true);
+                            pushed = true;
                         }
                         None => {
                             if mode == CastMode::Strict {
@@ -4359,6 +4370,9 @@ fn eval_cast(
                             }
                         }
                     }
+                }
+                if !pushed {
+                    vals.push([0u8; 16]);
                 }
             }
             Ok(Column::Flat(FlatColumn::try_new(
@@ -4407,19 +4421,21 @@ fn eval_cast(
         }
         (DataType::Binary, DataType::FixedBytes8) => {
             try_reserve(&mut pool, checked_fixed_bytes(raw_len, 8, true)?)?;
-            let mut vals = vec![[0u8; 8]; raw_len];
+            let mut vals = FixedBytes::<8>::with_capacity(raw_len);
             let mut nulls = Bitmap::new_zeroed(raw_len);
-            for (row, slot) in vals.iter_mut().enumerate() {
+            for row in 0..raw_len {
                 if (row & CANCEL_CHECK_MASK) == 0 {
                     check_cancel(ctx, &mut pool, before)?;
                 }
+                let mut pushed = false;
                 if is_active(active, row)
                     && let Some(b) = read_bytes(&src, row)
                 {
                     match <[u8; 8]>::try_from(b) {
                         Ok(arr) => {
-                            *slot = arr;
+                            vals.push(arr);
                             let _ = nulls.set(row, true);
+                            pushed = true;
                         }
                         Err(_) => {
                             if mode == CastMode::Strict {
@@ -4427,6 +4443,9 @@ fn eval_cast(
                             }
                         }
                     }
+                }
+                if !pushed {
+                    vals.push([0u8; 8]);
                 }
             }
             Ok(Column::Flat(FlatColumn::try_new(
@@ -4436,19 +4455,21 @@ fn eval_cast(
         }
         (DataType::Binary, DataType::FixedBytes16) => {
             try_reserve(&mut pool, checked_fixed_bytes(raw_len, 16, true)?)?;
-            let mut vals = vec![[0u8; 16]; raw_len];
+            let mut vals = FixedBytes::<16>::with_capacity(raw_len);
             let mut nulls = Bitmap::new_zeroed(raw_len);
-            for (row, slot) in vals.iter_mut().enumerate() {
+            for row in 0..raw_len {
                 if (row & CANCEL_CHECK_MASK) == 0 {
                     check_cancel(ctx, &mut pool, before)?;
                 }
+                let mut pushed = false;
                 if is_active(active, row)
                     && let Some(b) = read_bytes(&src, row)
                 {
                     match <[u8; 16]>::try_from(b) {
                         Ok(arr) => {
-                            *slot = arr;
+                            vals.push(arr);
                             let _ = nulls.set(row, true);
+                            pushed = true;
                         }
                         Err(_) => {
                             if mode == CastMode::Strict {
@@ -4456,6 +4477,9 @@ fn eval_cast(
                             }
                         }
                     }
+                }
+                if !pushed {
+                    vals.push([0u8; 16]);
                 }
             }
             Ok(Column::Flat(FlatColumn::try_new(
@@ -6241,7 +6265,11 @@ mod tests {
             .unwrap(),
         );
         let fb_col = Column::Flat(
-            FlatColumn::try_new(FlatData::FixedBytes8(vec![[1u8; 8]; n]), None).unwrap(),
+            FlatColumn::try_new(
+                FlatData::FixedBytes8(FixedBytes::from(vec![[1u8; 8]; n])),
+                None,
+            )
+            .unwrap(),
         );
         let col_bytes = x_col.memory_bytes();
         let ts_bytes = ts_col.memory_bytes();

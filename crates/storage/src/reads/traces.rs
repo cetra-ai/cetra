@@ -23,7 +23,7 @@ use cetra_query::exec::{
 };
 use cetra_query::{BinaryOp, CompiledFilter, Expr, FilterView, QueryError};
 
-use crate::engine::statam_source::{ROW_COORD_FILE_COL, ROW_COORD_ROW_COL};
+use crate::engine::cetra_source::{ROW_COORD_FILE_COL, ROW_COORD_ROW_COL};
 use crate::engine::traces_source::TraceListMode;
 use crate::engine::{BufferedBatchStream, apply_visible_from, tighten_time_range_from_exprs};
 use crate::query_error::RunError;
@@ -1063,7 +1063,10 @@ impl<'a> TraceSearchWaveCtx<'a> {
             false,
         )])?;
         let row_len = new_ids.len();
-        let col = FlatColumn::try_new(FlatData::FixedBytes16(new_ids), None)?;
+        let col = FlatColumn::try_new(
+            FlatData::FixedBytes16(cetra_column::FixedBytes::from(new_ids)),
+            None,
+        )?;
         let id_batch =
             Batch::try_new_all(Arc::clone(&right_schema), vec![Column::Flat(col)], row_len)?;
         let mut id_res = self.exec_ctx.pool.register("trace_search_wave_ids", false);
@@ -1391,7 +1394,7 @@ async fn run_span_list_attempt(
 
                 let raw_proj = span_list_raw_indices(&spans_raw, true).map_err(run_err_to_query)?;
 
-                // M3.5.5 / Opt 5: Two-phase late-materialization Top-K via `StatamSource::take_rows`
+                // M3.5.5 / Opt 5: Two-phase late-materialization Top-K via `CetraSource::take_rows`
                 // for all span list sorts (`StartTime` uses wave-ordered early-stop across files;
                 // non-time sorts scan all pruned files in Phase 1).
                 if !ctx_c.force_range_mode
@@ -5494,7 +5497,7 @@ mod tests {
                 storage
                     .qe_runtime
                     .metadata_cache
-                    .get_statam(files[3].id)
+                    .get_cetra(files[3].id)
                     .is_some(),
                 "newest file must be opened"
             );
@@ -5502,7 +5505,7 @@ mod tests {
                 storage
                     .qe_runtime
                     .metadata_cache
-                    .get_statam(files[2].id)
+                    .get_cetra(files[2].id)
                     .is_some(),
                 "tied file with max_time == kth_time must NOT be skipped"
             );
@@ -5510,7 +5513,7 @@ mod tests {
                 storage
                     .qe_runtime
                     .metadata_cache
-                    .get_statam(files[0].id)
+                    .get_cetra(files[0].id)
                     .is_none(),
                 "oldest file with max_time < kth_time must be stopped before"
             );
@@ -5612,14 +5615,14 @@ mod tests {
                 storage
                     .qe_runtime
                     .metadata_cache
-                    .get_statam(files[0].id)
+                    .get_cetra(files[0].id)
                     .is_some()
             );
             assert!(
                 storage
                     .qe_runtime
                     .metadata_cache
-                    .get_statam(files[1].id)
+                    .get_cetra(files[1].id)
                     .is_some(),
                 "tied file with min_time == kth_time must NOT be skipped"
             );
@@ -5627,7 +5630,7 @@ mod tests {
                 storage
                     .qe_runtime
                     .metadata_cache
-                    .get_statam(files[3].id)
+                    .get_cetra(files[3].id)
                     .is_none(),
                 "newest file with min_time > kth_time must be stopped before"
             );
@@ -5748,7 +5751,7 @@ mod tests {
                     storage
                         .qe_runtime
                         .metadata_cache
-                        .get_statam(file.id)
+                        .get_cetra(file.id)
                         .is_none(),
                     "memtable should satisfy Top-K for {order:?} without opening disk file {}",
                     file.path
@@ -6002,7 +6005,7 @@ mod tests {
             row
         };
 
-        // Two L0 batches on day1 and two on day2 -> compact into settled L1 files with `.stpk` packs.
+        // Two L0 batches on day1 and two on day2 -> compact into settled L1 files with `.ctpk` packs.
         for (day_idx, base) in [day1, day2].into_iter().enumerate() {
             for batch_idx in 0..2u16 {
                 let batch: Vec<_> = (0..12u16)
@@ -6029,7 +6032,7 @@ mod tests {
         assert!(files.len() >= 2, "expected multiple settled L1 files");
         assert!(
             files.iter().all(|f| f.level == 1 && f.pack.is_some()),
-            "expected all files settled at L1 with external .stpk packs"
+            "expected all files settled at L1 with external .ctpk packs"
         );
 
         let win = TimeWindow::new(day1 - sec, day2 + 100 * sec).expect("win");
@@ -6108,13 +6111,15 @@ mod tests {
 
         for f in &files {
             let pack = f.pack.as_ref().expect("pack");
+            // 1:1 settled L1 `.cetra` files carry `ExternalPackHint::compact_trigram_bloom`, so a
+            // search miss prunes every settled L1 file in 0 pack opens without touching `.ctpk`.
             assert!(
                 storage
                     .qe_runtime
                     .metadata_cache
                     .get_pack(pack.id)
-                    .is_some(),
-                "expected PackToc cached in metadata_cache for {}",
+                    .is_none(),
+                "expected 0-GET pack hint pruning without opening PackToc for {}",
                 f.path
             );
         }
@@ -6481,7 +6486,7 @@ mod tests {
             storage
                 .qe_runtime
                 .metadata_cache
-                .get_statam(files[3].id)
+                .get_cetra(files[3].id)
                 .is_some(),
             "newest disk file must be opened"
         );
@@ -6489,7 +6494,7 @@ mod tests {
             storage
                 .qe_runtime
                 .metadata_cache
-                .get_statam(files[0].id)
+                .get_cetra(files[0].id)
                 .is_none(),
             "oldest file must be skipped by early-stop"
         );
@@ -6740,7 +6745,7 @@ mod tests {
             storage
                 .qe_runtime
                 .metadata_cache
-                .get_statam(files[0].id)
+                .get_cetra(files[0].id)
                 .is_some(),
             "newest file 1 must be opened"
         );
@@ -6748,7 +6753,7 @@ mod tests {
             storage
                 .qe_runtime
                 .metadata_cache
-                .get_statam(files[1].id)
+                .get_cetra(files[1].id)
                 .is_some(),
             "file 2 must be opened because memtable+file1 only had 30 distinct hits (< 51)"
         );
@@ -6757,7 +6762,7 @@ mod tests {
                 storage
                     .qe_runtime
                     .metadata_cache
-                    .get_statam(skipped.id)
+                    .get_cetra(skipped.id)
                     .is_none(),
                 "older file {} must NOT be opened once 51 distinct winners beat its max_time",
                 idx + 1
@@ -6842,8 +6847,20 @@ mod tests {
                         .unwrap(),
                     ),
                     Column::Flat(FlatColumn::try_new(FlatData::I64(durs), Some(dur_bm)).unwrap()),
-                    Column::Flat(FlatColumn::try_new(FlatData::FixedBytes8(sids), None).unwrap()),
-                    Column::Flat(FlatColumn::try_new(FlatData::FixedBytes16(tids), None).unwrap()),
+                    Column::Flat(
+                        FlatColumn::try_new(
+                            FlatData::FixedBytes8(cetra_column::FixedBytes::from(sids)),
+                            None,
+                        )
+                        .unwrap(),
+                    ),
+                    Column::Flat(
+                        FlatColumn::try_new(
+                            FlatData::FixedBytes16(cetra_column::FixedBytes::from(tids)),
+                            None,
+                        )
+                        .unwrap(),
+                    ),
                 ],
                 rows.len(),
             )
@@ -7156,7 +7173,7 @@ mod tests {
                         storage
                             .qe_runtime
                             .metadata_cache
-                            .get_statam(files[5].id)
+                            .get_cetra(files[5].id)
                             .is_none(),
                         "Desc page 2 must prune already-paged newer file f5"
                     );
@@ -7168,7 +7185,7 @@ mod tests {
                         storage
                             .qe_runtime
                             .metadata_cache
-                            .get_statam(files[0].id)
+                            .get_cetra(files[0].id)
                             .is_none(),
                         "Asc page 2 must prune already-paged older file f0"
                     );
@@ -7202,7 +7219,7 @@ mod tests {
                             storage
                                 .qe_runtime
                                 .metadata_cache
-                                .get_statam(skipped.id)
+                                .get_cetra(skipped.id)
                                 .is_none(),
                             "Desc page 3 must prune {}",
                             skipped.path
@@ -7215,7 +7232,7 @@ mod tests {
                             storage
                                 .qe_runtime
                                 .metadata_cache
-                                .get_statam(skipped.id)
+                                .get_cetra(skipped.id)
                                 .is_none(),
                             "Asc page 3 must prune {}",
                             skipped.path

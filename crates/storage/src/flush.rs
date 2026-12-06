@@ -18,7 +18,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use cetra_column::{Batch, CancelToken, Column, DataType, FlatData, ScalarValue, Selection};
 use cetra_core::ids::ProjectId;
-use cetra_statam::{StatamFileMeta, TaskExecutor};
+use cetra_format::{CetraFileMeta, TaskExecutor};
 use futures::FutureExt as _;
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
@@ -31,15 +31,15 @@ use crate::dedup;
 use crate::deletion::{Tombstones, applicable, drop_covered_batch, to_tombstone_specs};
 use crate::engine::WorkerPoolExecutor;
 use crate::error::{FlushError, ObjectError};
+use crate::format_io::{
+    WriteParallelism, write_file_batch, write_file_batch_to_sink, write_file_batch_with_parallel,
+};
 use crate::hooks::{HookPoint, Hooks};
 use crate::memtable::{FrozenView, MemBatch, Memtable, PartitionKey};
 use crate::objects::{Objects, OutputTarget, discard_temp};
 use crate::partials::partials_from_spans_batch;
 use crate::projects::ProjectStates;
 use crate::read_state::{Published, ReadState};
-use crate::statam_io::{
-    WriteParallelism, write_file_batch, write_file_batch_to_sink, write_file_batch_with_parallel,
-};
 use crate::wal::writer::{RotateError, WriterShared};
 use crate::wal::{Table, truncate_segments};
 
@@ -118,11 +118,11 @@ impl PreparedPayload {
     }
 }
 
-type WarmMeta = (FileId, Arc<StatamFileMeta>);
+type WarmMeta = (FileId, Arc<CetraFileMeta>);
 
 struct PreparedFile {
     meta: FileMeta,
-    statam_meta: Arc<StatamFileMeta>,
+    cetra_meta: Arc<CetraFileMeta>,
     payload: PreparedPayload,
 }
 
@@ -763,7 +763,7 @@ async fn flush_frozen(
         .committer
         .commit(&edit, move |catalog| {
             for (id, meta) in warm_metas {
-                metadata_cache.insert_statam(id, meta);
+                metadata_cache.insert_cetra(id, meta);
             }
             publish_flush(table, &shared, &published, catalog);
         })
@@ -1098,7 +1098,7 @@ struct EncodedL0 {
     max_time: i64,
     min_ingest_time: i64,
     max_ingest_time: i64,
-    statam_meta: Arc<StatamFileMeta>,
+    cetra_meta: Arc<CetraFileMeta>,
 }
 
 fn encode_l0_table(
@@ -1137,7 +1137,7 @@ fn encode_l0_table(
             max_time: streamed.max_time,
             min_ingest_time: streamed.min_ingest_time,
             max_ingest_time: streamed.max_ingest_time,
-            statam_meta: streamed.statam_meta,
+            cetra_meta: streamed.cetra_meta,
         })
     } else {
         let written = write_file_batch_with_parallel(table, 0, &[batch], parallel)
@@ -1152,7 +1152,7 @@ fn encode_l0_table(
             max_time: written.max_time,
             min_ingest_time: written.min_ingest_time,
             max_ingest_time: written.max_ingest_time,
-            statam_meta: written.statam_meta,
+            cetra_meta: written.cetra_meta,
         })
     }
 }
@@ -1186,7 +1186,7 @@ fn push_spans_files(
             max_time: written.max_time,
             min_ingest_time: written.min_ingest_time,
             max_ingest_time: written.max_ingest_time,
-            statam_meta: written.statam_meta,
+            cetra_meta: written.cetra_meta,
         })
     };
     let (spans_encoded, traces_encoded) = if parallel.write_threads > 1 {
@@ -1281,7 +1281,7 @@ fn prepared_file(
             deletions_applied_seq: known_seq,
             pack: None,
         },
-        statam_meta: encoded.statam_meta,
+        cetra_meta: encoded.cetra_meta,
         payload: encoded.payload,
     }
 }
@@ -1329,11 +1329,11 @@ async fn put_chunk(
     for file in files {
         let PreparedFile {
             meta,
-            statam_meta,
+            cetra_meta,
             payload,
         } = file;
         let path = meta.path.clone();
-        warm_metas.push((meta.id, statam_meta));
+        warm_metas.push((meta.id, cetra_meta));
         metas.push(meta);
         let objects = Arc::clone(objects);
         set.spawn(async move {
@@ -2056,9 +2056,9 @@ mod tests {
             LARGE_FLUSH_MIN_BYTES, LARGE_FLUSH_MIN_ROWS, flush_write_parallelism, push_spans_files,
         };
         use crate::engine::WorkerPoolExecutor;
+        use crate::format_io::WriteParallelism;
         use crate::memtable::PartitionKey;
-        use crate::statam_io::WriteParallelism;
-        use crate::test_support::{span_row, span_rows, statam_rows};
+        use crate::test_support::{cetra_rows, span_row, span_rows};
         use crate::{QeRuntime, QueryMemory, engine};
 
         fn assert_batches_equal(left: &Batch, right: &Batch) {
@@ -2193,8 +2193,8 @@ mod tests {
             assert_eq!(pm.max_ingest_time, sm.max_ingest_time);
             assert_eq!(pm.deletions_applied_seq, sm.deletions_applied_seq);
 
-            let seq_decoded = statam_rows(seq_files[idx].payload.read_bytes(), None);
-            let par_decoded = statam_rows(par_files[idx].payload.read_bytes(), None);
+            let seq_decoded = cetra_rows(seq_files[idx].payload.read_bytes(), None);
+            let par_decoded = cetra_rows(par_files[idx].payload.read_bytes(), None);
             assert_batches_equal(&seq_decoded, &par_decoded);
         }
     }
@@ -2419,7 +2419,7 @@ mod tests {
                 storage1
                     .qe_runtime
                     .metadata_cache
-                    .get_statam(file.id)
+                    .get_cetra(file.id)
                     .is_some(),
                 "committed L0 file {} must be pre-warmed in MetadataCache",
                 file.path
@@ -2470,7 +2470,7 @@ mod tests {
                 storage2
                     .qe_runtime
                     .metadata_cache
-                    .get_statam(file.id)
+                    .get_cetra(file.id)
                     .is_some(),
                 "committed retry L0 file {} must be pre-warmed in MetadataCache",
                 file.path

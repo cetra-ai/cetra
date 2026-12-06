@@ -151,7 +151,7 @@ impl Compactor {
         drop(guard);
     }
 
-    /// Drops the read-cache blocks of a file (and its sibling `.stpk` pack, if any)
+    /// Drops the read-cache blocks of a file (and its sibling `.ctpk` pack, if any)
     /// that verification found healthy, so a bad cached block cannot outlive the check (spec 03 §6).
     async fn drop_cached_blocks(&self, file: &FileMeta) {
         let mut paths = vec![file.path.as_str()];

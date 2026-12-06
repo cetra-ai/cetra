@@ -18,12 +18,12 @@ The recipes are in the tool; their design is in K9–K10 of [`docs/plans/b2-capt
 
 A captured `input.json` is never edited by hand. Change the scenario and recapture (D122).
 
-## Competitor benchmarks (`tools/bench/`)
+## Benchmarks (`tools/bench/`)
 
-Reproducible OTLP/HTTP protobuf benchmark harness comparing cetra against Langfuse, Laminar, and Arize Phoenix:
+Benchmark harnesses live under `tools/bench/`:
 
-- `tools/bench/src/` (`cetra-bench-gen`): deterministic Rust OTLP/HTTP protobuf load generator seeded from the pinned OpenAssistant `oasst2` corpus (`just fetch-corpus`).
-- `tools/bench/setups/`: pinned Docker Compose setups and small-machine configuration.
-- `tools/bench/driver/`: Python 3.12 drivers (`bench.py`, `run_equal_truemax_600s.py`, `run_equal_1m_suites.py`, `extended_suite.py`).
+- `tools/bench/platform/`: reproducible OTLP/HTTP protobuf harness comparing `cetra` against Langfuse, Laminar, and Arize Phoenix (`src/` `cetra-bench-gen`, pinned Docker Compose `setups/`, Python 3.12 `driver/` suites, and `export_site.py`).
+- `tools/bench/format/`: standalone `cetra-format-bench` Cargo workspace comparing `cetra-format` against Parquet, Vortex, and Lance across local NVMe, simulated/real S3, and peak heap (`core_bench`, `external_bench`, `lance_suites_bench`, `peak_mem_bench`).
+- `tools/bench/compare.py`: reusable branch-comparison and regression harness (`just bench-compare <base> <head> [suites]`).
 
-See [tools/bench/README.md](bench/README.md) for prerequisites and exact commands.
+See [tools/bench/README.md](bench/README.md) for prerequisites, `just bench-*` recipes, and exact commands.

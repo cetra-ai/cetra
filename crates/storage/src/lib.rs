@@ -49,6 +49,7 @@ pub(crate) mod engine;
 pub mod error;
 pub(crate) mod flush;
 pub(crate) mod format;
+pub(crate) mod format_io;
 pub(crate) mod fs;
 pub(crate) mod gc;
 mod maintenance;
@@ -63,7 +64,6 @@ mod reads;
 mod snapshot;
 pub(crate) mod spans;
 mod sql;
-pub(crate) mod statam_io;
 pub mod supervise;
 pub(crate) mod unwind;
 pub(crate) mod verify;
@@ -84,27 +84,30 @@ pub use crate::maintenance::Maintenance;
 /// the destination. An atomic flag alone would let a copy re-create a directory
 /// between the caller's removal and its check.
 pub type CopyCancel = Arc<Mutex<bool>>;
+pub use crate::engine::metadata_cache::MetadataCacheStats;
 pub use crate::media::{MediaBlob, MediaRead, MediaReport};
 pub use crate::read_cache::ReadCacheStats;
 pub use query_error::{InvalidQuery, Position, RunError};
 pub(crate) use reads::EngineContext;
 pub use reads::{
-    ACTIVITY_BUCKETS, Agg, AlertMeasure, AlertValue, AlertValueRequest, Breakdown, Bucket,
-    BucketWidth, DEFAULT_BREAKDOWN_LIMIT, ERROR_SPAN_COLUMNS, ERROR_TRACE_COUNT, ErrorSpansRequest,
-    ExperimentScore, ExperimentScoreMean, ExperimentTrace, FacetData, FacetField, FacetKind,
-    FacetValue, FacetView, FacetsRequest, FieldError, FilterDeletionRequest, FilteredTargets,
-    GroupBy, HISTOGRAM_BUCKETS, Histogram, HistogramBucket, LATEST_SCORE_COLUMNS, ListScope,
-    MAX_BREAKDOWN_LIMIT, MAX_COUNT_NAMES, MAX_ERROR_SPANS_PER_TRACE, MAX_EXPERIMENT_SCORES,
-    MAX_EXPERIMENT_TRACES, MAX_FACET_FIELDS, MAX_FACET_KEY, MAX_FACET_LIMIT, MAX_FACET_QUERY,
-    MAX_FILTER_DELETION_TRACES, MAX_MAP_KEY, MAX_MATCH_COUNT, MAX_MEAN_EXPERIMENTS, MAX_MEASURES,
-    MAX_PAGE, MAX_PROMPT_VERSIONS, MAX_REFRESH_IDS, MAX_REFRESH_SPANS_PER_TRACE, MAX_SESSION_TURNS,
-    MAX_TARGET_IDS, MAX_TRACE_SPANS, MAX_USER_METADATA_KEYS, MAX_USER_SESSIONS, MatchCountRequest,
-    Measure, Page, PromptMetricsRequest, PromptScoreMean, PromptVersionMetrics,
-    SESSION_ERROR_TRACE_COUNT, SESSION_FIRST_INPUT_PREVIEW, SESSION_LAST_OUTPUT_PREVIEW,
-    SPAN_LIST_COLUMNS, SPAN_REFRESH_COLUMNS, ScoreListRequest, ScoreNameCount,
+    ACTIVITY_BUCKETS, Agg, AlertMeasure, AlertValue, AlertValueRequest, BinScale, Bins, Breakdown,
+    Bucket, BucketWidth, DEFAULT_BREAKDOWN_LIMIT, DEFAULT_HEATMAP_BINS, DEFAULT_SANKEY_LIMIT,
+    ERROR_SPAN_COLUMNS, ERROR_TRACE_COUNT, ErrorSpansRequest, ExperimentScore, ExperimentScoreMean,
+    ExperimentTrace, FacetData, FacetField, FacetKind, FacetValue, FacetView, FacetsRequest,
+    FieldError, FilterDeletionRequest, FilteredTargets, GroupBy, HISTOGRAM_BUCKETS, HeatmapCell,
+    Histogram, HistogramBucket, LATEST_SCORE_COLUMNS, ListScope, MAX_BREAKDOWN_LIMIT,
+    MAX_COUNT_NAMES, MAX_ERROR_SPANS_PER_TRACE, MAX_EXPERIMENT_SCORES, MAX_EXPERIMENT_TRACES,
+    MAX_FACET_FIELDS, MAX_FACET_KEY, MAX_FACET_LIMIT, MAX_FACET_QUERY, MAX_FILTER_DELETION_TRACES,
+    MAX_HEATMAP_BINS, MAX_MAP_KEY, MAX_MATCH_COUNT, MAX_MEAN_EXPERIMENTS, MAX_MEASURES, MAX_PAGE,
+    MAX_PROMPT_VERSIONS, MAX_REFRESH_IDS, MAX_REFRESH_SPANS_PER_TRACE, MAX_SANKEY_LIMIT,
+    MAX_SANKEY_STAGES, MAX_SESSION_TURNS, MAX_TARGET_IDS, MAX_TRACE_SPANS, MAX_USER_METADATA_KEYS,
+    MAX_USER_SESSIONS, MIN_HEATMAP_BINS, MIN_SANKEY_STAGES, MatchCountRequest, Measure, Page,
+    PromptMetricsRequest, PromptScoreMean, PromptVersionMetrics, SESSION_ERROR_TRACE_COUNT,
+    SESSION_FIRST_INPUT_PREVIEW, SESSION_LAST_OUTPUT_PREVIEW, SPAN_LIST_COLUMNS,
+    SPAN_REFRESH_COLUMNS, SankeyLink, SankeyNode, SankeyStage, ScoreListRequest, ScoreNameCount,
     ScoreNameCountsRequest, ScoreTargets, SessionDetailData, SessionExtrasRequest,
     SessionListRequest, SessionSort, SessionTarget, SessionTargetFilter, Shape, SortOrder,
-    SpanListRequest, SpanRefreshRequest, SpanSort, SpanTarget, SpanTargetFilter,
+    SpanListRequest, SpanRefreshRequest, SpanSort, SpanTarget, SpanTargetFilter, Stage,
     TRACE_REFRESH_STRICT_COLUMNS, TotalRow, TraceDetailData, TraceListRequest, TraceRefreshRequest,
     TraceSort, TraceSpansData, TraceSpansRequest, TraceTarget, TraceTotals, TraceTotalsRequest,
     USER_COLUMNS, UserDeletionScope, UserDetailData, UserExtras, UserExtrasRequest,
@@ -115,8 +118,8 @@ pub use reads::{
     scores_by_id, session_detail, session_extras, session_ids_of_traces, session_list,
     session_targets, span_detail, span_list, span_refresh, span_targets, trace_detail, trace_list,
     trace_list_plan, trace_refresh, trace_spans, trace_targets, trace_totals, user_deletion_scope,
-    user_detail, user_extras, user_list, validate_expressions, validate_filter, validate_shape,
-    widget_query,
+    user_detail, user_extras, user_list, validate_expressions, validate_filter, validate_request,
+    validate_shape, widget_query,
 };
 pub use snapshot::CopyReport;
 pub use snapshot::{CatalogSnapshot, LiveObject};
@@ -1154,6 +1157,11 @@ impl Storage {
     #[doc(hidden)]
     pub fn read_cache_stats(&self) -> Option<ReadCacheStats> {
         self.objects.read_cache().map(|cache| cache.stats())
+    }
+
+    /// Snapshot of the in-memory metadata cache counters (Hot Tails and `.ctpk` Pack TOCs).
+    pub fn metadata_cache_stats(&self) -> MetadataCacheStats {
+        self.qe_runtime.metadata_cache.stats()
     }
 
     /// Writer flags, memtable accounting and free disk. Does not touch the disk: the
@@ -2291,7 +2299,7 @@ mod tests {
     use crate::objects::PutSizes;
     use crate::partials::partials_from_spans_batch;
     use crate::reads::columns::{active_rows, i64_at, require_col, string_at};
-    use crate::test_support::{Call, ChaosStore, score_rows, span_row, span_rows, statam_rows};
+    use crate::test_support::{Call, ChaosStore, cetra_rows, score_rows, span_row, span_rows};
     use crate::views::QueryContext;
     use crate::wal::segment::SEGMENT_HEADER_LEN;
     use crate::wal::{parse_segment_name, segment_name, spans_at, spans_keyed, spans_named};
@@ -2456,7 +2464,7 @@ mod tests {
     /// Reads one Statam object back with the sync reader.
     fn read_parquet(dir: &Path, path: &str) -> Batch {
         let bytes = std::fs::read(dir.join("objects").join(path)).unwrap();
-        statam_rows(bytes::Bytes::from(bytes), None)
+        cetra_rows(bytes::Bytes::from(bytes), None)
     }
 
     /// Compares two batches column by column.
@@ -5158,6 +5166,71 @@ mod tests {
             .expect("small batch prepares");
         let drop_err = storage.append_prepared_spans(small).await.unwrap_err();
         assert_eq!(drop_err, AppendError::ProjectDropped);
+
+        storage.shutdown().await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn storage_exposes_metadata_cache_stats() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = quiet_config_in(dir.path());
+        let expected_max_bytes = config.query.metadata_cache_bytes.0;
+        let storage = Storage::open(config.clone()).await.unwrap();
+        storage
+            .append_spans(project(), spans_named(&[1, 2], "meta-cache-span"))
+            .await
+            .unwrap();
+        storage.flush_now(Duration::from_secs(10)).await.unwrap();
+        storage.shutdown().await.unwrap();
+        drop(storage);
+
+        let storage = Storage::open(config).await.unwrap();
+        assert_eq!(
+            storage.metadata_cache_stats(),
+            MetadataCacheStats {
+                hits: 0,
+                misses: 0,
+                entries: 0,
+                bytes: 0,
+                max_bytes: expected_max_bytes,
+                evictions: 0,
+            }
+        );
+
+        let params = serde_json::Map::new();
+        let query_names = || async {
+            let ctx = QueryContext::new(
+                storage
+                    .query(project(), QueryOptions::new(None, None))
+                    .await
+                    .unwrap(),
+                None,
+            )
+            .unwrap();
+            ctx.sql_json(SqlRequest {
+                query: "SELECT name FROM spans",
+                params: &params,
+                limit: 10,
+                timeout: Duration::from_secs(30),
+            })
+            .await
+            .unwrap()
+        };
+
+        let first = query_names().await;
+        assert_eq!(first.rows.len(), 2);
+        let after_cold = storage.metadata_cache_stats();
+        assert!(after_cold.misses > 0, "{after_cold:?}");
+        assert!(after_cold.entries > 0, "{after_cold:?}");
+        assert!(after_cold.bytes > 0, "{after_cold:?}");
+        assert_eq!(after_cold.max_bytes, expected_max_bytes);
+
+        let second = query_names().await;
+        assert_eq!(second.rows, first.rows);
+        let after_warm = storage.metadata_cache_stats();
+        assert!(after_warm.hits > 0, "{after_warm:?}");
+        assert_eq!(after_warm.entries, after_cold.entries);
+        assert_eq!(after_warm.bytes, after_cold.bytes);
 
         storage.shutdown().await.unwrap();
     }

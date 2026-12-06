@@ -83,8 +83,8 @@ pub(crate) mod tests {
     use crate::frame::{FrameSlice, decode_batch, decode_next, encode_batch};
     use crate::{
         Batch, BinaryData, Bitmap, COST_DECIMAL_PRECISION, COST_DECIMAL_SCALE, Column, DataType,
-        DictColumn, EventsData, Field, FlatColumn, FlatData, Interval, LinksData, MapData,
-        RleColumn, ScalarValue, Schema, Selection, Utf8Data,
+        DictColumn, EventsData, Field, FixedBytes, FlatColumn, FlatData, Interval, LinksData,
+        MapData, RleColumn, ScalarValue, Schema, Selection, Utf8Data,
     };
 
     use super::*;
@@ -247,14 +247,14 @@ pub(crate) mod tests {
         );
         let c_fb8 = Column::Flat(
             FlatColumn::try_new(
-                FlatData::FixedBytes8(vec![[1; 8], [0; 8], [2; 8], [3; 8]]),
+                FlatData::FixedBytes8(FixedBytes::from(vec![[1; 8], [0; 8], [2; 8], [3; 8]])),
                 nulls.clone(),
             )
             .unwrap(),
         );
         let c_fb16 = Column::Flat(
             FlatColumn::try_new(
-                FlatData::FixedBytes16(vec![[4; 16], [0; 16], [5; 16], [6; 16]]),
+                FlatData::FixedBytes16(FixedBytes::from(vec![[4; 16], [0; 16], [5; 16], [6; 16]])),
                 nulls.clone(),
             )
             .unwrap(),
@@ -311,8 +311,8 @@ pub(crate) mod tests {
                 FlatData::Links(Box::new(
                     LinksData::try_new(
                         vec![0, 1, 1, 2, 2],
-                        vec![[9; 16], [8; 16]],
-                        vec![[7; 8], [6; 8]],
+                        FixedBytes::from(vec![[9; 16], [8; 16]]),
+                        FixedBytes::from(vec![[7; 8], [6; 8]]),
                         Utf8Data::try_from_slices(["", "{\"a\":1}"]).unwrap(),
                         Some(Bitmap::from_bools(&[false, true])),
                     )
@@ -462,8 +462,8 @@ pub(crate) mod tests {
                 FlatData::Links(Box::new(
                     LinksData::try_new(
                         vec![0, 0, 0, 1],
-                        vec![[0xAB; 16]],
-                        vec![[0xCD; 8]],
+                        FixedBytes::from(vec![[0xAB; 16]]),
+                        FixedBytes::from(vec![[0xCD; 8]]),
                         Utf8Data::try_from_slices([""]).unwrap(),
                         Some(Bitmap::from_bools(&[false])),
                     )

@@ -72,6 +72,7 @@ pub(crate) struct StorageIo {
     store: Arc<dyn ObjectStore>,
     local_root: Option<PathBuf>,
     is_remote: bool,
+    has_read_cache: bool,
 }
 
 impl StorageIo {
@@ -82,6 +83,7 @@ impl StorageIo {
             store,
             local_root: None,
             is_remote: false,
+            has_read_cache: false,
         }
     }
 
@@ -93,6 +95,7 @@ impl StorageIo {
             store,
             local_root: None,
             is_remote: true,
+            has_read_cache: false,
         }
     }
 
@@ -109,6 +112,11 @@ impl StorageIo {
     /// Whether this handle targets a remote store.
     pub(crate) fn is_remote(&self) -> bool {
         self.is_remote
+    }
+
+    /// Whether this handle routes reads through a [`ReadCache`].
+    pub(crate) fn has_read_cache(&self) -> bool {
+        self.has_read_cache
     }
 }
 
@@ -298,6 +306,7 @@ impl Objects {
             store: self.store(),
             is_remote: local_root.is_none(),
             local_root,
+            has_read_cache: self.cache.is_some(),
         }
     }
 
@@ -308,10 +317,11 @@ impl Objects {
             store: self.raw_store(),
             is_remote: local_root.is_none(),
             local_root,
+            has_read_cache: false,
         }
     }
 
-    /// `tables/<table>/project=<project_id>/day=<YYYY-MM-DD>/<level>-<uuidv7>.statam`.
+    /// `tables/<table>/project=<project_id>/day=<YYYY-MM-DD>/<level>-<uuidv7>.cetra`.
     ///
     /// This is the only path formatter. `level` is `0` or `1`.
     pub(crate) fn table_file_path(
@@ -322,22 +332,17 @@ impl Objects {
     ) -> (String, FileId) {
         let id = FileId::new_v7();
         let path = format!(
-            "tables/{}/project={project}/day={}/{level}-{id}.statam",
+            "tables/{}/project={project}/day={}/{level}-{id}.cetra",
             table.as_str(),
             day.format("%Y-%m-%d"),
         );
         (path, id)
     }
 
-    /// `tables/spans/project=<project_id>/day=<YYYY-MM-DD>/<level>-<pack_id>.stpk`.
-    pub(crate) fn pack_file_path(
-        project: ProjectId,
-        day: NaiveDate,
-        level: u8,
-        pack_id: Uuid,
-    ) -> String {
+    /// `tables/spans/project=<project_id>/day=<YYYY-MM-DD>/<pack_id>.ctpk` (no `<level>-` prefix).
+    pub(crate) fn pack_file_path(project: ProjectId, day: NaiveDate, pack_id: Uuid) -> String {
         format!(
-            "tables/spans/project={project}/day={}/{level}-{pack_id}.stpk",
+            "tables/spans/project={project}/day={}/{pack_id}.ctpk",
             day.format("%Y-%m-%d"),
         )
     }
@@ -1949,7 +1954,7 @@ mod tests {
         assert_eq!(
             first,
             format!(
-                "tables/spans/project={}/day=2026-11-11/0-{first_id}.statam",
+                "tables/spans/project={}/day=2026-11-11/0-{first_id}.cetra",
                 project()
             )
         );
@@ -1957,14 +1962,14 @@ mod tests {
         assert_eq!(
             scores,
             format!(
-                "tables/scores/project={}/day=2026-11-11/1-{score_id}.statam",
+                "tables/scores/project={}/day=2026-11-11/1-{score_id}.cetra",
                 project()
             )
         );
         // The literal layout: the id is the only part that varies.
         assert_eq!(
             first.replace(&first_id.to_string(), "<id>"),
-            "tables/spans/project=018f6b4e-7c1a-7c1a-8c1a-000000000001/day=2026-11-11/0-<id>.statam",
+            "tables/spans/project=018f6b4e-7c1a-7c1a-8c1a-000000000001/day=2026-11-11/0-<id>.cetra",
             "the object layout is part of the format (spec 03 § 12)"
         );
     }
@@ -2270,20 +2275,35 @@ mod tests {
         assert!(matches!(error, ObjectError::SyncFailed), "{error}");
     }
 
+    #[test]
+    fn pack_file_path_omits_level_prefix_and_uses_ctpk_extension() {
+        let pack_id = uuid::Uuid::from_u128(0x0192_e5a0_7c1a_7000_8000_0000_0000_0042);
+        let path = Objects::pack_file_path(project(), day(), pack_id);
+        assert_eq!(
+            path,
+            format!(
+                "tables/spans/project={}/day=2026-11-11/{pack_id}.ctpk",
+                project()
+            )
+        );
+        let filename = path.rsplit('/').next().unwrap();
+        assert_eq!(filename, format!("{pack_id}.ctpk"));
+    }
+
     #[tokio::test]
     async fn pack_file_path_storage_io_remote_spill_and_evict_read_cache() {
         let pack_id = uuid::Uuid::from_u128(0x0192_e5a0_7c1a_7000_8000_0000_0000_0042);
-        let pack_path = Objects::pack_file_path(project(), day(), 1, pack_id);
+        let pack_path = Objects::pack_file_path(project(), day(), pack_id);
         assert_eq!(
             pack_path,
             format!(
-                "tables/spans/project={}/day=2026-11-11/1-{pack_id}.stpk",
+                "tables/spans/project={}/day=2026-11-11/{pack_id}.ctpk",
                 project()
             )
         );
         assert_eq!(
             crate::read_cache::cached_name(&object_store::path::Path::from(pack_path.as_str())),
-            Some(format!("1-{pack_id}.stpk"))
+            Some(format!("{pack_id}.ctpk"))
         );
 
         let dir = tempfile::tempdir().unwrap();
@@ -2329,7 +2349,7 @@ mod tests {
         remote.discard_output(target).await.unwrap();
 
         // Put two objects through write-through cache, then evict one and verify the other stays.
-        let kept_path = Objects::pack_file_path(project(), day(), 1, uuid::Uuid::now_v7());
+        let kept_path = Objects::pack_file_path(project(), day(), uuid::Uuid::now_v7());
         remote
             .put_durable(&pack_path, Bytes::from_static(b"evict-me"))
             .await

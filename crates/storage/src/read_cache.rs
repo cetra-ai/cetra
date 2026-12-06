@@ -22,8 +22,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
-use futures::StreamExt;
 use futures::stream::BoxStream;
+use futures::{StreamExt, TryStreamExt};
 use object_store::path::Path as ObjectPath;
 use object_store::{
     CopyOptions, GetOptions, GetRange, GetResult, GetResultPayload, ListResult, MultipartUpload,
@@ -42,6 +42,13 @@ pub(crate) const BLOCK: u64 = 1 << 20;
 
 /// The same block size as a `usize`, for slicing in memory.
 const BLOCK_LEN: usize = 1 << 20;
+
+/// Maximum contiguous 1 MiB blocks fetched in a single S3 range GET (16 MiB).
+/// Coalesces typical multi-MiB miss runs into one GET while still splitting huge scans across streams.
+const MAX_RUN_BLOCKS: u64 = 16;
+
+/// Maximum concurrent in-flight S3 range GETs issued by one `CacheStore::read` miss batch.
+const MAX_CONCURRENT_GETS: usize = 64;
 
 /// Bytes after a block's data: its CRC-32C, little-endian.
 const CRC_LEN: usize = 4;
@@ -561,12 +568,19 @@ impl CacheStore {
             .filter(|index| !blocks.contains_key(index))
             .collect();
         if !missing.is_empty() {
-            let runs = runs(&missing);
+            let runs = runs(&missing, MAX_RUN_BLOCKS);
             let byte_ranges: Vec<Range<u64>> = runs
                 .iter()
                 .map(|&(first, last)| (first * BLOCK)..((last + 1) * BLOCK).min(size))
                 .collect();
-            let parts = self.inner.get_ranges(location, &byte_ranges).await?;
+            let parts: Vec<Bytes> = futures::stream::iter(
+                byte_ranges
+                    .into_iter()
+                    .map(|range| self.inner.get_range(location, range)),
+            )
+            .buffered(MAX_CONCURRENT_GETS)
+            .try_collect()
+            .await?;
             let mut fetched: Vec<(u64, Bytes)> = Vec::with_capacity(missing.len());
             for (&(first, last), part) in runs.iter().zip(parts) {
                 for index in first..=last {
@@ -786,12 +800,16 @@ fn read_block(dir: &Path, name: &str, index: u64, size: u64) -> Option<Bytes> {
     (len_u64(data.len()) == expected).then(|| file.slice(..data.len()))
 }
 
-/// Groups sorted indexes into inclusive `(first, last)` runs of consecutive values.
-fn runs(sorted: &[u64]) -> Vec<(u64, u64)> {
+/// Groups sorted indexes into inclusive `(first, last)` runs of consecutive values,
+/// capping each run at `max_run_blocks` (`>= 1`) blocks.
+fn runs(sorted: &[u64], max_run_blocks: u64) -> Vec<(u64, u64)> {
+    let cap = max_run_blocks.max(1);
     let mut runs: Vec<(u64, u64)> = Vec::new();
     for &index in sorted {
         match runs.last_mut() {
-            Some((_, last)) if *last + 1 == index => *last = index,
+            Some((first, last)) if *last + 1 == index && (*last - *first + 1) < cap => {
+                *last = index;
+            }
             _ => runs.push((index, index)),
         }
     }
@@ -1404,8 +1422,136 @@ mod tests {
 
     #[test]
     fn runs_group_consecutive_indexes() {
-        assert_eq!(runs(&[1, 2, 3, 7, 9, 10]), vec![(1, 3), (7, 7), (9, 10)]);
-        assert!(runs(&[]).is_empty());
+        assert_eq!(
+            runs(&[1, 2, 3, 7, 9, 10], 2),
+            vec![(1, 2), (3, 3), (7, 7), (9, 10)]
+        );
+        assert_eq!(runs(&[1, 2, 3, 7, 9, 10], 8), vec![(1, 3), (7, 7), (9, 10)]);
+        assert!(runs(&[], 2).is_empty());
+    }
+
+    #[tokio::test]
+    async fn contiguous_miss_run_splits_into_16mib_direct_get_range_calls() {
+        use std::sync::atomic::AtomicUsize;
+
+        #[derive(Debug)]
+        struct RecordingStore {
+            inner: Arc<InMemory>,
+            get_ranges_calls: AtomicUsize,
+            get_range_calls: Mutex<Vec<Range<u64>>>,
+        }
+
+        impl std::fmt::Display for RecordingStore {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "RecordingStore")
+            }
+        }
+
+        #[async_trait]
+        impl ObjectStore for RecordingStore {
+            async fn put_opts(
+                &self,
+                location: &ObjectPath,
+                payload: PutPayload,
+                opts: PutOptions,
+            ) -> object_store::Result<PutResult> {
+                self.inner.put_opts(location, payload, opts).await
+            }
+
+            async fn put_multipart_opts(
+                &self,
+                location: &ObjectPath,
+                opts: PutMultipartOptions,
+            ) -> object_store::Result<Box<dyn MultipartUpload>> {
+                self.inner.put_multipart_opts(location, opts).await
+            }
+
+            async fn get_opts(
+                &self,
+                location: &ObjectPath,
+                options: GetOptions,
+            ) -> object_store::Result<GetResult> {
+                if !options.head
+                    && let Some(GetRange::Bounded(range)) = &options.range
+                {
+                    self.get_range_calls.lock().unwrap().push(range.clone());
+                }
+                self.inner.get_opts(location, options).await
+            }
+
+            async fn get_ranges(
+                &self,
+                location: &ObjectPath,
+                ranges: &[Range<u64>],
+            ) -> object_store::Result<Vec<Bytes>> {
+                self.get_ranges_calls.fetch_add(1, Ordering::Relaxed);
+                self.inner.get_ranges(location, ranges).await
+            }
+
+            fn delete_stream(
+                &self,
+                locations: BoxStream<'static, object_store::Result<ObjectPath>>,
+            ) -> BoxStream<'static, object_store::Result<ObjectPath>> {
+                self.inner.delete_stream(locations)
+            }
+
+            fn list(
+                &self,
+                prefix: Option<&ObjectPath>,
+            ) -> BoxStream<'static, object_store::Result<ObjectMeta>> {
+                self.inner.list(prefix)
+            }
+
+            async fn list_with_delimiter(
+                &self,
+                prefix: Option<&ObjectPath>,
+            ) -> object_store::Result<ListResult> {
+                self.inner.list_with_delimiter(prefix).await
+            }
+
+            async fn copy_opts(
+                &self,
+                from: &ObjectPath,
+                to: &ObjectPath,
+                options: CopyOptions,
+            ) -> object_store::Result<()> {
+                self.inner.copy_opts(from, to, options).await
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let inner = Arc::new(InMemory::new());
+        put(&inner, DATA, content(18 * MIB)).await;
+
+        let recording = Arc::new(RecordingStore {
+            inner: Arc::clone(&inner),
+            get_ranges_calls: AtomicUsize::new(0),
+            get_range_calls: Mutex::new(Vec::new()),
+        });
+        let disk = Arc::new(Disk::open(vec![dir.path().to_path_buf()], 0).unwrap());
+        let cache = Arc::new(ReadCache::open(dir.path().join("cache"), 64 * MIB, disk, 0).unwrap());
+        let store = CacheStore {
+            inner: Arc::clone(&recording) as Arc<dyn ObjectStore>,
+            cache: Arc::clone(&cache),
+        };
+
+        let first = read(&store, DATA, 0..(18 * MIB)).await.unwrap();
+        assert_eq!(first, expected(18 * MIB, 0..(18 * MIB)));
+        assert_eq!(recording.get_ranges_calls.load(Ordering::Relaxed), 0);
+
+        let mut fetched = recording.get_range_calls.lock().unwrap().clone();
+        fetched.sort_by_key(|r| (r.start, r.end));
+        assert_eq!(fetched, vec![0..(16 * MIB), (16 * MIB)..(18 * MIB)]);
+        assert_eq!(cache.stats().misses, 18);
+        assert_eq!(cache.stats().blocks, 18);
+
+        recording.get_range_calls.lock().unwrap().clear();
+        let second = read(&store, DATA, 0..(18 * MIB)).await.unwrap();
+        assert_eq!(second, expected(18 * MIB, 0..(18 * MIB)));
+        assert_eq!(recording.get_ranges_calls.load(Ordering::Relaxed), 0);
+        assert!(recording.get_range_calls.lock().unwrap().is_empty());
+        assert_eq!(cache.stats().hits, 18);
+        assert_eq!(cache.stats().misses, 18);
     }
 
     #[test]

@@ -518,7 +518,7 @@ impl Anchors {
         io: StorageIo,
         since: i64,
     ) -> Result<usize, AnchorError> {
-        let batches = crate::statam_io::read_trace_anchors(&io, file, since).await?;
+        let batches = crate::format_io::read_trace_anchors(&io, file, since).await?;
         let mut rows = 0_usize;
         for batch in &batches {
             rows = rows.saturating_add(batch.num_rows());
@@ -1123,7 +1123,11 @@ mod tests {
         let mut zero_cols = valid.columns().to_vec();
         let trace_idx = valid.schema().index_of(spans::TRACE_ID).unwrap();
         zero_cols[trace_idx] = Arc::new(Column::Flat(
-            FlatColumn::try_new(FlatData::FixedBytes16(vec![[0_u8; 16]]), None).unwrap(),
+            FlatColumn::try_new(
+                FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![[0_u8; 16]])),
+                None,
+            )
+            .unwrap(),
         ));
         let zero_batch =
             Batch::try_new_shared(Arc::clone(valid.schema()), zero_cols, 1, Selection::All)

@@ -43,8 +43,8 @@ fn corrupt(data_dir: &Path, file: &FileMeta, how: Corruption) {
     let mut bytes = std::fs::read(&path).unwrap();
     match how {
         Corruption::Page => {
-            let meta = cetra_statam::StatamFileMeta::read_from(
-                &cetra_statam::SliceReader::new(bytes.clone()),
+            let meta = cetra_format::CetraFileMeta::read_from(
+                &cetra_format::SliceReader::new(bytes.clone()),
                 None,
             )
             .unwrap();
@@ -220,11 +220,11 @@ async fn a_corrupt_sibling_pack_is_quarantined_with_its_spans_and_traces() {
     let pack = victim
         .pack
         .as_ref()
-        .expect("compacted L1 spans with >1 KiB input owns a sibling .stpk pack");
+        .expect("compacted L1 spans with >1 KiB input owns a sibling .ctpk pack");
     let victim_traces = traces_of(dir.path(), victim.id).await;
     assert_eq!(victim_traces.len(), 1);
 
-    // Corrupt the sibling `.stpk` pack in place.
+    // Corrupt the sibling `.ctpk` pack in place.
     let pack_disk = dir.path().join("objects").join(&pack.path);
     let mut pack_bytes = std::fs::read(&pack_disk).unwrap();
     let len = pack_bytes.len();
@@ -247,7 +247,7 @@ async fn a_corrupt_sibling_pack_is_quarantined_with_its_spans_and_traces() {
             timeout: Duration::from_secs(10),
         })
         .await;
-    assert!(res.is_err(), "reading corrupt .stpk pack must fail query");
+    assert!(res.is_err(), "reading corrupt .ctpk pack must fail query");
 
     let verify_report = storage.verify_pass().await;
     assert_eq!(verify_report.quarantined, 1, "{verify_report:?}");

@@ -465,7 +465,13 @@ mod tests {
             vec![
                 Column::Flat(
                     FlatColumn::try_new(
-                        FlatData::FixedBytes16(vec![tid(1), tid(9), tid(9), tid(9), tid(1)]),
+                        FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![
+                            tid(1),
+                            tid(9),
+                            tid(9),
+                            tid(9),
+                            tid(1),
+                        ])),
                         Some(Bitmap::from_bools(&[true, false, true, false, true])),
                     )
                     .unwrap(),
@@ -560,7 +566,11 @@ mod tests {
         let traces_batch = Batch::try_new_all(
             Arc::clone(&traces_schema),
             vec![Column::Flat(
-                FlatColumn::try_new(FlatData::FixedBytes16(vec![tid(1), tid(3)]), None).unwrap(),
+                FlatColumn::try_new(
+                    FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![tid(1), tid(3)])),
+                    None,
+                )
+                .unwrap(),
             )],
             2,
         )
@@ -582,8 +592,15 @@ mod tests {
             Arc::clone(&spans_schema),
             vec![
                 Column::Flat(
-                    FlatColumn::try_new(FlatData::FixedBytes16(vec![tid(9), tid(9), tid(9)]), None)
-                        .unwrap(),
+                    FlatColumn::try_new(
+                        FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![
+                            tid(9),
+                            tid(9),
+                            tid(9),
+                        ])),
+                        None,
+                    )
+                    .unwrap(),
                 ),
                 Column::Flat(
                     FlatColumn::try_new(
@@ -694,7 +711,11 @@ mod tests {
         let batch = Batch::try_new_all(
             Arc::clone(&schema),
             vec![Column::Flat(
-                FlatColumn::try_new(FlatData::FixedBytes16(vec![hit, miss]), None).unwrap(),
+                FlatColumn::try_new(
+                    FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![hit, miss])),
+                    None,
+                )
+                .unwrap(),
             )],
             2,
         )

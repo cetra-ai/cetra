@@ -1,13 +1,13 @@
 //! Native query execution engine storage adapters (`AsyncAdmissionPool`,
-//! `MetadataCache`, `StatamSource`, `MemtableSource`, `TracesSource`,
+//! `MetadataCache`, `CetraSource`, `MemtableSource`, `TracesSource`,
 //! and `ScoresSource`).
 
 pub(crate) mod admission;
+pub(crate) mod cetra_source;
 pub(crate) mod mem_source;
 pub(crate) mod metadata_cache;
 pub(crate) mod parquet_export;
 pub(crate) mod scores_source;
-pub(crate) mod statam_source;
 pub(crate) mod traces_source;
 
 use std::sync::Arc;
@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use cetra_column::{
     Batch, CancelToken, Column, ColumnError, DataType, Reservation, ScalarValue, Schema,
 };
+use cetra_format::{FormatError, TaskExecutor};
 use cetra_query::exec::sort_window::ExternalSort;
 use cetra_query::exec::{
     ControlFlow, ExecContext, MAX_MERGE_WAY, PartitionStream, PushSink, ScanSource, ScanSpec,
@@ -25,13 +26,12 @@ use cetra_query::{
     BinaryOp, EvalContext, Expr, QueryError, TombstoneSpec, TombstoneTable, eval_filter,
     filter_uncovered,
 };
-use cetra_statam::{StatamError, TaskExecutor};
 use chrono::{Datelike, NaiveDate};
 
 use crate::catalog::FileTable;
 use crate::deletion::PendingDeletion;
 
-/// Concrete [`cetra_statam::TaskExecutor`] delegating Statam's internal parallel batches
+/// Concrete [`cetra_format::TaskExecutor`] delegating Statam's internal parallel batches
 /// to [`WorkerPool::run_helping`] (deadlock-free even when called from inside pool workers).
 pub(crate) struct WorkerPoolExecutor {
     pool: Arc<WorkerPool>,
@@ -61,12 +61,12 @@ impl TaskExecutor for WorkerPoolExecutor {
             .min(self.pool.num_workers().max(1))
     }
 
-    fn run_batch(&self, tasks: Vec<Box<dyn FnOnce() + Send + 'static>>) -> Result<(), StatamError> {
+    fn run_batch(&self, tasks: Vec<Box<dyn FnOnce() + Send + 'static>>) -> Result<(), FormatError> {
         self.pool
             .run_helping(&self.cancel, self.max_helpers, tasks)
             .map_err(|err| match err {
-                QueryError::Cancelled => StatamError::Cancelled,
-                _ => StatamError::Store {
+                QueryError::Cancelled => FormatError::Cancelled,
+                _ => FormatError::Store {
                     reason: "worker pool execution failed",
                 },
             })
@@ -1449,14 +1449,28 @@ mod tests {
 
         let flat_no_null = Column::Flat(
             FlatColumn::try_new(
-                FlatData::FixedBytes16(vec![k(1), k(2), k(3), k(4), k(5), k(6)]),
+                FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![
+                    k(1),
+                    k(2),
+                    k(3),
+                    k(4),
+                    k(5),
+                    k(6),
+                ])),
                 None,
             )
             .unwrap(),
         );
         let flat_with_nulls = Column::Flat(
             FlatColumn::try_new(
-                FlatData::FixedBytes16(vec![k(1), k(2), k(3), k(4), k(5), k(6)]),
+                FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![
+                    k(1),
+                    k(2),
+                    k(3),
+                    k(4),
+                    k(5),
+                    k(6),
+                ])),
                 Some(Bitmap::from_bools(&[true, false, true, true, false, true])),
             )
             .unwrap(),
@@ -1464,7 +1478,11 @@ mod tests {
         let dict_with_nulls = Column::Dict(
             DictColumn::try_new(
                 FlatColumn::try_new(
-                    FlatData::FixedBytes16(vec![k(10), k(20), k(30)]),
+                    FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![
+                        k(10),
+                        k(20),
+                        k(30),
+                    ])),
                     Some(Bitmap::from_bools(&[true, false, true])),
                 )
                 .unwrap(),
@@ -1479,7 +1497,7 @@ mod tests {
         let rle_col = Column::Rle(
             RleColumn::try_new(
                 FlatColumn::try_new(
-                    FlatData::FixedBytes16(vec![k(7), k(8)]),
+                    FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![k(7), k(8)])),
                     Some(Bitmap::from_bools(&[true, false])),
                 )
                 .unwrap(),
@@ -1644,9 +1662,9 @@ mod tests {
         use crate::engine::metadata_cache::MetadataCache;
         use crate::engine::scores_source::ScoresSource;
         use crate::engine::traces_source::{TraceListMode, TracesSource};
+        use crate::format_io::write_file_batch;
         use crate::memtable::Memtable;
         use crate::partials::partials_from_spans_batch;
-        use crate::statam_io::write_file_batch;
         use crate::test_support::{score_row, score_rows, span_row, span_rows};
         use crate::verify::{Suspects, VerifyQueue};
         use crate::wal::Table;
@@ -1788,6 +1806,9 @@ mod tests {
                 location: &ObjectPath,
                 options: GetOptions,
             ) -> object_store::Result<GetResult> {
+                if !options.head && options.range.is_some() && self.hang.load(Ordering::Relaxed) {
+                    futures::future::pending::<()>().await;
+                }
                 self.inner.get_opts(location, options).await
             }
 
@@ -2295,8 +2316,19 @@ mod tests {
                     location: &ObjectPath,
                     options: GetOptions,
                 ) -> object_store::Result<GetResult> {
+                    if !options.head
+                        && let Some(object_store::GetRange::Bounded(ref range)) = options.range
+                    {
+                        self.reads
+                            .lock()
+                            .unwrap()
+                            .entry(location.to_string())
+                            .or_default()
+                            .push(range.clone());
+                    }
                     self.inner.get_opts(location, options).await
                 }
+
                 async fn get_ranges(
                     &self,
                     location: &ObjectPath,
