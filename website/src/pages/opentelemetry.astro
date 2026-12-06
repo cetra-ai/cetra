@@ -76,7 +76,7 @@ const METRICS = [
     note: "Zero errors under equal-rate burst",
   },
   { label: "1M-span phrase search", value: searchTime, note: "Built-in trigram full-text index" },
-  { label: "Disk per 1M spans", value: diskSize, note: "Compacted Parquet + WAL storage" },
+  { label: "Disk per 1M spans", value: diskSize, note: "Compacted columnar + WAL storage" },
 ] as const;
 
 const FAQS = [
@@ -210,7 +210,7 @@ const jsonLd = [
       eyebrow="1M-span benchmarks"
       title="One Rust binary built for high-rate OTLP."
       id="otel-speed-title"
-      lede="Measured on the same 6-core Linux host with 1 million OpenAssistant traces (~7.4 KiB per span) over OTLP/HTTP protobuf."
+      lede="Measured on the same 6-core Linux host with 1 million OpenAssistant spans (~7.4 KiB per span) over OTLP/HTTP protobuf."
     />
     <dl class="metric-grid">
       {

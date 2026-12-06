@@ -210,7 +210,7 @@ function buildEditorials() {
       architecture: {
         title: "1 static binary vs 7 containers",
         summary:
-          "cetra compiles its OTLP receiver, columnar WAL/Parquet storage, trigram text index, query engine, evaluator worker and React UI into one executable. Langfuse distributes those responsibilities across seven services and multiple backing stores.",
+          "cetra compiles its OTLP receiver, columnar WAL and .statam/.stpk storage, trigram text index, query engine, evaluator worker and React UI into one executable. Langfuse distributes those responsibilities across seven services and multiple backing stores.",
         cetraPoints: [
           "Single binary and single data directory (optional S3 for tiered storage); zero external databases required.",
           `Cold restart on 1M stored spans completes in ${lf.restoreCetra}, using ${lf.idleCetra} RAM idle and ${lf.diskCetra} on disk.`,
@@ -374,7 +374,7 @@ function buildEditorials() {
         },
         {
           question: `Why does Laminar use ${lm.diskRatio} more disk and ${lm.idleRatio} more idle memory than cetra?`,
-          answerText: `Laminar splits trace storage and search across ClickHouse, Quickwit, PostgreSQL, RabbitMQ and Valkey—reaching ${lm.diskThem} on disk for 1M spans and ${lm.idleThem} idle RAM. cetra writes compressed Parquet files and compact trigram indexes in one process, keeping the same 1M spans in ${lm.diskCetra} and starting in ${lm.idleCetra} RAM.`,
+          answerText: `Laminar splits trace storage and search across ClickHouse, Quickwit, PostgreSQL, RabbitMQ and Valkey—reaching ${lm.diskThem} on disk for 1M spans and ${lm.idleThem} idle RAM. cetra writes compressed columnar files and compact trigram indexes in one process, keeping the same 1M spans in ${lm.diskCetra} and starting in ${lm.idleCetra} RAM.`,
         },
         {
           question: "Does Laminar have prompt management like cetra?",
@@ -421,7 +421,7 @@ function buildEditorials() {
         cetraPoints: [
           `Sustains ${ph.ingestCetra} (${ph.ingestRatio} higher than Phoenix's ${ph.ingestThem}) and holds ${ph.lagCetra} live visibility at ${ph.lagRate}/s with zero errors.`,
           `Answers 1M-span full-text phrase searches in ${ph.searchCetra} and serves 4 concurrent users at ${ph.concCetra} (${ph.concRatio} faster).`,
-          `Stores 1M spans in ${ph.diskCetra} of compressed columnar Parquet + trigram indexes and restarts in ${ph.restoreCetra}.`,
+          `Stores 1M spans in ${ph.diskCetra} of compressed columnar files + trigram indexes and restarts in ${ph.restoreCetra}.`,
           "Includes SQL console (UI, API, MCP), continuous online LLM judges, error fingerprinting and Slack/email/webhook alerts in the MIT binary.",
         ],
         themPoints: [
@@ -468,7 +468,7 @@ function buildEditorials() {
         },
         {
           question: "Why did Arize Phoenix time out on 1M-span full-text search?",
-          answerText: `Phoenix stores spans in SQLite or PostgreSQL without an embedded inverted or trigram search index, so substring queries across 1M spans (~7.4 KiB each) timed out (${ph.searchThem}) and 4-user concurrency dropped to ${ph.concThem} (${ph.concThemNote}). cetra maintains embedded trigram indexes alongside its columnar Parquet files, answering the same phrase search in ${ph.searchCetra}.`,
+          answerText: `Phoenix stores spans in SQLite or PostgreSQL without an embedded inverted or trigram search index, so substring queries across 1M spans (~7.4 KiB each) timed out (${ph.searchThem}) and 4-user concurrency dropped to ${ph.concThem} (${ph.concThemNote}). cetra maintains embedded trigram indexes alongside its columnar trace files, answering the same phrase search in ${ph.searchCetra}.`,
         },
         {
           question: "What is the practical difference between MIT and Elastic License 2.0?",
@@ -521,7 +521,7 @@ function buildEditorials() {
           "MIT-licensed Rust binary with embedded columnar storage, UI, SQL console, MCP server, online judges and alerts in one executable.",
           "Ingests OpenTelemetry over both HTTP/protobuf and gRPC, mapping GenAI, OpenInference, OpenLLMetry and LangChain spans cleanly.",
           "Instant error fingerprinting and topic clustering on your own LLM connection, plus built-in Slack, email and signed webhook alerts.",
-          "Zero vendor lock-in: standard OTLP instrumentation and local or S3 Parquet storage you own.",
+          "Zero vendor lock-in: standard OTLP instrumentation and local or S3 columnar storage you own (with Parquet SQL export).",
         ],
         themPoints: [
           "Closed-source platform; self-hosting requires an Enterprise plan, a licence key and Kubernetes/Helm.",
@@ -895,7 +895,7 @@ function buildEditorials() {
         {
           question: "Why does cetra eliminate ZooKeeper, MySQL, ClickHouse and Java?",
           answerText:
-            "Opik evolved on a JVM backend paired with ClickHouse, MySQL, Redis, MinIO, ZooKeeper and a separate Python service. cetra was built from scratch in Rust around an embedded WAL, memtable and Parquet storage engine, so all ingestion, indexing, SQL and UI work run inside one binary.",
+            "Opik evolved on a JVM backend paired with ClickHouse, MySQL, Redis, MinIO, ZooKeeper and a separate Python service. cetra was built from scratch in Rust around an embedded WAL, memtable and columnar storage engine, so all ingestion, indexing, SQL and UI work run inside one binary.",
         },
         {
           question: "How does self-hosted user management differ between Opik and cetra?",
@@ -1060,7 +1060,7 @@ function buildEditorials() {
         summary:
           "MLflow stores traces through a Python FastAPI server backed by PostgreSQL or MySQL and an artifact store, and requires its AI Gateway for automatic online evals. cetra runs a dedicated columnar query and evaluation engine in one binary.",
         cetraPoints: [
-          "Zero external database: embedded WAL, memtable, Parquet storage and trigram text index ship inside one static Rust binary.",
+          "Zero external database: embedded WAL, memtable, columnar storage and trigram text index ship inside one static Rust binary.",
           "Runs online LLM judges and deterministic checks directly on arriving OTLP traces—no AI Gateway proxy required.",
           "Full SQL analytics across UI, API and MCP (joins, GROUP BY, OR filters, percentiles) plus native OTLP HTTP and gRPC.",
           "Built-in alerting triggers on error rate, cost, latency, evaluation scores and issue occurrences to Slack, email or signed webhooks.",
@@ -1104,7 +1104,7 @@ function buildEditorials() {
         {
           question: "How is cetra different from MLflow for LLM observability?",
           answerText:
-            "MLflow added GenAI tracing alongside its classic ML experiment tracker, storing traces in a SQL backend via FastAPI. cetra is built specifically for LLM traces and evaluations in Rust—using columnar Parquet files, trigram full-text search, built-in trace alerting, full SQL and standalone online judges.",
+            "MLflow added GenAI tracing alongside its classic ML experiment tracker, storing traces in a SQL backend via FastAPI. cetra is built specifically for LLM traces and evaluations in Rust—using native columnar storage, trigram full-text search, built-in trace alerting, full SQL and standalone online judges.",
         },
         {
           question: "What SQL and alerting features does cetra have that MLflow lacks?",

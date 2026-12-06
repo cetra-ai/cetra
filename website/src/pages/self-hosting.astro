@@ -25,7 +25,7 @@ const needs = [
     value: "8 GiB with the default settings; 2 to 4 GiB with the small-machine settings",
   },
   { label: "Disk", value: "A local SSD or NVMe for the data folder" },
-  { label: "Object storage", value: "Optional: keep Parquet files and media in S3" },
+  { label: "Object storage", value: "Optional: keep columnar storage files and media in S3" },
   { label: "Ports", value: "8080 for the UI and API, 4317 and 4318 for OTLP" },
 ];
 ---
@@ -94,7 +94,7 @@ const needs = [
     <SectionHeading title="Day two" id="sh-day2-title" />
     <div class="cards cards--three">
       <Card title="Upgrades" href="/docs/self-hosting/operate/#upgrading">
-        <p>Replace the binary or the image. Database migrations run on start, and an upgrade never rewrites your Parquet files.</p>
+        <p>Replace the binary or the image. Database migrations run on start, and an upgrade never rewrites your stored data files.</p>
       </Card>
       <Card title="Backups" href="/docs/self-hosting/operate/#backup-and-restore">
         <p>Back up a running server with one command, keep the secret key with it, and rehearse the restore.</p>
