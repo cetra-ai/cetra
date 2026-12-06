@@ -116,16 +116,16 @@ const sources = [...numbers].map(([href, n]) => ({
 }));
 ---
 
-<div class="fact-module" data-fact-table>
+<div class="fact-module" data-fact-table data-diff-only={diffCount < totalCount ? "true" : "false"}>
   {
     diffCount < totalCount && (
       <div class="fact-toolbar">
         <div class="filter-toggle" role="group" aria-label="Filter comparison rows">
-          <button type="button" class="filter-btn" data-filter="all" aria-pressed="true">
-            All {totalCount} areas
-          </button>
-          <button type="button" class="filter-btn" data-filter="diff" aria-pressed="false">
+          <button type="button" class="filter-btn" data-filter="diff" aria-pressed="true">
             Key differences ({diffCount})
+          </button>
+          <button type="button" class="filter-btn" data-filter="all" aria-pressed="false">
+            All {totalCount} areas
           </button>
         </div>
       </div>
