@@ -10,7 +10,6 @@ import math
 import statistics
 import threading
 import time
-import urllib.parse
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
@@ -18,14 +17,11 @@ from pathlib import Path
 from typing import Any
 
 from adapters import (
+    BENCHMARK_TOOLS,
     ApiResult,
-    CetraAdapter,
-    LaminarAdapter,
-    LangfuseAdapter,
-    PhoenixAdapter,
+    EndpointRunners,
     ToolAdapter,
-    _utc_window_24h,
-    http_json,
+    get_tool_spec,
     make_adapter,
 )
 from target import LocalTarget
@@ -123,442 +119,15 @@ def measure_endpoint(
     }
 
 
-def _cetra_item_count(st: int, data: object) -> int:
-    if st != 200 or not isinstance(data, dict):
-        return 0
-    items = data.get("data", data.get("items", []))
-    return len(items) if isinstance(items, list) else 0
-
-
-def cetra_trace_search(
-    ad: CetraAdapter, term: str, limit: int = 50, timeout: float = 45.0
-) -> ApiResult:
-    from_ts, to_ts = _utc_window_24h(ad._window_end)
-    params = {"from": from_ts, "to": to_ts, "search": term, "limit": str(limit)}
-    url = (
-        f"http://{ad.target.host}:8080/api/v1/projects/current/traces"
-        f"?{urllib.parse.urlencode(params)}"
-    )
-    st, ms, data, err = http_json(
-        "GET", url, headers={"Authorization": f"Bearer {ad.API_KEY}"}, timeout=timeout
-    )
-    return ApiResult(st, ms, _cetra_item_count(st, data), [], err)
-
-
-def cetra_timeseries_1h(ad: CetraAdapter, timeout: float = 45.0) -> ApiResult:
-    from_ts, to_ts = _utc_window_24h(ad._window_end)
-    url = f"http://{ad.target.host}:8080/api/v1/projects/current/dashboards/query"
-    body = {
-        "from": from_ts,
-        "to": to_ts,
-        "shape": "series",
-        "bucket": "1h",
-        "query": {
-            "source": "spans",
-            "measures": [
-                {"agg": "count"},
-                {"agg": "sum", "field": "cost_total"},
-                {"agg": "sum", "field": "total_tokens"},
-                {"agg": "p95", "field": "duration_ns"},
-            ],
-        },
-    }
-    st, ms, data, err = http_json(
-        "POST",
-        url,
-        headers={"Authorization": f"Bearer {ad.API_KEY}"},
-        body=body,
-        timeout=timeout,
-    )
-    pts = data.get("points", data.get("rows", [])) if (st == 200 and isinstance(data, dict)) else []
-    return ApiResult(st, ms, len(pts) if isinstance(pts, list) else 0, [], err)
-
-
-def cetra_filter_spans(
-    ad: CetraAdapter, expr: str, limit: int = 50, timeout: float = 45.0
-) -> ApiResult:
-    from_ts, to_ts = _utc_window_24h(ad._window_end)
-    params = {"from": from_ts, "to": to_ts, "filter": expr, "limit": str(limit)}
-    url = (
-        f"http://{ad.target.host}:8080/api/v1/projects/current/spans"
-        f"?{urllib.parse.urlencode(params)}"
-    )
-    st, ms, data, err = http_json(
-        "GET", url, headers={"Authorization": f"Bearer {ad.API_KEY}"}, timeout=timeout
-    )
-    return ApiResult(st, ms, _cetra_item_count(st, data), [], err)
-
-
-def cetra_filter_traces(
-    ad: CetraAdapter, expr: str, limit: int = 50, timeout: float = 45.0
-) -> ApiResult:
-    from_ts, to_ts = _utc_window_24h(ad._window_end)
-    params = {"from": from_ts, "to": to_ts, "filter": expr, "limit": str(limit)}
-    url = (
-        f"http://{ad.target.host}:8080/api/v1/projects/current/traces"
-        f"?{urllib.parse.urlencode(params)}"
-    )
-    st, ms, data, err = http_json(
-        "GET", url, headers={"Authorization": f"Bearer {ad.API_KEY}"}, timeout=timeout
-    )
-    return ApiResult(st, ms, _cetra_item_count(st, data), [], err)
-
-
-def cetra_deep_pagination(ad: CetraAdapter, pages: int = 10, limit: int = 50) -> dict[str, Any]:
-    from_ts, to_ts = _utc_window_24h(ad._window_end)
-    cursor: str | None = None
-    page_ms: list[float] = []
-    page_items: list[int] = []
-    for _ in range(pages):
-        params: dict[str, str] = {"from": from_ts, "to": to_ts, "limit": str(limit)}
-        if cursor:
-            params["cursor"] = cursor
-        url = (
-            f"http://{ad.target.host}:8080/api/v1/projects/current/traces"
-            f"?{urllib.parse.urlencode(params)}"
-        )
-        st, ms, data, err = http_json(
-            "GET", url, headers={"Authorization": f"Bearer {ad.API_KEY}"}, timeout=45.0
-        )
-        if st != 200 or not isinstance(data, dict):
-            return {"status": st, "error": err, "pages_done": len(page_ms)}
-        items = data.get("data", data.get("items", []))
-        page_ms.append(round(ms, 2))
-        page_items.append(len(items) if isinstance(items, list) else 0)
-        cursor = data.get("next_cursor")
-        if not cursor:
-            break
-    return {
-        "status": 200,
-        "pages": len(page_ms),
-        "p1_ms": page_ms[0] if page_ms else None,
-        "p5_ms": page_ms[4] if len(page_ms) >= 5 else None,
-        "p10_ms": page_ms[9] if len(page_ms) >= 10 else None,
-        "total_ms": round(sum(page_ms), 2),
-        "items_per_page": page_items,
-    }
-
-
-def laminar_trace_search(
-    ad: LaminarAdapter, term: str, limit: int = 50, timeout: float = 45.0
-) -> ApiResult:
-    from_ts, to_ts = _utc_window_24h(ad._window_end)
-    params = {
-        "pageNumber": "0",
-        "pageSize": str(limit),
-        "startDate": from_ts,
-        "endDate": to_ts,
-        "search": term,
-    }
-    url = (
-        f"http://{ad.target.host}:5667/api/projects/{ad._project_id}/traces"
-        f"?{urllib.parse.urlencode(params)}"
-    )
-    st, ms, data, err = http_json("GET", url, headers=ad._auth_headers(), timeout=timeout)
-    items = data.get("items", []) if (st == 200 and isinstance(data, dict)) else []
-    return ApiResult(st, ms, len(items) if isinstance(items, list) else 0, [], err)
-
-
-def laminar_timeseries_1h(ad: LaminarAdapter, timeout: float = 45.0) -> ApiResult:
-    from_ts, to_ts = _utc_window_24h(ad._window_end)
-    query = (
-        "SELECT toStartOfHour(start_time) AS bucket, count(span_id) AS span_count, "
-        "sum(total_cost) AS total_cost, sum(total_tokens) AS total_tokens, "
-        "quantile(0.95)(duration) AS p95_duration "
-        "FROM spans "
-        "WHERE start_time >= {start_time:DateTime64} AND start_time <= {end_time:DateTime64} "
-        "GROUP BY bucket ORDER BY bucket ASC"
-    )
-    url = f"http://{ad.target.host}:5667/api/projects/{ad._project_id}/sql"
-    st, ms, data, err = http_json(
-        "POST",
-        url,
-        headers=ad._auth_headers(),
-        body={
-            "query": query,
-            "parameters": {"start_time": from_ts.rstrip("Z"), "end_time": to_ts.rstrip("Z")},
-        },
-        timeout=timeout,
-    )
-    return ApiResult(st, ms, len(data) if (st == 200 and isinstance(data, list)) else 0, [], err)
-
-
-def laminar_filter_endpoint(
-    ad: LaminarAdapter,
-    kind: str,
-    col: str,
-    op: str,
-    val: str,
-    limit: int = 50,
-    timeout: float = 45.0,
-) -> ApiResult:
-    from_ts, to_ts = _utc_window_24h(ad._window_end)
-    params = [
-        ("pageNumber", "0"),
-        ("pageSize", str(limit)),
-        ("startDate", from_ts),
-        ("endDate", to_ts),
-        ("filter", json.dumps({"column": col, "operator": op, "value": val})),
-    ]
-    url = (
-        f"http://{ad.target.host}:5667/api/projects/{ad._project_id}/{kind}"
-        f"?{urllib.parse.urlencode(params)}"
-    )
-    st, ms, data, err = http_json("GET", url, headers=ad._auth_headers(), timeout=timeout)
-    items = data.get("items", []) if (st == 200 and isinstance(data, dict)) else []
-    return ApiResult(st, ms, len(items) if isinstance(items, list) else 0, [], err)
-
-
-def laminar_deep_pagination(ad: LaminarAdapter, pages: int = 10, limit: int = 50) -> dict[str, Any]:
-    from_ts, to_ts = _utc_window_24h(ad._window_end)
-    page_ms: list[float] = []
-    page_items: list[int] = []
-    for p in range(pages):
-        params = {
-            "pageNumber": str(p),
-            "pageSize": str(limit),
-            "startDate": from_ts,
-            "endDate": to_ts,
-        }
-        url = (
-            f"http://{ad.target.host}:5667/api/projects/{ad._project_id}/traces"
-            f"?{urllib.parse.urlencode(params)}"
-        )
-        st, ms, data, err = http_json("GET", url, headers=ad._auth_headers(), timeout=45.0)
-        if st != 200 or not isinstance(data, dict):
-            return {"status": st, "error": err, "pages_done": len(page_ms)}
-        items = data.get("items", [])
-        page_ms.append(round(ms, 2))
-        page_items.append(len(items) if isinstance(items, list) else 0)
-    return {
-        "status": 200,
-        "pages": len(page_ms),
-        "p1_ms": page_ms[0] if page_ms else None,
-        "p5_ms": page_ms[4] if len(page_ms) >= 5 else None,
-        "p10_ms": page_ms[9] if len(page_ms) >= 10 else None,
-        "total_ms": round(sum(page_ms), 2),
-        "items_per_page": page_items,
-    }
-
-
-def langfuse_trace_search(
-    ad: LangfuseAdapter, term: str, limit: int = 50, timeout: float = 45.0
-) -> ApiResult:
-    from_ts, to_ts = _utc_window_24h(ad._window_end)
-    filt = [{"type": "string", "column": "input", "operator": "matches", "value": term}]
-    params = {
-        "isRootObservation": "true",
-        "fromStartTime": from_ts,
-        "toStartTime": to_ts,
-        "limit": str(limit),
-        "fields": "core,basic",
-        "filter": json.dumps(filt),
-    }
-    url = (
-        f"http://{ad.target.host}:3000/api/public/v2/observations?{urllib.parse.urlencode(params)}"
-    )
-    st, ms, data, err = http_json(
-        "GET", url, headers={"Authorization": ad._auth_header}, timeout=timeout
-    )
-    items = data.get("data", []) if (st == 200 and isinstance(data, dict)) else []
-    return ApiResult(
-        st,
-        ms,
-        len(items) if isinstance(items, list) else 0,
-        [],
-        err,
-        {"note": "v2 root observations input filter"},
-    )
-
-
-def langfuse_timeseries_1h(ad: LangfuseAdapter, timeout: float = 45.0) -> ApiResult:
-    from_ts, to_ts = _utc_window_24h(ad._window_end)
-    query_obj = {
-        "view": "observations",
-        "metrics": [
-            {"measure": "count", "aggregation": "count"},
-            {"measure": "totalCost", "aggregation": "sum"},
-            {"measure": "totalTokens", "aggregation": "sum"},
-            {"measure": "latency", "aggregation": "p95"},
-        ],
-        "timeDimension": {"granularity": "hour"},
-        "fromTimestamp": from_ts,
-        "toTimestamp": to_ts,
-    }
-    url = (
-        f"http://{ad.target.host}:3000/api/public/v2/metrics"
-        f"?{urllib.parse.urlencode({'query': json.dumps(query_obj)})}"
-    )
-    st, ms, data, err = http_json(
-        "GET", url, headers={"Authorization": ad._auth_header}, timeout=timeout
-    )
-    rows = data.get("data", []) if (st == 200 and isinstance(data, dict)) else []
-    return ApiResult(st, ms, len(rows) if isinstance(rows, list) else 0, [], err)
-
-
-def langfuse_obs_query(
-    ad: LangfuseAdapter, extra: dict[str, str], limit: int = 50, timeout: float = 45.0
-) -> ApiResult:
-    from_ts, to_ts = _utc_window_24h(ad._window_end)
-    params = {
-        "fromStartTime": from_ts,
-        "toStartTime": to_ts,
-        "limit": str(limit),
-        "fields": "core,basic",
-    }
-    params.update(extra)
-    url = (
-        f"http://{ad.target.host}:3000/api/public/v2/observations?{urllib.parse.urlencode(params)}"
-    )
-    st, ms, data, err = http_json(
-        "GET", url, headers={"Authorization": ad._auth_header}, timeout=timeout
-    )
-    items = data.get("data", []) if (st == 200 and isinstance(data, dict)) else []
-    return ApiResult(st, ms, len(items) if isinstance(items, list) else 0, [], err)
-
-
-def langfuse_deep_pagination(
-    ad: LangfuseAdapter, pages: int = 10, limit: int = 50
-) -> dict[str, Any]:
-    from_ts, to_ts = _utc_window_24h(ad._window_end)
-    cursor: str | None = None
-    page_ms: list[float] = []
-    page_items: list[int] = []
-    for _ in range(pages):
-        params: dict[str, str] = {
-            "isRootObservation": "true",
-            "fromStartTime": from_ts,
-            "toStartTime": to_ts,
-            "limit": str(limit),
-            "fields": "core,basic",
-        }
-        if cursor:
-            params["cursor"] = cursor
-        url = (
-            f"http://{ad.target.host}:3000/api/public/v2/observations"
-            f"?{urllib.parse.urlencode(params)}"
-        )
-        st, ms, data, err = http_json(
-            "GET", url, headers={"Authorization": ad._auth_header}, timeout=45.0
-        )
-        if st != 200 or not isinstance(data, dict):
-            return {"status": st, "error": err, "pages_done": len(page_ms)}
-        items = data.get("data", [])
-        page_ms.append(round(ms, 2))
-        page_items.append(len(items) if isinstance(items, list) else 0)
-        meta = data.get("meta")
-        cursor = meta.get("cursor") if isinstance(meta, dict) else None
-        if not cursor:
-            break
-    return {
-        "status": 200,
-        "pages": len(page_ms),
-        "p1_ms": page_ms[0] if page_ms else None,
-        "p5_ms": page_ms[4] if len(page_ms) >= 5 else None,
-        "p10_ms": page_ms[9] if len(page_ms) >= 10 else None,
-        "total_ms": round(sum(page_ms), 2),
-        "items_per_page": page_items,
-    }
-
-
 def build_endpoint_runners(
     ad: ToolAdapter,
     top_model: str,
     trace_ids: list[str],
-) -> tuple[dict[str, Callable[[], ApiResult]], Callable[[], dict[str, Any]] | None]:
+) -> EndpointRunners:
     """Return `(endpoint_callables, pagination_callable)` for `ad`."""
-    if isinstance(ad, CetraAdapter):
-        ep_fns: dict[str, Callable[[], ApiResult]] = {
-            "trace_search_photosynthesis": functools.partial(
-                cetra_trace_search, ad, "photosynthesis"
-            ),
-            "dashboard_timeseries_1h": functools.partial(cetra_timeseries_1h, ad),
-            "dashboard_by_model": functools.partial(ad.analytics_by_model, timeout_secs=45.0),
-            "filter_errors": functools.partial(cetra_filter_spans, ad, "status = 'error'"),
-            "filter_model": functools.partial(cetra_filter_spans, ad, f"model = '{top_model}'"),
-            "filter_high_latency_2s": functools.partial(
-                cetra_filter_spans, ad, "duration_ns > 2000000000"
-            ),
-            "filter_user_u42": functools.partial(cetra_filter_traces, ad, "user_id = 'u-42'"),
-            "list_traces_unfiltered": functools.partial(ad.list_traces, limit=50),
-            "trace_detail_30_spans": functools.partial(ad.get_trace, trace_ids[0]),
-        }
-        return ep_fns, functools.partial(cetra_deep_pagination, ad, pages=10, limit=50)
-
-    if isinstance(ad, LaminarAdapter):
-        ep_fns = {
-            "trace_search_photosynthesis": functools.partial(
-                laminar_trace_search, ad, "photosynthesis"
-            ),
-            "dashboard_timeseries_1h": functools.partial(laminar_timeseries_1h, ad),
-            "dashboard_by_model": functools.partial(ad.analytics_by_model, timeout_secs=45.0),
-            "filter_errors": functools.partial(
-                laminar_filter_endpoint, ad, "spans", "status", "eq", "error"
-            ),
-            "filter_model": functools.partial(
-                laminar_filter_endpoint, ad, "spans", "model", "eq", top_model
-            ),
-            "filter_high_latency_2s": functools.partial(
-                laminar_filter_endpoint, ad, "spans", "duration", "gt", "2.0"
-            ),
-            "filter_user_u42": functools.partial(
-                laminar_filter_endpoint, ad, "traces", "user_id", "eq", "u-42"
-            ),
-            "list_traces_unfiltered": functools.partial(ad.list_traces, limit=50),
-            "trace_detail_30_spans": functools.partial(ad.get_trace, trace_ids[0]),
-        }
-        return ep_fns, functools.partial(laminar_deep_pagination, ad, pages=10, limit=50)
-
-    if isinstance(ad, LangfuseAdapter):
-        ep_fns = {
-            "trace_search_photosynthesis": functools.partial(
-                langfuse_trace_search, ad, "photosynthesis"
-            ),
-            "dashboard_timeseries_1h": functools.partial(langfuse_timeseries_1h, ad),
-            "dashboard_by_model": functools.partial(ad.analytics_by_model, timeout_secs=45.0),
-            "filter_errors": functools.partial(langfuse_obs_query, ad, {"level": "ERROR"}),
-            "filter_model": functools.partial(
-                langfuse_obs_query,
-                ad,
-                {
-                    "filter": json.dumps(
-                        [
-                            {
-                                "type": "string",
-                                "column": "providedModelName",
-                                "operator": "=",
-                                "value": top_model,
-                            }
-                        ]
-                    )
-                },
-            ),
-            "filter_high_latency_2s": functools.partial(
-                langfuse_obs_query,
-                ad,
-                {
-                    "filter": json.dumps(
-                        [{"type": "number", "column": "latency", "operator": ">", "value": 2.0}]
-                    )
-                },
-            ),
-            "filter_user_u42": functools.partial(
-                langfuse_obs_query, ad, {"isRootObservation": "true", "userId": "u-42"}
-            ),
-            "list_traces_unfiltered": functools.partial(ad.list_traces, limit=50),
-            "trace_detail_30_spans": functools.partial(ad.get_trace, trace_ids[0]),
-        }
-        return ep_fns, functools.partial(langfuse_deep_pagination, ad, pages=10, limit=50)
-
-    if isinstance(ad, PhoenixAdapter):
-        ep_fns = {
-            "dashboard_by_model": functools.partial(ad.analytics_by_model, timeout_secs=60.0),
-            "list_traces_unfiltered": functools.partial(ad.list_traces, limit=50),
-            "trace_detail_30_spans": functools.partial(ad.get_trace, trace_ids[0]),
-        }
-        return ep_fns, None
-
-    raise ValueError(f"unsupported adapter: {type(ad).__name__}")
+    if not trace_ids:
+        raise ValueError("trace_ids must be non-empty")
+    return ad.extended_endpoint_runners(top_model, trace_ids)
 
 
 def run_concurrency_test(
@@ -654,6 +223,7 @@ def run_tool(
     conc_workers: int = 4,
     conc_secs: float = 15.0,
 ) -> dict[str, Any]:
+    spec = get_tool_spec(tool)
     snap_dir = snapshots_dir / f"{tool}-default"
     snap_meta = json.loads((snap_dir / "snapshot.json").read_text())
     window_end = datetime.fromisoformat(snap_meta["snapshot_end_utc"].replace("Z", "+00:00"))
@@ -689,14 +259,14 @@ def run_tool(
     }
 
     try:
-        top_model = "claude-sonnet-4" if tool == "phoenix" else detect_top_model(ad)
+        top_model = spec.default_top_model_override or detect_top_model(ad)
         result["top_model"] = top_model
         print(f"[{tool}] top_model={top_model}", flush=True)
 
         print(f"[{tool}] --- Search Matrix ({len(SEARCH_MATRIX)} queries) ---", flush=True)
-        s_timeout = 120.0 if tool == "phoenix" else 45.0
-        s_warm = 2 if tool == "phoenix" else 5
-        s_budget = 130.0 if tool == "phoenix" else 25.0
+        s_timeout = spec.extended_search_timeout_secs
+        s_warm = spec.extended_search_warm_iters
+        s_budget = spec.extended_search_budget_secs
         for key, term, desc in SEARCH_MATRIX:
             m = measure_endpoint(
                 functools.partial(ad.search_spans, term, limit=limit, timeout_secs=s_timeout),
@@ -761,21 +331,24 @@ def run_tool(
     return result
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         description="Extended 1M-span search matrix, UI endpoints, and concurrent load suite."
     )
-    ap.add_argument("--tools", default="cetra,laminar,langfuse")
+    ap.add_argument("--tools", default=",".join(BENCHMARK_TOOLS))
     ap.add_argument("--out", default=str(REPO_ROOT / "target/bench-results/extended-1m"))
     ap.add_argument("--snapshots-dir", default=str(REPO_ROOT / "target/bench-snapshots"))
     ap.add_argument("--limit", type=int, default=500)
     ap.add_argument("--conc-workers", type=int, default=4)
     ap.add_argument("--conc-secs", type=float, default=15.0)
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
+    tools = [x.strip() for x in args.tools.split(",") if x.strip()]
+    for t in tools:
+        get_tool_spec(t)
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
     snapshots_dir = Path(args.snapshots_dir).expanduser().resolve()
-    for t in [x.strip() for x in args.tools.split(",") if x.strip()]:
+    for t in tools:
         run_tool(
             t,
             out_dir,

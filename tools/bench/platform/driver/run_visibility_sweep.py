@@ -24,7 +24,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from adapters import ToolAdapter, make_adapter
+from adapters import BENCHMARK_TOOLS, ToolAdapter, make_adapter
 from metrics import GenRunner, MemorySampler, wait_trace_visible
 from target import LocalTarget
 
@@ -287,15 +287,15 @@ def run_tool_sweep(
     return {"tool": tool, "points": points}
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         description="2-minute equal-rate visibility-lag sweep across ingest rates."
     )
     p.add_argument(
         "--tools",
         nargs="+",
-        default=["cetra", "phoenix", "laminar", "langfuse"],
-        choices=["cetra", "langfuse", "laminar", "phoenix"],
+        default=list(BENCHMARK_TOOLS),
+        choices=list(BENCHMARK_TOOLS),
     )
     p.add_argument(
         "--rates",
@@ -317,7 +317,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--gen-bin", type=Path, default=None)
     p.add_argument("--probe-bin", type=Path, default=None)
     p.add_argument("--out-dir", type=Path, default=None)
-    return p.parse_args()
+    return p.parse_args(argv)
 
 
 def main() -> None:

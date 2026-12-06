@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from adapters import ToolAdapter, make_adapter
+from adapters import BENCHMARK_TOOLS, ToolAdapter, get_tool_spec, make_adapter
 from metrics import (
     GenRunner,
     MemorySampler,
@@ -39,13 +39,6 @@ DEFAULT_CORPUS = (
     if os.environ.get("CETRA_BENCH_CORPUS")
     else REPO_ROOT / "target" / "bench-corpus" / "oasst2-ready-messages.jsonl.gz"
 )
-
-CANDIDATE_RATES: dict[str, list[int]] = {
-    "cetra": [43000, 42000, 40000, 38000, 36000, 32000],
-    "langfuse": [1500, 1250, 1000, 750],
-    "laminar": [850, 750, 500, 250],
-    "phoenix": [200, 150, 100, 50],
-}
 
 HOLD_SECS = 600
 PRELOAD_SPANS = 50_000
@@ -185,6 +178,7 @@ def run_tool(
     corpus: Path,
     gen_bin: Path,
 ) -> None:
+    candidate_rates = get_tool_spec(tool).truemax_candidate_rates
     target = LocalTarget()
     adapter = make_adapter(tool, target, REPO_ROOT, profile="default")
     gen_fast = GenRunner(binary=gen_bin, corpus=corpus, seed=42, pool_batches=512)
@@ -212,7 +206,7 @@ def run_tool(
             trials: list[dict[str, Any]] = []
             offset = 10 + (run_idx - 1) * 50_000_000
             if winning_rate is None:
-                for cand in CANDIDATE_RATES[tool]:
+                for cand in candidate_rates:
                     if trials:
                         adapter.reset()
                         adapter.start()
@@ -242,7 +236,7 @@ def run_tool(
                         break
                     failed_probes.append({"run": run_idx, **tr})
                 if winning_rate is None:
-                    winning_rate = CANDIDATE_RATES[tool][-1]
+                    winning_rate = candidate_rates[-1]
                     print(
                         f"[{tool}] WARNING: no candidate passed 600s; "
                         f"falling back to {winning_rate}/s",
@@ -387,11 +381,11 @@ def run_tool(
         )
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         description="3x repeated 600s sustained ingest ceiling + 50k core suite."
     )
-    ap.add_argument("--tools", default="cetra,langfuse,laminar,phoenix")
+    ap.add_argument("--tools", default=",".join(BENCHMARK_TOOLS))
     ap.add_argument("--runs", type=int, default=3)
     ap.add_argument("--out", default=str(REPO_ROOT / "target/bench-results/equal-truemax-600s"))
     ap.add_argument(
@@ -399,13 +393,16 @@ def main() -> int:
         default=str(DEFAULT_CORPUS),
     )
     ap.add_argument("--gen-bin", default=str(GEN_BIN))
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
+
+    tools = [x.strip() for x in args.tools.split(",") if x.strip()]
+    for tool in tools:
+        get_tool_spec(tool)
 
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
     corpus = Path(args.corpus).expanduser().resolve()
     gen_bin = Path(args.gen_bin).expanduser().resolve()
-    tools = [x.strip() for x in args.tools.split(",") if x.strip()]
 
     for tool in tools:
         run_tool(
