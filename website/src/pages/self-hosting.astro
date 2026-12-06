@@ -5,7 +5,7 @@ import Card from "../marketing/components/Card.astro";
 import CopyCommand from "../marketing/components/CopyCommand.astro";
 import Section from "../marketing/components/Section.astro";
 import SectionHeading from "../marketing/components/SectionHeading.astro";
-import { findResult, formatEntry, lead, loadBenchmarks } from "../marketing/data/benchmarks.mjs";
+import { findResult, formatEntry, loadBenchmarks } from "../marketing/data/benchmarks.mjs";
 import { formatMoney, PLANS, SELF_HOSTED } from "../marketing/data/pricing.mjs";
 import ClosingCta from "../marketing/home/ClosingCta.astro";
 import MarketingLayout from "../marketing/layouts/MarketingLayout.astro";
@@ -15,8 +15,6 @@ import { INSTALL_COMMANDS, signupUrl } from "../marketing/site";
 const benchmarks = loadBenchmarks();
 const ingestResult = findResult(benchmarks, "ingest-rate");
 const ingestRate = formatEntry(ingestResult.values.cetra, ingestResult.unit);
-const ingestLead = lead(ingestResult);
-const ingestRatio = ingestLead ? Math.floor(ingestLead.ratio) : 0;
 const idleRam = formatEntry(findResult(benchmarks, "idle-memory").values.cetra, "MiB");
 const diskSize = formatEntry(findResult(benchmarks, "disk").values.cetra, "MiB");
 
@@ -115,7 +113,7 @@ const jsonLd = [
         </div>
         <ul class="hero-proof" role="list">
           <li><strong>{idleRam}</strong> idle RAM</li>
-          <li><strong>{ingestRate}</strong> sustained ingest ({ingestRatio}× faster)</li>
+          <li><strong>{ingestRate}</strong> sustained ingest</li>
           <li><strong>{diskSize}</strong> per 1M spans</li>
           <li><strong>MIT</strong> core · offline Enterprise keys</li>
         </ul>
