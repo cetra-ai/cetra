@@ -549,6 +549,14 @@ const jsonLd = [
       <div class="actions">
         <Button href={b.reproduce} variant="secondary" external>Browse tools/bench on GitHub</Button>
       </div>
+
+      <p class="muted compare-links">
+        Detailed comparisons:{" "}
+        <a href="/compare/langfuse/">cetra vs Langfuse</a> ·{" "}
+        <a href="/compare/laminar/">cetra vs Laminar</a> ·{" "}
+        <a href="/compare/phoenix/">cetra vs Arize Phoenix</a> ·{" "}
+        <a href="/compare/">all 9 comparisons</a>
+      </p>
     </Section>
   </div>
   <ClosingCta ref="benchmarks-bottom" />
@@ -883,6 +891,13 @@ const jsonLd = [
     flex-wrap: wrap;
     gap: var(--space-3);
     margin-top: var(--space-5);
+  }
+  .compare-links {
+    margin-top: var(--space-4);
+    font-size: var(--text-sm);
+  }
+  .compare-links a {
+    white-space: nowrap;
   }
   @media (max-width: 1120px) {
     .shock-grid {

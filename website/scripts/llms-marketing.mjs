@@ -9,6 +9,8 @@ import {
   lead,
   loadBenchmarks,
 } from "../src/marketing/data/benchmarks.mjs";
+import { COMPETITORS, loadProduct } from "../src/marketing/data/compare.mjs";
+import { editorialFor } from "../src/marketing/data/compare-editorial.mjs";
 import { loadIntegrations, MIGRATING_GROUP } from "../src/marketing/data/integrations.mjs";
 import {
   formatMoney,
@@ -38,11 +40,19 @@ function cetraResult(benchmarks, id) {
 
 /**
  * Builds the concise index section appended to dist/llms.txt (links + key facts).
- * @param {{ benchmarks: any, plans: any[], teamsAddon: any, selfHosted: any, overagePer100k: number, integrationCount: number }} data
+ * @param {{ benchmarks: any, plans: any[], teamsAddon: any, selfHosted: any, overagePer100k: number, integrationCount: number, comparisons?: readonly { slug: string, name: string, hubSummary: string }[] }} data
  * @returns {string}
  */
 export function buildLlmsIndexBlock(data) {
-  const { benchmarks, plans, teamsAddon, selfHosted, overagePer100k, integrationCount } = data;
+  const {
+    benchmarks,
+    plans,
+    teamsAddon,
+    selfHosted,
+    overagePer100k,
+    integrationCount,
+    comparisons = [],
+  } = data;
   const free = plans.find((p) => p.id === "free") ?? plans[0];
   const starter = plans.find((p) => p.id === "starter") ?? plans[1];
   const pro = plans.find((p) => p.id === "pro") ?? plans[2];
@@ -65,17 +75,38 @@ export function buildLlmsIndexBlock(data) {
     `- [Contact](${SITE_URL}/contact/): Self-hosted commercial licences, cetra Cloud Enterprise, volume pricing, security reviews and DPAs (or email hello@cetra.sh).`,
   ];
 
+  if (comparisons.length > 0) {
+    const names =
+      comparisons.length > 1
+        ? `${comparisons
+            .slice(0, -1)
+            .map((c) => c.name)
+            .join(", ")} and ${comparisons[comparisons.length - 1].name}`
+        : comparisons[0].name;
+    lines.push(
+      `- [Compare](${SITE_URL}/compare/): Head-to-head comparisons of cetra against ${names} (architecture, benchmarks, pricing and capabilities).`,
+    );
+  }
+
   return lines.join("\n");
 }
 
 /**
  * Builds the detailed Markdown section appended to dist/llms-full.txt (full pricing table,
  * headline benchmark medians with date/machine/reproduce URL, self-hosting & security facts).
- * @param {{ benchmarks: any, plans: any[], teamsAddon: any, selfHosted: any, overagePer100k: number, integrationCount: number }} data
+ * @param {{ benchmarks: any, plans: any[], teamsAddon: any, selfHosted: any, overagePer100k: number, integrationCount: number, comparisons?: readonly { slug: string, name: string, hubSummary: string }[] }} data
  * @returns {string}
  */
 export function buildLlmsFullBlock(data) {
-  const { benchmarks, plans, teamsAddon, selfHosted, overagePer100k, integrationCount } = data;
+  const {
+    benchmarks,
+    plans,
+    teamsAddon,
+    selfHosted,
+    overagePer100k,
+    integrationCount,
+    comparisons = [],
+  } = data;
   const products = benchmarks.products ?? [];
   const headlineResults = (benchmarks.headline ?? []).map((id) => findResult(benchmarks, id));
 
@@ -145,6 +176,17 @@ export function buildLlmsFullBlock(data) {
     "- Standard OTLP ingestion (`HTTP /v1/traces` on port 4318 and `gRPC` on port 4317) works with any OpenTelemetry SDK or collector.",
   ];
 
+  if (comparisons.length > 0) {
+    lines.push(
+      "",
+      `### Comparisons (${SITE_URL}/compare/)`,
+      "",
+      ...comparisons.map(
+        (c) => `- [cetra vs ${c.name}](${SITE_URL}/compare/${c.slug}/): ${c.hubSummary}`,
+      ),
+    );
+  }
+
   return lines.join("\n");
 }
 
@@ -184,6 +226,11 @@ export function main(distDir = DIST) {
     selfHosted: SELF_HOSTED,
     overagePer100k: OVERAGE_PER_100K,
     integrationCount: loadIntegrations().filter((i) => i.group !== MIGRATING_GROUP).length,
+    comparisons: COMPETITORS.map((slug) => ({
+      slug,
+      name: loadProduct(slug).name,
+      hubSummary: editorialFor(slug).hubSummary,
+    })),
   };
 
   const indexContent = readFileSync(indexPath, "utf8");

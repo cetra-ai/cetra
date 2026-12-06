@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { findResult, formatEntry, loadBenchmarks } from "../src/marketing/data/benchmarks.mjs";
-import { textProblems } from "../src/marketing/data/compare.mjs";
+import { COMPETITORS, loadProduct, textProblems } from "../src/marketing/data/compare.mjs";
+import { editorialFor } from "../src/marketing/data/compare-editorial.mjs";
 import { loadIntegrations, MIGRATING_GROUP } from "../src/marketing/data/integrations.mjs";
 import {
   OVERAGE_PER_100K,
@@ -28,6 +29,11 @@ function liveData() {
     selfHosted: SELF_HOSTED,
     overagePer100k: OVERAGE_PER_100K,
     integrationCount: loadIntegrations().filter((i) => i.group !== MIGRATING_GROUP).length,
+    comparisons: COMPETITORS.map((slug) => ({
+      slug,
+      name: loadProduct(slug).name,
+      hubSummary: editorialFor(slug).hubSummary,
+    })),
   };
 }
 
@@ -64,12 +70,16 @@ describe("buildLlmsIndexBlock", () => {
       "/self-hosting/",
       "/security/",
       "/integrations/",
+      "/compare/",
       "/contact/",
     ]) {
       assert.match(block, new RegExp(route));
     }
     assert.equal(data.integrationCount, 80);
     assert.match(block, /\b80 integrations\b/);
+    for (const c of data.comparisons) {
+      assert.ok(block.includes(c.name), `missing competitor name ${c.name}`);
+    }
   });
 
   it("has zero banned marketing words and keeps cetra lowercase", () => {
@@ -126,6 +136,18 @@ describe("buildLlmsFullBlock", () => {
     }
   });
 
+  it("includes all 9 competitor comparison entries", () => {
+    assert.ok(block.includes("### Comparisons (https://cetra.sh/compare/)"));
+    for (const slug of COMPETITORS) {
+      const product = loadProduct(slug);
+      assert.ok(
+        block.includes(`https://cetra.sh/compare/${slug}/`),
+        `missing https://cetra.sh/compare/${slug}/`,
+      );
+      assert.ok(block.includes(`cetra vs ${product.name}`), `missing cetra vs ${product.name}`);
+    }
+  });
+
   it("has zero banned marketing words and keeps cetra lowercase", () => {
     assert.deepEqual(textProblems("llms-full", block), []);
   });
@@ -158,6 +180,10 @@ describe("main", () => {
 
       assert.ok(indexOut.includes(MARKER));
       assert.ok(fullOut.includes(MARKER));
+      assert.ok(indexOut.includes("https://cetra.sh/compare/"));
+      for (const slug of COMPETITORS) {
+        assert.ok(fullOut.includes(`https://cetra.sh/compare/${slug}/`));
+      }
       assert.equal(smallOut, smallInitial);
 
       // Re-running is idempotent.
