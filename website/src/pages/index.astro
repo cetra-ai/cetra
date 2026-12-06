@@ -1,5 +1,6 @@
 ---
 import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { findResult, formatEntry, loadBenchmarks } from "../marketing/data/benchmarks.mjs";
 import { homeFaqItems } from "../marketing/data/faq.mjs";
 import { PLANS } from "../marketing/data/pricing.mjs";
@@ -33,7 +34,7 @@ const jsonLd = [
   faqPageSchema(homeFaqItems(b)),
 ];
 const externalDemoUrl = import.meta.env.PUBLIC_DEMO_URL || null;
-const preloadPath = new URL("../generated/demo-preload.json", import.meta.url);
+const preloadPath = resolve(process.cwd(), "src/generated/demo-preload.json");
 const demoPreload: { scripts: string[]; styles: string[] } =
   !externalDemoUrl && existsSync(preloadPath)
     ? (JSON.parse(readFileSync(preloadPath, "utf8")) as { scripts: string[]; styles: string[] })
