@@ -1,6 +1,7 @@
 import { type HttpHandler, HttpResponse, http } from "msw";
 import type { Schema } from "@/api/types";
 import { type Dataset, percentile, rfc3339, visibleTraces } from "@/mocks/generated/dataset";
+import { POLICY_SCORE_DEFINITION_ID, STORY_SCORE_DEFINITIONS } from "@/mocks/generated/scores";
 import { STEP_HOURS } from "@/mocks/generated/story-coding";
 import { ERROR_BURST_MS, SSO_QUESTIONS, SUPPORT_SESSION } from "@/mocks/generated/story-support";
 import alertRulesFixture from "../../../../fixtures/api/static/alert-rules.json";
@@ -709,8 +710,7 @@ const MEMBER_ID = "01900000-0000-7000-8000-000000000100";
 /** The generated definitions the queues reuse (`SCORE_DEFINITIONS` in handlers.ts): correctness and tone for Support answers and Call review. */
 const CORRECTNESS_ID = "01900000-0000-7000-8000-000000000611";
 const TONE_ID = "01900000-0000-7000-8000-000000000615";
-const POLICY_ID = "01900000-0000-7000-8000-000000570607";
-const DEFINED_AT = "2026-01-01T09:00:00.000000000Z";
+const POLICY_ID = POLICY_SCORE_DEFINITION_ID;
 const LEASE_MS = 5 * MINUTE_MS;
 
 type StoryQueue = {
@@ -730,128 +730,7 @@ type StoryQueue = {
   sessionId?: string;
 };
 
-export const STORY_SCORE_DEFINITIONS: Schema<"ScoreDefinition">[] = [
-  {
-    id: "01900000-0000-7000-8000-000000570601",
-    name: "tests_pass",
-    data_type: "boolean",
-    categories: [],
-    description: "Whether the tests pass after the patch.",
-    direction: "higher",
-    created_at: DEFINED_AT,
-    updated_at: DEFINED_AT,
-  },
-  {
-    id: "01900000-0000-7000-8000-000000570602",
-    name: "verdict",
-    data_type: "categorical",
-    categories: [{ label: "approve" }, { label: "request changes" }, { label: "reject" }],
-    description: "Your review of the patch.",
-    direction: "none",
-    created_at: DEFINED_AT,
-    updated_at: DEFINED_AT,
-  },
-  {
-    id: "01900000-0000-7000-8000-000000570603",
-    name: "resolved",
-    data_type: "boolean",
-    categories: [],
-    description: "Whether the caller's request was handled.",
-    direction: "higher",
-    created_at: DEFINED_AT,
-    updated_at: DEFINED_AT,
-  },
-  {
-    id: "01900000-0000-7000-8000-000000570605",
-    name: "schema_valid",
-    data_type: "boolean",
-    categories: [],
-    description: "Whether the extracted invoice passes the schema check.",
-    direction: "higher",
-    created_at: DEFINED_AT,
-    updated_at: DEFINED_AT,
-  },
-  {
-    id: "01900000-0000-7000-8000-000000570606",
-    name: "fields_correct",
-    data_type: "categorical",
-    categories: [{ label: "all" }, { label: "some" }, { label: "none" }],
-    description: "How many fields match the invoice.",
-    direction: "none",
-    created_at: DEFINED_AT,
-    updated_at: DEFINED_AT,
-  },
-  {
-    id: POLICY_ID,
-    name: "policy",
-    data_type: "boolean",
-    categories: [],
-    description: "Whether the answer follows the support policy.",
-    direction: "higher",
-    created_at: DEFINED_AT,
-    updated_at: DEFINED_AT,
-  },
-  {
-    id: "01900000-0000-7000-8000-000000570608",
-    name: "total",
-    data_type: "boolean",
-    categories: [],
-    description: "Whether the extracted total matches the invoice.",
-    direction: "higher",
-    created_at: DEFINED_AT,
-    updated_at: DEFINED_AT,
-  },
-  {
-    id: "01900000-0000-7000-8000-000000570609",
-    name: "vat_number",
-    data_type: "boolean",
-    categories: [],
-    description: "Whether the extracted VAT number matches the invoice.",
-    direction: "higher",
-    created_at: DEFINED_AT,
-    updated_at: DEFINED_AT,
-  },
-  {
-    id: "01900000-0000-7000-8000-000000570610",
-    name: "vendor",
-    data_type: "boolean",
-    categories: [],
-    description: "Whether the extracted vendor matches the invoice.",
-    direction: "higher",
-    created_at: DEFINED_AT,
-    updated_at: DEFINED_AT,
-  },
-  {
-    id: "01900000-0000-7000-8000-000000570611",
-    name: "date",
-    data_type: "boolean",
-    categories: [],
-    description: "Whether the extracted date matches the invoice.",
-    direction: "higher",
-    created_at: DEFINED_AT,
-    updated_at: DEFINED_AT,
-  },
-  {
-    id: "01900000-0000-7000-8000-000000570612",
-    name: "token_budget",
-    data_type: "boolean",
-    categories: [],
-    description: "Whether the call stays within its input token budget.",
-    direction: "higher",
-    created_at: DEFINED_AT,
-    updated_at: DEFINED_AT,
-  },
-  {
-    id: "01900000-0000-7000-8000-000000570613",
-    name: "latency_budget",
-    data_type: "boolean",
-    categories: [],
-    description: "Whether the voice turn answers within its latency budget.",
-    direction: "higher",
-    created_at: DEFINED_AT,
-    updated_at: DEFINED_AT,
-  },
-];
+export { STORY_SCORE_DEFINITIONS };
 
 export const STORY_QUEUES: readonly StoryQueue[] = [
   {

@@ -6,7 +6,7 @@ import {
   useMatch,
   useRouterState,
 } from "@tanstack/react-router";
-import { Activity, useEffect, useRef } from "react";
+import { Activity, lazy, Suspense, useEffect, useRef } from "react";
 import { $api } from "@/api/client";
 import { problemOf } from "@/api/problem";
 import { projectRef } from "@/api/project-ref";
@@ -14,11 +14,12 @@ import { projectInit, projectQuery, traceDetailQuery } from "@/api/queries";
 import { datasetQuery } from "@/api/queries-datasets";
 import { evaluatorQuery } from "@/api/queries-evaluation";
 import { experimentQuery } from "@/api/queries-experiments";
-import { AssistantPanel } from "@/components/assistant/assistant-panel";
-import { AssistantWindow } from "@/components/assistant/assistant-window";
 import { openTraceId } from "@/components/command/recent-traces";
 import { useShortcut } from "@/components/command/use-shortcut";
-import { DashboardView } from "@/components/dashboard/dashboard-view";
+import {
+  getLoadedDashboardView,
+  LazyDashboardView,
+} from "@/components/dashboard/lazy-dashboard-view";
 import { ScoreDefinitionsProvider } from "@/components/score-badge";
 import { isProjectSettingsPath } from "@/components/settings/settings-nav";
 import { SettingsSidebar } from "@/components/settings/settings-sidebar";
@@ -46,6 +47,15 @@ export const Route = createFileRoute("/$org/$project")({
   },
   component: ProjectLayout,
 });
+
+const LazyAssistantPanel = lazy(() =>
+  import("@/components/assistant/assistant-panel").then((mod) => ({ default: mod.AssistantPanel })),
+);
+const LazyAssistantWindow = lazy(() =>
+  import("@/components/assistant/assistant-window").then((mod) => ({
+    default: mod.AssistantWindow,
+  })),
+);
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -134,14 +144,26 @@ function KeptDashboard() {
     return null;
   }
   const { search, dashboardId } = kept.current;
+  const LoadedDashboard = getLoadedDashboardView();
   return (
     <Activity mode={match ? "visible" : "hidden"}>
-      <DashboardView
-        key={`${org}/${project}/${dashboardId ?? "overview"}`}
-        search={search}
-        dashboardId={dashboardId}
-        active={match !== undefined}
-      />
+      {LoadedDashboard ? (
+        <LoadedDashboard
+          key={`${org}/${project}/${dashboardId ?? "overview"}`}
+          search={search}
+          dashboardId={dashboardId}
+          active={match !== undefined}
+        />
+      ) : (
+        <Suspense fallback={null}>
+          <LazyDashboardView
+            key={`${org}/${project}/${dashboardId ?? "overview"}`}
+            search={search}
+            dashboardId={dashboardId}
+            active={match !== undefined}
+          />
+        </Suspense>
+      )}
     </Activity>
   );
 }
@@ -220,14 +242,18 @@ function ProjectLayout() {
           >
             <SheetContent side="right" showCloseButton={false} className="w-full sm:max-w-none">
               <SheetTitle className="sr-only">Assistant</SheetTitle>
-              <AssistantPanel key={ref} layout="sheet" />
+              <Suspense fallback={null}>
+                <LazyAssistantPanel key={ref} layout="sheet" />
+              </Suspense>
             </SheetContent>
           </Sheet>
         ) : null}
         {floating ? (
-          <AssistantWindow>
-            <AssistantPanel key={ref} layout="floating" />
-          </AssistantWindow>
+          <Suspense fallback={null}>
+            <LazyAssistantWindow>
+              <LazyAssistantPanel key={ref} layout="floating" />
+            </LazyAssistantWindow>
+          </Suspense>
         ) : null}
       </ScoreDefinitionsProvider>
     </ProjectProvider>
