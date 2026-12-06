@@ -9,7 +9,7 @@ ogTagline: "40,281 spans/s ingest, 13.5 ms 1M-span search, 870 MiB disk and 86.7
 
 LLM traces do not behave like HTTP access logs. A single agent turn carries multi-kilobyte message arrays, tool schemas, reasoning traces, and repeated system prompts across dozens of spans. When an observability stack accepts spans over OTLP, buffers them through queues, writes them into ClickHouse or PostgreSQL, and updates a full-text index, ingest backpressure and search latency show up fast once you cross a few hundred spans per second or a million stored spans.
 
-We ran a reproducible head-to-head benchmark on **2 December 2026** comparing [cetra](/benchmarks/) against [Langfuse](/compare/langfuse/), [Laminar](/compare/laminar/), and [Arize Phoenix](/compare/phoenix/) on the same 6-core machine and the same 1 million spans. Every configuration, harness script, and raw measurement lives in `tools/bench` on GitHub so you can inspect the methodology or rerun the suite yourself.
+We ran a reproducible head-to-head benchmark on **2 December 2026** comparing [cetra](/benchmarks/) against [Langfuse](/compare/langfuse/), [Laminar](/compare/laminar/), and [Arize Phoenix](/compare/phoenix/) on the same 6-core machine and the same 1 million spans. Every configuration, harness script, and raw measurement lives in [`tools/bench/platform`](https://github.com/cetra-ai/cetra/tree/main/tools/bench/platform) on GitHub so you can inspect the methodology or rerun the suite yourself.
 
 ## Testbed, corpus, and pass criteria
 
@@ -86,7 +86,7 @@ Separating hot analytical columns, content-addressed payload packs, and SQLite m
 | Cold start (empty) | `2.8 s` | `43.7 s` | `33.8 s` | `27.1 s` |
 | Restart with 1M spans | `0.5 s` (`0.48 s`) | `47.3 s` | `49.5 s` | `31.9 s` |
 
-On settled disk, `cetra` uses `869.8 MiB` total (`864.3 MiB` compressed columnar objects with embedded UTF-8 byte-trigram posting indexes and bloom filters, `3.3 MiB` `catalog.db`, `2.2 MiB` `meta.db`, `0.0 MiB` WAL). By comparison, Langfuse settles at `10,965.3 MiB` (`7,675.1 MiB` MinIO blobs + `3,161.2 MiB` ClickHouse data + `84.4 MiB` ClickHouse logs + `45.1 MiB` Postgres + `0.2 MiB` Redis), and Laminar settles at `24,541.9 MiB` (`17,500.0 MiB` Quickwit index + `3,535.8 MiB` Valkey dump + `3,110.6 MiB` ClickHouse data + `329.5 MiB` ClickHouse logs + `66.2 MiB` Postgres). See [how cetra's storage engine works](/docs/concepts/how-cetra-works/) for why those numbers diverge.
+On settled disk, `cetra` uses `869.8 MiB` total (`864.3 MiB` compressed columnar objects with embedded UTF-8 byte-trigram posting indexes and bloom filters, `3.3 MiB` `catalog.db`, `2.2 MiB` `meta.db`, `0.0 MiB` WAL). By comparison, Langfuse settles at `10,965.3 MiB` (`7,675.1 MiB` MinIO blobs + `3,161.2 MiB` ClickHouse data + `84.4 MiB` ClickHouse logs + `45.1 MiB` Postgres + `0.2 MiB` Redis), and Laminar settles at `24,541.9 MiB` (`17,500.0 MiB` Quickwit index + `3,535.8 MiB` Valkey dump + `3,110.6 MiB` ClickHouse data + `329.5 MiB` ClickHouse logs + `66.2 MiB` Postgres). See [replacing seven containers with one Rust binary](/blog/replacing-seven-containers-with-one-rust-binary/) and [how cetra's storage engine works](/docs/concepts/how-cetra-works/) for why those numbers diverge.
 
 ## Where other tools led and honest caveats
 
@@ -94,7 +94,7 @@ Benchmarks that omit inconvenient runs are useless for engineering decisions. Th
 
 1. **Lower peak memory at low ingest rates:** During its `600 s` hold at `150 spans/s`, Phoenix peaked at `723 MiB` RAM (and `885 MiB` during the 4-user concurrency test at `1.03 req/s` with `4` search errors/run). `cetra` reached `5.3 GiB` peak RSS during its `40,281 spans/s` hold and `1.1 GiB` during 4-user concurrency at `179 req/s`. If you run tiny volumes on a memory-constrained box, tune `cetra`'s memtable and query budgets rather than leaving the `8 GiB` server defaults.
 2. **Variance near the `42,000 spans/s` ceiling:** Two of three `600 s` runs for `cetra` passed at `40,281` and `40,753 spans/s` with zero errors, while the second run achieved `39,497 spans/s` (`94.0%`, just under the `95%` pass threshold, with zero errors). A `600 s` hold at the `40,000 spans/s` target passed cleanly (`38,879 spans/s`, `97.2%`, zero errors, `56.4 ms` visibility).
-3. **User-ID filter matches:** On the `filter-user` test over `1M` spans, Langfuse returned in `20.1 ms` with `0` matches, whereas `cetra` took `77.2 ms` and returned the `7` matching traces.
+3. **User-ID filter matches:** `cetra-bench-gen` emits standard OpenTelemetry `enduser.id` on every trace. On the `filter-user` test over `1M` spans, neither Langfuse (`20.1 ms`, `0` matches) nor Laminar (`277.3 ms`, `0` matches) promoted `enduser.id` into their top-level user column over default OTLP ingest, whereas `cetra` returned all `7` matching traces in `77.2 ms`.
 
 ## Reproduce every number
 
