@@ -104,8 +104,9 @@ async function main(): Promise<void> {
   installEmbedBridge(router);
 
   if (canHydrate) {
-    // Ensure the router's matched state is synchronously ready before hydrateRoot so the first
-    // client render matches the pre-rendered SSR HTML with zero flicker or mismatch.
+    // Match SSR's `<Matches>` structure (no client-only outer `<Suspense>`) so `hydrateRoot`
+    // attaches directly onto the pre-rendered DOM with zero React #418 mismatch or repaint.
+    router.ssr = { manifest: undefined };
     await router.load();
     hydrateRoot(root, <EmbedTraceApp queryClient={queryClient} router={router} />);
   } else {

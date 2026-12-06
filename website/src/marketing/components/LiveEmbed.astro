@@ -236,7 +236,7 @@ const styleVars = [
     width: 100%;
     border: 1px solid var(--line-strong);
     border-radius: var(--radius-lg);
-    background: oklch(0.176 0.014 258.4);
+    background: oklch(0.162 0.006 250);
     box-shadow:
       var(--shadow-panel),
       0 0 0 1px rgb(45 212 191 / 0.06);
@@ -341,7 +341,7 @@ const styleVars = [
     position: relative;
     width: 100%;
     height: var(--embed-height, 560px);
-    background: oklch(0.176 0.014 258.4);
+    background: oklch(0.162 0.006 250);
   }
   .embed-loader {
     position: absolute;
@@ -419,7 +419,7 @@ const styleVars = [
     width: 100%;
     height: 100%;
     border: 0;
-    background: oklch(0.176 0.014 258.4);
+    background: oklch(0.162 0.006 250);
     opacity: 0;
     visibility: hidden;
     pointer-events: none;
@@ -598,15 +598,19 @@ const styleVars = [
     }
   }
   @media (min-width: 768px) {
-    /* Pre-rendered SSR trace embeds paint crisp real DOM immediately on desktop: skip the blurred
-       poster and pulsing dot so there is no poster-to-live flash (fallback still shows poster). */
+    /* Pre-rendered SSR trace embeds paint crisp real DOM immediately on desktop: show the iframe
+       from frame 0 with matching obsidian background and skip the blurred poster/loader. */
     .live-embed[data-embed-lite="trace"][data-embed-eager="true"]:not([data-embed-fallback="true"])
       .embed-poster,
     .live-embed[data-embed-lite="trace"][data-embed-eager="true"]:not([data-embed-fallback="true"])
       .embed-loader {
       display: none;
     }
-    .live-embed[data-embed-lite="trace"][data-embed-eager="true"] .embed-iframe {
+    .live-embed[data-embed-lite="trace"][data-embed-eager="true"]:not([data-embed-fallback="true"])
+      .embed-iframe {
+      opacity: 1;
+      visibility: visible;
+      pointer-events: auto;
       transition: none;
     }
   }
