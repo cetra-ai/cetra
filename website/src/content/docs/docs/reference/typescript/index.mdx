@@ -79,7 +79,7 @@ Validation rules:
 
 ## What is never logged
 
-SDK logs and warnings never contain payload content (prompts, completions, attribute values), API keys, or email addresses — only IDs, sizes, and counts. API keys are excluded from errors and serialized config.
+SDK logs and warnings never contain payload content (prompts, completions, attribute values), API keys, or email addresses. They record only IDs, sizes, and counts. API keys are excluded from errors and serialized config.
 
 ## User agent
 

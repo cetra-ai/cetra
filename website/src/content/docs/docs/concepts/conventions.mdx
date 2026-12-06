@@ -3,7 +3,7 @@ title: OpenTelemetry and semantic conventions
 description: How cetra detects and normalizes nine LLM telemetry conventions into one consistent span schema, and which convention wins on overlap.
 ---
 
-LLM libraries all emit OpenTelemetry spans but disagree on attribute names (`gen_ai.usage.input_tokens`, `llm.token_count.prompt`, `ai.usage.promptTokens`). cetra detects the conventions on every incoming span at ingest and normalizes them into one canonical schema — messages, tool calls, model, provider, tokens, cost, session, and user — so the UI, filters, dashboards, evaluators, and SQL behave identically regardless of which library instrumented your app.
+LLM libraries all emit OpenTelemetry spans but disagree on attribute names (`gen_ai.usage.input_tokens`, `llm.token_count.prompt`, `ai.usage.promptTokens`). cetra detects the conventions on every incoming span at ingest and normalizes them into one canonical schema (messages, tool calls, model, provider, tokens, cost, session, and user), so the UI, filters, dashboards, evaluators, and SQL behave identically regardless of which library instrumented your app.
 
 ## Example normalization
 

@@ -64,6 +64,6 @@ await model.invoke("What is the weather in Paris?");
 
 ## Next
 
-- [Inspecting traces](https://cetra.sh/docs/tracing/inspecting-traces/) — explore trace trees, timelines, and transcripts.
-- [Cost & tokens](https://cetra.sh/docs/tracing/cost-and-tokens/) — built-in model prices and custom overrides.
-- [Online evaluation & issues](https://cetra.sh/docs/evaluation/online-evaluation-and-issues/) — score production traces automatically.
+- [Inspecting traces](https://cetra.sh/docs/tracing/inspecting-traces/): explore trace trees, timelines, and transcripts.
+- [Cost & tokens](https://cetra.sh/docs/tracing/cost-and-tokens/): built-in model prices and custom overrides.
+- [Online evaluation & issues](https://cetra.sh/docs/evaluation/online-evaluation-and-issues/): score production traces automatically.

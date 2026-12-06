@@ -24,7 +24,7 @@ cetra agents setup copilot
 
 ## What you get
 
-- Each turn produces an `agent` root span (`invoke_agent`), `llm` spans (`chat`, priced at API-equivalent token rates — not Copilot's multiplier), and `tool` spans (`execute_tool`), tagged with `metadata.coding_agent = "copilot"`, session ID, and pseudonymous user ID (`enduser.pseudo.id`).
+- Each turn produces an `agent` root span (`invoke_agent`), `llm` spans (`chat`, priced at API-equivalent token rates rather than Copilot's multiplier), and `tool` spans (`execute_tool`), tagged with `metadata.coding_agent = "copilot"`, session ID, and pseudonymous user ID (`enduser.pseudo.id`).
 - VS Code Copilot Chat also includes `repository` and `branch` metadata (Copilot CLI does not).
 
 ## Self-hosted TLS requirement
@@ -38,10 +38,10 @@ cetra agents setup copilot --url https://otel.example.com
 
 ## Notes
 
-- `cetra agents setup` is not supported on Windows — set the environment variables and VS Code settings manually.
+- `cetra agents setup` is not supported on Windows. Set the environment variables and VS Code settings manually.
 
 ## Next
 
-- [Inspecting traces](/docs/tracing/inspecting-traces/) — explore trace trees, timelines, and transcripts.
-- [Sessions & users](/docs/tracing/sessions-and-users/) — browse turns by Copilot session.
-- [Dashboards](/docs/tracing/dashboards/) — use the Coding agents template.
+- [Inspecting traces](/docs/tracing/inspecting-traces/): explore trace trees, timelines, and transcripts.
+- [Sessions & users](/docs/tracing/sessions-and-users/): browse turns by Copilot session.
+- [Dashboards](/docs/tracing/dashboards/): use the Coding agents template.

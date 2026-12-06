@@ -6,7 +6,7 @@ description: How organizations, projects, traces, spans, sessions, users, scores
 import traceAnatomy from "../../../../assets/diagrams/trace-anatomy.svg?raw";
 import Diagram from "../../../../components/Diagram.astro";
 
-Every record in cetra belongs to a **project** inside an **organization**. Spans are the only telemetry primitive you send — cetra assembles traces, sessions, and user views from them automatically.
+Every record in cetra belongs to a **project** inside an **organization**. Spans are the only telemetry primitive you send; cetra assembles traces, sessions, and user views from them automatically.
 
 <Diagram
   svg={traceAnatomy}
@@ -16,10 +16,10 @@ Every record in cetra belongs to a **project** inside an **organization**. Spans
 
 ## Core entities
 
-- **Organization & Project:** Organizations own members, billing, LLM connections, and SSO. Projects are the data isolation boundary — every `sk-cetra-…` API key targets one project.
-- **Environment:** A label on each span (`production`, `staging`, `dev`). Three names are reserved for cetra's internal traces — `cetra-eval`, `cetra-playground`, `cetra-assistant` (SDKs reject them; external OTLP rewrites them to `*-external`). SDK `evaluate()` runs stamp `environment = "experiment"`.
+- **Organization & Project:** Organizations own members, billing, LLM connections, and SSO. Projects are the data isolation boundary, and every `sk-cetra-…` API key targets one project.
+- **Environment:** A label on each span (`production`, `staging`, `dev`). Three names are reserved for cetra's internal traces: `cetra-eval`, `cetra-playground`, and `cetra-assistant` (SDKs reject them; external OTLP rewrites them to `*-external`). SDK `evaluate()` runs stamp `environment = "experiment"`.
 - **Span & Trace:** A **span** is one operation (LLM call, tool, retrieval, function). A **trace** is the tree of all spans sharing one trace ID. Only `llm` and `embedding` spans record tokens and USD cost, so wrapping calls in `agent` or `chain` spans never double-counts spend.
-- **Session & User:** Derived automatically from `session_id` and `user_id` on spans — no pre-creation needed. `user_id` is also cetra's GDPR erasure key.
+- **Session & User:** Derived automatically from `session_id` and `user_id` on spans, with no pre-creation needed. `user_id` is also cetra's GDPR erasure key.
 - **Score, Dataset & Experiment:** **Scores** (`numeric`, `boolean`, `categorical`, `text`) attach to a trace, span, or session at any time. **Datasets** store versioned test inputs/expected outputs; **Experiments** run your code against a pinned dataset version to compare regressions.
 
 ## Span kinds

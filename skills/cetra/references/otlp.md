@@ -19,10 +19,10 @@ OTLP/JSON follows the OpenTelemetry specification strictly: `lowerCamelCase` fie
 
 ## Authentication
 
-Pass a project API key with the `ingest` scope as a bearer token. The key identifies the project — no project header is needed.
+Pass a project API key with the `ingest` scope as a bearer token. The key identifies the project, so no project header is needed.
 
 ```bash
-# cetra Cloud: https://eu1.cetra.sh — self-hosted: http://localhost:8080
+# cetra Cloud: https://eu1.cetra.sh; self-hosted: http://localhost:8080
 export OTEL_EXPORTER_OTLP_ENDPOINT="<CETRA_URL>"
 export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer <API_KEY>"
 ```
@@ -68,4 +68,4 @@ Recoverable defects are repaired instead of rejected: an invalid or all-zero `pa
 
 ## Logs and metrics
 
-`POST /v1/logs` and `POST /v1/metrics` (and their gRPC equivalents) are accepted with the same auth and limits and discarded. cetra stores spans only — configure OpenTelemetry GenAI instrumentations to emit prompt and completion content on spans rather than log events.
+`POST /v1/logs` and `POST /v1/metrics` (and their gRPC equivalents) are accepted with the same auth and limits and discarded. cetra stores spans only. Configure OpenTelemetry GenAI instrumentations to emit prompt and completion content on spans rather than log events.

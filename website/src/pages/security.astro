@@ -26,7 +26,7 @@ const PROTECTIONS = [
   "RBAC roles: owner, admin, member, viewer",
   "Stored LLM keys and webhook secrets encrypted at rest (self-hosted with a key you hold)",
   "SSRF protection blocks private network addresses by default for LLM judges and webhooks",
-  "Privacy-safe logs carry IDs and sizes only—never prompts, completions or secrets",
+  "Privacy-safe logs carry IDs and sizes only, never prompts, completions or secrets",
 ] as const;
 
 const SUBPROCESSORS = [
@@ -65,7 +65,7 @@ const SUBPROCESSORS = [
       </h1>
       <p class="hero-lede">
         Strict EU or US residency on cetra Cloud, or zero external sub-processors in one
-        self-hosted MIT Rust binary. This page states what cetra does today—no claims about
+        self-hosted MIT Rust binary. This page states what cetra does today, with no claims about
         certifications we do not hold yet.
       </p>
       <div class="actions hero-actions">
@@ -128,7 +128,7 @@ const SUBPROCESSORS = [
       eyebrow="Controls"
       title="How data is protected by default."
       id="sec-protect-title"
-      lede="Security controls built into the core MIT binary and every cetra Cloud plan—not bolted on later."
+      lede="Security controls built into the core MIT binary and every cetra Cloud plan, not bolted on later."
     />
     <ul class="protections-grid" role="list">
       {
@@ -174,7 +174,7 @@ const SUBPROCESSORS = [
         href="/docs/platform/enterprise-sso-and-audit/#audit-log-and-siem-streaming"
       >
         <p>
-          Sign-ins, role changes, keys, exports, SQL runs and deletions are recorded as IDs—never
+          Sign-ins, role changes, keys, exports, SQL runs and deletions are recorded as IDs, never
           prompts or secrets. Export as CSV/NDJSON or stream to your SIEM over signed HTTPS.
         </p>
       </Card>
@@ -190,7 +190,7 @@ const SUBPROCESSORS = [
       eyebrow="Sub-processors & deletion"
       title="Transparent infrastructure and fast deletion."
       id="sec-subprocessors-title"
-      lede="Delete by user, trace, filter, project or org—deleted data vanishes from views within seconds and leaves live storage within 24 hours by default."
+      lede="Delete by user, trace, filter, project or org. Deleted data vanishes from views within seconds and leaves live storage within 24 hours by default."
     />
 
     <div class="table-card">

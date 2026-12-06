@@ -88,7 +88,7 @@ for skip in result.skipped:
 
 - `target` is `"trace"`, `"span"`, or `"session"` (immutable after creation); `definition_ids` takes 1–50 distinct score definition IDs in review order.
 - `add_items` accepts exactly one of `trace_ids`, `spans` (pairs of `(trace_id, span_id)`), or `session_ids` in batches of 1,000. Duplicates count as `existing`; unknown or hidden targets appear in `skipped` with their input `index`.
-- Other methods: `get(queue_id)`, `list()`, `items(queue_id, status=...)`, `update(queue_id, version=...)` (optimistic locking — stale `version` raises `ApiError` `409`), and `delete(queue_id)` (keeps existing scores). Reviewing items happens in the UI.
+- Other methods: `get(queue_id)`, `list()`, `items(queue_id, status=...)`, `update(queue_id, version=...)` (optimistic locking: stale `version` raises `ApiError` `409`), and `delete(queue_id)` (keeps existing scores). Reviewing items happens in the UI.
 
 ### Experiments
 

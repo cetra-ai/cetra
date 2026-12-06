@@ -18,7 +18,7 @@ cetra agents setup oh-my-pi
 
 `cetra login` defaults to cetra Cloud (`https://app.cetra.sh`) and saves your region URL. When self-hosting, pass `--url http://localhost:8080` (or your server URL) to `cetra login` or `cetra agents setup`.
 
-3. Run Oh My Pi as usual — it loads its telemetry variables directly from `~/.omp/agent/.env` (no shell profile edit needed).
+3. Run Oh My Pi as usual. It loads its telemetry variables directly from `~/.omp/agent/.env` (no shell profile edit needed).
 
 Setup merges `OTEL_*` lines into `~/.omp/agent/.env` (disabling logs/metrics and enabling content capture unless `--no-content` is passed) and saves `agents.toml` (`0600`). Pass `--print` to preview, or undo with:
 
@@ -33,11 +33,11 @@ cetra agents remove oh-my-pi
 
 ## Notes
 
-- Oh My Pi also reads `.env` in your project directory — any `OTEL_*` lines there override `~/.omp/agent/.env`.
+- Oh My Pi also reads `.env` in your project directory, and any `OTEL_*` lines there override `~/.omp/agent/.env`.
 - Exports over HTTP/protobuf only, and does not include repository, branch, or person metadata.
 
 ## Next
 
-- [Inspecting traces](/docs/tracing/inspecting-traces/) — explore trace trees, timelines, and transcripts.
-- [Sessions & users](/docs/tracing/sessions-and-users/) — browse turns by Oh My Pi session.
-- [Dashboards](/docs/tracing/dashboards/) — use the Coding agents template.
+- [Inspecting traces](/docs/tracing/inspecting-traces/): explore trace trees, timelines, and transcripts.
+- [Sessions & users](/docs/tracing/sessions-and-users/): browse turns by Oh My Pi session.
+- [Dashboards](/docs/tracing/dashboards/): use the Coding agents template.

@@ -86,7 +86,7 @@ const PAIN_POINTS = [
 const CETRA_OUTCOMES = [
   "Standard OTLP/HTTP (8080 / 4318) and OTLP/gRPC (4317): point your existing SDK or OTel Collector with 2 env vars.",
   "Strict per-field normalization unifies gen_ai.*, llm.*, traceloop.*, ai.*, langfuse.* and lmnr.* into one SQL schema.",
-  "Keep existing Langfuse or Laminar @observe instrumentation while migrating—zero codebase rewrite required.",
+  "Keep existing Langfuse or Laminar @observe instrumentation while migrating, with zero codebase rewrite required.",
   `One MIT Rust binary sustains ${ingestRate} (${ingestRatio}× faster than closest measured rival) with ${visibilityTime} visibility at ${visibilityRate}.`,
 ] as const;
 
@@ -169,7 +169,7 @@ const FAQS = [
   {
     question: "Which OTLP ports and base URL format should I configure?",
     answerText:
-      "Set OTEL_EXPORTER_OTLP_ENDPOINT to your base URL (for example http://localhost:8080 or https://eu1.cetra.sh) for OTLP/HTTP—OpenTelemetry SDKs append /v1/traces automatically, and port 4318 is also open for OTLP-only routing. Use port 4317 with OTEL_EXPORTER_OTLP_PROTOCOL=grpc for OTLP/gRPC.",
+      "Set OTEL_EXPORTER_OTLP_ENDPOINT to your base URL (for example http://localhost:8080 or https://eu1.cetra.sh) for OTLP/HTTP. OpenTelemetry SDKs append /v1/traces automatically, and port 4318 is also open for OTLP-only routing. Use port 4317 with OTEL_EXPORTER_OTLP_PROTOCOL=grpc for OTLP/gRPC.",
   },
   {
     question: "Can I mix OpenInference and OpenTelemetry GenAI spans in one project?",
@@ -217,7 +217,7 @@ const jsonLd = [
         </h1>
         <p class="hero-lede">
           Point any OTLP/HTTP or OTLP/gRPC SDK, OpenTelemetry Collector, Langfuse or Laminar
-          exporter at cetra—and normalize GenAI, OpenInference and OpenLLMetry into one fast SQL
+          exporter at cetra, and normalize GenAI, OpenInference and OpenLLMetry into one fast SQL
           schema.
         </p>
         <div class="actions hero-actions">
@@ -284,7 +284,7 @@ const jsonLd = [
       eyebrow="Zero-rewrite migration"
       title="Move off proprietary stacks without touching a decorator."
       id="otel-migrate-title"
-      lede="Already shipping OpenTelemetry, Langfuse or Laminar spans? Point the exporter at cetra over OTLP—your sessions, users, tool calls, tokens and costs normalize automatically."
+      lede="Already shipping OpenTelemetry, Langfuse or Laminar spans? Point the exporter at cetra over OTLP. Your sessions, users, tool calls, tokens and costs normalize automatically."
     />
 
     <div class="contrast-grid">
@@ -337,7 +337,7 @@ const jsonLd = [
         }
       </Tabs>
       <p class="env-note muted">
-        Authentication uses a project key with <code>ingest</code> scope—no project header required.
+        Authentication uses a project key with <code>ingest</code> scope; no project header required.
         See <a href="/docs/reference/otlp/">OTLP reference</a>,{" "}
         <a href="/docs/integrations/from-langfuse/">Langfuse migration</a> or{" "}
         <a href="/docs/integrations/from-laminar/">Laminar migration</a>.

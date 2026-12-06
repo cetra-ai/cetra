@@ -12,7 +12,7 @@ Move traces from Braintrust to cetra either by redirecting an existing OpenTelem
 If you already export OpenTelemetry spans to Braintrust's `/otel/v1/traces` endpoint, point your exporter at cetra's base URL and replace Braintrust headers (`Authorization`, `x-bt-parent`) with your cetra project key:
 
 ```bash
-# cetra Cloud: https://eu1.cetra.sh — self-hosted: http://localhost:8080
+# cetra Cloud: https://eu1.cetra.sh; self-hosted: http://localhost:8080
 export OTEL_EXPORTER_OTLP_ENDPOINT="<CETRA_URL>"
 export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer <SK_CETRA_KEY>"
 ```

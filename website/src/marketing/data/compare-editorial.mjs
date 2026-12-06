@@ -182,9 +182,9 @@ function buildEditorials() {
   return {
     langfuse: {
       eyebrow: "Langfuse alternative",
-      metaTitle: "cetra vs Langfuse — Langfuse alternative",
+      metaTitle: "cetra vs Langfuse: Langfuse alternative",
       metaDescription: `Compare cetra and Langfuse: 1 binary vs 7 containers, ${lf.ingestRatio} faster ingest, ${lf.searchRatio} faster 1M-span search, full SQL, OTLP gRPC and lower Cloud rates.`,
-      tagline: `One MIT-licensed Rust binary replacing 7 containers—delivering ${lf.ingestRatio} higher sustained ingest, ${lf.searchRatio} faster 1M-span search, full SQL, and lower Cloud overages.`,
+      tagline: `One MIT-licensed Rust binary replacing 7 containers, delivering ${lf.ingestRatio} higher sustained ingest, ${lf.searchRatio} faster 1M-span search, full SQL, and lower Cloud overages.`,
       hubSummary: `1 Rust binary vs 7 containers incl. ClickHouse: ${lf.ingestRatio} higher ingest, ${lf.diskRatio} less disk, full UI/API/MCP SQL, and ${starter1M}/mo vs ${langfuse1M}/mo at 1M units.`,
       ogTagline: `1 binary vs 7 containers, ${lf.ingestRatio} faster ingest, ${lf.diskRatio} less disk, and built-in SQL.`,
       measuredInBenchmarks: true,
@@ -225,7 +225,7 @@ function buildEditorials() {
           "OTLP endpoint (/api/public/otel) accepts HTTP only with no gRPC; queries go through a JSON Metrics API rather than SQL.",
           "ee/ features (org creators, instance management API, UI customization) sit under a commercial licence; email alerts are not listed.",
         ],
-        day2Ops: `Running Langfuse yourself means coordinating backups, upgrades and schema migrations across PostgreSQL, ClickHouse, Redis and MinIO—and tuning ClickHouse merges under load. cetra backs up one folder (or S3 prefix), upgrades by replacing one binary, and holds ${lf.lagCetra} visibility during ${lf.lagRate} spans/s bursts without queue backpressure.`,
+        day2Ops: `Running Langfuse yourself means coordinating backups, upgrades and schema migrations across PostgreSQL, ClickHouse, Redis and MinIO, and tuning ClickHouse merges under load. cetra backs up one folder (or S3 prefix), upgrades by replacing one binary, and holds ${lf.lagCetra} visibility during ${lf.lagRate} spans/s bursts without queue backpressure.`,
       },
       cost: {
         title: "Half the overage rate on Cloud, zero database tax self-hosted",
@@ -294,7 +294,7 @@ function buildEditorials() {
         },
         {
           question: "What operational work disappears when switching from self-hosted Langfuse?",
-          answerText: `You remove six extra containers—PostgreSQL, ClickHouse, Redis/Valkey, MinIO, the separate worker and the AI gateway container—cutting idle memory from ${lf.idleThem} to ${lf.idleCetra} and 1M-span disk usage from ${lf.diskThem} to ${lf.diskCetra}. Backups become a single-directory or S3 snapshot instead of coordinated multi-store dumps.`,
+          answerText: `You remove six extra containers (PostgreSQL, ClickHouse, Redis/Valkey, MinIO, the separate worker and the AI gateway container), cutting idle memory from ${lf.idleThem} to ${lf.idleCetra} and 1M-span disk usage from ${lf.diskThem} to ${lf.diskCetra}. Backups become a single-directory or S3 snapshot instead of coordinated multi-store dumps.`,
         },
         {
           question: "How do SQL and OpenTelemetry gRPC compare between cetra and Langfuse?",
@@ -306,15 +306,15 @@ function buildEditorials() {
 
     laminar: {
       eyebrow: "Laminar alternative",
-      metaTitle: "cetra vs Laminar — Laminar alternative",
+      metaTitle: "cetra vs Laminar: Laminar alternative",
       metaDescription: `Compare cetra and Laminar: 1 binary vs 7 containers, ${lm.ingestRatio} faster ingest, ${lm.diskRatio} less disk, and free MIT alerts and online evals without a licence key.`,
-      tagline: `One MIT binary with online LLM judges, error clustering and alerts included—delivering ${lm.ingestRatio} higher ingest and ${lm.diskRatio} less disk than Laminar's 7-container stack.`,
+      tagline: `One MIT binary with online LLM judges, error clustering and alerts included, delivering ${lm.ingestRatio} higher ingest and ${lm.diskRatio} less disk than Laminar's 7-container stack.`,
       hubSummary: `1 Rust binary vs 7 containers incl. ClickHouse + Quickwit: ${lm.ingestRatio} higher ingest, ${lm.diskRatio} less disk, and alerts + online evals free in MIT self-hosting.`,
       ogTagline: `1 binary vs 7 containers, ${lm.ingestRatio} faster ingest, ${lm.diskRatio} less disk, and MIT alerts.`,
       measuredInBenchmarks: true,
       verdict: {
         headline: "MIT self-hosted alerts and online evals without a 7-container footprint",
-        summary: `Laminar brings SQL, OTLP gRPC and LLM failure signals, but self-hosting it requires seven containers—including ClickHouse, Quickwit, RabbitMQ and Valkey—using ${lm.diskThem} per million spans, and gates Signals, clusters, email and Slack alerts behind an enterprise licence key. cetra ships online LLM judges, error fingerprinting, topic clustering and Slack/email/webhook alerts in one free MIT binary with ${lm.diskRatio} less disk.`,
+        summary: `Laminar brings SQL, OTLP gRPC and LLM failure signals, but self-hosting it requires seven containers (including ClickHouse, Quickwit, RabbitMQ and Valkey) using ${lm.diskThem} per million spans, and gates Signals, clusters, email and Slack alerts behind an enterprise licence key. cetra ships online LLM judges, error fingerprinting, topic clustering and Slack/email/webhook alerts in one free MIT binary with ${lm.diskRatio} less disk.`,
         wedges: [
           {
             label: "Self-hosted licence gates",
@@ -408,11 +408,11 @@ function buildEditorials() {
         {
           question: "Which features require an enterprise licence in self-hosted Laminar vs cetra?",
           answerText:
-            "Laminar's Apache 2.0 repo gates Signals, failure clusters, email alerts and Slack alerts behind an enterprise licence key when self-hosted. cetra includes online LLM judges, programmatic checks, automatic error fingerprinting, topic clustering and Slack, email and signed webhook alerts in its free MIT core—reserving its commercial licence for SSO, project roles, audit logs and SCIM.",
+            "Laminar's Apache 2.0 repo gates Signals, failure clusters, email alerts and Slack alerts behind an enterprise licence key when self-hosted. cetra includes online LLM judges, programmatic checks, automatic error fingerprinting, topic clustering and Slack, email and signed webhook alerts in its free MIT core, reserving its commercial licence for SSO, project roles, audit logs and SCIM.",
         },
         {
           question: `Why does Laminar use ${lm.diskRatio} more disk and ${lm.idleRatio} more idle memory than cetra?`,
-          answerText: `Laminar splits trace storage and search across ClickHouse, Quickwit, PostgreSQL, RabbitMQ and Valkey—reaching ${lm.diskThem} on disk for 1M spans and ${lm.idleThem} idle RAM. cetra writes compressed columnar files and compact trigram indexes in one process, keeping the same 1M spans in ${lm.diskCetra} and starting in ${lm.idleCetra} RAM.`,
+          answerText: `Laminar splits trace storage and search across ClickHouse, Quickwit, PostgreSQL, RabbitMQ and Valkey, reaching ${lm.diskThem} on disk for 1M spans and ${lm.idleThem} idle RAM. cetra writes compressed columnar files and compact trigram indexes in one process, keeping the same 1M spans in ${lm.diskCetra} and starting in ${lm.idleCetra} RAM.`,
         },
         {
           question: "Does Laminar have prompt management like cetra?",
@@ -424,15 +424,15 @@ function buildEditorials() {
 
     phoenix: {
       eyebrow: "Arize Phoenix alternative",
-      metaTitle: "cetra vs Arize Phoenix — Phoenix alternative",
+      metaTitle: "cetra vs Arize Phoenix: Phoenix alternative",
       metaDescription: `Compare cetra and Arize Phoenix: MIT core vs Elastic License 2.0, ${ph.ingestRatio} higher ingest, ${ph.searchCetra} vs timeout on 1M-span search, plus built-in SQL and alerts.`,
-      tagline: `An MIT-licensed Rust engine with built-in online evals, alerting and SQL—delivering ${ph.ingestRatio} higher ingest and ${ph.searchCetra} 1M-span search where Phoenix timed out.`,
+      tagline: `An MIT-licensed Rust engine with built-in online evals, alerting and SQL, delivering ${ph.ingestRatio} higher ingest and ${ph.searchCetra} 1M-span search where Phoenix timed out.`,
       hubSummary: `MIT core vs Elastic License 2.0: ${ph.ingestRatio} faster ingest, ${ph.searchCetra} vs >120 s timeout on 1M-span search, plus built-in SQL, alerts and online evals without Arize AX.`,
       ogTagline: `MIT vs Elastic 2.0, ${ph.ingestRatio} faster ingest, ${ph.searchCetra} 1M-span search vs timeout, plus SQL & alerts.`,
       measuredInBenchmarks: true,
       verdict: {
         headline: "True MIT open source built to scale past SQLite and B-trees",
-        summary: `Arize Phoenix is quick to spin up for small experiments, but it runs a Python server over SQLite or PostgreSQL B-trees under the source-available Elastic License 2.0—and defers alerts and continuous online evals to a separate commercial product (Arize AX). Under 1M spans, Phoenix's full-text search timed out (${ph.searchThem}) and ${ph.lagRate}/s bursts hit ${formatCompactCount(ph.lagThemErrors)} errors. cetra speaks the exact same OpenInference and OpenTelemetry attributes in a compiled MIT Rust binary with ${ph.ingestRatio} higher ingest, ${ph.searchCetra} search, SQL and built-in alerts.`,
+        summary: `Arize Phoenix is quick to spin up for small experiments, but it runs a Python server over SQLite or PostgreSQL B-trees under the source-available Elastic License 2.0, and defers alerts and continuous online evals to a separate commercial product (Arize AX). Under 1M spans, Phoenix's full-text search timed out (${ph.searchThem}) and ${ph.lagRate}/s bursts hit ${formatCompactCount(ph.lagThemErrors)} errors. cetra speaks the exact same OpenInference and OpenTelemetry attributes in a compiled MIT Rust binary with ${ph.ingestRatio} higher ingest, ${ph.searchCetra} search, SQL and built-in alerts.`,
         wedges: [
           {
             label: "Scale & search at 1M spans",
@@ -455,7 +455,7 @@ function buildEditorials() {
       architecture: {
         title: "Columnar Rust + trigram indexes vs Python + Postgres B-trees",
         summary:
-          "Both cetra and Phoenix avoid heavy multi-database clusters—running 1 process vs 2 containers—but their storage engines behave very differently once traces hit production volume.",
+          "Both cetra and Phoenix avoid heavy multi-database clusters (running 1 process vs 2 containers), but their storage engines behave very differently once traces hit production volume.",
         cetraPoints: [
           `Sustains ${ph.ingestCetra} (${ph.ingestRatio} higher than Phoenix's ${ph.ingestThem}) and holds ${ph.lagCetra} live visibility at ${ph.lagRate}/s with zero errors.`,
           `Answers 1M-span full-text phrase searches in ${ph.searchCetra} and serves 4 concurrent users at ${ph.concCetra} (${ph.concRatio} faster).`,
@@ -469,7 +469,7 @@ function buildEditorials() {
           "Licensed under Elastic License 2.0; SQL, automatic alerting and continuous online monitoring are documented as Arize AX features rather than Phoenix core.",
         ],
         day2Ops:
-          "Teams often adopt Phoenix with OpenInference for local prototyping, then hit a wall when full-text search stalls on Postgres or when they need alerting and continuous online evals—forcing a jump to Arize AX. Because cetra natively reads OpenInference attributes over OTLP HTTP and gRPC, you can keep your OpenInference instrumentation and scale to millions of spans in one MIT binary.",
+          "Teams often adopt Phoenix with OpenInference for local prototyping, then hit a wall when full-text search stalls on Postgres or when they need alerting and continuous online evals, forcing a jump to Arize AX. Because cetra natively reads OpenInference attributes over OTLP HTTP and gRPC, you can keep your OpenInference instrumentation and scale to millions of spans in one MIT binary.",
       },
       cost: {
         title: "Transparent MIT & Cloud pricing vs separate Arize AX tiers",
@@ -541,7 +541,7 @@ function buildEditorials() {
 
     langsmith: {
       eyebrow: "LangSmith alternative",
-      metaTitle: "cetra vs LangSmith — LangSmith alternative",
+      metaTitle: "cetra vs LangSmith: LangSmith alternative",
       metaDescription: `Compare cetra and LangSmith: free MIT self-hosting without Enterprise, ${starterBase}/mo unlimited seats vs $39/seat/mo Plus, built-in SQL console, and OTLP gRPC.`,
       tagline: `Open-source MIT self-hosting without an Enterprise contract, unlimited team seats from ${starterBase}/month instead of $39/seat, full SQL over traces, and OTLP over HTTP and gRPC.`,
       hubSummary: `MIT open source vs proprietary Enterprise-only self-hosting: unlimited seats from ${starterBase}/mo vs $39/seat/mo, full SQL console, and OTLP gRPC + HTTP.`,
@@ -645,7 +645,7 @@ function buildEditorials() {
         },
         {
           question: "How does cetra pricing compare for a growing engineering team?",
-          answerText: `LangSmith Plus charges $39 per seat per month, so a 10-engineer team pays $390/month in seat fees alone before counting trace overages. cetra Starter costs ${starterBase}/month and cetra Pro costs ${proBase}/month with unlimited seats included—so adding engineers, PMs or reviewers never increases your bill.`,
+          answerText: `LangSmith Plus charges $39 per seat per month, so a 10-engineer team pays $390/month in seat fees alone before counting trace overages. cetra Starter costs ${starterBase}/month and cetra Pro costs ${proBase}/month with unlimited seats included, so adding engineers, PMs or reviewers never increases your bill.`,
         },
         {
           question: "Can I self-host LangSmith for free like cetra?",
@@ -655,14 +655,14 @@ function buildEditorials() {
         {
           question: "Does cetra support SQL queries that LangSmith's filter syntax cannot express?",
           answerText:
-            "Yes. While LangSmith documents a custom trace filter language and API export, cetra includes a native SQL engine accessible from the UI SQL console, the HTTP API and the built-in MCP server—letting you run aggregations, percentiles, group-bys and custom joins across traces, spans and scores.",
+            "Yes. While LangSmith documents a custom trace filter language and API export, cetra includes a native SQL engine accessible from the UI SQL console, the HTTP API and the built-in MCP server, letting you run aggregations, percentiles, group-bys and custom joins across traces, spans and scores.",
         },
       ],
     },
 
     braintrust: {
       eyebrow: "Braintrust alternative",
-      metaTitle: "cetra vs Braintrust — Braintrust alternative",
+      metaTitle: "cetra vs Braintrust: Braintrust alternative",
       metaDescription: `Compare cetra and Braintrust: truly self-hosted MIT binary vs vendor-hosted control plane, ${starterBase}/mo Starter vs $249/mo Pro (${formatRatio(braintrustProBase / starterBaseNum)} lower entry), and OTLP gRPC.`,
       tagline: `Truly self-hostable MIT single binary with no vendor-hosted control plane, an ${formatRatio(braintrustProBase / starterBaseNum)} lower Cloud entry tier (${starterBase}/mo vs $249/mo), and native OTLP over HTTP and gRPC.`,
       hubSummary: `MIT full self-hosting vs proprietary hybrid control plane: ${starterBase}/mo Starter vs $249/mo Pro (${formatRatio(braintrustProBase / starterBaseNum)} lower entry), plus OTLP gRPC and instant error fingerprinting.`,
@@ -670,7 +670,7 @@ function buildEditorials() {
       measuredInBenchmarks: false,
       verdict: {
         headline: `Full MIT self-hosting and an ${formatRatio(braintrustProBase / starterBaseNum)} lower Cloud entry price`,
-        summary: `Braintrust combines evals, SQL (BTQL) and an AI assistant, but its platform is closed source, starts paid Cloud at $249/month, and keeps the UI, auth and metadata control plane hosted by Braintrust even when you run a self-hosted data plane. cetra gives you the complete platform—UI, storage, auth, SQL, online judges and alerts—in one $0 MIT binary, and starts Cloud at ${starterBase}/month.`,
+        summary: `Braintrust combines evals, SQL (BTQL) and an AI assistant, but its platform is closed source, starts paid Cloud at $249/month, and keeps the UI, auth and metadata control plane hosted by Braintrust even when you run a self-hosted data plane. cetra gives you the complete platform (UI, storage, auth, SQL, online judges and alerts) in one $0 MIT binary, and starts Cloud at ${starterBase}/month.`,
         wedges: [
           {
             label: "Self-hosting sovereignty",
@@ -744,7 +744,7 @@ function buildEditorials() {
       },
       switchReasons: [
         {
-          title: "Truly self-hosted—control plane & data plane",
+          title: "Truly self-hosted: control plane & data plane",
           body: "Run UI, auth, metadata, columnar storage and evals inside your own VPC in one $0 MIT binary with zero hosted vendor dependency.",
         },
         {
@@ -768,12 +768,12 @@ function buildEditorials() {
         },
         {
           question: `Why is cetra Cloud ${starterBase}/month when Braintrust Pro starts at $249/month?`,
-          answerText: `Braintrust targets larger organizations with a $249/month entry tier after its 14-day free tier. cetra Cloud uses a usage-aligned ladder—${freePrice} Free (${freeUnits} units, ${freePlan.dataAccess}), ${starterBase}/month Starter (${starterUnits} units, ${starterPlan.dataAccess}, unlimited seats), and ${proBase}/month Pro (${proUnits} units, ${proPlan.dataAccess})—so smaller and mid-sized teams do not overpay for capacity they do not use.`,
+          answerText: `Braintrust targets larger organizations with a $249/month entry tier after its 14-day free tier. cetra Cloud uses a usage-aligned ladder: ${freePrice} Free (${freeUnits} units, ${freePlan.dataAccess}), ${starterBase}/month Starter (${starterUnits} units, ${starterPlan.dataAccess}, unlimited seats), and ${proBase}/month Pro (${proUnits} units, ${proPlan.dataAccess}). Smaller and mid-sized teams do not overpay for capacity they do not use.`,
         },
         {
           question: "Do both platforms offer SQL over traces?",
           answerText:
-            "Yes. Braintrust offers BTQL/SQL in the UI, API and CLI, and cetra provides standard SQL in its UI console, HTTP API and MCP server—without requiring a separate Brainstore cluster.",
+            "Yes. Braintrust offers BTQL/SQL in the UI, API and CLI, and cetra provides standard SQL in its UI console, HTTP API and MCP server without requiring a separate Brainstore cluster.",
         },
         {
           question: "How does OpenTelemetry support compare?",
@@ -785,11 +785,11 @@ function buildEditorials() {
 
     helicone: {
       eyebrow: "Helicone alternative",
-      metaTitle: "cetra vs Helicone — Helicone alternative",
+      metaTitle: "cetra vs Helicone: Helicone alternative",
       metaDescription:
         "Compare cetra and Helicone: out-of-band OTLP HTTP/gRPC vs inline proxy, built-in online LLM judges and experiments, and 1 binary vs 8 services incl. Kafka.",
       tagline:
-        "Standard OpenTelemetry without an inline proxy in your critical path—plus built-in online LLM judges, datasets, experiments and 1 binary instead of 8 services.",
+        "Standard OpenTelemetry without an inline proxy in your critical path, plus built-in online LLM judges, datasets, experiments and 1 binary instead of 8 services.",
       hubSummary:
         "Out-of-band OTLP + built-in online evals/experiments vs proxy-first logging (no eval runner): 1 Rust binary vs 8 services incl. Kafka and ClickHouse.",
       ogTagline:
@@ -835,7 +835,7 @@ function buildEditorials() {
           "Does not run evaluators; Experiments feature was deprecated and scheduled for removal Sept 1, 2025.",
         ],
         day2Ops:
-          "Maintaining Kafka, ClickHouse, Redis, MinIO, PostgreSQL and Cloudflare Worker proxies just to log model requests creates real operational drag—and Helicone's own all-in-one image drops proxying altogether. cetra removes the proxy from your request path and replaces eight moving parts with one binary.",
+          "Maintaining Kafka, ClickHouse, Redis, MinIO, PostgreSQL and Cloudflare Worker proxies just to log model requests creates real operational drag, and Helicone's own all-in-one image drops proxying altogether. cetra removes the proxy from your request path and replaces eight moving parts with one binary.",
       },
       cost: {
         title: `${starterBase}/month Starter with evals included vs $79/month proxy logging`,
@@ -879,7 +879,7 @@ function buildEditorials() {
         },
         {
           title: "1 binary instead of 8 services",
-          body: `Self-host with zero Kafka, ClickHouse, Postgres or Enterprise-gated Helm charts—and start Cloud at ${starterBase}/mo vs $79/mo Pro.`,
+          body: `Self-host with zero Kafka, ClickHouse, Postgres or Enterprise-gated Helm charts, and start Cloud at ${starterBase}/mo vs $79/mo Pro.`,
         },
         {
           title: "Full SQL & 10× larger free tier",
@@ -912,11 +912,11 @@ function buildEditorials() {
 
     opik: {
       eyebrow: "Opik alternative",
-      metaTitle: "cetra vs Opik — Opik alternative",
+      metaTitle: "cetra vs Opik: Opik alternative",
       metaDescription:
         "Compare cetra and Opik: 1 Rust binary vs 8 services incl. ZooKeeper and MySQL, built-in self-hosted users and RBAC, full SQL console, and OTLP gRPC.",
       tagline:
-        "One static Rust binary with built-in users and RBAC when self-hosted, full UI/API/MCP SQL, and OTLP gRPC—replacing Opik's 8-container Java, Python, ClickHouse and ZooKeeper stack.",
+        "One static Rust binary with built-in users and RBAC when self-hosted, full UI/API/MCP SQL, and OTLP gRPC, replacing Opik's 8-container Java, Python, ClickHouse and ZooKeeper stack.",
       hubSummary:
         "1 Rust binary with self-hosted users/RBAC vs 8 services (Java, Python, ClickHouse, MySQL, ZooKeeper) with no self-hosted user management; full SQL vs OQL.",
       ogTagline:
@@ -925,7 +925,7 @@ function buildEditorials() {
       verdict: {
         headline: "One binary with real self-hosted auth instead of eight services",
         summary:
-          "Opik packs Apache-2.0 evaluation and agent optimization features, but self-hosting it means running eight services—Java backend, Python backend, frontend, ClickHouse, MySQL, Redis, MinIO and ZooKeeper—with zero user management. cetra gives self-hosted teams built-in users, roles and instance-level OIDC out of the box in one Rust binary, plus full SQL and OTLP gRPC.",
+          "Opik packs Apache-2.0 evaluation and agent optimization features, but self-hosting it means running eight services (Java backend, Python backend, frontend, ClickHouse, MySQL, Redis, MinIO and ZooKeeper) with zero user management. cetra gives self-hosted teams built-in users, roles and instance-level OIDC out of the box in one Rust binary, plus full SQL and OTLP gRPC.",
         wedges: [
           {
             label: "Self-hosted stack",
@@ -962,7 +962,7 @@ function buildEditorials() {
           "Gateway is marked beta for dev/test only; automatic issue detection is not documented in Opik's docs.",
         ],
         day2Ops:
-          "Coordinating ZooKeeper, ClickHouse, MySQL, Redis and MinIO alongside both a Java and Python runtime creates a heavy maintenance burden for any team—and lacking self-hosted user accounts leaves internal deployments without access boundaries. cetra runs in one process with real user management from day one.",
+          "Coordinating ZooKeeper, ClickHouse, MySQL, Redis and MinIO alongside both a Java and Python runtime creates a heavy maintenance burden for any team, and lacking self-hosted user accounts leaves internal deployments without access boundaries. cetra runs in one process with real user management from day one.",
       },
       cost: {
         title: "Transparent unit pricing: honest where Opik starts lower, cheaper at scale",
@@ -1004,7 +1004,7 @@ function buildEditorials() {
       switchReasons: [
         {
           title: "Real self-hosted auth in one binary",
-          body: "Built-in user accounts, orgs, projects, API keys and instance-level OIDC out of the box—Opik's 8-service self-host has no user management.",
+          body: "Built-in user accounts, orgs, projects, API keys and instance-level OIDC out of the box; Opik's 8-service self-host has no user management.",
         },
         {
           title: "1 executable vs 8 services",
@@ -1045,7 +1045,7 @@ function buildEditorials() {
 
     langwatch: {
       eyebrow: "LangWatch alternative",
-      metaTitle: "cetra vs LangWatch — LangWatch alternative",
+      metaTitle: "cetra vs LangWatch: LangWatch alternative",
       metaDescription: `Compare cetra and LangWatch: unlimited seats from ${starterBase}/mo vs €29/core-seat/mo Growth, 1 binary vs 8 services, OTLP gRPC, and instant error fingerprinting.`,
       tagline: `Unlimited Cloud seats from ${starterBase}/month instead of €29 per core-seat, 1 Rust binary instead of 8 services, native OTLP gRPC, and instant error fingerprinting.`,
       hubSummary: `Unlimited seats from ${starterBase}/mo vs €29/core-seat/mo: 1 Rust binary vs 8 services (ClickHouse, Postgres, Redis, NLP, LangEvals), plus OTLP gRPC and UI SQL console.`,
@@ -1091,7 +1091,7 @@ function buildEditorials() {
           "Topic clustering groups user conversations daily rather than instant failure fingerprinting.",
         ],
         day2Ops:
-          "Running eight distinct services—including dedicated NLP and LangEvals workers alongside ClickHouse, PostgreSQL and Redis—adds memory overhead and multi-store failure modes. cetra lets one engineer operate the entire stack from one binary while keeping OTLP gRPC and a built-in UI SQL console.",
+          "Running eight distinct services (including dedicated NLP and LangEvals workers alongside ClickHouse, PostgreSQL and Redis) adds memory overhead and multi-store failure modes. cetra lets one engineer operate the entire stack from one binary while keeping OTLP gRPC and a built-in UI SQL console.",
       },
       cost: {
         title: "Flat team-wide Cloud pricing vs €29/core-seat/month",
@@ -1167,7 +1167,7 @@ function buildEditorials() {
 
     mlflow: {
       eyebrow: "MLflow alternative",
-      metaTitle: "cetra vs MLflow — MLflow alternative",
+      metaTitle: "cetra vs MLflow: MLflow alternative",
       metaDescription:
         "Compare cetra and MLflow: columnar Rust LLM observability with managed Cloud, built-in trace alerting, full SQL console, standalone online evals and OTLP gRPC.",
       tagline:
@@ -1180,7 +1180,7 @@ function buildEditorials() {
       verdict: {
         headline: "Purpose-built LLM observability without Databricks lock-in or an external DB",
         summary:
-          "MLflow added GenAI tracing on top of its classic ML tracking server, which still requires an external SQL database and artifact store, offers no hosted tier on mlflow.org outside Databricks, lacks trace alerting and full SQL, and ties automatic online evaluations to an AI Gateway endpoint. cetra is engineered from the ground up for LLM traces in one columnar binary—and offers transparent managed Cloud.",
+          "MLflow added GenAI tracing on top of its classic ML tracking server, which still requires an external SQL database and artifact store, offers no hosted tier on mlflow.org outside Databricks, lacks trace alerting and full SQL, and ties automatic online evaluations to an AI Gateway endpoint. cetra is engineered from the ground up for LLM traces in one columnar binary, and offers transparent managed Cloud.",
         wedges: [
           {
             label: "Managed Cloud & stack",
@@ -1207,7 +1207,7 @@ function buildEditorials() {
           "MLflow stores traces through a Python FastAPI server backed by PostgreSQL or MySQL and an artifact store, and requires its AI Gateway for automatic online evals. cetra runs a dedicated columnar query and evaluation engine in one binary.",
         cetraPoints: [
           "Zero external database: embedded WAL, memtable, columnar storage and trigram text index ship inside one static Rust binary.",
-          "Runs online LLM judges and deterministic checks directly on arriving OTLP traces—no AI Gateway proxy required.",
+          "Runs online LLM judges and deterministic checks directly on arriving OTLP traces, with no AI Gateway proxy required.",
           "Full SQL analytics across UI, API and MCP (joins, GROUP BY, OR filters, percentiles) plus native OTLP HTTP and gRPC.",
           "Built-in alerting triggers on error rate, cost, latency, evaluation scores and issue occurrences to Slack, email or signed webhooks.",
         ],
@@ -1218,7 +1218,7 @@ function buildEditorials() {
           "Alerts are limited to gateway budget and registry webhooks; trace-level alerting is not documented, and review queues are experimental.",
         ],
         day2Ops:
-          "Teams using MLflow solely for LLM tracing end up provisioning PostgreSQL, managing S3 artifact buckets, wiring an AI Gateway just to trigger online judges, and building custom scripts for trace alerts. cetra gives you the complete LLM observability loop out of the box—self-hosted in one binary or managed on cetra Cloud.",
+          "Teams using MLflow solely for LLM tracing end up provisioning PostgreSQL, managing S3 artifact buckets, wiring an AI Gateway just to trigger online judges, and building custom scripts for trace alerts. cetra gives you the complete LLM observability loop out of the box, self-hosted in one binary or managed on cetra Cloud.",
       },
       cost: {
         title: "Clear self-serve Cloud pricing vs Databricks-gated hosting",
@@ -1248,7 +1248,7 @@ function buildEditorials() {
       },
       switchReasons: [
         {
-          title: "Purpose-built for LLM agents—zero external DB",
+          title: "Purpose-built for LLM agents, zero external DB",
           body: `Skip FastAPI, SQL backends and artifact stores; get native columnar storage, ${lf.searchCetra} full-text search and ${lf.idleCetra} idle RAM in one binary.`,
         },
         {
@@ -1268,7 +1268,7 @@ function buildEditorials() {
         {
           question: "How is cetra different from MLflow for LLM observability?",
           answerText:
-            "MLflow added GenAI tracing alongside its classic ML experiment tracker, storing traces in a SQL backend via FastAPI. cetra is built specifically for LLM traces and evaluations in Rust—using native columnar storage, trigram full-text search, built-in trace alerting, full SQL and standalone online judges.",
+            "MLflow added GenAI tracing alongside its classic ML experiment tracker, storing traces in a SQL backend via FastAPI. cetra is built specifically for LLM traces and evaluations in Rust, using native columnar storage, trigram full-text search, built-in trace alerting, full SQL and standalone online judges.",
         },
         {
           question: "What SQL and alerting features does cetra have that MLflow lacks?",

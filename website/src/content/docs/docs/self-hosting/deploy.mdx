@@ -5,7 +5,7 @@ description: Run cetra in production as a single binary with systemd, Docker Com
 
 import { Aside, TabItem, Tabs } from "@astrojs/starlight/components";
 
-cetra runs as a single self-contained binary with its UI, SQLite metadata, WAL, columnar storage, and query engine embedded — no external ClickHouse, Postgres, or Redis required. Everything lives in `CETRA_DATA_DIR`, with optional S3-compatible object storage for flushed columnar files and media blobs.
+cetra runs as a single self-contained binary with its UI, SQLite metadata, WAL, columnar storage, and query engine embedded, with no external ClickHouse, Postgres, or Redis required. Everything lives in `CETRA_DATA_DIR`, with optional S3-compatible object storage for flushed columnar files and media blobs.
 
 ## Ports
 
@@ -111,7 +111,7 @@ helm upgrade --install cetra oci://ghcr.io/cetra-ai/charts/cetra \
 
 - Runs as a single-replica `StatefulSet` (`65532:65532`, read-only rootfs, `enableServiceLinks: false`, 60 s graceful termination, `ReadWriteOnce` PVC with `Retain` policy, `/healthz` + `/readyz` probes).
 - Pass secrets via `secret.existingSecret`, TOML overrides under `config.*`, and set `metrics.enabled=true` for pod-scraped Prometheus on `:9464`.
-- The optional `Ingress` routes `:8080` only — send OTLP/gRPC (`:4317`) to the cluster `Service` or a dedicated HTTP/2 ingress.
+- The optional `Ingress` routes `:8080` only. Send OTLP/gRPC (`:4317`) to the cluster `Service` or a dedicated HTTP/2 ingress.
 
 </TabItem>
 </Tabs>
@@ -135,6 +135,6 @@ CETRA_INIT_READ_KEY=sk-cetra-...
 
 ## Next steps
 
-- [Configure](/docs/self-hosting/configure/) — reverse proxy, HTTPS, OAuth/OIDC, SMTP, and S3 object storage.
-- [Operate](/docs/self-hosting/operate/) — backups, upgrades, monitoring, and host sizing.
-- [Security & telemetry](/docs/self-hosting/security-and-telemetry/) — network hardening, encryption, and telemetry opt-out.
+- [Configure](/docs/self-hosting/configure/): reverse proxy, HTTPS, OAuth/OIDC, SMTP, and S3 object storage.
+- [Operate](/docs/self-hosting/operate/): backups, upgrades, monitoring, and host sizing.
+- [Security & telemetry](/docs/self-hosting/security-and-telemetry/): network hardening, encryption, and telemetry opt-out.

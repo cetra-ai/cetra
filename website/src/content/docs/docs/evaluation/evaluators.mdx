@@ -78,13 +78,13 @@ Configure LLM connections once under **Organization Settings → LLM connections
 | `anthropic` | Anthropic Messages API | Chat only (cannot be used for embeddings) |
 | `gemini` | Google Gemini API | Chat + Embeddings |
 
-API keys and custom headers are encrypted at rest and never returned in full. Use **Test** to verify connectivity — if a connection fails in the background, dependent online rules and issue sources pause and resume automatically once a test passes or the key is rotated.
+API keys and custom headers are encrypted at rest and never returned in full. Use **Test** to verify connectivity. If a connection fails in the background, dependent online rules and issue sources pause and resume automatically once a test passes or the key is rotated.
 
 <Aside>
-  Server-side evaluators run on live traces, manual trace runs, and backfills. For offline dataset experiments, pass local `scorers` directly to `evaluate()` — see [Datasets & experiments](/docs/evaluation/datasets-and-experiments/).
+  Server-side evaluators run on live traces, manual trace runs, and backfills. For offline dataset experiments, pass local `scorers` directly to `evaluate()` (see [Datasets & experiments](/docs/evaluation/datasets-and-experiments/)).
 </Aside>
 
 ## Next steps
 
-- [Online evaluation & issues](/docs/evaluation/online-evaluation-and-issues/) — run evaluators continuously on live traffic with spend caps.
-- [Prompts & Playground](/docs/evaluation/prompts-and-playground/) — test prompts side-by-side with your organization LLM connections.
+- [Online evaluation & issues](/docs/evaluation/online-evaluation-and-issues/): run evaluators continuously on live traffic with spend caps.
+- [Prompts & Playground](/docs/evaluation/prompts-and-playground/): test prompts side-by-side with your organization LLM connections.

@@ -10,7 +10,7 @@ import dashboardOverview from "../../../../assets/screenshots/dashboard-overview
 import dashboardTemplateCost from "../../../../assets/screenshots/dashboard-template-cost.png";
 import dashboardTemplateLatency from "../../../../assets/screenshots/dashboard-template-latency.png";
 
-Open **Dashboard** (`g` then `d`) for live project metrics — volume, error rates, p95 latency, `TTFT`, evaluation scores, and USD spend — with click-to-drill-down straight into the underlying traces.
+Open **Dashboard** (`g` then `d`) for live project metrics (volume, error rates, p95 latency, `TTFT`, evaluation scores, and USD spend), with click-to-drill-down straight into the underlying traces.
 
 <Screenshot src={dashboardOverview} label="Dashboard · Overview" alt="Built-in Overview dashboard showing five top KPI number tiles with period-over-period deltas and time-series charts for traces, tokens, error rate, and scores." />
 
@@ -49,7 +49,7 @@ Each chart widget combines a **Source** (`traces`, `spans`, or `scores`), an opt
 - **Time series:** **Line** (supports **One small chart per group** up to 6 groups), **Bar** (supports **Stack the series** and **Fade buckets with fewer rows than**), **Area** (supports **Stack the series**), and **Percentile band** (renders a primary curve with shaded bands across 2–5 ordered `min`, `max`, or percentile aggregates on one field, such as `p50`, `p95`, and `p99`).
 - **KPIs & ranked totals:** **Number** (headline value, sparkline, and period-over-period delta), **Horizontal bar** (top groups ranked by the first measure), and **Table** (multi-measure ranked breakdown with optional **Show each row's share of the first measure**).
 - **Part-to-whole & comparisons:** **Treemap** (proportional tiles sized by the first additive measure, with an optional second measure inside larger tiles), **Donut** (share ring with total readout), **Bubble** (plots groups across `X`, `Y`, and optional `size` measures), and **Radar** (polar profile across 3–8 groups, with **Compare previous period** to overlay the prior range).
-- **Distributions & flows:** **Heatmap** supports two modes — **Value distribution (bins)** using **Bins** (`Y-axis field`, 4–24 **Bin count**, and `Logarithmic` or `Linear` **Bin scale** with a single `count` measure) and **Category matrix (breakdown)** (time × group color matrix). **Sankey** flows an additive `count` or `sum` measure across 2 or 3 **Stages** (distinct scalar fields with per-stage limits and optional `Other` grouping).
+- **Distributions & flows:** **Heatmap** supports two modes: **Value distribution (bins)** using **Bins** (`Y-axis field`, 4–24 **Bin count**, and `Logarithmic` or `Linear` **Bin scale** with a single `count` measure) and **Category matrix (breakdown)** (time × group color matrix). **Sankey** flows an additive `count` or `sum` measure across 2 or 3 **Stages** (distinct scalar fields with per-stage limits and optional `Other` grouping).
 - **Breakdown (optional):** group supported charts by any top-level field (`model`, `environment`, `release`, `user_id`, etc.) or map key (`metadata['customer']`, `attributes['http.route']`).
 
 ### Example: tracking cost and latency per release
@@ -60,11 +60,11 @@ Each chart widget combines a **Source** (`traces`, `spans`, or `scores`), an opt
 4. Add a **Table** widget: Source `traces`, Measures `sum(cost_total)`, `count`, and `rate` (`where`: `status = 'error'`), Breakdown `release`, with **Show each row's share of the first measure** enabled.
 
 <Aside>
-  Need multi-view joins, custom ratios, or CSV/Parquet exports? Use [SQL analytics](/docs/tracing/sql-analytics/) — its **Chart** tab also plots arbitrary SQL results.
+  Need multi-view joins, custom ratios, or CSV/Parquet exports? Use [SQL analytics](/docs/tracing/sql-analytics/). Its **Chart** tab also plots arbitrary SQL results.
 </Aside>
 
 ## Next steps
 
-- [SQL analytics](/docs/tracing/sql-analytics/) — ad-hoc SQL queries and exports.
-- [Cost & tokens](/docs/tracing/cost-and-tokens/) — how spend and token breakdowns are computed.
-- [Alerts](/docs/platform/alerts/) — trigger Slack, webhook, or email alerts on the same metrics.
+- [SQL analytics](/docs/tracing/sql-analytics/): ad-hoc SQL queries and exports.
+- [Cost & tokens](/docs/tracing/cost-and-tokens/): how spend and token breakdowns are computed.
+- [Alerts](/docs/platform/alerts/): trigger Slack, webhook, or email alerts on the same metrics.

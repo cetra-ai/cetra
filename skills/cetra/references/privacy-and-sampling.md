@@ -185,7 +185,7 @@ await flush();
 ```
 
 - With `use_global_provider=True` and no custom filter, cetra automatically keeps only LLM/GenAI spans (`cetra.*`, `gen_ai.*`, `llm.*`, `openinference.*`, `ai.*`, `traceloop.*`, `langfuse.*`, `lmnr.*`, or `input.value`/`output.value`).
-- Unlike `mask`, `export_filter` is **fail-open** — if your predicate throws, the span is still exported.
+- Unlike `mask`, `export_filter` is **fail-open**: if your predicate throws, the span is still exported.
 
 **Note:** Need full control over an existing OpenTelemetry pipeline? Wire `cetra.span_processor()` (Python) or `spanProcessor()` (TypeScript) directly into your own `TracerProvider`.
 
@@ -198,5 +198,5 @@ Oversized strings are truncated safely on UTF-8 boundaries (never rejected):
 
 ## Next steps
 
-- [Media](https://cetra.sh/docs/tracing/media/) — how binary images, audio, and PDFs are extracted before text truncation.
-- [Data retention & deletion](https://cetra.sh/docs/platform/data-retention-and-deletion/) — retention windows and GDPR user erasure.
+- [Media](https://cetra.sh/docs/tracing/media/): how binary images, audio, and PDFs are extracted before text truncation.
+- [Data retention & deletion](https://cetra.sh/docs/platform/data-retention-and-deletion/): retention windows and GDPR user erasure.

@@ -25,7 +25,7 @@ Every query is automatically scoped to the active project. Six views are availab
 | `dataset_items` | Versioned dataset items | none | Dataset coverage and source trace links |
 
 <Aside>
-  Unlike list views and dashboards, **SQL applies no default exclusions** — `cetra-eval`, `cetra-playground`, `cetra-assistant`, and experiment traces are included unless filtered in `WHERE`. On `scores`, add `WHERE NOT deleted` for live scores only.
+  Unlike list views and dashboards, **SQL applies no default exclusions**: `cetra-eval`, `cetra-playground`, `cetra-assistant`, and experiment traces are included unless filtered in `WHERE`. On `scores`, add `WHERE NOT deleted` for live scores only.
 </Aside>
 
 ## Example queries
@@ -67,7 +67,7 @@ ORDER BY t.release DESC, metric
 
 ## Parameterized queries
 
-Use `{name:Type}` placeholders (`String`, `Int`, `Float`, `Bool`, or `Timestamp`) — raw `$1`, `?`, and `:name` are rejected. Typing a placeholder in the console opens a parameter bar automatically.
+Use `{name:Type}` placeholders (`String`, `Int`, `Float`, `Bool`, or `Timestamp`); raw `$1`, `?`, and `:name` are rejected. Typing a placeholder in the console opens a parameter bar automatically.
 
 ```sql
 SELECT
@@ -143,13 +143,13 @@ Send `from` and `to` together, or omit both to query all history within your ret
 <summary>SQL dialect notes & execution limits</summary>
 
 - **Supported:** `SELECT [DISTINCT]`, non-recursive `WITH`, joins, `UNION`/`INTERSECT`/`EXCEPT`, window functions, `UNNEST`, `EXPLAIN`, `date_trunc`, `date_bin` (not `time_bucket`), `approx_percentile_cont` / `percentile_cont` (no `quantile()`), maps/arrays (`metadata['key']`, `tags @> ['prod']`), JSON (`->`/`->>`, `json_extract`), and regex (`regexp_like`, `regexp_extract`).
-- **Not supported:** DDL/DML, `WITH RECURSIVE`, correlated subqueries, `LATERAL`, `PIVOT`, `GROUPING SETS`/`ROLLUP`/`CUBE`, `QUALIFY`, `DISTINCT ON`, generator functions (`generate_series`, `repeat`), and Filter-DSL score helpers (`score('name')` — `JOIN scores` instead).
+- **Not supported:** DDL/DML, `WITH RECURSIVE`, correlated subqueries, `LATERAL`, `PIVOT`, `GROUPING SETS`/`ROLLUP`/`CUBE`, `QUALIFY`, `DISTINCT ON`, generator functions (`generate_series`, `repeat`), and Filter-DSL score helpers (use `JOIN scores` instead of `score('name')`).
 - **Limits:** 60 s default timeout (`timeout_ms` 1,000–60,000 ms), 10,000 rows / 32 MiB cap on JSON responses (`truncated: true`), 10,000,000 rows on streaming exports (CSV/NDJSON/Parquet), and per-query memory `storage.query.max_memory` (default `2GiB`). Queries are audit-logged by SHA-256 hash (never raw literals).
 
 </details>
 
 ## Next steps
 
-- [SQL schema reference](/docs/reference/sql-schema/) — full column list for all six views.
-- [Dashboards](/docs/tracing/dashboards/) — visual monitoring without maintaining raw SQL.
-- [Cost & tokens](/docs/tracing/cost-and-tokens/) — how `cost_total` and inclusive token columns are computed.
+- [SQL schema reference](/docs/reference/sql-schema/): full column list for all six views.
+- [Dashboards](/docs/tracing/dashboards/): visual monitoring without maintaining raw SQL.
+- [Cost & tokens](/docs/tracing/cost-and-tokens/): how `cost_total` and inclusive token columns are computed.

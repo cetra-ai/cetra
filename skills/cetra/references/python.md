@@ -49,7 +49,7 @@ The core package depends only on `opentelemetry-api`, `opentelemetry-sdk`, `open
 
 ## Initialize
 
-Call `init()` once at startup. It registers an `atexit` hook that calls `shutdown()` (flush, then stop). For short-lived or serverless processes, call `flush()` explicitly — see [Serverless](https://cetra.sh/docs/reference/python/opentelemetry/#serverless). For a walkthrough, see the [quickstart](https://cetra.sh/docs/get-started/quickstart/).
+Call `init()` once at startup. It registers an `atexit` hook that calls `shutdown()` (flush, then stop). For short-lived or serverless processes, call `flush()` explicitly (see [Serverless](https://cetra.sh/docs/reference/python/opentelemetry/#serverless)). For a walkthrough, see the [quickstart](https://cetra.sh/docs/get-started/quickstart/).
 
 ```python
 import cetra
@@ -68,7 +68,7 @@ hello("world")
 cetra.flush()
 ```
 
-Without an API key (neither argument nor `CETRA_API_KEY`), `init()` logs one warning and runs as a no-op — nothing raises and nothing is sent. Set `CETRA_ENABLED=false` to silence the warning. Any subsequent `init()` call in the same process logs one warning and is ignored.
+Without an API key (neither argument nor `CETRA_API_KEY`), `init()` logs one warning and runs as a no-op: nothing raises and nothing is sent. Set `CETRA_ENABLED=false` to silence the warning. Any subsequent `init()` call in the same process logs one warning and is ignored.
 
 ## Configuration
 
@@ -100,12 +100,12 @@ Validation rules:
 
 ## What is never logged
 
-SDK logs and errors never include payload content (prompts, completions, attribute values), secrets, API keys, or email addresses — only IDs, sizes, counts, and exception type names. Logs go to the standard `cetra` logger (no handlers attached by default).
+SDK logs and errors never include payload content (prompts, completions, attribute values), secrets, API keys, or email addresses. They record only IDs, sizes, counts, and exception type names. Logs go to the standard `cetra` logger (no handlers attached by default).
 
 ## User agent
 
 Requests send `User-Agent: cetra-sdk-python/<version>` (trace exports append it to OpenTelemetry's header: `OTel-OTLP-Exporter-Python/<otel version> cetra-sdk-python/<version>`). Firewalls and proxies can allowlist this value.
 
 :::note
-cetra stores traces only. If an external OpenTelemetry GenAI instrumentation emits prompts and completions as log events (`/v1/logs`), they are dropped — configure it to attach message content to spans instead.
+cetra stores traces only. If an external OpenTelemetry GenAI instrumentation emits prompts and completions as log events (`/v1/logs`), they are dropped. Configure it to attach message content to spans instead.
 :::

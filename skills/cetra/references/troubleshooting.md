@@ -16,7 +16,7 @@ Diagnose missing traces, missing costs, HTTP error codes, health checks, and slo
 
 ### Missing cost or unexpected queries
 
-- **Costs show `—`:** built-in pricing uses exact model names (add a [custom model price](https://cetra.sh/docs/tracing/cost-and-tokens/#custom-model-prices) for fine-tunes, new snapshots, or self-hosted providers like `vllm`), and costs are computed once at ingest (never retroactively). Test resolution in **Settings → Models → Which price applies?**.
+- **Costs show a dash:** built-in pricing uses exact model names (add a [custom model price](https://cetra.sh/docs/tracing/cost-and-tokens/#custom-model-prices) for fine-tunes, new snapshots, or self-hosted providers like `vllm`), and costs are computed once at ingest (never retroactively). Test resolution in **Settings → Models → Which price applies?**.
 - **Slow queries / `422 query_too_large`:** narrow the time window first (scans daily partitions), or raise `storage.query.max_memory` (default `2GiB`). Note that `score('name')` is Filter-DSL only (`JOIN scores` in SQL), while SQL includes all environments unless filtered in `WHERE`.
 - **Locked out by broken org SSO (self-hosted):** instance admins can always sign in with a password at `/login?password=1`, or run `cetra admin org-sso disable <ORG_SLUG>` on the host (applied within 60 s).
 

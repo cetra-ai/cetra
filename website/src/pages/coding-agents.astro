@@ -104,7 +104,7 @@ const PREVIEW_TABS = [
     tab: "Spend flow",
     label: "Coding agents · Spend flow (agent → repository → status)",
     caption:
-      "Trace every dollar from coding agent through Git repository to ok vs. error status—spotting wasted spend on failed runs at a glance.",
+      "Trace every dollar from coding agent through Git repository to ok vs. error status, spotting wasted spend on failed runs at a glance.",
     path: CODING_SANKEY_PATH,
     alt: "cetra Sankey flow chart tracing 7-day coding agent spend from Claude Code, Codex and Gemini CLI through five Git repositories to ok and error outcomes.",
   },
@@ -113,7 +113,7 @@ const PREVIEW_TABS = [
     tab: "Runaway MCP loop",
     label: "claude-code · 3× MCP timeout loop (142.6k ctx · $0.94)",
     caption:
-      "Spot a failing MCP server retrying three times in 45 seconds as context balloons from 18.4k to 142.6k tokens—with full tool payloads and stacktrace.",
+      "Spot a failing MCP server retrying three times in 45 seconds as context balloons from 18.4k to 142.6k tokens, with full tool payloads and stacktrace.",
     path: CODING_LOOP_PATH,
     alt: "cetra timeline waterfall for a Claude Code session showing three consecutive mcp__postgres__explain_query timeouts and context growing to 142.6k tokens.",
   },
@@ -126,7 +126,7 @@ const previewPosterMap: Record<string, { src: string; alt: string }> = {
 };
 
 const PAIN_POINTS = [
-  "Fragmented vendor portals across Anthropic, OpenAI, Google and GitHub—zero team-wide adoption or spend view.",
+  "Fragmented vendor portals across Anthropic, OpenAI, Google and GitHub: zero team-wide adoption or spend view.",
   "API, Bedrock and Vertex bills spike silently from broken prompt caching, 95k-token context bloat and retry loops.",
   "No visibility into which MCP servers fail most, which repos stall agents, or which CLAUDE.md rules cut retries.",
   "No audit trail of agent sessions and tool calls that stays inside your own infrastructure.",
@@ -136,7 +136,7 @@ const CETRA_OUTCOMES = [
   "One dashboard across 14 coding agents tracking sessions, adoption and API-equivalent spend across 3,200+ models.",
   "Full tool-call trees (agent, llm, tool) revealing failing MCP tools, context bloat and cache_read_tokens hit rates.",
   "Every turn auto-tagged with user_id, metadata['coding_agent'], metadata['repository'] and metadata['branch'] for SQL.",
-  "Rolling 1m–24h Slack, email and HMAC-signed webhook alerts on spend spikes or failing tool loops—with private VPC storage.",
+  "Rolling 1m–24h Slack, email and HMAC-signed webhook alerts on spend spikes or failing tool loops, with private VPC storage.",
 ] as const;
 
 const SQL_SNIPPET = `SELECT
@@ -223,11 +223,11 @@ const demoPreload: { scripts: string[]; styles: string[] } =
         </p>
         <h1 id="ca-hero-title" class="hero-title">
           See what your coding agents<br />
-          <span class="hero-accent">are doing—and spending.</span>
+          <span class="hero-accent">are doing and spending.</span>
         </h1>
         <p class="hero-lede">
           Track API spend, catch failing MCP tools and context bloat, measure adoption by repo, and
-          audit sessions across Claude Code, Codex CLI, Gemini CLI, Copilot and 10 more agents—in
+          audit sessions across Claude Code, Codex CLI, Gemini CLI, Copilot and 10 more agents in
           one MIT Rust binary or cetra Cloud.
         </p>
         <div class="actions hero-actions">
@@ -293,7 +293,7 @@ const demoPreload: { scripts: string[]; styles: string[] } =
   <Section tone="raised" pad="md" divider labelledby="ca-why-title">
     <SectionHeading
       eyebrow="Why cetra"
-      title="Built for DevEx, FinOps and security—not just seat invoices."
+      title="Built for DevEx, FinOps and security, not just seat invoices."
       id="ca-why-title"
       lede="Anthropic only shows Claude, OpenAI only shows Codex, and none of them show failing MCP tools, context bloat or which repo burned the tokens. cetra puts every coding agent in one SQL-queryable workspace."
     />
@@ -370,7 +370,7 @@ const demoPreload: { scripts: string[]; styles: string[] } =
         <h3>Full self-hosted VPC mode</h3>
         <p>
           Run one static MIT Rust binary inside your own network with zero external database. Full
-          agent transcripts and tool calls stay strictly on your infrastructure—with optional
+          agent transcripts and tool calls stay strictly on your infrastructure, with optional
           OIDC/SAML SSO, SCIM and audit logs when you need enterprise controls.
         </p>
       </article>

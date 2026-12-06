@@ -24,7 +24,7 @@ with cetra.context(session_id="chat-42", user_id="u-17", tags=["beta"], metadata
 cetra.flush()
 ```
 
-- **Merging:** Nested blocks merge — inner `session_id`, `user_id`, and `prompt` win when set; `tags` are deduplicated in outer-first order; `metadata` merges by key with inner values winning.
+- **Merging:** Nested blocks merge. Inner `session_id`, `user_id`, and `prompt` win when set; `tags` are deduplicated in outer-first order; `metadata` merges by key with inner values winning.
 - **Metadata keys:** Must match `[A-Za-z0-9_.-]+` (invalid keys are skipped and logged at debug level). Values are passed through `mask` when the block is entered.
 - **Prompts:** Passing `prompt=` (a `Prompt` from `get_prompt`) stamps `cetra.prompt.name` and `cetra.prompt.version` on every span in the block (fallback prompts stamp only the name). See [Prompts & Playground](https://cetra.sh/docs/evaluation/prompts-and-playground/).
 - **W3C baggage (`propagate=True`):** Also writes `cetra.session.id` and `cetra.user.id` to W3C baggage so downstream services running the cetra SDK pick them up automatically. Opt-in because baggage travels as HTTP headers on every outgoing request, including third-party APIs. Tags and metadata are never put in baggage.
