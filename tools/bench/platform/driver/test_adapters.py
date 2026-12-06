@@ -22,7 +22,9 @@ from adapters import (
     BENCHMARK_TOOLS,
     TOOL_REGISTRY,
     DockerComposeAdapter,
+    HeliconeAdapter,
     IngestConfig,
+    LangWatchAdapter,
     MlflowAdapter,
     OpikAdapter,
     ToolAdapter,
@@ -31,6 +33,8 @@ from adapters import (
     parse_docker_mem_bytes,
     utc_window_24h,
 )
+from adapters.helicone import filter_helicone_model_rows
+from adapters.langwatch import parse_langwatch_model_rows, quote_langwatch_term
 from adapters.mlflow import escape_mlflow_like, mlflow_trace_id, strip_mlflow_trace_prefix
 from adapters.opik import filter_opik_model_rows, otel_trace_id_uuidv7_suffix
 from metrics import GenRunner
@@ -56,6 +60,8 @@ EXPECTED_PHOENIX_ENDPOINTS = {
     "trace_detail_30_spans",
 }
 
+EXPECTED_HELICONE_ENDPOINTS = EXPECTED_STANDARD_ENDPOINTS - {"filter_errors"}
+
 
 def _make_target() -> LocalTarget:
     with mock.patch.object(LocalTarget, "_detect_sudo_docker", return_value=False):
@@ -68,7 +74,17 @@ class AdaptersTest(unittest.TestCase):
         for key, spec in TOOL_REGISTRY.items():
             self.assertEqual(spec.name, key)
         self.assertEqual(
-            BENCHMARK_TOOLS, ("cetra", "langfuse", "laminar", "phoenix", "opik", "mlflow")
+            BENCHMARK_TOOLS,
+            (
+                "cetra",
+                "langfuse",
+                "laminar",
+                "phoenix",
+                "opik",
+                "mlflow",
+                "langwatch",
+                "helicone",
+            ),
         )
         self.assertNotIn("cetra-docker", BENCHMARK_TOOLS)
 
@@ -134,13 +150,19 @@ class AdaptersTest(unittest.TestCase):
     def test_extended_endpoint_runners_match_expected_contracts(self) -> None:
         target = _make_target()
         trace_ids = ["0" * 32]
-        for tool in ("cetra", "cetra-docker", "langfuse", "laminar", "opik", "mlflow"):
+        for tool in ("cetra", "cetra-docker", "langfuse", "laminar", "opik", "mlflow", "langwatch"):
             with self.subTest(tool=tool):
                 ad = make_adapter(tool, target, REPO_ROOT)
                 ep_fns, pag_fn = extended_suite.build_endpoint_runners(ad, "gpt-4o", trace_ids)
                 self.assertEqual(set(ep_fns.keys()), EXPECTED_STANDARD_ENDPOINTS)
                 self.assertIsNotNone(pag_fn)
                 self.assertTrue(callable(pag_fn))
+
+        helicone = make_adapter("helicone", target, REPO_ROOT)
+        ep_fns, pag_fn = extended_suite.build_endpoint_runners(helicone, "gpt-4o", trace_ids)
+        self.assertEqual(set(ep_fns.keys()), EXPECTED_HELICONE_ENDPOINTS)
+        self.assertIsNotNone(pag_fn)
+        self.assertTrue(callable(pag_fn))
 
         phoenix = make_adapter("phoenix", target, REPO_ROOT)
         ep_fns, pag_fn = extended_suite.build_endpoint_runners(phoenix, "gpt-4o", trace_ids)
@@ -442,6 +464,167 @@ class AdaptersTest(unittest.TestCase):
             seen_cmds[0][sweep_idx - 2 : sweep_idx],
             ["--otlp-dialect", "openllmetry"],
         )
+
+    def test_langwatch_and_helicone_ingest_configs(self) -> None:
+        target = _make_target()
+        lw = LangWatchAdapter(target, REPO_ROOT)
+        lw_cfg = lw.ingest_config()
+        self.assertEqual(lw_cfg.endpoint, f"http://{target.host}:5560/api/otel/v1/traces")
+        self.assertEqual(lw_cfg.otlp_dialect, "genai")
+        self.assertEqual(
+            lw_cfg.headers,
+            [
+                f"X-Auth-Token: {LangWatchAdapter.API_KEY}",
+                f"X-Project-Id: {LangWatchAdapter.PROJECT_SLUG}",
+            ],
+        )
+
+        hc = HeliconeAdapter(target, REPO_ROOT)
+        hc_cfg = hc.ingest_config()
+        self.assertEqual(hc_cfg.endpoint, f"http://{target.host}:8585/v1/trace/log-python")
+        self.assertEqual(hc_cfg.otlp_dialect, "openllmetry")
+        self.assertEqual(hc_cfg.headers, [f"Authorization: Bearer {HeliconeAdapter.API_KEY}"])
+        self.assertTrue(HeliconeAdapter.API_KEY.startswith("sk-helicone-"))
+
+    def test_langwatch_term_quoting_and_model_parsing(self) -> None:
+        self.assertEqual(quote_langwatch_term("photosynthesis"), '"photosynthesis"')
+        self.assertEqual(quote_langwatch_term(r'foo\bar"baz'), r'"foo\\bar\"baz"')
+
+        sample = {
+            "currentPeriod": [
+                {
+                    "metadata.model": {
+                        "unknown": {"metadata.trace_id": 500},
+                        "": {"metadata.trace_id": 100},
+                        "gpt-4o-mini": {"metadata.trace_id": 120},
+                        "claude-sonnet-4": {"metadata.trace_id": 340},
+                    }
+                }
+            ]
+        }
+        self.assertEqual(
+            parse_langwatch_model_rows(sample),
+            [
+                {"model": "claude-sonnet-4", "count": 340.0},
+                {"model": "gpt-4o-mini", "count": 120.0},
+            ],
+        )
+        self.assertEqual(parse_langwatch_model_rows({}), [])
+
+    def test_helicone_api_key_hash_and_model_filtering(self) -> None:
+        expected_hash = hashlib.sha256(f"Bearer {HeliconeAdapter.API_KEY}".encode()).hexdigest()
+        self.assertEqual(expected_hash, HeliconeAdapter.API_KEY_HASH)
+
+        raw_rows = [
+            {"model": "unknown", "total_requests": 999},
+            {"model": "", "total_requests": 100},
+            {"model": "gpt-4o-mini", "total_requests": 150},
+            {"model": "claude-sonnet-4", "total_requests": 400},
+        ]
+        self.assertEqual(
+            filter_helicone_model_rows(raw_rows),
+            [
+                {"model": "claude-sonnet-4", "total_requests": 400},
+                {"model": "gpt-4o-mini", "total_requests": 150},
+            ],
+        )
+
+    def test_helicone_and_langwatch_footprints_deduplicate_and_exclude_inits(self) -> None:
+        target = _make_target()
+        hc = HeliconeAdapter(target, REPO_ROOT)
+        hc_rows = [
+            {
+                "ContainerName": "cetra-bench-helicone-minio-setup-1",
+                "ID": "sha256:mc",
+                "Repository": "docker.io/pgsty/mc",
+                "Tag": "RELEASE",
+                "Size": 50_000_000,
+            },
+            {
+                "ContainerName": "cetra-bench-helicone-migrations-1",
+                "ID": "sha256:migrations",
+                "Repository": "docker.io/helicone/migrations",
+                "Tag": "latest",
+                "Size": 200_000_000,
+            },
+            {
+                "ContainerName": "cetra-bench-helicone-jawn-1",
+                "ID": "sha256:jawn",
+                "Repository": "docker.io/helicone/jawn",
+                "Tag": "latest",
+                "Size": 600_000_000,
+            },
+            {
+                "ContainerName": "cetra-bench-helicone-web-1",
+                "ID": "sha256:web",
+                "Repository": "docker.io/helicone/web",
+                "Tag": "latest",
+                "Size": 400_000_000,
+            },
+        ]
+        with mock.patch.object(HeliconeAdapter, "_compose_images", return_value=hc_rows):
+            hc_fp = hc.footprint()
+        self.assertEqual(hc_fp["services"], 7)
+        self.assertEqual(hc_fp["containers"], 7)
+        self.assertEqual(hc_fp["image_bytes"], 1_000_000_000)
+
+        lw = LangWatchAdapter(target, REPO_ROOT)
+        lw_rows = [
+            {
+                "ContainerName": "cetra-bench-langwatch-app-1",
+                "ID": "sha256:lwapp",
+                "Repository": "docker.io/langwatch/langwatch",
+                "Tag": "latest",
+                "Size": 700_000_000,
+            },
+            {
+                "ContainerName": "cetra-bench-langwatch-workers-1",
+                "ID": "sha256:lwapp",
+                "Repository": "docker.io/langwatch/langwatch",
+                "Tag": "latest",
+                "Size": 700_000_000,
+            },
+            {
+                "ContainerName": "cetra-bench-langwatch-postgres-1",
+                "ID": "sha256:pg16",
+                "Repository": "docker.io/library/postgres",
+                "Tag": "16",
+                "Size": 300_000_000,
+            },
+        ]
+        with mock.patch.object(LangWatchAdapter, "_compose_images", return_value=lw_rows):
+            lw_fp = lw.footprint()
+        self.assertEqual(lw_fp["services"], 7)
+        self.assertEqual(lw_fp["containers"], 7)
+        self.assertEqual(lw_fp["image_bytes"], 1_000_000_000)
+
+    def test_helicone_query_clickhouse_normalizes_201_to_200(self) -> None:
+        hc = HeliconeAdapter(_make_target(), REPO_ROOT)
+        payload = {
+            "data": [
+                {
+                    "request_id": "req-1",
+                    "request_properties": {"Helicone-Session-Id": "a" * 32},
+                },
+                {
+                    "request_id": "req-2",
+                    "request_properties": None,
+                },
+            ]
+        }
+        with mock.patch(
+            "adapters.helicone.http_json",
+            return_value=(201, 12.5, payload, None),
+        ):
+            trace_res = hc.get_trace("a" * 32)
+            search_res = hc.search_spans("photosynthesis")
+        self.assertEqual(trace_res.status, 200)
+        self.assertEqual(trace_res.item_count, 2)
+        self.assertEqual(trace_res.trace_ids, ["a" * 32, "req-2"])
+        self.assertEqual(search_res.status, 200)
+        self.assertEqual(search_res.item_count, 2)
+        self.assertEqual(search_res.trace_ids, ["a" * 32, "req-2"])
+        self.assertEqual(search_res.meta, {"term": "photosynthesis", "limit": 50})
 
 
 if __name__ == "__main__":
