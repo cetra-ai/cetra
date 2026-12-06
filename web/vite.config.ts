@@ -52,7 +52,7 @@ function mockServiceWorker(mode: string): Plugin {
   };
 }
 
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ mode, isSsrBuild }) => {
   const isEmbedBuild = mode === "embed" || mode === "embed-trace";
   const isDemoOut = mode === "demo" || isEmbedBuild;
   const embedEntry = mode === "embed-trace" ? "./embed-trace.html" : "./embed.html";
@@ -60,7 +60,7 @@ export default defineConfig(({ mode }) => {
   return {
     base: isDemoOut ? (process.env.CETRA_DEMO_BASE ?? "/") : "/",
     plugins: [
-      ...(isEmbedBuild
+      ...(isEmbedBuild || isSsrBuild
         ? []
         : [mockServiceWorker(mode), tanstackRouter({ target: "react", autoCodeSplitting: true })]),
       react(),
@@ -74,11 +74,11 @@ export default defineConfig(({ mode }) => {
       // Building each embed entry in its own pass isolates it from the 50-route `index.html` graph
       // so Hero traces load 1 JS file + 1 CSS file with zero waterfall.
       outDir: isDemoOut ? "dist-demo" : "dist",
-      emptyOutDir: !isEmbedBuild,
-      ...(isEmbedBuild ? { assetsDir: embedAssetsDir } : {}),
+      emptyOutDir: isSsrBuild ? true : !isEmbedBuild,
+      ...(isEmbedBuild && !isSsrBuild ? { assetsDir: embedAssetsDir } : {}),
       // The UI's CSP (spec 12) has no `data:` source for fonts or scripts: every asset is a file.
       assetsInlineLimit: 0,
-      ...(isEmbedBuild
+      ...(isEmbedBuild && !isSsrBuild
         ? {
             rollupOptions: {
               input: {

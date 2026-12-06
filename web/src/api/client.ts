@@ -5,8 +5,10 @@ import { problemOf } from "./problem";
 import type { paths } from "./schema.gen";
 import { unauthorizedMiddleware } from "./session";
 
+const API_BASE_URL = typeof window !== "undefined" ? window.location.origin : "https://cetra.sh";
+
 export const api = createClient<paths>({
-  baseUrl: window.location.origin,
+  baseUrl: API_BASE_URL,
   credentials: "same-origin",
   // Read fetch at call time. The client is created at import, before tests install MSW.
   fetch: (request: Request) => globalThis.fetch(request),
@@ -19,7 +21,7 @@ api.use(unauthorizedMiddleware);
  * (the waiting project's probe, D-FR-8).
  */
 export const quietApi = createClient<paths>({
-  baseUrl: window.location.origin,
+  baseUrl: API_BASE_URL,
   credentials: "same-origin",
   fetch: (request: Request) => globalThis.fetch(request),
 });

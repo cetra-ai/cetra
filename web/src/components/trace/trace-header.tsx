@@ -412,7 +412,7 @@ function traceHref(
   const query = params.toString();
   return new URL(
     `/${encodeURIComponent(org)}/${encodeURIComponent(project)}/traces/${encodeURIComponent(traceId)}${query ? `?${query}` : ""}`,
-    window.location.origin,
+    typeof window !== "undefined" ? window.location.origin : "https://cetra.sh",
   ).href;
 }
 

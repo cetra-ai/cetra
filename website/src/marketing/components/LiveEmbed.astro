@@ -597,6 +597,19 @@ const styleVars = [
       text-align: left;
     }
   }
+  @media (min-width: 768px) {
+    /* Pre-rendered SSR trace embeds paint crisp real DOM immediately on desktop: skip the blurred
+       poster and pulsing dot so there is no poster-to-live flash (fallback still shows poster). */
+    .live-embed[data-embed-lite="trace"][data-embed-eager="true"]:not([data-embed-fallback="true"])
+      .embed-poster,
+    .live-embed[data-embed-lite="trace"][data-embed-eager="true"]:not([data-embed-fallback="true"])
+      .embed-loader {
+      display: none;
+    }
+    .live-embed[data-embed-lite="trace"][data-embed-eager="true"] .embed-iframe {
+      transition: none;
+    }
+  }
   @media (width < 768px) {
     /* Room for the label and the Interactive pill on phones. */
     .dot {

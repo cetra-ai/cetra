@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="dark" data-density="compact" data-ssr="true" style="color-scheme: dark;">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -10,6 +10,33 @@
     <meta name="darkreader-lock" />
     <meta name="robots" content="noindex, nofollow" />
     <title>cetra</title>
+    <script>
+      (() => {
+        try {
+          if (window.parent === window || window.parent.location.origin !== window.location.origin) return;
+          const rules = [];
+          for (const sheet of Array.from(window.parent.document.styleSheets)) {
+            let cssRules;
+            try { cssRules = sheet.cssRules; } catch { continue; }
+            for (const rule of Array.from(cssRules)) {
+              if (
+                rule instanceof CSSFontFaceRule &&
+                (rule.cssText.includes("Inter Variable") ||
+                  rule.cssText.includes("JetBrains Mono Variable"))
+              ) {
+                rules.push(rule.cssText);
+              }
+            }
+          }
+          if (rules.length > 0) {
+            const style = document.createElement("style");
+            style.id = "cetra-inherited-fonts";
+            style.textContent = rules.join("\n");
+            document.head.appendChild(style);
+          }
+        } catch {}
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

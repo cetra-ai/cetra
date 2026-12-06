@@ -976,6 +976,13 @@
   animation: detail-swap 150ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+/* Pre-rendered embed-trace HTML paints finished bars immediately; suppress mount entrance replay. */
+html[data-ssr="true"] .timeline-bar-enter,
+html[data-ssr="true"] .timeline-label-enter,
+html[data-ssr="true"] .detail-swap {
+  animation: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .skeleton {
     animation: skeleton-wait 300ms step-end;

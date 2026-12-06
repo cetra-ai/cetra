@@ -52,6 +52,9 @@ export function isEmbedMode(): boolean {
   if (!EMBED_ALLOWED) {
     return false;
   }
+  if (import.meta.env.MODE === "embed-trace") {
+    return true;
+  }
   if (latched === undefined) {
     latched =
       typeof window !== "undefined" &&
