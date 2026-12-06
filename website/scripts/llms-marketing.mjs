@@ -74,6 +74,7 @@ export function buildLlmsIndexBlock(data) {
     `- [Self-hosting](${SITE_URL}/self-hosting/): One Rust binary on one machine (binary, Docker, docker-compose or Helm), optional S3-compatible object storage, ports 8080 (UI/API) and 4317/4318 (OTLP).`,
     `- [Security](${SITE_URL}/security/): EU (eu1, Hetzner) and US (us1, OVH Virginia) Cloud cells, Argon2id passwords, SHA-256 API keys, encrypted stored LLM keys and webhook secrets, OIDC/SAML 2.0 SSO, SCIM 2.0 and audit log with SIEM streaming.`,
     `- [Integrations](${SITE_URL}/integrations/): ${integrationCount} integrations with setup guides across LLM providers, frameworks, gateways, coding agents and instrumentation libraries, plus any OpenTelemetry OTLP exporter.`,
+    `- [Solutions](${SITE_URL}/coding-agents/): Dedicated pages for [coding-agent observability](${SITE_URL}/coding-agents/), [OpenTelemetry OTLP ingestion](${SITE_URL}/opentelemetry/), [LLM evaluation and online judges](${SITE_URL}/llm-evaluation/), and the [read-only MCP server](${SITE_URL}/mcp-server/).`,
     `- [Contact](${SITE_URL}/contact/): Self-hosted commercial licences, cetra Cloud Enterprise, volume pricing, security reviews and DPAs (or email hello@cetra.sh).`,
   ];
 
@@ -118,6 +119,7 @@ export function buildLlmsFullBlock(data) {
   } = data;
   const products = benchmarks.products ?? [];
   const headlineResults = (benchmarks.headline ?? []).map((id) => findResult(benchmarks, id));
+  const ingest = cetraResult(benchmarks, "ingest-rate");
 
   const lines = [
     "## Product, Pricing & Benchmarks",
@@ -183,6 +185,13 @@ export function buildLlmsFullBlock(data) {
     "",
     `- ${integrationCount} integrations with dedicated setup guides across LLM providers, frameworks, coding agents, gateways, apps and tools, and instrumentation libraries (OpenInference, OpenLLMetry, OpenTelemetry GenAI).`,
     "- Standard OTLP ingestion (`HTTP /v1/traces` on port 4318 and `gRPC` on port 4317) works with any OpenTelemetry SDK or collector.",
+    "",
+    "### Solutions",
+    "",
+    `- [Coding-agent observability](${SITE_URL}/coding-agents/): One-command \`cetra agents setup\` for 10 coding agents (Claude Code, Codex CLI, Gemini CLI, GitHub Copilot, Qwen Code, Pi, OpenClaw, OpenCode, Goose, Oh My Pi) plus Augment Code, Devin SDK and Omnigent; API-equivalent \`cost_total\` SQL by repo, branch and person, rolling spend alerts, and \`--no-content\` or self-hosted privacy.`,
+    `- [OpenTelemetry LLM observability](${SITE_URL}/opentelemetry/): Native OTLP/HTTP (\`/v1/traces\` on ports 8080 and 4318) and OTLP/gRPC (port 4317) ingestion normalizing OpenTelemetry GenAI (\`gen_ai.*\`), OpenInference (\`llm.*\`), OpenLLMetry (\`traceloop.*\`), Langfuse and Laminar spans into one schema at ${ingest.formatted} sustained ingest with zero SDK lock-in.`,
+    `- [LLM evaluation and online judges](${SITE_URL}/llm-evaluation/): Online rules with sampling and USD spend caps, deterministic checks, MiniJinja LLM judges, signed webhooks, automatic issue fingerprinting and topic clustering, annotation queues with reviewer leases, versioned prompts with a 4-model Playground, and SDK \`evaluate()\` experiments.`,
+    `- [MCP server for production LLM traces](${SITE_URL}/mcp-server/): Read-only Streamable HTTP MCP endpoint (\`POST <host>/mcp\`) with PAT-only auth (\`pat-cetra-…\`), 10 read-only tools (\`list_projects\`, \`get_schema\`, \`search_traces\`, \`get_trace\`, \`get_span\`, \`query_sql\`, \`list_saved_views\`, \`list_prompts\`, \`get_prompt\`, \`list_issues\`), 60 req/min rate limit, SHA-256 SQL audit logging, in-app AI Assistant (\`⌘I\`), and public Docs MCP at \`https://cetra.sh/mcp\`.`,
   ];
 
   if (comparisons.length > 0) {

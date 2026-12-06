@@ -25,6 +25,10 @@ export const MARKETING_ROUTES = [
   ...COMPETITORS.map((slug) => `/compare/${slug}/`),
   "/blog/",
   ...listBlogSlugs().map((slug) => `/blog/${slug}/`),
+  "/coding-agents/",
+  "/opentelemetry/",
+  "/llm-evaluation/",
+  "/mcp-server/",
 ];
 
 /** @param {string} route */

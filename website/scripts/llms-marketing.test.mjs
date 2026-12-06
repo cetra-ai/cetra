@@ -74,6 +74,10 @@ describe("buildLlmsIndexBlock", () => {
       "/integrations/",
       "/compare/",
       "/contact/",
+      "/coding-agents/",
+      "/opentelemetry/",
+      "/llm-evaluation/",
+      "/mcp-server/",
     ]) {
       assert.match(block, new RegExp(route));
     }
@@ -162,6 +166,13 @@ describe("buildLlmsFullBlock", () => {
     }
   });
 
+  it("includes all 4 solution page entries", () => {
+    assert.ok(block.includes("### Solutions"));
+    for (const slug of ["coding-agents", "opentelemetry", "llm-evaluation", "mcp-server"]) {
+      assert.ok(block.includes(`https://cetra.sh/${slug}/`), `missing https://cetra.sh/${slug}/`);
+    }
+  });
+
   it("has zero banned marketing words and keeps cetra lowercase", () => {
     assert.deepEqual(textProblems("llms-full", block), []);
   });
@@ -196,6 +207,10 @@ describe("main", () => {
       assert.ok(fullOut.includes(MARKER));
       assert.ok(indexOut.includes("https://cetra.sh/compare/"));
       assert.ok(indexOut.includes("https://cetra.sh/blog/"));
+      for (const slug of ["coding-agents", "opentelemetry", "llm-evaluation", "mcp-server"]) {
+        assert.ok(indexOut.includes(`https://cetra.sh/${slug}/`));
+        assert.ok(fullOut.includes(`https://cetra.sh/${slug}/`));
+      }
       for (const slug of COMPETITORS) {
         assert.ok(fullOut.includes(`https://cetra.sh/compare/${slug}/`));
       }

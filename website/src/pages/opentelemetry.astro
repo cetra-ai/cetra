@@ -1,0 +1,386 @@
+---
+import { Code } from "astro:components";
+import CompareFaq from "../marketing/compare/CompareFaq.astro";
+import Button from "../marketing/components/Button.astro";
+import Card from "../marketing/components/Card.astro";
+import Section from "../marketing/components/Section.astro";
+import SectionHeading from "../marketing/components/SectionHeading.astro";
+import Tabs from "../marketing/components/Tabs.astro";
+import {
+  findResult,
+  formatEntry,
+  formatRateLabel,
+  formatSweepDuration,
+  lead,
+  loadBenchmarks,
+} from "../marketing/data/benchmarks.mjs";
+import { loadIntegrations, MIGRATING_GROUP } from "../marketing/data/integrations.mjs";
+import ClosingCta from "../marketing/home/ClosingCta.astro";
+import MarketingLayout from "../marketing/layouts/MarketingLayout.astro";
+import { breadcrumbSchema, faqPageSchema, webPageSchema } from "../marketing/lib/seo.mjs";
+import { signupUrl } from "../marketing/site";
+
+const benchmarks = loadBenchmarks();
+const ingestResult = findResult(benchmarks, "ingest-rate");
+const ingestRate = formatEntry(ingestResult.values.cetra, ingestResult.unit);
+const ingestLead = lead(ingestResult);
+const ingestRatio = ingestLead ? Math.floor(ingestLead.ratio) : 0;
+
+const sweep = benchmarks.visibilitySweep;
+const cetraSweep = (sweep.series.cetra ?? []).find((pt) => pt.rate === sweep.defaultRate);
+if (!cetraSweep || cetraSweep.ms === undefined) {
+  throw new Error("opentelemetry: missing cetra visibilitySweep defaultRate");
+}
+const visibilityTime = formatSweepDuration(cetraSweep.ms);
+const visibilityRate = formatRateLabel(sweep.defaultRate);
+
+const searchResult = findResult(benchmarks, "search-phrase");
+const searchTime = formatEntry(searchResult.values.cetra, searchResult.unit);
+
+const diskResult = findResult(benchmarks, "disk");
+const diskSize = formatEntry(diskResult.values.cetra, diskResult.unit);
+
+const integrationCount = loadIntegrations().filter((i) => i.group !== MIGRATING_GROUP).length;
+
+const OTLP_TABS = [
+  {
+    label: "OTLP/HTTP",
+    caption: "Base URL · SDK appends /v1/traces (port 8080 or 4318)",
+    code: [
+      "# Base URL only: OpenTelemetry HTTP exporters append /v1/traces automatically",
+      "export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:8080",
+      'export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer sk-cetra-…"',
+    ].join("\n"),
+  },
+  {
+    label: "OTLP/gRPC",
+    caption: "gRPC · TraceService/Export on port 4317",
+    code: [
+      "# Standard OTLP/gRPC collector port",
+      "export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317",
+      "export OTEL_EXPORTER_OTLP_PROTOCOL=grpc",
+      'export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer sk-cetra-…"',
+    ].join("\n"),
+  },
+] as const;
+
+const METRICS = [
+  {
+    label: "Sustained OTLP ingest",
+    value: ingestRate,
+    note: `${ingestRatio}× faster than closest measured rival`,
+  },
+  {
+    label: `Visibility at ${visibilityRate}`,
+    value: visibilityTime,
+    note: "Zero errors under equal-rate burst",
+  },
+  { label: "1M-span phrase search", value: searchTime, note: "Built-in trigram full-text index" },
+  { label: "Disk per 1M spans", value: diskSize, note: "Compacted Parquet + WAL storage" },
+] as const;
+
+const FAQS = [
+  {
+    question: "Which OTLP ports and base URL format should I configure?",
+    answerText:
+      "Set OTEL_EXPORTER_OTLP_ENDPOINT to your base URL (for example http://localhost:8080 or https://eu1.cetra.sh) for OTLP/HTTP—OpenTelemetry SDKs append /v1/traces automatically, and port 4318 is also open for OTLP-only routing. Use port 4317 with OTEL_EXPORTER_OTLP_PROTOCOL=grpc for OTLP/gRPC.",
+  },
+  {
+    question: "Can I mix OpenInference and OpenTelemetry GenAI spans in one project?",
+    answerText:
+      "Yes. cetra's ingest normalizer inspects each span and resolves each field independently by precedence (cetra.* -> gen_ai.* -> voltagent.* -> openinference/llm.* -> ai.* -> traceloop.* -> langfuse.* -> lmnr.* -> gcp.vertex.agent.*), while preserving custom attributes under attributes['your.key'].",
+  },
+  {
+    question: "Can we switch from Langfuse or Laminar without rewriting decorators?",
+    answerText:
+      "Yes. Both SDKs sit on OpenTelemetry and emit attributes cetra normalizes directly. Add an OTLPSpanExporter to Langfuse's TracerProvider or point Laminar.initialize(base_url=..., http_port=8080, force_http=True) at cetra to keep existing @observe decorators intact.",
+  },
+] as const;
+
+const title = "OpenTelemetry LLM observability";
+const description =
+  "Native OTLP HTTP and gRPC backend for LLMs and agents. Normalizes OpenTelemetry GenAI, OpenInference and OpenLLMetry with zero SDK lock-in.";
+const jsonLd = [
+  webPageSchema({ name: `${title} · cetra`, description, path: "/opentelemetry/" }),
+  breadcrumbSchema([
+    { name: "Home", path: "/" },
+    { name: "OpenTelemetry", path: "/opentelemetry/" },
+  ]),
+  faqPageSchema(FAQS),
+];
+---
+
+<MarketingLayout
+  title={title}
+  description={description}
+  route="/opentelemetry/"
+  ogImage="/og/solution-opentelemetry.png"
+  ogAlt="cetra OpenTelemetry LLM observability: OTLP HTTP and gRPC normalizing GenAI, OpenInference and OpenLLMetry."
+  jsonLd={jsonLd}
+>
+  <div class="hero-wrap">
+    <Section tone="ink" pad="md" labelledby="otel-hero-title">
+      <div class="hero-grid">
+        <div>
+          <SectionHeading
+            level={1}
+            eyebrow="Solution · OpenTelemetry"
+            title="OpenTelemetry-native LLM observability. Zero SDK lock-in."
+            id="otel-hero-title"
+            lede="Point any OpenTelemetry SDK, OpenInference instrumentor, OpenLLMetry package or Collector at cetra over OTLP/HTTP or OTLP/gRPC."
+          />
+          <div class="actions hero-actions">
+            <Button href={signupUrl("solution-opentelemetry")} external>Start free</Button>
+            <Button href="/docs/get-started/instrument/" variant="secondary">
+              Instrumentation guide
+            </Button>
+          </div>
+        </div>
+
+        <div class="hero-setup">
+          <Tabs
+            id="otel-env"
+            label="OTLP configuration"
+            labels={OTLP_TABS.map((tab) => tab.label)}
+          >
+            {
+              OTLP_TABS.map((tab) => (
+                <div data-tab-panel>
+                  <div class="code-card">
+                    <div class="code-bar">
+                      <span class="code-caption">{tab.caption}</span>
+                    </div>
+                    <div class="code">
+                      <Code code={tab.code} lang="shellscript" theme="css-variables" />
+                    </div>
+                  </div>
+                </div>
+              ))
+            }
+          </Tabs>
+          <p class="env-note muted">
+            Authentication uses a project key with <code>ingest</code> scope. No project header is
+            required. See <a href="/docs/reference/otlp/">OTLP endpoint reference</a>.
+          </p>
+        </div>
+      </div>
+    </Section>
+  </div>
+
+  <Section tone="raised" pad="md" divider labelledby="otel-conventions-title">
+    <SectionHeading
+      eyebrow="Semantic conventions"
+      title="Three ecosystems, one normalized span schema."
+      id="otel-conventions-title"
+      lede="Stop splitting SQL filters across incompatible attribute schemas. cetra normalizes messages, tool calls, tokens, cost, session and user fields at ingest."
+    />
+    <div class="cards cards--three">
+      <Card title="OpenTelemetry GenAI (gen_ai.*)" href="/docs/integrations/opentelemetry-genai/">
+        <p>
+          Normalizes <code>gen_ai.operation.name</code>, <code>gen_ai.provider.name</code>,{" "}
+          <code>gen_ai.input.messages</code>, tool definitions and usage tokens from official
+          instrumentations, Pydantic AI, Google ADK and Spring AI.
+        </p>
+      </Card>
+      <Card title="OpenInference (llm.*)" href="/docs/integrations/openinference/">
+        <p>
+          Normalizes <code>openinference.span.kind</code>, flattened{" "}
+          <code>llm.input_messages.N.*</code>, retriever documents, <code>llm.cost.*</code> and{" "}
+          <code>session.id</code> while stripping raw embedding float vectors.
+        </p>
+      </Card>
+      <Card title="OpenLLMetry (traceloop.*)" href="/docs/integrations/openllmetry/">
+        <p>
+          Normalizes <code>traceloop.span.kind</code>, legacy <code>gen_ai.prompt.N.*</code>,
+          vector DB spans and association properties, reconciling inclusive Anthropic cache token
+          counts without double-billing.
+        </p>
+      </Card>
+    </div>
+    <p class="conv-foot muted">
+      Also normalizes Vercel AI SDK (<code>ai.*</code>), VoltAgent (<code>voltagent.*</code>),
+      Langfuse (<code>langfuse.*</code>), Laminar (<code>lmnr.*</code>) and custom{" "}
+      <code>cetra.*</code> overrides in strict per-field precedence.{" "}
+      <a href="/docs/concepts/conventions/">Read normalization rules →</a>
+    </p>
+  </Section>
+
+  <Section tone="ink" pad="md" divider labelledby="otel-speed-title">
+    <SectionHeading
+      eyebrow="1M-span benchmarks"
+      title="One Rust binary built for high-rate OTLP."
+      id="otel-speed-title"
+      lede="Measured on the same 6-core Linux host with 1 million OpenAssistant traces (~7.4 KiB per span) over OTLP/HTTP protobuf."
+    />
+    <dl class="metric-grid">
+      {
+        METRICS.map((m) => (
+          <div class="metric-card">
+            <dt class="eyebrow">{m.label}</dt>
+            <dd class="metric-val">{m.value}</dd>
+            <dd class="metric-note muted">{m.note}</dd>
+          </div>
+        ))
+      }
+    </dl>
+    <div class="actions">
+      <Button href="/benchmarks/">See all {benchmarks.results.length} benchmarks</Button>
+      <Button href="/compare/" variant="secondary">Compare alternatives</Button>
+    </div>
+  </Section>
+
+  <Section tone="teal" pad="md" divider labelledby="otel-eco-title">
+    <SectionHeading
+      eyebrow="Ecosystem & migrations"
+      title={`${integrationCount} integrations and zero-rewrite OTLP migrations.`}
+      id="otel-eco-title"
+      lede="Bring existing OpenTelemetry Collectors, framework exporters or Langfuse and Laminar instrumentation without rewriting your codebase."
+    />
+    <div class="actions">
+      <Button href="/integrations/">Browse {integrationCount} integrations</Button>
+      <Button href="/docs/integrations/from-langfuse/" variant="secondary">
+        Migrate from Langfuse
+      </Button>
+      <Button href="/docs/integrations/from-laminar/" variant="secondary">
+        Migrate from Laminar
+      </Button>
+      <Button
+        href="/blog/opentelemetry-genai-openinference-openllmetry-guide/"
+        variant="ghost"
+      >
+        Convention guide →
+      </Button>
+    </div>
+  </Section>
+
+  <CompareFaq
+    tone="raised"
+    id="otel-faq-title"
+    eyebrow="Questions"
+    title="Questions about OpenTelemetry ingestion"
+    faqs={FAQS}
+  />
+
+  <ClosingCta ref="solution-opentelemetry-bottom" />
+</MarketingLayout>
+
+<style>
+  .hero-wrap :global(.section) {
+    background:
+      radial-gradient(55% 85% at 80% 10%, rgb(45 212 191 / 0.08), transparent 72%),
+      var(--band-bg);
+  }
+  .hero-grid {
+    display: grid;
+    gap: var(--space-7);
+    align-items: center;
+  }
+  @media (min-width: 960px) {
+    .hero-grid {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    }
+  }
+  .hero-actions {
+    margin-top: var(--space-6);
+  }
+  .hero-setup {
+    min-width: 0;
+  }
+  .code-card {
+    margin-top: var(--space-3);
+    background: var(--c-ink-0);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow-panel);
+    overflow: hidden;
+  }
+  .code-bar {
+    padding: 0.55rem var(--space-4);
+    background: var(--c-ink-2);
+    border-bottom: 1px solid var(--line);
+  }
+  .code-caption {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--fg-muted);
+  }
+  .code {
+    padding: var(--space-4);
+    overflow-x: auto;
+    font-size: var(--text-sm);
+    line-height: 1.65;
+    --astro-code-foreground: var(--c-paper);
+    --astro-code-background: transparent;
+    --astro-code-token-keyword: var(--c-teal-light);
+    --astro-code-token-string: var(--c-code-string);
+    --astro-code-token-string-expression: var(--c-code-string);
+    --astro-code-token-constant: var(--c-code-constant);
+    --astro-code-token-function: var(--c-code-function);
+    --astro-code-token-parameter: var(--c-stone-300);
+    --astro-code-token-punctuation: var(--c-stone-400);
+    --astro-code-token-comment: var(--c-stone-400);
+    --astro-code-token-link: var(--c-teal-light);
+  }
+  .code :global(pre) {
+    margin: 0;
+    font-family: var(--font-mono);
+    white-space: pre;
+  }
+  .env-note {
+    margin-top: var(--space-2);
+    font-size: var(--text-xs);
+  }
+  .cards {
+    display: grid;
+    gap: var(--space-4);
+    margin-top: var(--space-6);
+  }
+  .cards--three {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .conv-foot {
+    margin-top: var(--space-5);
+    font-size: var(--text-sm);
+  }
+  .metric-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: var(--space-4);
+    margin: var(--space-6) 0;
+  }
+  .metric-card {
+    padding: var(--space-5);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--line);
+    background: var(--surface);
+  }
+  .metric-card dt {
+    margin: 0;
+  }
+  .metric-val {
+    margin: var(--space-2) 0 0;
+    font-family: var(--font-display);
+    font-size: var(--text-2xl);
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .metric-note {
+    margin: var(--space-2) 0 0;
+    font-size: var(--text-xs);
+  }
+  .actions {
+    margin-top: var(--space-6);
+  }
+  @media (max-width: 960px) {
+    .cards--three,
+    .metric-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (max-width: 640px) {
+    .cards--three,
+    .metric-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>

@@ -1,0 +1,318 @@
+---
+import { Code } from "astro:components";
+import CompareFaq from "../marketing/compare/CompareFaq.astro";
+import Button from "../marketing/components/Button.astro";
+import Card from "../marketing/components/Card.astro";
+import Section from "../marketing/components/Section.astro";
+import SectionHeading from "../marketing/components/SectionHeading.astro";
+import Tabs from "../marketing/components/Tabs.astro";
+import ClosingCta from "../marketing/home/ClosingCta.astro";
+import MarketingLayout from "../marketing/layouts/MarketingLayout.astro";
+import { breadcrumbSchema, faqPageSchema, webPageSchema } from "../marketing/lib/seo.mjs";
+import { signupUrl } from "../marketing/site";
+
+const MCP_TABS = [
+  {
+    label: "Claude Code",
+    lang: "shellscript" as const,
+    caption: "Streamable HTTP MCP · PAT authentication",
+    code: [
+      "claude mcp add --transport http cetra https://<YOUR_HOST>/mcp \\",
+      '  --header "Authorization: Bearer pat-cetra-<YOUR_TOKEN>"',
+    ].join("\n"),
+  },
+  {
+    label: "Cursor",
+    lang: "json" as const,
+    caption: ".cursor/mcp.json · Streamable HTTP MCP",
+    code: JSON.stringify(
+      {
+        mcpServers: {
+          cetra: {
+            url: "https://<YOUR_HOST>/mcp",
+            headers: {
+              Authorization: "Bearer pat-cetra-<YOUR_TOKEN>",
+            },
+          },
+        },
+      },
+      null,
+      2,
+    ),
+  },
+  {
+    label: "Docs MCP",
+    lang: "shellscript" as const,
+    caption: "Public Docs MCP · zero auth, zero logging",
+    code: "claude mcp add --transport http cetra-docs https://cetra.sh/mcp",
+  },
+] as const;
+
+const TOOLS = [
+  { name: "list_projects", desc: "List projects your PAT account can read." },
+  { name: "get_schema", desc: "Inspect available tables, columns and SQL functions." },
+  { name: "search_traces", desc: "Filter traces by status, model, user, time or text." },
+  { name: "get_trace", desc: "Fetch a trace tree with span timings, tokens and cost." },
+  { name: "get_span", desc: "Inspect one span's normalized messages and attributes." },
+  { name: "query_sql", desc: "Run read-only analytical SQL queries against project tables." },
+  { name: "list_saved_views", desc: "Read saved filter and table views." },
+  { name: "list_prompts", desc: "List prompt definitions and active deployment labels." },
+  { name: "get_prompt", desc: "Inspect prompt templates, config and versions." },
+  { name: "list_issues", desc: "Check clustered errors, bad scores and topic issues." },
+] as const;
+
+const FAQS = [
+  {
+    question: "Can MCP clients modify prompts, rules or trace data?",
+    answerText:
+      "No. POST <base_url>/mcp is strictly read-only. It exposes 10 read tools (from list_projects and search_traces to query_sql and list_issues) and has no write or mutation tools.",
+  },
+  {
+    question: "How are MCP requests authenticated, rate-limited and audited?",
+    answerText:
+      "The endpoint accepts Personal Access Tokens (pat-cetra-…) only—project API keys and session cookies return 403. Every call is scoped to projects the user can read, rate-limited to 60 req/min per PAT, and audit-logged (query_sql records only the SHA-256 hash of the SQL query).",
+  },
+  {
+    question: "What is the difference between cetra.sh/mcp and my server's /mcp endpoint?",
+    answerText:
+      "https://cetra.sh/mcp is our public, zero-auth documentation MCP server (exposing search_docs and get_page). Your own Cloud cell (eu1.cetra.sh, us1.cetra.sh) or self-hosted binary exposes your private trace and SQL MCP server at POST <base_url>/mcp.",
+  },
+] as const;
+
+const title = "MCP server for production LLM traces";
+const description =
+  "Give Claude Code, Cursor and Codex read-only Streamable HTTP MCP access to production traces, SQL analytics, prompts and issues with PAT auth.";
+const jsonLd = [
+  webPageSchema({ name: `${title} · cetra`, description, path: "/mcp-server/" }),
+  breadcrumbSchema([
+    { name: "Home", path: "/" },
+    { name: "MCP server", path: "/mcp-server/" },
+  ]),
+  faqPageSchema(FAQS),
+];
+---
+
+<MarketingLayout
+  title={title}
+  description={description}
+  route="/mcp-server/"
+  ogImage="/og/solution-mcp-server.png"
+  ogAlt="cetra MCP server: read-only Streamable HTTP MCP access to production traces, SQL, prompts and issues."
+  jsonLd={jsonLd}
+>
+  <div class="hero-wrap">
+    <Section tone="ink" pad="md" labelledby="mcp-hero-title">
+      <div class="hero-grid">
+        <div>
+          <SectionHeading
+            level={1}
+            eyebrow="Solution · MCP server"
+            title="Let Claude Code and Cursor debug production traces over MCP."
+            id="mcp-hero-title"
+            lede="Connect coding agents over Streamable HTTP MCP to search traces, run read-only SQL, inspect prompt versions and triage live issues with PAT-scoped access."
+          />
+          <div class="actions hero-actions">
+            <Button href={signupUrl("solution-mcp-server")} external>Start free</Button>
+            <Button href="/docs/platform/ai-and-mcp/" variant="secondary">MCP & AI docs</Button>
+          </div>
+        </div>
+
+        <div class="hero-setup">
+          <Tabs
+            id="mcp-connect"
+            label="Connect an MCP client"
+            labels={MCP_TABS.map((tab) => tab.label)}
+          >
+            {
+              MCP_TABS.map((tab) => (
+                <div data-tab-panel>
+                  <div class="code-card">
+                    <div class="code-bar">
+                      <span class="code-caption">{tab.caption}</span>
+                    </div>
+                    <div class="code">
+                      <Code code={tab.code} lang={tab.lang} theme="css-variables" />
+                    </div>
+                  </div>
+                </div>
+              ))
+            }
+          </Tabs>
+          <p class="mcp-note muted">
+            Replace <code>&lt;YOUR_HOST&gt;</code> with <code>eu1.cetra.sh</code>,{" "}
+            <code>us1.cetra.sh</code> or your self-hosted URL. Also supports Codex via{" "}
+            <code>~/.codex/config.toml</code>.
+          </p>
+        </div>
+      </div>
+    </Section>
+  </div>
+
+  <Section tone="raised" pad="md" divider labelledby="mcp-tools-title">
+    <SectionHeading
+      eyebrow="10 read-only tools"
+      title="Streamable HTTP MCP with PAT auth and SHA-256 SQL auditing."
+      id="mcp-tools-title"
+      lede="POST <base_url>/mcp accepts Personal Access Tokens (pat-cetra-…) only—API keys and cookies return 403—with 60 req/min rate limiting and project-scoped read access."
+    />
+    <ul class="tool-grid" role="list">
+      {
+        TOOLS.map((tool) => (
+          <li class="tool-card">
+            <h3>
+              <code>{tool.name}</code>
+            </h3>
+            <p class="muted">{tool.desc}</p>
+          </li>
+        ))
+      }
+    </ul>
+    <p class="audit-note muted">
+      Every tool call is audit-logged; <code>query_sql</code> stores only the SHA-256 hash of the
+      SQL text so raw query literals never appear in audit exports.
+    </p>
+  </Section>
+
+  <Section tone="ink" pad="md" divider labelledby="mcp-assistant-title">
+    <SectionHeading
+      eyebrow="Assistant & AI docs"
+      title="In-app debugging and AI-ready documentation."
+      id="mcp-assistant-title"
+      lede="Combine your private trace MCP endpoint with the opt-in in-app Assistant and zero-auth public docs tooling."
+    />
+    <div class="cards cards--two">
+      <Card title="In-app AI Assistant (⌘I)" href="/docs/platform/ai-and-mcp/#in-app-ai-assistant">
+        <p>
+          Off by default. Org Admins enable it with a BYO organization LLM connection to investigate
+          traces, run SQL and draft filters, dashboards, evaluators and online rules—every change
+          requires explicit <strong>Apply</strong> approval.
+        </p>
+      </Card>
+      <Card title="Public Docs MCP, llms.txt & CLI skill" href="/docs/platform/ai-and-mcp/#ai-ready-documentation">
+        <p>
+          Point agents at <code>https://cetra.sh/mcp</code> (<code>search_docs</code>,{" "}
+          <code>get_page</code>), fetch <code>/llms.txt</code> or <code>/llms-full.txt</code>, or
+          run <code>npx @cetra-ai/cli init</code> to install the cetra skill in your repo.
+        </p>
+      </Card>
+    </div>
+  </Section>
+
+  <CompareFaq
+    tone="raised"
+    id="mcp-faq-title"
+    eyebrow="Questions"
+    title="Questions about the MCP server"
+    faqs={FAQS}
+  />
+
+  <ClosingCta ref="solution-mcp-server-bottom" />
+</MarketingLayout>
+
+<style>
+  .hero-wrap :global(.section) {
+    background:
+      radial-gradient(55% 85% at 80% 10%, rgb(45 212 191 / 0.08), transparent 72%),
+      var(--band-bg);
+  }
+  .hero-grid {
+    display: grid;
+    gap: var(--space-7);
+    align-items: center;
+  }
+  @media (min-width: 960px) {
+    .hero-grid {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    }
+  }
+  .hero-actions {
+    margin-top: var(--space-6);
+  }
+  .hero-setup {
+    min-width: 0;
+  }
+  .code-card {
+    margin-top: var(--space-3);
+    background: var(--c-ink-0);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow-panel);
+    overflow: hidden;
+  }
+  .code-bar {
+    padding: 0.55rem var(--space-4);
+    background: var(--c-ink-2);
+    border-bottom: 1px solid var(--line);
+  }
+  .code-caption {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--fg-muted);
+  }
+  .code {
+    padding: var(--space-4);
+    overflow-x: auto;
+    font-size: var(--text-sm);
+    line-height: 1.65;
+    --astro-code-foreground: var(--c-paper);
+    --astro-code-background: transparent;
+    --astro-code-token-keyword: var(--c-teal-light);
+    --astro-code-token-string: var(--c-code-string);
+    --astro-code-token-string-expression: var(--c-code-string);
+    --astro-code-token-constant: var(--c-code-constant);
+    --astro-code-token-function: var(--c-code-function);
+    --astro-code-token-parameter: var(--c-stone-300);
+    --astro-code-token-punctuation: var(--c-stone-400);
+    --astro-code-token-comment: var(--c-stone-400);
+    --astro-code-token-link: var(--c-teal-light);
+  }
+  .code :global(pre) {
+    margin: 0;
+    font-family: var(--font-mono);
+    white-space: pre;
+  }
+  .mcp-note {
+    margin-top: var(--space-2);
+    font-size: var(--text-xs);
+  }
+  .tool-grid {
+    list-style: none;
+    margin: var(--space-6) 0 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-3);
+  }
+  .tool-card {
+    padding: var(--space-4) var(--space-5);
+    border-radius: var(--radius);
+    border: 1px solid var(--line);
+    background: var(--surface);
+  }
+  .tool-card h3 {
+    font-size: var(--text-base);
+    color: var(--accent);
+  }
+  .tool-card p {
+    margin-top: var(--space-1);
+    font-size: var(--text-sm);
+  }
+  .audit-note {
+    margin-top: var(--space-5);
+    font-size: var(--text-sm);
+  }
+  .cards {
+    display: grid;
+    gap: var(--space-4);
+    margin-top: var(--space-6);
+  }
+  .cards--two {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  @media (max-width: 720px) {
+    .tool-grid,
+    .cards--two {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>
