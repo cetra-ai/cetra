@@ -145,6 +145,13 @@ const CARDS = [
     domain: `cetra.sh/blog/${post.slug}`,
   })),
   {
+    file: "public/og/solution-ai-agents.png",
+    eyebrow: "SOLUTION · AI AGENTS",
+    title: "Production AI agent observability.",
+    tagline: "Trace multi-step tool calls, sessions and per-feature LLM spend in one binary.",
+    domain: "cetra.sh/ai-agents",
+  },
+  {
     file: "public/og/solution-coding-agents.png",
     eyebrow: "SOLUTION · CODING AGENTS",
     title: "Coding-agent cost & trace tracking.",

@@ -1,8 +1,12 @@
 ---
+import { getImage } from "astro:assets";
 import { Code } from "astro:components";
+import tracePoster from "../assets/screenshots/embed-hero-support.png";
+import sqlPoster from "../assets/screenshots/embed-showcase-explore-sql.png";
 import CompareFaq from "../marketing/compare/CompareFaq.astro";
 import Button from "../marketing/components/Button.astro";
 import Card from "../marketing/components/Card.astro";
+import LiveEmbed from "../marketing/components/LiveEmbed.astro";
 import Section from "../marketing/components/Section.astro";
 import SectionHeading from "../marketing/components/SectionHeading.astro";
 import Tabs from "../marketing/components/Tabs.astro";
@@ -14,6 +18,7 @@ import {
   lead,
   loadBenchmarks,
 } from "../marketing/data/benchmarks.mjs";
+import { EXPLORE_EXAMPLE_ROUTES, HERO_EMBED_ROUTES } from "../marketing/data/embeds.mjs";
 import { loadIntegrations, MIGRATING_GROUP } from "../marketing/data/integrations.mjs";
 import ClosingCta from "../marketing/home/ClosingCta.astro";
 import MarketingLayout from "../marketing/layouts/MarketingLayout.astro";
@@ -42,24 +47,105 @@ const diskSize = formatEntry(diskResult.values.cetra, diskResult.unit);
 
 const integrationCount = loadIntegrations().filter((i) => i.group !== MIGRATING_GROUP).length;
 
+const optimizedTrace = await getImage({ src: tracePoster, width: 1200, format: "webp" });
+const optimizedSql = await getImage({ src: sqlPoster, width: 1200, format: "webp" });
+
+const PREVIEW_TABS = [
+  {
+    key: "trace",
+    tab: "Normalized trace",
+    label: "support-bot · Multi-span OTLP trace normalized at ingest",
+    caption:
+      "Every gen_ai.*, OpenInference, OpenLLMetry, Vercel AI SDK or Langfuse span lands in one normalized timeline with messages, tokens and cost.",
+    path: HERO_EMBED_ROUTES.support.path,
+    alt: "cetra timeline view showing a normalized OpenTelemetry trace with retriever, guardrail, LLM fallback and cost breakdown.",
+  },
+  {
+    key: "sql",
+    tab: "SQL across SDKs",
+    label: "SQL console · Query normalized traces across every language and SDK",
+    caption:
+      "Run one SQL query across Python, TypeScript, Go and Java services without writing CASE branches for incompatible span attribute names.",
+    path: EXPLORE_EXAMPLE_ROUTES.sql.path,
+    alt: "cetra SQL console querying normalized traces for correctness and cost per answer across releases.",
+  },
+] as const;
+
+const previewPosterMap: Record<string, { src: string; alt: string }> = {
+  trace: { src: optimizedTrace.src, alt: PREVIEW_TABS[0].alt },
+  sql: { src: optimizedSql.src, alt: PREVIEW_TABS[1].alt },
+};
+
+const PAIN_POINTS = [
+  "Proprietary observability SDKs lock your Python, TypeScript, Go and Java services into one vendor's decorators.",
+  "Mixing OpenTelemetry GenAI, OpenInference, OpenLLMetry and Vercel AI SDK splits every chart across incompatible attribute names.",
+  "Switching off Langfuse or Laminar usually means ripping out @observe decorators across dozens of repositories.",
+  "ClickHouse-backed OTLP collectors need 7–8 containers and still stall or drop spans during traffic bursts.",
+] as const;
+
+const CETRA_OUTCOMES = [
+  "Standard OTLP/HTTP (8080 / 4318) and OTLP/gRPC (4317): point your existing SDK or OTel Collector with 2 env vars.",
+  "Strict per-field normalization unifies gen_ai.*, llm.*, traceloop.*, ai.*, langfuse.* and lmnr.* into one SQL schema.",
+  "Keep existing Langfuse or Laminar @observe instrumentation while migrating—zero codebase rewrite required.",
+  `One MIT Rust binary sustains ${ingestRate} (${ingestRatio}× faster than closest measured rival) with ${visibilityTime} visibility at ${visibilityRate}.`,
+] as const;
+
 const OTLP_TABS = [
   {
     label: "OTLP/HTTP",
-    caption: "Base URL · SDK appends /v1/traces (port 8080 or 4318)",
+    lang: "shellscript" as const,
+    caption: "Base URL · OpenTelemetry HTTP exporters append /v1/traces (port 8080 or 4318)",
     code: [
-      "# Base URL only: OpenTelemetry HTTP exporters append /v1/traces automatically",
+      "# Point any OpenTelemetry SDK or Collector at cetra with 2 env vars",
       "export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:8080",
       'export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer sk-cetra-…"',
     ].join("\n"),
   },
   {
     label: "OTLP/gRPC",
+    lang: "shellscript" as const,
     caption: "gRPC · TraceService/Export on port 4317",
     code: [
       "# Standard OTLP/gRPC collector port",
       "export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317",
       "export OTEL_EXPORTER_OTLP_PROTOCOL=grpc",
       'export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer sk-cetra-…"',
+    ].join("\n"),
+  },
+  {
+    label: "From Langfuse",
+    lang: "python" as const,
+    caption: "Keep existing @observe decorators · dual-ship or cut over via OTLP",
+    code: [
+      "from langfuse import Langfuse",
+      "from opentelemetry import trace",
+      "from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter",
+      "from opentelemetry.sdk.trace.export import BatchSpanProcessor",
+      "",
+      "langfuse = Langfuse()",
+      "trace.get_tracer_provider().add_span_processor(",
+      "    BatchSpanProcessor(",
+      "        OTLPSpanExporter(",
+      '            endpoint="http://localhost:8080/v1/traces",',
+      '            headers={"Authorization": "Bearer sk-cetra-…"},',
+      "        )",
+      "    )",
+      ")",
+    ].join("\n"),
+  },
+  {
+    label: "From Laminar",
+    lang: "python" as const,
+    caption: "Keep existing Laminar @observe spans · point base_url at cetra",
+    code: [
+      "from lmnr import Laminar",
+      "",
+      "Laminar.initialize(",
+      '    project_api_key="sk-cetra-…",',
+      '    base_url="http://localhost",',
+      "    http_port=8080,",
+      "    force_http=True,",
+      ")",
     ].join("\n"),
   },
 ] as const;
@@ -120,54 +206,137 @@ const jsonLd = [
 >
   <div class="hero-wrap">
     <Section tone="ink" pad="md" labelledby="otel-hero-title">
-      <div class="hero-grid">
-        <div>
-          <SectionHeading
-            level={1}
-            eyebrow="Solution · OpenTelemetry"
-            title="OpenTelemetry-native LLM observability. Zero SDK lock-in."
-            id="otel-hero-title"
-            lede="Point any OpenTelemetry SDK, OpenInference instrumentor, OpenLLMetry package or Collector at cetra over OTLP/HTTP or OTLP/gRPC."
-          />
-          <div class="actions hero-actions">
-            <Button href={signupUrl("solution-opentelemetry")} external>Start free</Button>
-            <Button href="/docs/get-started/instrument/" variant="secondary">
-              Instrumentation guide
-            </Button>
-          </div>
+      <div class="hero-centered">
+        <p class="hero-badge">
+          <span class="hero-badge-dot" aria-hidden="true"></span>
+          Solution · OpenTelemetry &amp; zero-rewrite migration
+        </p>
+        <h1 id="otel-hero-title" class="hero-title">
+          Keep your OpenTelemetry code.<br />
+          <span class="hero-accent">Swap the backend in 2 lines.</span>
+        </h1>
+        <p class="hero-lede">
+          Point any OTLP/HTTP or OTLP/gRPC SDK, OpenTelemetry Collector, Langfuse or Laminar
+          exporter at cetra—and normalize GenAI, OpenInference and OpenLLMetry into one fast SQL
+          schema.
+        </p>
+        <div class="actions hero-actions">
+          <Button href={signupUrl("solution-opentelemetry")} size="lg" external>Start free</Button>
+          <Button href="/self-hosting/" size="lg" variant="secondary">Self-host free</Button>
+          <Button href="/docs/get-started/instrument/" size="lg" variant="ghost">
+            Instrumentation guide →
+          </Button>
         </div>
+        <ul class="hero-proof" role="list">
+          <li><strong>{ingestRate}</strong> sustained OTLP ingest</li>
+          <li><strong>{visibilityTime}</strong> visibility at {visibilityRate}</li>
+          <li><strong>{integrationCount}</strong> integrations · zero SDK lock-in</li>
+        </ul>
 
-        <div class="hero-setup">
-          <Tabs
-            id="otel-env"
-            label="OTLP configuration"
-            labels={OTLP_TABS.map((tab) => tab.label)}
-          >
+        <div class="hero-visual">
+          <div class="preview-tabs" role="tablist" aria-label="OpenTelemetry views">
             {
-              OTLP_TABS.map((tab) => (
-                <div data-tab-panel>
-                  <div class="code-card">
-                    <div class="code-bar">
-                      <span class="code-caption">{tab.caption}</span>
-                    </div>
-                    <div class="code">
-                      <Code code={tab.code} lang="shellscript" theme="css-variables" />
-                    </div>
-                  </div>
-                </div>
+              PREVIEW_TABS.map((item, i) => (
+                <button
+                  type="button"
+                  role="tab"
+                  class="preview-tab"
+                  data-otel-tab={item.key}
+                  aria-selected={i === 0 ? "true" : "false"}
+                >
+                  {item.tab}
+                </button>
               ))
             }
-          </Tabs>
-          <p class="env-note muted">
-            Authentication uses a project key with <code>ingest</code> scope. No project header is
-            required. See <a href="/docs/reference/otlp/">OTLP endpoint reference</a>.
-          </p>
+          </div>
+          <div class="preview-stage">
+            <LiveEmbed
+              id="otel-live-embed"
+              iframeTitle="Interactive cetra OpenTelemetry trace and SQL explorer"
+              label={PREVIEW_TABS[0].label}
+              caption={PREVIEW_TABS[0].caption}
+              height={520}
+              mobileHeight={460}
+              mobileMinWidth={760}
+              poster={tracePoster}
+              posterAlt={PREVIEW_TABS[0].alt}
+              posterPriority={true}
+              posterMap={previewPosterMap}
+              ref="solution-opentelemetry-embed"
+            />
+          </div>
         </div>
       </div>
     </Section>
   </div>
 
-  <Section tone="raised" pad="md" divider labelledby="otel-conventions-title">
+  <Section tone="raised" pad="md" divider labelledby="otel-migrate-title">
+    <SectionHeading
+      eyebrow="Zero-rewrite migration"
+      title="Move off proprietary stacks without touching a decorator."
+      id="otel-migrate-title"
+      lede="Already shipping OpenTelemetry, Langfuse or Laminar spans? Point the exporter at cetra over OTLP—your sessions, users, tool calls, tokens and costs normalize automatically."
+    />
+
+    <div class="contrast-grid">
+      <article class="contrast-card contrast-card--pain">
+        <p class="contrast-kicker">Without cetra</p>
+        <h3>Vendor SDK lock-in and fragmented schemas</h3>
+        <ul class="contrast-list contrast-list--pain">
+          {
+            PAIN_POINTS.map((point) => (
+              <li>
+                <span class="contrast-mark contrast-mark--pain" aria-hidden="true">–</span>
+                <span>{point}</span>
+              </li>
+            ))
+          }
+        </ul>
+      </article>
+
+      <article class="contrast-card contrast-card--ours">
+        <p class="contrast-kicker contrast-kicker--ours">With cetra</p>
+        <h3>2-line OTLP cutover into one MIT binary</h3>
+        <ul class="contrast-list contrast-list--ours">
+          {
+            CETRA_OUTCOMES.map((point) => (
+              <li>
+                <span class="contrast-mark contrast-mark--ours" aria-hidden="true">✓</span>
+                <span>{point}</span>
+              </li>
+            ))
+          }
+        </ul>
+      </article>
+    </div>
+
+    <div class="migrate-tabs">
+      <Tabs id="otel-env" label="OTLP and migration setup" labels={OTLP_TABS.map((t) => t.label)}>
+        {
+          OTLP_TABS.map((tab) => (
+            <div data-tab-panel>
+              <div class="code-card">
+                <div class="code-bar">
+                  <span class="code-caption">{tab.caption}</span>
+                </div>
+                <div class="code">
+                  <Code code={tab.code} lang={tab.lang} theme="css-variables" />
+                </div>
+              </div>
+            </div>
+          ))
+        }
+      </Tabs>
+      <p class="env-note muted">
+        Authentication uses a project key with <code>ingest</code> scope—no project header required.
+        See <a href="/docs/reference/otlp/">OTLP reference</a>,{" "}
+        <a href="/docs/integrations/from-langfuse/">Langfuse migration</a> or{" "}
+        <a href="/docs/integrations/from-laminar/">Laminar migration</a>.
+      </p>
+    </div>
+  </Section>
+
+  <Section tone="ink" pad="md" divider labelledby="otel-conventions-title">
     <SectionHeading
       eyebrow="Semantic conventions"
       title="Three ecosystems, one normalized span schema."
@@ -205,7 +374,7 @@ const jsonLd = [
     </p>
   </Section>
 
-  <Section tone="ink" pad="md" divider labelledby="otel-speed-title">
+  <Section tone="teal" pad="md" divider labelledby="otel-speed-title">
     <SectionHeading
       eyebrow="1M-span benchmarks"
       title="One Rust binary built for high-rate OTLP."
@@ -225,30 +394,14 @@ const jsonLd = [
     </dl>
     <div class="actions">
       <Button href="/benchmarks/">See all {benchmarks.results.length} benchmarks</Button>
-      <Button href="/compare/" variant="secondary">Compare alternatives</Button>
-    </div>
-  </Section>
-
-  <Section tone="teal" pad="md" divider labelledby="otel-eco-title">
-    <SectionHeading
-      eyebrow="Ecosystem & migrations"
-      title={`${integrationCount} integrations and zero-rewrite OTLP migrations.`}
-      id="otel-eco-title"
-      lede="Bring existing OpenTelemetry Collectors, framework exporters or Langfuse and Laminar instrumentation without rewriting your codebase."
-    />
-    <div class="actions">
-      <Button href="/integrations/">Browse {integrationCount} integrations</Button>
-      <Button href="/docs/integrations/from-langfuse/" variant="secondary">
-        Migrate from Langfuse
-      </Button>
-      <Button href="/docs/integrations/from-laminar/" variant="secondary">
-        Migrate from Laminar
+      <Button href="/integrations/" variant="secondary">
+        Browse {integrationCount} integrations
       </Button>
       <Button
         href="/blog/opentelemetry-genai-openinference-openllmetry-guide/"
         variant="ghost"
       >
-        Convention guide →
+        Read OTel guide →
       </Button>
     </div>
   </Section>
@@ -264,33 +417,231 @@ const jsonLd = [
   <ClosingCta ref="solution-opentelemetry-bottom" />
 </MarketingLayout>
 
+<script define:vars={{ PREVIEW_TABS }}>
+  window.__CETRA_OTEL_TABS__ = PREVIEW_TABS;
+</script>
+
+<script>
+  import { type EmbedTarget, mountEmbedHost } from "../marketing/lib/embed-host";
+
+  type TabItem = EmbedTarget & { tab: string; alt: string };
+  const tabs =
+    (window as unknown as { __CETRA_OTEL_TABS__?: TabItem[] }).__CETRA_OTEL_TABS__ ?? [];
+  const root = document.getElementById("otel-live-embed");
+  if (root && tabs.length > 0) {
+    const host = mountEmbedHost(root, tabs[0]);
+    const buttons = document.querySelectorAll<HTMLButtonElement>("[data-otel-tab]");
+    for (const btn of buttons) {
+      btn.addEventListener("click", () => {
+        const key = btn.dataset.otelTab;
+        const next = tabs.find((item) => item.key === key);
+        if (!next) return;
+        for (const other of buttons) {
+          other.setAttribute("aria-selected", other === btn ? "true" : "false");
+        }
+        host.select(next);
+      });
+    }
+  }
+</script>
+
 <style>
   .hero-wrap :global(.section) {
     background:
-      radial-gradient(55% 85% at 80% 10%, rgb(45 212 191 / 0.08), transparent 72%),
+      radial-gradient(60% 55% at 50% 0%, rgb(45 212 191 / 0.12), transparent 70%),
       var(--band-bg);
   }
-  .hero-grid {
-    display: grid;
-    gap: var(--space-7);
+  .hero-centered {
+    display: flex;
+    flex-direction: column;
     align-items: center;
+    text-align: center;
   }
-  @media (min-width: 960px) {
-    .hero-grid {
-      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    }
+  .hero-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.3rem 0.85rem;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
+    background: color-mix(in srgb, var(--accent) 8%, var(--c-ink-2));
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    letter-spacing: 0.04em;
+    color: var(--accent);
+  }
+  .hero-badge-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 8px var(--accent);
+  }
+  .hero-title {
+    margin-top: var(--space-4);
+    font-family: var(--font-display);
+    font-size: clamp(2.2rem, 1.35rem + 3.1vw, 3.85rem);
+    font-weight: 700;
+    line-height: 1.06;
+    letter-spacing: -0.035em;
+    max-width: 24ch;
+    color: var(--fg);
+  }
+  .hero-accent {
+    color: var(--accent);
+  }
+  .hero-lede {
+    margin-top: var(--space-4);
+    max-width: 60ch;
+    font-size: var(--text-lg);
+    line-height: 1.55;
+    color: var(--c-stone-300);
   }
   .hero-actions {
     margin-top: var(--space-6);
+    justify-content: center;
   }
-  .hero-setup {
-    min-width: 0;
+  .hero-proof {
+    list-style: none;
+    margin: var(--space-5) 0 0;
+    padding: var(--space-4) 0 0;
+    border-top: 1px solid var(--line);
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: var(--space-2) var(--space-6);
+    font-size: var(--text-sm);
+    color: var(--fg-muted);
+  }
+  .hero-proof strong {
+    color: var(--fg);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .hero-visual {
+    width: 100%;
+    max-width: 1120px;
+    margin-top: var(--space-7);
+    text-align: left;
+  }
+  .preview-tabs {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    padding: 0.3rem;
+    border-radius: 999px;
+    border: 1px solid var(--line-strong);
+    background: var(--c-ink-2);
+    margin: 0 auto var(--space-4);
+    position: relative;
+    left: 50%;
+    transform: translateX(-50%);
+  }
+  .preview-tab {
+    font: inherit;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--fg-muted);
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    padding: 0.45rem 1rem;
+    cursor: pointer;
+    transition:
+      background-color 0.15s ease,
+      color 0.15s ease,
+      border-color 0.15s ease;
+  }
+  .preview-tab:hover {
+    color: var(--fg);
+  }
+  .preview-tab[aria-selected="true"] {
+    background: color-mix(in srgb, var(--accent) 16%, var(--c-ink));
+    border-color: var(--accent);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .preview-stage {
+    width: 100%;
+  }
+
+  .contrast-grid {
+    margin-top: var(--space-6);
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-4);
+  }
+  .contrast-card {
+    padding: var(--space-6);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--line);
+    background: var(--c-ink-0);
+  }
+  .contrast-card--ours {
+    border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+    background: linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--accent) 7%, var(--c-ink-0)),
+      var(--c-ink-0) 60%
+    );
+  }
+  .contrast-kicker {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--fg-muted);
+  }
+  .contrast-kicker--ours {
+    color: var(--accent);
+  }
+  .contrast-card h3 {
+    margin-top: var(--space-2);
+    font-family: var(--font-display);
+    font-size: var(--text-xl);
+    line-height: 1.25;
+  }
+  .contrast-list {
+    list-style: none;
+    margin: var(--space-4) 0 0;
+    padding: 0;
+    display: grid;
+    gap: 0.75rem;
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+  .contrast-list li {
+    display: grid;
+    grid-template-columns: 1.25rem minmax(0, 1fr);
+    gap: 0.5rem;
+    align-items: start;
+  }
+  .contrast-list--pain {
+    color: var(--fg-muted);
+  }
+  .contrast-list--ours {
+    color: var(--c-stone-200);
+  }
+  .contrast-mark {
+    font-family: var(--font-mono);
+    font-weight: 700;
+    line-height: 1.45;
+  }
+  .contrast-mark--pain {
+    color: var(--fg-muted);
+  }
+  .contrast-mark--ours {
+    color: var(--accent);
+  }
+
+  .migrate-tabs {
+    margin-top: var(--space-5);
   }
   .code-card {
     margin-top: var(--space-3);
     background: var(--c-ink-0);
     border: 1px solid var(--line-strong);
-    border-radius: var(--radius);
+    border-radius: var(--radius-lg);
     box-shadow: var(--shadow-panel);
     overflow: hidden;
   }
@@ -304,32 +655,19 @@ const jsonLd = [
     font-size: var(--text-xs);
     color: var(--fg-muted);
   }
-  .code {
-    padding: var(--space-4);
-    overflow-x: auto;
-    font-size: var(--text-sm);
-    line-height: 1.65;
-    --astro-code-foreground: var(--c-paper);
-    --astro-code-background: transparent;
-    --astro-code-token-keyword: var(--c-teal-light);
-    --astro-code-token-string: var(--c-code-string);
-    --astro-code-token-string-expression: var(--c-code-string);
-    --astro-code-token-constant: var(--c-code-constant);
-    --astro-code-token-function: var(--c-code-function);
-    --astro-code-token-parameter: var(--c-stone-300);
-    --astro-code-token-punctuation: var(--c-stone-400);
-    --astro-code-token-comment: var(--c-stone-400);
-    --astro-code-token-link: var(--c-teal-light);
-  }
   .code :global(pre) {
     margin: 0;
-    font-family: var(--font-mono);
-    white-space: pre;
+    padding: var(--space-4);
+    background: transparent !important;
+    font-size: 0.84rem;
+    line-height: 1.55;
+    overflow-x: auto;
   }
   .env-note {
-    margin-top: var(--space-2);
-    font-size: var(--text-xs);
+    margin-top: var(--space-3);
+    font-size: var(--text-sm);
   }
+
   .cards {
     display: grid;
     gap: var(--space-4);
@@ -343,36 +681,37 @@ const jsonLd = [
     font-size: var(--text-sm);
   }
   .metric-grid {
+    margin: var(--space-6) 0 var(--space-6);
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: var(--space-4);
-    margin: var(--space-6) 0;
   }
   .metric-card {
     padding: var(--space-5);
     border-radius: var(--radius-lg);
     border: 1px solid var(--line);
-    background: var(--surface);
-  }
-  .metric-card dt {
-    margin: 0;
+    background: var(--c-ink-0);
   }
   .metric-val {
     margin: var(--space-2) 0 0;
     font-family: var(--font-display);
-    font-size: var(--text-2xl);
-    font-weight: 600;
-    color: var(--fg);
+    font-size: clamp(1.5rem, 1.15rem + 1.2vw, 2.05rem);
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--accent);
+    font-variant-numeric: tabular-nums;
   }
   .metric-note {
     margin: var(--space-2) 0 0;
     font-size: var(--text-xs);
   }
-  .actions {
-    margin-top: var(--space-6);
-  }
   @media (max-width: 960px) {
-    .cards--three,
+    .contrast-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .cards--three {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
     .metric-grid {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
@@ -381,6 +720,11 @@ const jsonLd = [
     .cards--three,
     .metric-grid {
       grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .preview-tab {
+      transition: none;
     }
   }
 </style>

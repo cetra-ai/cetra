@@ -74,6 +74,7 @@ describe("buildLlmsIndexBlock", () => {
       "/integrations/",
       "/compare/",
       "/contact/",
+      "/ai-agents/",
       "/coding-agents/",
       "/opentelemetry/",
       "/llm-evaluation/",
@@ -166,9 +167,15 @@ describe("buildLlmsFullBlock", () => {
     }
   });
 
-  it("includes all 4 solution page entries", () => {
+  it("includes all 5 solution page entries", () => {
     assert.ok(block.includes("### Solutions"));
-    for (const slug of ["coding-agents", "opentelemetry", "llm-evaluation", "mcp-server"]) {
+    for (const slug of [
+      "ai-agents",
+      "coding-agents",
+      "opentelemetry",
+      "llm-evaluation",
+      "mcp-server",
+    ]) {
       assert.ok(block.includes(`https://cetra.sh/${slug}/`), `missing https://cetra.sh/${slug}/`);
     }
   });
@@ -207,7 +214,13 @@ describe("main", () => {
       assert.ok(fullOut.includes(MARKER));
       assert.ok(indexOut.includes("https://cetra.sh/compare/"));
       assert.ok(indexOut.includes("https://cetra.sh/blog/"));
-      for (const slug of ["coding-agents", "opentelemetry", "llm-evaluation", "mcp-server"]) {
+      for (const slug of [
+        "ai-agents",
+        "coding-agents",
+        "opentelemetry",
+        "llm-evaluation",
+        "mcp-server",
+      ]) {
         assert.ok(indexOut.includes(`https://cetra.sh/${slug}/`));
         assert.ok(fullOut.includes(`https://cetra.sh/${slug}/`));
       }

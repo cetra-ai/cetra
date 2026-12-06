@@ -94,6 +94,7 @@ export const FOOTER: FooterColumn[] = [
   {
     title: "Solutions",
     links: [
+      { label: "AI agents", href: "/ai-agents/", route: "/ai-agents/" },
       { label: "Coding agents", href: "/coding-agents/", route: "/coding-agents/" },
       { label: "OpenTelemetry", href: "/opentelemetry/", route: "/opentelemetry/" },
       { label: "LLM evaluation", href: "/llm-evaluation/", route: "/llm-evaluation/" },

@@ -11,6 +11,99 @@ import MarketingLayout from "../marketing/layouts/MarketingLayout.astro";
 import { breadcrumbSchema, faqPageSchema, webPageSchema } from "../marketing/lib/seo.mjs";
 import { signupUrl } from "../marketing/site";
 
+const MCP_PRESETS = [
+  {
+    id: "failed",
+    label: "Failed traces",
+    title: "claude · support-bot · POST https://eu1.cetra.sh/mcp",
+    lines: [
+      { kind: "user", text: "Which traces failed most in the last day?" },
+      { kind: "tool", text: "cetra · query_sql" },
+      {
+        kind: "out",
+        text: "SELECT name, count(*) AS failed FROM traces WHERE status = 'error' AND start_time > now() - INTERVAL '1 day' GROUP BY name ORDER BY failed DESC LIMIT 3",
+      },
+      { kind: "out", text: "refund-agent 14 · billing-lookup 9 · handoff 4" },
+      { kind: "tool", text: "cetra · get_trace" },
+      {
+        kind: "out",
+        text: 'refund-agent · tool "issue_refund" returned 422: amount above the limit',
+      },
+      {
+        kind: "agent",
+        text: "refund-agent fails whenever the requested refund exceeds the tier cap—issue_refund returns 422 and the loop retries the exact same payload. I can add a pre-check before the tool call and open a fix.",
+      },
+    ],
+  },
+  {
+    id: "cost",
+    label: "Cost spike",
+    title: "claude · invoice-pipeline · POST https://eu1.cetra.sh/mcp",
+    lines: [
+      { kind: "user", text: "Why did our LLM spend double since 9am?" },
+      { kind: "tool", text: "cetra · query_sql" },
+      {
+        kind: "out",
+        text: "SELECT name, round(sum(cost_total), 2) AS usd, count(*) AS calls FROM spans WHERE start_time > now() - INTERVAL '4 hours' GROUP BY name ORDER BY usd DESC LIMIT 3",
+      },
+      { kind: "out", text: "extract-invoice $84.20 (14,120) · classify $6.10 · summarize $3.40" },
+      { kind: "tool", text: "cetra · list_issues" },
+      {
+        kind: "out",
+        text: "Issue #42 · Schema check failed twice · 612 occurrences since release v1.8.2",
+      },
+      {
+        kind: "agent",
+        text: "Release v1.8.2 made vat_number required in the extraction schema, triggering 3× retries on every non-EU invoice. Making that field optional cuts hourly spend by 61%.",
+      },
+    ],
+  },
+  {
+    id: "latency",
+    label: "Slow tool calls",
+    title: "cursor · voice-desk · POST https://eu1.cetra.sh/mcp",
+    lines: [
+      { kind: "user", text: "Which tool is causing p95 latency over 3 s on voice turns?" },
+      { kind: "tool", text: "cetra · query_sql" },
+      {
+        kind: "out",
+        text: "SELECT name, quantile(0.95)(duration_ns / 1e6) AS p95_ms FROM spans WHERE span_kind = 'tool' AND start_time > now() - INTERVAL '6 hours' GROUP BY name ORDER BY p95_ms DESC LIMIT 3",
+      },
+      { kind: "out", text: "check_availability 1840 ms · lookup_caller 120 ms · book_slot 95 ms" },
+      { kind: "tool", text: "cetra · get_trace" },
+      {
+        kind: "out",
+        text: "voice-turn 3.10 s · check_availability waited 1.84 s (no cache header)",
+      },
+      {
+        kind: "agent",
+        text: "check_availability accounts for 59% of turn latency because every caller turn hits the upstream calendar API uncached. I can add a 30 s slot cache in tools/calendar.ts.",
+      },
+    ],
+  },
+] as const;
+
+const PREFIX: Record<string, string> = {
+  user: "You: ",
+  tool: "Tool call: ",
+  out: "Result: ",
+  agent: "Agent: ",
+};
+
+const PAIN_POINTS = [
+  "Engineers copy-paste truncated JSON traces into Claude Code or Cursor just to explain a production bug.",
+  "Triaging a cost spike or latency regression means tab-switching across dashboards, SQL editors and prompt registries.",
+  "Handing agents broad API tokens or write-enabled MCP tools risks accidental prompt edits or data mutations.",
+  "Unlogged ad-hoc agent queries leave security teams with zero visibility into what production data was read.",
+] as const;
+
+const CETRA_OUTCOMES = [
+  "Claude Code, Cursor and Codex query live production traces, spans and SQL directly from your IDE terminal.",
+  "Strictly read-only Streamable HTTP MCP: 10 read tools, zero write or mutation endpoints.",
+  "PAT-only authentication (pat-cetra-…) scoped to readable projects—API keys and session cookies return 403.",
+  "60 req/min rate limit plus full audit logging with SHA-256 SQL hashes so raw query literals never leak into audit exports.",
+] as const;
+
 const MCP_TABS = [
   {
     label: "Claude Code",
@@ -41,6 +134,16 @@ const MCP_TABS = [
     ),
   },
   {
+    label: "Codex",
+    lang: "toml" as const,
+    caption: "~/.codex/config.toml · Streamable HTTP MCP",
+    code: [
+      "[mcp_servers.cetra]",
+      'url = "https://<YOUR_HOST>/mcp"',
+      'bearer_token_env_var = "CETRA_PAT"',
+    ].join("\n"),
+  },
+  {
     label: "Docs MCP",
     lang: "shellscript" as const,
     caption: "Public Docs MCP · zero auth, zero logging",
@@ -48,17 +151,25 @@ const MCP_TABS = [
   },
 ] as const;
 
-const TOOLS = [
-  { name: "list_projects", desc: "List projects your PAT account can read." },
-  { name: "get_schema", desc: "Inspect available tables, columns and SQL functions." },
-  { name: "search_traces", desc: "Filter traces by status, model, user, time or text." },
-  { name: "get_trace", desc: "Fetch a trace tree with span timings, tokens and cost." },
-  { name: "get_span", desc: "Inspect one span's normalized messages and attributes." },
-  { name: "query_sql", desc: "Run read-only analytical SQL queries against project tables." },
-  { name: "list_saved_views", desc: "Read saved filter and table views." },
-  { name: "list_prompts", desc: "List prompt definitions and active deployment labels." },
-  { name: "get_prompt", desc: "Inspect prompt templates, config and versions." },
-  { name: "list_issues", desc: "Check clustered errors, bad scores and topic issues." },
+const TOOL_GROUPS = [
+  {
+    kicker: "01 · Query & search",
+    title: "Analytical SQL and trace search",
+    desc: "Inspect table schemas, run read-only SQL over millions of spans, filter traces and reuse saved views.",
+    tools: ["query_sql", "get_schema", "search_traces", "list_saved_views"],
+  },
+  {
+    kicker: "02 · Inspect",
+    title: "Span payloads and prompt versions",
+    desc: "Pull complete trace trees, normalized span messages and the exact prompt version deployed to production.",
+    tools: ["get_trace", "get_span", "list_prompts", "get_prompt"],
+  },
+  {
+    kicker: "03 · Triage",
+    title: "Projects and clustered issues",
+    desc: "List readable projects and fetch auto-clustered error fingerprints, bad judge scores and topic issues.",
+    tools: ["list_projects", "list_issues"],
+  },
 ] as const;
 
 const FAQS = [
@@ -102,78 +213,206 @@ const jsonLd = [
 >
   <div class="hero-wrap">
     <Section tone="ink" pad="md" labelledby="mcp-hero-title">
-      <div class="hero-grid">
-        <div>
-          <SectionHeading
-            level={1}
-            eyebrow="Solution · MCP server"
-            title="Let Claude Code and Cursor debug production traces over MCP."
-            id="mcp-hero-title"
-            lede="Connect coding agents over Streamable HTTP MCP to search traces, run read-only SQL, inspect prompt versions and triage live issues with PAT-scoped access."
-          />
-          <div class="actions hero-actions">
-            <Button href={signupUrl("solution-mcp-server")} external>Start free</Button>
-            <Button href="/docs/platform/ai-and-mcp/" variant="secondary">MCP & AI docs</Button>
-          </div>
+      <div class="hero-centered">
+        <p class="hero-badge">
+          <span class="hero-badge-dot" aria-hidden="true"></span>
+          Solution · Read-only MCP server
+        </p>
+        <h1 id="mcp-hero-title" class="hero-title">
+          Let Claude Code and Cursor<br />
+          <span class="hero-accent">debug production traces.</span>
+        </h1>
+        <p class="hero-lede">
+          Ask your coding agent why production spend spiked or which tool failed—cetra runs
+          read-only SQL, pulls the exact failing span and hands your IDE the root cause over
+          Streamable HTTP MCP.
+        </p>
+        <div class="actions hero-actions">
+          <Button href={signupUrl("solution-mcp-server")} size="lg" external>Start free</Button>
+          <Button href="/self-hosting/" size="lg" variant="secondary">Self-host free</Button>
+          <Button href="/docs/platform/ai-and-mcp/" size="lg" variant="ghost">
+            MCP &amp; AI docs →
+          </Button>
         </div>
+        <ul class="hero-proof" role="list">
+          <li><strong>10</strong> strictly read-only tools</li>
+          <li><strong>PAT-only</strong> auth · 60 req/min</li>
+          <li><strong>SHA-256</strong> SQL audit log</li>
+        </ul>
 
-        <div class="hero-setup">
-          <Tabs
-            id="mcp-connect"
-            label="Connect an MCP client"
-            labels={MCP_TABS.map((tab) => tab.label)}
-          >
+        <div class="hero-visual">
+          <div class="preview-tabs" role="tablist" aria-label="Debugging scenarios">
             {
-              MCP_TABS.map((tab) => (
-                <div data-tab-panel>
-                  <div class="code-card">
-                    <div class="code-bar">
-                      <span class="code-caption">{tab.caption}</span>
-                    </div>
-                    <div class="code">
-                      <Code code={tab.code} lang={tab.lang} theme="css-variables" />
-                    </div>
-                  </div>
-                </div>
+              MCP_PRESETS.map((preset, i) => (
+                <button
+                  type="button"
+                  role="tab"
+                  id={`mcp-hero-tab-${preset.id}`}
+                  aria-controls={`mcp-hero-panel-${preset.id}`}
+                  aria-selected={i === 0 ? "true" : "false"}
+                  tabindex={i === 0 ? 0 : -1}
+                  class="preview-tab"
+                  data-mcp-hero-tab={preset.id}
+                >
+                  {preset.label}
+                </button>
               ))
             }
-          </Tabs>
-          <p class="mcp-note muted">
-            Replace <code>&lt;YOUR_HOST&gt;</code> with <code>eu1.cetra.sh</code>,{" "}
-            <code>us1.cetra.sh</code> or your self-hosted URL. Also supports Codex via{" "}
-            <code>~/.codex/config.toml</code>.
-          </p>
+          </div>
+
+          <div class="term-wrap" data-mcp-hero-panels>
+            {
+              MCP_PRESETS.map((preset, i) => (
+                <figure
+                  class="term"
+                  id={`mcp-hero-panel-${preset.id}`}
+                  role="tabpanel"
+                  aria-labelledby={`mcp-hero-tab-${preset.id}`}
+                  hidden={i !== 0}
+                >
+                  <div class="term-bar">
+                    <span class="term-dots" aria-hidden="true">
+                      <span class="term-dot"></span>
+                      <span class="term-dot"></span>
+                      <span class="term-dot"></span>
+                    </span>
+                    <span class="term-title">{preset.title}</span>
+                    <span class="term-pill">read-only</span>
+                  </div>
+                  <div class="term-body">
+                    {preset.lines.map((line) => (
+                      <p class:list={["line", `line--${line.kind}`]}>
+                        {line.kind === "user" && (
+                          <span class="mark" aria-hidden="true">›</span>
+                        )}
+                        {line.kind === "tool" && (
+                          <span class="mark" aria-hidden="true">⏺</span>
+                        )}
+                        <span class="visually-hidden">{PREFIX[line.kind]}</span>
+                        <span>{line.text}</span>
+                      </p>
+                    ))}
+                  </div>
+                </figure>
+              ))
+            }
+          </div>
         </div>
       </div>
     </Section>
   </div>
 
-  <Section tone="raised" pad="md" divider labelledby="mcp-tools-title">
+  <Section tone="raised" pad="md" divider labelledby="mcp-connect-title">
+    <SectionHeading
+      eyebrow="Connect in 30 seconds"
+      title="Production telemetry inside your IDE—without write risk."
+      id="mcp-connect-title"
+      lede="Stop pasting truncated JSON logs into chat. Connect Claude Code, Cursor or Codex to your Cloud cell or self-hosted cetra binary with one PAT."
+    />
+
+    <div class="contrast-grid">
+      <article class="contrast-card contrast-card--pain">
+        <p class="contrast-kicker">Without cetra</p>
+        <h3>Manual tab-switching and blind copy-paste</h3>
+        <ul class="contrast-list contrast-list--pain">
+          {
+            PAIN_POINTS.map((point) => (
+              <li>
+                <span class="contrast-mark contrast-mark--pain" aria-hidden="true">–</span>
+                <span>{point}</span>
+              </li>
+            ))
+          }
+        </ul>
+      </article>
+
+      <article class="contrast-card contrast-card--ours">
+        <p class="contrast-kicker contrast-kicker--ours">With cetra</p>
+        <h3>Direct read-only SQL &amp; trace access from your agent</h3>
+        <ul class="contrast-list contrast-list--ours">
+          {
+            CETRA_OUTCOMES.map((point) => (
+              <li>
+                <span class="contrast-mark contrast-mark--ours" aria-hidden="true">✓</span>
+                <span>{point}</span>
+              </li>
+            ))
+          }
+        </ul>
+      </article>
+    </div>
+
+    <div class="connect-tabs">
+      <Tabs id="mcp-connect" label="Connect an MCP client" labels={MCP_TABS.map((t) => t.label)}>
+        {
+          MCP_TABS.map((tab) => (
+            <div data-tab-panel>
+              <div class="code-card">
+                <div class="code-bar">
+                  <span class="code-caption">{tab.caption}</span>
+                </div>
+                <div class="code">
+                  <Code code={tab.code} lang={tab.lang} theme="css-variables" />
+                </div>
+              </div>
+            </div>
+          ))
+        }
+      </Tabs>
+      <p class="mcp-note muted">
+        Replace <code>&lt;YOUR_HOST&gt;</code> with <code>eu1.cetra.sh</code>,{" "}
+        <code>us1.cetra.sh</code> or your self-hosted URL.
+      </p>
+    </div>
+  </Section>
+
+  <Section tone="ink" pad="md" divider labelledby="mcp-tools-title">
     <SectionHeading
       eyebrow="10 read-only tools"
       title="Streamable HTTP MCP with PAT auth and SHA-256 SQL auditing."
       id="mcp-tools-title"
-      lede="POST <base_url>/mcp accepts Personal Access Tokens (pat-cetra-…) only—API keys and cookies return 403—with 60 req/min rate limiting and project-scoped read access."
+      lede="POST <base_url>/mcp exposes three read-only capabilities scoped strictly to projects your PAT user can view—never mutating prompts, rules or data."
     />
-    <ul class="tool-grid" role="list">
+
+    <div class="group-grid">
       {
-        TOOLS.map((tool) => (
-          <li class="tool-card">
-            <h3>
-              <code>{tool.name}</code>
-            </h3>
-            <p class="muted">{tool.desc}</p>
-          </li>
+        TOOL_GROUPS.map((group) => (
+          <article class="group-card">
+            <p class="group-kicker">{group.kicker}</p>
+            <h3>{group.title}</h3>
+            <p class="muted">{group.desc}</p>
+            <ul class="tool-pills" role="list">
+              {group.tools.map((name) => (
+                <li>
+                  <code>{name}</code>
+                </li>
+              ))}
+            </ul>
+          </article>
         ))
       }
-    </ul>
-    <p class="audit-note muted">
-      Every tool call is audit-logged; <code>query_sql</code> stores only the SHA-256 hash of the
-      SQL text so raw query literals never appear in audit exports.
-    </p>
+    </div>
+
+    <div class="security-strip">
+      <div>
+        <span class="sec-label">Auth</span>
+        <strong>PAT only (<code>pat-cetra-…</code>)</strong>
+        <span class="muted">API keys &amp; cookies return 403</span>
+      </div>
+      <div>
+        <span class="sec-label">Mutations</span>
+        <strong>Zero write tools</strong>
+        <span class="muted">Strictly read-only surface</span>
+      </div>
+      <div>
+        <span class="sec-label">Limits &amp; audit</span>
+        <strong>60 req/min · SHA-256 SQL</strong>
+        <span class="muted">Query text hashed in audit logs</span>
+      </div>
+    </div>
   </Section>
 
-  <Section tone="ink" pad="md" divider labelledby="mcp-assistant-title">
+  <Section tone="teal" pad="md" divider labelledby="mcp-assistant-title">
     <SectionHeading
       eyebrow="Assistant & AI docs"
       title="In-app debugging and AI-ready documentation."
@@ -188,7 +427,10 @@ const jsonLd = [
           requires explicit <strong>Apply</strong> approval.
         </p>
       </Card>
-      <Card title="Public Docs MCP, llms.txt & CLI skill" href="/docs/platform/ai-and-mcp/#ai-ready-documentation">
+      <Card
+        title="Public Docs MCP, llms.txt & CLI skill"
+        href="/docs/platform/ai-and-mcp/#ai-ready-documentation"
+      >
         <p>
           Point agents at <code>https://cetra.sh/mcp</code> (<code>search_docs</code>,{" "}
           <code>get_page</code>), fetch <code>/llms.txt</code> or <code>/llms-full.txt</code>, or
@@ -209,33 +451,330 @@ const jsonLd = [
   <ClosingCta ref="solution-mcp-server-bottom" />
 </MarketingLayout>
 
+<script>
+  const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-mcp-hero-tab]"));
+  const panels = Array.from(
+    document.querySelectorAll<HTMLElement>("[data-mcp-hero-panels] [role='tabpanel']"),
+  );
+  function activate(id: string) {
+    for (const btn of buttons) {
+      const selected = btn.dataset.mcpHeroTab === id;
+      btn.setAttribute("aria-selected", selected ? "true" : "false");
+      btn.tabIndex = selected ? 0 : -1;
+    }
+    for (const panel of panels) {
+      panel.hidden = panel.id !== `mcp-hero-panel-${id}`;
+    }
+  }
+  for (const btn of buttons) {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.mcpHeroTab;
+      if (id) activate(id);
+    });
+    btn.addEventListener("keydown", (event) => {
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      event.preventDefault();
+      const idx = buttons.indexOf(btn);
+      const next =
+        buttons[(idx + (event.key === "ArrowRight" ? 1 : -1) + buttons.length) % buttons.length];
+      if (!next) return;
+      next.focus();
+      if (next.dataset.mcpHeroTab) activate(next.dataset.mcpHeroTab);
+    });
+  }
+</script>
+
 <style>
   .hero-wrap :global(.section) {
     background:
-      radial-gradient(55% 85% at 80% 10%, rgb(45 212 191 / 0.08), transparent 72%),
+      radial-gradient(60% 55% at 50% 0%, rgb(45 212 191 / 0.12), transparent 70%),
       var(--band-bg);
   }
-  .hero-grid {
-    display: grid;
-    gap: var(--space-7);
+  .hero-centered {
+    display: flex;
+    flex-direction: column;
     align-items: center;
+    text-align: center;
   }
-  @media (min-width: 960px) {
-    .hero-grid {
-      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    }
+  .hero-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.3rem 0.85rem;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
+    background: color-mix(in srgb, var(--accent) 8%, var(--c-ink-2));
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    letter-spacing: 0.04em;
+    color: var(--accent);
+  }
+  .hero-badge-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 8px var(--accent);
+  }
+  .hero-title {
+    margin-top: var(--space-4);
+    font-family: var(--font-display);
+    font-size: clamp(2.2rem, 1.35rem + 3.1vw, 3.85rem);
+    font-weight: 700;
+    line-height: 1.06;
+    letter-spacing: -0.035em;
+    max-width: 24ch;
+    color: var(--fg);
+  }
+  .hero-accent {
+    color: var(--accent);
+  }
+  .hero-lede {
+    margin-top: var(--space-4);
+    max-width: 60ch;
+    font-size: var(--text-lg);
+    line-height: 1.55;
+    color: var(--c-stone-300);
   }
   .hero-actions {
     margin-top: var(--space-6);
+    justify-content: center;
   }
-  .hero-setup {
-    min-width: 0;
+  .hero-proof {
+    list-style: none;
+    margin: var(--space-5) 0 0;
+    padding: var(--space-4) 0 0;
+    border-top: 1px solid var(--line);
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: var(--space-2) var(--space-6);
+    font-size: var(--text-sm);
+    color: var(--fg-muted);
+  }
+  .hero-proof strong {
+    color: var(--fg);
+    font-weight: 600;
+  }
+  .hero-visual {
+    width: 100%;
+    max-width: 960px;
+    margin-top: var(--space-7);
+    text-align: left;
+  }
+  .preview-tabs {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    padding: 0.3rem;
+    border-radius: 999px;
+    border: 1px solid var(--line-strong);
+    background: var(--c-ink-2);
+    margin: 0 auto var(--space-4);
+    position: relative;
+    left: 50%;
+    transform: translateX(-50%);
+  }
+  .preview-tab {
+    font: inherit;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--fg-muted);
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    padding: 0.45rem 1rem;
+    cursor: pointer;
+    transition:
+      background-color 0.15s ease,
+      color 0.15s ease,
+      border-color 0.15s ease;
+  }
+  .preview-tab:hover {
+    color: var(--fg);
+  }
+  .preview-tab[aria-selected="true"] {
+    background: color-mix(in srgb, var(--accent) 16%, var(--c-ink));
+    border-color: var(--accent);
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  .term-wrap {
+    width: 100%;
+  }
+  .term {
+    margin: 0;
+    width: 100%;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-lg);
+    background: var(--c-ink-0);
+    box-shadow: var(--shadow-panel);
+    overflow: hidden;
+  }
+  .term-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: 0.65rem var(--space-4);
+    background: var(--c-ink-2);
+    border-bottom: 1px solid var(--line);
+  }
+  .term-dots {
+    display: inline-flex;
+    gap: 0.38rem;
+  }
+  .term-dot {
+    width: 0.58rem;
+    height: 0.58rem;
+    border-radius: 50%;
+    background: var(--line-strong);
+  }
+  .term-title {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--fg-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .term-pill {
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    color: var(--accent);
+    padding: 0.12rem 0.5rem;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--accent) 38%, var(--line));
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
+    flex-shrink: 0;
+  }
+  .term-body {
+    padding: var(--space-5) var(--space-6);
+    font-family: var(--font-mono);
+    font-size: 0.86rem;
+    line-height: 1.6;
+    display: grid;
+    gap: 0.65rem;
+  }
+  .line {
+    margin: 0;
+    display: flex;
+    gap: 0.6rem;
+    align-items: baseline;
+  }
+  .mark {
+    flex-shrink: 0;
+    color: var(--accent);
+    font-weight: 700;
+  }
+  .line--user {
+    color: var(--fg);
+    font-weight: 600;
+    font-size: 0.94rem;
+    padding-bottom: 0.3rem;
+    border-bottom: 1px solid var(--line);
+  }
+  .line--tool {
+    color: var(--accent);
+    font-weight: 600;
+    margin-top: 0.25rem;
+  }
+  .line--out {
+    color: var(--fg-muted);
+    padding-left: 1.25rem;
+    font-size: 0.8rem;
+    overflow-wrap: anywhere;
+  }
+  .line--agent {
+    margin-top: 0.4rem;
+    padding: var(--space-3) var(--space-4);
+    border-radius: var(--radius);
+    border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
+    background: color-mix(in srgb, var(--accent) 8%, var(--c-ink-2));
+    color: var(--c-stone-100);
+    font-family: var(--font-sans);
+    font-size: var(--text-sm);
+    line-height: 1.55;
+  }
+
+  .contrast-grid {
+    margin-top: var(--space-6);
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-4);
+  }
+  .contrast-card {
+    padding: var(--space-6);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--line);
+    background: var(--c-ink-0);
+  }
+  .contrast-card--ours {
+    border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+    background: linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--accent) 7%, var(--c-ink-0)),
+      var(--c-ink-0) 60%
+    );
+  }
+  .contrast-kicker {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--fg-muted);
+  }
+  .contrast-kicker--ours {
+    color: var(--accent);
+  }
+  .contrast-card h3 {
+    margin-top: var(--space-2);
+    font-family: var(--font-display);
+    font-size: var(--text-xl);
+    line-height: 1.25;
+  }
+  .contrast-list {
+    list-style: none;
+    margin: var(--space-4) 0 0;
+    padding: 0;
+    display: grid;
+    gap: 0.75rem;
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+  .contrast-list li {
+    display: grid;
+    grid-template-columns: 1.25rem minmax(0, 1fr);
+    gap: 0.5rem;
+    align-items: start;
+  }
+  .contrast-list--pain {
+    color: var(--fg-muted);
+  }
+  .contrast-list--ours {
+    color: var(--c-stone-200);
+  }
+  .contrast-mark {
+    font-family: var(--font-mono);
+    font-weight: 700;
+    line-height: 1.45;
+  }
+  .contrast-mark--pain {
+    color: var(--fg-muted);
+  }
+  .contrast-mark--ours {
+    color: var(--accent);
+  }
+
+  .connect-tabs {
+    margin-top: var(--space-5);
   }
   .code-card {
     margin-top: var(--space-3);
     background: var(--c-ink-0);
     border: 1px solid var(--line-strong);
-    border-radius: var(--radius);
+    border-radius: var(--radius-lg);
     box-shadow: var(--shadow-panel);
     overflow: hidden;
   }
@@ -249,58 +788,99 @@ const jsonLd = [
     font-size: var(--text-xs);
     color: var(--fg-muted);
   }
-  .code {
-    padding: var(--space-4);
-    overflow-x: auto;
-    font-size: var(--text-sm);
-    line-height: 1.65;
-    --astro-code-foreground: var(--c-paper);
-    --astro-code-background: transparent;
-    --astro-code-token-keyword: var(--c-teal-light);
-    --astro-code-token-string: var(--c-code-string);
-    --astro-code-token-string-expression: var(--c-code-string);
-    --astro-code-token-constant: var(--c-code-constant);
-    --astro-code-token-function: var(--c-code-function);
-    --astro-code-token-parameter: var(--c-stone-300);
-    --astro-code-token-punctuation: var(--c-stone-400);
-    --astro-code-token-comment: var(--c-stone-400);
-    --astro-code-token-link: var(--c-teal-light);
-  }
   .code :global(pre) {
     margin: 0;
-    font-family: var(--font-mono);
-    white-space: pre;
+    padding: var(--space-4);
+    background: transparent !important;
+    font-size: 0.84rem;
+    line-height: 1.55;
+    overflow-x: auto;
   }
   .mcp-note {
-    margin-top: var(--space-2);
-    font-size: var(--text-xs);
+    margin-top: var(--space-3);
+    font-size: var(--text-sm);
   }
-  .tool-grid {
-    list-style: none;
-    margin: var(--space-6) 0 0;
-    padding: 0;
+
+  .group-grid {
+    margin-top: var(--space-6);
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--space-4);
+  }
+  .group-card {
+    padding: var(--space-5);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--line);
+    background: var(--c-ink-0);
+    display: flex;
+    flex-direction: column;
     gap: var(--space-3);
   }
-  .tool-card {
-    padding: var(--space-4) var(--space-5);
-    border-radius: var(--radius);
-    border: 1px solid var(--line);
-    background: var(--surface);
+  .group-kicker {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--accent);
+    letter-spacing: 0.04em;
   }
-  .tool-card h3 {
-    font-size: var(--text-base);
+  .group-card h3 {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: var(--text-lg);
+  }
+  .group-card p {
+    margin: 0;
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+  .tool-pills {
+    list-style: none;
+    margin: auto 0 0;
+    padding: var(--space-2) 0 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+  }
+  .tool-pills code {
+    display: inline-block;
+    padding: 0.22rem 0.55rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--line-strong);
+    background: var(--c-ink-2);
+    font-size: 0.78rem;
+    color: var(--fg);
+  }
+
+  .security-strip {
+    margin-top: var(--space-5);
+    padding: var(--space-5);
+    border-radius: var(--radius-lg);
+    border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
+    background: color-mix(in srgb, var(--accent) 5%, var(--c-ink-0));
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--space-5);
+  }
+  .security-strip > div {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+  .sec-label {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
     color: var(--accent);
   }
-  .tool-card p {
-    margin-top: var(--space-1);
-    font-size: var(--text-sm);
+  .security-strip strong {
+    font-size: var(--text-base);
+    color: var(--fg);
   }
-  .audit-note {
-    margin-top: var(--space-5);
-    font-size: var(--text-sm);
+  .security-strip .muted {
+    font-size: var(--text-xs);
   }
+
   .cards {
     display: grid;
     gap: var(--space-4);
@@ -309,10 +889,25 @@ const jsonLd = [
   .cards--two {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  @media (max-width: 720px) {
-    .tool-grid,
+
+  @media (max-width: 960px) {
+    .contrast-grid,
+    .group-grid,
+    .security-strip {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  @media (max-width: 640px) {
     .cards--two {
       grid-template-columns: minmax(0, 1fr);
+    }
+    .term-body {
+      padding: var(--space-4);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .preview-tab {
+      transition: none;
     }
   }
 </style>
