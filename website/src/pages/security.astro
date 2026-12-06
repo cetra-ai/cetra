@@ -5,7 +5,7 @@ import Section from "../marketing/components/Section.astro";
 import SectionHeading from "../marketing/components/SectionHeading.astro";
 import MarketingLayout from "../marketing/layouts/MarketingLayout.astro";
 import { breadcrumbSchema, webPageSchema } from "../marketing/lib/seo.mjs";
-import { CONTACT_EMAIL } from "../marketing/site";
+import { CONTACT_EMAIL, SECURITY_EMAIL } from "../marketing/site";
 
 const description =
   "Where cetra keeps your data, how it is protected, and how deletion and retention work, for self-hosted cetra and cetra Cloud.";
@@ -99,10 +99,52 @@ const protections = [
     </div>
   </Section>
 
-  <Section tone="ink" divider labelledby="sec-compliance-title">
+  <Section tone="ink" divider labelledby="sec-subprocessors-title">
+    <SectionHeading title="Sub-processors and DPA" id="sec-subprocessors-title" />
+    <div class="table-wrap" tabindex="0" role="region" aria-label="cetra Cloud sub-processors">
+      <table class="fact-table">
+        <thead>
+          <tr>
+            <th scope="col">Sub-processor</th>
+            <th scope="col">Role</th>
+            <th scope="col">Location</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Hetzner</th>
+            <td>EU Cloud compute and object storage (eu1)</td>
+            <td>European Union</td>
+          </tr>
+          <tr>
+            <th scope="row">OVH</th>
+            <td>US Cloud compute and object storage (us1)</td>
+            <td>United States (Virginia)</td>
+          </tr>
+          <tr>
+            <th scope="row">Cloudflare</th>
+            <td>DNS, CDN, and cetra.sh site hosting</td>
+            <td>Global</td>
+          </tr>
+          <tr>
+            <th scope="row">Stripe</th>
+            <td>Cloud billing and invoicing</td>
+            <td>United States / Global</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="prose">
+      <p>Self-hosted cetra uses none of these sub-processors.</p>
+      <p>A <strong>Data Processing Agreement (DPA)</strong> is available on request for cetra Cloud customers.</p>
+    </div>
+  </Section>
+
+  <Section tone="raised" divider labelledby="sec-compliance-title">
     <SectionHeading title="Compliance" id="sec-compliance-title" />
     <div class="prose">
       <p>cetra is not SOC 2 or ISO 27001 certified yet. If you need a security review, <a href={`mailto:${CONTACT_EMAIL}`}>write to us</a> and we will answer your questionnaire.</p>
+      <p>To report a vulnerability, email <a href={`mailto:${SECURITY_EMAIL}`}>{SECURITY_EMAIL}</a> or see <a href="/.well-known/security.txt">/.well-known/security.txt</a>.</p>
     </div>
   </Section>
 </MarketingLayout>
@@ -139,6 +181,13 @@ const protections = [
   }
   .prose a {
     color: var(--accent);
+  }
+  .table-wrap {
+    margin-top: var(--space-7);
+    overflow-x: auto;
+  }
+  .table-wrap .fact-table {
+    min-width: 560px;
   }
   @media (max-width: 960px) {
     .cards--three {

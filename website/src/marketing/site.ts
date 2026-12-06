@@ -7,6 +7,7 @@ export const LICENSE_URL = `${GITHUB_URL}/blob/main/LICENSE`;
 export const DOCS_URL = "/docs/";
 export const STATUS_URL = "https://status.cetra.sh";
 export const CONTACT_EMAIL = "hello@cetra.sh";
+export const SECURITY_EMAIL = "security@cetra.sh";
 
 /** Below this the header shows "GitHub" without a number. */
 export const MIN_STARS_SHOWN = 50;
@@ -24,6 +25,22 @@ export const CLOUD = {
   /** The regions the cloud offers today (design §9.4; us1 from D-Q-121 in llmobs-control). */
   regions: ["EU (eu1)", "US (us1)"],
 } as const;
+
+/**
+ * Builds an attributed cetra Cloud sign-up URL, preserving any plan/addon query
+ * string (e.g. `?plan=pro&addons=teams`) and appending `ref=<surface>`.
+ */
+export function signupUrl(ref: string, extraQuery = ""): string {
+  const url = new URL(CLOUD.signup);
+  if (extraQuery) {
+    const cleaned = extraQuery.startsWith("?") ? extraQuery.slice(1) : extraQuery;
+    for (const [key, value] of new URLSearchParams(cleaned)) {
+      url.searchParams.set(key, value);
+    }
+  }
+  url.searchParams.set("ref", ref);
+  return url.href;
+}
 
 /** False until the first release; the layout then shows the release banner. */
 export const RELEASED = false;
@@ -87,6 +104,7 @@ export const FOOTER: FooterColumn[] = [
   {
     title: "Company",
     links: [
+      { label: "Contact", href: "/contact/", route: "/contact/" },
       { label: "Status", href: STATUS_URL },
       { label: "Licence", href: LICENSE_URL },
       { label: "Privacy", href: CLOUD.privacy },

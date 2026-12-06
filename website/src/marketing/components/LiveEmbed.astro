@@ -2,7 +2,7 @@
 import { Image } from "astro:assets";
 import type { ImageMetadata } from "astro";
 import { DEFAULT_DEMO_ORIGIN } from "../data/embeds.mjs";
-import { CLOUD } from "../site";
+import { signupUrl } from "../site";
 
 interface Props {
   id: string;
@@ -30,6 +30,8 @@ interface Props {
   posterPriority?: boolean;
   /** Optional map of EmbedTarget.key -> { src, alt } for swapping poster on tab switches before ready. */
   posterMap?: Record<string, { src: string; alt: string }>;
+  /** Attribution ref passed to signupUrl for the preview-only toast CTA. */
+  ref?: string;
 }
 
 const {
@@ -46,6 +48,7 @@ const {
   posterAlt,
   posterPriority = false,
   posterMap,
+  ref = "live-embed",
 } = Astro.props;
 
 const serializedPosterMap = posterMap ? JSON.stringify(posterMap).replaceAll("<", "\\u003c") : null;
@@ -131,7 +134,7 @@ const styleVars = [
         <span class="embed-toast-sep" aria-hidden="true">—</span>
         <a
           class="embed-toast-cta"
-          href={CLOUD.signup}
+          href={signupUrl(ref)}
           target="_blank"
           rel="noopener noreferrer"
         >

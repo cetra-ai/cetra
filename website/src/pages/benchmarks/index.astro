@@ -18,8 +18,10 @@ import {
   loadBenchmarks,
 } from "../../marketing/data/benchmarks.mjs";
 import { formatDate } from "../../marketing/data/compare.mjs";
+import ClosingCta from "../../marketing/home/ClosingCta.astro";
 import MarketingLayout from "../../marketing/layouts/MarketingLayout.astro";
 import { breadcrumbSchema, webPageSchema } from "../../marketing/lib/seo.mjs";
+import { signupUrl } from "../../marketing/site";
 
 const b = loadBenchmarks();
 const headline = b.headline.map((id) => findResult(b, id));
@@ -412,6 +414,16 @@ const jsonLd = [
         lede="Every competitor falls minutes behind or rejects spans between 200 and 1,500 spans/s. cetra stays under 29 ms all the way to 40,000 spans/s."
       />
       <VisibilityCurve sweep={b.visibilitySweep} products={b.products} />
+      <div class="mid-cta">
+        <div class="mid-cta-copy">
+          <p class="mid-cta-title">See these numbers on your own traces.</p>
+          <p class="muted">Start free on cetra Cloud or run the single binary on your machine.</p>
+        </div>
+        <div class="mid-cta-actions">
+          <Button href={signupUrl("benchmarks-mid")} external>Start free</Button>
+          <Button href="/self-hosting/" variant="secondary">Self-host in 60s</Button>
+        </div>
+      </div>
     </Section>
 
     {
@@ -539,6 +551,7 @@ const jsonLd = [
       </div>
     </Section>
   </div>
+  <ClosingCta ref="benchmarks-bottom" />
 </MarketingLayout>
 
 <style>
@@ -798,6 +811,34 @@ const jsonLd = [
     font-family: var(--font-mono);
     font-size: var(--text-xs);
     white-space: nowrap;
+  }
+  .mid-cta {
+    margin-top: var(--space-6);
+    padding: var(--space-5) var(--space-6);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-4) var(--space-6);
+  }
+  .mid-cta-title {
+    font-family: var(--font-display);
+    font-size: var(--text-lg);
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .mid-cta-copy p + p {
+    margin-top: var(--space-1);
+    font-size: var(--text-sm);
+  }
+  .mid-cta-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
   }
   .repro-title {
     margin-top: var(--space-7);

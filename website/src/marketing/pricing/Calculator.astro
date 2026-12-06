@@ -11,7 +11,7 @@ import {
   PLANS,
   suggestedPlan,
 } from "../data/pricing.mjs";
-import { CLOUD, CONTACT_EMAIL } from "../site";
+import { CONTACT_EMAIL, signupUrl } from "../site";
 
 const PRESETS = [
   { id: "side", label: "Side project", detail: "100k", spans: 90_000, scores: 10_000 },
@@ -150,7 +150,7 @@ const PLAN_FIT: Record<string, string> = {
             <p class="result-fit muted">{PLAN_FIT[plan.id]}</p>
             <div class="result-cta" data-cta-wrap hidden={plan.id === "free" && !isMoney}>
               <Button
-                href={`${CLOUD.signup}${plan.signupQuery}`}
+                href={signupUrl("pricing-calc", plan.signupQuery)}
                 variant={isSuggested ? "primary" : "secondary"}
                 external
               >

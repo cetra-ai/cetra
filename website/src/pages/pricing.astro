@@ -127,7 +127,7 @@ const jsonLd = [
               {SELF_HOSTED.licence.features.map((feature) => <li>{feature}</li>)}
               <li>{SELF_HOSTED.licence.support}</li>
             </ul>
-            <p class="muted licence-note">Priced for your company. A 30-day trial is available.</p>
+            <p class="muted licence-note">Priced for your company.</p>
             <div class="actions">
               <Button href={`mailto:${CONTACT_EMAIL}`} variant="secondary">Talk to us</Button>
             </div>
@@ -155,7 +155,7 @@ const jsonLd = [
   </Tabs>
 
   <PricingFaq />
-  <ClosingCta />
+  <ClosingCta ref="pricing-bottom" />
 </MarketingLayout>
 
 <style>

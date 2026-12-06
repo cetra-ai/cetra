@@ -5,7 +5,7 @@ import LiveEmbed from "../components/LiveEmbed.astro";
 import { HERO_EMBED_ROUTES } from "../data/embeds.mjs";
 import { formatUnits, PLANS } from "../data/pricing.mjs";
 import { panelsOf } from "../data/stories.mjs";
-import { CLOUD } from "../site";
+import { signupUrl } from "../site";
 
 const initialHero = panelsOf("hero").find((panel) => panel.story === "support");
 if (!initialHero) throw new Error('Hero: missing "support" panel');
@@ -27,7 +27,7 @@ if (!initialHero) throw new Error('Hero: missing "support" panel');
         Traces, evaluations, issues, prompts and alerts for your AI apps and agents. Ultra-fast in our cloud, or self-host free in one binary.
       </p>
       <div class="actions">
-        <Button href={CLOUD.signup} size="lg" external>Start free</Button>
+        <Button href={signupUrl("hero")} size="lg" external>Start free</Button>
         <Button href="/docs/self-hosting/deploy/" size="lg" variant="ghost">Self-host →</Button>
       </div>
       <p class="micro muted">
@@ -49,6 +49,7 @@ if (!initialHero) throw new Error('Hero: missing "support" panel');
         poster={heroPoster}
         posterAlt={initialHero.alt}
         posterPriority={true}
+        ref="hero-embed"
       />
     </div>
   </div>
