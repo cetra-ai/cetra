@@ -6,7 +6,7 @@ import {
   useMatch,
   useRouterState,
 } from "@tanstack/react-router";
-import { Activity, lazy, Suspense, useEffect, useRef } from "react";
+import { Activity, Suspense, useEffect, useRef } from "react";
 import { $api } from "@/api/client";
 import { problemOf } from "@/api/problem";
 import { projectRef } from "@/api/project-ref";
@@ -14,6 +14,8 @@ import { projectInit, projectQuery, traceDetailQuery } from "@/api/queries";
 import { datasetQuery } from "@/api/queries-datasets";
 import { evaluatorQuery } from "@/api/queries-evaluation";
 import { experimentQuery } from "@/api/queries-experiments";
+import { AssistantPanel } from "@/components/assistant/assistant-panel";
+import { AssistantWindow } from "@/components/assistant/assistant-window";
 import { openTraceId } from "@/components/command/recent-traces";
 import { useShortcut } from "@/components/command/use-shortcut";
 import {
@@ -47,15 +49,6 @@ export const Route = createFileRoute("/$org/$project")({
   },
   component: ProjectLayout,
 });
-
-const LazyAssistantPanel = lazy(() =>
-  import("@/components/assistant/assistant-panel").then((mod) => ({ default: mod.AssistantPanel })),
-);
-const LazyAssistantWindow = lazy(() =>
-  import("@/components/assistant/assistant-window").then((mod) => ({
-    default: mod.AssistantWindow,
-  })),
-);
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -242,18 +235,14 @@ function ProjectLayout() {
           >
             <SheetContent side="right" showCloseButton={false} className="w-full sm:max-w-none">
               <SheetTitle className="sr-only">Assistant</SheetTitle>
-              <Suspense fallback={null}>
-                <LazyAssistantPanel key={ref} layout="sheet" />
-              </Suspense>
+              <AssistantPanel key={ref} layout="sheet" />
             </SheetContent>
           </Sheet>
         ) : null}
         {floating ? (
-          <Suspense fallback={null}>
-            <LazyAssistantWindow>
-              <LazyAssistantPanel key={ref} layout="floating" />
-            </LazyAssistantWindow>
-          </Suspense>
+          <AssistantWindow>
+            <AssistantPanel key={ref} layout="floating" />
+          </AssistantWindow>
         ) : null}
       </ScoreDefinitionsProvider>
     </ProjectProvider>

@@ -7,7 +7,7 @@ import type { UserEvent } from "@testing-library/user-event";
  * group's resize handle, which takes the focus.
  */
 export async function typeMessage(user: UserEvent, region: HTMLElement, text: string) {
-  const box = within(region).getByRole("textbox", { name: "Message the assistant" });
+  const box = await within(region).findByRole("textbox", { name: "Message the assistant" });
   act(() => {
     box.focus();
   });
