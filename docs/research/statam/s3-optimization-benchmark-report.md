@@ -195,3 +195,34 @@
 - `just check-format-wasm`, `just check-format-boundary`, `just check-format-msrv` (`1.88.0`): **PASS**
 - `just check-ee`, `just deny-policy`: **PASS**
 - `0` new external dependencies; `0` `unsafe` added; `0` `Elastic-2.0` headers in `crates/format/`.
+
+---
+
+## 9. 3-Way Regression Audit (`main` vs `#349` vs `s3-opt`) & Post-Audit Fixes
+
+A full 3-way audit compared `main` (`4fcfad99`), PR `#349` (`eb8cbdce`), and `s3-opt` (`2c03cb5b`) across both the 18-workload format suite and the full `cetra.sh/benchmarks/` (`cetra serve`) suite (Suite 1: M7 startup, 600s M1 hold @ 42k/s, M2 @ 21k/s, 50k M3/M4; Suite 2: 1M WOW; Suite 3: 1M Extended 12-query multilingual search `limit=500`, 9 UI/API endpoints, 10-page pagination, 4-user concurrency).
+
+PR `#349` showed **0 regressions** vs `main`. The audit uncovered two isolated regressions introduced on `perf/s3-format-opt`, both now fixed and re-verified:
+
+1. **`PB02` stop-gram threshold (`M3`, `crates/format/src/payload/posting.rs`):** Lowering `Frame` / `frame_dense_threshold` from `90%` → `50%` (`Block16` `60%` → `50%`) promoted common English trigrams appearing in 50%–90% of frames to `PB02_TAG_ALL`, collapsing trigram intersection selectivity on common/phrase queries. **Fix:** Restored `Frame` `90%`, `Block16` `60%`, `Chunk` `35%` (`.max(64)`), and `frame_dense_threshold` `90%` (`.max(64)`), while keeping `EB01` boundary sizing and `MAX_AUTO_POSTING_BUCKETS = 128`.
+2. **`ReadCache` contiguous miss-run cap (`M1`, `crates/storage/src/read_cache.rs` & `docs/research/statam/bench/src/real_s3.rs`):** Capping contiguous 1 MiB ReadCache miss runs at `2 MiB` (`MAX_RUN_BLOCKS = 2`) amplified R2 GET counts (`293 → 398` GETs) on 6–10 MiB contiguous reads. **Fix:** Raised `MAX_RUN_BLOCKS` / `MAX_READCACHE_RUN_BLOCKS` from `2` → `16` (16 MiB), keeping `2 MiB` WAN splitting only for Direct mode.
+
+### Before vs After Post-Audit Verification (`main` vs `#349` vs `s3-opt` before fix vs `s3-opt` after fix)
+
+| Suite / Metric | `main` (`4fcfad99`) | PR `#349` (`eb8cbdce`) | `s3-opt` (before fix) | `s3-opt` (after fix) | Delta vs `main` |
+|---|---:|---:|---:|---:|---:|
+| **Stored size (18 wls, `statam_l1`)** | `430.37 MiB` | `430.58 MiB` | `422.85 MiB` | **`425.44 MiB`** | **`-1.15%`** |
+| **Local NVMe warm geomean (84q)** | `0.6949 ms` | `0.6625 ms` | `0.6614 ms` | **`0.6586 ms`** | **`-5.2%`** |
+| **Local `FW_substr_rare`** | `102.6 ms` | `97.4 ms` | `167.7 ms` *(regressed)* | **`97.8 ms`** | **`-4.7%`** |
+| **Local `WC_Q4_unicode_ilike`** | `1.41 ms` | `1.36 ms` | `1.73 ms` *(regressed)* | **`1.44 ms`** | `+2.7%` |
+| **Live R2 Direct Async geomean (87q)** | `187.35 ms` *(sync)* | `169.1 ms` | `141.26 ms` *(815g)* | **`124.74 ms` *(817g)*** | **`-33.4%`** |
+| **Live R2 ReadCache 1 MiB geomean (87q)** | `152.26 ms` *(293g)* | `147.44 ms` *(412g)* | `148.41 ms` *(398g)* | **`127.99 ms` *(288g)*** | **`-15.9%` (`-5g`)** |
+| **R2 ReadCache `RA_take_100`** | `177.9 ms` *(2g)* | — | `395.9 ms` *(6g)* | **`151.9 ms` *(2g)*** | **`-14.6%`** |
+| **R2 ReadCache `TP_take_100`** | `213.2 ms` *(2g)* | — | `444.8 ms` *(6g)* | **`185.4 ms` *(2g)*** | **`-13.0%`** |
+| **R2 ReadCache `FW_substr_rare`** | `1427.5 ms` *(11g)* | — | `2479.8 ms` *(48g)* | **`1374.7 ms` *(13g)*** | **`-3.7%`** |
+| **1M Server `common_error` (`limit=500`)** | `13.5 ms` | `13.0 ms` | `126.5 ms` *(9.4×)* | **`14.5 ms`** | `+7.6%` |
+| **1M Server `multiword_phrase` (`limit=500`)** | `13.0 ms` | `16.9 ms` | `194.8 ms` *(15.0×)* | **`14.2 ms`** | `+9.5%` |
+| **1M Server `long_phrase_75b`** | `145.6 ms` | `143.5 ms` | `268.5 ms` *(1.84×)* | **`148.7 ms`** | `+2.1%` |
+| **1M Server 4-user concurrency** | `110.5 rps` | `113.0 rps` | `112.4 rps` | **`111.5 rps`** | **`+1.0%`** |
+
+Post-fix `macbook-m4-vm` gate: `cargo fmt --all -- --check`, `cargo clippy -p cetra-format -p cetra-storage --all-targets --all-features -- -D warnings`, `just check-format-wasm`, `just check-format-boundary`, `just check-format-msrv` (`1.88.0`), `cargo nextest run -p cetra-format --all-features`, `cargo nextest run -p cetra-storage --all-features --lib` (894/894), and `cargo nextest run -p cetra-storage --test it` (42/42) all **PASS**.
