@@ -45,7 +45,7 @@ fn test_cache() -> LanceCache {
 }
 
 /// Minimal `object_store 0.14` adapter backed by [`BenchS3Reader`] so Lance reads go through
-/// the exact same S3 backend (simulated or real S3) as Parquet, Vortex, Strata, and Statam.
+/// the exact same S3 backend (simulated or real S3) as Parquet, Vortex, and Statam.
 pub struct SimulatedS3ObjectStore14 {
     path: ObjectPath14,
     reader: Arc<BenchS3Reader>,

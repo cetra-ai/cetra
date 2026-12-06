@@ -1,6 +1,6 @@
-//! 7-Format Benchmark Suite:
-//! `pq_default`, `pq_tuned`, `pq_cetra`, `vortex`, `strata`, `statam_l0`, `statam_l1`
-//! across local warm CPU and simulated S3 (1 MiB ReadCache + 25 ms/GET + 100 MiB/s).
+//! Core Benchmark Suite (`core_bench`):
+//! `pq_default`, `pq_tuned`, `pq_cetra`, `vortex`, `lance`, `statam_l0`, `statam_l1`
+//! across local warm CPU and simulated/real S3.
 
 #![allow(
     clippy::cast_precision_loss,
@@ -9,15 +9,20 @@
     clippy::too_many_lines
 )]
 
-use statam_bench7::queries::{
-    bench_tiny_flushes, encode_scores_workload, encode_spans_workload, parse_enabled_formats,
+use std::path::PathBuf;
+
+use cetra_format_bench::queries::{
+    bench_tiny_flushes, encode_scores_workload, encode_spans_workload, parse_enabled_formats_with,
     run_all_queries,
 };
-use statam_bench7::real_s3::{RealS3Mode, s3_only_mode, sim_s3_header_summary};
-use statam_bench7::report::{GateCheck, QueryBenchRow, WriteBenchRow, render_markdown_report};
-use statam_bench7::schema::{self, BenchResult};
-use statam_bench7::vortex_bench::new_vortex_session;
-use statam_bench7::workloads::{BenchScale, generate_all_workloads};
+use cetra_format_bench::real_s3::{RealS3Mode, s3_only_mode, sim_s3_header_summary};
+use cetra_format_bench::report::{
+    GateCheck, QueryBenchRow, WriteBenchRow, render_markdown_report, resolve_json_out,
+    write_json_report,
+};
+use cetra_format_bench::schema::{self, BenchResult};
+use cetra_format_bench::vortex_bench::new_vortex_session;
+use cetra_format_bench::workloads::{BenchScale, generate_all_workloads};
 
 fn machine_summary() -> String {
     let arch = std::env::consts::ARCH;
@@ -253,9 +258,18 @@ fn parse_positive_threads(flag: &str, val: &str) -> BenchResult<usize> {
     Ok(parsed)
 }
 
-fn parse_cli_args() -> BenchResult<(usize, usize)> {
+struct CliConfig {
+    statam_write_threads: usize,
+    statam_read_threads: usize,
+    formats_override: Option<String>,
+    json_out: Option<PathBuf>,
+}
+
+fn parse_cli_args() -> BenchResult<CliConfig> {
     let mut statam_write_threads = 1usize;
     let mut statam_read_threads = 1usize;
+    let mut formats_override: Option<String> = None;
+    let mut json_out: Option<PathBuf> = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if let Some(val) = arg.strip_prefix("--statam-write-threads=") {
@@ -272,34 +286,51 @@ fn parse_cli_args() -> BenchResult<(usize, usize)> {
                 .next()
                 .ok_or("--statam-read-threads requires an integer argument")?;
             statam_read_threads = parse_positive_threads("--statam-read-threads", &val)?;
+        } else if let Some(val) = arg.strip_prefix("--formats=") {
+            formats_override = Some(val.to_owned());
+        } else if arg == "--formats" {
+            let val = args.next().ok_or("--formats requires a csv list")?;
+            formats_override = Some(val);
+        } else if let Some(val) = arg.strip_prefix("--json=") {
+            json_out = Some(PathBuf::from(val));
+        } else if arg == "--json" {
+            let val = args.next().ok_or("--json requires a path")?;
+            json_out = Some(PathBuf::from(val));
         } else {
             return Err(format!(
-                "unknown argument '{arg}' (supported: --statam-write-threads <N>, --statam-read-threads <N>)"
+                "unknown argument '{arg}' (supported: --statam-write-threads <N>, --statam-read-threads <N>, --formats <csv>, --json <path>)"
             )
             .into());
         }
     }
-    Ok((statam_write_threads, statam_read_threads))
+    Ok(CliConfig {
+        statam_write_threads,
+        statam_read_threads,
+        formats_override,
+        json_out: resolve_json_out(json_out),
+    })
 }
 
 async fn run_suite() -> BenchResult<()> {
-    let (write_threads, read_threads) = parse_cli_args()?;
+    let cli = parse_cli_args()?;
+    let write_threads = cli.statam_write_threads;
+    let read_threads = cli.statam_read_threads;
     let s3_mode = RealS3Mode::from_env();
     if s3_mode.is_real() {
         eprintln!(
-            "[statam-bench7] S3 mode: {} (s3_only={})",
+            "[core_bench] S3 mode: {} (s3_only={})",
             s3_mode.label(),
             s3_only_mode()
         );
     } else {
         eprintln!(
-            "[statam-bench7] Simulated S3: {} (s3_only={})",
+            "[core_bench] Simulated S3: {} (s3_only={})",
             sim_s3_header_summary(s3_mode),
             s3_only_mode()
         );
     }
     let scale = BenchScale::from_env();
-    let enabled = parse_enabled_formats()?;
+    let enabled = parse_enabled_formats_with(cli.formats_override.as_deref())?;
     let warm_runs = if scale == BenchScale::Quick { 5 } else { 10 };
     let vortex_session = new_vortex_session();
 
@@ -420,9 +451,24 @@ async fn run_suite() -> BenchResult<()> {
     );
 
     let gates = evaluate_gates(&enabled, &write_rows, &query_rows);
+    let host = machine_summary();
+    if let Some(json_path) = &cli.json_out {
+        write_json_report(
+            json_path,
+            "core",
+            scale.label(),
+            &host,
+            write_threads,
+            read_threads,
+            &enabled,
+            &write_rows,
+            &query_rows,
+            &gates,
+        )?;
+    }
     let md = render_markdown_report(
         scale.label(),
-        &machine_summary(),
+        &host,
         write_threads,
         read_threads,
         &enabled,
@@ -438,7 +484,7 @@ async fn run_suite() -> BenchResult<()> {
 #[tokio::main(flavor = "multi_thread")]
 async fn main() -> std::process::ExitCode {
     if let Err(err) = run_suite().await {
-        eprintln!("statam-bench7 failed: {err}");
+        eprintln!("core_bench failed: {err}");
         return std::process::ExitCode::FAILURE;
     }
     std::process::ExitCode::SUCCESS

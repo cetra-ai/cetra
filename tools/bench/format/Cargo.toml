@@ -1,17 +1,19 @@
 [workspace]
 
 [package]
-name = "statam-bench7"
+name = "cetra-format-bench"
 version = "0.1.0"
 edition = "2024"
 publish = false
 
+[[bin]]
+name = "core_bench"
+path = "src/main.rs"
+
 [dependencies]
-cetra-format = { path = "../../../../crates/format", features = ["write", "arrow"] }
-strata = { path = "../../../../../strata-src" }
+cetra-format = { path = "../../../crates/format", features = ["write", "arrow"] }
 arrow = { version = "59.3", features = ["ipc"] }
 parquet = { version = "59.3", features = ["arrow", "zstd", "async"] }
-object_store = "0.13"
 bytes = "1.12"
 futures = "0.3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

@@ -40,30 +40,36 @@ use crate::schema::{
     arrow_spans_schema, parquet_writer_props, scores_to_arrow, scores_to_cetra_batch,
     spans_to_arrow, spans_to_cetra_batch,
 };
-use crate::strata_bench::{
-    open_strata_local, run_strata_query, run_strata_query_s3, write_strata_files,
-};
 use crate::vortex_bench::{
     open_vortex_local, run_vortex_query, run_vortex_query_s3, write_vortex_files,
 };
 use crate::workloads::{ABSENT_NEEDLE, DAY_START, HOUR_NS, RARE_NEEDLE};
 
-pub const ALL_FORMATS: [&str; 8] = [
+pub const ALL_FORMATS: [&str; 7] = [
     "pq_default",
     "pq_tuned",
     "pq_cetra",
     "vortex",
     "lance",
-    "strata",
     "statam_l0",
     "statam_l1",
 ];
 
 pub fn parse_enabled_formats() -> BenchResult<Vec<&'static str>> {
-    let Ok(raw) = std::env::var("BENCH_FORMATS") else {
-        return Ok(ALL_FORMATS.to_vec());
+    parse_enabled_formats_with(None)
+}
+
+pub fn parse_enabled_formats_with(override_raw: Option<&str>) -> BenchResult<Vec<&'static str>> {
+    let raw_storage;
+    let trimmed = if let Some(raw) = override_raw {
+        raw.trim()
+    } else {
+        let Ok(raw) = std::env::var("BENCH_FORMATS") else {
+            return Ok(ALL_FORMATS.to_vec());
+        };
+        raw_storage = raw;
+        raw_storage.trim()
     };
-    let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Ok(ALL_FORMATS.to_vec());
     }
@@ -78,7 +84,7 @@ pub fn parse_enabled_formats() -> BenchResult<Vec<&'static str>> {
     for r in &requested {
         if !ALL_FORMATS.contains(r) {
             return Err(format!(
-                "unknown format '{r}' in BENCH_FORMATS (expected subset of {:?})",
+                "unknown format '{r}' (expected subset of {:?})",
                 ALL_FORMATS
             )
             .into());
@@ -177,7 +183,6 @@ pub struct EncodedWorkload {
     pub pq_cetra: Vec<Bytes>,
     pub vortex: Vec<Bytes>,
     pub lance: Vec<Bytes>,
-    pub strata: Vec<Bytes>,
     pub statam_l0: Vec<Bytes>,
     pub statam_l1: Vec<Bytes>,
     pub statam_l1_pack: Option<Bytes>,
@@ -579,7 +584,7 @@ fn dump_spans_statam_l1_stats(
         .into_iter()
         .map(|(k, (s, r, nb, bf, cf))| (k, s, r, nb, bf, cf))
         .collect();
-    by_col.sort_by(|a, b| b.1.cmp(&a.1));
+    by_col.sort_by_key(|a| std::cmp::Reverse(a.1));
 
     eprintln!(
         "[STATAM_STATS:{name}] .statam={} KiB ({} files) | rows={total_rows} rgs={total_rgs} blocks={total_blocks} | hot_tail={} KiB (hot_bloom={} KiB, hot_dict={} KiB) | lazy={:?}",
@@ -765,20 +770,6 @@ async fn encode_workload_inner(
         Vec::new()
     };
 
-    let strata = if enabled.contains(&"strata") {
-        let (files, ms) = write_strata_files(table, arrow_batches)?;
-        write_rows.push(mk_write_row(
-            name,
-            "strata",
-            raw_bytes,
-            sum_bytes(&files),
-            ms,
-        ));
-        files
-    } else {
-        Vec::new()
-    };
-
     let statam_l0 = if enabled.contains(&"statam_l0") {
         let (files, _, ms) = write_statam_files(
             WriteProfile::L0Fast,
@@ -822,7 +813,6 @@ async fn encode_workload_inner(
         pq_cetra,
         vortex,
         lance,
-        strata,
         statam_l0,
         statam_l1,
         statam_l1_pack,
@@ -839,8 +829,8 @@ pub async fn bench_tiny_flushes(
 ) -> BenchResult<Vec<WriteBenchRow>> {
     let n = flushes.len() as u64;
     let mut raw_sum = 0u64;
-    let mut sz = [0u64; 8];
-    let mut ms = [0.0f64; 8];
+    let mut sz = [0u64; ALL_FORMATS.len()];
+    let mut ms = [0.0f64; ALL_FORMATS.len()];
     let arrow_schema = arrow_spans_schema();
 
     for rows in flushes {
@@ -888,11 +878,6 @@ pub async fn bench_tiny_flushes(
             sz[4] += la[0].len() as u64;
             ms[4] += la_ms;
         }
-        if enabled.contains(&"strata") {
-            let (st, st_ms) = write_strata_files(TableKindBench::Spans, &ab)?;
-            sz[5] += st[0].len() as u64;
-            ms[5] += st_ms;
-        }
         if enabled.contains(&"statam_l0") {
             let (l0, _, l0_ms) = write_statam_files(
                 WriteProfile::L0Fast,
@@ -901,8 +886,8 @@ pub async fn bench_tiny_flushes(
                 false,
                 write_threads,
             )?;
-            sz[6] += l0[0].len() as u64;
-            ms[6] += l0_ms;
+            sz[5] += l0[0].len() as u64;
+            ms[5] += l0_ms;
         }
         if enabled.contains(&"statam_l1") {
             let (l1, p1, l1_ms) = write_statam_files(
@@ -912,8 +897,8 @@ pub async fn bench_tiny_flushes(
                 true,
                 write_threads,
             )?;
-            sz[7] += l1[0].len() as u64 + p1.map_or(0, |p| p.len() as u64);
-            ms[7] += l1_ms;
+            sz[6] += l1[0].len() as u64 + p1.map_or(0, |p| p.len() as u64);
+            ms[6] += l1_ms;
         }
     }
 
@@ -1248,46 +1233,7 @@ async fn run_query_across_formats(
         });
     }
 
-    // 5: Strata
-    if enabled.contains(&"strata") {
-        let (local_matched_opt, local_ms, local_p95_ms) = if s3_only {
-            (None, 0.0, 0.0)
-        } else {
-            let warm_files = open_strata_local(&wl.strata).await?;
-            let (m, med, p95) = measure_local_async_ms(
-                || run_strata_query(&warm_files, wl.table, qname, wl.sample_trace_id),
-                warm_runs,
-            )
-            .await?;
-            (Some(m), med, p95)
-        };
-
-        let (s3_matched, gets, bytes, s3_ms) =
-            run_strata_query_s3(&wl.strata, s3_cfg, wl.table, qname, wl.sample_trace_id).await?;
-        if let Some(lm) = local_matched_opt
-            && s3_matched != lm
-        {
-            return Err(format!("strata {qname}: s3 {s3_matched} != local {lm}").into());
-        }
-        let matched = s3_matched;
-        check_parity(&mut expected_matches, &wl.name, qname, "strata", matched)?;
-
-        results.push(QueryBenchRow {
-            workload: wl.name.clone(),
-            query: qname.to_owned(),
-            format: "strata".to_owned(),
-            rows_matched: matched,
-            local_ms,
-            local_p95_ms,
-            s3_ms,
-            s3_gets: gets,
-            s3_bytes: bytes,
-            cold_open_gets: is_cold_open.then_some(gets),
-            cold_open_tail_bytes: is_cold_open.then_some(bytes),
-        });
-    }
-
-    // 6..=7: Statam L0Fast & L1Compact
+    // 5..=6: Statam L0Fast & L1Compact
     for (fmt, files, pack_opt) in [
         ("statam_l0", &wl.statam_l0, None),
         ("statam_l1", &wl.statam_l1, wl.statam_l1_pack.as_ref()),

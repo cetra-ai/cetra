@@ -1,4 +1,4 @@
-//! External Parquet + Vortex + Lance + Strata + Statam Benchmark Suites:
+//! External Parquet + Vortex + Lance + Statam Benchmark Suites:
 //! - Suite A (`clickbench`): Real ClickBench `hits_1.parquet` (100k rows x 105 cols)
 //! - Suite B (`row-filter`): Parquet's 6-Pattern Selectivity x Clustering Matrix (100k rows x 10 cols)
 //! - Suite C (`random-access`): Vortex's scattered multi-row take (100 & 1,000 rows from 250k x 12 cols)
@@ -46,8 +46,6 @@ use cetra_format::{
 use flate2::read::GzDecoder;
 use futures::stream::TryStreamExt;
 use lance_file::reader::FileReader as LanceFileReader;
-use object_store::ObjectStore;
-use object_store::path::Path as ObjectPath;
 use parquet::arrow::ProjectionMask;
 use parquet::arrow::arrow_reader::{
     ArrowPredicate, ArrowPredicateFn, ArrowReaderMetadata, ArrowReaderOptions,
@@ -64,56 +62,51 @@ use parquet::schema::types::SchemaDescriptor;
 use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
 use serde_json::Value;
-use strata::{
-    CmpOp, Config as StrataConfig, Lit, Predicate as StrataPred, ScanKind,
-    ScanRequest as StrataScanRequest, StrataFile, StrataWriter,
-};
 use vortex::buffer::Buffer;
 use vortex::expr::{Expression, and, col, eq, gt_eq, lit, lt_eq, not, root, select};
 use vortex::file::{OpenOptionsSessionExt, VortexFile};
 use vortex::session::VortexSession;
 
-use statam_bench7::lance_bench::{
+use cetra_format_bench::lance_bench::{
     lance_scan_projected, lance_take_indices, open_lance_from_bench_s3, open_lance_local,
     prepare_lance_batches, write_lance_bytes,
 };
-use statam_bench7::queries::{
+use cetra_format_bench::queries::{
     PACK_ID, SimS3PackResolver, check_parity, measure_local_async_ms, measure_local_ms,
 };
-use statam_bench7::real_s3::{
+use cetra_format_bench::real_s3::{
     BenchS3ParquetAsyncReader, BenchS3Reader, RealS3Mode, async_reader_mode, run_s3_adaptive,
     s3_only_mode, sim_s3_header_summary,
 };
-use statam_bench7::report::{QueryBenchRow, WriteBenchRow, format_kib};
-use statam_bench7::s3_parquet::{find_leaf_idx, open_parquet_async_builder};
-use statam_bench7::schema::{
+use cetra_format_bench::report::{
+    QueryBenchRow, WriteBenchRow, format_kib, resolve_json_out, write_json_report,
+};
+use cetra_format_bench::s3_parquet::{find_leaf_idx, open_parquet_async_builder};
+use cetra_format_bench::schema::{
     BenchResult, ParquetVariant, arrow_to_cetra_batch, generic_parquet_writer_props,
     normalize_arrow_batch,
 };
-use statam_bench7::strata_bench::{SimS3ObjectStore, SliceObjectStore};
-use statam_bench7::vortex_bench::{
+use cetra_format_bench::vortex_bench::{
     SimS3VortexRead, chunk_to_record_batch, new_vortex_session, open_vortex_local,
     str_value_at as vortex_str_value_at, write_vortex_files,
 };
-use statam_bench7::workloads::{BenchScale, DAY_START};
+use cetra_format_bench::workloads::{BenchScale, DAY_START};
 
-const DEFAULT_EXTERNAL_FORMATS: [&str; 7] = [
+const DEFAULT_EXTERNAL_FORMATS: [&str; 6] = [
     "pq_default",
     "pq_tuned",
     "vortex",
     "lance",
-    "strata",
     "statam_l0",
     "statam_l1",
 ];
 
-const ALL_EXTERNAL_FORMATS: [&str; 8] = [
+const ALL_EXTERNAL_FORMATS: [&str; 7] = [
     "pq_default",
     "pq_tuned",
     "pq_cetra",
     "vortex",
     "lance",
-    "strata",
     "statam_l0",
     "statam_l1",
 ];
@@ -164,6 +157,7 @@ struct CliConfig {
     wildchat_parquet: PathBuf,
     hermes_parquet: PathBuf,
     formats: Vec<&'static str>,
+    json_out: Option<PathBuf>,
 }
 
 fn default_corpus_path(env_var: &str, filename: &str) -> PathBuf {
@@ -237,6 +231,7 @@ fn parse_cli_args() -> BenchResult<CliConfig> {
         default_corpus_path("STATAM_WILDCHAT_PARQUET", "wildchat_00000.parquet");
     let mut hermes_parquet = default_corpus_path("STATAM_HERMES_PARQUET", "hermes_fc.parquet");
     let mut formats_override: Option<String> = None;
+    let mut json_out: Option<PathBuf> = None;
 
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -284,9 +279,14 @@ fn parse_cli_args() -> BenchResult<CliConfig> {
         } else if arg == "--formats" {
             let val = args.next().ok_or("--formats requires a csv list")?;
             formats_override = Some(val);
+        } else if let Some(val) = arg.strip_prefix("--json=") {
+            json_out = Some(PathBuf::from(val));
+        } else if arg == "--json" {
+            let val = args.next().ok_or("--json requires a path")?;
+            json_out = Some(PathBuf::from(val));
         } else {
             return Err(format!(
-                "unknown argument '{arg}' (supported: --suite, --statam-write-threads, --statam-read-threads, --hits-parquet, --bluesky-json, --wildchat-parquet, --hermes-parquet, --formats)"
+                "unknown argument '{arg}' (supported: --suite, --statam-write-threads, --statam-read-threads, --hits-parquet, --bluesky-json, --wildchat-parquet, --hermes-parquet, --formats, --json)"
             )
             .into());
         }
@@ -311,6 +311,7 @@ fn parse_cli_args() -> BenchResult<CliConfig> {
         wildchat_parquet,
         hermes_parquet,
         formats,
+        json_out: resolve_json_out(json_out),
     })
 }
 
@@ -377,22 +378,6 @@ fn write_generic_parquet(
         }
         w.close()?;
     }
-    Ok((Bytes::from(buf), t0.elapsed().as_secs_f64() * 1000.0))
-}
-
-fn write_generic_strata(
-    batch: &RecordBatch,
-    sort_key: &[&str],
-    key_filter_cols: &[&str],
-) -> BenchResult<(Bytes, f64)> {
-    let mut cfg = StrataConfig::default();
-    for &col in key_filter_cols {
-        cfg.key_filter_columns.push(col.to_owned());
-    }
-    let t0 = Instant::now();
-    let mut w = StrataWriter::new(batch.schema(), sort_key, cfg)?;
-    w.write(batch)?;
-    let (buf, _summary) = w.finish()?;
     Ok((Bytes::from(buf), t0.elapsed().as_secs_f64() * 1000.0))
 }
 
@@ -486,7 +471,7 @@ fn dump_statam_breakdown(statam_bytes: &Bytes, pack_bytes: Option<&Bytes>) -> Be
             c.num_blocks as usize,
         ));
     }
-    by_col.sort_by(|a, b| b.1.cmp(&a.1));
+    by_col.sort_by_key(|a| std::cmp::Reverse(a.1));
     let mut lazy_by_kind: BTreeMap<String, u64> = BTreeMap::new();
     for le in &meta.lazy_dir {
         *lazy_by_kind.entry(format!("{:?}", le.kind)).or_insert(0) += u64::from(le.len);
@@ -579,27 +564,6 @@ async fn try_write_lance(
             None
         }
     }
-}
-
-async fn open_single_strata_local(bytes: &Bytes) -> BenchResult<Arc<StrataFile>> {
-    let path = ObjectPath::from("part_000.strata");
-    let mut map = HashMap::with_capacity(1);
-    map.insert(path.clone(), Arc::new(SliceReader::new(bytes.clone())));
-    let store: Arc<dyn ObjectStore> = Arc::new(SliceObjectStore::new(map));
-    let cfg = StrataConfig::default();
-    let f = StrataFile::open(store, path, None, &cfg).await?;
-    Ok(Arc::new(f))
-}
-
-async fn open_single_strata_from_bench_s3(s3: Arc<BenchS3Reader>) -> BenchResult<Arc<StrataFile>> {
-    let path = ObjectPath::from("part_000.strata");
-    let mut map = HashMap::with_capacity(1);
-    map.insert(path.clone(), s3);
-    let store: Arc<dyn ObjectStore> = Arc::new(SimS3ObjectStore::new(map));
-    let mut cfg = StrataConfig::default();
-    cfg.point_gap = 256 * 1024;
-    let f = StrataFile::open(store, path, None, &cfg).await?;
-    Ok(Arc::new(f))
 }
 
 #[derive(Clone)]
@@ -800,7 +764,10 @@ fn prune_gen_rg_pages(
     if num_rows == 0 {
         return Vec::new();
     }
-    let mut kept = vec![0..num_rows];
+    let mut kept = vec![Range {
+        start: 0,
+        end: num_rows,
+    }];
     let (Some(col_indexes), Some(off_indexes)) = (meta.column_index(), meta.offset_index()) else {
         return kept;
     };
@@ -1415,7 +1382,7 @@ async fn execute_statam_scan_async(
     Ok(batches.iter().map(DecodedBatch::num_rows).sum())
 }
 
-fn extract_str_at<'a>(arr: &'a dyn Array, idx: usize) -> Option<&'a str> {
+fn extract_str_at(arr: &dyn Array, idx: usize) -> Option<&str> {
     if arr.is_null(idx) {
         return None;
     }
@@ -1930,7 +1897,8 @@ fn discover_clickbench_params(batch: &RecordBatch) -> BenchResult<ClickBenchPara
         .downcast_ref::<Int64Array>()
         .ok_or("expected Int64Array for EventTime")?;
     let mut et_vals: Vec<i64> = (0..et_arr.len())
-        .filter_map(|i| (!et_arr.is_null(i)).then(|| et_arr.value(i)))
+        .filter(|&i| !et_arr.is_null(i))
+        .map(|i| et_arr.value(i))
         .collect();
     et_vals.sort_unstable();
     let (et_lo, et_hi) = if et_vals.is_empty() {
@@ -2071,7 +2039,8 @@ async fn run_clickbench_suite(
         None
     };
     let vortex_bytes = if enabled.contains(&"vortex") {
-        let (files, ms) = write_vortex_files(vortex_session, &[norm_batch.clone()]).await?;
+        let (files, ms) =
+            write_vortex_files(vortex_session, std::slice::from_ref(&norm_batch)).await?;
         let b = files.into_iter().next().ok_or("missing vortex output")?;
         write_rows.push(mk_write_row(wl, "vortex", raw_bytes, b.len() as u64, ms));
         Some(b)
@@ -2088,20 +2057,6 @@ async fn run_clickbench_suite(
             notes,
         )
         .await
-    } else {
-        None
-    };
-    let strata_bytes = if enabled.contains(&"strata") {
-        match write_generic_strata(&norm_batch, &[], &bloom_names) {
-            Ok((b, ms)) => {
-                write_rows.push(mk_write_row(wl, "strata", raw_bytes, b.len() as u64, ms));
-                Some(b)
-            }
-            Err(e) => {
-                notes.push(format!("Suite A (`clickbench`): `strata` = N/A ({e})"));
-                None
-            }
-        }
     } else {
         None
     };
@@ -2152,12 +2107,8 @@ async fn run_clickbench_suite(
     ];
     let s3_cfg = SimulatedS3Config::default();
 
-    let strata_file_local = match &strata_bytes {
-        Some(b) => Some(open_single_strata_local(b).await?),
-        None => None,
-    };
     let vortex_file_local = match &vortex_bytes {
-        Some(b) => Some(open_vortex_local(vortex_session, &[b.clone()]).await?),
+        Some(b) => Some(open_vortex_local(vortex_session, std::slice::from_ref(b)).await?),
         None => None,
     };
     let lance_file_local = match &lance_bytes {
@@ -2316,82 +2267,6 @@ async fn run_clickbench_suite(
                 query_rows,
             )
             .await?;
-        }
-
-        if let (Some(bytes), Some(local_file)) = (&strata_bytes, &strata_file_local) {
-            let use_contains = if qname == "CB_Q23_like" {
-                let probe = StrataScanRequest {
-                    projection: vec![params.title_idx, params.url_idx],
-                    predicate: Some(StrataPred::Contains(
-                        if params.like_col == "Title" {
-                            params.title_idx
-                        } else {
-                            params.url_idx
-                        },
-                        params.like_needle.as_bytes().to_vec(),
-                    )),
-                    row_ranges: None,
-                    limit: None,
-                    kind: ScanKind::Sparse,
-                    views: false,
-                    top: None,
-                    row_filter: None,
-                };
-                local_file.scan(&probe).await.is_ok()
-            } else {
-                false
-            };
-
-            let (local_matched_opt, local_ms, local_p95_ms) = if s3_only {
-                (None, 0.0, 0.0)
-            } else {
-                let (m, med, p95) = measure_local_async_ms(
-                    || execute_clickbench_strata(local_file, qname, &params, use_contains),
-                    warm_runs,
-                )
-                .await?;
-                (Some(m), med, p95)
-            };
-
-            let s3_reader = BenchS3Reader::from_bytes(bytes.clone(), s3_cfg);
-            let (s3_matched, s3_gets, s3_bytes, s3_ms) = run_s3_adaptive(|| {
-                let s3_reader = Arc::clone(&s3_reader);
-                let params = &params;
-                async move {
-                    s3_reader.evict_all();
-                    s3_reader.reset_counters();
-                    let s3_file = open_single_strata_from_bench_s3(Arc::clone(&s3_reader)).await?;
-                    let m =
-                        execute_clickbench_strata(&s3_file, qname, params, use_contains).await?;
-                    Ok((
-                        m,
-                        s3_reader.counters().gets,
-                        s3_reader.counters().bytes_from_s3,
-                        s3_reader.simulated_latency_ms(),
-                    ))
-                }
-            })
-            .await?;
-            if let Some(lm) = local_matched_opt
-                && s3_matched != lm
-            {
-                return Err(format!("strata {qname}: s3 {s3_matched} != local {lm}").into());
-            }
-            let matched = s3_matched;
-            check_parity(&mut expected_matches, wl, qname, "strata", matched)?;
-            query_rows.push(QueryBenchRow {
-                workload: wl.to_owned(),
-                query: qname.to_owned(),
-                format: "strata".to_owned(),
-                rows_matched: matched,
-                local_ms,
-                local_p95_ms,
-                s3_ms,
-                s3_gets,
-                s3_bytes,
-                cold_open_gets: None,
-                cold_open_tail_bytes: None,
-            });
         }
 
         if let Ok(only) = std::env::var("STATAM_ONLY_QUERY")
@@ -2594,172 +2469,6 @@ fn clickbench_vortex_spec(
         ),
         _ => (root(), None, None),
     }
-}
-
-async fn execute_clickbench_strata(
-    file: &Arc<StrataFile>,
-    qname: &str,
-    p: &ClickBenchParams,
-    use_contains: bool,
-) -> BenchResult<usize> {
-    let req = match qname {
-        "CB_Q1" => StrataScanRequest {
-            projection: vec![p.adv_idx],
-            predicate: None,
-            row_ranges: None,
-            limit: None,
-            kind: ScanKind::Scan,
-            views: false,
-            top: None,
-            row_filter: None,
-        },
-        "CB_Q10" => StrataScanRequest {
-            projection: vec![p.mpm_idx, p.uid_idx],
-            predicate: None,
-            row_ranges: None,
-            limit: None,
-            kind: ScanKind::Scan,
-            views: false,
-            top: None,
-            row_filter: None,
-        },
-        "CB_Q12" => StrataScanRequest {
-            projection: vec![p.sp_idx, p.uid_idx],
-            predicate: None,
-            row_ranges: None,
-            limit: None,
-            kind: ScanKind::Scan,
-            views: false,
-            top: None,
-            row_filter: None,
-        },
-        "CB_Q20" => StrataScanRequest {
-            projection: vec![p.uid_idx, p.et_idx, p.url_idx, p.title_idx],
-            predicate: Some(StrataPred::Cmp(
-                p.uid_idx,
-                CmpOp::Eq,
-                Lit::Int(p.first_nonzero_uid),
-            )),
-            row_ranges: None,
-            limit: None,
-            kind: ScanKind::Point,
-            views: false,
-            top: None,
-            row_filter: None,
-        },
-        "CB_Q23_like" => StrataScanRequest {
-            projection: vec![p.title_idx, p.url_idx],
-            predicate: use_contains.then(|| {
-                StrataPred::Contains(
-                    if p.like_col == "Title" {
-                        p.title_idx
-                    } else {
-                        p.url_idx
-                    },
-                    p.like_needle.as_bytes().to_vec(),
-                )
-            }),
-            row_ranges: None,
-            limit: None,
-            kind: if use_contains {
-                ScanKind::Sparse
-            } else {
-                ScanKind::Scan
-            },
-            views: false,
-            top: None,
-            row_filter: None,
-        },
-        "CB_Q24" => StrataScanRequest {
-            projection: vec![p.url_idx],
-            predicate: None,
-            row_ranges: None,
-            limit: None,
-            kind: ScanKind::Scan,
-            views: false,
-            top: None,
-            row_filter: None,
-        },
-        "CB_Q39_range" => StrataScanRequest {
-            projection: vec![p.cid_idx, p.et_idx, p.uid_idx],
-            predicate: Some(StrataPred::And(vec![
-                StrataPred::Cmp(p.cid_idx, CmpOp::Eq, Lit::Int(p.most_freq_cid)),
-                StrataPred::Cmp(p.et_idx, CmpOp::GtEq, Lit::Int(p.et_lo)),
-                StrataPred::Cmp(p.et_idx, CmpOp::LtEq, Lit::Int(p.et_hi)),
-            ])),
-            row_ranges: None,
-            limit: None,
-            kind: ScanKind::Scan,
-            views: false,
-            top: None,
-            row_filter: None,
-        },
-        "CB_wide_point" => StrataScanRequest {
-            projection: p.all_cols.clone(),
-            predicate: Some(StrataPred::Cmp(
-                p.uid_idx,
-                CmpOp::Eq,
-                Lit::Int(p.first_nonzero_uid),
-            )),
-            row_ranges: None,
-            limit: None,
-            kind: ScanKind::Point,
-            views: false,
-            top: None,
-            row_filter: None,
-        },
-        _ => return Ok(0),
-    };
-
-    let batches = file.scan(&req).await?;
-    let mut matched = 0usize;
-    for b in &batches {
-        match qname {
-            "CB_Q1" => {
-                if let Some(arr) = b
-                    .column_by_name("AdvEngineID")
-                    .and_then(|c| c.as_any().downcast_ref::<Int64Array>())
-                {
-                    for i in 0..arr.len() {
-                        if !arr.is_null(i) && arr.value(i) != 0 {
-                            matched += 1;
-                        }
-                    }
-                }
-            }
-            "CB_Q10" | "CB_Q12" | "CB_Q24" => {
-                let col_name = match qname {
-                    "CB_Q10" => "MobilePhoneModel",
-                    "CB_Q12" => "SearchPhrase",
-                    _ => "URL",
-                };
-                if let Some(arr) = b
-                    .column_by_name(col_name)
-                    .and_then(|c| c.as_any().downcast_ref::<StringArray>())
-                {
-                    for i in 0..arr.len() {
-                        if !arr.is_null(i) && !arr.value(i).is_empty() {
-                            matched += 1;
-                        }
-                    }
-                }
-            }
-            "CB_Q23_like" if !use_contains => {
-                if let Some(arr) = b
-                    .column_by_name(p.like_col)
-                    .and_then(|c| c.as_any().downcast_ref::<StringArray>())
-                {
-                    for i in 0..arr.len() {
-                        if !arr.is_null(i) && arr.value(i).contains(p.like_needle) {
-                            matched += 1;
-                        }
-                    }
-                }
-            }
-            _ => matched += b.num_rows(),
-        }
-    }
-    Ok(matched)
 }
 
 fn clickbench_statam_spec(qname: &str, p: &ClickBenchParams) -> ScanRequest {
@@ -3037,6 +2746,7 @@ fn build_row_filter_batch(size: usize) -> BenchResult<RecordBatch> {
     Ok(RecordBatch::try_new(schema, cols)?)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_row_filter_suite(
     enabled: &[&str],
     warm_runs: usize,
@@ -3080,7 +2790,7 @@ async fn run_row_filter_suite(
         None
     };
     let vortex_bytes = if enabled.contains(&"vortex") {
-        let (files, ms) = write_vortex_files(vortex_session, &[batch.clone()]).await?;
+        let (files, ms) = write_vortex_files(vortex_session, std::slice::from_ref(&batch)).await?;
         let b = files.into_iter().next().ok_or("missing vortex output")?;
         write_rows.push(mk_write_row(wl, "vortex", raw_bytes, b.len() as u64, ms));
         Some(b)
@@ -3097,20 +2807,6 @@ async fn run_row_filter_suite(
             notes,
         )
         .await
-    } else {
-        None
-    };
-    let strata_bytes = if enabled.contains(&"strata") {
-        match write_generic_strata(&batch, &[], &[]) {
-            Ok((b, ms)) => {
-                write_rows.push(mk_write_row(wl, "strata", raw_bytes, b.len() as u64, ms));
-                Some(b)
-            }
-            Err(e) => {
-                notes.push(format!("Suite B (`row-filter`): `strata` = N/A ({e})"));
-                None
-            }
-        }
     } else {
         None
     };
@@ -3180,12 +2876,8 @@ async fn run_row_filter_suite(
 
     let s3_cfg = SimulatedS3Config::default();
     let proj_cols = [0usize, 1, 2, 3];
-    let strata_file_local = match &strata_bytes {
-        Some(b) => Some(open_single_strata_local(b).await?),
-        None => None,
-    };
     let vortex_file_local = match &vortex_bytes {
-        Some(b) => Some(open_vortex_local(vortex_session, &[b.clone()]).await?),
+        Some(b) => Some(open_vortex_local(vortex_session, std::slice::from_ref(b)).await?),
         None => None,
     };
     let lance_file_local = match &lance_bytes {
@@ -3201,7 +2893,7 @@ async fn run_row_filter_suite(
         .map(|b| CetraReader::open(Arc::new(SliceReader::new(b.clone())), None))
         .transpose()?;
 
-    for &(qname, filter_col, filter_idx, filter_val) in &patterns {
+    for &(qname, filter_col, _filter_idx, filter_val) in &patterns {
         let mut expected_matches: Option<usize> = None;
         let pq_preds = [GenPqPred::Utf8Eq {
             col: filter_col.to_owned(),
@@ -3363,76 +3055,6 @@ async fn run_row_filter_suite(
                 query_rows,
             )
             .await?;
-        }
-
-        if let (Some(bytes), Some(local_file)) = (&strata_bytes, &strata_file_local) {
-            let run_strata = |f: Arc<StrataFile>| async move {
-                let req = StrataScanRequest {
-                    projection: proj_cols.to_vec(),
-                    predicate: Some(StrataPred::Cmp(
-                        filter_idx,
-                        CmpOp::Eq,
-                        Lit::Utf8(filter_val.to_owned()),
-                    )),
-                    row_ranges: None,
-                    limit: None,
-                    kind: ScanKind::Scan,
-                    views: false,
-                    top: None,
-                    row_filter: None,
-                };
-                let batches = f.scan(&req).await?;
-                Ok::<usize, Box<dyn std::error::Error + Send + Sync>>(
-                    batches.iter().map(RecordBatch::num_rows).sum(),
-                )
-            };
-            let (local_matched_opt, local_ms, local_p95_ms) = if s3_only {
-                (None, 0.0, 0.0)
-            } else {
-                let (m, med, p95) =
-                    measure_local_async_ms(|| run_strata(Arc::clone(local_file)), warm_runs)
-                        .await?;
-                (Some(m), med, p95)
-            };
-
-            let s3_reader = BenchS3Reader::from_bytes(bytes.clone(), s3_cfg);
-            let run_strata_ref = &run_strata;
-            let (s3_matched, s3_gets, s3_bytes, s3_ms) = run_s3_adaptive(|| {
-                let s3_reader = Arc::clone(&s3_reader);
-                async move {
-                    s3_reader.evict_all();
-                    s3_reader.reset_counters();
-                    let s3_file = open_single_strata_from_bench_s3(Arc::clone(&s3_reader)).await?;
-                    let m = run_strata_ref(s3_file).await?;
-                    Ok((
-                        m,
-                        s3_reader.counters().gets,
-                        s3_reader.counters().bytes_from_s3,
-                        s3_reader.simulated_latency_ms(),
-                    ))
-                }
-            })
-            .await?;
-            if let Some(lm) = local_matched_opt
-                && s3_matched != lm
-            {
-                return Err(format!("strata {qname}: s3 {s3_matched} != local {lm}").into());
-            }
-            let matched = s3_matched;
-            check_parity(&mut expected_matches, wl, qname, "strata", matched)?;
-            query_rows.push(QueryBenchRow {
-                workload: wl.to_owned(),
-                query: qname.to_owned(),
-                format: "strata".to_owned(),
-                rows_matched: matched,
-                local_ms,
-                local_p95_ms,
-                s3_ms,
-                s3_gets,
-                s3_bytes,
-                cold_open_gets: None,
-                cold_open_tail_bytes: None,
-            });
         }
 
         if let Ok(only) = std::env::var("STATAM_ONLY_QUERY")
@@ -3735,6 +3357,7 @@ async fn execute_vortex_take(
     Ok(total)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_random_access_suite(
     enabled: &[&str],
     warm_runs: usize,
@@ -3797,7 +3420,7 @@ async fn run_random_access_suite(
         None
     };
     let vortex_bytes = if enabled.contains(&"vortex") {
-        let (files, ms) = write_vortex_files(vortex_session, &[batch.clone()]).await?;
+        let (files, ms) = write_vortex_files(vortex_session, std::slice::from_ref(&batch)).await?;
         let b = files.into_iter().next().ok_or("missing vortex output")?;
         write_rows.push(mk_write_row(wl, "vortex", raw_bytes, b.len() as u64, ms));
         Some(b)
@@ -3817,17 +3440,6 @@ async fn run_random_access_suite(
     } else {
         None
     };
-    if enabled.contains(&"strata") {
-        match write_generic_strata(&batch, &["row_id"], &["row_id"]) {
-            Ok((b, ms)) => {
-                write_rows.push(mk_write_row(wl, "strata", raw_bytes, b.len() as u64, ms));
-                notes.push("Suite C (`random-access`): `strata` query = N/A (scattered `row_indices` take not wired)".to_owned());
-            }
-            Err(e) => {
-                notes.push(format!("Suite C (`random-access`): `strata` = N/A ({e})"));
-            }
-        }
-    }
     let statam_l0 = if enabled.contains(&"statam_l0") {
         let (b, _, ms) = write_generic_statam(
             &cetra_batch,
@@ -3869,7 +3481,7 @@ async fn run_random_access_suite(
     let s3_cfg = SimulatedS3Config::default();
 
     let vortex_file_local = match &vortex_bytes {
-        Some(b) => Some(open_vortex_local(vortex_session, &[b.clone()]).await?),
+        Some(b) => Some(open_vortex_local(vortex_session, std::slice::from_ref(b)).await?),
         None => None,
     };
     let lance_file_local = match &lance_bytes {
@@ -4356,71 +3968,6 @@ fn pick_unicode_ilike_needle(vals: &[String]) -> (String, usize) {
     ("café".to_owned(), 0)
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn run_strata_bench_query<F, Fut>(
-    wl: &str,
-    qname: &str,
-    bytes: &Bytes,
-    local_file: &Arc<StrataFile>,
-    exec: F,
-    warm_runs: usize,
-    s3_cfg: SimulatedS3Config,
-    expected_matches: &mut Option<usize>,
-    query_rows: &mut Vec<QueryBenchRow>,
-) -> BenchResult<()>
-where
-    F: Fn(Arc<StrataFile>) -> Fut,
-    Fut: std::future::Future<Output = BenchResult<usize>>,
-{
-    let (local_matched_opt, local_ms, local_p95_ms) = if s3_only_mode() {
-        (None, 0.0, 0.0)
-    } else {
-        let (m, med, p95) =
-            measure_local_async_ms(|| exec(Arc::clone(local_file)), warm_runs).await?;
-        (Some(m), med, p95)
-    };
-
-    let s3_reader = BenchS3Reader::from_bytes(bytes.clone(), s3_cfg);
-    let exec_ref = &exec;
-    let (s3_matched, s3_gets, s3_bytes, s3_ms) = run_s3_adaptive(|| {
-        let s3_reader = Arc::clone(&s3_reader);
-        async move {
-            s3_reader.evict_all();
-            s3_reader.reset_counters();
-            let s3_file = open_single_strata_from_bench_s3(Arc::clone(&s3_reader)).await?;
-            let m = exec_ref(s3_file).await?;
-            Ok((
-                m,
-                s3_reader.counters().gets,
-                s3_reader.counters().bytes_from_s3,
-                s3_reader.simulated_latency_ms(),
-            ))
-        }
-    })
-    .await?;
-    if let Some(lm) = local_matched_opt
-        && s3_matched != lm
-    {
-        return Err(format!("strata {qname}: s3 {s3_matched} != local {lm}").into());
-    }
-    let matched = s3_matched;
-    check_parity(expected_matches, wl, qname, "strata", matched)?;
-    query_rows.push(QueryBenchRow {
-        workload: wl.to_owned(),
-        query: qname.to_owned(),
-        format: "strata".to_owned(),
-        rows_matched: matched,
-        local_ms,
-        local_p95_ms,
-        s3_ms,
-        s3_gets,
-        s3_bytes,
-        cold_open_gets: None,
-        cold_open_tail_bytes: None,
-    });
-    Ok(())
-}
-
 // ============================================================================
 // Suite D: JSONBench (Bluesky Jetstream JSON, 100k events)
 // ============================================================================
@@ -4764,7 +4311,7 @@ async fn run_jsonbench_suite(
         None
     };
     let vortex_bytes = if enabled.contains(&"vortex") {
-        match write_vortex_files(vortex_session, &[data.arrow_batch.clone()]).await {
+        match write_vortex_files(vortex_session, std::slice::from_ref(&data.arrow_batch)).await {
             Ok((files, ms)) => {
                 let b = files.into_iter().next().ok_or("missing vortex output")?;
                 write_rows.push(mk_write_row(wl, "vortex", raw_bytes, b.len() as u64, ms));
@@ -4788,20 +4335,6 @@ async fn run_jsonbench_suite(
             notes,
         )
         .await
-    } else {
-        None
-    };
-    let strata_bytes = if enabled.contains(&"strata") {
-        match write_generic_strata(&data.arrow_batch, &[], &bloom_names) {
-            Ok((b, ms)) => {
-                write_rows.push(mk_write_row(wl, "strata", raw_bytes, b.len() as u64, ms));
-                Some(b)
-            }
-            Err(e) => {
-                notes.push(format!("Suite D (`jsonbench`): `strata` = N/A ({e})"));
-                None
-            }
-        }
     } else {
         None
     };
@@ -4843,15 +4376,11 @@ async fn run_jsonbench_suite(
 
     let s3_cfg = SimulatedS3Config::default();
     let vortex_file_local = match &vortex_bytes {
-        Some(b) => Some(open_vortex_local(vortex_session, &[b.clone()]).await?),
+        Some(b) => Some(open_vortex_local(vortex_session, std::slice::from_ref(b)).await?),
         None => None,
     };
     let lance_file_local = match &lance_bytes {
         Some(b) => Some(open_lance_local(b).await?),
-        None => None,
-    };
-    let strata_file_local = match &strata_bytes {
-        Some(b) => Some(open_single_strata_local(b).await?),
         None => None,
     };
 
@@ -5059,144 +4588,6 @@ async fn run_jsonbench_suite(
             .await?;
         }
 
-        if let (Some(bytes), Some(local_file)) = (&strata_bytes, &strata_file_local) {
-            let use_contains = if qname == "JB_Q4_text_like" {
-                let probe = StrataScanRequest {
-                    projection: vec![0, 7],
-                    predicate: Some(StrataPred::Contains(
-                        7,
-                        data.like_needle.as_bytes().to_vec(),
-                    )),
-                    row_ranges: None,
-                    limit: None,
-                    kind: ScanKind::Sparse,
-                    views: false,
-                    top: None,
-                    row_filter: None,
-                };
-                local_file.scan(&probe).await.is_ok()
-            } else {
-                false
-            };
-            let top_did = data.top_did.clone();
-            let like_needle = data.like_needle.clone();
-            run_strata_bench_query(
-                wl,
-                qname,
-                bytes,
-                local_file,
-                move |f| {
-                    let top_did = top_did.clone();
-                    let like_needle = like_needle.clone();
-                    async move {
-                        let req = match qname {
-                            "JB_Q1_posts" => StrataScanRequest {
-                                projection: vec![4, 3],
-                                predicate: Some(StrataPred::And(vec![
-                                    StrataPred::Cmp(
-                                        4,
-                                        CmpOp::Eq,
-                                        Lit::Utf8("app.bsky.feed.post".to_owned()),
-                                    ),
-                                    StrataPred::Cmp(3, CmpOp::Eq, Lit::Utf8("create".to_owned())),
-                                ])),
-                                row_ranges: None,
-                                limit: None,
-                                kind: ScanKind::Scan,
-                                views: false,
-                                top: None,
-                                row_filter: None,
-                            },
-                            "JB_Q2_did_pt" => StrataScanRequest {
-                                projection: vec![0, 1, 4, 7],
-                                predicate: Some(StrataPred::Cmp(
-                                    0,
-                                    CmpOp::Eq,
-                                    Lit::Utf8(top_did.clone()),
-                                )),
-                                row_ranges: None,
-                                limit: None,
-                                kind: ScanKind::Point,
-                                views: false,
-                                top: None,
-                                row_filter: None,
-                            },
-                            "JB_Q3_map_type" => StrataScanRequest {
-                                projection: vec![0, 1, 9],
-                                predicate: Some(StrataPred::MapKeyEq(
-                                    9,
-                                    "$type".to_owned(),
-                                    Lit::Utf8("app.bsky.feed.post".to_owned()),
-                                )),
-                                row_ranges: None,
-                                limit: None,
-                                kind: ScanKind::Sparse,
-                                views: false,
-                                top: None,
-                                row_filter: None,
-                            },
-                            "JB_Q4_text_like" => StrataScanRequest {
-                                projection: vec![0, 7],
-                                predicate: use_contains.then(|| {
-                                    StrataPred::Contains(7, like_needle.as_bytes().to_vec())
-                                }),
-                                row_ranges: None,
-                                limit: None,
-                                kind: if use_contains {
-                                    ScanKind::Sparse
-                                } else {
-                                    ScanKind::Scan
-                                },
-                                views: false,
-                                top: None,
-                                row_filter: None,
-                            },
-                            "JB_Q5_did_full" => StrataScanRequest {
-                                projection: (0..10).collect(),
-                                predicate: Some(StrataPred::Cmp(
-                                    0,
-                                    CmpOp::Eq,
-                                    Lit::Utf8(top_did.clone()),
-                                )),
-                                row_ranges: None,
-                                limit: None,
-                                kind: ScanKind::Point,
-                                views: false,
-                                top: None,
-                                row_filter: None,
-                            },
-                            _ => return Ok(0),
-                        };
-                        let batches = f.scan(&req).await?;
-                        let mut matched = 0usize;
-                        if qname == "JB_Q4_text_like" && !use_contains {
-                            for b in &batches {
-                                if let Some(t) = b.column_by_name("text") {
-                                    for i in 0..b.num_rows() {
-                                        if let Some(s) = extract_str_at(t.as_ref(), i)
-                                            && s.contains(like_needle.as_str())
-                                        {
-                                            matched += 1;
-                                        }
-                                    }
-                                }
-                            }
-                        } else {
-                            for b in &batches {
-                                matched += b.num_rows();
-                            }
-                        }
-                        Ok(matched)
-                    }
-                },
-                warm_runs,
-                s3_cfg,
-                &mut expected_matches,
-                query_rows,
-            )
-            .await?;
-        }
-
         let mut statam_req = match qname {
             "JB_Q1_posts" => ScanRequest {
                 projection: Some(vec![4, 3]),
@@ -5214,7 +4605,7 @@ async fn run_jsonbench_suite(
             },
             "JB_Q2_did_pt" => ScanRequest {
                 projection: Some(vec![0, 1, 4, 7]),
-                id_lookups: vec![IdLookup::eq("did", data.top_did.as_bytes().to_vec())],
+                id_lookups: vec![IdLookup::eq("did", data.top_did.as_bytes())],
                 coalesce_mode: CoalesceMode::Point,
                 ..ScanRequest::default()
             },
@@ -5241,7 +4632,7 @@ async fn run_jsonbench_suite(
             },
             "JB_Q5_did_full" => ScanRequest {
                 projection: None,
-                id_lookups: vec![IdLookup::eq("did", data.top_did.as_bytes().to_vec())],
+                id_lookups: vec![IdLookup::eq("did", data.top_did.as_bytes())],
                 coalesce_mode: CoalesceMode::Point,
                 ..ScanRequest::default()
             },
@@ -5576,7 +4967,7 @@ async fn run_wildchat_suite(
         None
     };
     let vortex_bytes = if enabled.contains(&"vortex") {
-        match write_vortex_files(vortex_session, &[data.arrow_batch.clone()]).await {
+        match write_vortex_files(vortex_session, std::slice::from_ref(&data.arrow_batch)).await {
             Ok((files, ms)) => {
                 let b = files.into_iter().next().ok_or("missing vortex output")?;
                 write_rows.push(mk_write_row(wl, "vortex", raw_bytes, b.len() as u64, ms));
@@ -5600,20 +4991,6 @@ async fn run_wildchat_suite(
             notes,
         )
         .await
-    } else {
-        None
-    };
-    let strata_bytes = if enabled.contains(&"strata") {
-        match write_generic_strata(&data.arrow_batch, &[], &bloom_names) {
-            Ok((b, ms)) => {
-                write_rows.push(mk_write_row(wl, "strata", raw_bytes, b.len() as u64, ms));
-                Some(b)
-            }
-            Err(e) => {
-                notes.push(format!("Suite E (`wildchat`): `strata` = N/A ({e})"));
-                None
-            }
-        }
     } else {
         None
     };
@@ -5655,15 +5032,11 @@ async fn run_wildchat_suite(
 
     let s3_cfg = SimulatedS3Config::default();
     let vortex_file_local = match &vortex_bytes {
-        Some(b) => Some(open_vortex_local(vortex_session, &[b.clone()]).await?),
+        Some(b) => Some(open_vortex_local(vortex_session, std::slice::from_ref(b)).await?),
         None => None,
     };
     let lance_file_local = match &lance_bytes {
         Some(b) => Some(open_lance_local(b).await?),
-        None => None,
-    };
-    let strata_file_local = match &strata_bytes {
-        Some(b) => Some(open_single_strata_local(b).await?),
         None => None,
     };
 
@@ -5868,154 +5241,6 @@ async fn run_wildchat_suite(
             .await?;
         }
 
-        if let (Some(bytes), Some(local_file)) = (&strata_bytes, &strata_file_local) {
-            let use_contains = if qname == "WC_Q5_input_absent" {
-                let probe = StrataScanRequest {
-                    projection: vec![0, 6],
-                    predicate: Some(StrataPred::Contains(6, absent_needle.as_bytes().to_vec())),
-                    row_ranges: None,
-                    limit: None,
-                    kind: ScanKind::Sparse,
-                    views: false,
-                    top: None,
-                    row_filter: None,
-                };
-                local_file.scan(&probe).await.is_ok()
-            } else {
-                false
-            };
-            let top_model = data.top_model.clone();
-            let top_lang = data.top_non_en_lang.clone();
-            let tid = data.multi_turn_tid.clone();
-            let uni_lower = unicode_lower.clone();
-            run_strata_bench_query(
-                wl,
-                qname,
-                bytes,
-                local_file,
-                move |f| {
-                    let top_model = top_model.clone();
-                    let top_lang = top_lang.clone();
-                    let tid = tid.clone();
-                    let uni_lower = uni_lower.clone();
-                    async move {
-                        let req = match qname {
-                            "WC_Q1_model_cnt" => StrataScanRequest {
-                                projection: vec![2],
-                                predicate: Some(StrataPred::Cmp(
-                                    2,
-                                    CmpOp::Eq,
-                                    Lit::Utf8(top_model.clone()),
-                                )),
-                                row_ranges: None,
-                                limit: None,
-                                kind: ScanKind::Scan,
-                                views: false,
-                                top: None,
-                                row_filter: None,
-                            },
-                            "WC_Q2_lang_filter" => StrataScanRequest {
-                                projection: vec![0, 2, 3],
-                                predicate: Some(StrataPred::Cmp(
-                                    3,
-                                    CmpOp::Eq,
-                                    Lit::Utf8(top_lang.clone()),
-                                )),
-                                row_ranges: None,
-                                limit: None,
-                                kind: ScanKind::Scan,
-                                views: false,
-                                top: None,
-                                row_filter: None,
-                            },
-                            "WC_Q3_trace_full" => StrataScanRequest {
-                                projection: (0..8).collect(),
-                                predicate: Some(StrataPred::Cmp(
-                                    0,
-                                    CmpOp::Eq,
-                                    Lit::Utf8(tid.clone()),
-                                )),
-                                row_ranges: None,
-                                limit: None,
-                                kind: ScanKind::Point,
-                                views: false,
-                                top: None,
-                                row_filter: None,
-                            },
-                            "WC_Q4_unicode_ilike" => StrataScanRequest {
-                                projection: vec![0, 7],
-                                predicate: None,
-                                row_ranges: None,
-                                limit: None,
-                                kind: ScanKind::Scan,
-                                views: false,
-                                top: None,
-                                row_filter: None,
-                            },
-                            "WC_Q5_input_absent" => StrataScanRequest {
-                                projection: vec![0, 6],
-                                predicate: use_contains.then(|| {
-                                    StrataPred::Contains(6, absent_needle.as_bytes().to_vec())
-                                }),
-                                row_ranges: None,
-                                limit: None,
-                                kind: if use_contains {
-                                    ScanKind::Sparse
-                                } else {
-                                    ScanKind::Scan
-                                },
-                                views: false,
-                                top: None,
-                                row_filter: None,
-                            },
-                            _ => return Ok(0),
-                        };
-                        let batches = f.scan(&req).await?;
-                        let mut matched = 0usize;
-                        match qname {
-                            "WC_Q4_unicode_ilike" => {
-                                for b in &batches {
-                                    if let Some(o) = b.column_by_name("output") {
-                                        for i in 0..b.num_rows() {
-                                            if let Some(s) = extract_str_at(o.as_ref(), i)
-                                                && s.to_lowercase().contains(uni_lower.as_str())
-                                            {
-                                                matched += 1;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            "WC_Q5_input_absent" if !use_contains => {
-                                for b in &batches {
-                                    if let Some(inp) = b.column_by_name("input") {
-                                        for i in 0..b.num_rows() {
-                                            if let Some(s) = extract_str_at(inp.as_ref(), i)
-                                                && s.contains(absent_needle)
-                                            {
-                                                matched += 1;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            _ => {
-                                for b in &batches {
-                                    matched += b.num_rows();
-                                }
-                            }
-                        }
-                        Ok(matched)
-                    }
-                },
-                warm_runs,
-                s3_cfg,
-                &mut expected_matches,
-                query_rows,
-            )
-            .await?;
-        }
-
         let mut statam_req = match qname {
             "WC_Q1_model_cnt" => ScanRequest {
                 projection: Some(vec![2]),
@@ -6035,10 +5260,7 @@ async fn run_wildchat_suite(
             },
             "WC_Q3_trace_full" => ScanRequest {
                 projection: None,
-                id_lookups: vec![IdLookup::eq(
-                    "trace_id",
-                    data.multi_turn_tid.as_bytes().to_vec(),
-                )],
+                id_lookups: vec![IdLookup::eq("trace_id", data.multi_turn_tid.as_bytes())],
                 coalesce_mode: CoalesceMode::Point,
                 ..ScanRequest::default()
             },
@@ -6336,7 +5558,7 @@ async fn run_hermes_suite(
         None
     };
     let vortex_bytes = if enabled.contains(&"vortex") {
-        match write_vortex_files(vortex_session, &[data.arrow_batch.clone()]).await {
+        match write_vortex_files(vortex_session, std::slice::from_ref(&data.arrow_batch)).await {
             Ok((files, ms)) => {
                 let b = files.into_iter().next().ok_or("missing vortex output")?;
                 write_rows.push(mk_write_row(wl, "vortex", raw_bytes, b.len() as u64, ms));
@@ -6360,20 +5582,6 @@ async fn run_hermes_suite(
             notes,
         )
         .await
-    } else {
-        None
-    };
-    let strata_bytes = if enabled.contains(&"strata") {
-        match write_generic_strata(&data.arrow_batch, &[], &bloom_names) {
-            Ok((b, ms)) => {
-                write_rows.push(mk_write_row(wl, "strata", raw_bytes, b.len() as u64, ms));
-                Some(b)
-            }
-            Err(e) => {
-                notes.push(format!("Suite F (`hermes`): `strata` = N/A ({e})"));
-                None
-            }
-        }
     } else {
         None
     };
@@ -6415,15 +5623,11 @@ async fn run_hermes_suite(
 
     let s3_cfg = SimulatedS3Config::default();
     let vortex_file_local = match &vortex_bytes {
-        Some(b) => Some(open_vortex_local(vortex_session, &[b.clone()]).await?),
+        Some(b) => Some(open_vortex_local(vortex_session, std::slice::from_ref(b)).await?),
         None => None,
     };
     let lance_file_local = match &lance_bytes {
         Some(b) => Some(open_lance_local(b).await?),
-        None => None,
-    };
-    let strata_file_local = match &strata_bytes {
-        Some(b) => Some(open_single_strata_local(b).await?),
         None => None,
     };
 
@@ -6604,150 +5808,6 @@ async fn run_hermes_suite(
             .await?;
         }
 
-        if let (Some(bytes), Some(local_file)) = (&strata_bytes, &strata_file_local) {
-            let (probe_col, probe_needle) = if qname == "HF_Q3_tool_like" {
-                (4usize, data.tool_needle.as_str())
-            } else {
-                (6usize, absent_needle)
-            };
-            let use_contains = if matches!(qname, "HF_Q3_tool_like" | "HF_Q4_out_absent") {
-                let probe = StrataScanRequest {
-                    projection: if qname == "HF_Q3_tool_like" {
-                        vec![0, 1]
-                    } else {
-                        vec![0]
-                    },
-                    predicate: Some(StrataPred::Contains(
-                        probe_col,
-                        probe_needle.as_bytes().to_vec(),
-                    )),
-                    row_ranges: None,
-                    limit: None,
-                    kind: ScanKind::Sparse,
-                    views: false,
-                    top: None,
-                    row_filter: None,
-                };
-                local_file.scan(&probe).await.is_ok()
-            } else {
-                false
-            };
-            let top_cat = data.top_category.clone();
-            let sample_id = data.sample_id.clone();
-            let tool_needle = data.tool_needle.clone();
-            run_strata_bench_query(
-                wl,
-                qname,
-                bytes,
-                local_file,
-                move |f| {
-                    let top_cat = top_cat.clone();
-                    let sample_id = sample_id.clone();
-                    let tool_needle = tool_needle.clone();
-                    async move {
-                        let req = match qname {
-                            "HF_Q1_cat_cnt" => StrataScanRequest {
-                                projection: vec![1],
-                                predicate: Some(StrataPred::Cmp(
-                                    1,
-                                    CmpOp::Eq,
-                                    Lit::Utf8(top_cat.clone()),
-                                )),
-                                row_ranges: None,
-                                limit: None,
-                                kind: ScanKind::Scan,
-                                views: false,
-                                top: None,
-                                row_filter: None,
-                            },
-                            "HF_Q2_pt_full" => StrataScanRequest {
-                                projection: (0..7).collect(),
-                                predicate: Some(StrataPred::Cmp(
-                                    0,
-                                    CmpOp::Eq,
-                                    Lit::Utf8(sample_id.clone()),
-                                )),
-                                row_ranges: None,
-                                limit: None,
-                                kind: ScanKind::Point,
-                                views: false,
-                                top: None,
-                                row_filter: None,
-                            },
-                            "HF_Q3_tool_like" => StrataScanRequest {
-                                projection: if use_contains {
-                                    vec![0, 1]
-                                } else {
-                                    vec![0, 1, 4]
-                                },
-                                predicate: use_contains.then(|| {
-                                    StrataPred::Contains(4, tool_needle.as_bytes().to_vec())
-                                }),
-                                row_ranges: None,
-                                limit: None,
-                                kind: if use_contains {
-                                    ScanKind::Sparse
-                                } else {
-                                    ScanKind::Scan
-                                },
-                                views: false,
-                                top: None,
-                                row_filter: None,
-                            },
-                            "HF_Q4_out_absent" => StrataScanRequest {
-                                projection: if use_contains { vec![0] } else { vec![0, 6] },
-                                predicate: use_contains.then(|| {
-                                    StrataPred::Contains(6, absent_needle.as_bytes().to_vec())
-                                }),
-                                row_ranges: None,
-                                limit: None,
-                                kind: if use_contains {
-                                    ScanKind::Sparse
-                                } else {
-                                    ScanKind::Scan
-                                },
-                                views: false,
-                                top: None,
-                                row_filter: None,
-                            },
-                            _ => return Ok(0),
-                        };
-                        let batches = f.scan(&req).await?;
-                        let mut matched = 0usize;
-                        if matches!(qname, "HF_Q3_tool_like" | "HF_Q4_out_absent") && !use_contains
-                        {
-                            let (col_name, nd) = if qname == "HF_Q3_tool_like" {
-                                ("tool_definitions", tool_needle.as_str())
-                            } else {
-                                ("output", absent_needle)
-                            };
-                            for b in &batches {
-                                if let Some(arr) = b.column_by_name(col_name) {
-                                    for i in 0..b.num_rows() {
-                                        if let Some(s) = extract_str_at(arr.as_ref(), i)
-                                            && s.contains(nd)
-                                        {
-                                            matched += 1;
-                                        }
-                                    }
-                                }
-                            }
-                        } else {
-                            for b in &batches {
-                                matched += b.num_rows();
-                            }
-                        }
-                        Ok(matched)
-                    }
-                },
-                warm_runs,
-                s3_cfg,
-                &mut expected_matches,
-                query_rows,
-            )
-            .await?;
-        }
-
         let mut statam_req = match qname {
             "HF_Q1_cat_cnt" => ScanRequest {
                 projection: Some(vec![1]),
@@ -6759,7 +5819,7 @@ async fn run_hermes_suite(
             },
             "HF_Q2_pt_full" => ScanRequest {
                 projection: None,
-                id_lookups: vec![IdLookup::eq("id", data.sample_id.as_bytes().to_vec())],
+                id_lookups: vec![IdLookup::eq("id", data.sample_id.as_bytes())],
                 coalesce_mode: CoalesceMode::Point,
                 ..ScanRequest::default()
             },
@@ -6807,7 +5867,7 @@ fn render_external_report(
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "\n# External Parquet + Vortex + Lance + Strata + Statam Benchmark Report (`scale={}`)",
+        "\n# External Parquet + Vortex + Lance + Statam Benchmark Report (`scale={}`)",
         scale.label()
     );
     let _ = writeln!(out, "\n- **Host:** {}", machine_summary());
@@ -7020,6 +6080,21 @@ async fn run() -> BenchResult<()> {
             &mut notes,
         )
         .await?;
+    }
+
+    if let Some(json_path) = &cli.json_out {
+        write_json_report(
+            json_path,
+            "external",
+            scale.label(),
+            &machine_summary(),
+            cli.statam_write_threads,
+            cli.statam_read_threads,
+            &cli.formats,
+            &write_rows,
+            &query_rows,
+            &[],
+        )?;
     }
 
     let md = render_external_report(&cli, scale, &write_rows, &query_rows, &notes);
