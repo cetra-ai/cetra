@@ -1,0 +1,407 @@
+---
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import ArchitectureDiff from "../../marketing/compare/ArchitectureDiff.astro";
+import CompareFaq from "../../marketing/compare/CompareFaq.astro";
+import CostBreakdown from "../../marketing/compare/CostBreakdown.astro";
+import FactTable from "../../marketing/compare/FactTable.astro";
+import HeadToHeadBench from "../../marketing/compare/HeadToHeadBench.astro";
+import Button from "../../marketing/components/Button.astro";
+import Section from "../../marketing/components/Section.astro";
+import SectionHeading from "../../marketing/components/SectionHeading.astro";
+import {
+  COMPETITORS,
+  formatDate,
+  loadProduct,
+  strengthProblems,
+} from "../../marketing/data/compare.mjs";
+import { editorialFor, isMeasuredCompetitor } from "../../marketing/data/compare-editorial.mjs";
+import MarketingLayout from "../../marketing/layouts/MarketingLayout.astro";
+import { breadcrumbSchema, faqPageSchema, webPageSchema } from "../../marketing/lib/seo.mjs";
+import { signupUrl } from "../../marketing/site";
+
+export function getStaticPaths() {
+  return COMPETITORS.map((slug) => ({
+    params: { slug },
+    props: { slug, them: loadProduct(slug) },
+  }));
+}
+
+const { slug, them } = Astro.props;
+const cetra = loadProduct("cetra");
+const editorial = editorialFor(slug);
+const problems = strengthProblems(them, cetra);
+if (problems.length > 0) throw new Error(problems.join("; "));
+
+// Only some competitors have a migration guide. The path is relative to website/, the build's cwd.
+const hasGuide = ["mdx", "md"].some((ext) =>
+  existsSync(join(process.cwd(), `src/content/docs/docs/integrations/from-${slug}.${ext}`)),
+);
+const benchSlug = isMeasuredCompetitor(slug) ? slug : null;
+const otherProducts = COMPETITORS.filter((s) => s !== slug).map((s) => loadProduct(s));
+
+const jsonLd = [
+  webPageSchema({
+    name: `${editorial.metaTitle} · cetra`,
+    description: editorial.metaDescription,
+    path: `/compare/${slug}/`,
+  }),
+  breadcrumbSchema([
+    { name: "Home", path: "/" },
+    { name: "Compare", path: "/compare/" },
+    { name: `cetra vs ${them.name}`, path: `/compare/${slug}/` },
+  ]),
+  faqPageSchema(editorial.faqs),
+];
+---
+
+<MarketingLayout
+  title={editorial.metaTitle}
+  description={editorial.metaDescription}
+  route={`/compare/${slug}/`}
+  ogImage={`/og/compare-${slug}.png`}
+  ogAlt={`cetra vs ${them.name}: ${editorial.ogTagline}`}
+  jsonLd={jsonLd}
+>
+  <Section tone="ink" pad="md" labelledby="compare-title">
+    <SectionHeading
+      level={1}
+      eyebrow={editorial.eyebrow}
+      title={`cetra vs ${them.name}`}
+      id="compare-title"
+      lede={editorial.tagline}
+    />
+    <div class="actions hero-actions">
+      <Button href={signupUrl(`compare-${slug}`)} external>Start free</Button>
+      {
+        hasGuide ? (
+          <Button href={`/docs/integrations/from-${slug}/`} variant="secondary">
+            Migration guide
+          </Button>
+        ) : (
+          <Button href="/docs/get-started/instrument/" variant="secondary">
+            Send OpenTelemetry
+          </Button>
+        )
+      }
+      <Button href="/contact/?topic=general" variant="ghost">Talk to us →</Button>
+    </div>
+    <p class="checked muted">
+      Checked on {formatDate(them.checkedOn)} against {them.name}'s own documentation, pricing and
+      source. Spotted an error? <a href="/contact/?topic=general">Report an issue</a>.
+    </p>
+  </Section>
+
+  <Section tone="raised" divider labelledby="verdict-title">
+    <SectionHeading
+      eyebrow="The verdict"
+      title={editorial.verdict.headline}
+      id="verdict-title"
+      lede={editorial.verdict.summary}
+    />
+    <div class="wedges">
+      {
+        editorial.verdict.wedges.map((wedge) => (
+          <article class="wedge-card">
+            <h3>{wedge.label}</h3>
+            <dl class="wedge-pair">
+              <div class="wedge-row wedge-row--ours">
+                <dt>cetra</dt>
+                <dd>{wedge.cetra}</dd>
+              </div>
+              <div class="wedge-row">
+                <dt>{them.name}</dt>
+                <dd>{wedge.them}</dd>
+              </div>
+            </dl>
+          </article>
+        ))
+      }
+    </div>
+  </Section>
+
+  {
+    benchSlug && (
+      <Section tone="teal" divider labelledby="bench-title">
+        <SectionHeading
+          eyebrow="1M-span benchmarks"
+          title={`cetra vs ${them.name} head-to-head`}
+          id="bench-title"
+          lede={`Tested alone on the same 6-core Linux host with 1 million OpenAssistant traces (~7.4 KiB per span) against ${them.name}'s documented self-hosted setup.`}
+        />
+        <HeadToHeadBench slug={benchSlug} themName={them.name} />
+      </Section>
+    )
+  }
+
+  <Section tone="ink" divider labelledby="arch-title">
+    <SectionHeading
+      eyebrow="Architecture"
+      title={editorial.architecture.title}
+      id="arch-title"
+      lede={editorial.architecture.summary}
+    />
+    <ArchitectureDiff them={them} architecture={editorial.architecture} />
+  </Section>
+
+  <Section tone="raised" divider labelledby="cost-title">
+    <SectionHeading
+      eyebrow="Pricing & total cost"
+      title={editorial.cost.title}
+      id="cost-title"
+      lede={editorial.cost.summary}
+    />
+    <CostBreakdown themName={them.name} cost={editorial.cost} />
+  </Section>
+
+  <Section tone="ink" divider labelledby="full-title">
+    <SectionHeading
+      eyebrow="Feature matrix"
+      title="Full capability comparison, with sources"
+      id="full-title"
+      lede={`Every row is verified against ${them.name}'s public documentation, pricing page or source repository.`}
+    />
+    <FactTable them={them} cetra={cetra} />
+  </Section>
+
+  <Section tone="raised" divider labelledby="choose-them-title choose-us-title">
+    <div class="choose">
+      <div class="choose-col">
+        <h2 id="choose-them-title">When to choose {them.name}</h2>
+        {
+          them.chooseThem.length > 0 ? (
+            <ul class="bullets choose-list choose-list--muted">
+              {them.chooseThem.map((item) => (
+                <li>{item}</li>
+              ))}
+            </ul>
+          ) : (
+            <p class="muted">See the table above for where {them.name} fits.</p>
+          )
+        }
+      </div>
+      <div class="choose-col choose-col--ours">
+        <h2 id="choose-us-title">When to choose cetra</h2>
+        <ul class="bullets choose-list">
+          {them.chooseUs.map((item) => <li>{item}</li>)}
+        </ul>
+      </div>
+    </div>
+  </Section>
+
+  <Section tone="teal" divider labelledby="switch-title">
+    <SectionHeading eyebrow="Switch" title="Switching to cetra" id="switch-title" />
+    {
+      hasGuide ? (
+        <p class="switch">
+          Keep your existing instrumentation and point its OTLP export at cetra. The migration guide
+          covers what carries over and what changes.
+        </p>
+      ) : (
+        <p class="switch">
+          cetra ingests standard OpenTelemetry over HTTP and gRPC. Point your existing exporter at
+          cetra or use the Python or TypeScript SDK.
+        </p>
+      )
+    }
+    <div class="actions switch-actions">
+      {
+        hasGuide ? (
+          <Button href={`/docs/integrations/from-${slug}/`}>Migration guide</Button>
+        ) : (
+          <Button href="/docs/get-started/instrument/">Send OpenTelemetry</Button>
+        )
+      }
+      <Button href={signupUrl(`compare-${slug}-bottom`)} variant="secondary" external>
+        Start free
+      </Button>
+      <Button href="/contact/?topic=general" variant="ghost">Talk to us →</Button>
+    </div>
+  </Section>
+
+  <CompareFaq
+    id="compare-faq-title"
+    eyebrow="Questions"
+    title={`Questions about switching from ${them.name}`}
+    tone="ink"
+    faqs={editorial.faqs}
+  />
+
+  <Section tone="raised" divider labelledby="other-compare-title">
+    <SectionHeading
+      eyebrow="More comparisons"
+      title="Compare other alternatives"
+      id="other-compare-title"
+    />
+    <ul class="other-grid" role="list">
+      {
+        otherProducts.map((other) => (
+          <li>
+            <a class="other-card" href={`/compare/${other.slug}/`}>
+              <span class="other-name">cetra vs {other.name}</span>
+              <span class="other-stack muted">{other.facts.selfHostStack.short}</span>
+            </a>
+          </li>
+        ))
+      }
+    </ul>
+    <p class="all-link">
+      <a href="/compare/">Compare all 9 alternatives side by side →</a>
+    </p>
+  </Section>
+</MarketingLayout>
+
+<style>
+  .hero-actions {
+    margin-top: var(--space-6);
+  }
+  .checked {
+    font-size: var(--text-sm);
+    margin-top: var(--space-5);
+  }
+  .wedges {
+    margin-top: var(--space-7);
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--space-5);
+  }
+  .wedge-card {
+    padding: var(--space-6);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--line);
+    background: var(--surface);
+    display: flex;
+    flex-direction: column;
+  }
+  .wedge-card h3 {
+    font-size: var(--text-lg);
+  }
+  .wedge-pair {
+    margin: var(--space-5) 0 0;
+    display: grid;
+    gap: var(--space-4);
+  }
+  .wedge-row {
+    display: grid;
+    gap: var(--space-1);
+  }
+  .wedge-row dt {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    text-transform: uppercase;
+    letter-spacing: var(--tracking-label);
+    color: var(--fg-muted);
+  }
+  .wedge-row dd {
+    margin: 0;
+    font-size: var(--text-sm);
+    color: var(--fg-muted);
+  }
+  .wedge-row--ours dt {
+    color: var(--accent);
+  }
+  .wedge-row--ours dd {
+    color: var(--fg);
+  }
+  .choose {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-6);
+  }
+  .choose-col {
+    padding: var(--space-6);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--line);
+    background: var(--surface);
+  }
+  .choose-col--ours {
+    border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+    box-shadow: 0 1px 0 rgb(45 212 191 / 0.12) inset;
+  }
+  .choose h2 {
+    font-size: var(--text-xl);
+    margin-bottom: var(--space-5);
+  }
+  .choose-list {
+    font-size: var(--text-sm);
+    gap: var(--space-3);
+  }
+  .choose-list--muted {
+    color: var(--fg-muted);
+  }
+  .choose-list--muted > li::before {
+    background: var(--fg-muted);
+  }
+  .switch {
+    max-width: 46rem;
+    margin-top: var(--space-5);
+  }
+  .switch-actions {
+    margin-top: var(--space-6);
+  }
+  .other-grid {
+    list-style: none;
+    margin: var(--space-7) 0 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: var(--space-3);
+  }
+  .other-card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    padding: var(--space-4);
+    border-radius: var(--radius);
+    border: 1px solid var(--line);
+    background: var(--surface);
+    text-decoration: none;
+    transition: border-color 0.15s ease;
+    height: 100%;
+  }
+  .other-card:hover {
+    border-color: var(--accent);
+  }
+  .other-name {
+    font-family: var(--font-display);
+    font-weight: 600;
+    font-size: var(--text-base);
+    color: var(--fg);
+  }
+  .other-card:hover .other-name {
+    color: var(--accent);
+  }
+  .other-stack {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+  }
+  .all-link {
+    margin-top: var(--space-5);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+  }
+  .all-link a {
+    text-decoration: none;
+  }
+  .all-link a:hover {
+    text-decoration: underline;
+  }
+  @media (max-width: 960px) {
+    .wedges {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .other-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (max-width: 860px) {
+    .choose {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  @media (max-width: 520px) {
+    .other-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>

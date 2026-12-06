@@ -11,6 +11,8 @@ import {
   lead,
   loadBenchmarks,
 } from "../src/marketing/data/benchmarks.mjs";
+import { COMPETITORS, loadProduct } from "../src/marketing/data/compare.mjs";
+import { editorialFor } from "../src/marketing/data/compare-editorial.mjs";
 import { loadIntegrations, MIGRATING_GROUP } from "../src/marketing/data/integrations.mjs";
 import { formatMoney, formatUnits, PLANS } from "../src/marketing/data/pricing.mjs";
 
@@ -108,6 +110,24 @@ const CARDS = [
       "Self-hosted commercial licences, Cloud Enterprise, volume pricing and security reviews.",
     domain: "cetra.sh/contact",
   },
+  {
+    file: "public/og/compare.png",
+    eyebrow: "COMPARE · 9 ALTERNATIVES",
+    title: "How cetra compares.",
+    tagline: "One Rust binary vs Langfuse, Phoenix, LangSmith, Braintrust, Laminar and more.",
+    domain: "cetra.sh/compare",
+  },
+  ...COMPETITORS.map((slug) => {
+    const product = loadProduct(slug);
+    const editorial = editorialFor(slug);
+    return {
+      file: `public/og/compare-${slug}.png`,
+      eyebrow: editorial.eyebrow.toUpperCase(),
+      title: `cetra vs ${product.name}.`,
+      tagline: editorial.ogTagline,
+      domain: `cetra.sh/compare/${slug}`,
+    };
+  }),
 ];
 
 function escapeHtml(text) {

@@ -1,0 +1,265 @@
+---
+import StatusMark from "../../marketing/compare/StatusMark.astro";
+import Button from "../../marketing/components/Button.astro";
+import Card from "../../marketing/components/Card.astro";
+import Section from "../../marketing/components/Section.astro";
+import SectionHeading from "../../marketing/components/SectionHeading.astro";
+import {
+  findResult,
+  formatEntry,
+  formatRatio,
+  loadBenchmarks,
+} from "../../marketing/data/benchmarks.mjs";
+import { COMPETITORS, formatDate, loadProduct } from "../../marketing/data/compare.mjs";
+import { editorialFor, isMeasuredCompetitor } from "../../marketing/data/compare-editorial.mjs";
+import ClosingCta from "../../marketing/home/ClosingCta.astro";
+import MarketingLayout from "../../marketing/layouts/MarketingLayout.astro";
+import { breadcrumbSchema, webPageSchema } from "../../marketing/lib/seo.mjs";
+import { signupUrl } from "../../marketing/site";
+
+const cetra = loadProduct("cetra");
+const benchmarks = loadBenchmarks();
+const ingestResult = findResult(benchmarks, "ingest-rate");
+const cetraIngest = ingestResult.values.cetra?.value ?? 0;
+
+const rows = COMPETITORS.map((slug) => {
+  const product = loadProduct(slug);
+  const editorial = editorialFor(slug);
+  const measured = isMeasuredCompetitor(slug);
+  const themIngest = measured ? ingestResult.values[slug]?.value : undefined;
+  const ingestRatio = themIngest ? formatRatio(cetraIngest / themIngest) : null;
+  return { product, editorial, measured, ingestRatio };
+});
+
+const description =
+  "Compare cetra with Langfuse, Arize Phoenix, LangSmith, Braintrust, Helicone, Opik, LangWatch, Laminar and MLflow on benchmarks, stack, SQL and pricing.";
+
+const jsonLd = [
+  webPageSchema({ name: "Compare · cetra", description, path: "/compare/" }),
+  breadcrumbSchema([
+    { name: "Home", path: "/" },
+    { name: "Compare", path: "/compare/" },
+  ]),
+];
+---
+
+<MarketingLayout
+  title="Compare"
+  description={description}
+  route="/compare/"
+  ogImage="/og/compare.png"
+  ogAlt="Compare cetra with Langfuse, Arize Phoenix, LangSmith, Braintrust, Helicone, Opik, LangWatch, Laminar and MLflow."
+  jsonLd={jsonLd}
+>
+  <Section tone="teal" pad="md" labelledby="compare-title">
+    <SectionHeading
+      level={1}
+      eyebrow="Compare"
+      title="How cetra compares."
+      id="compare-title"
+      lede="Nine LLM observability platforms compared against cetra on self-hosting stack, benchmarks, SQL, OpenTelemetry and Cloud pricing—sourced from each vendor's documentation."
+    />
+    <div class="actions hero-actions">
+      <Button href={signupUrl("compare-hub")} external>Start free</Button>
+      <Button href="/benchmarks/" variant="secondary">See 1M-span benchmarks</Button>
+    </div>
+  </Section>
+
+  <Section tone="ink" divider labelledby="compare-matrix-title">
+    <SectionHeading
+      eyebrow="Overview"
+      title="At a glance"
+      id="compare-matrix-title"
+      lede="Quick-scan matrix across all nine alternatives. Click any product for the full architecture, cost breakdown and sourced feature table."
+    />
+
+    <div class="baseline">
+      <span class="eyebrow">cetra baseline</span>
+      <span>
+        {cetra.facts.selfHostStack.short} (MIT) · {cetra.facts.cloudFree.short} · Paid from{" "}
+        {cetra.facts.cloudPaidFrom.short} · {cetra.facts.sql.short} · {cetra.facts.otel.short} ·{" "}
+        {formatEntry(ingestResult.values.cetra, ingestResult.unit)} ingest
+      </span>
+    </div>
+
+    <div
+      class="table-wrap"
+      role="region"
+      aria-label="LLM observability alternatives compared at a glance"
+      tabindex="0"
+    >
+      <table class="fact-table matrix-table">
+        <caption class="visually-hidden">
+          LLM observability alternatives compared with cetra at a glance
+        </caption>
+        <thead>
+          <tr>
+            <th scope="col">Product</th>
+            <th scope="col">Self-host stack</th>
+            <th scope="col">Free Cloud tier</th>
+            <th scope="col">Paid from</th>
+            <th scope="col">SQL</th>
+            <th scope="col">OTLP</th>
+            <th scope="col">Benchmarks</th>
+          </tr>
+        </thead>
+        <tbody>
+          {
+            rows.map(({ product, measured, ingestRatio }) => (
+              <tr>
+                <th scope="row">
+                  <a class="product-link" href={`/compare/${product.slug}/`}>
+                    {product.name}
+                  </a>
+                </th>
+                <td>
+                  <div class="cell-inner">
+                    <StatusMark status={product.facts.selfHostStack.status} />
+                    <span>{product.facts.selfHostStack.short}</span>
+                  </div>
+                </td>
+                <td class="muted">{product.facts.cloudFree.short}</td>
+                <td class="muted">{product.facts.cloudPaidFrom.short}</td>
+                <td>
+                  <div class="cell-inner">
+                    <StatusMark status={product.facts.sql.status} />
+                    <span>{product.facts.sql.short}</span>
+                  </div>
+                </td>
+                <td>
+                  <div class="cell-inner">
+                    <StatusMark status={product.facts.otel.status} />
+                    <span>{product.facts.otel.short}</span>
+                  </div>
+                </td>
+                <td>
+                  {measured && ingestRatio ? (
+                    <a class="bench-badge" href={`/compare/${product.slug}/`}>
+                      {ingestRatio} ingest →
+                    </a>
+                  ) : (
+                    <span class="muted not-bench">Not benchmarked</span>
+                  )}
+                </td>
+              </tr>
+            ))
+          }
+        </tbody>
+      </table>
+    </div>
+  </Section>
+
+  <Section tone="raised" divider labelledby="compare-cards-title">
+    <SectionHeading eyebrow="Deep dives" title="All 9 comparisons" id="compare-cards-title" />
+    <div class="grid">
+      {
+        rows.map(({ product, editorial, measured, ingestRatio }) => (
+          <Card title={`cetra vs ${product.name}`} href={`/compare/${product.slug}/`}>
+            <p>{editorial.hubSummary}</p>
+            <div class="card-meta">
+              {measured && ingestRatio && (
+                <span class="card-pill">{ingestRatio} faster ingest</span>
+              )}
+              <span class="checked">Checked {formatDate(product.checkedOn)}</span>
+            </div>
+          </Card>
+        ))
+      }
+    </div>
+  </Section>
+
+  <ClosingCta ref="compare-hub-bottom" />
+</MarketingLayout>
+
+<style>
+  .hero-actions {
+    margin-top: var(--space-6);
+  }
+  .baseline {
+    margin-top: var(--space-6);
+    padding: var(--space-3) var(--space-4);
+    border-radius: var(--radius);
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
+    background: var(--surface);
+    font-size: var(--text-sm);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--space-3);
+  }
+  .table-wrap {
+    position: relative;
+    overflow-x: auto;
+    margin-top: var(--space-5);
+  }
+  .matrix-table {
+    min-width: 880px;
+  }
+  .product-link {
+    font-weight: 600;
+    color: var(--fg);
+    text-decoration: none;
+  }
+  .product-link:hover {
+    color: var(--accent);
+    text-decoration: underline;
+  }
+  .cell-inner {
+    display: flex;
+    align-items: baseline;
+    gap: var(--space-2);
+  }
+  .bench-badge {
+    display: inline-block;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    font-weight: 600;
+    color: var(--accent);
+    padding: 0.15rem 0.55rem;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    text-decoration: none;
+    white-space: nowrap;
+  }
+  .bench-badge:hover {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 20%, transparent);
+  }
+  .not-bench {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    white-space: nowrap;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+    gap: var(--space-4);
+    margin-top: var(--space-7);
+  }
+  @media (min-width: 1100px) {
+    .grid {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+  .card-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
+    margin-top: var(--space-4);
+    font-size: var(--text-xs);
+  }
+  .card-pill {
+    font-family: var(--font-mono);
+    font-weight: 600;
+    color: var(--accent);
+    padding: 0.1rem 0.5rem;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+  }
+  .checked {
+    font-family: var(--font-mono);
+  }
+</style>

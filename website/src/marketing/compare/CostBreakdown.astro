@@ -1,0 +1,117 @@
+---
+import type { CompetitorEditorial } from "../data/compare-editorial.mjs";
+
+interface Props {
+  themName: string;
+  cost: CompetitorEditorial["cost"];
+}
+
+const { themName, cost } = Astro.props;
+---
+
+{
+  cost.basisNote && (
+    <p class="basis-note">
+      <span class="eyebrow">Comparison basis</span>
+      <span>{cost.basisNote}</span>
+    </p>
+  )
+}
+
+<div
+  class="table-wrap"
+  tabindex="0"
+  role="region"
+  aria-label={`cetra and ${themName} pricing compared`}
+>
+  <table class="fact-table">
+    <caption class="visually-hidden">cetra and {themName} pricing compared</caption>
+    <thead>
+      <tr>
+        <th scope="col">Tier / scenario</th>
+        <th scope="col">cetra</th>
+        <th scope="col">{themName}</th>
+        <th scope="col">Difference</th>
+      </tr>
+    </thead>
+    <tbody>
+      {
+        cost.rows.map((row) => (
+          <tr>
+            <th scope="row">{row.tier}</th>
+            <td class="ours">{row.cetra}</td>
+            <td class="muted">{row.them}</td>
+            <td class="delta">{row.delta}</td>
+          </tr>
+        ))
+      }
+    </tbody>
+  </table>
+</div>
+
+<div class="cost-footer">
+  <p class="muted footnote">{cost.footnote}</p>
+  <a class="calc-link" href="/pricing/#calc-title">Estimate your exact cost →</a>
+</div>
+
+<style>
+  .basis-note {
+    margin-top: var(--space-6);
+    padding: var(--space-3) var(--space-4);
+    border-radius: var(--radius);
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
+    font-size: var(--text-sm);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--space-3);
+  }
+  .table-wrap {
+    overflow-x: auto;
+    margin-top: var(--space-6);
+  }
+  tbody th {
+    width: 18%;
+  }
+  td.ours {
+    width: 28%;
+    color: var(--fg);
+    font-weight: 500;
+  }
+  td:nth-child(3) {
+    width: 30%;
+  }
+  td.delta {
+    width: 24%;
+    color: var(--accent);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+  }
+  .cost-footer {
+    margin-top: var(--space-5);
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: var(--space-4);
+  }
+  .footnote {
+    font-size: var(--text-xs);
+    max-width: 56rem;
+  }
+  .calc-link {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    white-space: nowrap;
+    text-decoration: none;
+  }
+  .calc-link:hover {
+    text-decoration: underline;
+  }
+  @media (max-width: 720px) {
+    table {
+      min-width: 680px;
+    }
+  }
+</style>

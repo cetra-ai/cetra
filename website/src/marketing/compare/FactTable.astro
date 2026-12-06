@@ -1,5 +1,6 @@
 ---
 import { AREAS, displayValue, isUnknown, type loadProduct } from "../data/compare.mjs";
+import StatusMark from "./StatusMark.astro";
 
 type Product = ReturnType<typeof loadProduct>;
 interface Props {
@@ -27,7 +28,7 @@ function cell(fact: Fact) {
     seen.add(source);
     links.push({ n: numberOf(source), href: source });
   }
-  return { text: displayValue(fact), unknown: isUnknown(fact), links };
+  return { text: displayValue(fact), status: fact.status, unknown: isUnknown(fact), links };
 }
 
 const rows = AREAS.map(([key, label]) => {
@@ -63,20 +64,25 @@ const sources = [...numbers].map(([href, n]) => ({
         rows.map((row) => (
           <tr>
             <th scope="row">{row.label}</th>
-            {row.cells.map((c) => (
-              <td class:list={[c.unknown && "muted"]}>
-                {c.text}
-                {c.links.map((link) => (
-                  <sup>
-                    <a
-                      href={link.href}
-                      aria-label={`Source ${link.n}`}
-                      rel={link.href.startsWith("https://") ? "noopener" : undefined}
-                    >
-                      [{link.n}]
-                    </a>
-                  </sup>
-                ))}
+            {row.cells.map((c, idx) => (
+              <td class:list={[idx === 0 && "ours", c.unknown && "muted"]}>
+                <div class="cell-inner">
+                  <StatusMark status={c.status} />
+                  <span>
+                    {c.text}
+                    {c.links.map((link) => (
+                      <sup>
+                        <a
+                          href={link.href}
+                          aria-label={`Source ${link.n}`}
+                          rel={link.href.startsWith("https://") ? "noopener" : undefined}
+                        >
+                          [{link.n}]
+                        </a>
+                      </sup>
+                    ))}
+                  </span>
+                </div>
               </td>
             ))}
           </tr>
@@ -107,9 +113,26 @@ const sources = [...numbers].map(([href, n]) => ({
 </ol>
 
 <style>
+  /* Positioned so StatusMark's visually-hidden labels scroll inside .table-wrap instead of widening the page. */
   .table-wrap {
+    position: relative;
     overflow-x: auto;
     margin-top: var(--space-7);
+  }
+  .cell-inner {
+    display: flex;
+    align-items: baseline;
+    gap: var(--space-2);
+  }
+  td.ours {
+    color: var(--fg);
+  }
+  td:not(.ours) {
+    color: var(--fg-muted);
+  }
+  td:not(.ours) strong,
+  td:not(.ours) a {
+    color: var(--link);
   }
   tbody th {
     width: 22%;
