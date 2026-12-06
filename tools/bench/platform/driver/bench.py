@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from datetime import UTC, datetime
@@ -34,6 +35,18 @@ def find_repo_root() -> Path:
     raise RuntimeError("could not locate repository root")
 
 
+def _default_target_dir(repo_root: Path) -> Path:
+    raw = os.environ.get("CARGO_TARGET_DIR")
+    return Path(raw).expanduser() if raw else repo_root / "target"
+
+
+def _default_corpus(repo_root: Path) -> Path:
+    raw = os.environ.get("CETRA_BENCH_CORPUS")
+    if raw:
+        return Path(raw).expanduser()
+    return repo_root / "target" / "bench-corpus" / "oasst2-ready-messages.jsonl.gz"
+
+
 def cmd_smoke(args: argparse.Namespace, repo_root: Path) -> int:
     target = LocalTarget(host=args.host)
     adapter = make_adapter(
@@ -45,7 +58,7 @@ def cmd_smoke(args: argparse.Namespace, repo_root: Path) -> int:
         memory=args.memory,
     )
     gen = GenRunner(
-        binary=repo_root / "target" / "release" / "cetra-bench-gen",
+        binary=_default_target_dir(repo_root) / "release" / "cetra-bench-gen",
         corpus=Path(args.corpus),
         seed=args.seed,
     )
@@ -144,7 +157,7 @@ def cmd_run(args: argparse.Namespace, repo_root: Path) -> int:
         memory=args.memory,
     )
     gen = GenRunner(
-        binary=repo_root / "target" / "release" / "cetra-bench-gen",
+        binary=_default_target_dir(repo_root) / "release" / "cetra-bench-gen",
         corpus=Path(args.corpus),
         seed=args.seed,
     )
@@ -352,7 +365,7 @@ def cmd_wow(args: argparse.Namespace, repo_root: Path) -> int:
         memory=args.memory,
     )
     gen = GenRunner(
-        binary=repo_root / "target" / "release" / "cetra-bench-gen",
+        binary=_default_target_dir(repo_root) / "release" / "cetra-bench-gen",
         corpus=Path(args.corpus),
         seed=args.seed,
     )
@@ -607,7 +620,7 @@ def main() -> int:
     parser.add_argument("--host", default="127.0.0.1", help="Target host (local for now)")
     parser.add_argument(
         "--corpus",
-        default=str(repo_root / "target" / "bench-corpus" / "oasst2-ready-messages.jsonl.gz"),
+        default=str(_default_corpus(repo_root)),
     )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--profile", default="default", choices=["default", "small"])

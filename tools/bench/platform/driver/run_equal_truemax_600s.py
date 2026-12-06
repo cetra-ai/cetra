@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import os
 import subprocess
 import threading
 import time
@@ -26,8 +27,18 @@ from summarize import summarize_directory
 from target import LocalTarget
 
 DRIVER_DIR = Path(__file__).resolve().parent
-REPO_ROOT = DRIVER_DIR.parents[2]
-GEN_BIN = REPO_ROOT / "target" / "release" / "cetra-bench-gen"
+REPO_ROOT = DRIVER_DIR.parents[3]
+_TARGET_DIR = (
+    Path(os.environ["CARGO_TARGET_DIR"]).expanduser()
+    if os.environ.get("CARGO_TARGET_DIR")
+    else REPO_ROOT / "target"
+)
+GEN_BIN = _TARGET_DIR / "release" / "cetra-bench-gen"
+DEFAULT_CORPUS = (
+    Path(os.environ["CETRA_BENCH_CORPUS"]).expanduser()
+    if os.environ.get("CETRA_BENCH_CORPUS")
+    else REPO_ROOT / "target" / "bench-corpus" / "oasst2-ready-messages.jsonl.gz"
+)
 
 CANDIDATE_RATES: dict[str, list[int]] = {
     "cetra": [43000, 42000, 40000, 38000, 36000, 32000],
@@ -320,9 +331,7 @@ def run_tool(
                 "stored_spans": accepted,
                 "disk_bytes": disk_bytes,
                 "bytes_per_million_spans": int(disk_bytes * 1_000_000 / accepted),
-                "mib_per_million_spans": round(
-                    (disk_bytes * 1_000_000 / accepted) / (1024**2), 2
-                ),
+                "mib_per_million_spans": round((disk_bytes * 1_000_000 / accepted) / (1024**2), 2),
             }
             thirty_ids = list(preload.get("thirty_span_trace_ids", []))
             m3_m4 = measure_m3_m4_queries(adapter, thirty_ids, warm_iterations=QUERY_ITERS)
@@ -387,7 +396,7 @@ def main() -> int:
     ap.add_argument("--out", default=str(REPO_ROOT / "target/bench-results/equal-truemax-600s"))
     ap.add_argument(
         "--corpus",
-        default=str(REPO_ROOT / "target/bench-corpus/oasst2-ready-messages.jsonl.gz"),
+        default=str(DEFAULT_CORPUS),
     )
     ap.add_argument("--gen-bin", default=str(GEN_BIN))
     args = ap.parse_args()

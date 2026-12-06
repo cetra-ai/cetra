@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import os
 import subprocess
 import threading
 import time
@@ -28,7 +29,7 @@ from metrics import GenRunner, MemorySampler, wait_trace_visible
 from target import LocalTarget
 
 DRIVER_DIR = Path(__file__).resolve().parent
-DEFAULT_REPO_ROOT = DRIVER_DIR.parents[2]
+DEFAULT_REPO_ROOT = DRIVER_DIR.parents[3]
 
 DEFAULT_RATES: list[int] = [100, 200, 500, 1000, 1500, 5000, 20000, 40000]
 
@@ -322,15 +323,24 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
     repo_root: Path = args.repo_root.resolve()
+    target_dir = (
+        Path(os.environ["CARGO_TARGET_DIR"]).expanduser()
+        if os.environ.get("CARGO_TARGET_DIR")
+        else repo_root / "target"
+    )
     corpus: Path = (
         args.corpus.resolve()
         if args.corpus is not None
-        else repo_root / "target" / "bench-corpus" / "oasst2-ready-messages.jsonl.gz"
+        else (
+            Path(os.environ["CETRA_BENCH_CORPUS"]).expanduser()
+            if os.environ.get("CETRA_BENCH_CORPUS")
+            else repo_root / "target" / "bench-corpus" / "oasst2-ready-messages.jsonl.gz"
+        )
     )
     gen_bin: Path = (
         args.gen_bin.resolve()
         if args.gen_bin is not None
-        else repo_root / "target" / "release" / "cetra-bench-gen"
+        else target_dir / "release" / "cetra-bench-gen"
     )
     probe_bin: Path = args.probe_bin.resolve() if args.probe_bin is not None else gen_bin
     out_dir: Path = (

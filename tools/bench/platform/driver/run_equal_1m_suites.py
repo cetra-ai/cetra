@@ -25,7 +25,7 @@ from extended_suite import (
 from target import LocalTarget
 
 DRIVER_DIR = Path(__file__).resolve().parent
-REPO_ROOT = DRIVER_DIR.parents[2]
+REPO_ROOT = DRIVER_DIR.parents[3]
 
 
 def spread(vals: list[float]) -> dict[str, float | int]:
@@ -354,9 +354,7 @@ def main() -> int:
         help="Optional per-tool snapshot directory override in tool=path form",
     )
     ap.add_argument("--wow-out", default=str(REPO_ROOT / "target/bench-results/equal-wow-1m"))
-    ap.add_argument(
-        "--ext-out", default=str(REPO_ROOT / "target/bench-results/equal-extended-1m")
-    )
+    ap.add_argument("--ext-out", default=str(REPO_ROOT / "target/bench-results/equal-extended-1m"))
     ap.add_argument("--limit", type=int, default=500)
     args = ap.parse_args()
 

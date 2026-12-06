@@ -442,7 +442,12 @@ class CetraAdapter(ToolAdapter):
 
     def __init__(self, target: Target, repo_root: Path, profile: str = "default") -> None:
         super().__init__(target, repo_root, profile)
-        self.binary = repo_root / "target" / "release" / "cetra"
+        target_dir = (
+            Path(os.environ["CARGO_TARGET_DIR"]).expanduser()
+            if os.environ.get("CARGO_TARGET_DIR")
+            else repo_root / "target"
+        )
+        self.binary = target_dir / "release" / "cetra"
         self.data_dir = repo_root / "target" / "bench-data" / "cetra"
         self.log_path = repo_root / "target" / "bench-data" / "cetra.log"
         self._proc: subprocess.Popen[bytes] | None = None
@@ -465,7 +470,9 @@ class CetraAdapter(ToolAdapter):
         self.data_dir.mkdir(parents=True, exist_ok=True)
         cmd = [str(self.binary), "serve"]
         if self.profile == "small":
-            cfg = self.repo_root / "tools" / "bench" / "setups" / "cetra" / "small.toml"
+            cfg = (
+                self.repo_root / "tools" / "bench" / "platform" / "setups" / "cetra" / "small.toml"
+            )
             cmd.extend(["--config", str(cfg)])
         env = {
             "CETRA_DATA_DIR": str(self.data_dir),
@@ -652,7 +659,9 @@ class DockerComposeAdapter(ToolAdapter):
         if self.memory is not None:
             lines.append(f'    mem_limit: "{self.memory}"')
         if needs_small:
-            small_toml = self.repo_root / "tools" / "bench" / "setups" / "cetra" / "small.toml"
+            small_toml = (
+                self.repo_root / "tools" / "bench" / "platform" / "setups" / "cetra" / "small.toml"
+            )
             lines.append("    volumes:")
             lines.append(f"      - {small_toml}:/etc/cetra/small.toml:ro")
             lines.append('    command: ["serve", "--config", "/etc/cetra/small.toml"]')
@@ -831,7 +840,7 @@ class PhoenixAdapter(DockerComposeAdapter):
         memory: str | None = None,
     ) -> None:
         super().__init__(target, repo_root, profile, cpus=cpus, memory=memory)
-        self.compose_dir = repo_root / "tools" / "bench" / "setups" / "phoenix"
+        self.compose_dir = repo_root / "tools" / "bench" / "platform" / "setups" / "phoenix"
         self.project_name = "cetra-bench-phoenix"
 
     def ingest_config(self) -> IngestConfig:
@@ -1155,7 +1164,7 @@ class LangfuseAdapter(DockerComposeAdapter):
 
     def __init__(self, target: Target, repo_root: Path, profile: str = "default") -> None:
         super().__init__(target, repo_root, profile)
-        self.compose_dir = repo_root / "tools" / "bench" / "setups" / "langfuse"
+        self.compose_dir = repo_root / "tools" / "bench" / "platform" / "setups" / "langfuse"
         self.project_name = "cetra-bench-langfuse"
         token = base64.b64encode(f"{self.PUBLIC_KEY}:{self.SECRET_KEY}".encode()).decode()
         self._auth_header = f"Basic {token}"
@@ -1459,7 +1468,7 @@ class CetraDockerAdapter(DockerComposeAdapter):
         memory: str | None = None,
     ) -> None:
         super().__init__(target, repo_root, profile, cpus=cpus, memory=memory)
-        self.compose_dir = repo_root / "tools" / "bench" / "setups" / "cetra-docker"
+        self.compose_dir = repo_root / "tools" / "bench" / "platform" / "setups" / "cetra-docker"
         self.project_name = "cetra-bench-cetra-docker"
 
     def ingest_config(self) -> IngestConfig:
@@ -1597,7 +1606,7 @@ class LaminarAdapter(DockerComposeAdapter):
 
     def __init__(self, target: Target, repo_root: Path, profile: str = "default") -> None:
         super().__init__(target, repo_root, profile)
-        self.compose_dir = repo_root / "tools" / "bench" / "setups" / "laminar"
+        self.compose_dir = repo_root / "tools" / "bench" / "platform" / "setups" / "laminar"
         self.project_name = "cetra-bench-laminar"
         self._session_token: str = ""
         self._project_id: str = ""
