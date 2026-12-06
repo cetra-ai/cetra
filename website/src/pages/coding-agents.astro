@@ -106,17 +106,17 @@ const previewPosterMap: Record<string, { src: string; alt: string }> = {
 };
 
 const PAIN_POINTS = [
-  "Fragmented billing portals across Anthropic, OpenAI, Google and GitHub—zero cross-agent spend totals.",
-  "Flat seat subscriptions hide real token burn, broken prompt caching and $40 runaway retry loops.",
-  "No attribution by Git repository, branch or engineer—impossible to see where budget actually goes.",
-  "Zero real-time alerts when a broken MCP server or failing test suite sends an agent into infinite retries.",
+  "Fragmented vendor portals across Anthropic, OpenAI, Google and GitHub—zero team-wide adoption or spend view.",
+  "API, Bedrock and Vertex bills spike silently from broken prompt caching, 95k-token context bloat and retry loops.",
+  "No visibility into which MCP servers fail most, which repos stall agents, or which CLAUDE.md rules cut retries.",
+  "No audit trail of agent sessions and tool calls that stays inside your own infrastructure.",
 ] as const;
 
 const CETRA_OUTCOMES = [
-  "One dashboard across 14 coding agents priced consistently across 3,200+ models (or your own custom rates).",
-  "Every turn auto-tagged with user_id, metadata['coding_agent'], metadata['repository'] and metadata['branch'].",
-  "Full tool-call trees (agent, llm, tool) with cache_read_tokens vs input_tokens and SQL across UI, API and MCP.",
-  "Rolling 1m–24h Slack, email and HMAC-signed webhook alerts when team spend or error_rate spikes.",
+  "One dashboard across 14 coding agents tracking sessions, adoption and API-equivalent spend across 3,200+ models.",
+  "Full tool-call trees (agent, llm, tool) revealing failing MCP tools, context bloat and cache_read_tokens hit rates.",
+  "Every turn auto-tagged with user_id, metadata['coding_agent'], metadata['repository'] and metadata['branch'] for SQL.",
+  "Rolling 1m–24h Slack, email and HMAC-signed webhook alerts on spend spikes or failing tool loops—with private VPC storage.",
 ] as const;
 
 const SQL_SNIPPET = `SELECT
@@ -180,9 +180,9 @@ const jsonLd = [
           <SectionHeading
             level={1}
             eyebrow="Solution · Coding agents"
-            title="Know what Claude Code, Codex and Copilot actually cost your team."
+            title="See what Claude Code, Codex and Copilot are doing—and spending—across your team."
             id="ca-hero-title"
-            lede="Vendor seats hide which repos burn tokens, whose prompt cache broke, and which agent is stuck in a failing loop. Get unified spend, tool-call traces and alerts across 14 coding agents—in one MIT Rust binary or cetra Cloud."
+            lede="Track API spend, catch failing MCP tools and context bloat, measure adoption by repo, and audit sessions across 14 coding agents—in one MIT Rust binary or cetra Cloud."
           />
           <div class="actions hero-actions">
             <Button href={signupUrl("solution-coding-agents")} external>Start free</Button>
@@ -259,15 +259,15 @@ const jsonLd = [
   <Section tone="ink" pad="md" divider labelledby="ca-why-title">
     <SectionHeading
       eyebrow="Why cetra"
-      title="Stop guessing from fragmented seat bills."
+      title="Built for DevEx, FinOps and security—not just seat invoices."
       id="ca-why-title"
-      lede="Anthropic only shows Claude, OpenAI only shows Codex, and none of them show which repository or branch burned the tokens. cetra puts every coding agent in one SQL-queryable workspace."
+      lede="Anthropic only shows Claude, OpenAI only shows Codex, and none of them show failing MCP tools, context bloat or which repo burned the tokens. cetra puts every coding agent in one SQL-queryable workspace."
     />
 
     <div class="contrast-grid">
       <article class="contrast-card contrast-card--pain">
         <p class="contrast-kicker">Without cetra</p>
-        <h3>Flying blind across vendor portals</h3>
+        <h3>Flying blind across agents and repos</h3>
         <ul class="contrast-list contrast-list--pain">
           {
             PAIN_POINTS.map((point) => (
@@ -282,7 +282,7 @@ const jsonLd = [
 
       <article class="contrast-card contrast-card--ours">
         <p class="contrast-kicker contrast-kicker--ours">With cetra</p>
-        <h3>One pane for spend, cache health and alerts</h3>
+        <h3>One pane for spend, tool failures and audit</h3>
         <ul class="contrast-list contrast-list--ours">
           {
             CETRA_OUTCOMES.map((point) => (
