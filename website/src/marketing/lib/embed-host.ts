@@ -111,6 +111,7 @@ function safePosterSrc(raw: unknown): string | null {
  */
 export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHostHandle {
   const origin = resolveDemoOrigin(window.location.href, root.dataset.demoOrigin || undefined);
+  const lite = root.dataset.embedLite === "true";
   const iframe = root.querySelector<HTMLIFrameElement>("[data-embed-iframe]");
   const labelEl = root.querySelector<HTMLElement>("[data-embed-label]");
   const captionEl = root.querySelector<HTMLElement>("[data-embed-caption]");
@@ -250,19 +251,26 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
     }
   };
 
-  const bootIframe = () => {
-    if (started || !iframe) return;
-    started = true;
-    bootObserver?.disconnect();
-    bootObserver = null;
-    activeBoots += 1;
-    iframe.src = buildEmbedSrc(origin, current.path);
+  const startFallbackTimer = () => {
+    clearFallbackTimer();
     fallbackTimer = window.setTimeout(() => {
       if (!ready) {
         if (posterImg) root.dataset.embedFallback = "true";
         markSettled();
       }
     }, POSTER_FALLBACK_MS);
+  };
+
+  const bootIframe = () => {
+    if (started || !iframe) return;
+    started = true;
+    bootObserver?.disconnect();
+    bootObserver = null;
+    activeBoots += 1;
+    const src = buildEmbedSrc(origin, current.path, { lite });
+    iframe.dataset.embedBootedSrc = src;
+    iframe.src = src;
+    startFallbackTimer();
   };
 
   const stripEmbedParam = (href: unknown): string => {
@@ -324,12 +332,27 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
     viewObserver.observe(root);
   }
 
-  // Eager hero embeds boot immediately on desktop; below-the-fold embeds queue 1-by-1 after the
-  // hero is ready (with scroll/click promotion so fast scrollers never wait). Phones and Save-Data
-  // stay strictly scroll-triggered.
+  // Eager hero embeds boot immediately on desktop (often already kicked off by LiveEmbed's inline
+  // script during HTML parse); below-the-fold embeds queue 1-by-1 after the hero is ready (with
+  // scroll/click promotion so fast scrollers never wait). Phones and Save-Data stay strictly
+  // scroll-triggered.
   const eager = root.dataset.embedEager === "true";
   const isPhone = window.matchMedia("(width < 768px)").matches;
-  if ("IntersectionObserver" in window && (isPhone || !eager)) {
+  const initialSrc = buildEmbedSrc(origin, current.path, { lite });
+  if (iframe?.dataset.embedBootedSrc === initialSrc) {
+    started = true;
+    if (root.dataset.embedReady === "true") {
+      ready = true;
+      settled = true;
+      delete root.dataset.embedFallback;
+      clearSwitching();
+      notifyVisible();
+      scheduleNextPreload();
+    } else {
+      activeBoots += 1;
+      startFallbackTimer();
+    }
+  } else if ("IntersectionObserver" in window && (isPhone || !eager)) {
     bootObserver = new IntersectionObserver(
       (entries) => {
         const shouldBoot = isPhone

@@ -83,6 +83,14 @@ test("buildEmbedSrc appends embed=1 while preserving existing query parameters",
   assert.equal(extractionSrc.searchParams.get("embed"), "1");
   assert.equal(extractionSrc.searchParams.get("filter"), "tags @> ['batch-1119']");
   assert.equal(extractionSrc.searchParams.get("cols"), "status,input,output");
+
+  const liteSrc = new URL(
+    buildEmbedSrc(DEFAULT_DEMO_ORIGIN, HERO_EMBED_ROUTES.support.path, { lite: true }),
+  );
+  assert.equal(liteSrc.origin, DEFAULT_DEMO_ORIGIN);
+  assert.equal(liteSrc.pathname, "/embed.html");
+  assert.equal(liteSrc.searchParams.get("to"), HERO_EMBED_ROUTES.support.path);
+  assert.equal(liteSrc.searchParams.get("embed"), "1");
 });
 
 test("resolveDemoOrigin honors ?demo= on localhost and 127.0.0.1, normalizes trailing slashes/paths to origin, and ignores ?demo= on cetra.sh", () => {

@@ -9,7 +9,7 @@ import {
   STORY_TRACE_COUNTS,
   type StoryId,
   storyProjectPayload,
-} from "./projects";
+} from "./projects-data";
 
 const PROJECT_API_PREFIX = "/api/v1/projects/";
 

@@ -1,79 +1,30 @@
 import { type HttpHandler, HttpResponse, http } from "msw";
-import projectFixture from "../../../fixtures/api/static/project.json";
 import projectsFixture from "../../../fixtures/api/static/projects.json";
 import activityFixture from "../../../fixtures/api/static/projects-activity.json";
-import type { Profile } from "./generated/dataset";
-import { CODING_STORY_PROFILE } from "./generated/story-coding";
-import { EXTRACTION_STORY_PROFILE } from "./generated/story-extraction";
-import { SUPPORT_STORY_PROFILE } from "./generated/story-support";
-import { VOICE_STORY_PROFILE } from "./generated/story-voice";
+import {
+  MOCK_ORG,
+  projectOfRef,
+  STORY_PROFILES,
+  STORY_PROJECTS,
+  STORY_TRACE_COUNTS,
+  type StoryId,
+  type StoryProject,
+  storyProject,
+  storyProjectPayload,
+  YOUNGEST_TRACE_MS,
+} from "./projects-data";
 
-/**
- * The story projects of the large mock's org (M16, design § 13): one project per story, each with
- * its own generated traces. The mock answers the project list, one project and the activity for
- * the three new projects; the support project and the playground keep the fixtures.
- */
-
-export type StoryId = "support" | "coding" | "voice" | "extraction";
-
-export type StoryProject = {
-  story: StoryId;
-  /** URL slug, as in `/acme/<slug>/traces`. */
-  slug: string;
-  /** The API's project ref, `acme/<slug>` (MSW hands `params.project` decoded). */
-  ref: string;
-  id: string;
-  name: string;
+export {
+  MOCK_ORG,
+  projectOfRef,
+  STORY_PROFILES,
+  STORY_PROJECTS,
+  STORY_TRACE_COUNTS,
+  type StoryId,
+  type StoryProject,
+  storyProject,
+  storyProjectPayload,
 };
-
-export const STORY_PROJECTS: readonly [StoryProject, StoryProject, StoryProject, StoryProject] = [
-  {
-    story: "support",
-    slug: "support-bot",
-    ref: "acme/support-bot",
-    id: "01900000-0000-7000-8000-000000000001",
-    name: "Support bot",
-  },
-  {
-    story: "coding",
-    slug: "code-agent",
-    ref: "acme/code-agent",
-    id: "01900000-0000-7000-8000-000000000003",
-    name: "Code agent",
-  },
-  {
-    story: "voice",
-    slug: "voice-desk",
-    ref: "acme/voice-desk",
-    id: "01900000-0000-7000-8000-000000000004",
-    name: "Voice desk",
-  },
-  {
-    story: "extraction",
-    slug: "invoice-pipeline",
-    ref: "acme/invoice-pipeline",
-    id: "01900000-0000-7000-8000-000000000005",
-    name: "Invoice pipeline",
-  },
-];
-
-/** The org of the large mock: the API's `{org}` of its routes and the prefix of its project refs. */
-export const MOCK_ORG = "acme";
-
-/** The story's project. */
-export function storyProject(story: StoryId): StoryProject {
-  const project = STORY_PROJECTS.find((candidate) => candidate.story === story);
-  if (!project) {
-    // Unreachable: `STORY_PROJECTS` has one entry per `StoryId`.
-    throw new Error(`no project for story ${story}`);
-  }
-  return project;
-}
-
-/** The project of an API ref (`acme/<slug>`), when it is a story project. */
-export function projectOfRef(ref: string | undefined): StoryProject | undefined {
-  return STORY_PROJECTS.find((project) => project.ref === ref);
-}
 
 /** The three story projects beside the fixtures' projects, in list order. */
 const NEW_PROJECTS = STORY_PROJECTS.filter((project) => project.story !== "support");
@@ -81,28 +32,8 @@ const NEW_PROJECTS = STORY_PROJECTS.filter((project) => project.story !== "suppo
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
 const ACTIVITY_BUCKETS = 24;
-/** The dataset draws a trace's age from 1 minute to 1 day (`ageOf`), so a trace is at least this old. */
-const YOUNGEST_TRACE_MS = 60_000;
 /** The share of a dataset's traces that are under a day old (`ageOf`). */
 const TRACES_UNDER_A_DAY = 0.55;
-
-/**
- * The traces each story's dataset has (`createDataset`'s `traces`). The coding project has more runs,
- * so its Coding agents dashboard has some in every bucket of a week.
- */
-export const STORY_TRACE_COUNTS: Record<StoryId, number> = {
-  support: 5_000,
-  coding: 8_000,
-  voice: 2_000,
-  extraction: 2_000,
-};
-
-export const STORY_PROFILES: Record<StoryId, Profile> = {
-  support: SUPPORT_STORY_PROFILE,
-  coding: CODING_STORY_PROFILE,
-  voice: VOICE_STORY_PROFILE,
-  extraction: EXTRACTION_STORY_PROFILE,
-};
 
 type Activity = (typeof activityFixture.data)[number];
 
@@ -171,17 +102,6 @@ const projectsHandler = http.get("/api/v1/orgs/:org/projects", ({ params }) => {
     next_cursor: null,
   });
 });
-
-/** The JSON payload returned for `GET /api/v1/projects/:project` on a story project. */
-export function storyProjectPayload(project: StoryProject, now: number) {
-  return {
-    ...projectFixture,
-    id: project.id,
-    slug: project.slug,
-    name: project.name,
-    last_ingest_at: new Date(now - YOUNGEST_TRACE_MS).toISOString(),
-  };
-}
 
 /**
  * The story projects' handlers, anchored at `now`. Each answers only what it adds and returns

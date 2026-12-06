@@ -1,7 +1,7 @@
 ---
 import { Image } from "astro:assets";
 import type { ImageMetadata } from "astro";
-import { DEFAULT_DEMO_ORIGIN } from "../data/embeds.mjs";
+import { buildEmbedSrc, DEFAULT_DEMO_ORIGIN } from "../data/embeds.mjs";
 import { signupUrl } from "../site";
 
 interface Props {
@@ -30,6 +30,10 @@ interface Props {
   posterPriority?: boolean;
   /** Optional map of EmbedTarget.key -> { src, alt } for swapping poster on tab switches before ready. */
   posterMap?: Record<string, { src: string; alt: string }>;
+  /** Use the minimal `/embed.html` entry point (for embeds that only show TraceView / DashboardView). */
+  lite?: boolean;
+  /** Initial route path to boot immediately during HTML parse on desktop when `posterPriority` is set. */
+  eagerPath?: string;
   /** Attribution ref passed to signupUrl for the preview-only toast CTA. */
   ref?: string;
 }
@@ -48,6 +52,8 @@ const {
   posterAlt,
   posterPriority = false,
   posterMap,
+  lite = false,
+  eagerPath,
   ref = "live-embed",
 } = Astro.props;
 
@@ -56,6 +62,8 @@ const serializedPosterMap = posterMap ? JSON.stringify(posterMap).replaceAll("<"
 const envDemoUrl = import.meta.env.PUBLIC_DEMO_URL;
 const demoOrigin =
   typeof envDemoUrl === "string" && envDemoUrl !== "" ? envDemoUrl : DEFAULT_DEMO_ORIGIN;
+const eagerSrc =
+  posterPriority && eagerPath ? buildEmbedSrc(demoOrigin, eagerPath, { lite }) : null;
 
 const styleVars = [
   `--embed-height: ${height}px`,
@@ -71,6 +79,7 @@ const styleVars = [
   id={id}
   data-live-embed
   data-embed-eager={posterPriority ? "true" : undefined}
+  data-embed-lite={lite ? "true" : undefined}
   data-demo-origin={demoOrigin}
   style={styleVars}
 >
@@ -176,6 +185,39 @@ const styleVars = [
     )
   }
 </div>
+{
+  eagerSrc && (
+    <script is:inline define:vars={{ id, eagerSrc }}>
+      (() => {
+        if (window.matchMedia("(width < 768px)").matches) return;
+        if (
+          (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") &&
+          window.location.search.includes("demo=")
+        ) {
+          return;
+        }
+        const root = document.getElementById(id);
+        const iframe = root?.querySelector("[data-embed-iframe]");
+        if (!root || !iframe) return;
+        const expectedOrigin = new URL(eagerSrc).origin;
+        const onEarlyReady = (event) => {
+          if (event.source !== iframe.contentWindow || event.origin !== expectedOrigin) return;
+          if (
+            event.data &&
+            typeof event.data === "object" &&
+            event.data.type === "cetra:embed-ready"
+          ) {
+            root.dataset.embedReady = "true";
+            window.removeEventListener("message", onEarlyReady);
+          }
+        };
+        window.addEventListener("message", onEarlyReady);
+        iframe.dataset.embedBootedSrc = eagerSrc;
+        iframe.src = eagerSrc;
+      })();
+    </script>
+  )
+}
 
 <script>
   import { armEmbedAlert, browserEnv } from "../lib/embed-alert.mjs";

@@ -64,9 +64,20 @@ export default defineConfig(({ mode }) => ({
   },
   build: {
     // The `demo` build (D-C-22) goes beside `dist/`, so it can never be the one the binary embeds.
+    // It also emits a lightweight `embed.html` entry for trace/dashboard embeds (zero routeTree.gen).
     outDir: mode === "demo" ? "dist-demo" : "dist",
     // The UI's CSP (spec 12) has no `data:` source for fonts or scripts: every asset is a file.
     assetsInlineLimit: 0,
+    ...(mode === "demo"
+      ? {
+          rollupOptions: {
+            input: {
+              main: fileURLToPath(new URL("./index.html", import.meta.url)),
+              embed: fileURLToPath(new URL("./embed.html", import.meta.url)),
+            },
+          },
+        }
+      : {}),
   },
   resolve: {
     alias: {
