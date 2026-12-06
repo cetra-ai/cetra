@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from adapters import make_adapter
+from adapters import ALL_TOOLS, get_tool_spec, make_adapter
 from metrics import (
     GenRunner,
     measure_m1_sustained,
@@ -290,24 +290,6 @@ def cmd_run(args: argparse.Namespace, repo_root: Path) -> int:
     return 0
 
 
-def _default_mixed_rates(tool: str) -> list[float]:
-    if tool in {"cetra", "cetra-docker"}:
-        return [1000.0, 4000.0]
-    if tool in {"langfuse", "laminar"}:
-        return [1000.0]
-    return [50.0]
-
-
-def _default_preload_rate(tool: str) -> float:
-    if tool in {"cetra", "cetra-docker"}:
-        return 10000.0
-    if tool == "langfuse":
-        return 1500.0
-    if tool == "laminar":
-        return 1000.0
-    return 80.0
-
-
 _SNAPSHOT_VERSION = 1
 
 
@@ -371,14 +353,13 @@ def cmd_wow(args: argparse.Namespace, repo_root: Path) -> int:
     )
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
+    spec = get_tool_spec(args.tool)
     mixed_rates = (
         [float(x) for x in args.mixed_rates.split(",") if x.strip()]
         if args.mixed_rates
-        else _default_mixed_rates(args.tool)
+        else list(spec.default_mixed_rates)
     )
-    preload_rate = (
-        args.preload_rate if args.preload_rate > 0.0 else _default_preload_rate(args.tool)
-    )
+    preload_rate = args.preload_rate if args.preload_rate > 0.0 else spec.default_preload_rate
     snap_base = Path(args.snapshot_dir).expanduser().resolve() if args.snapshot_dir else None
     snap_dir = _snapshot_dir_for(snap_base, args.tool, args.profile) if snap_base else None
 
@@ -614,7 +595,7 @@ def cmd_summarize(args: argparse.Namespace) -> int:
     return 0
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     repo_root = find_repo_root()
     parser = argparse.ArgumentParser(description="cetra competitor benchmark driver")
     parser.add_argument("--host", default="127.0.0.1", help="Target host (local for now)")
@@ -633,15 +614,13 @@ def main() -> int:
     p_smoke = sub.add_parser(
         "smoke", help="Start tool, send spans, verify list, detail, analytics & search"
     )
-    p_smoke.add_argument(
-        "tool", choices=["cetra", "cetra-docker", "phoenix", "langfuse", "laminar"]
-    )
+    p_smoke.add_argument("tool", choices=list(ALL_TOOLS))
     p_smoke.add_argument("--spans", type=int, default=200)
     p_smoke.add_argument("--search-term", default="photosynthesis")
     p_smoke.add_argument("--rare-term", default="cetra_nonexistent_needle_9x7z")
 
     p_run = sub.add_parser("run", help="Run M1-M8 on one tool")
-    p_run.add_argument("tool", choices=["cetra", "cetra-docker", "phoenix", "langfuse", "laminar"])
+    p_run.add_argument("tool", choices=list(ALL_TOOLS))
     p_run.add_argument("--out", required=True, help="Output directory for raw JSON results")
     p_run.add_argument("--runs", type=int, default=1, help="Number of repeated runs (brief uses 3)")
     p_run.add_argument("--m1-rates", default="50,100,250,500,1000,2000,4000,8000,16000")
@@ -655,7 +634,7 @@ def main() -> int:
     p_wow = sub.add_parser(
         "wow", help="Run M6b (settled disk), M11 (analytics & search), and M10 (mixed read+write)"
     )
-    p_wow.add_argument("tool", choices=["cetra", "cetra-docker", "phoenix", "langfuse", "laminar"])
+    p_wow.add_argument("tool", choices=list(ALL_TOOLS))
     p_wow.add_argument("--out", required=True, help="Output directory for raw JSON results")
     p_wow.add_argument("--runs", type=int, default=1)
     p_wow.add_argument("--preload-spans", type=int, default=1_000_000)
@@ -697,7 +676,7 @@ def main() -> int:
         help="Which cetra variant to use as primary for homepage ratios",
     )
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.cmd == "smoke":
         return cmd_smoke(args, repo_root)
     if args.cmd == "wow":

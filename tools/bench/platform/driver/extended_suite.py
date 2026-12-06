@@ -17,9 +17,11 @@ from pathlib import Path
 from typing import Any
 
 from adapters import (
+    BENCHMARK_TOOLS,
     ApiResult,
     EndpointRunners,
     ToolAdapter,
+    get_tool_spec,
     make_adapter,
 )
 from target import LocalTarget
@@ -221,6 +223,7 @@ def run_tool(
     conc_workers: int = 4,
     conc_secs: float = 15.0,
 ) -> dict[str, Any]:
+    spec = get_tool_spec(tool)
     snap_dir = snapshots_dir / f"{tool}-default"
     snap_meta = json.loads((snap_dir / "snapshot.json").read_text())
     window_end = datetime.fromisoformat(snap_meta["snapshot_end_utc"].replace("Z", "+00:00"))
@@ -256,14 +259,14 @@ def run_tool(
     }
 
     try:
-        top_model = "claude-sonnet-4" if tool == "phoenix" else detect_top_model(ad)
+        top_model = spec.default_top_model_override or detect_top_model(ad)
         result["top_model"] = top_model
         print(f"[{tool}] top_model={top_model}", flush=True)
 
         print(f"[{tool}] --- Search Matrix ({len(SEARCH_MATRIX)} queries) ---", flush=True)
-        s_timeout = 120.0 if tool == "phoenix" else 45.0
-        s_warm = 2 if tool == "phoenix" else 5
-        s_budget = 130.0 if tool == "phoenix" else 25.0
+        s_timeout = spec.extended_search_timeout_secs
+        s_warm = spec.extended_search_warm_iters
+        s_budget = spec.extended_search_budget_secs
         for key, term, desc in SEARCH_MATRIX:
             m = measure_endpoint(
                 functools.partial(ad.search_spans, term, limit=limit, timeout_secs=s_timeout),
@@ -328,21 +331,24 @@ def run_tool(
     return result
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         description="Extended 1M-span search matrix, UI endpoints, and concurrent load suite."
     )
-    ap.add_argument("--tools", default="cetra,laminar,langfuse")
+    ap.add_argument("--tools", default=",".join(BENCHMARK_TOOLS))
     ap.add_argument("--out", default=str(REPO_ROOT / "target/bench-results/extended-1m"))
     ap.add_argument("--snapshots-dir", default=str(REPO_ROOT / "target/bench-snapshots"))
     ap.add_argument("--limit", type=int, default=500)
     ap.add_argument("--conc-workers", type=int, default=4)
     ap.add_argument("--conc-secs", type=float, default=15.0)
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
+    tools = [x.strip() for x in args.tools.split(",") if x.strip()]
+    for t in tools:
+        get_tool_spec(t)
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
     snapshots_dir = Path(args.snapshots_dir).expanduser().resolve()
-    for t in [x.strip() for x in args.tools.split(",") if x.strip()]:
+    for t in tools:
         run_tool(
             t,
             out_dir,

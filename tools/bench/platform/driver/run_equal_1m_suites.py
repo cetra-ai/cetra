@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from adapters import make_adapter
+from adapters import BENCHMARK_TOOLS, get_tool_spec, make_adapter
 from extended_suite import (
     SEARCH_MATRIX,
     build_endpoint_runners,
@@ -61,7 +61,7 @@ def run_suite2_wow(
 
     for tool in tools:
         snap_base = _snapshot_base_for(tool, snapshots_dir, snapshot_overrides)
-        search_iters = "3" if tool == "phoenix" else "10"
+        search_iters = str(get_tool_spec(tool).wow_search_iters)
         print("\n============================================================", flush=True)
         print(
             f"[equal-wow-1m] START {tool} ({runs}x runs, snap={snap_base}) "
@@ -114,6 +114,7 @@ def run_extended_trial(
     snapshot_overrides: dict[str, Path],
     limit: int,
 ) -> dict[str, Any]:
+    spec = get_tool_spec(tool)
     snap_base = _snapshot_base_for(tool, snapshots_dir, snapshot_overrides)
     snap_dir = snap_base / f"{tool}-default"
     snap_meta = json.loads((snap_dir / "snapshot.json").read_text())
@@ -156,13 +157,13 @@ def run_extended_trial(
     }
 
     try:
-        top_model = "claude-sonnet-4" if tool == "phoenix" else detect_top_model(ad)
+        top_model = spec.default_top_model_override or detect_top_model(ad)
         result["top_model"] = top_model
 
         # 1. 12-query Search Matrix at uniform limit
-        s_timeout = 120.0 if tool == "phoenix" else 45.0
-        s_warm = 2 if tool == "phoenix" else 5
-        s_budget = 130.0 if tool == "phoenix" else 25.0
+        s_timeout = spec.extended_search_timeout_secs
+        s_warm = spec.extended_search_warm_iters
+        s_budget = spec.extended_search_budget_secs
         for key, term, desc in SEARCH_MATRIX:
             m = measure_endpoint(
                 functools.partial(ad.search_spans, term, limit=limit, timeout_secs=s_timeout),
@@ -340,11 +341,11 @@ def _parse_overrides(raw: list[str]) -> dict[str, Path]:
     return overrides
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         description="Run repeated 1M-span settled/mixed + extended search/UI suites."
     )
-    ap.add_argument("--tools", default="cetra,langfuse,laminar,phoenix")
+    ap.add_argument("--tools", default=",".join(BENCHMARK_TOOLS))
     ap.add_argument("--runs", type=int, default=3)
     ap.add_argument("--snapshots-dir", default=str(REPO_ROOT / "target/bench-snapshots"))
     ap.add_argument(
@@ -356,9 +357,11 @@ def main() -> int:
     ap.add_argument("--wow-out", default=str(REPO_ROOT / "target/bench-results/equal-wow-1m"))
     ap.add_argument("--ext-out", default=str(REPO_ROOT / "target/bench-results/equal-extended-1m"))
     ap.add_argument("--limit", type=int, default=500)
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     tools = [x.strip() for x in args.tools.split(",") if x.strip()]
+    for tool in tools:
+        get_tool_spec(tool)
     snapshots_dir = Path(args.snapshots_dir).expanduser().resolve()
     snapshot_overrides = _parse_overrides(args.snapshot_override)
     wow_dir = Path(args.wow_out)
