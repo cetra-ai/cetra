@@ -22,6 +22,7 @@ pub(crate) struct SpanPatch {
     pub(crate) trace_id_off: usize,
     pub(crate) span_id_off: usize,
     pub(crate) parent_span_id_off: Option<usize>,
+    pub(crate) session_id_hex_off: Option<usize>,
     pub(crate) start_ns_off: usize,
     pub(crate) end_ns_off: usize,
     pub(crate) start_delta_ns: u64,
@@ -65,6 +66,14 @@ impl TemplateBatch {
             if collect_thirty_span && trace.span_count == 30 {
                 thirty.push(trace_id);
             }
+            let tid_hex = if trace.spans.iter().any(|sp| sp.session_id_hex_off.is_some()) {
+                let mut hex_buf = [0_u8; 32];
+                // Infallible: a 16-byte trace_id always encodes to exactly 32 lowercase ASCII hex bytes.
+                let _ = hex::encode_to_slice(trace_id, &mut hex_buf);
+                Some(hex_buf)
+            } else {
+                None
+            };
 
             for (s_idx, sp) in trace.spans.iter().enumerate() {
                 buf[sp.trace_id_off..sp.trace_id_off + 16].copy_from_slice(&trace_id);
@@ -76,6 +85,9 @@ impl TemplateBatch {
                 buf[sp.span_id_off..sp.span_id_off + 8].copy_from_slice(&sid);
                 if let Some(poff) = sp.parent_span_id_off {
                     buf[poff..poff + 8].copy_from_slice(&root_id);
+                }
+                if let (Some(soff), Some(hex_buf)) = (sp.session_id_hex_off, tid_hex.as_ref()) {
+                    buf[soff..soff + 32].copy_from_slice(hex_buf);
                 }
                 let st = ts_ns.saturating_sub(sp.start_delta_ns).max(1);
                 let en = ts_ns.saturating_sub(sp.end_delta_ns).max(st);
@@ -275,6 +287,7 @@ fn scan_span(
     let mut trace_id_off = None;
     let mut span_id_off = None;
     let mut parent_span_id_off = None;
+    let mut session_id_hex_off = None;
     let mut start_ns_off = None;
     let mut end_ns_off = None;
 
@@ -323,6 +336,76 @@ fn scan_span(
                 end_ns_off = Some(pos);
                 pos += 8;
             }
+            (9, 2) => {
+                let kv_len = read_varint(buf, &mut pos)? as usize;
+                if kv_len > end - pos {
+                    return Err(BenchError::InvalidArg(
+                        "truncated KeyValue attribute".to_owned(),
+                    ));
+                }
+                let kv_end = pos + kv_len;
+                let mut kv_pos = pos;
+                let mut key_slice: Option<&[u8]> = None;
+                let mut val_range: Option<(usize, usize)> = None;
+                while kv_pos < kv_end {
+                    let kv_tag = read_varint(buf, &mut kv_pos)?;
+                    let kv_field = kv_tag >> 3;
+                    let kv_wire = kv_tag & 0x7;
+                    match (kv_field, kv_wire) {
+                        (1, 2) => {
+                            let klen = read_varint(buf, &mut kv_pos)? as usize;
+                            if klen > kv_end - kv_pos {
+                                return Err(BenchError::InvalidArg(
+                                    "truncated KeyValue key".to_owned(),
+                                ));
+                            }
+                            key_slice = Some(&buf[kv_pos..kv_pos + klen]);
+                            kv_pos += klen;
+                        }
+                        (2, 2) => {
+                            let av_len = read_varint(buf, &mut kv_pos)? as usize;
+                            if av_len > kv_end - kv_pos {
+                                return Err(BenchError::InvalidArg(
+                                    "truncated AnyValue".to_owned(),
+                                ));
+                            }
+                            let av_end = kv_pos + av_len;
+                            val_range = Some((kv_pos, av_end));
+                            kv_pos = av_end;
+                        }
+                        _ => skip_field(buf, &mut kv_pos, kv_wire)?,
+                    }
+                }
+                if key_slice == Some(b"traceloop.association.properties.Helicone-Session-Id")
+                    && let Some((mut av_pos, av_end)) = val_range
+                {
+                    while av_pos < av_end {
+                        let av_tag = read_varint(buf, &mut av_pos)?;
+                        let av_field = av_tag >> 3;
+                        let av_wire = av_tag & 0x7;
+                        match (av_field, av_wire) {
+                            (1, 2) => {
+                                let slen = read_varint(buf, &mut av_pos)? as usize;
+                                if slen != 32 || 32 > av_end - av_pos {
+                                    return Err(BenchError::InvalidArg(
+                                        "invalid Helicone-Session-Id len".to_owned(),
+                                    ));
+                                }
+                                let expected_hex = hex::encode(&orig.trace_id);
+                                if &buf[av_pos..av_pos + 32] != expected_hex.as_bytes() {
+                                    return Err(BenchError::InvalidArg(
+                                        "Helicone-Session-Id offset verification failed".to_owned(),
+                                    ));
+                                }
+                                session_id_hex_off = Some(av_pos);
+                                av_pos += 32;
+                            }
+                            _ => skip_field(buf, &mut av_pos, av_wire)?,
+                        }
+                    }
+                }
+                pos = kv_end;
+            }
             _ => skip_field(buf, &mut pos, wire)?,
         }
     }
@@ -353,6 +436,15 @@ fn scan_span(
             ));
         }
     }
+    let has_session_attr = orig
+        .attributes
+        .iter()
+        .any(|kv| kv.key == "traceloop.association.properties.Helicone-Session-Id");
+    if session_id_hex_off.is_some() != has_session_attr {
+        return Err(BenchError::InvalidArg(
+            "Helicone-Session-Id offset verification failed".to_owned(),
+        ));
+    }
     let enc_start = u64::from_le_bytes(
         buf[start_ns_off..start_ns_off + 8]
             .try_into()
@@ -373,6 +465,7 @@ fn scan_span(
         trace_id_off,
         span_id_off,
         parent_span_id_off,
+        session_id_hex_off,
         start_ns_off,
         end_ns_off,
         start_delta_ns: TEMPLATE_BASE_NS.saturating_sub(orig.start_time_unix_nano),
@@ -549,8 +642,9 @@ mod tests {
         use std::collections::HashSet;
 
         use crate::corpus::Corpus;
+        use crate::workload::OtlpDialect;
 
-        let workload = Workload::new(Corpus::synthetic(), 42);
+        let workload = Workload::new(Corpus::synthetic(), 42, OtlpDialect::Genai);
         let pool = TemplatePool::build(&workload, 100, 50, 4).unwrap();
         assert_eq!(pool.batches.len(), 4);
 
@@ -581,6 +675,51 @@ mod tests {
             }
             assert_eq!(decoded_spans, tpl.batch_spans);
             assert!(trace_ids.contains(last_tid.as_slice()));
+        }
+    }
+
+    #[test]
+    fn pooled_openllmetry_patches_helicone_session_id_in_place() {
+        use crate::corpus::Corpus;
+        use crate::workload::OtlpDialect;
+
+        let workload = Workload::new(Corpus::synthetic(), 42, OtlpDialect::Openllmetry);
+        let tpl = build_template_batch(&workload, 0, 50).unwrap();
+        let orig_decoded = ExportTraceServiceRequest::decode(tpl.raw.as_slice()).unwrap();
+
+        let new_offset = 10_000_u64;
+        let base_ts = 1_800_000_000_000_000_000_u64;
+        let (wire, _, _) = tpl.instantiate(workload.seed(), new_offset, base_ts, false);
+        let decoded = ExportTraceServiceRequest::decode(wire.as_slice()).unwrap();
+
+        assert_eq!(
+            decoded.resource_spans.len(),
+            orig_decoded.resource_spans.len()
+        );
+        for (orig_rs, rs) in orig_decoded
+            .resource_spans
+            .iter()
+            .zip(decoded.resource_spans.iter())
+        {
+            let orig_tid_hex = hex::encode(&orig_rs.scope_spans[0].spans[0].trace_id);
+            for sp in &rs.scope_spans[0].spans {
+                let expected_tid_hex = hex::encode(&sp.trace_id);
+                assert_ne!(expected_tid_hex, orig_tid_hex);
+                let session_id = sp
+                    .attributes
+                    .iter()
+                    .find_map(|kv| {
+                        if kv.key != "traceloop.association.properties.Helicone-Session-Id" {
+                            return None;
+                        }
+                        match kv.value.as_ref()?.value.as_ref()? {
+                            AnyVal::StringValue(s) => Some(s.as_str()),
+                            _ => None,
+                        }
+                    })
+                    .expect("missing Helicone-Session-Id");
+                assert_eq!(session_id, expected_tid_hex);
+            }
         }
     }
 }
